@@ -9651,6 +9651,26 @@ The accepted safe spawn shape is closure based:
   poll. Every result leaves the handle available for another wait and for
   exactly one later join. Readiness alone does not establish the joined
   lifetime/cleanup proof below.
+- Typed task handles (the generated `(thread.handle T)` `Handle`,
+  `ThreadString`, `ThreadI64Vec`, and `ThreadBoxI64`) are move-only values
+  that carry only a plain registry token for their task. The native handle,
+  completion cell, and result cell live only in the task's row of the shared
+  concurrency registry. Because safe code can copy or invent a token, every
+  wait and join validates it by table lookup (slot, generation, family, and
+  task kind) under the registry lock before any native state is used; a
+  forged, stale, other-kind, or already-joined token fails with
+  `thread: invalid task handle`. A wait leases the row while it observes
+  completion. Join leases the row while it waits, then marks it closing so no
+  new lease starts, and detaches it once the earlier leases have drained, so
+  exactly one join of a task succeeds, no wait observes released state, and
+  waits on a copy cannot starve the join.
+- Spawn reserves the task's registry row before the native thread starts and
+  publishes it only after the thread and result cell exist. When all 1024
+  registry resource rows are in use, spawn fails with
+  `thread: task registry full` before any task code runs. Dropping a typed
+  handle without joining detaches its task: the worker runs to completion,
+  and its native state, result cell, and registry row stay reserved for the
+  life of the process.
 - Joining a worker is also the proof that the worker no longer allocates
   into, mutates through, or holds values from any atomic arena whose
   lifetime depended on that worker. Resetting or destroying such an arena
@@ -10638,7 +10658,7 @@ scalarized extensions.
 | Qualified short stdlib names | Migration in progress: module-name-prefixed helpers remain during the rename. |
 | Compiled comptime execution from embedded/package `tlci` images | Implemented for trusted local/source-built images on Linux and Windows. Published compilers use trusted embedded-stdlib and dependency-package catalogs; exact embedded or byte-identical source provenance admits stdlib entries, while dependency catalogs require exact package/source and host admission plus physical defining-provenance selection. Generation/key-bound capabilities are revalidated immediately before mapped dispatch. Compiled entries commit `Expr`, `Module`, and `Decls` results transactionally; dependency expressions reuse direct checked operands with zero rebinding, and declaration/module results reuse the exact bound environment. Registration shells and uncataloged, metadata-only, unavailable, or untrusted identities retain counted deterministic CTFE fallback. Required two-host differential, sustained reset/remap stress, bootstrap fixpoint, focused stale-source/rebuild, and package native/source gates require route activity plus byte-identical assembly and equivalent diagnostics. The embedded tier additionally derives an inventory-exact declaration census and requires reviewed native/forced-source fixture evidence for every identity and result kind with byte-identical assembly. The package differential uses three directly declared dependency-free libraries to prove package-qualified catalog selection, one canonical mapping per package, native `Expr`/`Module`/`Decls` results, shell reuse, ordered/repeated generated output, zero-map forced-source parity, and authored/fuel diagnostic attribution. The isolated same-commit mutation gate additionally proves an interpreted producer consumes a changed transformer body, its successor executes that package-qualified identity from the newly embedded image, and later compiler/image/envelope/source-hash/provenance outputs converge. Metadata-only catalogs remain zero-entry/no-map and cross-host portable; stale source stands down before mapping, invalidates old capabilities, and resumes changed native execution only after rebuild. Content and exact-source hashes are deterministic integrity/rebuild identities, not publisher signatures; distributed/prebuilt authenticity remains a separate future trust layer. |
 | Package registry, semantic-version solving, workspaces | Deferred by design: deterministic git-pinned dependencies with lockfile replay. |
-| Richer LSP/IDE features | The immutable workspace source/declaration index, overlay/event plumbing, standard semantic workspace references, safe workspace-wide `prepareRename`/`rename`, and full-document semantic tokens are implemented. Binding-aware read/write document highlights and hierarchical document symbols (members, variants, locals, and macro-generated declarations) remain pending. Range-scoped and incremental semantic-token requests are optional follow-ups. |
+| Richer LSP/IDE features | Implemented: the immutable workspace source/declaration index, overlay/event plumbing, standard semantic workspace references, safe workspace-wide `prepareRename`/`rename`, full-document semantic tokens, binding-aware read/write document highlights, and negotiated hierarchical document symbols (members, variants, locals, and macro-generated declarations; clients without `hierarchicalDocumentSymbolSupport` receive flat `SymbolInformation`). Under a package root, `references` and `rename` of a top-level definition currently return only the declaration, so a rename leaves its uses unchanged (#10565). Range-scoped and incremental semantic-token requests are not implemented; they are optional follow-ups. |
 
 ---
 

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/manifest.d/c129-ssh-key-format.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Runs OpenSSH private key parser fixtures on both native hosts at O0, O1 and O2.

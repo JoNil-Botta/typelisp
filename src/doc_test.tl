@@ -14,7 +14,6 @@
 ;; diagnostic when one is available.
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
 (import stdlib.arena)
 (import stdlib.io)
@@ -166,8 +165,14 @@
   (No String)
   (Some String))
 
-(defenum DocTestRunMetadata
-  (Metadata bool i64 bool String bool String doc_error_vec.Vec))
+(defstruct DocTestRunMetadata
+  (has-exit bool)
+  (exit i64)
+  (has-stdout bool)
+  (stdout String)
+  (has-stderr bool)
+  (stderr String)
+  (errors doc_error_vec.Vec))
 
 (defenum DocTestRunMetadataParse
   (Ok DocTestExpectation)
@@ -319,22 +324,22 @@
     [(Run _ _ _) true]
     [_ false]))
 
-(define (doc-test-expectation-run-exit [expectation : DocTestExpectation])
+(define (doc-test-expectation-run-exit [expectation : (& DocTestExpectation)])
   (:cold) : i64
   (match expectation
     [(Run expected-exit _ _) expected-exit]
     [_ -1]))
 
-(define (doc-test-expectation-run-stdout [expectation : DocTestExpectation])
+(define (doc-test-expectation-run-stdout [expectation : (& DocTestExpectation)])
   (:cold) : String
   (match expectation
-    [(Run _ expected-stdout _) expected-stdout]
+    [(Run _ expected-stdout _) (string.copy expected-stdout)]
     [_ ""]))
 
-(define (doc-test-expectation-run-stderr [expectation : DocTestExpectation])
+(define (doc-test-expectation-run-stderr [expectation : (& DocTestExpectation)])
   (:cold) : String
   (match expectation
-    [(Run _ _ expected-stderr) expected-stderr]
+    [(Run _ _ expected-stderr) (string.copy expected-stderr)]
     [_ ""]))
 
 (define (doc-test-space? [c : char]) : bool
@@ -343,7 +348,7 @@
 (define (doc-test-inline-space? [c : char]) : bool
   (or (= c ' ') (= c '\t')))
 
-(define (doc-test-trim-left [text : String]) : String
+(define (doc-test-trim-left [text : (& str)]) : String
   (let
     [n : i64 (string.string-length text)]
     [i : i64 0]
@@ -500,8 +505,8 @@
     i))
 
 (define (doc-test-doc-comment-body-with-prefix
-  [line : String]
-  [prefix : String]) : DocTestMaybeString
+  [line : (& str)]
+  [prefix : (& str)]) : DocTestMaybeString
   (let
     [trimmed : String (doc-test-trim-left line)]
     (if (source_text.starts-with? trimmed prefix)
@@ -516,12 +521,6 @@
             (Some body))
           (Some body)))
       (No))))
-
-(define (doc-test-module-doc-comment-body [line : String]) : DocTestMaybeString
-  (doc-test-doc-comment-body-with-prefix line ";#"))
-
-(define (doc-test-item-doc-comment-body [line : String]) : DocTestMaybeString
-  (doc-test-doc-comment-body-with-prefix line ";:"))
 
 (define (doc-test-starts-with-form-head? [text : (& text str)] [head : String]) : bool
   (if (source_text.starts-with? text head)
@@ -576,8 +575,8 @@
             [(Check _)
               (doc-test-parse-fence-options rest line-number (Check (Error)))])
           (if (string.eq option "run")
-            (match (owned_view.compiler-owned-shared-view mode)
-              [(Run) (doc-test-parse-fence-options rest line-number mode)]
+            (match mode
+              [(Run) (doc-test-parse-fence-options rest line-number (Run))]
               [(Check expectation)
                 (if (doc-test-expectation-error? expectation)
                   (Malformed
@@ -653,237 +652,100 @@
   (:cold) : DocTestCodeCollect
   (doc-test-collect-code-inner lines index "" (doc_line_vec.new)))
 
-(define (doc-test-metadata-value [line : DocTestLine] [prefix : String])
+(define (doc-test-metadata-value [text : (& str)] [prefix : (& str)])
   (:cold) : DocTestMaybeString
-  (let
-    [trimmed : String (doc-test-trim-left (doc-test-line-text line))]
-    (if (source_text.starts-with? trimmed prefix)
+  (if (source_text.starts-with? text prefix)
+    (let
+      [start : i64 (string.string-length prefix)]
       (Some
         (doc-test-trim
-          (string.substring
-            trimmed
-            (string.string-length prefix)
-            (- (string.string-length trimmed) (string.string-length prefix)))))
-      (No))))
+          (string.substring text start (- (string.string-length text) start)))))
+    (No)))
 
-(define (doc-test-metadata-line? [line : DocTestLine])
-  (:cold) : bool
-  (source_text.starts-with?
-    (doc-test-trim-left (doc-test-line-text line))
-    ";; doctest-"))
+(define (doc-test-run-metadata-output!
+  [metadata : (&mut DocTestRunMetadata)]
+  [line : i64]
+  [text : String]
+  [stderr? : bool])
+  (:cold) : unit
+  (if (if stderr?
+    metadata.has-stderr
+    metadata.has-stdout)
+    (doc_error_vec.push-ref!
+      (&mut metadata.errors)
+      (Error
+        line
+        (if stderr?
+          "duplicate doctest-stderr metadata"
+          "duplicate doctest-stdout metadata")))
+    (match (doc-test-parse-output-spec text)
+      [(No message)
+        (doc_error_vec.push-ref! (&mut metadata.errors) (Error line message))]
+      [(Some parsed)
+        (if stderr?
+          (begin
+            (set! metadata.has-stderr true)
+            (set! metadata.stderr parsed))
+          (begin
+            (set! metadata.has-stdout true)
+            (set! metadata.stdout parsed)))])))
 
-(define (doc-test-run-metadata-append-error
-  [metadata : DocTestRunMetadata]
-  [err : DocTestError])
-  (:cold) : DocTestRunMetadata
-  (match metadata
-    [(Metadata
-        has-exit
-        expected-exit
-        has-stdout
-        expected-stdout
-        has-stderr
-        expected-stderr
-        errors)
-      (Metadata
-        has-exit
-        expected-exit
-        has-stdout
-        expected-stdout
-        has-stderr
-        expected-stderr
-        (doc-test-error-list-append errors err))]))
-
-(define (doc-test-run-metadata-set-exit
-  [metadata : DocTestRunMetadata]
-  [line : DocTestLine]
-  [text : String])
-  (:cold) : DocTestRunMetadata
-  (match (owned_view.compiler-owned-shared-view metadata)
-    [(Metadata
-        has-exit
-        expected-exit
-        has-stdout
-        expected-stdout
-        has-stderr
-        expected-stderr
-        errors)
-      (if has-exit
-        (doc-test-run-metadata-append-error
-          metadata
-          (Error (doc-test-line-number line) "duplicate doctest-exit metadata"))
-        (match (doc-test-parse-i64 text)
-          [(Some parsed)
-            (Metadata
-              true
-              parsed
-              has-stdout
-              expected-stdout
-              has-stderr
-              expected-stderr
-              errors)]
-          [None
-            (doc-test-run-metadata-append-error
-              (Metadata
-                true
-                expected-exit
-                has-stdout
-                expected-stdout
-                has-stderr
-                expected-stderr
-                errors)
-              (Error
-                (doc-test-line-number line)
-                "doctest-exit metadata must be an integer"))]))]))
-
-(define (doc-test-run-metadata-set-stdout
-  [metadata : DocTestRunMetadata]
-  [line : DocTestLine]
-  [text : String])
-  (:cold) : DocTestRunMetadata
-  (match (owned_view.compiler-owned-shared-view metadata)
-    [(Metadata
-        has-exit
-        expected-exit
-        has-stdout
-        expected-stdout
-        has-stderr
-        expected-stderr
-        errors)
-      (if has-stdout
-        (doc-test-run-metadata-append-error
-          metadata
-          (Error
-            (doc-test-line-number line)
-            "duplicate doctest-stdout metadata"))
-        (match (doc-test-parse-output-spec text)
-          [(Some parsed)
-            (Metadata
-              has-exit
-              expected-exit
-              true
-              parsed
-              has-stderr
-              expected-stderr
-              errors)]
-          [(No message)
-            (doc-test-run-metadata-append-error
-              metadata
-              (Error (doc-test-line-number line) message))]))]))
-
-(define (doc-test-run-metadata-set-stderr
-  [metadata : DocTestRunMetadata]
-  [line : DocTestLine]
-  [text : String])
-  (:cold) : DocTestRunMetadata
-  (match (owned_view.compiler-owned-shared-view metadata)
-    [(Metadata
-        has-exit
-        expected-exit
-        has-stdout
-        expected-stdout
-        has-stderr
-        expected-stderr
-        errors)
-      (if has-stderr
-        (doc-test-run-metadata-append-error
-          metadata
-          (Error
-            (doc-test-line-number line)
-            "duplicate doctest-stderr metadata"))
-        (match (doc-test-parse-output-spec text)
-          [(Some parsed)
-            (Metadata
-              has-exit
-              expected-exit
-              has-stdout
-              expected-stdout
-              true
-              parsed
-              errors)]
-          [(No message)
-            (doc-test-run-metadata-append-error
-              metadata
-              (Error (doc-test-line-number line) message))]))]))
-
-(define (doc-test-run-metadata-parse-line
-  [metadata : DocTestRunMetadata]
-  [line : DocTestLine])
-  (:cold) : DocTestRunMetadata
-  (match (doc-test-metadata-value
-    (owned_view.compiler-owned-shared-view line)
-    ";; doctest-exit:")
-    [(Some value) (doc-test-run-metadata-set-exit metadata line value)]
-    [(No)
-      (match (doc-test-metadata-value
-        (owned_view.compiler-owned-shared-view line)
-        ";; doctest-stdout:")
-        [(Some value) (doc-test-run-metadata-set-stdout metadata line value)]
-        [(No)
-          (match (doc-test-metadata-value
-            (owned_view.compiler-owned-shared-view line)
-            ";; doctest-stderr:")
-            [(Some value)
-              (doc-test-run-metadata-set-stderr metadata line value)]
-            [(No)
-              (if (doc-test-metadata-line?
-                (owned_view.compiler-owned-shared-view line))
-                (doc-test-run-metadata-append-error
-                  metadata
-                  (Error
-                    (doc-test-line-number line)
-                    "unsupported runnable doctest metadata"))
-                metadata)])])]))
-
-(define (doc-test-run-metadata-parse-lines-from
-  [lines : (& lines doc_line_vec.Vec)]
-  [metadata : DocTestRunMetadata]
-  [index : i64])
-  (:cold) : DocTestRunMetadata
-  (if (>= index (doc_line_vec.len (& lines)))
-    metadata
-    (let
-      [view : (& lines (Slice DocTestLine)) (doc_line_vec.view lines)]
-      (doc-test-run-metadata-parse-lines-from
-        lines
-        (doc-test-run-metadata-parse-line
-          metadata
-          (doc-test-line-copy (& (array-ref view index))))
-        (+ index 1)))))
-
-(define (doc-test-run-metadata-parse-lines
-  [lines : doc_line_vec.Vec]
-  [metadata : DocTestRunMetadata])
-  (:cold) : DocTestRunMetadata
-  (doc-test-run-metadata-parse-lines-from lines metadata 0))
+(define (doc-test-run-metadata-line!
+  [metadata : (&mut DocTestRunMetadata)]
+  [line : (& DocTestLine)])
+  (:cold) : unit
+  (match line
+    [(Line number text)
+      (let
+        [trimmed : String (doc-test-trim-left text)]
+        (match (doc-test-metadata-value trimmed ";; doctest-exit:")
+          [(No)
+            (match (doc-test-metadata-value trimmed ";; doctest-stdout:")
+              [(No)
+                (match (doc-test-metadata-value trimmed ";; doctest-stderr:")
+                  [(No)
+                    (when
+                      (source_text.starts-with? trimmed ";; doctest-")
+                      (doc_error_vec.push-ref!
+                        (&mut metadata.errors)
+                        (Error number "unsupported runnable doctest metadata")))]
+                  [(Some value)
+                    (doc-test-run-metadata-output! metadata number value true)])]
+              [(Some value)
+                (doc-test-run-metadata-output! metadata number value false)])]
+          [(Some value)
+            (if metadata.has-exit
+              (doc_error_vec.push-ref!
+                (&mut metadata.errors)
+                (Error number "duplicate doctest-exit metadata"))
+              (begin
+                (set! metadata.has-exit true)
+                (match (doc-test-parse-i64 value)
+                  [None
+                    (doc_error_vec.push-ref!
+                      (&mut metadata.errors)
+                      (Error number "doctest-exit metadata must be an integer"))]
+                  [(Some parsed) (set! metadata.exit parsed)])))]))]))
 
 (define (doc-test-parse-run-metadata
   [source-line : i64]
   [lines : doc_line_vec.Vec])
   (:cold) : DocTestRunMetadataParse
-  (match (doc-test-run-metadata-parse-lines
-    lines
-    (Metadata false 0 false "" false "" (doc-test-error-list-empty)))
-    [(Metadata
-        has-exit
-        expected-exit
-        _
-        expected-stdout
-        _
-        expected-stderr
-        errors)
-      (let
-        [all-errors : doc_error_vec.Vec
-          (if has-exit
-            errors
-            (doc-test-error-list-append
-              errors
-              (Error
-                source-line
-                "runnable TypeLisp doctest requires doctest-exit metadata")))]
-        (if (= (doc-test-error-list-count all-errors) 0)
-          (Ok (Run expected-exit expected-stdout expected-stderr))
-          (Err all-errors)))]))
+  (let
+    [metadata : DocTestRunMetadata
+      (DocTestRunMetadata false 0 false "" false "" (doc_error_vec.new))]
+    (for [line (doc_line_vec.view (& lines))]
+      (doc-test-run-metadata-line! (&mut metadata) line))
+    (unless
+      metadata.has-exit
+      (doc_error_vec.push-ref!
+        (&mut metadata.errors)
+        (Error
+          source-line
+          "runnable TypeLisp doctest requires doctest-exit metadata")))
+    (if (= (doc_error_vec.len (& metadata.errors)) 0)
+      (Ok (Run metadata.exit metadata.stdout metadata.stderr))
+      (Err metadata.errors))))
 
 (define (doc-test-scan-type-lisp-fence
   [lines : (& lines doc_line_vec.Vec)]
@@ -949,39 +811,42 @@
     state
     (let
       [view : (& lines (Slice DocTestLine)) (doc_line_vec.view lines)]
-      [line : DocTestLine (doc-test-line-copy (& (array-ref view index)))]
-      [trimmed : String
-        (doc-test-trim-left (doc-test-line-text (doc-test-line-copy (& line))))]
-      (if (source_text.starts-with? trimmed "```")
-        (let
-          [info : String
-            (string.substring trimmed 3 (- (string.string-length trimmed) 3))]
-          (match (doc-test-parse-fence-info
-            info
-            (doc-test-line-number (owned_view.compiler-owned-shared-view line)))
-            [(Ignore)
-              (doc-test-scan-doc-block-from
-                lines
-                (doc-test-skip-ignored-fence-from lines (+ index 1))
-                state)]
-            [(Malformed err)
-              (match state
-                [(State examples errors next-index)
-                  (doc-test-scan-doc-block-from
-                    lines
-                    (doc-test-skip-ignored-fence-from lines (+ index 1))
-                    (State
-                      examples
-                      (doc-test-error-list-append errors err)
-                      next-index))])]
-            [(TypeLisp expectation)
-              (doc-test-scan-type-lisp-fence
-                lines
-                (+ index 1)
-                state
-                (doc-test-line-number line)
-                expectation)]))
-        (doc-test-scan-doc-block-from lines (+ index 1) state)))))
+      [line : (& lines DocTestLine) (& (array-ref view index))]
+      (match line
+        [(Line number text)
+          (let
+            [trimmed : String (doc-test-trim-left text)]
+            (if (source_text.starts-with? trimmed "```")
+              (let
+                [info : String
+                  (string.substring
+                    trimmed
+                    3
+                    (- (string.string-length trimmed) 3))]
+                (match (doc-test-parse-fence-info info number)
+                  [(Ignore)
+                    (doc-test-scan-doc-block-from
+                      lines
+                      (doc-test-skip-ignored-fence-from lines (+ index 1))
+                      state)]
+                  [(Malformed err)
+                    (match state
+                      [(State examples errors next-index)
+                        (doc-test-scan-doc-block-from
+                          lines
+                          (doc-test-skip-ignored-fence-from lines (+ index 1))
+                          (State
+                            examples
+                            (doc-test-error-list-append errors err)
+                            next-index))])]
+                  [(TypeLisp expectation)
+                    (doc-test-scan-type-lisp-fence
+                      lines
+                      (+ index 1)
+                      state
+                      number
+                      expectation)]))
+              (doc-test-scan-doc-block-from lines (+ index 1) state)))]))))
 
 (define (doc-test-scan-doc-block
   [lines : (& lines doc_line_vec.Vec)]
@@ -1001,8 +866,7 @@
       (let
         [line-end : i64 (source_text.line-end src pos)]
         [line : String (string.substring src pos (- line-end pos))]
-        (match (doc-test-module-doc-comment-body
-          (owned_view.compiler-owned-shared-view line))
+        (match (doc-test-doc-comment-body-with-prefix line ";#")
           [(Some body)
             (set! pending-lines (doc_line_vec.new))
             (doc_line_vec.push-ref! (&mut module-lines) (Line line-number body))]
@@ -1011,8 +875,7 @@
               (doc-test-string-blank? line)
               (set! state (doc-test-scan-doc-block module-lines state))
               (set! module-lines (doc_line_vec.new))
-              (match (doc-test-item-doc-comment-body
-                (owned_view.compiler-owned-shared-view line))
+              (match (doc-test-doc-comment-body-with-prefix line ";:")
                 [(Some body)
                   (doc_line_vec.push-ref!
                     (&mut pending-lines)
@@ -1232,7 +1095,7 @@
   (:cold) : String
   (str_cat.str-cat
     "expected "
-    (owned_view.compiler-owned-shared-view name)
+    (string.copy (& name))
     ":\n"
     expected
     "\nactual "
@@ -1274,12 +1137,8 @@
   [output : process.ProcessOutput])
   (:cold) : String
   (let
-    [expected-exit : i64
-      (doc-test-expectation-run-exit
-        (owned_view.compiler-owned-shared-view expectation))]
-    [expected-stdout : String
-      (doc-test-expectation-run-stdout
-        (owned_view.compiler-owned-shared-view expectation))]
+    [expected-exit : i64 (doc-test-expectation-run-exit expectation)]
+    [expected-stdout : String (doc-test-expectation-run-stdout expectation)]
     [expected-stderr : String (doc-test-expectation-run-stderr expectation)]
     [actual-exit : i64 (process.output-status output)]
     [actual-stdout : String
@@ -1309,17 +1168,15 @@
         actual-stderr))))
 
 (define (doc-test-runnable-output-matches?
-  [expectation : DocTestExpectation]
+  [expectation : (& DocTestExpectation)]
   [target : be_state.CompilerBackendTarget]
   [output : (& output process.ProcessOutput)])
   (:cold) : bool
   (if (=
-    (doc-test-expectation-run-exit
-      (owned_view.compiler-owned-shared-view expectation))
+    (doc-test-expectation-run-exit expectation)
     (process.output-status output))
     (if (string.eq
-      (doc-test-expectation-run-stdout
-        (owned_view.compiler-owned-shared-view expectation))
+      (doc-test-expectation-run-stdout expectation)
       (doc-test-normalize-output-for-target
         target
         (process.output-stdout output)))
@@ -1349,87 +1206,93 @@
   (:cold) : build_run_core.ResultSourceToolString
   (driver.compiler-driver-reset-file-state!)
   (driver.compiler-driver-state-clear-pool-backed-caches!)
-  (let
-    [index : i64
-      (doc-test-example-index (owned_view.compiler-owned-shared-view example))]
-    [virtual-path : String (doc-test-example-virtual-path path index)]
-    [code : String (doc-test-example-code example)]
-    [cfgs : sym_i64_env.SymI64Env
-      (driver.compiler-driver-target-cfgs target (cfg_core.compiler-cfg-empty))]
-    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
-    [result : build_run_core.ResultSourceToolString
-      (match (driver.compiler-driver-load-source-with-runtime-with-pools
-        (owned_view.compiler-owned-shared-view virtual-path)
-        (string.copy (& code))
-        (owned_view.compiler-owned-shared-view stdlib-roots)
-        cfgs
-        pools)
-        [(Ok decls paths _ _)
-          ;; Lower for the target the example is emitted for, as `compile`
-          ;; does: the return-storage authority records the lowering ABI and
-          ;; the backend refuses one captured for another target.
-          (match (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools
-            (owned_view.compiler-owned-shared-view virtual-path)
-            (ast.ast-program decls)
-            paths
-            (driver.compiler-driver-lower-mode-for-target
-              target
-              (be_state.CompilerBackendMode.Scalar))
-            stdlib-roots
+  (match example
+    [(Example index _ _ code)
+      (let
+        [virtual-path : String (doc-test-example-virtual-path path index)]
+        [cfgs : sym_i64_env.SymI64Env
+          (driver.compiler-driver-target-cfgs
+            target
+            (cfg_core.compiler-cfg-empty))]
+        [pools : ast.AstNodePoolContext
+          (ast.ast-node-pool-context-capture-active)]
+        [result : build_run_core.ResultSourceToolString
+          (match (driver.compiler-driver-load-source-with-runtime-with-pools
+            (string.copy virtual-path)
+            (string.copy (& code))
+            (doc_svec.clone-vec stdlib-roots)
             cfgs
-            (tc.tc-prefix-default-cache-scope)
             pools)
-            [(Ok program spans lower-state)
-              (let
-                [emitted : driver.ResultCompilerDriver
-                  (driver.compiler-driver-emit-lowered-with-level
-                    (string.copy (& virtual-path))
-                    program
-                    spans
-                    target
-                    true
-                    (opt.compiler-optimize-default-level)
-                    lower-state)]
-                [result : build_run_core.ResultSourceToolString
-                  (match emitted
-                    [(Ok asm advisories)
-                      (doc-test-runnable-advisories!
-                        (& virtual-path)
-                        (& code)
-                        advisories-out
-                        (& advisories))
-                      (Ok
-                        (build_run_core.source-tool-augment-assembly-for-target
-                          asm
-                          target))]
-                    [(Err diag advisories)
-                      (doc-test-runnable-advisories!
-                        (& virtual-path)
-                        (& code)
-                        advisories-out
-                        (& advisories))
-                      (doc-example-emit-diagnostic!
-                        (& virtual-path)
-                        (& code)
-                        (deref diag))
-                      (Err
-                        (cdiag.compiler-diagnostic-render-tool-source
-                          (deref diag)))])]
-                (driver.compiler-driver-release-lower-arenas-after-emit!
-                  lower-state)
-                result)]
+            [(Ok decls paths _ _)
+              ;; Lower for the target the example is emitted for, as `compile`
+              ;; does: the return-storage authority records the lowering ABI and
+              ;; the backend refuses one captured for another target.
+              (match (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools
+                (string.copy virtual-path)
+                (ast.ast-program decls)
+                paths
+                (driver.compiler-driver-lower-mode-for-target
+                  target
+                  (be_state.CompilerBackendMode.Scalar))
+                stdlib-roots
+                cfgs
+                (tc.tc-prefix-default-cache-scope)
+                pools)
+                [(Ok program spans lower-state)
+                  (let
+                    [emitted : driver.ResultCompilerDriver
+                      (driver.compiler-driver-emit-lowered-with-level
+                        (string.copy (& virtual-path))
+                        program
+                        spans
+                        target
+                        true
+                        (opt.compiler-optimize-default-level)
+                        lower-state)]
+                    [result : build_run_core.ResultSourceToolString
+                      (match emitted
+                        [(Ok asm advisories)
+                          (doc-test-runnable-advisories!
+                            (& virtual-path)
+                            (& code)
+                            advisories-out
+                            (& advisories))
+                          (Ok
+                            (build_run_core.source-tool-augment-assembly-for-target
+                              asm
+                              target))]
+                        [(Err diag advisories)
+                          (doc-test-runnable-advisories!
+                            (& virtual-path)
+                            (& code)
+                            advisories-out
+                            (& advisories))
+                          (doc-example-emit-diagnostic!
+                            (& virtual-path)
+                            (& code)
+                            (deref diag))
+                          (Err
+                            (cdiag.compiler-diagnostic-render-tool-source
+                              (deref diag)))])]
+                    (driver.compiler-driver-release-lower-arenas-after-emit!
+                      lower-state)
+                    result)]
+                [(Err diag)
+                  (doc-example-emit-diagnostic!
+                    (& virtual-path)
+                    (& code)
+                    (deref diag))
+                  (Err
+                    (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])]
             [(Err diag)
               (doc-example-emit-diagnostic!
                 (& virtual-path)
                 (& code)
                 (deref diag))
               (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])]
-        [(Err diag)
-          (doc-example-emit-diagnostic! (& virtual-path) (& code) (deref diag))
-          (Err (cdiag.compiler-diagnostic-render-tool-source (deref diag)))])]
-    (driver.compiler-driver-state-clear-pool-backed-caches!)
-    (driver.compiler-driver-reset-file-state!)
-    result))
+        (driver.compiler-driver-state-clear-pool-backed-caches!)
+        (driver.compiler-driver-reset-file-state!)
+        result)]))
 
 (define (doc-test-emit-package-runnable-in-scope
   [scope : (&mut driver.CompilerDriverPackageRuntimeScope)]
@@ -1613,17 +1476,15 @@
   (:cold) : DocTestMaybeFailure
   (let
     [index : i64
-      (doc-test-example-index (owned_view.compiler-owned-shared-view example))]
+      (match (& example)
+        [(Example index _ _ _) index])]
     [source-line : i64
-      (doc-test-example-source-line
-        (owned_view.compiler-owned-shared-view example))]
+      (match (& example)
+        [(Example _ line _ _) line])]
     [expectation : DocTestExpectation
-      (doc-test-example-expectation
-        (owned_view.compiler-owned-shared-view example))]
-    [virtual-path : String
-      (doc-test-example-virtual-path
-        (owned_view.compiler-owned-shared-view path)
-        index)]
+      (match (& example)
+        [(Example _ _ expectation _) (doc-test-expectation-copy expectation)])]
+    [virtual-path : String (doc-test-example-virtual-path path index)]
     [files : build_run_core.SourceToolTempFiles
       (build_run_core.source-tool-temp-files
         temp-dir
@@ -1661,7 +1522,11 @@
                 [(Package package-run)
                   (build_run_core.clone-source-tool-link-inputs
                     (& package-run.link-inputs))])
-              (owned_view.compiler-owned-shared-view files)
+              (build_run_core.SourceToolTempFiles
+                (string.copy (& files.dir))
+                (string.copy (& files.asm))
+                (string.copy (& files.obj))
+                (string.copy (& files.bin)))
               "doctest: failed to write assembly artifact")
             (process.args-empty)
             (process.env-empty)
@@ -1676,10 +1541,7 @@
                 (& expectation)
                 target
                 (& output))
-              (if (doc-test-runnable-output-matches?
-                (owned_view.compiler-owned-shared-view expectation)
-                target
-                output)
+              (if (doc-test-runnable-output-matches? expectation target output)
                 (No)
                 (Some
                   (doc-test-runnable-mismatch-message
@@ -1706,10 +1568,11 @@
   (:cold) : DocTestMaybeFailure
   (let
     [index : i64
-      (doc-test-example-index (owned_view.compiler-owned-shared-view example))]
+      (match (& example)
+        [(Example index _ _ _) index])]
     [source-line : i64
-      (doc-test-example-source-line
-        (owned_view.compiler-owned-shared-view example))]
+      (match (& example)
+        [(Example _ line _ _) line])]
     [target : be_state.CompilerBackendTarget
       (match execution
         [(Standalone) (build_run_core.source-tool-default-target)]
@@ -1760,9 +1623,9 @@
 ;; the outcome against its expectation. Imports inside the example resolve
 ;; relative to a sibling of `path` (the doc'd source file), so examples may
 ;; import the doc'd file without colliding with the virtual source root.
-(define (doc-test-example-virtual-path [path : String] [index : i64])
+(define (doc-test-example-virtual-path [path : (& str)] [index : i64])
   (:cold) : String
-  (str_cat.str-cat path ".doctest." (string.int->string index)))
+  (string.concat3-borrowed path ".doctest." (& (string.int->string index))))
 
 (define (doc-test-event-record
   [kind : (& str)]
@@ -1953,116 +1816,99 @@
     failure))
 
 (define (doc-test-typecheck-example-with-roots-and-cfg
-  [path : String]
+  [path : (& str)]
   [example : DocTestExample]
-  [stdlib-roots : doc_svec.Vec]
-  [cfg-snapshot : cfg_core.CompilerCfgSnapshot]
+  [stdlib-roots : (& doc_svec.Vec)]
+  [cfg-snapshot : (& cfg_core.CompilerCfgSnapshot)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
   (:cold) : DocTestMaybeFailure
-  (let
-    ;; Each check-only example is its own program. The check resets its pools
-    ;; but not the interner, so reset that to the session floor first, as lint
-    ;; does per file: otherwise an example inherits what the previous one
-    ;; interned and generated, and after one instantiated
-    ;; `(vector.vector i64)` the next one's `push!` lost `push-ref!` (#8580).
-    ;; The session's program cache survives, so examples still share loaded
-    ;; dependencies. Runnable examples get the full driver reset instead.
-    [_reset : unit (compiler_check_core.compiler-check-reset-interns!)]
-    ;; Cfg keys are interned names, and the reset retires every name above the
-    ;; floor, so the cfgs travel as a snapshot of name strings and are interned
-    ;; again here, after the reset (#8663).
-    [cfgs : sym_i64_env.SymI64Env
-      (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))]
-    [index : i64
-      (doc-test-example-index (owned_view.compiler-owned-shared-view example))]
-    [source-line : i64
-      (doc-test-example-source-line
-        (owned_view.compiler-owned-shared-view example))]
-    [expectation : DocTestExpectation
-      (doc-test-example-expectation
-        (owned_view.compiler-owned-shared-view example))]
-    [expect-error : bool (doc-test-expectation-error? expectation)]
-    [code : String (doc-test-example-code example)]
-    (doc-test-handle-check-result!
-      path
-      source-line
-      index
-      expect-error
-      (& code)
-      (compiler_check_core.compiler-check-source-with-roots-and-cfg
-        (doc-test-example-virtual-path
-          (owned_view.compiler-owned-shared-view path)
-          index)
-        (string.copy (& code))
-        stdlib-roots
-        cfgs)
-      advisories-out)))
+  (match example
+    [(Example index source-line expectation code)
+      (let
+        ;; Each check-only example is its own program. The check resets its pools
+        ;; but not the interner, so reset that to the session floor first, as lint
+        ;; does per file: otherwise an example inherits what the previous one
+        ;; interned and generated, and after one instantiated
+        ;; `(vector.vector i64)` the next one's `push!` lost `push-ref!` (#8580).
+        ;; The session's program cache survives, so examples still share loaded
+        ;; dependencies. Runnable examples get the full driver reset instead.
+        [_reset : unit (compiler_check_core.compiler-check-reset-interns!)]
+        ;; Cfg keys are interned names, and the reset retires every name above the
+        ;; floor, so the cfgs travel as a snapshot of name strings and are interned
+        ;; again here, after the reset (#8663).
+        [cfgs : sym_i64_env.SymI64Env
+          (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))]
+        [expect-error : bool (doc-test-expectation-error? expectation)]
+        (doc-test-handle-check-result!
+          (string.copy path)
+          source-line
+          index
+          expect-error
+          (& code)
+          (compiler_check_core.compiler-check-source-with-roots-and-cfg
+            (doc-test-example-virtual-path path index)
+            (string.copy (& code))
+            (doc_svec.clone-vec stdlib-roots)
+            cfgs)
+          advisories-out))]))
 
 (define (doc-test-typecheck-example-with-roots
-  [path : String]
+  [path : (& str)]
   [example : DocTestExample]
-  [stdlib-roots : doc_svec.Vec]
+  [stdlib-roots : (& doc_svec.Vec)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
   (:cold) : DocTestMaybeFailure
   (doc-test-typecheck-example-with-roots-and-cfg
     path
     example
     stdlib-roots
-    (cfg_core.compiler-cfg-snapshot-from-env
-      (compiler_check_core.compiler-check-language-cfgs))
+    (&
+      (cfg_core.compiler-cfg-snapshot-from-env
+        (compiler_check_core.compiler-check-language-cfgs)))
     advisories-out))
 
 (define (doc-test-typecheck-package-example-with-roots-and-cfg
-  [path : String]
+  [path : (& str)]
   [example : DocTestExample]
-  [stdlib-roots : doc_svec.Vec]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDeps]
+  [stdlib-roots : (& doc_svec.Vec)]
+  [manifest-dir : (& str)]
+  [deps : (& compiler_load.CompilerPkgDeps)]
   [config : (& compiler_check_core.CompilerCheckPackageConfig)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
   (:cold) : DocTestMaybeFailure
   (compiler_check_core.compiler-check-reset-interns!)
-  (let
-    [index : i64
-      (doc-test-example-index (owned_view.compiler-owned-shared-view example))]
-    [source-line : i64
-      (doc-test-example-source-line
-        (owned_view.compiler-owned-shared-view example))]
-    [expectation : DocTestExpectation
-      (doc-test-example-expectation
-        (owned_view.compiler-owned-shared-view example))]
-    [expect-error : bool (doc-test-expectation-error? expectation)]
-    [code : String (doc-test-example-code example)]
-    (doc-test-handle-check-result!
-      path
-      source-line
-      index
-      expect-error
-      (& code)
-      (compiler_check_core.compiler-check-package-source-with-roots-and-cfg
-        (doc-test-example-virtual-path
-          (owned_view.compiler-owned-shared-view path)
-          index)
-        (string.copy (& code))
-        stdlib-roots
-        manifest-dir
-        deps
-        config)
-      advisories-out)))
+  (match example
+    [(Example index source-line expectation code)
+      (let
+        [expect-error : bool (doc-test-expectation-error? expectation)]
+        (doc-test-handle-check-result!
+          (string.copy path)
+          source-line
+          index
+          expect-error
+          (& code)
+          (compiler_check_core.compiler-check-package-source-with-roots-and-cfg
+            (doc-test-example-virtual-path path index)
+            (string.copy (& code))
+            (doc_svec.clone-vec stdlib-roots)
+            (string.copy manifest-dir)
+            (compiler_load.clone-compiler-pkg-deps deps)
+            config)
+          advisories-out))]))
 
 (define (doc-test-check-example-with-roots
-  [path : String]
+  [path : (& str)]
   [example : DocTestExample]
-  [stdlib-roots : doc_svec.Vec]
+  [stdlib-roots : (& doc_svec.Vec)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
   (:cold) : DocTestMaybeFailure
   (if (doc-test-expectation-run?
-    (doc-test-example-expectation
-      (owned_view.compiler-owned-shared-view example)))
+    (match (& example)
+      [(Example _ _ expectation _) (doc-test-expectation-copy expectation)]))
     (doc-test-run-runnable-example-with-roots
-      path
+      (string.copy path)
       example
-      stdlib-roots
+      (doc_svec.clone-vec stdlib-roots)
       (& (DocTestExecution.Standalone))
       advisories-out)
     (doc-test-typecheck-example-with-roots
@@ -2072,7 +1918,7 @@
       advisories-out)))
 
 (define (doc-test-run-examples-with-roots
-  [path : String]
+  [path : (& str)]
   [examples : doc_example_vec.Vec]
   [failures : doc_run_failure_vec.Vec]
   [stdlib-roots : doc_svec.Vec]
@@ -2086,16 +1932,16 @@
         [example : DocTestExample
           (doc-test-example-list-ref (& examples) index)]
         (match (doc-test-check-example-with-roots
-          (owned_view.compiler-owned-shared-view path)
+          path
           example
-          (owned_view.compiler-owned-shared-view stdlib-roots)
+          stdlib-roots
           advisories-out)
           [(No) unit]
           [(Some failure) (doc_run_failure_vec.push-ref! (&mut out) failure)])))
     out))
 
 (define (doc-test-typecheck-examples-with-roots-and-cfg
-  [path : String]
+  [path : (& str)]
   [examples : doc_example_vec.Vec]
   [failures : doc_run_failure_vec.Vec]
   [stdlib-roots : doc_svec.Vec]
@@ -2113,22 +1959,22 @@
         [example : DocTestExample
           (doc-test-example-list-ref (& examples) index)]
         (match (doc-test-typecheck-example-with-roots-and-cfg
-          (owned_view.compiler-owned-shared-view path)
+          path
           example
-          (owned_view.compiler-owned-shared-view stdlib-roots)
-          (owned_view.compiler-owned-shared-view cfg-snapshot)
+          stdlib-roots
+          cfg-snapshot
           advisories-out)
           [(No) unit]
           [(Some failure) (doc_run_failure_vec.push-ref! (&mut out) failure)])))
     out))
 
 (define (doc-test-typecheck-package-examples-with-roots-and-cfg
-  [path : String]
+  [path : (& str)]
   [examples : doc_example_vec.Vec]
   [failures : doc_run_failure_vec.Vec]
-  [stdlib-roots : doc_svec.Vec]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDeps]
+  [stdlib-roots : (& doc_svec.Vec)]
+  [manifest-dir : (& str)]
+  [deps : (& compiler_load.CompilerPkgDeps)]
   [config : (& compiler_check_core.CompilerCheckPackageConfig)]
   [execution : (& DocTestExecution)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
@@ -2154,11 +2000,11 @@
             execution
             advisories-out)
           (doc-test-typecheck-package-example-with-roots-and-cfg
-            (owned_view.compiler-owned-shared-view path)
+            path
             example
-            (owned_view.compiler-owned-shared-view stdlib-roots)
-            (owned_view.compiler-owned-shared-view manifest-dir)
-            (owned_view.compiler-owned-shared-view deps)
+            stdlib-roots
+            manifest-dir
+            deps
             config
             advisories-out))
           [(No) unit]
@@ -2167,31 +2013,18 @@
 
 ;; A malformed/empty/unterminated fence is a runner failure too; it has no
 ;; example index, so it is recorded with index `-1`.
-(define (doc-test-errors-to-failures-from
-  [path : String]
-  [errors : (& errors doc_error_vec.Vec)]
-  [index : i64]
-  [failures : doc_run_failure_vec.Vec]) : doc_run_failure_vec.Vec
-  (if (>= index (doc-test-error-list-count errors))
-    failures
-    (let
-      [err : DocTestError (doc-test-error-list-ref errors index)]
-      (match err
-        [(Error line message)
-          (doc-test-result! (& path) line -1 "extract" false (& message))
-          (doc-test-errors-to-failures-from
-            (owned_view.compiler-owned-shared-view path)
-            errors
-            (+ index 1)
-            (doc-test-run-failure-list-append
-              failures
-              (Failure path line -1 message)))]))))
-
 (define (doc-test-errors-to-failures
-  [path : String]
-  [errors : doc_error_vec.Vec]
+  [path : (& str)]
+  [errors : (& errors doc_error_vec.Vec)]
   [failures : doc_run_failure_vec.Vec]) : doc_run_failure_vec.Vec
-  (doc-test-errors-to-failures-from path errors 0 failures))
+  (for [err (doc_error_vec.view errors)]
+    (match err
+      [(Error line message)
+        (doc-test-result! path line -1 "extract" false message)
+        (doc_run_failure_vec.push-ref!
+          (&mut failures)
+          (Failure (string.copy path) line -1 (string.copy message)))]))
+  failures)
 
 (define (doc-test-run-source-with-roots
   [path : String]
@@ -2205,7 +2038,7 @@
         [advisories-out : doc_svec.Vec (doc_svec.new)]
         [failures : doc_run_failure_vec.Vec
           (doc-test-run-examples-with-roots
-            (owned_view.compiler-owned-shared-view path)
+            path
             examples
             (doc-test-errors-to-failures
               path
@@ -2249,7 +2082,7 @@
         [advisories-out : doc_svec.Vec (doc_svec.new)]
         [failures : doc_run_failure_vec.Vec
           (doc-test-typecheck-examples-with-roots-and-cfg
-            (owned_view.compiler-owned-shared-view path)
+            path
             examples
             (doc-test-errors-to-failures
               path
@@ -2261,11 +2094,11 @@
         (Report count failures (doc-test-join-advisories (& advisories-out))))]))
 
 (define (doc-test-typecheck-package-extraction-with-roots-and-cfg
-  [path : String]
+  [path : (& str)]
   [extraction : DocTestExtraction]
-  [stdlib-roots : doc_svec.Vec]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDeps]
+  [stdlib-roots : (& doc_svec.Vec)]
+  [manifest-dir : (& str)]
+  [deps : (& compiler_load.CompilerPkgDeps)]
   [config : (& compiler_check_core.CompilerCheckPackageConfig)]
   [execution : (& DocTestExecution)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
@@ -2277,7 +2110,7 @@
         (Report
           count
           (doc-test-typecheck-package-examples-with-roots-and-cfg
-            (owned_view.compiler-owned-shared-view path)
+            path
             examples
             (doc-test-errors-to-failures
               path
@@ -2302,7 +2135,7 @@
       (doc-test-typecheck-source-with-roots-and-cfg
         path
         (byte_buf.to-string contents)
-        stdlib-roots
+        (doc_svec.clone-vec stdlib-roots)
         cfgs)]))
 
 (define (doc-test-path-under-root? [path : (& path str)] [root : (& root str)])
@@ -2320,8 +2153,8 @@
 
 (define (doc-test-dep-list-path?
   [path : (& path str)]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDepList])
+  [manifest-dir : (& str)]
+  [deps : (& compiler_load.CompilerPkgDepList)])
   (:cold) : bool
   (for [index
     (iterator.range 0 (compiler_load.compiler-pkg-dep-list-count deps))]
@@ -2334,8 +2167,8 @@
           (if (compiler_load.compiler-load-absolute-path? dep-path)
             (string.copy (& dep-path))
             (compiler_load.compiler-load-join-root-path
-              (owned_view.compiler-owned-shared-view manifest-dir)
-              (owned_view.compiler-owned-shared-view dep-path))))]
+              (string.copy manifest-dir)
+              (string.copy dep-path))))]
       (when
         (and
           (not
@@ -2364,21 +2197,21 @@
           (if (or
             (compiler_load.compiler-load-absolute-path? path)
             (doc-test-path-under-root? normalized manifest-dir))
-            (owned_view.compiler-owned-shared-view normalized)
+            (string.copy normalized)
             (compiler_load.compiler-load-normalize-path
               (compiler_load.compiler-load-join-root-path
-                (owned_view.compiler-owned-shared-view manifest-dir)
-                (owned_view.compiler-owned-shared-view normalized))))]
+                (string.copy manifest-dir)
+                (string.copy normalized))))]
         [stdlib-path : String
           (if (compiler_load.compiler-load-stdlib-import? normalized)
             normalized
             (compiler_load.compiler-load-stdlib-owned-path-from-roots
-              (owned_view.compiler-owned-shared-view rooted)
+              (string.copy rooted)
               (& stdlib-roots)))]
         [manifest-stdlib-root : String
           (compiler_load.compiler-load-normalize-path
             (compiler_load.compiler-load-join-root-path
-              (owned_view.compiler-owned-shared-view manifest-dir)
+              (string.copy manifest-dir)
               "stdlib"))]
         [manifest-root : String
           (compiler_load.compiler-load-normalize-path manifest-dir)]
@@ -2393,21 +2226,16 @@
             (> (string.string-length path) 0)
             (not (compiler_load.compiler-load-stdlib-import? stdlib-path))
             (not (doc-test-path-under-root? rooted manifest-stdlib-root))
-            (not
-              (doc-test-dep-list-path?
-                rooted
-                (owned_view.compiler-owned-shared-view manifest-dir)
-                (compiler_load.compiler-pkg-deps-list
-                  (owned_view.compiler-owned-shared-view deps))))
+            (not (doc-test-dep-list-path? rooted manifest-dir (& deps.ordered)))
             manifest-local)]
         (if (and package-local (not (string.eq rooted last-path)))
           (let
             [report : DocTestRunReport
               (doc-test-typecheck-package-file-text-with-roots
-                (owned_view.compiler-owned-shared-view rooted)
-                (owned_view.compiler-owned-shared-view stdlib-roots)
-                (owned_view.compiler-owned-shared-view manifest-dir)
-                (owned_view.compiler-owned-shared-view deps)
+                rooted
+                stdlib-roots
+                manifest-dir
+                deps
                 config
                 advisories-out)]
             (if (doc-test-run-report-ok? (& report))
@@ -2432,16 +2260,16 @@
             advisories-out)))]))
 
 (define (doc-test-typecheck-package-file-text-with-roots
-  [path : String]
-  [stdlib-roots : doc_svec.Vec]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDeps]
+  [path : (& str)]
+  [stdlib-roots : (& doc_svec.Vec)]
+  [manifest-dir : (& str)]
+  [deps : (& compiler_load.CompilerPkgDeps)]
   [config : (& compiler_check_core.CompilerCheckPackageConfig)]
   [advisories-out : (&mut advisories-out doc_svec.Vec)])
   (:cold) : DocTestRunReport
   (doc-test-typecheck-package-extraction-with-roots-and-cfg
-    (owned_view.compiler-owned-shared-view path)
-    (doc-test-extract-package-file-text path)
+    path
+    (doc-test-extract-package-file-text (string.copy path))
     stdlib-roots
     manifest-dir
     deps
@@ -2461,10 +2289,10 @@
         [(Package config)
           (doc-test-typecheck-package-extraction-with-roots-and-cfg
             (string.copy (& path))
-            (doc-test-extract-package-file-text path)
+            (doc-test-extract-package-file-text (string.copy path))
             stdlib-roots
-            (string.copy (& config.manifest-dir))
-            (compiler_load.clone-compiler-pkg-deps (& config.deps))
+            (& config.manifest-dir)
+            (& config.deps)
             (& config.check-config)
             execution
             (&mut advisories))]
@@ -2585,7 +2413,7 @@
 
 ;; Render every failure as `path:line: ...`, one per line, in extraction order.
 (define (doc-test-run-failures-render-from
-  [failures : doc_run_failure_vec.Vec]
+  [failures : (& doc_run_failure_vec.Vec)]
   [index : i64])
   (:cold) : String
   (if (>= index (doc-test-run-failure-list-count failures))
@@ -2596,7 +2424,7 @@
       "\n"
       (doc-test-run-failures-render-from failures (+ index 1)))))
 
-(define (doc-test-run-failures-render [failures : doc_run_failure_vec.Vec])
+(define (doc-test-run-failures-render [failures : (& doc_run_failure_vec.Vec)])
   (:cold) : String
   (doc-test-run-failures-render-from failures 0))
 

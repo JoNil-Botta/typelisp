@@ -16,7 +16,6 @@
 (import stdlib.io)
 (import stdlib.byte_buf)
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import cli_option_core as cli_option)
 (import stdlib.string)
@@ -135,28 +134,12 @@
       (doc-item-copy (& (array-ref view index))))
     (doc-item-fallback)))
 
-(define (doc-item-array-copy-to-list
-  [out : (&mut out doc_item_vec.Vec)]
-  [items : (__tl_dyn-array DocItem)]
-  [index : i64]
-  [count : i64])
-  (:cold) : unit
-  (unless
-    (>= index count)
-    (doc_item_vec.push-ref!
-      out
-      (owned_view.compiler-owned-array-element-shared-view items index))
-    (doc-item-array-copy-to-list out items (+ index 1) count)))
-
 (define (doc-item-array-to-list [items : (__tl_dyn-array DocItem)])
   (:cold) : doc_item_vec.Vec
   (let
     [out : doc_item_vec.Vec (doc_item_vec.with-capacity (array-length items))]
-    (doc-item-array-copy-to-list
-      (&mut out)
-      (owned_view.compiler-owned-shared-view items)
-      0
-      (array-length items))
+    (for [item (& items)]
+      (doc_item_vec.push-ref! (&mut out) (doc-item-copy item)))
     out))
 
 (define (doc-inline-space? [c : char])
@@ -446,6 +429,12 @@
       [c : char (string.string-ref src start)]
       (or (= c '(') (= c '[')))))
 
+(define (doc-decl-part-end [src : (& src str)] [start : i64] [end : i64])
+  (:cold) : i64
+  (if (doc-list-start? src start end)
+    (doc-scan-form-end src start end)
+    (doc-decl-symbol-end src start end)))
+
 (define (doc-opaque-form? [src : (& src str)] [start : i64] [end : i64])
   (:cold) : bool
   (let
@@ -463,13 +452,7 @@
   (let
     [name : i64 (doc-decl-next-token src (+ start 1) end)]
     [ty : i64 (doc-decl-next-token src (doc-decl-symbol-end src name end) end)]
-    [i : i64
-      (doc-decl-next-token
-        src
-        (if (doc-list-start? src ty end)
-          (doc-scan-form-end src ty end)
-          (doc-decl-symbol-end src ty end))
-        end)]
+    [i : i64 (doc-decl-next-token src (doc-decl-part-end src ty end) end)]
     (while (doc-list-start? src i end)
       (let
         [next : i64 (doc-scan-form-end src i end)]
@@ -587,6 +570,55 @@
             (string.copy name)
             false)]
         [_ (string.copy signature)])]))
+
+(define (doc-search-metadata-start?
+  [src : (& src str)]
+  [start : i64]
+  [end : i64])
+  (:cold) : bool
+  (and
+    (doc-list-start? src start end)
+    (let
+      [key : i64 (doc-decl-next-token src (+ start 1) end)]
+      (and (< key end) (= (string.string-ref src key) ':')))))
+
+;; The search index needs the declaration header and any written type, ending
+;; before the implementation, initializer, or aggregate members.
+(define (doc-search-signature-end [src : (& src str)] [kind : DocItemKind])
+  (:cold) : i64
+  (let
+    [n : i64 (string.string-length src)]
+    [open : i64 (doc-decl-next-token src 0 n)]
+    [head : i64 (doc-decl-next-token src (+ open 1) n)]
+    [start : i64 (doc-decl-next-token src (doc-decl-symbol-end src head n) n)]
+    [end : i64 (doc-decl-part-end src start n)]
+    [next : i64 (doc-decl-next-token src end n)]
+    (match kind
+      [(DefStruct) (return end)]
+      [(DefEnum) (return end)]
+      [(Function)
+        (while (doc-search-metadata-start? src next n)
+          (set! end (doc-scan-form-end src next n))
+          (set! next (doc-decl-next-token src end n)))]
+      [_ unit])
+    (if (and (< next n) (= (string.string-ref src next) ':'))
+      (doc-decl-part-end src (doc-decl-next-token src (+ next 1) n) n)
+      end)))
+
+(define (doc-item-search-signature [item : (& item DocItem)])
+  (:cold) : String
+  (match item
+    [(Item kind _ _ signature _)
+      (match kind
+        [(Extern) (string.copy signature)]
+        [(GeneratedImport) (string.copy signature)]
+        [_
+          (str_cat.str-cat
+            (string.substring
+              signature
+              0
+              (doc-search-signature-end signature kind))
+            ")")])]))
 
 (define (doc-source-line-at [src : (& src str)] [offset : i64])
   (:cold) : i64

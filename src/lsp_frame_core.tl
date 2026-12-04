@@ -8,7 +8,7 @@
 ;; diagnostics for full-document open/change notifications.
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
-(import stdlib.str_cat_runtime as str_cat)
+(import stdlib.str_cat_runtime as cat)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.arena)
@@ -25,7 +25,7 @@
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_check_core)
 (import compiler_expand_query as expand)
-(import compiler_semantic_index)
+(import compiler_semantic_index as sem)
 (import doc_extract)
 (import compiler_ast_types as ast)
 (import compiler_ctfe as ctfe)
@@ -38,9 +38,9 @@
 (import lint_core as lint)
 (import lint_driver_core)
 (import package_source_core)
-(import lsp_vector_families)
-(import (vector.vector lsp_vector_families.LspDeclEntry core) as lsp_decl_vec)
-(import (vector.vector lsp_vector_families.LspDocument core) as lsp_document_vec)
+(import lsp_vector_families as lvf)
+(import (vector.vector lvf.LspDeclEntry core) as lsp_decl_vec)
+(import (vector.vector lvf.LspDocument core) as lsp_document_vec)
 (import stdlib.string)
 (import source_text_core as source_text)
 (import token)
@@ -50,6 +50,18 @@
   `(unsafe
     (ptr-read (ptr-addr-of ,place))))
 
+(defmacro (lsp-str3 [args : String ...]) : String
+  `(cat.str-cat ,@args))
+
+(defmacro (lsp-str4 [args : String ...]) : String
+  `(cat.str-cat ,@args))
+
+(defmacro (lsp-str5 [args : String ...]) : String
+  `(cat.str-cat ,@args))
+
+(defmacro (lsp-str7 [args : String ...]) : String
+  `(cat.str-cat ,@args))
+
 (define (lsp-read-file-text-or [path : (& source str)] [fallback : String])
   (:cold) : String
   (byte_buf.to-string (io.read-file-or path (byte_buf.from-string fallback))))
@@ -57,38 +69,6 @@
 (define (lsp-write-file-text [path : String] [contents : String])
   (:cold) : unit
   (io.write-file path (byte_buf.str-as-bytes (& contents))))
-
-(define (lsp-str2 [a : String] [b : String])
-  (:cold) : String
-  (str_cat.str-cat a b ""))
-
-(define (lsp-str3 [a : String] [b : String] [c : String])
-  (:cold) : String
-  (str_cat.str-cat a b c))
-
-(define (lsp-str4 [a : String] [b : String] [c : String] [d : String])
-  (:cold) : String
-  (str_cat.str-cat a b c d))
-
-(define (lsp-str5
-  [a : String]
-  [b : String]
-  [c : String]
-  [d : String]
-  [e : String])
-  (:cold) : String
-  (str_cat.str-cat a b c d e))
-
-(define (lsp-str7
-  [a : String]
-  [b : String]
-  [c : String]
-  [d : String]
-  [e : String]
-  [f : String]
-  [g : String])
-  (:cold) : String
-  (str_cat.str-cat (lsp-str4 a b c d) (lsp-str3 e f g) ""))
 
 (defenum LspFrameRead
   (Ok String)
@@ -154,17 +134,17 @@
   (Err String))
 
 (defenum LspDocumentLookup
-  (Found String String lsp_vector_families.LspDiagnosticUris)
+  (Found String String lvf.LspDiagnosticUris)
   (Missing))
 
 ;; Narrow lookup for providers that must inspect the retained semantic owner.
 ;; Keeping this separate avoids widening the common text-only lookup contract.
 (defenum LspSemanticDocumentLookup
-  (Found lsp_vector_families.LspDocument)
+  (Found lvf.LspDocument)
   (Missing))
 
 (defenum LspDocumentDeclsLookup
-  (Found String String lsp_vector_families.LspDiagnosticUris lsp_decl_vec.Vec)
+  (Found String String lvf.LspDiagnosticUris lsp_decl_vec.Vec)
   (Missing))
 
 (defenum LspDocumentHandleResult
@@ -172,15 +152,15 @@
   (Exit lsp_document_vec.Vec))
 
 (defenum LspHandleResult
-  (Continue lsp_vector_families.LspServerState)
-  (Exit lsp_vector_families.LspServerState))
+  (Continue lvf.LspServerState)
+  (Exit lvf.LspServerState))
 
 ;; Bounded, request-local workspace-symbol candidates. `rank` is 0 for an
 ;; exact match, 1 for a prefix match, and 2 for a substring match. Empty
 ;; queries assign rank 0 to every declaration and use the same tie-breaks.
 (defstruct LspWorkspaceSymbolCandidate
   (rank i64)
-  (row lsp_vector_families.LspWorkspaceDeclRow))
+  (row lvf.LspWorkspaceDeclRow))
 
 (defstruct LspWorkspaceSymbolResults
   (slots (__tl_dyn-array LspWorkspaceSymbolCandidate))
@@ -211,7 +191,7 @@
   (incomplete bool))
 
 (defstruct LspWorkspaceSemanticQuery
-  (slots (__tl_dyn-array lsp_vector_families.LspWorkspaceSemanticFact))
+  (slots (__tl_dyn-array lvf.LspWorkspaceSemanticFact))
   (len i64)
   ;; 0 complete, 1 refreshable, 2 currently incomplete.
   (completeness i64))
@@ -222,9 +202,9 @@
   ;; components can share a canonical declaration while remaining separate
   ;; rename surfaces.
   (surface-name String)
-  (kind compiler_semantic_index.CompilerSemanticSymbolKind)
-  (record-span compiler_semantic_index.CompilerSemanticSpan)
-  (edit-span compiler_semantic_index.CompilerSemanticSpan))
+  (kind sem.CompilerSemanticSymbolKind)
+  (record-span sem.CompilerSemanticSpan)
+  (edit-span sem.CompilerSemanticSpan))
 
 (defenum LspRenameTargetLookup
   (Found LspRenameTarget)
@@ -401,15 +381,13 @@
 ;; One identity-first query shared by definition and hover. Both records are
 ;; immutable values owned by the current document's semantic snapshot.
 (defenum LspSemanticSymbolQuery
-  (Found
-    compiler_semantic_index.CompilerSemanticRecord
-    compiler_semantic_index.CompilerSemanticRecord)
+  (Found sem.CompilerSemanticRecord sem.CompilerSemanticRecord)
   (Missing))
 
 (defstruct LspAnalyzeResult
-  (diagnostic-uris lsp_vector_families.LspDiagnosticUris)
-  (check-cache lsp_vector_families.LspCheckCache)
-  (semantic-index compiler_semantic_index.CompilerSemanticSourceIndex)
+  (diagnostic-uris lvf.LspDiagnosticUris)
+  (check-cache lvf.LspCheckCache)
+  (semantic-index sem.CompilerSemanticSourceIndex)
   (semantic-present bool))
 
 (define (lsp-frame-space? [c : char])
@@ -559,7 +537,7 @@
     lsp-frame-memory-state.owner
     (set!
       lsp-frame-memory-state.stdout
-      (str_cat.str-cat-scoped lsp-frame-memory-state.stdout text))))
+      (cat.str-cat-scoped lsp-frame-memory-state.stdout text))))
 
 (define (lsp-frame-memory-copy-stdout)
   (:cold) : String
@@ -571,7 +549,7 @@
     lsp-frame-memory-state.owner
     (set!
       lsp-frame-memory-state.stderr
-      (str_cat.str-cat-scoped lsp-frame-memory-state.stderr text))))
+      (cat.str-cat-scoped lsp-frame-memory-state.stderr text))))
 
 (define (lsp-frame-memory-read-line)
   (:cold) : io.StdinRead
@@ -623,9 +601,7 @@
     [next : i64 (+ lsp-frame-memory-state.input-offset take)]
     [short : bool (< available count)]
     (set! lsp-frame-memory-state.input-offset next)
-    (if short
-      (set! lsp-frame-memory-state.eof true)
-      unit)
+    (when short (set! lsp-frame-memory-state.eof true))
     (io.StdinRead
       (byte_buf.from-string
         (string.substring lsp-frame-memory-state.input start take))
@@ -722,14 +698,12 @@
 
 (define (lsp-frame-stdout-flush)
   (:cold) : unit
-  (if lsp-frame-memory-state.active
-    unit
-    (io.stdout-flush)))
+  (unless lsp-frame-memory-state.active (io.stdout-flush)))
 
 (define (lsp-frame-write-body [body : String])
   (:cold) : unit
   (lsp-frame-stdout-write
-    (lsp-str5
+    (cat.str-cat
       "Content-Length: "
       (string.int->string (string.string-length body))
       "\r\n\r\n"
@@ -760,55 +734,26 @@
   (:cold) : json.Json
   (JsonArray (box items)))
 
-(define (lsp-json-rpc-member [rest : json.JsonMemberSeq])
-  (:cold) : json.JsonMemberSeq
-  (lsp-json-member "jsonrpc" (JsonString "2.0") rest))
+;; Build a JSON object from alternating key/value operands, in order.
+(defmacro (lsp-json-obj [args : Expr ...]) : Expr
+  (let
+    [index : i64 (comptime.expr-list-length args)]
+    [members : Expr `(json.member-list-empty)]
+    (while (> index 1)
+      (set!
+        members
+        `(json.member-cons
+          ,(comptime.expr-list-nth args (- index 2))
+          ,(comptime.expr-list-nth args (- index 1))
+          ,members))
+      (-= index 2))
+    `(json.JsonObject (box ,members))))
 
-(define (lsp-json-object1 [k : String] [v : json.Json])
-  (:cold) : json.Json
-  (lsp-json-object (lsp-json-member k v (json.member-list-empty))))
+(defmacro (lsp-json-object1 [args : Expr ...]) : Expr
+  `(lsp-json-obj ,@args))
 
-(define (lsp-json-object2
-  [k1 : String]
-  [v1 : json.Json]
-  [k2 : String]
-  [v2 : json.Json])
-  (:cold) : json.Json
-  (lsp-json-object
-    (lsp-json-member k1 v1 (lsp-json-member k2 v2 (json.member-list-empty)))))
-
-(define (lsp-json-object3
-  [k1 : String]
-  [v1 : json.Json]
-  [k2 : String]
-  [v2 : json.Json]
-  [k3 : String]
-  [v3 : json.Json])
-  (:cold) : json.Json
-  (lsp-json-object
-    (lsp-json-member
-      k1
-      v1
-      (lsp-json-member k2 v2 (lsp-json-member k3 v3 (json.member-list-empty))))))
-
-(define (lsp-json-object4
-  [k1 : String]
-  [v1 : json.Json]
-  [k2 : String]
-  [v2 : json.Json]
-  [k3 : String]
-  [v3 : json.Json]
-  [k4 : String]
-  [v4 : json.Json])
-  (:cold) : json.Json
-  (lsp-json-object
-    (lsp-json-member
-      k1
-      v1
-      (lsp-json-member
-        k2
-        v2
-        (lsp-json-member k3 v3 (lsp-json-member k4 v4 (json.member-list-empty)))))))
+(defmacro (lsp-json-object2 [args : Expr ...]) : Expr
+  `(lsp-json-obj ,@args))
 
 (define (lsp-json-field-ref [value : (& value json.Json)] [key : (& key str)])
   (:cold) : (LspJsonFieldRef value)
@@ -836,7 +781,7 @@
       [(JsonMissing) Missing])))
 
 (define (lsp-json-string-field-default
-  [value : json.Json]
+  [value : (& json.Json)]
   [key : String]
   [fallback : String])
   (:cold) : String
@@ -895,18 +840,14 @@
   (:cold) : bool
   (let
     [i : i64 0]
-    [n : i64 (json.list-count (owned_view.compiler-owned-shared-view items))]
+    [n : i64 (json.list-count-ref (& items))]
     [found : bool false]
     (while (and (< i n) (not found))
-      (match (json.list-get-index
-        (owned_view.compiler-owned-shared-view items)
-        i)
+      (match (json.list-get-index-owned (& items) i)
         [(JsonFound entry)
           (match entry
             [(JsonString name)
-              (if (string.eq name "utf-8")
-                (set! found true)
-                unit)]
+              (when (string.eq name "utf-8") (set! found true))]
             [_ unit])]
         [(JsonMissing) unit])
       (+= i 1))
@@ -914,31 +855,26 @@
 
 ;; LSP 3.17 defaults to UTF-16. TypeLisp also supports UTF-8 positions and
 ;; selects them whenever the client explicitly offers that encoding.
-(define (lsp-initialize-position-encoding-utf8? [message : json.Json])
+(define (lsp-initialize-position-encoding-utf8? [message : (& json.Json)])
   (:cold) : bool
-  (let
-    [params-key : String "params"]
-    [capabilities-key : String "capabilities"]
-    [general-key : String "general"]
-    [encodings-key : String "positionEncodings"]
-    (match (json.object-get message (& params-key))
-      [(JsonFound params)
-        (match (json.object-get params (& capabilities-key))
-          [(JsonFound capabilities)
-            (match (json.object-get capabilities (& general-key))
-              [(JsonFound general)
-                (match (json.object-get general (& encodings-key))
-                  [(JsonFound encodings)
-                    (match encodings
-                      [(JsonArray items)
-                        (if (lsp-position-encodings-offer-utf8? (deref items))
-                          true
-                          false)]
-                      [_ false])]
-                  [(JsonMissing) false])]
-              [(JsonMissing) false])]
-          [(JsonMissing) false])]
-      [(JsonMissing) false])))
+  (match (json.object-get-value-owned-ref message "params")
+    [(JsonFound params)
+      (match (json.object-get params "capabilities")
+        [(JsonFound capabilities)
+          (match (json.object-get capabilities "general")
+            [(JsonFound general)
+              (match (json.object-get general "positionEncodings")
+                [(JsonFound encodings)
+                  (match encodings
+                    [(JsonArray items)
+                      (if (lsp-position-encodings-offer-utf8? (deref items))
+                        true
+                        false)]
+                    [_ false])]
+                [(JsonMissing) false])]
+            [(JsonMissing) false])]
+        [(JsonMissing) false])]
+    [(JsonMissing) false]))
 
 (define (lsp-compiler-options-equal?
   [left : (& cli_option.CliCompileOptions)]
@@ -965,11 +901,7 @@
     [out : cli_option.CliCompileOptions
       (cli_option.clone-cli-compile-options previous)]
     [error : String ""]
-    [target-key : String "target"]
-    [cfg-key : String "cfg"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view options)
-      (& target-key))
+    (match (json.object-get-value-owned-ref (& options) "target")
       [(JsonMissing) unit]
       [(JsonFound target-value)
         (match target-value
@@ -978,7 +910,7 @@
               [(Ok parsed-target)
                 (set! out.target parsed-target)
                 (set! out.has-target true)]
-              [(Err message) (set! error (str_cat.str-cat "lsp: " message))])]
+              [(Err message) (set! error (cat.str-cat "lsp: " message))])]
           [_ (set! error "lsp: initializationOptions.target must be a string")])])
     (when
       (= (string.string-length (& error)) 0)
@@ -991,7 +923,7 @@
                 [(Ok profile)
                   (set! out.profile profile)
                   (set! out.has-profile true)]
-                [(Err message) (set! error (str_cat.str-cat "lsp: " message))])]
+                [(Err message) (set! error (cat.str-cat "lsp: " message))])]
             [_ (set! error "lsp: compiler profile must be a string")])]))
     (when
       (= (string.string-length (& error)) 0)
@@ -1003,8 +935,9 @@
               (set! out.debug debug)
               (set! out.has-debug true)]
             [_ (set! error "lsp: compiler debug must be a boolean")])]))
-    (if (= (string.string-length error) 0)
-      (match (json.object-get options (& cfg-key))
+    (when
+      (= (string.string-length error) 0)
+      (match (json.object-get options "cfg")
         [(JsonMissing) unit]
         [(JsonFound cfg-value)
           (match cfg-value
@@ -1028,8 +961,7 @@
                         error
                         "lsp: initializationOptions.cfg must contain strings")])
                   (+= index 1)))]
-            [_ (set! error "lsp: initializationOptions.cfg must be an array")])])
-      unit)
+            [_ (set! error "lsp: initializationOptions.cfg must be an array")])]))
     (if (= (string.string-length error) 0)
       (Ok out)
       (Err error))))
@@ -1037,25 +969,20 @@
 (define (lsp-read-typelisp-options
   [options : json.Json]
   [previous : (& cli_option.CliCompileOptions)]) : LspInitializeLanguageConfig
-  (match (json.object-get
-    (owned_view.compiler-owned-shared-view options)
-    "typelisp")
+  (match (json.object-get-value-owned-ref (& options) "typelisp")
     [(JsonFound nested) (lsp-read-compiler-options nested previous)]
     [(JsonMissing) (lsp-read-compiler-options options previous)]))
 
 (define (lsp-initialize-language-config
-  [message : json.Json]
+  [message : (& json.Json)]
   [defaults : (& cli_option.CliCompileOptions)])
   (:cold) : LspInitializeLanguageConfig
-  (let
-    [params-key : String "params"]
-    [options-key : String "initializationOptions"]
-    (match (json.object-get message (& params-key))
-      [(JsonMissing) (Ok (cli_option.clone-cli-compile-options defaults))]
-      [(JsonFound params)
-        (match (json.object-get params (& options-key))
-          [(JsonMissing) (Ok (cli_option.clone-cli-compile-options defaults))]
-          [(JsonFound options) (lsp-read-typelisp-options options defaults)])])))
+  (match (json.object-get-value-owned-ref message "params")
+    [(JsonMissing) (Ok (cli_option.clone-cli-compile-options defaults))]
+    [(JsonFound params)
+      (match (json.object-get params "initializationOptions")
+        [(JsonMissing) (Ok (cli_option.clone-cli-compile-options defaults))]
+        [(JsonFound options) (lsp-read-typelisp-options options defaults)])]))
 
 (define (lsp-write-json [value : json.Json])
   (:cold) : unit
@@ -1064,29 +991,30 @@
 (define (lsp-write-response [id : json.Json] [result : json.Json])
   (:cold) : unit
   (lsp-write-json
-    (lsp-json-object
-      (lsp-json-rpc-member
-        (lsp-json-member
-          "id"
-          id
-          (lsp-json-member "result" result (json.member-list-empty)))))))
+    (lsp-json-obj "jsonrpc" (JsonString "2.0") "id" id "result" result)))
 
-(define (lsp-write-error [id : json.Json] [code : i64] [message : String])
+(define (lsp-write-error [id : json.Json] [code : i64] [message : (& str)])
   (:cold) : unit
   (lsp-write-json
-    (lsp-json-object
-      (lsp-json-rpc-member
-        (lsp-json-member
-          "id"
-          id
-          (lsp-json-member
-            "error"
-            (lsp-json-object2
-              "code"
-              (lsp-json-number code)
-              "message"
-              (JsonString message))
-            (json.member-list-empty)))))))
+    (lsp-json-obj
+      "jsonrpc"
+      (JsonString "2.0")
+      "id"
+      id
+      "error"
+      (lsp-json-obj
+        "code"
+        (lsp-json-number code)
+        "message"
+        (JsonString (string.copy message))))))
+
+(define (lsp-document-request-error
+  [id : json.Json]
+  [message : String]
+  [docs : lsp_document_vec.Vec])
+  (:cold) : LspDocumentHandleResult
+  (lsp-write-error id -32600 message)
+  (Continue docs))
 
 (define (lsp-write-error-with-data
   [id : json.Json]
@@ -1095,21 +1023,19 @@
   [data : json.Json])
   (:cold) : unit
   (lsp-write-json
-    (lsp-json-object
-      (lsp-json-rpc-member
-        (lsp-json-member
-          "id"
-          id
-          (lsp-json-member
-            "error"
-            (lsp-json-object3
-              "code"
-              (lsp-json-number code)
-              "message"
-              (JsonString message)
-              "data"
-              data)
-            (json.member-list-empty)))))))
+    (lsp-json-obj
+      "jsonrpc"
+      (JsonString "2.0")
+      "id"
+      id
+      "error"
+      (lsp-json-obj
+        "code"
+        (lsp-json-number code)
+        "message"
+        (JsonString message)
+        "data"
+        data))))
 
 (define (lsp-write-error-with-context
   [id : json.Json]
@@ -1118,33 +1044,27 @@
   [context : json.Json])
   (:cold) : unit
   (lsp-write-json
-    (lsp-json-object
-      (lsp-json-rpc-member
-        (lsp-json-member
-          "id"
-          id
-          (lsp-json-member
-            "error"
-            (lsp-json-object
-              (lsp-json-member
-                "code"
-                (lsp-json-number code)
-                (lsp-json-member
-                  "message"
-                  (JsonString (owned_view.compiler-owned-shared-view message))
-                  (lsp-json-member
-                    "data"
-                    (lsp-json-object3
-                      "success"
-                      (JsonBool false)
-                      "error"
-                      (JsonString message)
-                      "context"
-                      context)
-                    (json.member-list-empty)))))
-            (json.member-list-empty)))))))
+    (lsp-json-obj
+      "jsonrpc"
+      (JsonString "2.0")
+      "id"
+      id
+      "error"
+      (lsp-json-obj
+        "code"
+        (lsp-json-number code)
+        "message"
+        (JsonString (string.copy (& message)))
+        "data"
+        (lsp-json-obj
+          "success"
+          (JsonBool false)
+          "error"
+          (JsonString message)
+          "context"
+          context)))))
 
-(define (lsp-write-parse-error [message : String])
+(define (lsp-write-parse-error [message : (& str)])
   (:cold) : unit
   (lsp-write-error JsonNull -32700 message))
 
@@ -1179,9 +1099,9 @@
 
 (define (lsp-semantic-token-provider-capability)
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "legend"
-    (lsp-json-object2
+    (lsp-json-obj
       "tokenTypes"
       (lsp-semantic-token-legend-types)
       "tokenModifiers"
@@ -1191,146 +1111,102 @@
 
 (define (lsp-initialize-result)
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "capabilities"
-    (lsp-json-object
-      (lsp-json-member
-        "positionEncoding"
-        (JsonString (lsp-position-encoding-name))
-        (lsp-json-member
-          "textDocumentSync"
-          (lsp-json-object2
-            "openClose"
-            (JsonBool true)
-            "change"
-            (lsp-json-number 1))
-          (lsp-json-member
-            "definitionProvider"
-            (JsonBool true)
-            (lsp-json-member
-              "referencesProvider"
-              (JsonBool true)
-              (lsp-json-member
-                "renameProvider"
-                (lsp-json-object1 "prepareProvider" (JsonBool true))
-                (lsp-json-member
-                  "documentSymbolProvider"
-                  (JsonBool true)
-                  (lsp-json-member
-                    "documentHighlightProvider"
-                    (JsonBool true)
-                    (lsp-json-member
-                      "completionProvider"
-                      (lsp-json-object1 "resolveProvider" (JsonBool false))
-                      (lsp-json-member
-                        "signatureHelpProvider"
-                        (lsp-json-object2
-                          "triggerCharacters"
-                          (lsp-json-array
-                            (lsp-json-list-cons
-                              (JsonString " ")
-                              (json.list-empty)))
-                          "retriggerCharacters"
-                          (lsp-json-array
-                            (lsp-json-list-cons
-                              (JsonString ")")
-                              (json.list-empty))))
-                        (lsp-json-member
-                          "codeActionProvider"
-                          (lsp-json-object1
-                            "codeActionKinds"
-                            (lsp-json-array
-                              (lsp-json-list-cons
-                                (JsonString "quickfix")
-                                (json.list-empty))))
-                          (lsp-json-member
-                            "inlayHintProvider"
-                            (JsonBool true)
-                            (lsp-json-member
-                              "documentFormattingProvider"
-                              (JsonBool true)
-                              (lsp-json-member
-                                "hoverProvider"
-                                (JsonBool true)
-                                (lsp-json-member
-                                  "documentLinkProvider"
-                                  (lsp-json-object1
-                                    "resolveProvider"
-                                    (JsonBool false))
-                                  (lsp-json-member
-                                    "foldingRangeProvider"
-                                    (JsonBool true)
-                                    (lsp-json-member
-                                      "semanticTokensProvider"
-                                      (lsp-semantic-token-provider-capability)
-                                      (lsp-json-member
-                                        "workspaceSymbolProvider"
-                                        (JsonBool true)
-                                        (lsp-json-member
-                                          "workspace"
-                                          (lsp-json-object1
-                                            "workspaceFolders"
-                                            (lsp-json-object2
-                                              "supported"
-                                              (JsonBool true)
-                                              "changeNotifications"
-                                              (JsonBool true)))
-                                          (json.member-list-empty))))))))))))))))))))
+    (lsp-json-obj
+      "positionEncoding"
+      (JsonString (lsp-position-encoding-name))
+      "textDocumentSync"
+      (lsp-json-obj "openClose" (JsonBool true) "change" (lsp-json-number 1))
+      "definitionProvider"
+      (JsonBool true)
+      "referencesProvider"
+      (JsonBool true)
+      "renameProvider"
+      (lsp-json-obj "prepareProvider" (JsonBool true))
+      "documentSymbolProvider"
+      (JsonBool true)
+      "documentHighlightProvider"
+      (JsonBool true)
+      "completionProvider"
+      (lsp-json-obj "resolveProvider" (JsonBool false))
+      "signatureHelpProvider"
+      (lsp-json-obj
+        "triggerCharacters"
+        (lsp-json-array (lsp-json-list-cons (JsonString " ") (json.list-empty)))
+        "retriggerCharacters"
+        (lsp-json-array (lsp-json-list-cons (JsonString ")") (json.list-empty))))
+      "codeActionProvider"
+      (lsp-json-obj
+        "codeActionKinds"
+        (lsp-json-array
+          (lsp-json-list-cons (JsonString "quickfix") (json.list-empty))))
+      "inlayHintProvider"
+      (JsonBool true)
+      "documentFormattingProvider"
+      (JsonBool true)
+      "hoverProvider"
+      (JsonBool true)
+      "documentLinkProvider"
+      (lsp-json-obj "resolveProvider" (JsonBool false))
+      "foldingRangeProvider"
+      (JsonBool true)
+      "semanticTokensProvider"
+      (lsp-semantic-token-provider-capability)
+      "workspaceSymbolProvider"
+      (JsonBool true)
+      "workspace"
+      (lsp-json-obj
+        "workspaceFolders"
+        (lsp-json-obj
+          "supported"
+          (JsonBool true)
+          "changeNotifications"
+          (JsonBool true))))
     "serverInfo"
-    (lsp-json-object2
+    (lsp-json-obj
       "name"
       (JsonString "typelisp")
       "version"
       (JsonString "selfhost"))))
 
 (define (lsp-diagnostic-uris-empty)
-  (:cold) : lsp_vector_families.LspDiagnosticUris
-  (lsp_vector_families.LspDiagnosticUris (__tl_make-array String 0) 0))
+  (:cold) : lvf.LspDiagnosticUris
+  (lvf.LspDiagnosticUris (__tl_make-array String 0) 0))
 
-(define (lsp-diagnostic-uris-len
-  [uris : (& uris lsp_vector_families.LspDiagnosticUris)])
+(define (lsp-diagnostic-uris-len [uris : (& uris lvf.LspDiagnosticUris)])
   (:cold) : i64
   uris.len)
 
 (define (lsp-diagnostic-uris-get
-  [uris : lsp_vector_families.LspDiagnosticUris]
+  [uris : (& lvf.LspDiagnosticUris)]
   [index : i64])
   (:cold) : String
   (owned_view.compiler-owned-element-view uris.slots index))
 
 (define (lsp-diagnostic-uris-contains-from?
-  [uris : lsp_vector_families.LspDiagnosticUris]
-  [uri : String])
+  [uris : (& lvf.LspDiagnosticUris)]
+  [uri : (& str)])
   (:cold) : bool
   (for [index (iterator.range 0 (lsp-diagnostic-uris-len uris))]
-    (when
-      (string.eq
-        (lsp-diagnostic-uris-get
-          (owned_view.compiler-owned-shared-view uris)
-          index)
-        uri)
-      (return true)))
+    (when (string.eq (lsp-diagnostic-uris-get uris index) uri) (return true)))
   false)
 
 (define (lsp-diagnostic-uris-contains?
-  [uris : lsp_vector_families.LspDiagnosticUris]
-  [uri : String])
+  [uris : (& lvf.LspDiagnosticUris)]
+  [uri : (& str)])
   (:cold) : bool
   (lsp-diagnostic-uris-contains-from? uris uri))
 
-(define (lsp-diagnostic-uris-add
-  [uris : lsp_vector_families.LspDiagnosticUris]
-  [uri : String])
-  (:cold) : lsp_vector_families.LspDiagnosticUris
-  (if (lsp-diagnostic-uris-contains?
-    (owned_view.compiler-owned-shared-view uris)
-    (owned_view.compiler-owned-shared-view uri))
+(define (lsp-diagnostic-uris-add [uris : lvf.LspDiagnosticUris] [uri : String])
+  (:cold) : lvf.LspDiagnosticUris
+  (if (lsp-diagnostic-uris-contains? uris uri)
     uris
     (let
       [n : i64 (lsp-diagnostic-uris-len uris)]
       [slots : (__tl_dyn-array String) uris.slots]
-      (if (< n (array-length slots))
-        unit
+      (unless
+        (< n (array-length slots))
         (let
           [old-cap : i64 (array-length slots)]
           [new-cap : i64
@@ -1344,43 +1220,39 @@
               (owned_view.compiler-owned-element-view slots index)))
           (set! slots bigger)))
       (set! (array-ref slots n) uri)
-      (lsp_vector_families.LspDiagnosticUris slots (+ n 1)))))
+      (lvf.LspDiagnosticUris slots (+ n 1)))))
 
 (define (lsp-semantic-snapshot-empty)
-  (:cold) : lsp_vector_families.LspSemanticSnapshot
-  (lsp_vector_families.LspSemanticSnapshot
-    (compiler_semantic_index.compiler-semantic-source-index-empty)
+  (:cold) : lvf.LspSemanticSnapshot
+  (lvf.LspSemanticSnapshot
+    (sem.compiler-semantic-source-index-empty)
     -1
     ""
     ""
     false))
 
 (define (lsp-semantic-snapshot-release!
-  [snapshot : (&mut snapshot lsp_vector_families.LspSemanticSnapshot)])
+  [snapshot : (&mut snapshot lvf.LspSemanticSnapshot)])
   (:cold) : unit
   (when
     snapshot.present
-    (compiler_semantic_index.compiler-semantic-source-index-release!
-      (&mut snapshot.index))
+    (sem.compiler-semantic-source-index-release! (&mut snapshot.index))
     (set! snapshot.version -1)
     (set! snapshot.source-path "")
     (set! snapshot.source-text "")
     (set! snapshot.present false)))
 
-(define (lsp-document-semantic-snapshot-status
-  [doc : (& doc lsp_vector_families.LspDocument)])
+(define (lsp-document-semantic-snapshot-status [doc : (& doc lvf.LspDocument)])
   (:cold) : LspSemanticSnapshotStatus
   (let
-    [snapshot : lsp_vector_families.LspSemanticSnapshot doc.semantic]
+    [snapshot : lvf.LspSemanticSnapshot doc.semantic]
     (if (not snapshot.present)
       Missing
       (let
-        [index : compiler_semantic_index.CompilerSemanticSourceIndex
-          snapshot.index]
+        [index : sem.CompilerSemanticSourceIndex snapshot.index]
         [version : i64 snapshot.version]
         [complete : bool
-          (compiler_semantic_index.compiler-semantic-source-index-complete?
-            (& index))]
+          (sem.compiler-semantic-source-index-complete? (& index))]
         [current : bool
           (and
             (= version doc.version)
@@ -1391,22 +1263,22 @@
           (Stale version complete))))))
 
 (define (lsp-document-semantic-record-at
-  [doc : (& doc lsp_vector_families.LspDocument)]
+  [doc : (& doc lvf.LspDocument)]
   [byte-position : i64])
   (:cold) : i64
   (match (lsp-document-semantic-snapshot-status doc)
     [(Current _ _)
-      (compiler_semantic_index.compiler-semantic-source-index-find-editable-record-at
+      (sem.compiler-semantic-source-index-find-editable-record-at
         (& doc.semantic.index)
         (& doc.path)
         byte-position)]
     [_ -1]))
 
 (define (lsp-semantic-record-exact-span?
-  [record : (& record compiler_semantic_index.CompilerSemanticRecord)])
+  [record : (& record sem.CompilerSemanticRecord)])
   (:cold) : bool
   (let
-    [span : compiler_semantic_index.CompilerSemanticSpan record.span]
+    [span : sem.CompilerSemanticSpan record.span]
     [source-span : ast.AstSourceSpan span.source]
     (and
       (match record.provenance
@@ -1423,49 +1295,45 @@
       (> span.utf16-end-col 0))))
 
 (define (lsp-semantic-record-exact-editable?
-  [record : (& record compiler_semantic_index.CompilerSemanticRecord)])
+  [record : (& record sem.CompilerSemanticRecord)])
   (:cold) : bool
   (and record.editable (lsp-semantic-record-exact-span? record)))
 
 (define (lsp-document-semantic-symbol-query
-  [doc : (& doc lsp_vector_families.LspDocument)]
+  [doc : (& doc lvf.LspDocument)]
   [byte-position : i64])
   (:cold) : LspSemanticSymbolQuery
   (lsp-document-semantic-symbol-query-with-hover doc byte-position false))
 
 (define (lsp-document-semantic-symbol-query-with-hover
-  [doc : (& doc lsp_vector_families.LspDocument)]
+  [doc : (& doc lvf.LspDocument)]
   [byte-position : i64]
   [hover? : bool])
   (:cold) : LspSemanticSymbolQuery
   (match (lsp-document-semantic-snapshot-status doc)
     [(Current _ _)
       (let
-        [index : compiler_semantic_index.CompilerSemanticSourceIndex
-          doc.semantic.index]
+        [index : sem.CompilerSemanticSourceIndex doc.semantic.index]
         [cursor-index : i64
-          (compiler_semantic_index.compiler-semantic-source-index-find-editable-record-at
+          (sem.compiler-semantic-source-index-find-editable-record-at
             (& index)
             (& doc.path)
             byte-position)]
-        [cursor-record : compiler_semantic_index.CompilerSemanticRecord
-          (compiler_semantic_index.compiler-semantic-source-index-get
-            (& index)
-            cursor-index)]
+        [cursor-record : sem.CompilerSemanticRecord
+          (sem.compiler-semantic-source-index-get (& index) cursor-index)]
         [definition-index : i64
           (if (< cursor-index 0)
             -1
-            (compiler_semantic_index.compiler-semantic-source-index-find-symbol-role
+            (sem.compiler-semantic-source-index-find-symbol-role
               (& index)
               cursor-record.symbol
               Definition))]
         (if (or (< cursor-index 0) (< definition-index 0))
           Missing
           (let
-            [cursor : compiler_semantic_index.CompilerSemanticRecord
-              cursor-record]
-            [definition : compiler_semantic_index.CompilerSemanticRecord
-              (compiler_semantic_index.compiler-semantic-source-index-get
+            [cursor : sem.CompilerSemanticRecord cursor-record]
+            [definition : sem.CompilerSemanticRecord
+              (sem.compiler-semantic-source-index-get
                 (& index)
                 definition-index)]
             (if (and
@@ -1478,27 +1346,13 @@
                     (lsp-semantic-record-exact-span? (& definition))
                     (not
                       (string.eq
-                        (compiler_semantic_index.compiler-semantic-representation-signature
+                        (sem.compiler-semantic-representation-signature
                           (& index)
                           (& definition))
                         ""))))))
               (Found cursor definition)
               Missing))))]
     [_ Missing]))
-
-(define (lsp-document-fallback)
-  (:cold) : lsp_vector_families.LspDocument
-  (lsp_vector_families.LspDocument
-    ""
-    ""
-    ""
-    -1
-    (lsp-diagnostic-uris-empty)
-    (lsp_decl_vec.new)
-    false
-    ""
-    LspCheckCacheInvalid
-    (lsp-semantic-snapshot-empty)))
 
 (define lsp-document-cache-arena : i64
   0)
@@ -1516,10 +1370,8 @@
       (if done
         (set! i (lsp_document_vec.len docs))
         (let
-          [view : (& docs (Slice lsp_vector_families.LspDocument))
-            (lsp_document_vec.view docs)]
-          [doc : (& docs lsp_vector_families.LspDocument)
-            (& (array-ref view i))]
+          [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
+          [doc : (& docs lvf.LspDocument) (& (array-ref view i))]
           (if (string.eq (& doc.uri) uri)
             (begin
               (set! found i)
@@ -1540,12 +1392,12 @@
   [path : String]
   [text : String]
   [version : i64]
-  [diagnostic-uris : lsp_vector_families.LspDiagnosticUris])
+  [diagnostic-uris : lvf.LspDiagnosticUris])
   (:cold) : lsp_document_vec.Vec
   (let
     [docs : lsp_document_vec.Vec docs]
     [index : i64 (lsp-documents-find-index docs uri)]
-    [cached-diagnostic-uris : lsp_vector_families.LspDiagnosticUris
+    [cached-diagnostic-uris : lvf.LspDiagnosticUris
       (lsp-cache-diagnostic-uris-copy diagnostic-uris)]
     (if (>= index 0)
       (let
@@ -1566,8 +1418,8 @@
           (set! (array-ref docs.slots index).check-cache LspCheckCacheInvalid))
         docs)
       (let
-        [doc : lsp_vector_families.LspDocument
-          (lsp_vector_families.LspDocument
+        [doc : lvf.LspDocument
+          (lvf.LspDocument
             uri
             path
             text
@@ -1588,14 +1440,14 @@
   [uri : String]
   [path : String]
   [text : String]
-  [diagnostic-uris : lsp_vector_families.LspDiagnosticUris])
+  [diagnostic-uris : lvf.LspDiagnosticUris])
   (:cold) : lsp_document_vec.Vec
   (lsp-documents-set-versioned docs uri path text -1 diagnostic-uris))
 
 (define (lsp-documents-set-check-cache!
   [docs : (&mut docs lsp_document_vec.Vec)]
   [uri : (& uri str)]
-  [check-cache : lsp_vector_families.LspCheckCache])
+  [check-cache : lvf.LspCheckCache])
   (:cold) : unit
   (let
     [index : i64 0]
@@ -1604,14 +1456,14 @@
       (if (string.eq (& (array-ref docs.slots index).uri) uri)
         (set! found index)
         (+= index 1)))
-    (if (>= found 0)
-      (set! (array-ref docs.slots found).check-cache check-cache)
-      unit)))
+    (when
+      (>= found 0)
+      (set! (array-ref docs.slots found).check-cache check-cache))))
 
 (define (lsp-documents-set-check-cache
   [docs : lsp_document_vec.Vec]
   [uri : (& uri str)]
-  [check-cache : lsp_vector_families.LspCheckCache])
+  [check-cache : lvf.LspCheckCache])
   (:cold) : lsp_document_vec.Vec
   (let
     [docs : lsp_document_vec.Vec docs]
@@ -1622,20 +1474,19 @@
   [docs : lsp_document_vec.Vec]
   [uri : (& uri str)]
   [version : i64]
-  [semantic-index : compiler_semantic_index.CompilerSemanticSourceIndex])
+  [semantic-index : sem.CompilerSemanticSourceIndex])
   (:cold) : lsp_document_vec.Vec
   (let
     [docs : lsp_document_vec.Vec docs]
-    [semantic-index : compiler_semantic_index.CompilerSemanticSourceIndex
-      semantic-index]
+    [semantic-index : sem.CompilerSemanticSourceIndex semantic-index]
     [index : i64 (lsp-documents-find-index docs uri)]
     (if (>= index 0)
       (let
-        [snapshot : lsp_vector_families.LspSemanticSnapshot
+        [snapshot : lvf.LspSemanticSnapshot
           (in-arena
             (unsafe
               (arena.from-raw-handle semantic-index.owner-arena))
-            (lsp_vector_families.LspSemanticSnapshot
+            (lvf.LspSemanticSnapshot
               semantic-index
               version
               (string.copy (& (array-ref docs.slots index).path))
@@ -1647,18 +1498,17 @@
         (set! (array-ref docs.slots index).outline "")
         docs)
       (begin
-        (compiler_semantic_index.compiler-semantic-source-index-release!
-          (&mut semantic-index))
+        (sem.compiler-semantic-source-index-release! (&mut semantic-index))
         docs))))
 
 (define (lsp-documents-release-index!
   [docs : (&mut docs lsp_document_vec.Vec)]
   [index : i64])
   (:cold) : unit
-  (if (and (>= index 0) (< index (lsp_document_vec.len (& docs))))
+  (when
+    (and (>= index 0) (< index (lsp_document_vec.len (& docs))))
     (lsp-semantic-snapshot-release!
-      (&mut (array-ref docs.slots index).semantic))
-    unit))
+      (&mut (array-ref docs.slots index).semantic))))
 
 (define (lsp-documents-release-all! [docs : (&mut docs lsp_document_vec.Vec)])
   (:cold) : unit
@@ -1691,7 +1541,7 @@
       (begin
         (lsp-documents-release-index! (&mut docs) index)
         (lsp-documents-shift-left! (&mut docs) index)
-        (lsp_vector_families.lsp-documents-drop-last! (&mut docs))
+        (lvf.lsp-documents-drop-last! (&mut docs))
         docs)
       docs)))
 
@@ -1709,10 +1559,8 @@
     [index : i64 (lsp-documents-find-index docs uri)]
     (if (>= index 0)
       (let
-        [view : (& docs (Slice lsp_vector_families.LspDocument))
-          (lsp_document_vec.view docs)]
-        [doc : (& docs lsp_vector_families.LspDocument)
-          (& (array-ref view index))]
+        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
+        [doc : (& docs lvf.LspDocument) (& (array-ref view index))]
         (Found
           (string.copy (& doc.path))
           (string.copy (& doc.text))
@@ -1720,7 +1568,7 @@
       Missing)))
 
 (define (lsp-document-install-disk-text!
-  [doc : (&mut lsp_vector_families.LspDocument)]
+  [doc : (&mut lvf.LspDocument)]
   [text : (& str)])
   (:cold) : unit
   (lsp-semantic-snapshot-release! (&mut doc.semantic))
@@ -1731,8 +1579,7 @@
   (set! doc.check-cache LspCheckCacheInvalid)
   (set! doc.semantic (lsp-semantic-snapshot-empty)))
 
-(define (lsp-document-refresh-disk-text!
-  [doc : (&mut lsp_vector_families.LspDocument)])
+(define (lsp-document-refresh-disk-text! [doc : (&mut lvf.LspDocument)])
   (:cold) : bool
   (when (or (>= doc.version 0) (string.eq (& doc.path) "")) (return true))
   (match (io.try-read-file (& doc.path))
@@ -1753,7 +1600,7 @@
 (define (lsp-document-refresh-from-disk
   [docs : lsp_document_vec.Vec]
   [index : i64])
-  (:cold) : lsp_vector_families.LspDocument
+  (:cold) : lvf.LspDocument
   (lsp-document-refresh-disk-text! (&mut (array-ref docs.slots index)))
   (lsp-document-copy (& (array-ref docs.slots index))))
 
@@ -1765,49 +1612,37 @@
     [index : i64 (lsp-documents-find-index docs uri)]
     (if (>= index 0)
       (let
-        [doc : lsp_vector_families.LspDocument
-          (lsp-document-refresh-from-disk docs index)]
+        [doc : lvf.LspDocument (lsp-document-refresh-from-disk docs index)]
         (Found doc.path doc.text doc.diagnostic-uris))
       Missing)))
 
 (define (lsp-workspace-root-fallback)
-  (:cold) : lsp_vector_families.LspWorkspaceRoot
-  (lsp_vector_families.LspWorkspaceRoot "" ""))
+  (:cold) : lvf.LspWorkspaceRoot
+  (lvf.LspWorkspaceRoot "" ""))
 
 (define (lsp-workspace-source-fallback)
-  (:cold) : lsp_vector_families.LspWorkspaceSource
-  (lsp_vector_families.LspWorkspaceSource
-    ""
-    ""
-    ""
-    ""
-    ""
-    false
-    false
-    (lsp_decl_vec.new)))
+  (:cold) : lvf.LspWorkspaceSource
+  (lvf.LspWorkspaceSource "" "" "" "" "" false false (lsp_decl_vec.new)))
 
 (define (lsp-workspace-roots-new)
-  (:cold) : lsp_vector_families.LspWorkspaceRoots
-  (lsp_vector_families.LspWorkspaceRoots
-    (__tl_make-array lsp_vector_families.LspWorkspaceRoot 0)
-    0))
+  (:cold) : lvf.LspWorkspaceRoots
+  (lvf.LspWorkspaceRoots (__tl_make-array lvf.LspWorkspaceRoot 0) 0))
 
-(define (lsp-workspace-roots-len
-  [roots : (& roots lsp_vector_families.LspWorkspaceRoots)])
+(define (lsp-workspace-roots-len [roots : (& roots lvf.LspWorkspaceRoots)])
   (:cold) : i64
   roots.len)
 
 (define (lsp-workspace-roots-get
-  [roots : (& roots lsp_vector_families.LspWorkspaceRoots)]
+  [roots : (& roots lvf.LspWorkspaceRoots)]
   [index : i64])
-  (:cold) : lsp_vector_families.LspWorkspaceRoot
+  (:cold) : lvf.LspWorkspaceRoot
   (if (and (>= index 0) (< index roots.len))
     (owned_view.compiler-owned-element-view (& roots.slots) index)
     (lsp-workspace-root-fallback)))
 
 (define (lsp-workspace-roots-copy-range!
-  [dst : (&mut dst (__tl_dyn-array lsp_vector_families.LspWorkspaceRoot))]
-  [src : (& src (__tl_dyn-array lsp_vector_families.LspWorkspaceRoot))]
+  [dst : (&mut dst (__tl_dyn-array lvf.LspWorkspaceRoot))]
+  [src : (& src (__tl_dyn-array lvf.LspWorkspaceRoot))]
   [count : i64])
   (:cold) : unit
   (for [index (iterator.range 0 count)]
@@ -1815,8 +1650,7 @@
       (array-ref dst index)
       (owned_view.compiler-owned-element-view src index))))
 
-(define (lsp-workspace-roots-grow!
-  [roots : (&mut roots lsp_vector_families.LspWorkspaceRoots)])
+(define (lsp-workspace-roots-grow! [roots : (&mut roots lvf.LspWorkspaceRoots)])
   (:cold) : unit
   (let
     [old-cap : i64 (array-length roots.slots)]
@@ -1824,24 +1658,24 @@
       (if (< old-cap 4)
         4
         (* old-cap 2))]
-    [bigger : (__tl_dyn-array lsp_vector_families.LspWorkspaceRoot)
-      (__tl_make-array lsp_vector_families.LspWorkspaceRoot new-cap)]
+    [bigger : (__tl_dyn-array lvf.LspWorkspaceRoot)
+      (__tl_make-array lvf.LspWorkspaceRoot new-cap)]
     (lsp-workspace-roots-copy-range! (&mut bigger) (& roots.slots) roots.len)
     (set! roots.slots bigger)))
 
 (define (lsp-workspace-roots-push!
-  [roots : (&mut roots lsp_vector_families.LspWorkspaceRoots)]
-  [root : lsp_vector_families.LspWorkspaceRoot])
+  [roots : (&mut roots lvf.LspWorkspaceRoots)]
+  [root : lvf.LspWorkspaceRoot])
   (:cold) : unit
-  (if (>= roots.len (array-length roots.slots))
-    (lsp-workspace-roots-grow! roots)
-    unit)
+  (when
+    (>= roots.len (array-length roots.slots))
+    (lsp-workspace-roots-grow! roots))
   (set! (array-ref roots.slots roots.len) root)
   (+= roots.len 1))
 
 (define (lsp-workspace-roots-find-uri
-  [roots : (& roots lsp_vector_families.LspWorkspaceRoots)]
-  [uri : String])
+  [roots : (& roots lvf.LspWorkspaceRoots)]
+  [uri : (& str)])
   (:cold) : i64
   (let
     [index : i64 0]
@@ -1853,11 +1687,11 @@
     found))
 
 (define (lsp-workspace-roots-remove-index!
-  [roots : (&mut roots lsp_vector_families.LspWorkspaceRoots)]
+  [roots : (&mut roots lvf.LspWorkspaceRoots)]
   [index : i64])
   (:cold) : unit
-  (if (or (< index 0) (>= index roots.len))
-    unit
+  (unless
+    (or (< index 0) (>= index roots.len))
     (let
       [last : i64 (- roots.len 1)]
       (for [cursor (iterator.range index last)]
@@ -1869,27 +1703,25 @@
       (set! roots.len last))))
 
 (define (lsp-workspace-sources-new)
-  (:cold) : lsp_vector_families.LspWorkspaceSources
-  (lsp_vector_families.LspWorkspaceSources
-    (__tl_make-array lsp_vector_families.LspWorkspaceSource 0)
-    0))
+  (:cold) : lvf.LspWorkspaceSources
+  (lvf.LspWorkspaceSources (__tl_make-array lvf.LspWorkspaceSource 0) 0))
 
 (define (lsp-workspace-sources-len
-  [sources : (& sources lsp_vector_families.LspWorkspaceSources)])
+  [sources : (& sources lvf.LspWorkspaceSources)])
   (:cold) : i64
   sources.len)
 
 (define (lsp-workspace-sources-get
-  [sources : (& sources lsp_vector_families.LspWorkspaceSources)]
+  [sources : (& sources lvf.LspWorkspaceSources)]
   [index : i64])
-  (:cold) : lsp_vector_families.LspWorkspaceSource
+  (:cold) : lvf.LspWorkspaceSource
   (if (and (>= index 0) (< index sources.len))
     (owned_view.compiler-owned-element-view (& sources.slots) index)
     (lsp-workspace-source-fallback)))
 
 (define (lsp-workspace-sources-copy-range!
-  [dst : (&mut dst (__tl_dyn-array lsp_vector_families.LspWorkspaceSource))]
-  [src : (& src (__tl_dyn-array lsp_vector_families.LspWorkspaceSource))]
+  [dst : (&mut dst (__tl_dyn-array lvf.LspWorkspaceSource))]
+  [src : (& src (__tl_dyn-array lvf.LspWorkspaceSource))]
   [count : i64])
   (:cold) : unit
   (for [index (iterator.range 0 count)]
@@ -1898,7 +1730,7 @@
       (owned_view.compiler-owned-element-view src index))))
 
 (define (lsp-workspace-sources-grow!
-  [sources : (&mut sources lsp_vector_families.LspWorkspaceSources)])
+  [sources : (&mut sources lvf.LspWorkspaceSources)])
   (:cold) : unit
   (let
     [old-cap : i64 (array-length sources.slots)]
@@ -1906,8 +1738,8 @@
       (if (< old-cap 8)
         8
         (* old-cap 2))]
-    [bigger : (__tl_dyn-array lsp_vector_families.LspWorkspaceSource)
-      (__tl_make-array lsp_vector_families.LspWorkspaceSource new-cap)]
+    [bigger : (__tl_dyn-array lvf.LspWorkspaceSource)
+      (__tl_make-array lvf.LspWorkspaceSource new-cap)]
     (lsp-workspace-sources-copy-range!
       (&mut bigger)
       (& sources.slots)
@@ -1915,27 +1747,27 @@
     (set! sources.slots bigger)))
 
 (define (lsp-workspace-sources-push!
-  [sources : (&mut sources lsp_vector_families.LspWorkspaceSources)]
-  [source : lsp_vector_families.LspWorkspaceSource])
+  [sources : (&mut sources lvf.LspWorkspaceSources)]
+  [source : lvf.LspWorkspaceSource])
   (:cold) : unit
-  (if (>= sources.len (array-length sources.slots))
-    (lsp-workspace-sources-grow! sources)
-    unit)
+  (when
+    (>= sources.len (array-length sources.slots))
+    (lsp-workspace-sources-grow! sources))
   (set! (array-ref sources.slots sources.len) source)
   (+= sources.len 1))
 
 (define (lsp-workspace-sources-set!
-  [sources : (&mut sources lsp_vector_families.LspWorkspaceSources)]
+  [sources : (&mut sources lvf.LspWorkspaceSources)]
   [index : i64]
-  [source : lsp_vector_families.LspWorkspaceSource])
+  [source : lvf.LspWorkspaceSource])
   (:cold) : unit
-  (if (and (>= index 0) (< index sources.len))
-    (set! (array-ref sources.slots index) source)
-    unit))
+  (when
+    (and (>= index 0) (< index sources.len))
+    (set! (array-ref sources.slots index) source)))
 
 (define (lsp-workspace-sources-find-uri
-  [sources : (& sources lsp_vector_families.LspWorkspaceSources)]
-  [uri : String])
+  [sources : (& sources lvf.LspWorkspaceSources)]
+  [uri : (& str)])
   (:cold) : i64
   (let
     [index : i64 0]
@@ -1949,11 +1781,11 @@
     found))
 
 (define (lsp-workspace-sources-remove-index!
-  [sources : (&mut sources lsp_vector_families.LspWorkspaceSources)]
+  [sources : (&mut sources lvf.LspWorkspaceSources)]
   [index : i64])
   (:cold) : unit
-  (if (or (< index 0) (>= index sources.len))
-    unit
+  (unless
+    (or (< index 0) (>= index sources.len))
     (let
       [last : i64 (- sources.len 1)]
       (for [cursor (iterator.range index last)]
@@ -1974,10 +1806,8 @@
     [found : i64 -1]
     (while (and (< index (lsp_document_vec.len docs)) (< found 0))
       (let
-        [view : (& docs (Slice lsp_vector_families.LspDocument))
-          (lsp_document_vec.view docs)]
-        [doc : (& docs lsp_vector_families.LspDocument)
-          (& (array-ref view index))]
+        [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
+        [doc : (& docs lvf.LspDocument) (& (array-ref view index))]
         (if (string.eq
           (compiler_load.compiler-load-normalize-path (& doc.path))
           normalized)
@@ -2084,7 +1914,7 @@
     (= code 47)
     (= code 58)))
 
-(define (lsp-percent-encode-path [path : String])
+(define (lsp-percent-encode-path [path : (& str)])
   (:cold) : String
   (let
     [n : i64 (string.string-length path)]
@@ -2093,21 +1923,21 @@
       (let
         [code : i64 (cast (string.string-ref path i) : i64)]
         (if (lsp-uri-safe-code? code)
-          (set! out (str_cat.str-cat out (string.substring path i 1) ""))
+          (set! out (cat.str-cat out (string.substring path i 1) ""))
           (set!
             out
-            (lsp-str4
+            (cat.str-cat
               out
               "%"
               (json.hex-digit (/ code 16))
               (json.hex-digit (- code (* (/ code 16) 16))))))))
     out))
 
-(define (lsp-path-to-file-uri [path : String])
+(define (lsp-path-to-file-uri [path : (& str)])
   (:cold) : String
   (if (and (> (string.string-length path) 0) (= (string.string-ref path 0) '/'))
-    (lsp-str2 "file://" (lsp-percent-encode-path path))
-    (lsp-str2 "file:///" (lsp-percent-encode-path path))))
+    (string.concat3-borrowed "file://" (lsp-percent-encode-path path) "")
+    (string.concat3-borrowed "file:///" (lsp-percent-encode-path path) "")))
 
 (define (lsp-resolved-path-to-file-uri [path : (& path str)])
   (:cold) : String
@@ -2121,10 +1951,10 @@
           [joined : String (fs.path-join (& cwd) (& normalized))]
           (fs.path-normalize (& joined)))))))
 
-(define (lsp-normalized-absolute-path [path : String])
+(define (lsp-normalized-absolute-path [path : (& str)])
   (:cold) : String
   (let
-    [normalized : String (fs.path-normalize (& path))]
+    [normalized : String (fs.path-normalize path)]
     (if (fs.path-absolute? (& normalized))
       normalized
       (let
@@ -2133,46 +1963,37 @@
         (fs.path-normalize (& joined))))))
 
 (define (lsp-workspace-root-from-uri [uri : String])
-  (:cold) : lsp_vector_families.LspWorkspaceRootLookup
+  (:cold) : lvf.LspWorkspaceRootLookup
   (match (lsp-file-uri-to-path uri)
     [(Err _) Missing]
     [(Ok path)
       (let
         [normalized : String (lsp-normalized-absolute-path path)]
-        [canonical-uri : String
-          (lsp-path-to-file-uri
-            (owned_view.compiler-owned-shared-view normalized))]
+        [canonical-uri : String (lsp-path-to-file-uri normalized)]
         (Found
-          (lsp_vector_families.LspWorkspaceRoot
+          (lvf.LspWorkspaceRoot
             (string.copy (& canonical-uri))
             (string.copy (& normalized)))))]))
 
 (define (lsp-workspace-roots-add-uri!
-  [roots : (&mut roots lsp_vector_families.LspWorkspaceRoots)]
+  [roots : (&mut roots lvf.LspWorkspaceRoots)]
   [uri : String])
   (:cold) : unit
   (match (lsp-workspace-root-from-uri uri)
     [(Missing) unit]
     [(Found root)
-      (if (>=
-        (lsp-workspace-roots-find-uri
-          roots
-          (owned_view.compiler-owned-shared-view root.uri))
-        0)
-        unit
+      (unless
+        (>= (lsp-workspace-roots-find-uri roots (& root.uri)) 0)
         (lsp-workspace-roots-push! roots root))]))
 
 (define (lsp-workspace-roots-add-folder-items!
-  [roots : (&mut roots lsp_vector_families.LspWorkspaceRoots)]
+  [roots : (&mut roots lvf.LspWorkspaceRoots)]
   [items : json.JsonSeq])
   (:cold) : unit
   (let
-    [count : i64
-      (json.list-count (owned_view.compiler-owned-shared-view items))]
+    [count : i64 (json.list-count-ref (& items))]
     (for [index (iterator.range 0 count)]
-      (match (json.list-get-index
-        (owned_view.compiler-owned-shared-view items)
-        index)
+      (match (json.list-get-index-owned (& items) index)
         [(JsonMissing) unit]
         [(JsonFound folder)
           (match (lsp-json-string-field folder "uri")
@@ -2180,18 +2001,15 @@
             [(Ok uri) (lsp-workspace-roots-add-uri! roots uri)])]))))
 
 (define (lsp-initialize-workspace-roots [message : json.Json])
-  (:cold) : lsp_vector_families.LspWorkspaceRoots
+  (:cold) : lvf.LspWorkspaceRoots
   (let
-    [roots : lsp_vector_families.LspWorkspaceRoots (lsp-workspace-roots-new)]
-    [params-key : String "params"]
-    (match (json.object-get message (& params-key))
+    [roots : lvf.LspWorkspaceRoots (lsp-workspace-roots-new)]
+    (match (json.object-get message "params")
       [(JsonMissing) unit]
       [(JsonFound params)
         (let
           [folders-key : String "workspaceFolders"]
-          (match (json.object-get
-            (owned_view.compiler-owned-shared-view params)
-            (& folders-key))
+          (match (json.object-get-value-owned-ref (& params) (& folders-key))
             [(JsonMissing) unit]
             [(JsonFound folders)
               (match folders
@@ -2200,11 +2018,11 @@
                     (&mut roots)
                     (deref items))]
                 [_ unit])])
-          (if (= (lsp-workspace-roots-len (& roots)) 0)
+          (when
+            (= (lsp-workspace-roots-len (& roots)) 0)
             (match (lsp-json-string-field params "rootUri")
               [(Missing) unit]
-              [(Ok uri) (lsp-workspace-roots-add-uri! (&mut roots) uri)])
-            unit))])
+              [(Ok uri) (lsp-workspace-roots-add-uri! (&mut roots) uri)])))])
     roots))
 
 (define (lsp-zero-based [value : i64])
@@ -2215,7 +2033,7 @@
 
 (define (lsp-position [line : i64] [character : i64])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "line"
     (lsp-json-number (lsp-zero-based line))
     "character"
@@ -2223,7 +2041,7 @@
 
 (define (lsp-range [line : i64] [col : i64])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "start"
     (lsp-position line col)
     "end"
@@ -2231,13 +2049,13 @@
 
 (define (lsp-source-for-compiler-span
   [fallback-path : (& fallback-path str)]
-  [fallback-text : String]
+  [fallback-text : (& str)]
   [span : (& span cdiag.CompilerDiagnosticSpan)])
   (:cold) : String
   (let
     [path : String (cdiag.compiler-diagnostic-span-path span)]
     (if (or (string.eq path "") (string.eq path fallback-path))
-      fallback-text
+      (string.copy fallback-text)
       (lsp-read-file-text-or (& path) ""))))
 
 (define (lsp-position-from-byte-line-col
@@ -2255,13 +2073,23 @@
     (lsp-position lc.line lc.col)))
 
 (define (lsp-range-from-compiler-span
-  [fallback-path : String]
-  [fallback-text : String]
+  [fallback-path : (& str)]
+  [fallback-text : (& str)]
   [span : (& span cdiag.CompilerDiagnosticSpan)])
   (:cold) : json.Json
   (let
-    [text : String
-      (lsp-source-for-compiler-span fallback-path fallback-text span)]
+    [path : String (cdiag.compiler-diagnostic-span-path span)]
+    (if (or (string.eq path "") (string.eq path fallback-path))
+      (lsp-range-in-source fallback-text span)
+      (let
+        [text : String (lsp-read-file-text-or (& path) "")]
+        (lsp-range-in-source (& text) span)))))
+
+(define (lsp-range-in-source
+  [text : (& str)]
+  [span : (& span cdiag.CompilerDiagnosticSpan)])
+  (:cold) : json.Json
+  (let
     [start-line : i64 (cdiag.compiler-diagnostic-span-start-line span)]
     [start-col : i64 (cdiag.compiler-diagnostic-span-start-col span)]
     [raw-end-line : i64 (cdiag.compiler-diagnostic-span-end-line span)]
@@ -2274,7 +2102,7 @@
       (if (and (= start-line safe-end-line) (<= raw-end-col start-col))
         (+ start-col 1)
         raw-end-col)]
-    (lsp-json-object2
+    (lsp-json-obj
       "start"
       (lsp-position-from-byte-line-col text start-line start-col)
       "end"
@@ -2301,19 +2129,17 @@
 
 (define (lsp-diagnostic-related-information
   [fallback-path : String]
-  [fallback-text : String]
+  [fallback-text : (& str)]
   [entry : cdiag.CompilerDiagnosticLabel])
   (:cold) : json.Json
   (let
     [span : cdiag.CompilerDiagnosticSpan entry.span]
-    (lsp-json-object2
+    (lsp-json-obj
       "location"
-      (lsp-json-object2
+      (lsp-json-obj
         "uri"
         (JsonString
-          (lsp-diagnostic-related-uri
-            (owned_view.compiler-owned-shared-view fallback-path)
-            span))
+          (lsp-diagnostic-related-uri (string.copy (& fallback-path)) span))
         "range"
         (lsp-range-from-compiler-span fallback-path fallback-text span))
       "message"
@@ -2321,7 +2147,7 @@
 
 (define (lsp-diagnostic-related-information-list
   [fallback-path : String]
-  [fallback-text : String]
+  [fallback-text : (& str)]
   [labels : cdiag.CompilerDiagnosticLabelList])
   (:cold) : json.JsonSeq
   (let
@@ -2332,20 +2158,23 @@
         out
         (lsp-json-list-cons
           (lsp-diagnostic-related-information
-            (owned_view.compiler-owned-shared-view fallback-path)
-            (owned_view.compiler-owned-shared-view fallback-text)
+            (string.copy (& fallback-path))
+            fallback-text
             (cdiag.compiler-diagnostic-label-list-get labels index))
           out))
       (-= index 1))
     out))
 
-(define (lsp-diagnostic-message-tail [message : String])
+(define (lsp-diagnostic-message-tail [message : (& str)])
   (:cold) : json.JsonMemberSeq
-  (lsp-json-member "message" (JsonString message) (json.member-list-empty)))
+  (lsp-json-member
+    "message"
+    (JsonString (string.copy message))
+    (json.member-list-empty)))
 
 (define (lsp-diagnostic-data [version : i64] [kind : String] [index : i64])
   (:cold) : json.Json
-  (lsp-json-object3
+  (lsp-json-obj
     "version"
     (lsp-json-number version)
     "kind"
@@ -2396,7 +2225,7 @@
 
 (define (lsp-diagnostic-with-range-data
   [range : json.Json]
-  [message : String]
+  [message : (& str)]
   [code : String]
   [version : i64]
   [kind : String]
@@ -2440,7 +2269,7 @@
       (source_text.source-text-utf8-continuation-byte?
         (string.string-ref text end)))
       (+= end 1))
-    (lsp-json-object2
+    (lsp-json-obj
       "start"
       (lsp-offset-position-json text start)
       "end"
@@ -2450,7 +2279,7 @@
   [text : String]
   [line : i64]
   [col : i64]
-  [message : String]
+  [message : (& str)]
   [code : String]
   [version : i64]
   [kind : String]
@@ -2474,8 +2303,8 @@
       "compiler")))
 
 (define (lsp-compiler-diagnostic-versioned
-  [fallback-path : String]
-  [fallback-text : String]
+  [fallback-path : (& str)]
+  [fallback-text : (& str)]
   [version : i64]
   [index : i64]
   [diag : cdiag.CompilerDiagnostic])
@@ -2484,11 +2313,6 @@
     [span : cdiag.CompilerDiagnosticSpan
       (cdiag.compiler-diagnostic-primary-span diag)]
     [path : String (cdiag.compiler-diagnostic-span-path span)]
-    [text : String
-      (lsp-source-for-compiler-span
-        fallback-path
-        (owned_view.compiler-owned-shared-view fallback-text)
-        span)]
     [labels : cdiag.CompilerDiagnosticLabelList
       (cdiag.compiler-diagnostic-secondary-spans diag)]
     [range : json.Json
@@ -2509,46 +2333,51 @@
         (lsp-json-member
           "relatedInformation"
           (lsp-json-array
-            (lsp-diagnostic-related-information-list path text labels))
+            (if (or (string.eq path "") (string.eq path fallback-path))
+              (lsp-diagnostic-related-information-list
+                path
+                fallback-text
+                labels)
+              (let
+                [text : String (lsp-read-file-text-or (& path) "")]
+                (lsp-diagnostic-related-information-list path (& text) labels))))
           tail)))))
 
 (define (lsp-diagnostic-uri
-  [root-uri : String]
+  [root-uri : (& str)]
   [root-path : (& root-path str)]
   [diag : (& diag cdiag.CompilerDiagnostic)])
   (:cold) : String
   (let
     [diag-path : String (cdiag.compiler-diagnostic-path diag)]
     (if (or (string.eq diag-path "") (string.eq diag-path root-path))
-      root-uri
+      (string.copy root-uri)
       (lsp-resolved-path-to-file-uri diag-path))))
 
-(define (lsp-publish-diagnostics [uri : String] [diagnostics : json.JsonSeq])
+(define (lsp-publish-diagnostics [uri : (& str)] [diagnostics : json.JsonSeq])
   (:cold) : unit
   (lsp-write-json
-    (lsp-json-object
-      (lsp-json-rpc-member
-        (lsp-json-member
-          "method"
-          (JsonString "textDocument/publishDiagnostics")
-          (lsp-json-member
-            "params"
-            (lsp-json-object2
-              "uri"
-              (JsonString uri)
-              "diagnostics"
-              (lsp-json-array diagnostics))
-            (json.member-list-empty)))))))
+    (lsp-json-obj
+      "jsonrpc"
+      (JsonString "2.0")
+      "method"
+      (JsonString "textDocument/publishDiagnostics")
+      "params"
+      (lsp-json-obj
+        "uri"
+        (JsonString (string.copy uri))
+        "diagnostics"
+        (lsp-json-array diagnostics)))))
 
 (define (lsp-publish-uri-diagnostic [uri : String] [message : String])
   (:cold) : unit
   (lsp-publish-diagnostics
-    uri
+    (& uri)
     (lsp-json-list-cons (lsp-diagnostic 1 1 message "") (json.list-empty))))
 
 (define (lsp-clear-diagnostic-uris-not-in
-  [old-uris : lsp_vector_families.LspDiagnosticUris]
-  [next-uris : lsp_vector_families.LspDiagnosticUris])
+  [old-uris : lvf.LspDiagnosticUris]
+  [next-uris : lvf.LspDiagnosticUris])
   (:cold) : unit
   (let
     ;; Dense construction appends first-seen URIs. Walk backward so stale
@@ -2556,21 +2385,16 @@
     [index : i64 (- (lsp-diagnostic-uris-len old-uris) 1)]
     (while (>= index 0)
       (let
-        [old-uri : String
-          (lsp-diagnostic-uris-get
-            (owned_view.compiler-owned-shared-view old-uris)
-            index)]
-        (if (lsp-diagnostic-uris-contains?
-          (owned_view.compiler-owned-shared-view next-uris)
-          (owned_view.compiler-owned-shared-view old-uri))
-          unit
-          (lsp-publish-diagnostics old-uri (json.list-empty)))
+        [old-uri : String (lsp-diagnostic-uris-get old-uris index)]
+        (unless
+          (lsp-diagnostic-uris-contains? next-uris old-uri)
+          (lsp-publish-diagnostics (& old-uri) (json.list-empty)))
         (-= index 1)))))
 
 (define (lsp-clear-stale-diagnostics
   [docs : (& docs lsp_document_vec.Vec)]
   [uri : (& uri str)]
-  [next-diagnostic-uris : lsp_vector_families.LspDiagnosticUris])
+  [next-diagnostic-uris : lvf.LspDiagnosticUris])
   (:cold) : unit
   (match (lsp-documents-lookup docs uri)
     [(Found _ _ old-diagnostic-uris)
@@ -2581,7 +2405,7 @@
 
 (define (lsp-clear-close-diagnostics
   [docs : (& docs lsp_document_vec.Vec)]
-  [uri : String])
+  [uri : (& str)])
   (:cold) : unit
   (match (lsp-documents-lookup docs uri)
     [(Found _ _ old-diagnostic-uris)
@@ -2604,29 +2428,22 @@
   [version : i64]
   [index : i64])
   (:cold) : json.Json
-  (lsp-json-object
-    (lsp-json-member
-      "range"
-      range
-      (lsp-json-member
-        "severity"
-        (lsp-json-number 2)
-        (lsp-json-member
-          "source"
-          (JsonString "typelisp-lint")
-          (lsp-json-member
-            "code"
-            (JsonString code)
-            (lsp-json-member
-              "message"
-              (JsonString message)
-              (lsp-json-member
-                "data"
-                (lsp-diagnostic-data version "lint" index)
-                (json.member-list-empty)))))))))
+  (lsp-json-obj
+    "range"
+    range
+    "severity"
+    (lsp-json-number 2)
+    "source"
+    (JsonString "typelisp-lint")
+    "code"
+    (JsonString code)
+    "message"
+    (JsonString message)
+    "data"
+    (lsp-diagnostic-data version "lint" index)))
 
 (define (lsp-lint-finding-diagnostic
-  [text : String]
+  [text : (& str)]
   [version : i64]
   [index : i64]
   [finding : lint.LintFinding])
@@ -2644,7 +2461,7 @@
       index)))
 
 (define (lsp-lint-findings-to-json
-  [text : String]
+  [text : (& str)]
   [version : i64]
   [findings : lint.LintFindings]
   [i : i64]
@@ -2665,7 +2482,7 @@
         (owned_view.compiler-owned-shared-view finding))
         (lsp-lint-findings-to-json text version findings (+ i 1) acc)
         (lsp-lint-findings-to-json
-          (owned_view.compiler-owned-shared-view text)
+          text
           version
           findings
           (+ i 1)
@@ -2674,29 +2491,29 @@
             acc))))))
 
 (define (lsp-lint-diagnostics
-  [path : String]
-  [text : String]
+  [path : (& str)]
+  [text : (& str)]
   [version : i64]
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env])
   (:cold) : json.JsonSeq
   (lsp-lint-findings-to-json
-    (owned_view.compiler-owned-shared-view text)
+    text
     version
     (lint_driver_core.selfhost-lint-source-with-roots-and-cfg
-      path
-      text
+      (string.copy path)
+      (string.copy text)
       stdlib-roots
       cfgs)
     0
     (json.list-empty)))
 
 (define (lsp-compiler-diagnostics-for-uri
-  [uri : String]
-  [fallback-path : String]
-  [text : String]
+  [uri : (& str)]
+  [fallback-path : (& str)]
+  [text : (& str)]
   [version : i64]
-  [diagnostics : cdiag.CompilerDiagnosticList]
+  [diagnostics : (& cdiag.CompilerDiagnosticList)]
   [index : i64]
   [tail : json.JsonSeq])
   (:cold) : json.JsonSeq
@@ -2707,23 +2524,18 @@
       (let
         [diag : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-get diagnostics cursor)]
-        (if (string.eq
-          (lsp-diagnostic-uri
-            (owned_view.compiler-owned-shared-view uri)
-            fallback-path
-            diag)
-          uri)
+        (when
+          (string.eq (lsp-diagnostic-uri uri fallback-path diag) uri)
           (set!
             out
             (lsp-json-list-cons
               (lsp-compiler-diagnostic-versioned
-                (owned_view.compiler-owned-shared-view fallback-path)
-                (owned_view.compiler-owned-shared-view text)
+                fallback-path
+                text
                 version
                 (+ index cursor)
                 diag)
-              out))
-          unit)
+              out)))
         (-= cursor 1)))
     out))
 
@@ -2734,34 +2546,28 @@
   [version : i64]
   [diagnostics : cdiag.CompilerDiagnosticList]
   [remaining : cdiag.CompilerDiagnosticList]
-  [published : lsp_vector_families.LspDiagnosticUris])
-  (:cold) : lsp_vector_families.LspDiagnosticUris
+  [published : lvf.LspDiagnosticUris])
+  (:cold) : lvf.LspDiagnosticUris
   (let
     [count : i64 (cdiag.compiler-diagnostic-list-count remaining)]
-    [result : lsp_vector_families.LspDiagnosticUris published]
+    [result : lvf.LspDiagnosticUris published]
     (for [index (iterator.range 0 count)]
       (let
         [diag : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-get remaining index)]
-        [diag-uri : String
-          (lsp-diagnostic-uri
-            (owned_view.compiler-owned-shared-view root-uri)
-            fallback-path
-            diag)]
+        [diag-uri : String (lsp-diagnostic-uri (& root-uri) fallback-path diag)]
         (unless
           (or
             (string.eq diag-uri root-uri)
-            (lsp-diagnostic-uris-contains?
-              (owned_view.compiler-owned-shared-view result)
-              (owned_view.compiler-owned-shared-view diag-uri)))
+            (lsp-diagnostic-uris-contains? result diag-uri))
           (lsp-publish-diagnostics
-            (owned_view.compiler-owned-shared-view diag-uri)
+            (& diag-uri)
             (lsp-compiler-diagnostics-for-uri
-              (owned_view.compiler-owned-shared-view diag-uri)
-              (owned_view.compiler-owned-shared-view fallback-path)
-              (owned_view.compiler-owned-shared-view text)
+              diag-uri
+              fallback-path
+              text
               version
-              (owned_view.compiler-owned-shared-view diagnostics)
+              (& diagnostics)
               0
               (json.list-empty)))
           (set! result (lsp-diagnostic-uris-add result diag-uri)))))
@@ -2779,13 +2585,13 @@
   (let
     [message : String (lsp-validation-error-message line col msg ctx)]
     (lsp-publish-diagnostics
-      uri
+      (& uri)
       (lsp-json-list-cons
         (lsp-diagnostic-from-byte-position-data
           text
           line
           col
-          (owned_view.compiler-owned-shared-view message)
+          message
           (cdiag.compiler-diagnostic-code-parse)
           version
           "parse"
@@ -2794,7 +2600,7 @@
     (LspAnalyzeResult
       (lsp-diagnostic-uris-empty)
       (LspCheckCacheErr message)
-      (compiler_semantic_index.compiler-semantic-source-index-empty)
+      (sem.compiler-semantic-source-index-empty)
       false)))
 
 (define (lsp-analyze-diagnostic-result
@@ -2804,27 +2610,25 @@
   [version : i64]
   [lint-diags : json.JsonSeq]
   [diag : (Box cdiag.CompilerDiagnosticList)]
-  [semantic-index : compiler_semantic_index.CompilerSemanticSourceIndex]
+  [semantic-index : sem.CompilerSemanticSourceIndex]
   [semantic-present : bool])
   (:cold) : LspAnalyzeResult
   (let
     [diagnostics : cdiag.CompilerDiagnosticList (deref diag)]
     [first-diag : cdiag.CompilerDiagnostic
       (cdiag.compiler-diagnostic-list-first diagnostics)]
-    [check-cache : lsp_vector_families.LspCheckCache
+    [check-cache : lvf.LspCheckCache
       (LspCheckCacheErr (cdiag.compiler-diagnostic-message first-diag))]
     [uri-diags : json.JsonSeq
       (lsp-compiler-diagnostics-for-uri
-        (owned_view.compiler-owned-shared-view uri)
-        (owned_view.compiler-owned-shared-view path)
-        (owned_view.compiler-owned-shared-view text)
+        uri
+        path
+        text
         version
-        (owned_view.compiler-owned-shared-view diagnostics)
+        (& diagnostics)
         0
         lint-diags)]
-    (lsp-publish-diagnostics
-      (owned_view.compiler-owned-shared-view uri)
-      uri-diags)
+    (lsp-publish-diagnostics (& uri) uri-diags)
     (LspAnalyzeResult
       (lsp-publish-external-diagnostic-groups
         uri
@@ -2864,15 +2668,14 @@
           (box
             (cdiag.compiler-diagnostic-list-single
               (cdiag.clone-compiler-diagnostic diag)))
-          (compiler_semantic_index.compiler-semantic-source-index-empty)
+          (sem.compiler-semantic-source-index-empty)
           false))]
     [(None) unit])
-  (match (lsp-validate-forms-result
-    (owned_view.compiler-owned-shared-view text))
+  (match (lsp-validate-forms-result text)
     [(Invalid line col msg ctx)
-      (match (compiler_semantic_index.compiler-check-source-index-in-project
-        (owned_view.compiler-owned-shared-view path)
-        (owned_view.compiler-owned-shared-view text)
+      (match (sem.compiler-check-source-index-in-project
+        (string.copy (& path))
+        (string.copy (& text))
         stdlib-roots
         cfgs
         project)
@@ -2887,8 +2690,7 @@
             semantic-index
             true)]
         [(Ok _ unexpected)
-          (compiler_semantic_index.compiler-semantic-source-index-release!
-            (&mut unexpected))
+          (sem.compiler-semantic-source-index-release! (&mut unexpected))
           (lsp-analyze-validation-error uri text version line col msg ctx)]
         [(Err _)
           (lsp-analyze-validation-error uri text version line col msg ctx)])]
@@ -2896,19 +2698,19 @@
       (let
         [lint-diags : json.JsonSeq
           (lsp-lint-diagnostics
-            (owned_view.compiler-owned-shared-view path)
-            (owned_view.compiler-owned-shared-view text)
+            path
+            text
             version
             (owned_view.compiler-owned-shared-view stdlib-roots)
             cfgs)]
-        (match (compiler_semantic_index.compiler-check-source-index-in-project
-          (owned_view.compiler-owned-shared-view path)
-          (owned_view.compiler-owned-shared-view text)
+        (match (sem.compiler-check-source-index-in-project
+          (string.copy (& path))
+          (string.copy (& text))
           stdlib-roots
           cfgs
           project)
           [(Ok _ semantic-index)
-            (lsp-publish-diagnostics uri lint-diags)
+            (lsp-publish-diagnostics (& uri) lint-diags)
             (LspAnalyzeResult
               (lsp-diagnostic-uris-empty)
               LspCheckCacheOk
@@ -2932,22 +2734,20 @@
               version
               lint-diags
               diag
-              (compiler_semantic_index.compiler-semantic-source-index-empty)
+              (sem.compiler-semantic-source-index-empty)
               false)]))]))
 
 (define (lsp-first-change-text [params : json.Json])
   (:cold) : LspJsonText
-  (let
-    [key : String "contentChanges"]
-    (match (json.object-get params (& key))
-      [(JsonFound value)
-        (match value
-          [(JsonArray items)
-            (match (json.list-get-index (deref items) 0)
-              [(JsonFound first) (lsp-json-string-field first "text")]
-              [(JsonMissing) Missing])]
-          [_ Missing])]
-      [(JsonMissing) Missing])))
+  (match (json.object-get params "contentChanges")
+    [(JsonFound value)
+      (match value
+        [(JsonArray items)
+          (match (json.list-get-index (deref items) 0)
+            [(JsonFound first) (lsp-json-string-field first "text")]
+            [(JsonMissing) Missing])]
+        [_ Missing])]
+    [(JsonMissing) Missing]))
 
 (define (lsp-reanalyze-document
   [docs : lsp_document_vec.Vec]
@@ -3002,36 +2802,34 @@
   [config-error : (& LspConfigDiagnostic)]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : LspDocumentHandleResult
-  (let
-    [key : String "textDocument"]
-    (match (json.object-get params (& key))
-      [(JsonFound document)
-        (match (lsp-json-string-field document "uri")
-          [(Ok uri)
-            (let
-              [text : String
-                (match (lsp-json-string-field document "text")
-                  [(Ok text) text]
-                  [(Missing) (return (Continue docs))])]
-              [version : i64 (lsp-json-int-field-default document "version" -1)]
-              (match (lsp-file-uri-to-path uri)
-                [(Ok path)
-                  (Continue
-                    (lsp-reanalyze-document
-                      docs
-                      uri
-                      path
-                      text
-                      version
-                      stdlib-roots
-                      cfgs
-                      config-error
-                      project))]
-                [(Err message)
-                  (lsp-publish-uri-diagnostic uri message)
-                  (Continue docs)]))]
-          [(Missing) (Continue docs)])]
-      [(JsonMissing) (Continue docs)])))
+  (match (json.object-get params "textDocument")
+    [(JsonFound document)
+      (match (lsp-json-string-field document "uri")
+        [(Ok uri)
+          (let
+            [text : String
+              (match (lsp-json-string-field document "text")
+                [(Ok text) text]
+                [(Missing) (return (Continue docs))])]
+            [version : i64 (lsp-json-int-field-default document "version" -1)]
+            (match (lsp-file-uri-to-path uri)
+              [(Ok path)
+                (Continue
+                  (lsp-reanalyze-document
+                    docs
+                    uri
+                    path
+                    text
+                    version
+                    stdlib-roots
+                    cfgs
+                    config-error
+                    project))]
+              [(Err message)
+                (lsp-publish-uri-diagnostic uri message)
+                (Continue docs)]))]
+        [(Missing) (Continue docs)])]
+    [(JsonMissing) (Continue docs)]))
 
 (define (lsp-did-change
   [params : json.Json]
@@ -3041,73 +2839,65 @@
   [config-error : (& LspConfigDiagnostic)]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : LspDocumentHandleResult
-  (let
-    [key : String "textDocument"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view params)
-      (& key))
-      [(JsonFound document)
-        (match (lsp-json-string-field document "uri")
-          [(Ok uri)
-            (let
-              [version : i64 (lsp-json-int-field-default document "version" -1)]
-              (match (lsp-first-change-text params)
-                [(Ok text)
-                  (match (lsp-file-uri-to-path uri)
-                    [(Ok path)
+  (match (json.object-get-value-owned-ref (& params) "textDocument")
+    [(JsonFound document)
+      (match (lsp-json-string-field document "uri")
+        [(Ok uri)
+          (let
+            [version : i64 (lsp-json-int-field-default document "version" -1)]
+            (match (lsp-first-change-text params)
+              [(Ok text)
+                (match (lsp-file-uri-to-path uri)
+                  [(Ok path)
+                    (Continue
+                      (lsp-reanalyze-document
+                        docs
+                        uri
+                        path
+                        text
+                        version
+                        stdlib-roots
+                        cfgs
+                        config-error
+                        project))]
+                  [(Err message)
+                    (lsp-publish-uri-diagnostic uri message)
+                    (Continue docs)])]
+              [(Missing)
+                (let
+                  [idx : i64 (lsp-documents-find-index docs uri)]
+                  (if (< idx 0)
+                    (Continue docs)
+                    (let
+                      [doc-path : String
+                        (string.copy (& (array-ref docs.slots idx).path))]
+                      [doc-text : String
+                        (string.copy (& (array-ref docs.slots idx).text))]
+                      [doc-version : i64 (array-ref docs.slots idx).version]
                       (Continue
                         (lsp-reanalyze-document
                           docs
                           uri
-                          path
-                          text
-                          version
+                          doc-path
+                          doc-text
+                          doc-version
                           stdlib-roots
                           cfgs
                           config-error
-                          project))]
-                    [(Err message)
-                      (lsp-publish-uri-diagnostic uri message)
-                      (Continue docs)])]
-                [(Missing)
-                  (let
-                    [idx : i64 (lsp-documents-find-index docs uri)]
-                    (if (< idx 0)
-                      (Continue docs)
-                      (let
-                        [doc-path : String
-                          (string.copy (& (array-ref docs.slots idx).path))]
-                        [doc-text : String
-                          (string.copy (& (array-ref docs.slots idx).text))]
-                        [doc-version : i64 (array-ref docs.slots idx).version]
-                        (Continue
-                          (lsp-reanalyze-document
-                            docs
-                            uri
-                            doc-path
-                            doc-text
-                            doc-version
-                            stdlib-roots
-                            cfgs
-                            config-error
-                            project)))))]))]
-          [(Missing) (Continue docs)])]
-      [(JsonMissing) (Continue docs)])))
+                          project)))))]))]
+        [(Missing) (Continue docs)])]
+    [(JsonMissing) (Continue docs)]))
 
 (define (lsp-did-close [params : json.Json] [docs : lsp_document_vec.Vec])
   (:cold) : LspDocumentHandleResult
-  (let
-    [key : String "textDocument"]
-    (match (json.object-get params (& key))
-      [(JsonFound document)
-        (match (lsp-json-string-field document "uri")
-          [(Ok uri)
-            (lsp-clear-close-diagnostics
-              docs
-              (owned_view.compiler-owned-shared-view uri))
-            (Continue (lsp-documents-remove docs uri))]
-          [(Missing) (Continue docs)])]
-      [(JsonMissing) (Continue docs)])))
+  (match (json.object-get params "textDocument")
+    [(JsonFound document)
+      (match (lsp-json-string-field document "uri")
+        [(Ok uri)
+          (lsp-clear-close-diagnostics docs uri)
+          (Continue (lsp-documents-remove docs uri))]
+        [(Missing) (Continue docs)])]
+    [(JsonMissing) (Continue docs)]))
 
 ;; --------------------------------------------------------------------------
 ;; Quick fixes (textDocument/codeAction).
@@ -3122,51 +2912,31 @@
   (+ (* line 2147483648) character))
 
 (define (lsp-code-action-range-field
-  [range : json.Json]
+  [range : (& json.Json)]
   [endpoint : String]
   [coordinate : String])
   (:cold) : i64
-  (match (json.object-get range (& endpoint))
+  (match (json.object-get-value-owned-ref range (& endpoint))
     [(JsonFound position) (lsp-json-int-field-default position coordinate -1)]
     [(JsonMissing) -1]))
 
 (define (lsp-code-action-ranges-intersect?
-  [left : json.Json]
+  [left : (& json.Json)]
   [right : json.Json])
   (:cold) : bool
   (let
-    [left-start-line : i64
-      (lsp-code-action-range-field
-        (owned_view.compiler-owned-shared-view left)
-        "start"
-        "line")]
+    [left-start-line : i64 (lsp-code-action-range-field left "start" "line")]
     [left-start-char : i64
-      (lsp-code-action-range-field
-        (owned_view.compiler-owned-shared-view left)
-        "start"
-        "character")]
-    [left-end-line : i64
-      (lsp-code-action-range-field
-        (owned_view.compiler-owned-shared-view left)
-        "end"
-        "line")]
+      (lsp-code-action-range-field left "start" "character")]
+    [left-end-line : i64 (lsp-code-action-range-field left "end" "line")]
     [left-end-char : i64 (lsp-code-action-range-field left "end" "character")]
     [right-start-line : i64
-      (lsp-code-action-range-field
-        (owned_view.compiler-owned-shared-view right)
-        "start"
-        "line")]
+      (lsp-code-action-range-field (& right) "start" "line")]
     [right-start-char : i64
-      (lsp-code-action-range-field
-        (owned_view.compiler-owned-shared-view right)
-        "start"
-        "character")]
-    [right-end-line : i64
-      (lsp-code-action-range-field
-        (owned_view.compiler-owned-shared-view right)
-        "end"
-        "line")]
-    [right-end-char : i64 (lsp-code-action-range-field right "end" "character")]
+      (lsp-code-action-range-field (& right) "start" "character")]
+    [right-end-line : i64 (lsp-code-action-range-field (& right) "end" "line")]
+    [right-end-char : i64
+      (lsp-code-action-range-field (& right) "end" "character")]
     (if (or
       (< left-start-line 0)
       (< left-start-char 0)
@@ -3207,13 +2977,8 @@
 
 (define (lsp-code-action-array-has-quickfix? [items : json.JsonSeq])
   (:cold) : bool
-  (for [index
-    (iterator.range
-      0
-      (json.list-count (owned_view.compiler-owned-shared-view items)))]
-    (match (json.list-get-index
-      (owned_view.compiler-owned-shared-view items)
-      index)
+  (for [index (iterator.range 0 (json.list-count-ref (& items)))]
+    (match (json.list-get-index-owned (& items) index)
       [(JsonFound item)
         (match item
           [(JsonString kind) (when (string.eq kind "quickfix") (return true))]
@@ -3221,71 +2986,56 @@
       [(JsonMissing) (break)]))
   false)
 
-(define (lsp-code-action-kind-requested? [context : json.Json])
+(define (lsp-code-action-kind-requested? [context : (& json.Json)])
   (:cold) : bool
-  (let
-    [only-key : String "only"]
-    (match (json.object-get context (& only-key))
-      [(JsonMissing) true]
-      [(JsonFound only)
-        (match only
-          [(JsonArray items)
-            (lsp-code-action-array-has-quickfix? (deref items))]
-          [_ false])])))
+  (match (json.object-get-value-owned-ref context "only")
+    [(JsonMissing) true]
+    [(JsonFound only)
+      (match only
+        [(JsonArray items) (lsp-code-action-array-has-quickfix? (deref items))]
+        [_ false])]))
 
 (define (lsp-code-action-data-matches?
-  [diagnostic : json.Json]
+  [diagnostic : (& json.Json)]
   [version : i64]
   [kind : (& kind str)]
   [index : i64])
   (:cold) : bool
-  (let
-    [data-key : String "data"]
-    (match (json.object-get diagnostic (& data-key))
-      [(JsonMissing) false]
-      [(JsonFound data)
-        (and
-          (= (lsp-json-int-field-default data "version" -1) version)
-          (= (lsp-json-int-field-default data "index" -1) index)
-          (string.eq (lsp-json-string-field-default data "kind" "") kind))])))
+  (match (json.object-get-value-owned-ref diagnostic "data")
+    [(JsonMissing) false]
+    [(JsonFound data)
+      (and
+        (= (lsp-json-int-field-default data "version" -1) version)
+        (= (lsp-json-int-field-default data "index" -1) index)
+        (string.eq (lsp-json-string-field-default (& data) "kind" "") kind))]))
 
 (define (lsp-code-action-context-has-kind-from?
-  [items : json.JsonSeq]
-  [request-range : json.Json]
+  [items : (& json.JsonSeq)]
+  [request-range : (& json.Json)]
   [version : i64]
   [kind : String])
   (:cold) : bool
-  (for [index
-    (iterator.range
-      0
-      (json.list-count (owned_view.compiler-owned-shared-view items)))]
-    (match (json.list-get-index
-      (owned_view.compiler-owned-shared-view items)
-      index)
+  (for [index (iterator.range 0 (json.list-count-ref items))]
+    (match (json.list-get-index-owned items index)
       [(JsonMissing) (break)]
       [(JsonFound diagnostic)
-        (let
-          [data-key : String "data"]
-          [range-key : String "range"]
-          (match (json.object-get
-            (owned_view.compiler-owned-shared-view diagnostic)
-            (& data-key))
-            [(JsonMissing) unit]
-            [(JsonFound data)
-              (match (json.object-get diagnostic (& range-key))
-                [(JsonMissing) unit]
-                [(JsonFound diagnostic-range)
-                  (when
-                    (and
-                      (= (lsp-json-int-field-default data "version" -1) version)
-                      (>= (lsp-json-int-field-default data "index" -1) 0)
-                      (string.eq
-                        (lsp-json-string-field-default data "kind" "")
-                        kind)
-                      (lsp-code-action-ranges-intersect?
-                        (owned_view.compiler-owned-shared-view request-range)
-                        diagnostic-range))
-                    (return true))])]))]))
+        (match (json.object-get-value-owned-ref (& diagnostic) "data")
+          [(JsonMissing) unit]
+          [(JsonFound data)
+            (match (json.object-get diagnostic "range")
+              [(JsonMissing) unit]
+              [(JsonFound diagnostic-range)
+                (when
+                  (and
+                    (= (lsp-json-int-field-default data "version" -1) version)
+                    (>= (lsp-json-int-field-default data "index" -1) 0)
+                    (string.eq
+                      (lsp-json-string-field-default (& data) "kind" "")
+                      kind)
+                    (lsp-code-action-ranges-intersect?
+                      request-range
+                      diagnostic-range))
+                  (return true))])])]))
   false)
 
 (define (lsp-code-action-find-diagnostic-from
@@ -3296,63 +3046,67 @@
   [wanted-index : i64]
   [index : i64])
   (:cold) : LspJsonValue
-  (if (>= index (json.list-count (owned_view.compiler-owned-shared-view items)))
+  (lsp-code-action-find-diagnostic-from-ref
+    (& items)
+    (& request-range)
+    version
+    kind
+    wanted-index
+    index))
+
+(define (lsp-code-action-find-diagnostic-from-ref
+  [items : (& json.JsonSeq)]
+  [request-range : (& json.Json)]
+  [version : i64]
+  [kind : String]
+  [wanted-index : i64]
+  [index : i64])
+  (:cold) : LspJsonValue
+  (if (>= index (json.list-count-ref items))
     Missing
-    (match (json.list-get-index
-      (owned_view.compiler-owned-shared-view items)
-      index)
+    (match (json.list-get-index-owned items index)
       [(JsonMissing) Missing]
       [(JsonFound diagnostic)
-        (let
-          [range-key : String "range"]
-          (match (json.object-get
-            (owned_view.compiler-owned-shared-view diagnostic)
-            (& range-key))
-            [(JsonFound diagnostic-range)
-              (if (and
-                (lsp-code-action-data-matches?
-                  (owned_view.compiler-owned-shared-view diagnostic)
-                  version
-                  kind
-                  wanted-index)
-                (lsp-code-action-ranges-intersect?
-                  (owned_view.compiler-owned-shared-view request-range)
-                  diagnostic-range))
-                (Found diagnostic)
-                (lsp-code-action-find-diagnostic-from
-                  items
-                  request-range
-                  version
-                  kind
-                  wanted-index
-                  (+ index 1)))]
-            [(JsonMissing)
-              (lsp-code-action-find-diagnostic-from
+        (match (json.object-get-value-owned-ref (& diagnostic) "range")
+          [(JsonFound diagnostic-range)
+            (if (and
+              (lsp-code-action-data-matches?
+                (& diagnostic)
+                version
+                kind
+                wanted-index)
+              (lsp-code-action-ranges-intersect? request-range diagnostic-range))
+              (Found diagnostic)
+              (lsp-code-action-find-diagnostic-from-ref
                 items
                 request-range
                 version
                 kind
                 wanted-index
-                (+ index 1))]))])))
+                (+ index 1)))]
+          [(JsonMissing)
+            (lsp-code-action-find-diagnostic-from-ref
+              items
+              request-range
+              version
+              kind
+              wanted-index
+              (+ index 1))])])))
 
 (define (lsp-code-action-context-diagnostics [context : json.Json])
   (:cold) : json.JsonSeq
-  (let
-    [key : String "diagnostics"]
-    (match (json.object-get context (& key))
-      [(JsonFound value)
-        (match value
-          [(JsonArray items) (__tl-box-place items)]
-          [_ (json.list-empty)])]
-      [(JsonMissing) (json.list-empty)])))
+  (match (json.object-get context "diagnostics")
+    [(JsonFound value)
+      (match value
+        [(JsonArray items) (__tl-box-place items)]
+        [_ (json.list-empty)])]
+    [(JsonMissing) (json.list-empty)]))
 
 (define (lsp-code-action-request-range [params : json.Json])
   (:cold) : LspJsonValue
-  (let
-    [key : String "range"]
-    (match (json.object-get params (& key))
-      [(JsonFound range) (Found range)]
-      [(JsonMissing) Missing])))
+  (match (json.object-get params "range")
+    [(JsonFound range) (Found range)]
+    [(JsonMissing) Missing]))
 
 (define (lsp-code-action-path [path : String] [fallback-path : String])
   (:cold) : String
@@ -3374,10 +3128,9 @@
     [done : bool false]
     (while (and (not done) (< index (lsp_document_vec.len (& docs))))
       (let
-        [view : (& docs (Slice lsp_vector_families.LspDocument))
+        [view : (& docs (Slice lvf.LspDocument))
           (lsp_document_vec.view (& docs))]
-        [doc : (& docs lsp_vector_families.LspDocument)
-          (& (array-ref view index))]
+        [doc : (& docs lvf.LspDocument) (& (array-ref view index))]
         [candidate : String (fs.path-normalize (& doc.path))]
         (if (string.eq candidate wanted)
           (begin
@@ -3410,7 +3163,7 @@
         [path : String
           (lsp-code-action-path
             (cdiag.compiler-diagnostic-span-path span)
-            (owned_view.compiler-owned-shared-view fallback-path))]
+            (string.copy (& fallback-path)))]
         (match (lsp-code-action-document-for-path docs path)
           [(Found _ _ version)
             (if (>= version 0)
@@ -3420,8 +3173,8 @@
     ok))
 
 (define (lsp-code-action-text-edit
-  [path : String]
-  [text : String]
+  [path : (& str)]
+  [text : (& str)]
   [edit : cdiag.CompilerDiagnosticTextEdit])
   (:cold) : json.Json
   (let
@@ -3432,12 +3185,12 @@
     ;; a different but equivalent spelling of this path.
     [overlay-span : cdiag.CompilerDiagnosticSpan
       (cdiag.CompilerDiagnosticSpan
-        (owned_view.compiler-owned-shared-view path)
+        (string.copy path)
         (cdiag.compiler-diagnostic-span-start-line span)
         (cdiag.compiler-diagnostic-span-start-col span)
         (cdiag.compiler-diagnostic-span-end-line span)
         (cdiag.compiler-diagnostic-span-end-col span))]
-    (lsp-json-object2
+    (lsp-json-obj
       "range"
       (lsp-range-from-compiler-span path text overlay-span)
       "newText"
@@ -3462,15 +3215,10 @@
       [edit-path : String
         (lsp-code-action-path
           (cdiag.compiler-diagnostic-span-path span)
-          (owned_view.compiler-owned-shared-view fallback-path))]
+          (string.copy (& fallback-path)))]
       [next : json.JsonSeq
         (if (string.eq edit-path path)
-          (lsp-json-list-cons
-            (lsp-code-action-text-edit
-              (owned_view.compiler-owned-shared-view path)
-              (owned_view.compiler-owned-shared-view text)
-              edit)
-            acc)
+          (lsp-json-list-cons (lsp-code-action-text-edit path text edit) acc)
           acc)]
       (lsp-code-action-edits-for-path
         edits
@@ -3481,15 +3229,15 @@
         next))))
 
 (define (lsp-code-action-document-edit
-  [uri : String]
+  [uri : (& str)]
   [version : i64]
   [edits : json.JsonSeq])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "textDocument"
-    (lsp-json-object2
+    (lsp-json-obj
       "uri"
-      (JsonString uri)
+      (JsonString (string.copy uri))
       "version"
       (lsp-json-number version))
     "edits"
@@ -3505,24 +3253,19 @@
   (if (>= index (lsp_document_vec.len (& docs)))
     acc
     (let
-      [view : (& docs (Slice lsp_vector_families.LspDocument))
-        (lsp_document_vec.view (& docs))]
-      [doc : (& docs lsp_vector_families.LspDocument)
-        (& (array-ref view index))]
+      [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view (& docs))]
+      [doc : (& docs lvf.LspDocument) (& (array-ref view index))]
       [path : String (fs.path-normalize (& doc.path))]
       [document-edits : json.JsonSeq
         (lsp-code-action-edits-for-path
           edits
-          (owned_view.compiler-owned-shared-view fallback-path)
+          (string.copy (& fallback-path))
           path
           (string.copy (& doc.text))
           0
           (json.list-empty))]
       [next : json.JsonSeq
-        (if (>
-          (json.list-count
-            (owned_view.compiler-owned-shared-view document-edits))
-          0)
+        (if (> (json.list-count-ref (& document-edits)) 0)
           (lsp-json-list-cons
             (lsp-code-action-document-edit
               (string.copy (& doc.uri))
@@ -3542,7 +3285,7 @@
   [fallback-path : String]
   [edits : (& edits cdiag.CompilerDiagnosticTextEditSeq)])
   (:cold) : json.Json
-  (lsp-json-object1
+  (lsp-json-obj
     "documentChanges"
     (lsp-json-array
       (lsp-code-action-document-changes-from
@@ -3557,20 +3300,17 @@
   [diagnostic : json.Json]
   [edit : json.Json])
   (:cold) : json.Json
-  (lsp-json-object
-    (lsp-json-member
-      "title"
-      (JsonString title)
-      (lsp-json-member
-        "kind"
-        (JsonString "quickfix")
-        (lsp-json-member
-          "diagnostics"
-          (lsp-json-array (lsp-json-list-cons diagnostic (json.list-empty)))
-          (lsp-json-member
-            "isPreferred"
-            (JsonBool true)
-            (lsp-json-member "edit" edit (json.member-list-empty))))))))
+  (lsp-json-obj
+    "title"
+    (JsonString title)
+    "kind"
+    (JsonString "quickfix")
+    "diagnostics"
+    (lsp-json-array (lsp-json-list-cons diagnostic (json.list-empty)))
+    "isPreferred"
+    (JsonBool true)
+    "edit"
+    edit))
 
 (define (lsp-code-action-compiler-fixes-from
   [docs : (& docs lsp_document_vec.Vec)]
@@ -3598,15 +3338,15 @@
           machine-applicable
           (lsp-code-action-all-edits-open?
             docs
-            (owned_view.compiler-owned-shared-view fallback-path)
+            (string.copy (& fallback-path))
             edits))
           (lsp-json-list-cons
             (lsp-code-action
               (cdiag.compiler-diagnostic-fix-title fix)
-              (owned_view.compiler-owned-shared-view diagnostic)
+              (json.clone-json (& diagnostic))
               (lsp-code-action-workspace-edit
                 docs
-                (owned_view.compiler-owned-shared-view fallback-path)
+                (string.copy (& fallback-path))
                 edits))
             acc)
           acc)]
@@ -3620,11 +3360,11 @@
 
 (define (lsp-code-action-compiler-diagnostics
   [docs : (& docs lsp_document_vec.Vec)]
-  [uri : String]
+  [uri : (& str)]
   [path : String]
   [version : i64]
-  [request-range : json.Json]
-  [context-diagnostics : json.JsonSeq]
+  [request-range : (& json.Json)]
+  [context-diagnostics : (& json.JsonSeq)]
   [diagnostics : cdiag.CompilerDiagnosticList]
   [index : i64]
   [acc : json.JsonSeq])
@@ -3636,19 +3376,15 @@
       (let
         [diagnostic : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-get diagnostics cursor)]
-        [diagnostic-uri : String
-          (lsp-diagnostic-uri
-            (owned_view.compiler-owned-shared-view uri)
-            path
-            diagnostic)]
+        [diagnostic-uri : String (lsp-diagnostic-uri uri path diagnostic)]
         [diagnostic-kind : String (lsp-compiler-diagnostic-kind diagnostic)]
         [diagnostic-fixes : cdiag.CompilerDiagnosticFixSeq
           (cdiag.compiler-diagnostic-fixes (& diagnostic))]
-        (if (not (string.eq diagnostic-uri uri))
-          unit
-          (match (lsp-code-action-find-diagnostic-from
-            (owned_view.compiler-owned-shared-view context-diagnostics)
-            (owned_view.compiler-owned-shared-view request-range)
+        (unless
+          (not (string.eq diagnostic-uri uri))
+          (match (lsp-code-action-find-diagnostic-from-ref
+            context-diagnostics
+            request-range
             version
             diagnostic-kind
             cursor
@@ -3659,7 +3395,7 @@
                 out
                 (lsp-code-action-compiler-fixes-from
                   docs
-                  (owned_view.compiler-owned-shared-view path)
+                  (string.copy (& path))
                   context-diagnostic
                   diagnostic-fixes
                   0
@@ -3668,19 +3404,19 @@
 
 (define (lsp-code-action-compiler
   [docs : (& docs lsp_document_vec.Vec)]
-  [uri : String]
+  [uri : (& str)]
   [path : String]
   [text : String]
   [version : i64]
-  [request-range : json.Json]
-  [context-diagnostics : json.JsonSeq]
+  [request-range : (& json.Json)]
+  [context-diagnostics : (& json.JsonSeq)]
   [stdlib-roots : lsp_svec.Vec]
   [acc : json.JsonSeq]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : json.JsonSeq
   (match (compiler_check_core.compiler-check-source-in-project
-    (owned_view.compiler-owned-shared-view path)
+    (string.copy (& path))
     text
     stdlib-roots
     cfgs
@@ -3713,16 +3449,16 @@
       (+= end 1))
     (string.substring text start (- end start))))
 
-(define (lsp-code-action-newline [text : String])
+(define (lsp-code-action-newline [text : (& str)])
   (:cold) : String
   (let
     [crlf : String "\r\n"]
-    (if (string.contains (& text) (& crlf))
+    (if (string.contains text (& crlf))
       crlf
       "\n")))
 
 (define (lsp-code-action-lint-duplicate-before?
-  [findings : lint.LintFindings]
+  [findings : (& lint.LintFindings)]
   [finding : lint.LintFinding]
   [index : i64])
   (:cold) : bool
@@ -3744,9 +3480,9 @@
     duplicate))
 
 (define (lsp-code-action-lint-edit
-  [uri : String]
+  [uri : (& str)]
   [version : i64]
-  [text : String]
+  [text : (& str)]
   [finding : lint.LintFinding])
   (:cold) : json.Json
   (let
@@ -3754,22 +3490,18 @@
     [line : i64 (ast.ast-source-span-start-line span)]
     [indent : String (lsp-code-action-leading-indent text line)]
     [replacement : String
-      (lsp-str4
+      (cat.str-cat
         indent
         ";; lint-allow: "
         finding.rule-id
         (lsp-code-action-newline text))]
     [edit : json.Json
-      (lsp-json-object2
+      (lsp-json-obj
         "range"
-        (lsp-json-object2
-          "start"
-          (lsp-position line 1)
-          "end"
-          (lsp-position line 1))
+        (lsp-json-obj "start" (lsp-position line 1) "end" (lsp-position line 1))
         "newText"
         (JsonString replacement))]
-    (lsp-json-object1
+    (lsp-json-obj
       "documentChanges"
       (lsp-json-array
         (lsp-json-list-cons
@@ -3803,13 +3535,13 @@
             text
             (owned_view.compiler-owned-shared-view finding))
           (lsp-code-action-lint-duplicate-before?
-            (owned_view.compiler-owned-shared-view findings)
+            (& findings)
             (owned_view.compiler-owned-shared-view finding)
             index))
           acc
-          (match (lsp-code-action-find-diagnostic-from
-            (owned_view.compiler-owned-shared-view context-diagnostics)
-            (owned_view.compiler-owned-shared-view request-range)
+          (match (lsp-code-action-find-diagnostic-from-ref
+            (& context-diagnostics)
+            (& request-range)
             version
             "lint"
             index
@@ -3819,30 +3551,26 @@
               (let
                 [lint-diagnostic : cdiag.CompilerDiagnostic
                   (lint_driver_core.selfhost-lint-finding-diagnostic
-                    (owned_view.compiler-owned-shared-view path)
+                    (string.copy (& path))
                     (owned_view.compiler-owned-shared-view finding))]
                 [fixes : cdiag.CompilerDiagnosticFixSeq
                   (cdiag.compiler-diagnostic-fixes (& lint-diagnostic))]
                 [with-fixes : json.JsonSeq
                   (lsp-code-action-compiler-fixes-from
                     docs
-                    (owned_view.compiler-owned-shared-view path)
-                    (owned_view.compiler-owned-shared-view diagnostic)
+                    (string.copy (& path))
+                    (json.clone-json (& diagnostic))
                     fixes
                     0
                     acc)]
                 (lsp-json-list-cons
                   (lsp-code-action
-                    (lsp-str3
+                    (string.concat3-borrowed
                       "Suppress "
-                      (owned_view.compiler-owned-shared-view finding.rule-id)
+                      finding.rule-id
                       " for this form")
                     diagnostic
-                    (lsp-code-action-lint-edit
-                      (owned_view.compiler-owned-shared-view uri)
-                      version
-                      (owned_view.compiler-owned-shared-view text)
-                      finding))
+                    (lsp-code-action-lint-edit uri version (& text) finding))
                   with-fixes))]))]
       (lsp-code-action-lint-from
         docs
@@ -3864,117 +3592,96 @@
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : unit
-  (let
-    [text-document-key : String "textDocument"]
-    [context-key : String "context"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view params)
-      (& text-document-key))
-      [(JsonMissing) (lsp-write-response id (lsp-json-array (json.list-empty)))]
-      [(JsonFound text-document)
-        (match (lsp-json-string-field text-document "uri")
-          [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))]
-          [(Ok uri)
-            (let
-              [document-index : i64 (lsp-documents-find-index docs uri)]
-              (if (< document-index 0)
-                (lsp-write-response id (lsp-json-array (json.list-empty)))
-                (match (json.object-get
-                  (owned_view.compiler-owned-shared-view params)
-                  (& context-key))
-                  [(JsonMissing)
-                    (lsp-write-response id (lsp-json-array (json.list-empty)))]
-                  [(JsonFound context)
-                    (match (lsp-code-action-request-range params)
-                      [(Missing)
-                        (lsp-write-response
-                          id
-                          (lsp-json-array (json.list-empty)))]
-                      [(Found request-range)
-                        (let
-                          [view : (&
-                            docs
-                            (Slice lsp_vector_families.LspDocument))
-                            (lsp_document_vec.view (& docs))]
-                          [doc : (& docs lsp_vector_families.LspDocument)
-                            (& (array-ref view document-index))]
-                          [doc-path : String (string.copy (& doc.path))]
-                          [doc-text : String (string.copy (& doc.text))]
-                          [version : i64 doc.version]
-                          (if (or
-                            (< version 0)
-                            (not
-                              (lsp-code-action-kind-requested?
-                                (owned_view.compiler-owned-shared-view context))))
-                            (lsp-write-response
-                              id
-                              (lsp-json-array (json.list-empty)))
-                            (let
-                              [context-diagnostics : json.JsonSeq
-                                (lsp-code-action-context-diagnostics context)]
-                              [has-compiler : bool
-                                (or
-                                  (lsp-code-action-context-has-kind-from?
-                                    (owned_view.compiler-owned-shared-view
-                                      context-diagnostics)
-                                    (owned_view.compiler-owned-shared-view
-                                      request-range)
-                                    version
-                                    "compiler")
-                                  (lsp-code-action-context-has-kind-from?
-                                    (owned_view.compiler-owned-shared-view
-                                      context-diagnostics)
-                                    (owned_view.compiler-owned-shared-view
-                                      request-range)
-                                    version
-                                    "parse"))]
-                              [has-lint : bool
+  (match (json.object-get-value-owned-ref (& params) "textDocument")
+    [(JsonMissing) (lsp-write-response id (lsp-json-array (json.list-empty)))]
+    [(JsonFound text-document)
+      (match (lsp-json-string-field text-document "uri")
+        [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))]
+        [(Ok uri)
+          (let
+            [document-index : i64 (lsp-documents-find-index docs uri)]
+            (if (< document-index 0)
+              (lsp-write-response id (lsp-json-array (json.list-empty)))
+              (match (json.object-get-value-owned-ref (& params) "context")
+                [(JsonMissing)
+                  (lsp-write-response id (lsp-json-array (json.list-empty)))]
+                [(JsonFound context)
+                  (match (lsp-code-action-request-range params)
+                    [(Missing)
+                      (lsp-write-response id (lsp-json-array (json.list-empty)))]
+                    [(Found request-range)
+                      (let
+                        [view : (& docs (Slice lvf.LspDocument))
+                          (lsp_document_vec.view (& docs))]
+                        [doc : (& docs lvf.LspDocument)
+                          (& (array-ref view document-index))]
+                        [doc-path : String (string.copy (& doc.path))]
+                        [doc-text : String (string.copy (& doc.text))]
+                        [version : i64 doc.version]
+                        (if (or
+                          (< version 0)
+                          (not (lsp-code-action-kind-requested? (& context))))
+                          (lsp-write-response
+                            id
+                            (lsp-json-array (json.list-empty)))
+                          (let
+                            [context-diagnostics : json.JsonSeq
+                              (lsp-code-action-context-diagnostics context)]
+                            [has-compiler : bool
+                              (or
                                 (lsp-code-action-context-has-kind-from?
-                                  (owned_view.compiler-owned-shared-view
-                                    context-diagnostics)
-                                  (owned_view.compiler-owned-shared-view
-                                    request-range)
+                                  (& context-diagnostics)
+                                  (& request-range)
                                   version
-                                  "lint")]
-                              [compiler-actions : json.JsonSeq
-                                (if has-compiler
-                                  (lsp-code-action-compiler
-                                    docs
-                                    (owned_view.compiler-owned-shared-view uri)
-                                    (string.copy (& doc-path))
-                                    (string.copy (& doc-text))
-                                    version
-                                    (owned_view.compiler-owned-shared-view
-                                      request-range)
-                                    (owned_view.compiler-owned-shared-view
-                                      context-diagnostics)
-                                    (owned_view.compiler-owned-shared-view
-                                      stdlib-roots)
-                                    (json.list-empty)
-                                    cfgs
-                                    project)
-                                  (json.list-empty))]
-                              [findings : lint.LintFindings
-                                (if has-lint
-                                  (lint_driver_core.selfhost-lint-source-with-roots-and-cfg
-                                    (string.copy (& doc-path))
-                                    (string.copy (& doc-text))
-                                    stdlib-roots
-                                    cfgs)
-                                  (lint.lint-findings-empty))]
-                              [actions : json.JsonSeq
-                                (lsp-code-action-lint-from
+                                  "compiler")
+                                (lsp-code-action-context-has-kind-from?
+                                  (& context-diagnostics)
+                                  (& request-range)
+                                  version
+                                  "parse"))]
+                            [has-lint : bool
+                              (lsp-code-action-context-has-kind-from?
+                                (& context-diagnostics)
+                                (& request-range)
+                                version
+                                "lint")]
+                            [compiler-actions : json.JsonSeq
+                              (if has-compiler
+                                (lsp-code-action-compiler
                                   docs
                                   uri
-                                  doc-path
-                                  doc-text
+                                  (string.copy (& doc-path))
+                                  (string.copy (& doc-text))
                                   version
-                                  findings
-                                  request-range
-                                  context-diagnostics
-                                  0
-                                  compiler-actions)]
-                              (lsp-write-response id (lsp-json-array actions)))))])])))])])))
+                                  (& request-range)
+                                  (& context-diagnostics)
+                                  (owned_view.compiler-owned-shared-view
+                                    stdlib-roots)
+                                  (json.list-empty)
+                                  cfgs
+                                  project)
+                                (json.list-empty))]
+                            [findings : lint.LintFindings
+                              (if has-lint
+                                (lint_driver_core.selfhost-lint-source-with-roots-and-cfg
+                                  (string.copy (& doc-path))
+                                  (string.copy (& doc-text))
+                                  stdlib-roots
+                                  cfgs)
+                                (lint.lint-findings-empty))]
+                            [actions : json.JsonSeq
+                              (lsp-code-action-lint-from
+                                docs
+                                uri
+                                doc-path
+                                doc-text
+                                version
+                                findings
+                                request-range
+                                context-diagnostics
+                                0
+                                compiler-actions)]
+                            (lsp-write-response id (lsp-json-array actions)))))])])))])]))
 
 (define (lsp-handle-code-action
   [id : json.Json]
@@ -4066,9 +3773,9 @@
     [n : i64 (string.string-length s)]
     [k : i64 -1]
     (for [i (iterator.range 0 n)]
-      (if (or (= (string.string-ref s i) '/') (= (string.string-ref s i) '.'))
-        (set! k i)
-        unit))
+      (when
+        (or (= (string.string-ref s i) '/') (= (string.string-ref s i) '.'))
+        (set! k i)))
     (if (>= k 0)
       (string.substring s (+ k 1) (- n (+ k 1)))
       s)))
@@ -4104,9 +3811,7 @@
     [ln : i64 0]
     [col : i64 0]
     (while (and (< i n) (< ln line0))
-      (if (= (string.string-ref text i) '\n')
-        (+= ln 1)
-        unit)
+      (when (= (string.string-ref text i) '\n') (+= ln 1))
       (+= i 1))
     (while (and
       (< i n)
@@ -4125,7 +3830,7 @@
 ;; `lsp-offset-at-position`, this rejects missing lines, columns beyond the line, and a
 ;; UTF-16 character position in the middle of a surrogate pair.
 (define (lsp-offset-at-position-checked
-  [text : String]
+  [text : (& str)]
   [line0 : i64]
   [char0 : i64])
   (:cold) : LspOffsetLookup
@@ -4137,9 +3842,7 @@
       [ln : i64 0]
       [col : i64 0]
       (while (and (< i n) (< ln line0))
-        (if (= (string.string-ref text i) '\n')
-          (+= ln 1)
-          unit)
+        (when (= (string.string-ref text i) '\n') (+= ln 1))
         (+= i 1))
       (if (not (= ln line0))
         Missing
@@ -4158,13 +3861,13 @@
           (if (not (= col char0))
             Missing
             (begin
-              (if (lsp-using-utf16-positions?)
+              (when
+                (lsp-using-utf16-positions?)
                 (while (and
                   (< i n)
                   (source_text.source-text-utf8-continuation-byte?
                     (string.string-ref text i)))
-                  (+= i 1))
-                unit)
+                  (+= i 1)))
               (Found i))))))))
 
 ;; --------------------------------------------------------------------------
@@ -4176,19 +3879,8 @@
 ;; token spans. Symbol resolution and candidate selection belong to providers.
 ;; --------------------------------------------------------------------------
 (define (lsp-call-frame-fallback)
-  (:cold) : lsp_vector_families.LspCallFrame
-  (lsp_vector_families.LspCallFrame
-    0
-    -1
-    -1
-    -1
-    2
-    0
-    false
-    false
-    false
-    false
-    false))
+  (:cold) : lvf.LspCallFrame
+  (lvf.LspCallFrame 0 -1 -1 -1 2 0 false false false false false))
 
 (define (lsp-call-token-delimiter? [c : char])
   (:cold) : bool
@@ -4225,9 +3917,7 @@
     (while (and
       (< i limit)
       (not (lsp-call-token-delimiter? (string.string-ref text i))))
-      (if (= (string.string-ref text i) '.')
-        (set! last-dot i)
-        unit)
+      (when (= (string.string-ref text i) '.') (set! last-dot i))
       (+= i 1))
     (LspCompletionTokenScan i last-dot)))
 
@@ -4240,8 +3930,7 @@
 ;; Start another direct datum. Adjacent reader forms count separately even
 ;; without whitespace; a chain of reader prefixes remains one incomplete
 ;; datum until its payload completes.
-(define (lsp-call-frame-start-datum!
-  [frame : (&mut frame lsp_vector_families.LspCallFrame)])
+(define (lsp-call-frame-start-datum! [frame : (&mut frame lvf.LspCallFrame)])
   (:cold) : unit
   (if frame.datum-active
     (when
@@ -4252,18 +3941,14 @@
       (set! frame.datum-active true)
       (set! frame.datum-complete false))))
 
-(define (lsp-call-frame-complete-datum!
-  [frame : (&mut frame lsp_vector_families.LspCallFrame)])
+(define (lsp-call-frame-complete-datum! [frame : (&mut frame lvf.LspCallFrame)])
   (:cold) : unit
-  (if (not frame.datum-active)
-    (lsp-call-frame-start-datum! frame)
-    unit)
+  (when (not frame.datum-active) (lsp-call-frame-start-datum! frame))
   (set! frame.datum-complete true))
 
 ;; A separator after a completed argument moves the cursor to the next
 ;; zero-based argument. Separators after a quote prefix leave that datum open.
-(define (lsp-call-frame-separate!
-  [frame : (&mut frame lsp_vector_families.LspCallFrame)])
+(define (lsp-call-frame-separate! [frame : (&mut frame lvf.LspCallFrame)])
   (:cold) : unit
   (when
     (and frame.datum-active frame.datum-complete)
@@ -4272,76 +3957,61 @@
     (set! frame.datum-complete false)))
 
 (define (lsp-call-frames-update-top-datum!
-  [frames : (&mut frames lsp_vector_families.LspCallFrames)]
+  [frames : (&mut frames lvf.LspCallFrames)]
   [complete : bool])
   (:cold) : unit
   (let
-    [index : i64 (- (lsp_vector_families.lsp-call-frames-len frames) 1)]
-    (if (< index 0)
-      unit
+    [index : i64 (- frames.len 1)]
+    (unless
+      (< index 0)
       (let
-        [frame : lsp_vector_families.LspCallFrame
-          (lsp_vector_families.lsp-call-frames-get
-            frames
-            index
-            (lsp-call-frame-fallback))]
+        [frame : lvf.LspCallFrame
+          (lvf.lsp-call-frames-get frames index (lsp-call-frame-fallback))]
         (if (and (= frame.kind 0) (= frame.head-state 0))
           (set! frame.head-state 2)
           (begin
             (lsp-call-frame-start-datum! (&mut frame))
-            (if complete
-              (lsp-call-frame-complete-datum! (&mut frame))
-              unit)))
-        (lsp_vector_families.lsp-call-frames-set! frames index frame)))))
+            (when complete (lsp-call-frame-complete-datum! (&mut frame)))))
+        (lvf.lsp-call-frames-set! frames index frame)))))
 
 (define (lsp-call-frames-complete-top-datum!
-  [frames : (&mut frames lsp_vector_families.LspCallFrames)])
+  [frames : (&mut frames lvf.LspCallFrames)])
   (:cold) : unit
   (let
-    [index : i64 (- (lsp_vector_families.lsp-call-frames-len frames) 1)]
-    (if (< index 0)
-      unit
+    [index : i64 (- frames.len 1)]
+    (unless
+      (< index 0)
       (let
-        [frame : lsp_vector_families.LspCallFrame
-          (lsp_vector_families.lsp-call-frames-get
-            frames
-            index
-            (lsp-call-frame-fallback))]
-        (if (not (and (= frame.kind 0) (= frame.head-state 0)))
-          (lsp-call-frame-complete-datum! (&mut frame))
-          unit)
-        (lsp_vector_families.lsp-call-frames-set! frames index frame)))))
+        [frame : lvf.LspCallFrame
+          (lvf.lsp-call-frames-get frames index (lsp-call-frame-fallback))]
+        (when
+          (not (and (= frame.kind 0) (= frame.head-state 0)))
+          (lsp-call-frame-complete-datum! (&mut frame)))
+        (lvf.lsp-call-frames-set! frames index frame)))))
 
 (define (lsp-call-frames-separate-top!
-  [frames : (&mut frames lsp_vector_families.LspCallFrames)])
+  [frames : (&mut frames lvf.LspCallFrames)])
   (:cold) : unit
   (let
-    [index : i64 (- (lsp_vector_families.lsp-call-frames-len frames) 1)]
-    (if (< index 0)
-      unit
+    [index : i64 (- frames.len 1)]
+    (unless
+      (< index 0)
       (let
-        [frame : lsp_vector_families.LspCallFrame
-          (lsp_vector_families.lsp-call-frames-get
-            frames
-            index
-            (lsp-call-frame-fallback))]
+        [frame : lvf.LspCallFrame
+          (lvf.lsp-call-frames-get frames index (lsp-call-frame-fallback))]
         (lsp-call-frame-separate! (&mut frame))
-        (lsp_vector_families.lsp-call-frames-set! frames index frame)))))
+        (lvf.lsp-call-frames-set! frames index frame)))))
 
-(define (lsp-call-context-from-frames
-  [frames : (& frames lsp_vector_families.LspCallFrames)])
+(define (lsp-call-context-from-frames [frames : (& frames lvf.LspCallFrames)])
   (:cold) : LspCallContextLookup
   (let
-    [index : i64 (- (lsp_vector_families.lsp-call-frames-len frames) 1)]
+    [index : i64 (- frames.len 1)]
     [result : LspCallContextLookup Missing]
     [found : bool false]
     (while (and (>= index 0) (not found))
       (let
-        [frame : lsp_vector_families.LspCallFrame
-          (lsp_vector_families.lsp-call-frames-get
-            frames
-            index
-            (lsp-call-frame-fallback))]
+        [frame : lvf.LspCallFrame
+          (lvf.lsp-call-frames-get frames index (lsp-call-frame-fallback))]
         (when
           (and (= frame.kind 0) (= frame.head-state 1))
           (set!
@@ -4368,7 +4038,7 @@
 (define (lsp-completion-context-from-scan
   [text : (& text str)]
   [limit : i64]
-  [frames : (& frames lsp_vector_families.LspCallFrames)]
+  [frames : (& frames lvf.LspCallFrames)]
   [has-token : bool]
   [scan-token-start : i64]
   [scan-token-end : i64]
@@ -4379,15 +4049,12 @@
   [quote-pending : bool])
   (:cold) : LspCompletionContextLookup
   (let
-    [frame-count : i64 (lsp_vector_families.lsp-call-frames-len frames)]
+    [frame-count : i64 frames.len]
     [top-index : i64 (- frame-count 1)]
-    [top-frame : lsp_vector_families.LspCallFrame
-      (lsp_vector_families.lsp-call-frames-get
-        frames
-        top-index
-        (lsp-call-frame-fallback))]
+    [top-frame : lvf.LspCallFrame
+      (lvf.lsp-call-frames-get frames top-index (lsp-call-frame-fallback))]
     [call-index : i64 top-index]
-    [call-frame : lsp_vector_families.LspCallFrame (lsp-call-frame-fallback)]
+    [call-frame : lvf.LspCallFrame (lsp-call-frame-fallback)]
     [call-found : bool false]
     [token-start : i64 scan-token-start]
     [written-token-start : i64 scan-token-start]
@@ -4412,10 +4079,7 @@
     (while (and (>= call-index 0) (not call-found))
       (set!
         call-frame
-        (lsp_vector_families.lsp-call-frames-get
-          frames
-          call-index
-          (lsp-call-frame-fallback)))
+        (lvf.lsp-call-frames-get frames call-index (lsp-call-frame-fallback)))
       (if (= call-frame.kind 0)
         (set! call-found true)
         (-= call-index 1)))
@@ -4435,22 +4099,22 @@
           (set! head-start call-frame.head-start)
           (set! head-end call-frame.head-end)
           (set! head (string.substring text head-start (- head-end head-start)))
-          (if (and
-            (= call-index top-index)
-            has-token
-            (= scan-token-start head-start)
-            (= scan-token-end head-end))
-            (set! call-head-position true)
-            unit))
+          (when
+            (and
+              (= call-index top-index)
+              has-token
+              (= scan-token-start head-start)
+              (= scan-token-end head-end))
+            (set! call-head-position true)))
         (when
           (and (= call-frame.head-state 0) (= call-index top-index))
           (set! call-head-position true)
           (set! head-start token-start)
           (set! head-end token-end)
           (set! head (string.copy (& token))))))
-    (if (and (>= top-index 0) (or top-frame.type-context top-frame.expect-type))
-      (set! type-position true)
-      unit)
+    (when
+      (and (>= top-index 0) (or top-frame.type-context top-frame.expect-type))
+      (set! type-position true))
     ;; `:` introduces a type but is not itself part of the replaceable token.
     (when
       (and type-position (string.eq token ":"))
@@ -4508,8 +4172,7 @@
     (if (or (< limit 0) (> limit n))
       (LspCursorContextScan Missing Missing)
       (let
-        [frames : lsp_vector_families.LspCallFrames
-          (lsp_vector_families.lsp-call-frames-new)]
+        [frames : lvf.LspCallFrames (lvf.lsp-call-frames-new)]
         [i : i64 0]
         [has-token : bool false]
         [token-start : i64 limit]
@@ -4533,12 +4196,12 @@
                       (source_text.source-text-skip-line text i limit)
                       limit)]
                   (lsp-call-frames-separate-top! (&mut frames))
-                  (if (and
-                    (= past limit)
-                    (> past i)
-                    (not (= (string.string-ref text (- past 1)) '\n')))
-                    (set! cursor-suppressed true)
-                    unit)
+                  (when
+                    (and
+                      (= past limit)
+                      (> past i)
+                      (not (= (string.string-ref text (- past 1)) '\n')))
+                    (set! cursor-suppressed true))
                   (set! i past))]
               [(= c '"')
                 (let
@@ -4581,10 +4244,9 @@
                   (+= i 1))]
               [(or (= c '(') (= c '['))
                 (let
-                  [top-index : i64
-                    (- (lsp_vector_families.lsp-call-frames-len (& frames)) 1)]
-                  [parent : lsp_vector_families.LspCallFrame
-                    (lsp_vector_families.lsp-call-frames-get
+                  [top-index : i64 (- frames.len 1)]
+                  [parent : lvf.LspCallFrame
+                    (lvf.lsp-call-frames-get
                       (& frames)
                       top-index
                       (lsp-call-frame-fallback))]
@@ -4597,14 +4259,11 @@
                   (when
                     (and (>= top-index 0) parent.expect-type)
                     (set! parent.expect-type false)
-                    (lsp_vector_families.lsp-call-frames-set!
-                      (&mut frames)
-                      top-index
-                      parent))
+                    (lvf.lsp-call-frames-set! (&mut frames) top-index parent))
                   (lsp-call-frames-update-top-datum! (&mut frames) false)
-                  (lsp_vector_families.lsp-call-frames-push!
+                  (lvf.lsp-call-frames-push!
                     (&mut frames)
-                    (lsp_vector_families.LspCallFrame
+                    (lvf.LspCallFrame
                       (if (= c '(')
                         0
                         1)
@@ -4624,13 +4283,12 @@
                   (+= i 1))]
               [(or (= c ')') (= c ']'))
                 (let
-                  [top-index : i64
-                    (- (lsp_vector_families.lsp-call-frames-len (& frames)) 1)]
+                  [top-index : i64 (- frames.len 1)]
                   (if (< top-index 0)
                     (+= i 1)
                     (let
-                      [frame : lsp_vector_families.LspCallFrame
-                        (lsp_vector_families.lsp-call-frames-get
+                      [frame : lvf.LspCallFrame
+                        (lvf.lsp-call-frames-get
                           (& frames)
                           top-index
                           (lsp-call-frame-fallback))]
@@ -4640,11 +4298,9 @@
                           1)]
                       (if (= frame.kind close-kind)
                         (begin
-                          (lsp_vector_families.lsp-call-frames-pop!
-                            (&mut frames))
+                          (lvf.lsp-call-frames-pop! (&mut frames))
                           (lsp-call-frames-complete-top-datum! (&mut frames)))
-                        (lsp_vector_families.lsp-call-frames-clear!
-                          (&mut frames)))
+                        (set! frames.len 0))
                       (set! quote-pending false)
                       (+= i 1))))]
               [else
@@ -4661,10 +4317,9 @@
                         (< limit n)
                         (lsp-call-token-delimiter?
                           (string.string-ref text limit))))]
-                  [top-index : i64
-                    (- (lsp_vector_families.lsp-call-frames-len (& frames)) 1)]
-                  [frame : lsp_vector_families.LspCallFrame
-                    (lsp_vector_families.lsp-call-frames-get
+                  [top-index : i64 (- frames.len 1)]
+                  [frame : lvf.LspCallFrame
+                    (lvf.lsp-call-frames-get
                       (& frames)
                       top-index
                       (lsp-call-frame-fallback))]
@@ -4702,18 +4357,15 @@
                         (set! frame.head-state 1))
                       (begin
                         (lsp-call-frame-start-datum! (&mut frame))
-                        (if exact
-                          (lsp-call-frame-complete-datum! (&mut frame))
-                          unit)
+                        (when
+                          exact
+                          (lsp-call-frame-complete-datum! (&mut frame)))
                         (if colon-token
                           (set! frame.expect-type true)
-                          (if frame.expect-type
-                            (set! frame.expect-type false)
-                            unit))))
-                    (lsp_vector_families.lsp-call-frames-set!
-                      (&mut frames)
-                      top-index
-                      frame))
+                          (when
+                            frame.expect-type
+                            (set! frame.expect-type false)))))
+                    (lvf.lsp-call-frames-set! (&mut frames) top-index frame))
                   (set! quote-pending false)
                   (set! i past))])))
         (LspCursorContextScan
@@ -4740,21 +4392,18 @@
       (lsp-cursor-context-at-offset text limit false)]
     scan.call))
 
-(define (lsp-completion-context-at-offset [text : String] [limit : i64])
+(define (lsp-completion-context-at-offset [text : (& str)] [limit : i64])
   (:cold) : LspCompletionContextLookup
   (let
     [scan : LspCursorContextScan (lsp-cursor-context-at-offset text limit true)]
     scan.completion))
 
 (define (lsp-completion-context-at-position
-  [text : String]
+  [text : (& str)]
   [line0 : i64]
   [char0 : i64])
   (:cold) : LspCompletionContextLookup
-  (match (lsp-offset-at-position-checked
-    (owned_view.compiler-owned-shared-view text)
-    line0
-    char0)
+  (match (lsp-offset-at-position-checked text line0 char0)
     [(Found offset) (lsp-completion-context-at-offset text offset)]
     [(Missing) Missing]))
 
@@ -4856,7 +4505,7 @@
     [(module_name.compiler-module-name-valid? name) Complete]
     [(not token-complete)
       (let
-        [continued : String (str_cat.str-cat (string.copy name) "x" "")]
+        [continued : String (cat.str-cat (string.copy name) "x" "")]
         (if (module_name.compiler-module-name-valid? (& continued))
           Prefix
           Invalid))]
@@ -4880,22 +4529,30 @@
         (= c ';')))))
 
 (define (lsp-resolve-module-import-target
-  [path : String]
+  [path : (& str)]
   [module-name : String]
-  [stdlib-roots : lsp_svec.Vec])
+  [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : String
   (match (compiler_load.compiler-load-resolve-module-import-with-roots
-    (& path)
+    path
     (compiler_load.compiler-load-dirname path)
     (& module-name)
-    (& stdlib-roots))
+    stdlib-roots)
     [(Ok resolved) (compiler_load.compiler-load-normalize-path resolved)]
     [_ module-name]))
 
 (define (lsp-resolve-import-target-at
   [text : (& text str)]
-  [path : String]
+  [path : (& str)]
   [stdlib-roots : lsp_svec.Vec]
+  [operand-start : i64])
+  (:cold) : LspImportTarget
+  (lsp-resolve-import-target-at-ref text path (& stdlib-roots) operand-start))
+
+(define (lsp-resolve-import-target-at-ref
+  [text : (& text str)]
+  [path : (& str)]
+  [stdlib-roots : (& lsp_svec.Vec)]
   [operand-start : i64])
   (:cold) : LspImportTarget
   (let
@@ -4919,9 +4576,9 @@
               [resolved : String
                 (compiler_load.compiler-load-normalize-path
                   (compiler_load.compiler-load-resolve-import-with-roots
-                    (& path)
+                    path
                     spec
-                    (& stdlib-roots)))]
+                    stdlib-roots))]
               (Found resolved content-start content-end))]
           [(lsp-ident-char? c)
             (let
@@ -4950,7 +4607,7 @@
 (define (lsp-import-target-at-offset
   [text : (& text str)]
   [path : String]
-  [stdlib-roots : lsp_svec.Vec]
+  [stdlib-roots : (& lsp_svec.Vec)]
   [off : i64])
   (:cold) : LspImportTarget
   (let
@@ -4982,15 +4639,15 @@
                 (let
                   [operand-start : i64
                     (source_text.source-text-skip-space text kw-end n)]
-                  (match (lsp-resolve-import-target-at
+                  (match (lsp-resolve-import-target-at-ref
                     text
-                    (owned_view.compiler-owned-shared-view path)
-                    (owned_view.compiler-owned-shared-view stdlib-roots)
+                    (& path)
+                    stdlib-roots
                     operand-start)
                     [(Found resolved start end)
-                      (if (and (>= off start) (< off end))
-                        (set! target (Found resolved start end))
-                        unit)
+                      (when
+                        (and (>= off start) (< off end))
+                        (set! target (Found resolved start end)))
                       (set! i end)]
                     [(Missing) (+= i 1)]))
                 (+= i 1)))]
@@ -5020,18 +4677,18 @@
   [col : i64]
   [len : i64])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "uri"
     (JsonString uri)
     "range"
-    (lsp-json-object2
+    (lsp-json-obj
       "start"
       (lsp-position line col)
       "end"
       (lsp-position line (+ col len)))))
 
 (define (lsp-semantic-span-position
-  [span : compiler_semantic_index.CompilerSemanticSpan]
+  [span : sem.CompilerSemanticSpan]
   [start : bool])
   (:cold) : json.Json
   (let
@@ -5054,16 +4711,15 @@
         byte-col
         utf16-col))))
 
-(define (lsp-semantic-definition-location
-  [record : compiler_semantic_index.CompilerSemanticRecord])
+(define (lsp-semantic-definition-location [record : sem.CompilerSemanticRecord])
   (:cold) : json.Json
   (let
-    [span : compiler_semantic_index.CompilerSemanticSpan record.span]
-    (lsp-json-object2
+    [span : sem.CompilerSemanticSpan record.span]
+    (lsp-json-obj
       "uri"
       (JsonString (lsp-resolved-path-to-file-uri span.path))
       "range"
-      (lsp-json-object2
+      (lsp-json-obj
         "start"
         (lsp-semantic-span-position
           (owned_view.compiler-owned-shared-view span)
@@ -5076,17 +4732,16 @@
   [uri : String]
   [position : json.Json]
   [docs : (& docs lsp_document_vec.Vec)]
-  [stdlib-roots : lsp_svec.Vec])
+  [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : unit
   (let
     [doc-index : i64 (lsp-documents-find-index docs uri)]
     (if (< doc-index 0)
       (lsp-write-response id JsonNull)
       (let
-        [view : (& docs (Slice lsp_vector_families.LspDocument))
+        [view : (& docs (Slice lvf.LspDocument))
           (lsp_document_vec.view (& docs))]
-        [doc : (& docs lsp_vector_families.LspDocument)
-          (& (array-ref view doc-index))]
+        [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
         [path : String (string.copy (& doc.path))]
         [text : String (string.copy (& doc.text))]
         [line0 : i64 (lsp-json-int-field-default position "line" 0)]
@@ -5115,24 +4770,18 @@
   [id : json.Json]
   [params : json.Json]
   [docs : (& docs lsp_document_vec.Vec)]
-  [stdlib-roots : lsp_svec.Vec])
+  [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : unit
-  (let
-    [td-key : String "textDocument"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view params)
-      (& td-key))
-      [(JsonFound document)
-        (match (lsp-json-string-field document "uri")
-          [(Ok uri)
-            (let
-              [pos-key : String "position"]
-              (match (json.object-get params (& pos-key))
-                [(JsonFound position)
-                  (lsp-definition-respond id uri position docs stdlib-roots)]
-                [(JsonMissing) (lsp-write-response id JsonNull)]))]
-          [(Missing) (lsp-write-response id JsonNull)])]
-      [(JsonMissing) (lsp-write-response id JsonNull)])))
+  (match (json.object-get-value-owned-ref (& params) "textDocument")
+    [(JsonFound document)
+      (match (lsp-json-string-field document "uri")
+        [(Ok uri)
+          (match (json.object-get params "position")
+            [(JsonFound position)
+              (lsp-definition-respond id uri position docs stdlib-roots)]
+            [(JsonMissing) (lsp-write-response id JsonNull)])]
+        [(Missing) (lsp-write-response id JsonNull)])]
+    [(JsonMissing) (lsp-write-response id JsonNull)]))
 
 ;; --------------------------------------------------------------------------
 ;; Signature help (textDocument/signatureHelp).
@@ -5149,7 +4798,7 @@
 ;; Split `(-> parameter ... result)` at balanced top-level boundaries. A valid
 ;; zero-parameter signature has one component (the result); an empty vector is
 ;; therefore an unambiguous malformed/non-callable result.
-(define (lsp-signature-type-components [type-text : String])
+(define (lsp-signature-type-components [type-text : (& str)])
   (:cold) : lsp_svec.Vec
   (let
     [parts : lsp_svec.Vec (lsp_svec.new)]
@@ -5169,7 +4818,8 @@
         (< i limit)
         (lsp-signature-space? (string.string-ref type-text i)))
         (+= i 1))
-      (if (< i limit)
+      (when
+        (< i limit)
         (let
           [start : i64 i]
           [depth : i64 0]
@@ -5193,21 +4843,18 @@
             (set! valid false)
             (lsp_svec.push-ref!
               (&mut parts)
-              (string.substring type-text start (- i start)))))
-        unit))
+              (string.substring type-text start (- i start)))))))
     (if (and valid (> (lsp_svec.len (& parts)) 0))
       parts
       (lsp_svec.new))))
 
-(define (lsp-signature-record-use?
-  [record : compiler_semantic_index.CompilerSemanticRecord])
+(define (lsp-signature-record-use? [record : sem.CompilerSemanticRecord])
   (:cold) : bool
   (match record.role
     [(Use) true]
     [_ false]))
 
-(define (lsp-signature-callable-kind?
-  [kind : compiler_semantic_index.CompilerSemanticSymbolKind])
+(define (lsp-signature-callable-kind? [kind : sem.CompilerSemanticSymbolKind])
   (:cold) : bool
   (match kind
     [(or (Value) (Function) (Macro) (ExternValue) (ExternFunction) (Parameter)
@@ -5216,7 +4863,7 @@
     [_ false]))
 
 (define (lsp-signature-named-parameter-owner?
-  [record : (& record compiler_semantic_index.CompilerSemanticRecord)])
+  [record : (& record sem.CompilerSemanticRecord)])
   (:cold) : bool
   (and
     (= record.symbol.local-ordinal -1)
@@ -5229,8 +4876,8 @@
 ;; and the same rendered type as the callable signature. Otherwise the caller
 ;; uses type-only labels for every parameter rather than mixing confidence.
 (define (lsp-signature-parameter-names
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
-  [definition : (& definition compiler_semantic_index.CompilerSemanticRecord)]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
+  [definition : (& definition sem.CompilerSemanticRecord)]
   [components : (& components lsp_svec.Vec)])
   (:cold) : lsp_svec.Vec
   (let
@@ -5239,44 +4886,38 @@
     [record-index : i64 0]
     [found : i64 0]
     [valid : bool (lsp-signature-named-parameter-owner? definition)]
-    [owner : compiler_semantic_index.CompilerSemanticSymbolId definition.symbol]
-    [definition-span : compiler_semantic_index.CompilerSemanticSpan
-      definition.span]
+    [owner : sem.CompilerSemanticSymbolId definition.symbol]
+    [definition-span : sem.CompilerSemanticSpan definition.span]
     (while (and
       valid
       (< found parameter-count)
-      (<
-        record-index
-        (compiler_semantic_index.compiler-semantic-source-index-len index)))
+      (< record-index (sem.compiler-semantic-source-index-len index)))
       (let
-        [record : compiler_semantic_index.CompilerSemanticRecord
-          (compiler_semantic_index.compiler-semantic-source-index-get
-            index
-            record-index)]
-        [symbol : compiler_semantic_index.CompilerSemanticSymbolId
-          record.symbol]
-        [span : compiler_semantic_index.CompilerSemanticSpan record.span]
-        (if (and
-          (match record.role
-            [(Definition) true]
-            [_ false])
-          (match record.kind
-            [(Parameter) true]
-            [_ false])
-          record.editable
-          (= symbol.module-id owner.module-id)
-          (= symbol.declaration-ordinal owner.declaration-ordinal)
-          (= symbol.local-ordinal found)
-          (string.eq span.path definition-span.path)
-          (> span.start-byte definition-span.end-byte))
+        [record : sem.CompilerSemanticRecord
+          (sem.compiler-semantic-source-index-get index record-index)]
+        [symbol : sem.CompilerSemanticSymbolId record.symbol]
+        [span : sem.CompilerSemanticSpan record.span]
+        (when
+          (and
+            (match record.role
+              [(Definition) true]
+              [_ false])
+            (match record.kind
+              [(Parameter) true]
+              [_ false])
+            record.editable
+            (= symbol.module-id owner.module-id)
+            (= symbol.declaration-ordinal owner.declaration-ordinal)
+            (= symbol.local-ordinal found)
+            (string.eq span.path definition-span.path)
+            (> span.start-byte definition-span.end-byte))
           (if (string.eq
             record.resolved-type
             (lsp_svec.get components found ""))
             (begin
               (lsp_svec.push-ref! (&mut names) record.display-name)
               (+= found 1))
-            (set! valid false))
-          unit)
+            (set! valid false)))
         (+= record-index 1)))
     (if (and valid (= found parameter-count))
       names
@@ -5296,28 +4937,33 @@
         (lsp_svec.push-ref!
           (&mut labels)
           (if named
-            (lsp-str5 "[" (lsp_svec.get names index "") " : " type-label "]")
+            (cat.str-cat "[" (lsp_svec.get names index "") " : " type-label "]")
             type-label))))
     labels))
 
 (define (lsp-signature-label
-  [call-name : String]
+  [call-name : (& str)]
   [parameter-labels : (& parameter-labels lsp_svec.Vec)]
   [result-label : String])
   (:cold) : String
   (let
-    [label : String (lsp-str2 "(" call-name)]
+    [label : String (string.concat3-borrowed "(" call-name "")]
     (for [index (iterator.range 0 (lsp_svec.len parameter-labels))]
-      (set! label (lsp-str3 label " " (lsp_svec.get parameter-labels index ""))))
-    (lsp-str3 label ") : " result-label)))
+      (set!
+        label
+        (string.concat3-borrowed
+          label
+          " "
+          (lsp_svec.get parameter-labels index ""))))
+    (string.concat3-borrowed label ") : " result-label)))
 
 ;; Parameter label offsets are always UTF-16 code units by the LSP 3.17
 ;; SignatureInformation contract, regardless of negotiated document positions.
 (define (lsp-signature-utf16-length [text : String])
   (:cold) : i64
   (-
-    (compiler_semantic_index.compiler-semantic-source-utf16-col-at-offset
-      (lsp-global-shared-view text)
+    (sem.compiler-semantic-source-utf16-col-at-offset
+      (string.copy (& text))
       (string.string-length text))
     1))
 
@@ -5333,7 +4979,7 @@
       [start : i64 (+ prior-end 1)]
       [end : i64 (+ start (lsp-signature-utf16-length label))]
       (lsp-json-list-cons
-        (lsp-json-object1
+        (lsp-json-obj
           "label"
           (lsp-json-array
             (lsp-json-list-cons
@@ -5343,22 +4989,20 @@
 
 (define (lsp-signature-information
   [call-name : String]
-  [definition : compiler_semantic_index.CompilerSemanticRecord]
+  [definition : sem.CompilerSemanticRecord]
   [parameter-labels : (& parameter-labels lsp_svec.Vec)]
   [result-label : String])
   (:cold) : json.Json
   (let
     [label : String
-      (lsp-signature-label
-        (lsp-global-shared-view call-name)
-        parameter-labels
-        result-label)]
+      (lsp-signature-label call-name parameter-labels result-label)]
     [parameters : json.Json
       (lsp-json-array
         (lsp-signature-parameter-information-list
           parameter-labels
           0
-          (lsp-signature-utf16-length (lsp-str2 "(" call-name))))]
+          (lsp-signature-utf16-length
+            (string.concat3-borrowed "(" call-name ""))))]
     (lsp-json-object
       (lsp-json-member
         "label"
@@ -5371,10 +5015,10 @@
             (lsp-json-member "parameters" parameters (json.member-list-empty))))))))
 
 (define (lsp-signature-help-result
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
   [text : String]
   [context : LspCallContext]
-  [definition : compiler_semantic_index.CompilerSemanticRecord]
+  [definition : sem.CompilerSemanticRecord]
   [components : (& components lsp_svec.Vec)])
   (:cold) : json.Json
   (let
@@ -5411,11 +5055,14 @@
             (json.member-list-empty)))))))
 
 (define (lsp-signature-help-at
-  [doc : (& doc lsp_vector_families.LspDocument)]
+  [doc : (& doc lvf.LspDocument)]
   [line0 : i64]
   [char0 : i64])
   (:cold) : json.Json
-  (match (lsp-offset-at-position-checked (string.copy (& doc.text)) line0 char0)
+  (match (lsp-offset-at-position-checked
+    (& (string.copy (& doc.text)))
+    line0
+    char0)
     [(Missing) JsonNull]
     [(Found offset)
       (match (lsp-call-context-at-offset (string.copy (& doc.text)) offset)
@@ -5425,11 +5072,10 @@
             [(Missing) JsonNull]
             [(Found cursor definition)
               (let
-                [cursor-span : compiler_semantic_index.CompilerSemanticSpan
+                [cursor-span : sem.CompilerSemanticSpan
                   (lsp-global-shared-view cursor.span)]
                 [components : lsp_svec.Vec
-                  (lsp-signature-type-components
-                    (lsp-global-shared-view definition.resolved-type))]
+                  (lsp-signature-type-components definition.resolved-type)]
                 (if (and
                   (lsp-signature-record-use? cursor)
                   (lsp-signature-callable-kind? definition.kind)
@@ -5451,17 +5097,15 @@
   (:cold) : json.Json
   (let
     [doc-index : i64 (lsp-documents-find-index docs uri)]
-    [position-key : String "position"]
     (if (< doc-index 0)
       JsonNull
-      (match (json.object-get params (& position-key))
+      (match (json.object-get params "position")
         [(JsonMissing) JsonNull]
         [(JsonFound position)
           (let
-            [view : (& docs (Slice lsp_vector_families.LspDocument))
+            [view : (& docs (Slice lvf.LspDocument))
               (lsp_document_vec.view docs)]
-            [doc : (& docs lsp_vector_families.LspDocument)
-              (& (array-ref view doc-index))]
+            [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
             [line0 : i64 (lsp-json-int-field-default position "line" -1)]
             [char0 : i64 (lsp-json-int-field-default position "character" -1)]
             (lsp-signature-help-at doc line0 char0))]))))
@@ -5470,16 +5114,12 @@
   [params : json.Json]
   [docs : (& docs lsp_document_vec.Vec)])
   (:cold) : json.Json
-  (let
-    [text-document-key : String "textDocument"]
-    (match (json.object-get
-      (lsp-global-shared-view params)
-      (& text-document-key))
-      [(JsonMissing) JsonNull]
-      [(JsonFound text-document)
-        (match (lsp-json-string-field text-document "uri")
-          [(Missing) JsonNull]
-          [(Ok uri) (lsp-signature-help-uri-result params docs uri)])])))
+  (match (json.object-get-value-owned-ref (& params) "textDocument")
+    [(JsonMissing) JsonNull]
+    [(JsonFound text-document)
+      (match (lsp-json-string-field text-document "uri")
+        [(Missing) JsonNull]
+        [(Ok uri) (lsp-signature-help-uri-result params docs uri)])]))
 
 (define (lsp-signature-help-respond
   [id : json.Json]
@@ -5516,13 +5156,13 @@
     (for [i (iterator.range 0 n)]
       (when
         (= (string.string-ref s i) ' ')
-        (if (> i start)
-          (lsp_svec.push-ref! (&mut acc) (string.substring s start (- i start)))
-          unit)
+        (when
+          (> i start)
+          (lsp_svec.push-ref! (&mut acc) (string.substring s start (- i start))))
         (set! start (+ i 1))))
-    (if (> n start)
-      (lsp_svec.push-ref! (&mut acc) (string.substring s start (- n start)))
-      unit)
+    (when
+      (> n start)
+      (lsp_svec.push-ref! (&mut acc) (string.substring s start (- n start))))
     acc))
 
 (define lsp-completion-result-limit : i64
@@ -5547,13 +5187,13 @@
     (owned_view.compiler-owned-element-view (& results.slots) index)
     (lsp-completion-candidate-fallback)))
 
-(define (lsp-completion-match-rank [label : (& label str)] [prefix : String])
+(define (lsp-completion-match-rank [label : (& label str)] [prefix : (& str)])
   (:cold) : i64
   (cond
     [(string.eq label prefix) 0]
     [(or
         (= (string.string-length prefix) 0)
-        (string.is-string-prefix-at label (& prefix) 0))
+        (string.is-string-prefix-at label prefix 0))
       1]
     [else -1]))
 
@@ -5587,17 +5227,17 @@
 
 (define (lsp-completion-results-contain-key?
   [results : (& results LspCompletionResults)]
-  [stable-key : String])
+  [stable-key : (& str)])
   (:cold) : bool
   (let
     [index : i64 0]
     [found : bool false]
     (while (and (< index results.len) (not found))
-      (if (string.eq
-        (lsp-completion-results-get results index).stable-key
-        stable-key)
-        (set! found true)
-        unit)
+      (when
+        (string.eq
+          (lsp-completion-results-get results index).stable-key
+          stable-key)
+        (set! found true))
       (+= index 1))
     found))
 
@@ -5608,10 +5248,8 @@
   [results : (&mut results LspCompletionResults)]
   [candidate : LspCompletionCandidate])
   (:cold) : unit
-  (if (lsp-completion-results-contain-key?
-    results
-    (owned_view.compiler-owned-shared-view candidate.stable-key))
-    unit
+  (unless
+    (lsp-completion-results-contain-key? results candidate.stable-key)
     (let
       [len : i64 results.len]
       [position : i64 0]
@@ -5642,7 +5280,7 @@
             (set! results.incomplete true)))))))
 
 (define (lsp-completion-symbol-kind
-  [kind : (& kind compiler_semantic_index.CompilerSemanticSymbolKind)])
+  [kind : (& kind sem.CompilerSemanticSymbolKind)])
   (:cold) : i64
   (match (deref kind)
     [(or (Function) (ExternFunction) (Macro)) 3]
@@ -5654,8 +5292,7 @@
     [(Struct) 22]))
 
 (define (lsp-completion-namespace-rank
-  [namespace
-    : (& namespace compiler_semantic_index.CompilerSemanticBindingNamespace)])
+  [namespace : (& namespace sem.CompilerSemanticBindingNamespace)])
   (:cold) : i64
   (match (deref namespace)
     [(Value) 0]
@@ -5663,7 +5300,7 @@
     [(Macro) 2]))
 
 (define (lsp-completion-kind-name
-  [kind : (& kind compiler_semantic_index.CompilerSemanticSymbolKind)])
+  [kind : (& kind sem.CompilerSemanticSymbolKind)])
   (:cold) : String
   (match (deref kind)
     [(Value) "value"]
@@ -5680,21 +5317,24 @@
     [_ "local"]))
 
 (define (lsp-completion-semantic-stable-key
-  [binding : (& binding compiler_semantic_index.CompilerSemanticVisibleBinding)])
+  [binding : (& binding sem.CompilerSemanticVisibleBinding)])
   (:cold) : String
-  (lsp-str3
-    (lsp-str3 "semantic:" (string.int->string binding.symbol.module-id) ":")
-    (lsp-str3
+  (string.concat3-borrowed
+    (string.concat3-borrowed
+      "semantic:"
+      (string.int->string binding.symbol.module-id)
+      ":")
+    (string.concat3-borrowed
       (string.int->string binding.symbol.declaration-ordinal)
       ":"
       (string.int->string binding.symbol.local-ordinal))
-    (lsp-str3
+    (string.concat3-borrowed
       ":"
       (string.int->string (lsp-completion-namespace-rank (& binding.namespace)))
       "")))
 
 (define (lsp-completion-source-rank
-  [kind : compiler_semantic_index.CompilerSemanticSymbolKind]
+  [kind : sem.CompilerSemanticSymbolKind]
   [definition-path : (& definition-path str)]
   [current-path : String])
   (:cold) : i64
@@ -5707,14 +5347,14 @@
 
 (define (lsp-completion-add-visible!
   [results : (&mut results LspCompletionResults)]
-  [binding : compiler_semantic_index.CompilerSemanticVisibleBinding]
+  [binding : sem.CompilerSemanticVisibleBinding]
   [prefix : String]
   [current-path : String])
   (:cold) : unit
   (let
     [rank : i64 (lsp-completion-match-rank binding.display-name prefix)]
-    (if (or (< rank 0) (not binding.editable))
-      unit
+    (unless
+      (or (< rank 0) (not binding.editable))
       (let
         [detail : String
           (if (= (string.string-length binding.resolved-type) 0)
@@ -5742,25 +5382,25 @@
 
 (define (lsp-completion-collect-visible!
   [results : (&mut results LspCompletionResults)]
-  [doc : (& doc lsp_vector_families.LspDocument)]
+  [doc : (& doc lvf.LspDocument)]
   [context : (& context LspCompletionContext)]
   [namespace-mask : i64])
   (:cold) : unit
-  (match (compiler_semantic_index.compiler-semantic-source-index-query
+  (match (sem.compiler-semantic-source-index-query
     (& doc.semantic.index)
     (string.copy (& doc.path))
     context.cursor-byte)
     [(None) unit]
     [(Some query)
       (let
-        [cursor : compiler_semantic_index.CompilerSemanticVisibleBindingCursor
-          (compiler_semantic_index.compiler-semantic-visible-binding-cursor
+        [cursor : sem.CompilerSemanticVisibleBindingCursor
+          (sem.compiler-semantic-visible-binding-cursor
             (& doc.semantic.index)
             query
             namespace-mask)]
         [done : bool false]
         (while (not done)
-          (match (compiler_semantic_index.compiler-semantic-visible-binding-cursor-step
+          (match (sem.compiler-semantic-visible-binding-cursor-step
             (& doc.semantic.index)
             cursor)
             [(Some binding next)
@@ -5786,11 +5426,9 @@
     (for [index (iterator.range 0 (lsp_svec.len (& split)))]
       (let
         [label : String (lsp_svec.get (& split) index "")]
-        [rank : i64
-          (lsp-completion-match-rank
-            label
-            (owned_view.compiler-owned-shared-view prefix))]
-        (if (>= rank 0)
+        [rank : i64 (lsp-completion-match-rank label prefix)]
+        (when
+          (>= rank 0)
           (lsp-completion-results-insert!
             results
             (LspCompletionCandidate
@@ -5805,22 +5443,18 @@
               ""
               0
               0
-              (lsp-str3
-                (owned_view.compiler-owned-shared-view identity-prefix)
-                ":"
-                (owned_view.compiler-owned-shared-view label))
-              (string.copy (& label))))
-          unit)))))
+              (string.concat3-borrowed identity-prefix ":" label)
+              (string.copy (& label)))))))))
 
 (define (lsp-completion-record-definition?
-  [record : (& record compiler_semantic_index.CompilerSemanticRecord)])
+  [record : (& record sem.CompilerSemanticRecord)])
   (:cold) : bool
   (match record.role
     [(Definition) true]
     [_ false]))
 
 (define (lsp-completion-record-kind-allowed?
-  [kind : compiler_semantic_index.CompilerSemanticSymbolKind]
+  [kind : sem.CompilerSemanticSymbolKind]
   [type-context : bool]
   [member-context : bool])
   (:cold) : bool
@@ -5866,30 +5500,33 @@
           [_ false])))))
 
 (define (lsp-completion-record-stable-key
-  [record : (& record compiler_semantic_index.CompilerSemanticRecord)])
+  [record : (& record sem.CompilerSemanticRecord)])
   (:cold) : String
-  (lsp-str3
-    (lsp-str3 "record:" (string.int->string record.symbol.module-id) ":")
-    (lsp-str3
+  (string.concat3-borrowed
+    (string.concat3-borrowed
+      "record:"
+      (string.int->string record.symbol.module-id)
+      ":")
+    (string.concat3-borrowed
       (string.int->string record.symbol.declaration-ordinal)
       ":"
       (string.int->string record.symbol.local-ordinal))
-    (lsp-str3
+    (string.concat3-borrowed
       ":"
       (string.int->string (lsp-completion-symbol-kind (& record.kind)))
       "")))
 
 (define (lsp-completion-add-record!
   [results : (&mut results LspCompletionResults)]
-  [record : compiler_semantic_index.CompilerSemanticRecord]
-  [prefix : String]
+  [record : sem.CompilerSemanticRecord]
+  [prefix : (& str)]
   [source-rank : i64]
   [module : (& module str)])
   (:cold) : unit
   (let
     [rank : i64 (lsp-completion-match-rank record.display-name prefix)]
-    (if (or (< rank 0) (not record.editable))
-      unit
+    (unless
+      (or (< rank 0) (not record.editable))
       (lsp-completion-results-insert!
         results
         (LspCompletionCandidate
@@ -5919,15 +5556,15 @@
 
 (define (lsp-completion-add-workspace-decl!
   [results : (&mut results LspCompletionResults)]
-  [source : (& source lsp_vector_families.LspWorkspaceSource)]
-  [decl : lsp_vector_families.LspDeclEntry]
-  [prefix : String]
+  [source : (& source lvf.LspWorkspaceSource)]
+  [decl : (& lvf.LspDeclEntry)]
+  [prefix : (& str)]
   [source-rank : i64])
   (:cold) : unit
   (let
     [rank : i64 (lsp-completion-match-rank decl.name prefix)]
-    (if (< rank 0)
-      unit
+    (unless
+      (< rank 0)
       (lsp-completion-results-insert!
         results
         (LspCompletionCandidate
@@ -5936,8 +5573,8 @@
           4
           (lsp-completion-workspace-item-kind decl.symbol-kind)
           (string.copy (& decl.name))
-          (lsp-str3
-            (owned_view.compiler-owned-shared-view decl.kind)
+          (string.concat3-borrowed
+            decl.kind
             " from "
             (string.copy (& source.module)))
           ""
@@ -5945,14 +5582,14 @@
           (string.copy (& source.path))
           decl.name-line
           decl.name-col
-          (lsp-str7
+          (cat.str-cat
             "workspace:"
             (string.copy (& source.path))
             ":"
             (string.int->string decl.name-line)
             ":"
             (string.int->string decl.name-col)
-            (lsp-str3 ":" decl.kind ""))
+            (string.concat3-borrowed ":" decl.kind ""))
           (string.copy (& decl.name)))))))
 
 (define (lsp-completion-first-module-segment [text : String])
@@ -5973,7 +5610,7 @@
   (if (= (string.string-length receiver) 0)
     (lsp-completion-first-module-segment module)
     (let
-      [prefix : String (lsp-str3 receiver "." "")]
+      [prefix : String (string.concat3-borrowed receiver "." "")]
       (if (not (string.is-string-prefix-at (& module) (& prefix) 0))
         ""
         (lsp-completion-first-module-segment
@@ -5984,27 +5621,29 @@
 
 (define (lsp-completion-collect-import!
   [results : (&mut results LspCompletionResults)]
-  [workspace : (& workspace lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (& workspace lvf.LspWorkspaceIndex)]
   [context : (& context LspCompletionContext)])
   (:cold) : unit
   (let
-    [sources : lsp_vector_families.LspWorkspaceSources workspace.sources]
+    [sources : lvf.LspWorkspaceSources workspace.sources]
     (for [source-index
       (iterator.range 0 (lsp-workspace-sources-len (& sources)))]
       (let
-        [source : lsp_vector_families.LspWorkspaceSource
+        [source : lvf.LspWorkspaceSource
           (lsp-workspace-sources-get (& sources) source-index)]
         [segment : String
           (lsp-completion-module-next-segment
             (string.copy (& source.module))
             (string.copy (& context.receiver)))]
-        (if (> (string.string-length segment) 0)
+        (when
+          (> (string.string-length segment) 0)
           (let
             [rank : i64
               (lsp-completion-match-rank
                 segment
                 (string.copy (& context.prefix)))]
-            (if (>= rank 0)
+            (when
+              (>= rank 0)
               (lsp-completion-results-insert!
                 results
                 (LspCompletionCandidate
@@ -6013,25 +5652,21 @@
                   4
                   9
                   (string.copy (& segment))
-                  (lsp-str3
-                    "module "
-                    (owned_view.compiler-owned-shared-view source.module)
-                    "")
+                  (string.concat3-borrowed "module " source.module "")
                   ""
                   (string.copy (& source.module))
                   (string.copy (& source.path))
                   0
                   0
-                  (lsp-str5
+                  (cat.str-cat
                     "module-segment:"
                     (string.copy (& context.receiver))
                     ":"
-                    (owned_view.compiler-owned-shared-view segment)
+                    (string.copy (& segment))
                     "")
-                  (string.copy (& segment))))
-              unit))
-          unit)
-        (if (string.eq source.module (string.copy (& context.receiver)))
+                  segment)))))
+        (when
+          (string.eq source.module (string.copy (& context.receiver)))
           (let
             [decls : lsp_decl_vec.Vec
               (owned_view.compiler-owned-shared-view source.decls)]
@@ -6039,16 +5674,12 @@
               (lsp-completion-add-workspace-decl!
                 results
                 (& source)
-                (lsp_vector_families.lsp-decl-vec-get
-                  (& decls)
-                  decl-index
-                  (lsp-decl-entry-fallback))
+                (lvf.lsp-decl-vec-ref decls decl-index)
                 (string.copy (& context.prefix))
-                4)))
-          unit)))))
+                4))))))))
 
 (define (lsp-completion-record-is-value-receiver?
-  [record : (& record compiler_semantic_index.CompilerSemanticRecord)])
+  [record : (& record sem.CompilerSemanticRecord)])
   (:cold) : bool
   (or
     (match record.kind
@@ -6087,9 +5718,7 @@
             [(= (string.string-ref type-text cursor) ')') (+= depth 1)]
             [(= (string.string-ref type-text cursor) '(') (-= depth 1)]
             [else unit])
-          (if (= depth 0)
-            (set! start cursor)
-            unit)
+          (when (= depth 0) (set! start cursor))
           (-= cursor 1)))
       (let
         [cursor : i64 (- end 1)]
@@ -6137,15 +5766,15 @@
               head)))))))
 
 (define (lsp-completion-record-owns-rendered-type?
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
-  [record : (& record compiler_semantic_index.CompilerSemanticRecord)]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
+  [record : (& record sem.CompilerSemanticRecord)]
   [owner-name : (& owner-name str)])
   (:cold) : bool
   (when (string.eq owner-name record.display-name) (return true))
   ;; Module IDs are local to the analysis that produced this index.
   (let
     [owner : i64
-      (compiler_semantic_index.compiler-semantic-module-index-find
+      (sem.compiler-semantic-module-index-find
         (& index.modules)
         index.module-len
         record.symbol.module-id)]
@@ -6167,7 +5796,7 @@
           (+ module-len 1))))))
 
 (define (lsp-completion-find-type-owner
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
   [type-text : String])
   (:cold) : i64
   (let
@@ -6176,34 +5805,30 @@
     [owner-name : String (lsp-completion-rendered-type-owner-name type-text)]
     (while (and
       (< found 0)
-      (<
-        record-index
-        (compiler_semantic_index.compiler-semantic-source-index-len index)))
+      (< record-index (sem.compiler-semantic-source-index-len index)))
       (let
-        [record : compiler_semantic_index.CompilerSemanticRecord
-          (compiler_semantic_index.compiler-semantic-source-index-get
-            index
-            record-index)]
-        (if (and
-          (lsp-completion-record-definition? (& record))
-          (or
-            (match record.kind
-              [(Struct) true]
-              [_ false])
-            (match record.kind
-              [(Enum) true]
-              [_ false]))
-          (lsp-completion-record-owns-rendered-type?
-            index
-            (& record)
-            owner-name))
-          (set! found record-index)
-          unit)
+        [record : sem.CompilerSemanticRecord
+          (sem.compiler-semantic-source-index-get index record-index)]
+        (when
+          (and
+            (lsp-completion-record-definition? (& record))
+            (or
+              (match record.kind
+                [(Struct) true]
+                [_ false])
+              (match record.kind
+                [(Enum) true]
+                [_ false]))
+            (lsp-completion-record-owns-rendered-type?
+              index
+              (& record)
+              owner-name))
+          (set! found record-index))
         (+= record-index 1)))
     found))
 
 (define (lsp-completion-find-module-record
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
   [path : String]
   [start : i64]
   [end : i64])
@@ -6212,14 +5837,10 @@
     [found : i64 -1]
     [best-start : i64 -1]
     (for [record-index
-      (iterator.range
-        0
-        (compiler_semantic_index.compiler-semantic-source-index-len index))]
+      (iterator.range 0 (sem.compiler-semantic-source-index-len index))]
       (let
-        [record : compiler_semantic_index.CompilerSemanticRecord
-          (compiler_semantic_index.compiler-semantic-source-index-get
-            index
-            record-index)]
+        [record : sem.CompilerSemanticRecord
+          (sem.compiler-semantic-source-index-get index record-index)]
         (when
           (and
             (match record.kind
@@ -6235,16 +5856,14 @@
     found))
 
 (define (lsp-completion-find-member-owner
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
   [member-index : i64])
   (:cold) : i64
   (if (< member-index 0)
     -1
     (let
-      [member : compiler_semantic_index.CompilerSemanticRecord
-        (compiler_semantic_index.compiler-semantic-source-index-get
-          index
-          member-index)]
+      [member : sem.CompilerSemanticRecord
+        (sem.compiler-semantic-source-index-get index member-index)]
       [record-index : i64 0]
       [found : i64 -1]
       (when
@@ -6259,67 +5878,60 @@
         (return -1))
       (while (and
         (< found 0)
-        (<
-          record-index
-          (compiler_semantic_index.compiler-semantic-source-index-len index)))
+        (< record-index (sem.compiler-semantic-source-index-len index)))
         (let
-          [record : compiler_semantic_index.CompilerSemanticRecord
-            (compiler_semantic_index.compiler-semantic-source-index-get
-              index
-              record-index)]
-          (if (and
-            (lsp-completion-record-definition? (& record))
-            (or
-              (match record.kind
-                [(Struct) true]
-                [_ false])
-              (match record.kind
-                [(Enum) true]
-                [_ false]))
-            (compiler_semantic_index.compiler-semantic-member-symbol-owned-by?
-              (& record.symbol)
-              (& member.symbol)))
-            (set! found record-index)
-            unit)
+          [record : sem.CompilerSemanticRecord
+            (sem.compiler-semantic-source-index-get index record-index)]
+          (when
+            (and
+              (lsp-completion-record-definition? (& record))
+              (or
+                (match record.kind
+                  [(Struct) true]
+                  [_ false])
+                (match record.kind
+                  [(Enum) true]
+                  [_ false]))
+              (sem.compiler-semantic-member-symbol-owned-by?
+                (& record.symbol)
+                (& member.symbol)))
+            (set! found record-index))
           (+= record-index 1)))
       found)))
 
 (define (lsp-completion-find-visible-receiver-owner
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
   [path : String]
   [cursor-byte : i64]
   [receiver : String])
   (:cold) : i64
-  (match (compiler_semantic_index.compiler-semantic-source-index-query
-    index
-    path
-    cursor-byte)
+  (match (sem.compiler-semantic-source-index-query index path cursor-byte)
     [(None) -1]
     [(Some query)
       (let
-        [cursor : compiler_semantic_index.CompilerSemanticVisibleBindingCursor
-          (compiler_semantic_index.compiler-semantic-visible-binding-cursor
+        [cursor : sem.CompilerSemanticVisibleBindingCursor
+          (sem.compiler-semantic-visible-binding-cursor
             index
             query
-            (compiler_semantic_index.compiler-semantic-binding-namespace-value-mask))]
+            (sem.compiler-semantic-binding-namespace-value-mask))]
         [found : i64 -1]
         [done : bool false]
         (while (and (< found 0) (not done))
-          (match (compiler_semantic_index.compiler-semantic-visible-binding-cursor-step
+          (match (sem.compiler-semantic-visible-binding-cursor-step
             index
             cursor)
             [(Some binding next)
-              (if (string.eq binding.display-name receiver)
+              (when
+                (string.eq binding.display-name receiver)
                 (set!
                   found
-                  (lsp-completion-find-type-owner index binding.resolved-type))
-                unit)
+                  (lsp-completion-find-type-owner index binding.resolved-type)))
               (set! cursor next)]
             [(Done) (set! done true)]))
         found)]))
 
 (define (lsp-completion-find-field-receiver
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
   [path : String]
   [context : (& context LspCompletionContext)])
   (:cold) : i64
@@ -6327,14 +5939,10 @@
     [found : i64 -1]
     [best-end : i64 -1]
     (for [record-index
-      (iterator.range
-        0
-        (compiler_semantic_index.compiler-semantic-source-index-len index))]
+      (iterator.range 0 (sem.compiler-semantic-source-index-len index))]
       (let
-        [record : compiler_semantic_index.CompilerSemanticRecord
-          (compiler_semantic_index.compiler-semantic-source-index-get
-            index
-            record-index)]
+        [record : sem.CompilerSemanticRecord
+          (sem.compiler-semantic-source-index-get index record-index)]
         (when
           (and
             (lsp-completion-record-is-value-receiver? (& record))
@@ -6347,51 +5955,48 @@
     found))
 
 (define (lsp-completion-workspace-module-exists?
-  [workspace : (& workspace lsp_vector_families.LspWorkspaceIndex)]
-  [module : String])
+  [workspace : (& workspace lvf.LspWorkspaceIndex)]
+  [module : (& str)])
   (:cold) : bool
   (let
-    [sources : lsp_vector_families.LspWorkspaceSources workspace.sources]
+    [sources : lvf.LspWorkspaceSources workspace.sources]
     [source-index : i64 0]
     [found : bool false]
     (while (and
       (< source-index (lsp-workspace-sources-len (& sources)))
       (not found))
-      (if (string.eq
-        (lsp-workspace-sources-get (& sources) source-index).module
-        module)
-        (set! found true)
-        unit)
+      (when
+        (string.eq
+          (lsp-workspace-sources-get (& sources) source-index).module
+          module)
+        (set! found true))
       (+= source-index 1))
     found))
 
 (define (lsp-completion-collect-workspace-module-decls!
   [results : (&mut results LspCompletionResults)]
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
-  [query : compiler_semantic_index.CompilerSemanticVisibleBindingQuery]
-  [workspace : (& workspace lsp_vector_families.LspWorkspaceIndex)]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
+  [query : sem.CompilerSemanticVisibleBindingQuery]
+  [workspace : (& workspace lvf.LspWorkspaceIndex)]
   [module : String]
   [prefix : String]
   [type-context : bool])
   (:cold) : unit
   (let
-    [sources : lsp_vector_families.LspWorkspaceSources workspace.sources]
+    [sources : lvf.LspWorkspaceSources workspace.sources]
     (for [source-index
       (iterator.range 0 (lsp-workspace-sources-len (& sources)))]
       (let
-        [source : lsp_vector_families.LspWorkspaceSource
+        [source : lvf.LspWorkspaceSource
           (lsp-workspace-sources-get (& sources) source-index)]
-        (if (string.eq source.module module)
+        (when
+          (string.eq source.module module)
           (let
             [decls : lsp_decl_vec.Vec
               (owned_view.compiler-owned-shared-view source.decls)]
             (for [decl-index (iterator.range 0 (lsp_decl_vec.len (& decls)))]
               (let
-                [decl : lsp_vector_families.LspDeclEntry
-                  (lsp_vector_families.lsp-decl-vec-get
-                    (& decls)
-                    decl-index
-                    (lsp-decl-entry-fallback))]
+                [decl (lvf.lsp-decl-vec-ref decls decl-index)]
                 [allowed : bool
                   (if type-context
                     (or (= decl.symbol-kind 23) (= decl.symbol-kind 10))
@@ -6399,109 +6004,92 @@
                       (not (= decl.symbol-kind 10))
                       (or
                         (not decl.restricted-constructor?)
-                        (compiler_semantic_index.compiler-semantic-path-family-visible?
+                        (sem.compiler-semantic-path-family-visible?
                           index
                           query
                           (& source.path)))))]
-                (if allowed
+                (when
+                  allowed
                   (lsp-completion-add-workspace-decl!
                     results
                     (& source)
                     decl
-                    (owned_view.compiler-owned-shared-view prefix)
-                    3)
-                  unit))))
-          unit)))))
+                    prefix
+                    3))))))))))
 
 (define (lsp-completion-collect-owned-members!
   [results : (&mut results LspCompletionResults)]
-  [query : compiler_semantic_index.CompilerSemanticVisibleBindingQuery]
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [query : sem.CompilerSemanticVisibleBindingQuery]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
   [owner-index : i64]
   [prefix : String])
   (:cold) : unit
-  (if (< owner-index 0)
-    unit
+  (unless
+    (< owner-index 0)
     (let
-      [owner : compiler_semantic_index.CompilerSemanticRecord
-        (compiler_semantic_index.compiler-semantic-source-index-get
-          index
-          owner-index)]
+      [owner : sem.CompilerSemanticRecord
+        (sem.compiler-semantic-source-index-get index owner-index)]
       (for [record-index
-        (iterator.range
-          0
-          (compiler_semantic_index.compiler-semantic-source-index-len index))]
+        (iterator.range 0 (sem.compiler-semantic-source-index-len index))]
         (let
-          [record : compiler_semantic_index.CompilerSemanticRecord
-            (compiler_semantic_index.compiler-semantic-source-index-get
-              index
-              record-index)]
-          (if (and
-            (lsp-completion-record-definition? (& record))
-            (compiler_semantic_index.compiler-semantic-representation-visible?
-              index
-              query
-              (& record))
-            (lsp-completion-record-kind-allowed? record.kind false true)
-            (compiler_semantic_index.compiler-semantic-member-symbol-owned-by?
-              (& owner.symbol)
-              (& record.symbol)))
+          [record : sem.CompilerSemanticRecord
+            (sem.compiler-semantic-source-index-get index record-index)]
+          (when
+            (and
+              (lsp-completion-record-definition? (& record))
+              (sem.compiler-semantic-representation-visible?
+                index
+                query
+                (& record))
+              (lsp-completion-record-kind-allowed? record.kind false true)
+              (sem.compiler-semantic-member-symbol-owned-by?
+                (& owner.symbol)
+                (& record.symbol)))
             (lsp-completion-add-record!
               results
               record
-              (owned_view.compiler-owned-shared-view prefix)
+              prefix
               3
-              owner.display-name)
-            unit))))))
+              owner.display-name)))))))
 
 (define (lsp-completion-collect-module-records!
   [results : (&mut results LspCompletionResults)]
-  [query : compiler_semantic_index.CompilerSemanticVisibleBindingQuery]
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [query : sem.CompilerSemanticVisibleBindingQuery]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
   [module-id : i64]
   [module : (& module str)]
   [prefix : String]
   [type-context : bool])
   (:cold) : unit
   (for [record-index
-    (iterator.range
-      0
-      (compiler_semantic_index.compiler-semantic-source-index-len index))]
+    (iterator.range 0 (sem.compiler-semantic-source-index-len index))]
     (let
-      [record : compiler_semantic_index.CompilerSemanticRecord
-        (compiler_semantic_index.compiler-semantic-source-index-get
-          index
-          record-index)]
-      (if (and
-        (= record.module-id module-id)
-        (lsp-completion-record-definition? (& record))
-        (or
-          type-context
-          (compiler_semantic_index.compiler-semantic-representation-visible?
-            index
-            query
-            (& record)))
-        (lsp-completion-record-kind-allowed? record.kind type-context false))
-        (lsp-completion-add-record!
-          results
-          record
-          (owned_view.compiler-owned-shared-view prefix)
-          3
-          module)
-        unit))))
+      [record : sem.CompilerSemanticRecord
+        (sem.compiler-semantic-source-index-get index record-index)]
+      (when
+        (and
+          (= record.module-id module-id)
+          (lsp-completion-record-definition? (& record))
+          (or
+            type-context
+            (sem.compiler-semantic-representation-visible?
+              index
+              query
+              (& record)))
+          (lsp-completion-record-kind-allowed? record.kind type-context false))
+        (lsp-completion-add-record! results record prefix 3 module)))))
 
 (define (lsp-completion-collect-qualified!
   [results : (&mut results LspCompletionResults)]
-  [doc : (& doc lsp_vector_families.LspDocument)]
-  [workspace : (& workspace lsp_vector_families.LspWorkspaceIndex)]
+  [doc : (& doc lvf.LspDocument)]
+  [workspace : (& workspace lvf.LspWorkspaceIndex)]
   [context : (& context LspCompletionContext)]
   [type-context : bool])
   (:cold) : unit
   (let
-    [index : compiler_semantic_index.CompilerSemanticSourceIndex
-      doc.semantic.index]
+    [index : sem.CompilerSemanticSourceIndex doc.semantic.index]
     [query
-      (match (compiler_semantic_index.compiler-semantic-source-index-query
+      (match (sem.compiler-semantic-source-index-query
         (& index)
         (string.copy (& doc.path))
         context.cursor-byte)
@@ -6510,18 +6098,16 @@
     [receiver-end : i64 (- context.replace-start 1)]
     [point-index : i64
       (if (> receiver-end context.token-start)
-        (compiler_semantic_index.compiler-semantic-source-index-find-editable-record-at
+        (sem.compiler-semantic-source-index-find-editable-record-at
           (& index)
           (& doc.path)
           (- receiver-end 1))
         -1)]
-    [point : compiler_semantic_index.CompilerSemanticRecord
-      (compiler_semantic_index.compiler-semantic-source-index-get
-        (& index)
-        point-index)]
+    [point : sem.CompilerSemanticRecord
+      (sem.compiler-semantic-source-index-get (& index) point-index)]
     [suffix-index : i64
       (if (> context.cursor-byte context.replace-start)
-        (compiler_semantic_index.compiler-semantic-source-index-find-editable-record-at
+        (sem.compiler-semantic-source-index-find-editable-record-at
           (& index)
           (& doc.path)
           (- context.cursor-byte 1))
@@ -6567,15 +6153,11 @@
               receiver-end)]
           (if (>= module-index 0)
             (let
-              [module-record : compiler_semantic_index.CompilerSemanticRecord
-                (compiler_semantic_index.compiler-semantic-source-index-get
-                  (& index)
-                  module-index)]
+              [module-record : sem.CompilerSemanticRecord
+                (sem.compiler-semantic-source-index-get (& index) module-index)]
               [module : String module-record.resolved-type]
               [workspace-backed : bool
-                (lsp-completion-workspace-module-exists?
-                  workspace
-                  (owned_view.compiler-owned-shared-view module))]
+                (lsp-completion-workspace-module-exists? workspace module)]
               (if workspace-backed
                 (lsp-completion-collect-workspace-module-decls!
                   results
@@ -6593,33 +6175,32 @@
                   module
                   (string.copy (& context.prefix))
                   type-context)))
-            (if (and
-              (>= point-index 0)
-              (or
-                (match point.kind
-                  [(Struct) true]
-                  [_ false])
-                (match point.kind
-                  [(Enum) true]
-                  [_ false])))
+            (when
+              (and
+                (>= point-index 0)
+                (or
+                  (match point.kind
+                    [(Struct) true]
+                    [_ false])
+                  (match point.kind
+                    [(Enum) true]
+                    [_ false])))
               (lsp-completion-collect-owned-members!
                 results
                 query
                 (& index)
                 point-index
-                (string.copy (& context.prefix)))
-              unit)))))))
+                (string.copy (& context.prefix))))))))))
 
 (define (lsp-completion-collect-field!
   [results : (&mut results LspCompletionResults)]
-  [doc : (& doc lsp_vector_families.LspDocument)]
+  [doc : (& doc lvf.LspDocument)]
   [context : (& context LspCompletionContext)])
   (:cold) : unit
   (let
-    [index : compiler_semantic_index.CompilerSemanticSourceIndex
-      doc.semantic.index]
+    [index : sem.CompilerSemanticSourceIndex doc.semantic.index]
     [query
-      (match (compiler_semantic_index.compiler-semantic-source-index-query
+      (match (sem.compiler-semantic-source-index-query
         (& index)
         (string.copy (& doc.path))
         context.cursor-byte)
@@ -6630,22 +6211,20 @@
         (& index)
         (string.copy (& doc.path))
         context)]
-    [receiver : compiler_semantic_index.CompilerSemanticRecord
-      (compiler_semantic_index.compiler-semantic-source-index-get
-        (& index)
-        receiver-index)]
-    (if (>= receiver-index 0)
+    [receiver : sem.CompilerSemanticRecord
+      (sem.compiler-semantic-source-index-get (& index) receiver-index)]
+    (when
+      (>= receiver-index 0)
       (lsp-completion-collect-owned-members!
         results
         query
         (& index)
         (lsp-completion-find-type-owner (& index) receiver.resolved-type)
-        (string.copy (& context.prefix)))
-      unit)))
+        (string.copy (& context.prefix))))))
 
 (define (lsp-completion-collect
-  [doc : (& doc lsp_vector_families.LspDocument)]
-  [workspace : (& workspace lsp_vector_families.LspWorkspaceIndex)]
+  [doc : (& doc lvf.LspDocument)]
+  [workspace : (& workspace lvf.LspWorkspaceIndex)]
   [context : (& context LspCompletionContext)])
   (:cold) : LspCompletionResults
   (let
@@ -6675,7 +6254,7 @@
               (&mut results)
               doc
               context
-              (compiler_semantic_index.compiler-semantic-binding-namespace-type-mask))
+              (sem.compiler-semantic-binding-namespace-type-mask))
             (lsp-completion-add-language-labels!
               (&mut results)
               (lsp-completion-types)
@@ -6690,8 +6269,8 @@
           doc
           context
           (bit-or
-            (compiler_semantic_index.compiler-semantic-binding-namespace-value-mask)
-            (compiler_semantic_index.compiler-semantic-binding-namespace-macro-mask)))
+            (sem.compiler-semantic-binding-namespace-value-mask)
+            (sem.compiler-semantic-binding-namespace-macro-mask)))
         (lsp-completion-add-language-labels!
           (&mut results)
           (lsp-completion-builtins)
@@ -6713,7 +6292,7 @@
           (&mut results)
           doc
           context
-          (compiler_semantic_index.compiler-semantic-binding-namespace-value-mask))])
+          (sem.compiler-semantic-binding-namespace-value-mask))])
     results))
 
 (define (lsp-completion-text-edit
@@ -6724,9 +6303,9 @@
   (let
     [start : LspLineCol (lsp-line-col-at-offset text context.replace-start)]
     [end : LspLineCol (lsp-line-col-at-offset text context.replace-end)]
-    (lsp-json-object2
+    (lsp-json-obj
       "range"
-      (lsp-json-object2
+      (lsp-json-obj
         "start"
         (lsp-position start.line start.col)
         "end"
@@ -6792,21 +6371,21 @@
 
 (define (lsp-completion-empty-result)
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "isIncomplete"
     (JsonBool false)
     "items"
     (lsp-json-array (json.list-empty))))
 
 (define (lsp-completion-result-json
-  [doc : (& doc lsp_vector_families.LspDocument)]
-  [workspace : (& workspace lsp_vector_families.LspWorkspaceIndex)]
+  [doc : (& doc lvf.LspDocument)]
+  [workspace : (& workspace lvf.LspWorkspaceIndex)]
   [context : (& context LspCompletionContext)])
   (:cold) : json.Json
   (let
     [results : LspCompletionResults
       (lsp-completion-collect doc workspace context)]
-    (lsp-json-object2
+    (lsp-json-obj
       "isIncomplete"
       (JsonBool results.incomplete)
       "items"
@@ -6819,68 +6398,58 @@
 
 (define (lsp-completion-result-for-params
   [params : json.Json]
-  [state : lsp_vector_families.LspServerState])
+  [state : lvf.LspServerState])
   (:cold) : json.Json
-  (match (lsp-get-semantic-document
-    (owned_view.compiler-owned-shared-view params)
-    state.documents)
+  (match (lsp-get-semantic-document params state.documents)
     [(Missing) (lsp-completion-empty-result)]
     [(Found doc)
-      (let
-        [position-key : String "position"]
-        (match (json.object-get params (& position-key))
-          [(JsonMissing) (lsp-completion-empty-result)]
-          [(JsonFound position)
-            (if (not
-              (and
-                (lsp-json-int-field-usable? (& position) "line")
-                (lsp-json-int-field-usable? (& position) "character")))
-              (lsp-completion-empty-result)
-              (match (lsp-completion-context-at-position
-                (owned_view.compiler-owned-shared-view doc.text)
-                (lsp-json-int-field-default position "line" -1)
-                (lsp-json-int-field-default position "character" -1))
-                [(Missing) (lsp-completion-empty-result)]
-                [(Found context)
-                  (match (lsp-document-semantic-snapshot-status (& doc))
-                    [(Current _ _)
-                      (lsp-completion-result-json
-                        (& doc)
-                        (& state.workspace)
-                        (& context))]
-                    [_ (lsp-completion-empty-result)])]))]))]))
+      (match (json.object-get params "position")
+        [(JsonMissing) (lsp-completion-empty-result)]
+        [(JsonFound position)
+          (if (not
+            (and
+              (lsp-json-int-field-usable? (& position) "line")
+              (lsp-json-int-field-usable? (& position) "character")))
+            (lsp-completion-empty-result)
+            (match (lsp-completion-context-at-position
+              doc.text
+              (lsp-json-int-field-default position "line" -1)
+              (lsp-json-int-field-default position "character" -1))
+              [(Missing) (lsp-completion-empty-result)]
+              [(Found context)
+                (match (lsp-document-semantic-snapshot-status (& doc))
+                  [(Current _ _)
+                    (lsp-completion-result-json
+                      (& doc)
+                      (& state.workspace)
+                      (& context))]
+                  [_ (lsp-completion-empty-result)])]))])]))
 
 (define (lsp-handle-completion-message
   [message : json.Json]
-  [state : lsp_vector_families.LspServerState])
+  [state : lvf.LspServerState])
   (:cold) : LspHandleResult
-  (let
-    [id-key : String "id"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view message)
-      (& id-key))
-      [(JsonMissing) (Continue state)]
-      [(JsonFound id)
-        (let
-          [previous : i64 (arena.tl_arena_current)]
-          [scratch : i64 (arena.tl_arena_make)]
-          [_install : unit
-            (unsafe
-              (arena.tl_arena_set scratch))]
-          [params-key : String "params"]
-          (match (json.object-get message (& params-key))
-            [(JsonMissing)
-              (lsp-write-response id (lsp-completion-empty-result))]
-            [(JsonFound params)
-              (lsp-write-response
-                id
-                (lsp-completion-result-for-params
-                  params
-                  (owned_view.compiler-owned-shared-view state)))])
+  (match (json.object-get-value-owned-ref (& message) "id")
+    [(JsonMissing) (Continue state)]
+    [(JsonFound id)
+      (let
+        [previous : i64 (arena.tl_arena_current)]
+        [scratch : i64 (arena.tl_arena_make)]
+        [_install : unit
           (unsafe
-            (arena.tl_arena_set previous)
-            (arena.tl_arena_destroy scratch))
-          (Continue state))])))
+            (arena.tl_arena_set scratch))]
+        (match (json.object-get message "params")
+          [(JsonMissing) (lsp-write-response id (lsp-completion-empty-result))]
+          [(JsonFound params)
+            (lsp-write-response
+              id
+              (lsp-completion-result-for-params
+                params
+                (owned_view.compiler-owned-shared-view state)))])
+        (unsafe
+          (arena.tl_arena_set previous)
+          (arena.tl_arena_destroy scratch))
+        (Continue state))]))
 
 ;; --------------------------------------------------------------------------
 ;; Inlay hints (textDocument/inlayHint) for inferred types.
@@ -6927,11 +6496,11 @@
       (= (string.string-ref text p) '('))))
 
 (define (lsp-inlay-range-line
-  [range : json.Json]
+  [range : (& json.Json)]
   [which : String]
   [fallback : i64])
   (:cold) : i64
-  (match (json.object-get range (& which))
+  (match (json.object-get-value-owned-ref range (& which))
     [(JsonFound endpoint) (lsp-json-int-field-default endpoint "line" fallback)]
     [(JsonMissing) fallback]))
 
@@ -6948,11 +6517,11 @@
         (lsp-zero-based line)
         (lsp-zero-based col))]
     [lc : LspLineCol (lsp-line-col-at-offset text offset)]
-    (lsp-json-object4
+    (lsp-json-obj
       "position"
       (lsp-position lc.line lc.col)
       "label"
-      (JsonString (str_cat.str-cat ": " ty))
+      (JsonString (cat.str-cat ": " ty))
       "kind"
       (lsp-json-number 1)
       "paddingRight"
@@ -6977,12 +6546,13 @@
             text
             line0
             (- col1 1))]
-        (if (and
-          (>= line0 start-line)
-          (<= line0 end-line)
-          (or
-            (lsp-inlay-valid-binding? text off)
-            (lsp-inlay-valid-expr? text off)))
+        (when
+          (and
+            (>= line0 start-line)
+            (<= line0 end-line)
+            (or
+              (lsp-inlay-valid-binding? text off)
+              (lsp-inlay-valid-expr? text off)))
           (set!
             acc
             (lsp-json-list-cons
@@ -6991,8 +6561,7 @@
                 line1
                 col1
                 (tc.tc-inlay-hint-type-at-for-state inlay-state i))
-              acc))
-          unit)))
+              acc)))))
     acc))
 
 (define (lsp-inlay-respond
@@ -7008,11 +6577,7 @@
   (match (lsp-documents-lookup docs uri)
     [(Found path text _)
       (let
-        [start-line : i64
-          (lsp-inlay-range-line
-            (owned_view.compiler-owned-shared-view range)
-            "start"
-            0)]
+        [start-line : i64 (lsp-inlay-range-line range "start" 0)]
         [end-line : i64 (lsp-inlay-range-line range "end" 1000000000)]
         [inlay-state : tc.TcInlayHintState
           (tc.tc-job-state-inlay-hints job-state)]
@@ -7032,7 +6597,7 @@
         (tc.tc-inlay-hints-enable-for-state! inlay-state)
         (match (compiler_check_core.compiler-check-source-in-project
           path
-          (owned_view.compiler-owned-shared-view text)
+          (string.copy (& text))
           stdlib-roots
           cfgs
           project
@@ -7059,31 +6624,25 @@
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : unit
-  (let
-    [td-key : String "textDocument"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view params)
-      (& td-key))
-      [(JsonFound document)
-        (match (lsp-json-string-field document "uri")
-          [(Ok uri)
-            (let
-              [range-key : String "range"]
-              (match (json.object-get params (& range-key))
-                [(JsonFound range)
-                  (lsp-inlay-respond
-                    id
-                    uri
-                    range
-                    docs
-                    stdlib-roots
-                    job-state
-                    cfgs
-                    project)]
-                [(JsonMissing)
-                  (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
-          [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))])]
-      [(JsonMissing) (lsp-write-response id (lsp-json-array (json.list-empty)))])))
+  (match (json.object-get-value-owned-ref (& params) "textDocument")
+    [(JsonFound document)
+      (match (lsp-json-string-field document "uri")
+        [(Ok uri)
+          (match (json.object-get params "range")
+            [(JsonFound range)
+              (lsp-inlay-respond
+                id
+                uri
+                range
+                docs
+                stdlib-roots
+                job-state
+                cfgs
+                project)]
+            [(JsonMissing)
+              (lsp-write-response id (lsp-json-array (json.list-empty)))])]
+        [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))])]
+    [(JsonMissing) (lsp-write-response id (lsp-json-array (json.list-empty)))]))
 
 ;; --------------------------------------------------------------------------
 ;; Document formatting (textDocument/formatting), enabling format-on-save.
@@ -7096,9 +6655,9 @@
   (:cold) : json.Json
   (let
     [end : LspLineCol (lsp-line-col-at-offset text (string.string-length text))]
-    (lsp-json-object2
+    (lsp-json-obj
       "range"
-      (lsp-json-object2
+      (lsp-json-obj
         "start"
         (lsp-position 1 1)
         "end"
@@ -7114,7 +6673,7 @@
   (match (lsp-documents-lookup docs uri)
     [(Found _ text _)
       (match (format_rules.format-rules-render-source-width-result
-        (owned_view.compiler-owned-shared-view text)
+        (string.copy (& text))
         80)
         [(Ok formatted)
           (lsp-write-response
@@ -7129,7 +6688,7 @@
 (define (lsp-format-edit-text [text : String])
   (:cold) : String
   (match (format_rules.format-rules-render-source-width-result
-    (owned_view.compiler-owned-shared-view text)
+    (string.copy (& text))
     80)
     [(Ok formatted) formatted]
     [(Err _) text]))
@@ -7139,14 +6698,12 @@
   [params : json.Json]
   [docs : (& docs lsp_document_vec.Vec)])
   (:cold) : unit
-  (let
-    [td-key : String "textDocument"]
-    (match (json.object-get params (& td-key))
-      [(JsonFound document)
-        (match (lsp-json-string-field document "uri")
-          [(Ok uri) (lsp-formatting-respond id uri docs)]
-          [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))])]
-      [(JsonMissing) (lsp-write-response id (lsp-json-array (json.list-empty)))])))
+  (match (json.object-get params "textDocument")
+    [(JsonFound document)
+      (match (lsp-json-string-field document "uri")
+        [(Ok uri) (lsp-formatting-respond id uri docs)]
+        [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))])]
+    [(JsonMissing) (lsp-write-response id (lsp-json-array (json.list-empty)))]))
 
 ;; --------------------------------------------------------------------------
 ;; Hover (textDocument/hover).
@@ -7176,9 +6733,7 @@
           [(= c ')')
             (-= depth 1)
             (+= j 1)
-            (if (<= depth 0)
-              (set! done true)
-              unit)]
+            (when (<= depth 0) (set! done true))]
           [else (+= j 1)])))
     j))
 
@@ -7205,7 +6760,7 @@
 ;; Validate that text contains one or more complete parenthesized forms.
 ;; Returns true if all non-comment content consists of valid forms, using the
 ;; real compiler parser.
-(define (lsp-text-is-valid-forms [text : String])
+(define (lsp-text-is-valid-forms [text : (& str)])
   (:cold) : bool
   (if (not (lsp-text-has-form-content? text))
     false
@@ -7219,7 +6774,7 @@
   [msg : String]
   [ctx : String])
   (:cold) : String
-  (lsp-str7
+  (cat.str-cat
     msg
     " at line "
     (string.int->string line)
@@ -7228,7 +6783,7 @@
     " | "
     ctx))
 
-(define (lsp-replace-body-validation-message [new-body : String])
+(define (lsp-replace-body-validation-message [new-body : (& str)])
   (:cold) : String
   (let
     [detail : String
@@ -7244,7 +6799,7 @@
           "<empty body>"))]
     (if (= (string.string-length detail) 0)
       ""
-      (lsp-str3
+      (string.concat3-borrowed
         "replaceBody rejected before writing: newBody is not a complete TypeLisp body. "
         detail
         " No changes were written."))))
@@ -7255,37 +6810,24 @@
   [msg : String]
   [ctx : String])
   (:cold) : json.Json
-  (lsp-json-object
-    (lsp-json-member
-      "operation"
-      (JsonString "replaceBody")
-      (lsp-json-member
-        "parameter"
-        (JsonString "newBody")
-        (lsp-json-member
-          "expected"
-          (JsonString
-            "one or more complete TypeLisp expression(s), without the define/defmacro header")
-          (lsp-json-member
-            "errorCode"
-            (JsonString "invalidBody")
-            (lsp-json-member
-              "location"
-              (lsp-json-object2
-                "line"
-                (lsp-json-number line)
-                "column"
-                (lsp-json-number col))
-              (lsp-json-member
-                "parserMessage"
-                (JsonString msg)
-                (lsp-json-member
-                  "context"
-                  (JsonString ctx)
-                  (lsp-json-member
-                    "written"
-                    (JsonBool false)
-                    (json.member-list-empty)))))))))))
+  (lsp-json-obj
+    "operation"
+    (JsonString "replaceBody")
+    "parameter"
+    (JsonString "newBody")
+    "expected"
+    (JsonString
+      "one or more complete TypeLisp expression(s), without the define/defmacro header")
+    "errorCode"
+    (JsonString "invalidBody")
+    "location"
+    (lsp-json-obj "line" (lsp-json-number line) "column" (lsp-json-number col))
+    "parserMessage"
+    (JsonString msg)
+    "context"
+    (JsonString ctx)
+    "written"
+    (JsonBool false)))
 
 (define (lsp-replace-body-validation-data [new-body : String])
   (:cold) : json.Json
@@ -7301,22 +6843,22 @@
       "<empty body>")))
 
 ;; Return a formatted error message, or empty string if valid.
-(define (lsp-validate-forms-error [text : String])
+(define (lsp-validate-forms-error [text : (& str)])
   (:cold) : String
   (match (lsp-validate-forms-result text)
     [(Valid) ""]
     [(Invalid line col msg ctx) (lsp-validation-error-message line col msg ctx)]))
 
-(define (lsp-validate-edited-document [text : String])
+(define (lsp-validate-edited-document [text : (& str)])
   (:cold) : LspEditResult
-  (match (lsp-validate-forms-result
-    (owned_view.compiler-owned-shared-view text))
-    [(Valid) (Ok text)]
+  (match (lsp-validate-forms-result text)
+    [(Valid) (Ok (string.copy text))]
     [(Invalid line col msg ctx)
       (Err
-        (lsp-str2
+        (string.concat3-borrowed
           "Edited document is not valid TypeLisp source: "
-          (lsp-validation-error-message line col msg ctx)))]))
+          (lsp-validation-error-message line col msg ctx)
+          ""))]))
 
 ;; Extract the line at position (1-based line)
 (define (lsp-line-at [text : (& text str)] [line1 : i64])
@@ -7333,9 +6875,7 @@
           (set! done true)
           (+= i 1))
         (begin
-          (if (= (string.string-ref text i) '\n')
-            (+= current-line 1)
-            unit)
+          (when (= (string.string-ref text i) '\n') (+= current-line 1))
           (+= i 1)
           (set! start i))))
     (if (= current-line line1)
@@ -7344,10 +6884,10 @@
 
 ;; Validate forms using real parser. Returns `LspValidationResult.Valid` on
 ;; success, or `Invalid` with line, col, message, and context on failure.
-(define (lsp-validate-forms-result [text : String])
+(define (lsp-validate-forms-result [text : (& str)])
   (:cold) : LspValidationResult
   (cbi.compiler-builtin-initialize-for-parse!)
-  (match (lexer.spanned-result (& text))
+  (match (lexer.spanned-result text)
     [(Err err)
       (let
         [span : token.SourceSpan
@@ -7462,25 +7002,25 @@
               [name-start : i64
                 (source_text.source-text-skip-space text (+ i 1) n)]
               [name-end : i64 (lsp-scan-ident text name-start n)]
-              (if (and
-                (> name-end name-start)
-                (<= name-start limit)
-                (string.eq
-                  (string.substring text name-start (- name-end name-start))
-                  sym))
+              (when
+                (and
+                  (> name-end name-start)
+                  (<= name-start limit)
+                  (string.eq
+                    (string.substring text name-start (- name-end name-start))
+                    sym))
                 (let
                   [after : i64
                     (source_text.source-text-skip-space text name-end n)]
-                  (if (and (< after n) (= (string.string-ref text after) ':'))
+                  (when
+                    (and (< after n) (= (string.string-ref text after) ':'))
                     (let
                       [ty-start : i64
                         (source_text.source-text-skip-space text (+ after 1) n)]
                       [ty-end : i64 (lsp-scan-type text ty-start n)]
                       (set!
                         result
-                        (string.substring text ty-start (- ty-end ty-start))))
-                    unit))
-                unit)
+                        (string.substring text ty-start (- ty-end ty-start)))))))
               (+= i 1))]
           [else (+= i 1)])))
     result))
@@ -7488,8 +7028,8 @@
 (define (lsp-hover-markdown [body : String] [docs : String])
   (:cold) : String
   (if (string.eq docs "")
-    (str_cat.str-cat "```typelisp\n" body "\n```")
-    (str_cat.str-cat "```typelisp\n" body "\n```\n\n" docs)))
+    (cat.str-cat "```typelisp\n" body "\n```")
+    (cat.str-cat "```typelisp\n" body "\n```\n\n" docs)))
 
 (define (lsp-hover-result
   [markdown : String]
@@ -7497,43 +7037,33 @@
   [start : i64]
   [end : i64])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "contents"
-    (lsp-json-object2
-      "kind"
-      (JsonString "markdown")
-      "value"
-      (JsonString markdown))
+    (lsp-json-obj "kind" (JsonString "markdown") "value" (JsonString markdown))
     "range"
     (lsp-offset-range-json text start end)))
 
 (define (lsp-semantic-hover-body
-  [doc : (& doc lsp_vector_families.LspDocument)]
+  [doc : (& doc lvf.LspDocument)]
   [offset : i64]
-  [record : (& record compiler_semantic_index.CompilerSemanticRecord)])
+  [record : (& record sem.CompilerSemanticRecord)])
   (:cold) : String
   (let
     [name : String (string.copy (& record.display-name))]
     [resolved-type : String (string.copy (& record.resolved-type))]
-    [index : (& doc compiler_semantic_index.CompilerSemanticSourceIndex)
-      (& doc.semantic.index)]
+    [index : (& doc sem.CompilerSemanticSourceIndex) (& doc.semantic.index)]
     [signature : String
-      (compiler_semantic_index.compiler-semantic-representation-signature
-        index
-        record)]
+      (sem.compiler-semantic-representation-signature index record)]
     (when
       (not (string.eq signature ""))
       (let
         [family? : bool
-          (match (compiler_semantic_index.compiler-semantic-source-index-query
+          (match (sem.compiler-semantic-source-index-query
             index
             (string.copy (& doc.path))
             offset)
             [(Some query)
-              (compiler_semantic_index.compiler-semantic-representation-visible?
-                index
-                query
-                record)]
+              (sem.compiler-semantic-representation-visible? index query record)]
             [(None) false])]
         (return
           (if family?
@@ -7555,16 +7085,16 @@
     (match record.kind
       [(Struct)
         (if (string.eq resolved-type "")
-          (str_cat.str-cat "struct " name)
+          (cat.str-cat "struct " name)
           resolved-type)]
       [(Enum)
         (if (string.eq resolved-type "")
-          (str_cat.str-cat "enum " name)
+          (cat.str-cat "enum " name)
           resolved-type)]
       [_
         (if (string.eq resolved-type "")
           name
-          (str_cat.str-cat name " : " resolved-type))])))
+          (cat.str-cat name " : " resolved-type))])))
 
 ;; Curated hover for builtins, operators, and special forms (no source
 ;; (define ...) exists for these). Returns markdown, or "" when unknown.
@@ -7635,13 +7165,13 @@
         (string.eq name "*")
         (string.eq name "/"))
       (lsp-hover-markdown
-        (str_cat.str-cat name " : (-> num num num)")
+        (cat.str-cat name " : (-> num num num)")
         "Arithmetic on two integers or floats of the same numeric type.")]
     [(string.eq name "%")
       (lsp-hover-markdown "% : (-> int int int)" "Integer remainder (modulo).")]
     [(or (string.eq name "=") (string.eq name "!="))
       (lsp-hover-markdown
-        (str_cat.str-cat name " : (-> a a bool)")
+        (cat.str-cat name " : (-> a a bool)")
         "Equality / inequality comparison.")]
     [(or
         (string.eq name "<")
@@ -7649,18 +7179,18 @@
         (string.eq name ">")
         (string.eq name ">="))
       (lsp-hover-markdown
-        (str_cat.str-cat name " : (-> a a bool)")
+        (cat.str-cat name " : (-> a a bool)")
         "Ordering comparison.")]
     [(or (string.eq name "shl") (string.eq name "shr"))
       (lsp-hover-markdown
-        (str_cat.str-cat name " : (-> int int int)")
+        (cat.str-cat name " : (-> int int int)")
         "Bit shift left / right.")]
     [(or
         (string.eq name "bit-and")
         (string.eq name "bit-or")
         (string.eq name "bit-xor"))
       (lsp-hover-markdown
-        (str_cat.str-cat name " : (-> int int int)")
+        (cat.str-cat name " : (-> int int int)")
         "Bitwise and / or / xor.")]
     [(string.eq name "bit-not")
       (lsp-hover-markdown "bit-not : (-> int int)" "Bitwise complement.")]
@@ -7777,10 +7307,9 @@
     (if (< doc-index 0)
       (lsp-write-response id JsonNull)
       (let
-        [view : (& docs (Slice lsp_vector_families.LspDocument))
+        [view : (& docs (Slice lvf.LspDocument))
           (lsp_document_vec.view (& docs))]
-        [doc : (& docs lsp_vector_families.LspDocument)
-          (& (array-ref view doc-index))]
+        [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
         [text : String (string.copy (& doc.text))]
         [line0 : i64 (lsp-json-int-field-default position "line" 0)]
         [char0 : i64 (lsp-json-int-field-default position "character" 0)]
@@ -7788,8 +7317,7 @@
         (match (lsp-document-semantic-symbol-query-with-hover doc off true)
           [(Found cursor definition)
             (let
-              [cursor-span : compiler_semantic_index.CompilerSemanticSpan
-                cursor.span]
+              [cursor-span : sem.CompilerSemanticSpan cursor.span]
               (lsp-write-response
                 id
                 (lsp-hover-result
@@ -7815,9 +7343,7 @@
                         (string.eq
                           symbol
                           (lsp-symbol-base (string.copy (& symbol)))))
-                      (lsp-symbol-in-quoted-data?
-                        (owned_view.compiler-owned-shared-view text)
-                        symbol-start))
+                      (lsp-symbol-in-quoted-data? text symbol-start))
                       ""
                       (lsp-builtin-hover (string.copy (& symbol))))]
                   (if (string.eq builtin "")
@@ -7836,22 +7362,16 @@
   [params : json.Json]
   [docs : (& docs lsp_document_vec.Vec)])
   (:cold) : unit
-  (let
-    [td-key : String "textDocument"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view params)
-      (& td-key))
-      [(JsonFound document)
-        (match (lsp-json-string-field document "uri")
-          [(Ok uri)
-            (let
-              [pos-key : String "position"]
-              (match (json.object-get params (& pos-key))
-                [(JsonFound position)
-                  (lsp-semantic-hover-respond id uri position docs)]
-                [(JsonMissing) (lsp-write-response id JsonNull)]))]
-          [(Missing) (lsp-write-response id JsonNull)])]
-      [(JsonMissing) (lsp-write-response id JsonNull)])))
+  (match (json.object-get-value-owned-ref (& params) "textDocument")
+    [(JsonFound document)
+      (match (lsp-json-string-field document "uri")
+        [(Ok uri)
+          (match (json.object-get params "position")
+            [(JsonFound position)
+              (lsp-semantic-hover-respond id uri position docs)]
+            [(JsonMissing) (lsp-write-response id JsonNull)])]
+        [(Missing) (lsp-write-response id JsonNull)])]
+    [(JsonMissing) (lsp-write-response id JsonNull)]))
 
 ;; --------------------------------------------------------------------------
 ;; Document links (textDocument/documentLink): make import operands clickable,
@@ -7866,9 +7386,9 @@
   (let
     [start-lc : LspLineCol (lsp-line-col-at-offset text content-start)]
     [end-lc : LspLineCol (lsp-line-col-at-offset text content-end)]
-    (lsp-json-object2
+    (lsp-json-obj
       "range"
-      (lsp-json-object2
+      (lsp-json-obj
         "start"
         (lsp-position start-lc.line start-lc.col)
         "end"
@@ -7879,7 +7399,7 @@
 (define (lsp-document-links
   [text : (& text str)]
   [path : String]
-  [stdlib-roots : lsp_svec.Vec])
+  [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : json.JsonSeq
   (let
     [n : i64 (string.string-length text)]
@@ -7906,10 +7426,10 @@
                 (let
                   [operand-start : i64
                     (source_text.source-text-skip-space text kw-end n)]
-                  (match (lsp-resolve-import-target-at
+                  (match (lsp-resolve-import-target-at-ref
                     text
-                    (owned_view.compiler-owned-shared-view path)
-                    (owned_view.compiler-owned-shared-view stdlib-roots)
+                    (& path)
+                    stdlib-roots
                     operand-start)
                     [(Found resolved start end)
                       (set!
@@ -7927,7 +7447,7 @@
   [id : json.Json]
   [uri : String]
   [docs : (& docs lsp_document_vec.Vec)]
-  [stdlib-roots : lsp_svec.Vec])
+  [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : unit
   (match (lsp-documents-lookup docs uri)
     [(Found path text _)
@@ -7940,28 +7460,24 @@
   [id : json.Json]
   [params : json.Json]
   [docs : (& docs lsp_document_vec.Vec)]
-  [stdlib-roots : lsp_svec.Vec])
+  [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : unit
-  (let
-    [td-key : String "textDocument"]
-    (match (json.object-get params (& td-key))
-      [(JsonFound document)
-        (match (lsp-json-string-field document "uri")
-          [(Ok uri) (lsp-document-link-respond id uri docs stdlib-roots)]
-          [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))])]
-      [(JsonMissing) (lsp-write-response id (lsp-json-array (json.list-empty)))])))
+  (match (json.object-get params "textDocument")
+    [(JsonFound document)
+      (match (lsp-json-string-field document "uri")
+        [(Ok uri) (lsp-document-link-respond id uri docs stdlib-roots)]
+        [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))])]
+    [(JsonMissing) (lsp-write-response id (lsp-json-array (json.list-empty)))]))
 
 (define (lsp-maybe-write-method-not-found [message : json.Json])
   (:cold) : unit
-  (let
-    [key : String "id"]
-    (match (json.object-get message (& key))
-      [(JsonFound id) (lsp-write-error id -32601 "Method not found")]
-      [(JsonMissing) unit])))
+  (match (json.object-get message "id")
+    [(JsonFound id) (lsp-write-error id -32601 "Method not found")]
+    [(JsonMissing) unit]))
 
 (define (lsp-decl-entry-fallback)
-  (:cold) : lsp_vector_families.LspDeclEntry
-  (lsp_vector_families.LspDeclEntry "" "" 0 0 0 0 0 0 0 13 false))
+  (:cold) : lvf.LspDeclEntry
+  (lvf.LspDeclEntry "" "" 0 0 0 0 0 0 0 13 false))
 
 (define (lsp-decl-kind-at [text : (& text str)] [i : i64] [n : i64])
   (:cold) : String
@@ -8012,7 +7528,7 @@
           (and (< after-kw n) (= (string.string-ref text after-kw) '('))]
         (lsp-decl-symbol-kind (& kw) function-head)))))
 
-(define (lsp-scan-decls [text : String])
+(define (lsp-scan-decls [text : (& str)])
   (:cold) : lsp_decl_vec.Vec
   (let
     [n : i64 (string.string-length text)]
@@ -8030,10 +7546,12 @@
           [(= c '"') (set! i (source_text.source-text-skip-string text i n))]
           [(= c '(')
             (+= depth 1)
-            (if (= depth 1)
+            (when
+              (= depth 1)
               (let
                 [name-off : i64 (lsp-def-name-offset-at text i n)]
-                (if (>= name-off 0)
+                (when
+                  (>= name-off 0)
                   (let
                     [name : String (lsp-symbol-at-offset text name-off)]
                     [kind : String (lsp-decl-kind-at text i n)]
@@ -8055,14 +7573,14 @@
                       (and
                         (= symbol-kind 23)
                         (doc_extract.doc-struct-constructor-restricted?
-                          (& text)
+                          text
                           (+ name-off (string.string-length (& name)))
                           form-end))]
                     (lsp_decl_vec.push-ref!
                       (&mut result)
-                      (lsp_vector_families.LspDeclEntry
+                      (lvf.LspDeclEntry
                         kind
-                        (owned_view.compiler-owned-shared-view name)
+                        (string.copy (& name))
                         name-lc.line
                         name-lc.col
                         (lsp-string-position-units name)
@@ -8071,9 +7589,7 @@
                         form-end-lc.line
                         form-end-lc.col
                         symbol-kind
-                        restricted-constructor?)))
-                  unit))
-              unit)
+                        restricted-constructor?))))))
             (+= i 1)]
           [(= c ')')
             (-= depth 1)
@@ -8110,7 +7626,8 @@
                 (if (> keyword-end after-open)
                   (string.substring text after-open (- keyword-end after-open))
                   "")]
-              (if (and (= depth 0) (string.eq keyword "module"))
+              (when
+                (and (= depth 0) (string.eq keyword "module"))
                 (let
                   [name-start : i64
                     (source_text.source-text-skip-space text keyword-end n)]
@@ -8120,23 +7637,14 @@
                     (set!
                       module-name
                       (string.substring text name-start (- name-end name-start)))
-                    (set! found true)))
-                unit)
+                    (set! found true))))
               (+= depth 1)
               (+= index 1))]
           [(= c ')')
-            (if (> depth 0)
-              (-= depth 1)
-              unit)
+            (when (> depth 0) (-= depth 1))
             (+= index 1)]
           [else (+= index 1)])))
     module-name))
-
-(define (lsp-decl-entry-copy [entry : lsp_vector_families.LspDeclEntry])
-  (:cold) : lsp_vector_families.LspDeclEntry
-  (set! entry.kind (string.copy (& entry.kind)))
-  (set! entry.name (string.copy (& entry.name)))
-  entry)
 
 (define (lsp-decls-copy [decls : (& decls lsp_decl_vec.Vec)])
   (:cold) : lsp_decl_vec.Vec
@@ -8146,27 +7654,22 @@
     (for [index (iterator.range 0 count)]
       (lsp_decl_vec.push-ref!
         (&mut copy)
-        (lsp_vector_families.lsp-decl-vec-get
-          decls
-          index
-          (lsp-decl-entry-fallback))))
+        (lvf.lsp-decl-entry-clone (lvf.lsp-decl-vec-ref decls index))))
     copy))
 
-(define (lsp-check-cache-copy
-  [cache : (& cache lsp_vector_families.LspCheckCache)])
-  (:cold) : lsp_vector_families.LspCheckCache
+(define (lsp-check-cache-copy [cache : (& cache lvf.LspCheckCache)])
+  (:cold) : lvf.LspCheckCache
   (match cache
     [(LspCheckCacheInvalid) LspCheckCacheInvalid]
     [(LspCheckCacheOk) LspCheckCacheOk]
     [(LspCheckCacheErr message) (LspCheckCacheErr (string.copy message))]))
 
-(define (lsp-document-copy [doc : (& doc lsp_vector_families.LspDocument)])
-  (:cold) : lsp_vector_families.LspDocument
+(define (lsp-document-copy [doc : (& doc lvf.LspDocument)])
+  (:cold) : lvf.LspDocument
   (let
-    [sem-ref : (& doc lsp_vector_families.LspSemanticSnapshot) (& doc.semantic)]
-    [sem-cell : (Array (& doc lsp_vector_families.LspSemanticSnapshot) 1)
-      (array sem-ref)]
-    (lsp_vector_families.LspDocument
+    [sem-ref : (& doc lvf.LspSemanticSnapshot) (& doc.semantic)]
+    [sem-cell : (Array (& doc lvf.LspSemanticSnapshot) 1) (array sem-ref)]
+    (lvf.LspDocument
       (string.copy (& doc.uri))
       (string.copy (& doc.path))
       (string.copy (& doc.text))
@@ -8183,13 +7686,12 @@
           (ptr-read
             (ptr-cast
               (__tl_array-data sem-cell)
-              : (Ptr (Ptr lsp_vector_families.LspSemanticSnapshot)))))))))
+              : (Ptr (Ptr lvf.LspSemanticSnapshot)))))))))
 
 (define (lsp-documents-copy [docs : (& docs lsp_document_vec.Vec)])
   (:cold) : lsp_document_vec.Vec
   (let
-    [view : (& docs (Slice lsp_vector_families.LspDocument))
-      (lsp_document_vec.view docs)]
+    [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view docs)]
     [count : i64 (array-length view)]
     [copy : lsp_document_vec.Vec (lsp_document_vec.with-capacity count)]
     (for [index (iterator.range 0 count)]
@@ -8198,27 +7700,23 @@
         (lsp-document-copy (& (array-ref view index)))))
     copy))
 
-(define (lsp-workspace-root-copy [root : lsp_vector_families.LspWorkspaceRoot])
-  (:cold) : lsp_vector_families.LspWorkspaceRoot
-  (lsp_vector_families.LspWorkspaceRoot
-    (string.copy (& root.uri))
-    (string.copy (& root.path))))
+(define (lsp-workspace-root-copy [root : lvf.LspWorkspaceRoot])
+  (:cold) : lvf.LspWorkspaceRoot
+  (lvf.LspWorkspaceRoot (string.copy (& root.uri)) (string.copy (& root.path))))
 
-(define (lsp-workspace-roots-copy
-  [roots : (& roots lsp_vector_families.LspWorkspaceRoots)])
-  (:cold) : lsp_vector_families.LspWorkspaceRoots
+(define (lsp-workspace-roots-copy [roots : (& roots lvf.LspWorkspaceRoots)])
+  (:cold) : lvf.LspWorkspaceRoots
   (let
-    [copy : lsp_vector_families.LspWorkspaceRoots (lsp-workspace-roots-new)]
+    [copy : lvf.LspWorkspaceRoots (lsp-workspace-roots-new)]
     (for [index (iterator.range 0 (lsp-workspace-roots-len (& roots)))]
       (lsp-workspace-roots-push!
         (&mut copy)
         (lsp-workspace-root-copy (lsp-workspace-roots-get (& roots) index))))
     copy))
 
-(define (lsp-workspace-source-copy
-  [source : lsp_vector_families.LspWorkspaceSource])
-  (:cold) : lsp_vector_families.LspWorkspaceSource
-  (lsp_vector_families.LspWorkspaceSource
+(define (lsp-workspace-source-copy [source : lvf.LspWorkspaceSource])
+  (:cold) : lvf.LspWorkspaceSource
+  (lvf.LspWorkspaceSource
     (string.copy (& source.root-uri))
     (string.copy (& source.root-path))
     (string.copy (& source.uri))
@@ -8229,10 +7727,10 @@
     (lsp-decls-copy source.decls)))
 
 (define (lsp-workspace-sources-copy
-  [sources : (& sources lsp_vector_families.LspWorkspaceSources)])
-  (:cold) : lsp_vector_families.LspWorkspaceSources
+  [sources : (& sources lvf.LspWorkspaceSources)])
+  (:cold) : lvf.LspWorkspaceSources
   (let
-    [copy : lsp_vector_families.LspWorkspaceSources (lsp-workspace-sources-new)]
+    [copy : lvf.LspWorkspaceSources (lsp-workspace-sources-new)]
     (for [index (iterator.range 0 (lsp-workspace-sources-len (& sources)))]
       (lsp-workspace-sources-push!
         (&mut copy)
@@ -8240,25 +7738,24 @@
           (lsp-workspace-sources-get (& sources) index))))
     copy))
 
-(define (lsp-workspace-index-copy
-  [index : (& index lsp_vector_families.LspWorkspaceIndex)])
-  (:cold) : lsp_vector_families.LspWorkspaceIndex
-  (lsp_vector_families.LspWorkspaceIndex
+(define (lsp-workspace-index-copy [index : (& index lvf.LspWorkspaceIndex)])
+  (:cold) : lvf.LspWorkspaceIndex
+  (lvf.LspWorkspaceIndex
     (lsp-workspace-roots-copy index.roots)
     (lsp-workspace-sources-copy index.sources)
     (cli_option.clone-cli-compile-options (& index.options))))
 
 (define (lsp-workspace-semantic-cache-new)
-  (:cold) : lsp_vector_families.LspWorkspaceSemanticCache
-  (lsp_vector_families.LspWorkspaceSemanticCache
+  (:cold) : lvf.LspWorkspaceSemanticCache
+  (lvf.LspWorkspaceSemanticCache
     ""
-    (__tl_make-array lsp_vector_families.LspWorkspaceSemanticCacheEntry 0)
+    (__tl_make-array lvf.LspWorkspaceSemanticCacheEntry 0)
     0
     0))
 
 (define (lsp-workspace-semantic-cache-find-uri
-  [cache : (& cache lsp_vector_families.LspWorkspaceSemanticCache)]
-  [uri : String])
+  [cache : (& cache lvf.LspWorkspaceSemanticCache)]
+  [uri : (& str)])
   (:cold) : i64
   (let
     [index : i64 0]
@@ -8272,17 +7769,17 @@
     found))
 
 (define (lsp-workspace-semantic-cache-remove-index!
-  [cache : (&mut cache lsp_vector_families.LspWorkspaceSemanticCache)]
+  [cache : (&mut cache lvf.LspWorkspaceSemanticCache)]
   [index : i64])
   (:cold) : unit
-  (if (or (< index 0) (>= index cache.len))
-    unit
+  (unless
+    (or (< index 0) (>= index cache.len))
     (let
       [last : i64 (- cache.len 1)]
-      (if (> (array-ref cache.slots index).index.owner-arena 0)
-        (compiler_semantic_index.compiler-semantic-source-index-release!
-          (&mut (array-ref cache.slots index).index))
-        unit)
+      (when
+        (> (array-ref cache.slots index).index.owner-arena 0)
+        (sem.compiler-semantic-source-index-release!
+          (&mut (array-ref cache.slots index).index)))
       (for [cursor (iterator.range index last)]
         (unsafe
           (ptr-write!
@@ -8291,34 +7788,31 @@
       (set! cache.len last))))
 
 (define (lsp-workspace-semantic-cache-release-all!
-  [cache : (&mut cache lsp_vector_families.LspWorkspaceSemanticCache)])
+  [cache : (&mut cache lvf.LspWorkspaceSemanticCache)])
   (:cold) : unit
   (for [index (iterator.range 0 cache.len)]
-    (if (> (array-ref cache.slots index).index.owner-arena 0)
-      (compiler_semantic_index.compiler-semantic-source-index-release!
-        (&mut (array-ref cache.slots index).index))
-      unit))
+    (when
+      (> (array-ref cache.slots index).index.owner-arena 0)
+      (sem.compiler-semantic-source-index-release!
+        (&mut (array-ref cache.slots index).index))))
   (set! cache.len 0)
   (set! cache.context-key "")
   (set! cache.source-checks 0))
 
 (define (lsp-workspace-semantic-cache-copy
-  [cache : (& cache lsp_vector_families.LspWorkspaceSemanticCache)])
-  (:cold) : lsp_vector_families.LspWorkspaceSemanticCache
+  [cache : (& cache lvf.LspWorkspaceSemanticCache)])
+  (:cold) : lvf.LspWorkspaceSemanticCache
   (let
-    [copy : lsp_vector_families.LspWorkspaceSemanticCache
-      (lsp-workspace-semantic-cache-new)]
+    [copy : lvf.LspWorkspaceSemanticCache (lsp-workspace-semantic-cache-new)]
     (set!
       copy.slots
-      (__tl_make-array
-        lsp_vector_families.LspWorkspaceSemanticCacheEntry
-        cache.len))
+      (__tl_make-array lvf.LspWorkspaceSemanticCacheEntry cache.len))
     (set! copy.len cache.len)
     (set! copy.context-key (string.copy (& cache.context-key)))
     (set! copy.source-checks cache.source-checks)
     (for [index (iterator.range 0 cache.len)]
       (let
-        [entry : lsp_vector_families.LspWorkspaceSemanticCacheEntry
+        [entry : lvf.LspWorkspaceSemanticCacheEntry
           (owned_view.compiler-owned-array-element-shared-view
             cache.slots
             index)]
@@ -8327,7 +7821,7 @@
         (unsafe
           (ptr-write!
             (ptr-offset (__tl_array-data copy.slots) index)
-            (lsp_vector_families.LspWorkspaceSemanticCacheEntry
+            (lvf.LspWorkspaceSemanticCacheEntry
               (string.copy (& entry.uri))
               (string.copy (& entry.path))
               entry.source-fingerprint
@@ -8340,15 +7834,15 @@
 ;; protocol source change conservatively drops them; they are bounded and will
 ;; be recomputed once rather than risking a stale negative result.
 (define (lsp-workspace-semantic-cache-invalidate-path!
-  [cache : (&mut cache lsp_vector_families.LspWorkspaceSemanticCache)]
-  [path : String])
+  [cache : (&mut cache lvf.LspWorkspaceSemanticCache)]
+  [path : (& str)])
   (:cold) : unit
   (let
     [normalized : String (lsp-normalized-absolute-path path)]
     [index : i64 0]
     (while (< index cache.len)
       (let
-        [entry : lsp_vector_families.LspWorkspaceSemanticCacheEntry
+        [entry : lvf.LspWorkspaceSemanticCacheEntry
           (owned_view.compiler-owned-array-element-shared-view
             cache.slots
             index)]
@@ -8356,26 +7850,25 @@
           (or
             (string.eq entry.path normalized)
             (<= entry.index.owner-arena 0)
-            (compiler_semantic_index.compiler-semantic-source-index-contains-path?
+            (sem.compiler-semantic-source-index-contains-path?
               (& entry.index)
-              (owned_view.compiler-owned-shared-view normalized)))]
+              (string.copy (& normalized))))]
         (if affected
           (lsp-workspace-semantic-cache-remove-index! cache index)
           (+= index 1))))))
 
 (define (lsp-workspace-root-for-path
-  [roots : (& roots lsp_vector_families.LspWorkspaceRoots)]
+  [roots : (& roots lvf.LspWorkspaceRoots)]
   [path : (& path str)]
   [require-file : bool])
-  (:cold) : lsp_vector_families.LspWorkspaceRootLookup
+  (:cold) : lvf.LspWorkspaceRootLookup
   (let
     [index : i64 0]
-    [found : lsp_vector_families.LspWorkspaceRootLookup Missing]
+    [found : lvf.LspWorkspaceRootLookup Missing]
     [done : bool false]
     (while (and (< index (lsp-workspace-roots-len roots)) (not done))
       (let
-        [root : lsp_vector_families.LspWorkspaceRoot
-          (lsp-workspace-roots-get roots index)]
+        [root : lvf.LspWorkspaceRoot (lsp-workspace-roots-get roots index)]
         [eligible : bool
           (if require-file
             (package_source_core.package-source-path-eligible-for-root?
@@ -8406,16 +7899,14 @@
           (fs.basename path))))))
 
 (define (lsp-workspace-source-from-text
-  [root : lsp_vector_families.LspWorkspaceRootLookup]
+  [root : lvf.LspWorkspaceRootLookup]
   [path : String]
   [text : String]
   [overlay : bool])
-  (:cold) : lsp_vector_families.LspWorkspaceSource
+  (:cold) : lvf.LspWorkspaceSource
   (let
     [normalized-path : String (lsp-normalized-absolute-path path)]
-    [uri : String
-      (lsp-path-to-file-uri
-        (owned_view.compiler-owned-shared-view normalized-path))]
+    [uri : String (lsp-path-to-file-uri normalized-path)]
     [explicit : String (lsp-explicit-module-name text)]
     [root-uri : String
       (match (owned_view.compiler-owned-shared-view root)
@@ -8427,9 +7918,9 @@
         [(Missing) ""])]
     [module : String
       (if (> (string.string-length explicit) 0)
-        (owned_view.compiler-owned-shared-view explicit)
+        (string.copy (& explicit))
         (lsp-workspace-source-module root-path normalized-path text))]
-    (lsp_vector_families.LspWorkspaceSource
+    (lvf.LspWorkspaceSource
       (string.copy (& root-uri))
       (string.copy (& root-path))
       (string.copy (& uri))
@@ -8440,52 +7931,49 @@
       (lsp-scan-decls text))))
 
 (define (lsp-workspace-index-add-text-source!
-  [index : (&mut index lsp_vector_families.LspWorkspaceIndex)]
-  [root : lsp_vector_families.LspWorkspaceRootLookup]
+  [index : (&mut index lvf.LspWorkspaceIndex)]
+  [root : lvf.LspWorkspaceRootLookup]
   [path : String]
   [text : String]
   [overlay : bool])
   (:cold) : unit
   (let
-    [source : lsp_vector_families.LspWorkspaceSource
+    [source : lvf.LspWorkspaceSource
       (lsp-workspace-source-from-text root path text overlay)]
-    [uri : String (owned_view.compiler-owned-shared-view source.uri)]
-    (if (>= (lsp-workspace-sources-find-uri (& index.sources) uri) 0)
-      unit
+    [uri : String (string.copy (& source.uri))]
+    (unless
+      (>= (lsp-workspace-sources-find-uri (& index.sources) (& uri)) 0)
       (lsp-workspace-sources-push! (&mut index.sources) source))))
 
 (define (lsp-workspace-index-set-text-source!
-  [index : (&mut index lsp_vector_families.LspWorkspaceIndex)]
-  [root : lsp_vector_families.LspWorkspaceRootLookup]
+  [index : (&mut index lvf.LspWorkspaceIndex)]
+  [root : lvf.LspWorkspaceRootLookup]
   [path : String]
   [text : String]
   [overlay : bool])
   (:cold) : unit
   (let
-    [source : lsp_vector_families.LspWorkspaceSource
+    [source : lvf.LspWorkspaceSource
       (lsp-workspace-source-from-text root path text overlay)]
     [existing : i64
-      (lsp-workspace-sources-find-uri
-        (& index.sources)
-        (owned_view.compiler-owned-shared-view source.uri))]
+      (lsp-workspace-sources-find-uri (& index.sources) (& source.uri))]
     (if (>= existing 0)
       (lsp-workspace-sources-set! (&mut index.sources) existing source)
       (lsp-workspace-sources-push! (&mut index.sources) source))))
 
 (define (lsp-workspace-index-add-path!
-  [index : (&mut index lsp_vector_families.LspWorkspaceIndex)]
+  [index : (&mut index lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
-  [root : lsp_vector_families.LspWorkspaceRootLookup]
+  [root : lvf.LspWorkspaceRootLookup]
   [path : String])
   (:cold) : unit
   (let
     [doc-index : i64 (lsp-documents-find-path-index (& docs) path)]
     (if (>= doc-index 0)
       (let
-        [view : (& docs (Slice lsp_vector_families.LspDocument))
+        [view : (& docs (Slice lvf.LspDocument))
           (lsp_document_vec.view (& docs))]
-        [doc : (& docs lsp_vector_families.LspDocument)
-          (& (array-ref view doc-index))]
+        [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
         (lsp-workspace-index-add-text-source!
           index
           root
@@ -8500,9 +7988,9 @@
         [(ErrIoBytes _) unit]))))
 
 (define (lsp-workspace-index-build-root!
-  [index : (&mut index lsp_vector_families.LspWorkspaceIndex)]
+  [index : (&mut index lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
-  [root : lsp_vector_families.LspWorkspaceRoot])
+  [root : lvf.LspWorkspaceRoot])
   (:cold) : unit
   (match (package_source_core.package-source-discover-root-for "lsp" root.path)
     [(Err _) unit]
@@ -8515,33 +8003,31 @@
           (lsp_svec.get (& paths) path-index "")))]))
 
 (define (lsp-workspace-index-add-rootless-overlays!
-  [index : (&mut index lsp_vector_families.LspWorkspaceIndex)]
+  [index : (&mut index lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)])
   (:cold) : unit
   (for [doc-index (iterator.range 0 (lsp_document_vec.len (& docs)))]
     (let
-      [view : (& docs (Slice lsp_vector_families.LspDocument))
-        (lsp_document_vec.view (& docs))]
-      [doc : (& docs lsp_vector_families.LspDocument)
-        (& (array-ref view doc-index))]
+      [view : (& docs (Slice lvf.LspDocument)) (lsp_document_vec.view (& docs))]
+      [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
       [path : String (string.copy (& doc.path))]
       [uri : String
         (if (> (string.string-length path) 0)
           (lsp-resolved-path-to-file-uri path)
           "")]
-      (if (and
-        (> (string.string-length path) 0)
-        (< (lsp-workspace-sources-find-uri (& index.sources) uri) 0))
+      (when
+        (and
+          (> (string.string-length path) 0)
+          (< (lsp-workspace-sources-find-uri (& index.sources) (& uri)) 0))
         (lsp-workspace-index-add-text-source!
           index
           Missing
           path
           (string.copy (& doc.text))
-          true)
-        unit))))
+          true)))))
 
 (define (lsp-workspace-index-build-sources!
-  [index : (&mut index lsp_vector_families.LspWorkspaceIndex)]
+  [index : (&mut index lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)])
   (:cold) : unit
   (let
@@ -8555,38 +8041,38 @@
     (lsp-workspace-index-add-rootless-overlays! index docs)))
 
 (define (lsp-server-state-copy-in-current
-  [state : (& state lsp_vector_families.LspServerState)])
-  (:cold) : lsp_vector_families.LspServerState
-  (lsp_vector_families.LspServerState
+  [state : (& state lvf.LspServerState)])
+  (:cold) : lvf.LspServerState
+  (lvf.LspServerState
     0
     (lsp-documents-copy state.documents)
     (lsp-workspace-index-copy state.workspace)
     (lsp-workspace-semantic-cache-copy state.semantic-cache)))
 
 (define (lsp-server-state-finish-swap
-  [old-state : (& old-state lsp_vector_families.LspServerState)]
-  [draft : lsp_vector_families.LspServerState]
+  [old-state : (& old-state lvf.LspServerState)]
+  [draft : lvf.LspServerState]
   [owner : i64]
   [previous-arena : i64])
-  (:cold) : lsp_vector_families.LspServerState
+  (:cold) : lvf.LspServerState
   (let
-    [next : lsp_vector_families.LspServerState
-      (lsp_vector_families.LspServerState
+    [next : lvf.LspServerState
+      (lvf.LspServerState
         owner
         draft.documents
         draft.workspace
         draft.semantic-cache)]
     (unsafe
       (arena.tl_arena_set previous-arena))
-    (if (> old-state.owner-arena 0)
+    (when
+      (> old-state.owner-arena 0)
       (unsafe
-        (arena.tl_arena_destroy old-state.owner-arena))
-      unit)
+        (arena.tl_arena_destroy old-state.owner-arena)))
     (set! lsp-document-cache-arena owner)
     next))
 
 (define (lsp-server-state-new)
-  (:cold) : lsp_vector_families.LspServerState
+  (:cold) : lvf.LspServerState
   (let
     [previous : i64 (arena.tl_arena_current)]
     [owner : i64 (arena.tl_arena_make)]
@@ -8594,42 +8080,42 @@
       (unsafe
         (arena.tl_arena_set owner))]
     [docs : lsp_document_vec.Vec (lsp_document_vec.new)]
-    [workspace : lsp_vector_families.LspWorkspaceIndex
-      (lsp_vector_families.LspWorkspaceIndex
+    [workspace : lvf.LspWorkspaceIndex
+      (lvf.LspWorkspaceIndex
         (lsp-workspace-roots-new)
         (lsp-workspace-sources-new)
         (lsp-default-compiler-options))]
-    [semantic-cache : lsp_vector_families.LspWorkspaceSemanticCache
+    [semantic-cache : lvf.LspWorkspaceSemanticCache
       (lsp-workspace-semantic-cache-new)]
     [_restore : unit
       (unsafe
         (arena.tl_arena_set previous))]
     (set! lsp-document-cache-arena owner)
-    (lsp_vector_families.LspServerState owner docs workspace semantic-cache)))
+    (lvf.LspServerState owner docs workspace semantic-cache)))
 
-(define (lsp-server-state-destroy! [state : lsp_vector_families.LspServerState])
+(define (lsp-server-state-destroy! [state : lvf.LspServerState])
   (:cold) : unit
   (let
-    [state : lsp_vector_families.LspServerState state]
+    [state : lvf.LspServerState state]
     [owner : i64 state.owner-arena]
     (lsp-documents-release-all! (&mut state.documents))
     (lsp-workspace-semantic-cache-release-all! (&mut state.semantic-cache))
     (set! lsp-document-cache-arena 0)
-    (if (> owner 0)
+    (when
+      (> owner 0)
       (unsafe
-        (arena.tl_arena_destroy owner))
-      unit)))
+        (arena.tl_arena_destroy owner)))))
 
 (define (lsp-workspace-semantic-key-field [value : String])
   (:cold) : String
-  (str_cat.str-cat (string.int->string (string.string-length value)) ":" value))
+  (cat.str-cat (string.int->string (string.string-length value)) ":" value))
 
 ;; Exact framing avoids accidental cache reuse when roots/cfgs are reordered or
 ;; contain punctuation. Position encoding is intentionally absent: semantic
 ;; indexes retain both UTF-8 bytes and UTF-16 columns and do not depend on the
 ;; negotiated rendering choice.
 (define (lsp-workspace-semantic-context-key
-  [workspace : (& workspace lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (& workspace lvf.LspWorkspaceIndex)]
   [stdlib-roots : (& stdlib-roots lsp_svec.Vec)])
   (:cold) : String
   (let
@@ -8637,14 +8123,14 @@
     [index : i64 0]
     (set!
       key
-      (str_cat.str-cat
+      (cat.str-cat
         key
         (string.int->string (lsp_svec.len (& stdlib-roots)))
         "|stdlib|"))
     (while (< index (lsp_svec.len (& stdlib-roots)))
       (set!
         key
-        (str_cat.str-cat
+        (cat.str-cat
           key
           (lsp-workspace-semantic-key-field
             (lsp-normalized-absolute-path
@@ -8654,17 +8140,17 @@
     (set! index 0)
     (set!
       key
-      (str_cat.str-cat
+      (cat.str-cat
         key
         (string.int->string (lsp-workspace-roots-len (& workspace.roots)))
         "|workspace|"))
     (while (< index (lsp-workspace-roots-len (& workspace.roots)))
       (let
-        [root : lsp_vector_families.LspWorkspaceRoot
+        [root : lvf.LspWorkspaceRoot
           (lsp-workspace-roots-get (& workspace.roots) index)]
         (set!
           key
-          (str_cat.str-cat
+          (cat.str-cat
             key
             (lsp-workspace-semantic-key-field root.uri)
             (lsp-workspace-semantic-key-field root.path)))
@@ -8690,7 +8176,7 @@
     (+ (* hash-a modulus-b) hash-b)))
 
 (define (lsp-workspace-semantic-index-overlay-mismatch?
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
   [docs : (& docs lsp_document_vec.Vec)])
   (:cold) : bool
   (let
@@ -8698,44 +8184,43 @@
     [mismatch : bool false]
     (while (and (< doc-index (lsp_document_vec.len (& docs))) (not mismatch))
       (let
-        [view : (& docs (Slice lsp_vector_families.LspDocument))
+        [view : (& docs (Slice lvf.LspDocument))
           (lsp_document_vec.view (& docs))]
-        [doc : (& docs lsp_vector_families.LspDocument)
-          (& (array-ref view doc-index))]
-        (if (and
-          (>= doc.version 0)
-          (compiler_semantic_index.compiler-semantic-source-index-contains-path?
-            index
-            (string.copy (& doc.path))))
+        [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
+        (when
+          (and
+            (>= doc.version 0)
+            (sem.compiler-semantic-source-index-contains-path?
+              index
+              (string.copy (& doc.path))))
           (match (io.try-read-file (& doc.path))
             [(OkIoBytes contents)
               (let
                 [text : String (byte_buf.to-string contents)]
-                (if (and
-                  (=
-                    (lsp-workspace-semantic-source-fingerprint text)
-                    (lsp-workspace-semantic-source-fingerprint doc.text))
-                  (=
-                    (string.string-length text)
-                    (string.string-length doc.text)))
-                  unit
+                (unless
+                  (and
+                    (=
+                      (lsp-workspace-semantic-source-fingerprint text)
+                      (lsp-workspace-semantic-source-fingerprint doc.text))
+                    (=
+                      (string.string-length text)
+                      (string.string-length doc.text)))
                   (set! mismatch true)))]
-            [(ErrIoBytes _) (set! mismatch true)])
-          unit)
+            [(ErrIoBytes _) (set! mismatch true)]))
         (+= doc-index 1)))
     mismatch))
 
 (define (lsp-workspace-semantic-cache-install!
-  [cache : (&mut cache lsp_vector_families.LspWorkspaceSemanticCache)]
-  [source : lsp_vector_families.LspWorkspaceSource]
+  [cache : (&mut cache lvf.LspWorkspaceSemanticCache)]
+  [source : lvf.LspWorkspaceSource]
   [fingerprint : i64]
   [source-len : i64]
-  [semantic-index : compiler_semantic_index.CompilerSemanticSourceIndex])
+  [semantic-index : sem.CompilerSemanticSourceIndex])
   (:cold) : unit
   (unsafe
     (ptr-write!
       (ptr-offset (__tl_array-data cache.slots) cache.len)
-      (lsp_vector_families.LspWorkspaceSemanticCacheEntry
+      (lvf.LspWorkspaceSemanticCacheEntry
         (string.copy (& source.uri))
         (string.copy (& source.path))
         fingerprint
@@ -8751,7 +8236,7 @@
 
 ;; Only ancestors belonging to an opened workspace can supply project settings.
 (define (lsp-compiler-manifest
-  [workspace : (& lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (& lvf.LspWorkspaceIndex)]
   [path : (& str)]) : compiler_load.CompilerLoadMaybePath
   (if (= (string.string-length path) 0)
     CompilerLoadNoPath
@@ -8764,7 +8249,7 @@
       (for [index
         (iterator.range 0 (lsp-workspace-roots-len (& workspace.roots)))]
         (let
-          [root : lsp_vector_families.LspWorkspaceRoot
+          [root : lvf.LspWorkspaceRoot
             (lsp-workspace-roots-get (& workspace.roots) index)]
           (when
             (and
@@ -8786,7 +8271,7 @@
           256)))))
 
 (define (lsp-resolve-compiler-config
-  [workspace : (& lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (& lvf.LspWorkspaceIndex)]
   [path : (& str)]
   [stdlib-roots : (& lsp_svec.Vec)]) : LspResolvedCompilerConfig
   (let
@@ -8881,7 +8366,7 @@
   (lsp-resolved-cfgs values))
 
 (define (lsp-resolve-uri-compiler-config
-  [workspace : (& lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (& lvf.LspWorkspaceIndex)]
   [uri : (& str)]
   [stdlib-roots : (& lsp_svec.Vec)]) : LspResolvedCompilerConfig
   (match (lsp-file-uri-to-path uri)
@@ -8903,20 +8388,20 @@
                 [(Missing) ""])])])]))
 
 (define (lsp-workspace-semantic-cache-refresh-source!
-  [cache : (&mut cache lsp_vector_families.LspWorkspaceSemanticCache)]
-  [source : lsp_vector_families.LspWorkspaceSource]
+  [cache : (&mut cache lvf.LspWorkspaceSemanticCache)]
+  [source : lvf.LspWorkspaceSource]
   [docs : (& docs lsp_document_vec.Vec)]
   [stdlib-roots : (& lsp_svec.Vec)]
-  [workspace : (& lsp_vector_families.LspWorkspaceIndex)])
+  [workspace : (& lvf.LspWorkspaceIndex)])
   (:cold) : i64
   (match (io.try-read-file (& source.path))
     [(ErrIoBytes _)
       (let
         [existing : i64
           (lsp-workspace-semantic-cache-find-uri cache source.uri)]
-        (if (>= existing 0)
-          (lsp-workspace-semantic-cache-remove-index! cache existing)
-          unit)
+        (when
+          (>= existing 0)
+          (lsp-workspace-semantic-cache-remove-index! cache existing))
         0)]
     [(OkIoBytes contents)
       (let
@@ -8924,14 +8409,12 @@
         [fingerprint : i64 (lsp-workspace-semantic-source-fingerprint text)]
         [source-len : i64 (string.string-length text)]
         [existing : i64
-          (lsp-workspace-semantic-cache-find-uri
-            cache
-            (lsp-global-shared-view source.uri))]
+          (lsp-workspace-semantic-cache-find-uri cache source.uri)]
         [fresh : bool
           (if (< existing 0)
             false
             (let
-              [entry : lsp_vector_families.LspWorkspaceSemanticCacheEntry
+              [entry : lvf.LspWorkspaceSemanticCacheEntry
                 (owned_view.compiler-owned-array-element-shared-view
                   cache.slots
                   existing)]
@@ -8940,7 +8423,7 @@
                 (= entry.source-len source-len))))]
         (if fresh
           (let
-            [entry : lsp_vector_families.LspWorkspaceSemanticCacheEntry
+            [entry : lvf.LspWorkspaceSemanticCacheEntry
               (owned_view.compiler-owned-array-element-shared-view
                 cache.slots
                 existing)]
@@ -8956,43 +8439,39 @@
                   source
                   fingerprint
                   source-len
-                  (compiler_semantic_index.compiler-semantic-source-index-empty))
+                  (sem.compiler-semantic-source-index-empty))
                 0)
               0))
           (begin
-            (if (>= existing 0)
-              (lsp-workspace-semantic-cache-remove-index! cache existing)
-              unit)
+            (when
+              (>= existing 0)
+              (lsp-workspace-semantic-cache-remove-index! cache existing))
             (let
-              [semantic-index : compiler_semantic_index.CompilerSemanticSourceIndex
+              [semantic-index : sem.CompilerSemanticSourceIndex
                 (match (lsp-resolve-compiler-config
                   workspace
                   (& source.path)
                   stdlib-roots)
-                  [(Err _)
-                    (compiler_semantic_index.compiler-semantic-source-index-empty)]
+                  [(Err _) (sem.compiler-semantic-source-index-empty)]
                   [(Ok resolved project)
-                    (match (compiler_semantic_index.compiler-check-source-index-in-project
-                      (lsp-global-shared-view source.path)
+                    (match (sem.compiler-check-source-index-in-project
+                      (string.copy (& source.path))
                       text
                       (lsp_svec.clone-vec (& resolved.stdlib-bindings))
                       (lsp-begin-semantic-check! (& resolved.values))
                       (& project))
                       [(Ok _ index) index]
                       [(Partial _ index) index]
-                      [(Err _)
-                        (compiler_semantic_index.compiler-semantic-source-index-empty)])])]
+                      [(Err _) (sem.compiler-semantic-source-index-empty)])])]
               (when
                 (and
                   (> semantic-index.owner-arena 0)
                   (lsp-workspace-semantic-index-overlay-mismatch?
                     (& semantic-index)
                     docs))
-                (compiler_semantic_index.compiler-semantic-source-index-release!
+                (sem.compiler-semantic-source-index-release!
                   (&mut semantic-index))
-                (set!
-                  semantic-index
-                  (compiler_semantic_index.compiler-semantic-source-index-empty)))
+                (set! semantic-index (sem.compiler-semantic-source-index-empty)))
               (lsp-workspace-semantic-cache-install!
                 cache
                 source
@@ -9002,10 +8481,10 @@
             1)))]))
 
 (define (lsp-workspace-semantic-cache-refresh!
-  [cache : (&mut cache lsp_vector_families.LspWorkspaceSemanticCache)]
-  [workspace : (& workspace lsp_vector_families.LspWorkspaceIndex)]
+  [cache : (&mut cache lvf.LspWorkspaceSemanticCache)]
+  [workspace : (& workspace lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
-  [stdlib-roots : lsp_svec.Vec])
+  [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : i64
   (let
     [context-key : String
@@ -9019,13 +8498,13 @@
       [prune-index : i64 0]
       (while (< prune-index cache.len)
         (let
-          [entry : lsp_vector_families.LspWorkspaceSemanticCacheEntry
+          [entry : lvf.LspWorkspaceSemanticCacheEntry
             (owned_view.compiler-owned-array-element-shared-view
               cache.slots
               prune-index)]
           [uri : String (string.copy (& entry.uri))]
           [live-index : i64
-            (lsp-workspace-sources-find-uri (& workspace.sources) uri)]
+            (lsp-workspace-sources-find-uri (& workspace.sources) (& uri))]
           (if (and
             (>= live-index 0)
             (not
@@ -9034,14 +8513,14 @@
                 overlay)))
             (+= prune-index 1)
             (lsp-workspace-semantic-cache-remove-index! cache prune-index)))))
-    (if (<
-      (array-length cache.slots)
-      (lsp-workspace-sources-len (& workspace.sources)))
+    (when
+      (<
+        (array-length cache.slots)
+        (lsp-workspace-sources-len (& workspace.sources)))
       (let
-        [bigger : (__tl_dyn-array
-          lsp_vector_families.LspWorkspaceSemanticCacheEntry)
+        [bigger : (__tl_dyn-array lvf.LspWorkspaceSemanticCacheEntry)
           (__tl_make-array
-            lsp_vector_families.LspWorkspaceSemanticCacheEntry
+            lvf.LspWorkspaceSemanticCacheEntry
             (lsp-workspace-sources-len (& workspace.sources)))]
         (for [copy-index (iterator.range 0 cache.len)]
           (unsafe
@@ -9050,23 +8529,22 @@
               (owned_view.compiler-owned-array-element-shared-view
                 cache.slots
                 copy-index))))
-        (set! cache.slots bigger))
-      unit)
+        (set! cache.slots bigger)))
     (for [source-index
       (iterator.range 0 (lsp-workspace-sources-len (& workspace.sources)))]
       (let
-        [source : lsp_vector_families.LspWorkspaceSource
+        [source : lvf.LspWorkspaceSource
           (lsp-workspace-source-copy
             (lsp-workspace-sources-get (& workspace.sources) source-index))]
-        (if source.overlay
-          unit
+        (unless
+          source.overlay
           (+=
             source-checks
             (lsp-workspace-semantic-cache-refresh-source!
               cache
               source
               docs
-              (& stdlib-roots)
+              stdlib-roots
               workspace)))))
     source-checks))
 
@@ -9074,95 +8552,94 @@
 ;; stale unopened entry once; a warm call performs fingerprint validation but
 ;; reports zero source checks and retains the same bounded owners.
 (define (lsp-server-state-refresh-semantic-cache
-  [state : (& state lsp_vector_families.LspServerState)]
+  [state : (& state lvf.LspServerState)]
   [stdlib-roots : lsp_svec.Vec])
-  (:cold) : lsp_vector_families.LspServerState
+  (:cold) : lvf.LspServerState
+  (lsp-server-state-refresh-semantic-cache-ref state (& stdlib-roots)))
+
+(define (lsp-server-state-refresh-semantic-cache-ref
+  [state : (& state lvf.LspServerState)]
+  [stdlib-roots : (& lsp_svec.Vec)])
+  (:cold) : lvf.LspServerState
   (let
     [previous : i64 (arena.tl_arena_current)]
     [owner : i64 (arena.tl_arena_make)]
     [_install : unit
       (unsafe
         (arena.tl_arena_set owner))]
-    [draft : lsp_vector_families.LspServerState
-      (lsp-server-state-copy-in-current state)]
+    [draft : lvf.LspServerState (lsp-server-state-copy-in-current state)]
     [source-checks : i64
       (lsp-workspace-semantic-cache-refresh!
         (&mut draft.semantic-cache)
         (& draft.workspace)
         draft.documents
         stdlib-roots)]
-    [next : lsp_vector_families.LspServerState
+    [next : lvf.LspServerState
       (lsp-server-state-finish-swap state draft owner previous)]
     (set! next.semantic-cache.source-checks source-checks)
     next))
 
 (define (lsp-workspace-semantic-fact-fallback)
-  (:cold) : lsp_vector_families.LspWorkspaceSemanticFact
-  (lsp_vector_families.LspWorkspaceSemanticFact
+  (:cold) : lvf.LspWorkspaceSemanticFact
+  (lvf.LspWorkspaceSemanticFact
     ""
     false
     -1
     Definition
     ""
     Value
-    (compiler_semantic_index.CompilerSemanticSpan
-      ""
-      -1
-      -1
-      (ast.ast-source-span 1 1 1 1)
-      -1
-      -1)
+    (sem.CompilerSemanticSpan "" -1 -1 (ast.ast-source-span 1 1 1 1) -1 -1)
     false))
 
 (define (lsp-workspace-semantic-facts-get
   [facts : (& facts LspWorkspaceSemanticQuery)]
   [index : i64])
-  (:cold) : lsp_vector_families.LspWorkspaceSemanticFact
+  (:cold) : lvf.LspWorkspaceSemanticFact
   (if (and (>= index 0) (< index facts.len))
     (owned_view.compiler-owned-array-element-shared-view facts.slots index)
     (lsp-workspace-semantic-fact-fallback)))
 
 (define (lsp-workspace-semantic-facts-contain?
   [facts : (& facts LspWorkspaceSemanticQuery)]
-  [candidate : (& candidate lsp_vector_families.LspWorkspaceSemanticFact)])
+  [candidate : (& candidate lvf.LspWorkspaceSemanticFact)])
   (:cold) : bool
   (let
     [index : i64 0]
     [found : bool false]
     (while (and (< index facts.len) (not found))
       (let
-        [existing : lsp_vector_families.LspWorkspaceSemanticFact
+        [existing : lvf.LspWorkspaceSemanticFact
           (owned_view.compiler-owned-array-element-shared-view
             facts.slots
             index)]
-        (if (and
-          (string.eq candidate.span.path existing.span.path)
-          (= candidate.span.start-byte existing.span.start-byte)
-          (= candidate.span.end-byte existing.span.end-byte)
-          (match candidate.role
-            [(Definition)
-              (match existing.role
-                [(Definition) true]
-                [_ false])]
-            [(Use)
-              (match existing.role
-                [(Use) true]
-                [_ false])]))
-          (set! found true)
-          unit)
+        (when
+          (and
+            (string.eq candidate.span.path existing.span.path)
+            (= candidate.span.start-byte existing.span.start-byte)
+            (= candidate.span.end-byte existing.span.end-byte)
+            (match candidate.role
+              [(Definition)
+                (match existing.role
+                  [(Definition) true]
+                  [_ false])]
+              [(Use)
+                (match existing.role
+                  [(Use) true]
+                  [_ false])]))
+          (set! found true))
         (+= index 1)))
     found))
 
 (define (lsp-workspace-semantic-role-order
-  [role : (& role compiler_semantic_index.CompilerSemanticRecordRole)])
+  [role : (& role sem.CompilerSemanticRecordRole)])
   (:cold) : i64
   (match (deref role)
     [(Definition) 0]
     [(Use) 1]))
 
 (define (lsp-workspace-semantic-fact-less?
-  [left : (& left lsp_vector_families.LspWorkspaceSemanticFact)]
-  [right : (& right lsp_vector_families.LspWorkspaceSemanticFact)])
+  [left : (& left lvf.LspWorkspaceSemanticFact)]
+  [right : (& right lvf.LspWorkspaceSemanticFact)])
   (:cold) : bool
   (cond
     [(not (string.eq left.uri right.uri))
@@ -9181,26 +8658,26 @@
 ;; alias or overwrite it.
 (define (lsp-workspace-semantic-facts-insert!
   [facts : (&mut facts LspWorkspaceSemanticQuery)]
-  [candidate : lsp_vector_families.LspWorkspaceSemanticFact])
+  [candidate : lvf.LspWorkspaceSemanticFact])
   (:cold) : unit
   (unless
     (lsp-workspace-semantic-facts-contain? facts candidate)
-    (if (>= facts.len (array-length facts.slots))
+    (when
+      (>= facts.len (array-length facts.slots))
       (let
         [old-cap : i64 (array-length facts.slots)]
         [new-cap : i64
           (if (< old-cap 16)
             16
             (* old-cap 2))]
-        [bigger : (__tl_dyn-array lsp_vector_families.LspWorkspaceSemanticFact)
-          (__tl_make-array lsp_vector_families.LspWorkspaceSemanticFact new-cap)]
+        [bigger : (__tl_dyn-array lvf.LspWorkspaceSemanticFact)
+          (__tl_make-array lvf.LspWorkspaceSemanticFact new-cap)]
         (for [copy-index (iterator.range 0 facts.len)]
           (unsafe
             (ptr-write!
               (ptr-offset (__tl_array-data bigger) copy-index)
               (array-ref facts.slots copy-index))))
-        (set! facts.slots bigger))
-      unit)
+        (set! facts.slots bigger)))
     (let
       [position : i64 0]
       [write : i64 facts.len]
@@ -9223,28 +8700,23 @@
 
 (define (lsp-workspace-semantic-facts-add-index!
   [facts : (&mut facts LspWorkspaceSemanticQuery)]
-  [semantic-index
-    : (& semantic-index compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [semantic-index : (& semantic-index sem.CompilerSemanticSourceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
   [canonical-key : (& canonical-key str)])
   (:cold) : unit
   (for [record-index
-    (iterator.range
-      0
-      (compiler_semantic_index.compiler-semantic-source-index-len
-        semantic-index))]
+    (iterator.range 0 (sem.compiler-semantic-source-index-len semantic-index))]
     (let
-      [record : compiler_semantic_index.CompilerSemanticRecord
-        (compiler_semantic_index.compiler-semantic-source-index-get
-          semantic-index
-          record-index)]
+      [record : sem.CompilerSemanticRecord
+        (sem.compiler-semantic-source-index-get semantic-index record-index)]
       [record-key : String
-        (compiler_semantic_index.compiler-semantic-source-index-record-canonical-key
+        (sem.compiler-semantic-source-index-record-canonical-key
           semantic-index
           (& record))]
-      (if (and
-        (> (string.string-length canonical-key) 0)
-        (string.eq canonical-key record-key))
+      (when
+        (and
+          (> (string.string-length canonical-key) 0)
+          (string.eq canonical-key record-key))
         (let
           [path : String
             (if (> (string.string-length record.span.path) 0)
@@ -9258,15 +8730,14 @@
           [version : i64
             (if open
               (let
-                [view : (& docs (Slice lsp_vector_families.LspDocument))
+                [view : (& docs (Slice lvf.LspDocument))
                   (lsp_document_vec.view docs)]
                 (array-ref view doc-index).version)
               -1)]
-          [candidate : lsp_vector_families.LspWorkspaceSemanticFact
-            (lsp_vector_families.LspWorkspaceSemanticFact
+          [candidate : lvf.LspWorkspaceSemanticFact
+            (lvf.LspWorkspaceSemanticFact
               (if (> (string.string-length path) 0)
-                (lsp-path-to-file-uri
-                  (owned_view.compiler-owned-shared-view path))
+                (lsp-path-to-file-uri path)
                 "")
               open
               version
@@ -9287,7 +8758,7 @@
                 [(EnumMember) EnumMember]
                 [(Parameter) Parameter]
                 [(Local) Local])
-              (compiler_semantic_index.CompilerSemanticSpan
+              (sem.CompilerSemanticSpan
                 (string.copy (& path))
                 record.span.start-byte
                 record.span.end-byte
@@ -9299,11 +8770,10 @@
                 record.span.utf16-start-col
                 record.span.utf16-end-col)
               record.editable)]
-          (lsp-workspace-semantic-facts-insert! facts candidate))
-        unit))))
+          (lsp-workspace-semantic-facts-insert! facts candidate))))))
 
 (define (lsp-document-semantic-canonical-key-at
-  [doc : (& doc lsp_vector_families.LspDocument)]
+  [doc : (& doc lvf.LspDocument)]
   [byte-position : i64])
   (:cold) : String
   (let
@@ -9311,11 +8781,11 @@
     (if (< record-index 0)
       ""
       (let
-        [record : compiler_semantic_index.CompilerSemanticRecord
-          (compiler_semantic_index.compiler-semantic-source-index-get
+        [record : sem.CompilerSemanticRecord
+          (sem.compiler-semantic-source-index-get
             (& doc.semantic.index)
             record-index)]
-        (compiler_semantic_index.compiler-semantic-source-index-record-canonical-key
+        (sem.compiler-semantic-source-index-record-canonical-key
           (& doc.semantic.index)
           (& record))))))
 
@@ -9323,14 +8793,14 @@
 ;; entries are omitted and reported as refreshable, while current partial or
 ;; unavailable open/negative entries are reported as currently incomplete.
 (define (lsp-workspace-semantic-query
-  [state : (& state lsp_vector_families.LspServerState)]
+  [state : (& state lvf.LspServerState)]
   [stdlib-roots : (& stdlib-roots lsp_svec.Vec)]
   [canonical-key : (& canonical-key str)])
   (:cold) : LspWorkspaceSemanticQuery
   (let
     [facts : LspWorkspaceSemanticQuery
       (LspWorkspaceSemanticQuery
-        (__tl_make-array lsp_vector_families.LspWorkspaceSemanticFact 0)
+        (__tl_make-array lvf.LspWorkspaceSemanticFact 0)
         0
         0)]
     ;; 0 complete, 1 refreshable, 2 currently incomplete.
@@ -9345,10 +8815,9 @@
     ;; dependency records from unopened entry closures collapse onto them.
     (while (< doc-index (lsp_document_vec.len (& state.documents)))
       (let
-        [view : (& state (Slice lsp_vector_families.LspDocument))
+        [view : (& state (Slice lvf.LspDocument))
           (lsp_document_vec.view (& state.documents))]
-        [doc : (& state lsp_vector_families.LspDocument)
-          (& (array-ref view doc-index))]
+        [doc : (& state lvf.LspDocument) (& (array-ref view doc-index))]
         (match (lsp-document-semantic-snapshot-status doc)
           [(Current _ complete)
             (lsp-workspace-semantic-facts-add-index!
@@ -9356,19 +8825,17 @@
               (& doc.semantic.index)
               (& state.documents)
               canonical-key)
-            (if complete
-              unit
-              (set! completeness 2))]
+            (unless complete (set! completeness 2))]
           [_ (set! completeness 2)])
         (+= doc-index 1)))
     (while (<
       source-index
       (lsp-workspace-sources-len (& state.workspace.sources)))
       (let
-        [source : lsp_vector_families.LspWorkspaceSource
+        [source : lvf.LspWorkspaceSource
           (lsp-workspace-sources-get (& state.workspace.sources) source-index)]
-        (if source.overlay
-          unit
+        (unless
+          source.overlay
           (let
             [cache-index : i64
               (if context-current
@@ -9377,19 +8844,15 @@
                   source.uri)
                 -1)]
             (if (< cache-index 0)
-              (if (= completeness 0)
-                (set! completeness 1)
-                unit)
+              (when (= completeness 0) (set! completeness 1))
               (let
-                [entry : lsp_vector_families.LspWorkspaceSemanticCacheEntry
+                [entry : lvf.LspWorkspaceSemanticCacheEntry
                   (owned_view.compiler-owned-array-element-shared-view
                     state.semantic-cache.slots
                     cache-index)]
                 (match (io.try-read-file (& source.path))
                   [(ErrIoBytes _)
-                    (if (= completeness 0)
-                      (set! completeness 1)
-                      unit)]
+                    (when (= completeness 0) (set! completeness 1))]
                   [(OkIoBytes contents)
                     (let
                       [text : String (byte_buf.to-string contents)]
@@ -9399,9 +8862,7 @@
                       (if (or
                         (not (= fingerprint entry.source-fingerprint))
                         (not (= source-len entry.source-len)))
-                        (if (= completeness 0)
-                          (set! completeness 1)
-                          unit)
+                        (when (= completeness 0) (set! completeness 1))
                         (if (> entry.index.owner-arena 0)
                           (begin
                             (lsp-workspace-semantic-facts-add-index!
@@ -9409,9 +8870,9 @@
                               (& entry.index)
                               (& state.documents)
                               canonical-key)
-                            (if (compiler_semantic_index.compiler-semantic-source-index-complete?
-                              (& entry.index))
-                              unit
+                            (unless
+                              (sem.compiler-semantic-source-index-complete?
+                                (& entry.index))
                               (set! completeness 2)))
                           (set! completeness 2))))])))))
         (+= source-index 1)))
@@ -9419,10 +8880,10 @@
     facts))
 
 (define (lsp-workspace-semantic-fact-real-location?
-  [fact : lsp_vector_families.LspWorkspaceSemanticFact])
+  [fact : lvf.LspWorkspaceSemanticFact])
   (:cold) : bool
   (let
-    [span : compiler_semantic_index.CompilerSemanticSpan fact.span]
+    [span : sem.CompilerSemanticSpan fact.span]
     [source : ast.AstSourceSpan span.source]
     (and
       (> (string.string-length fact.uri) 0)
@@ -9437,20 +8898,19 @@
       (> span.utf16-end-col 0))))
 
 (define (lsp-workspace-semantic-fact-definition?
-  [fact : (& fact lsp_vector_families.LspWorkspaceSemanticFact)])
+  [fact : (& fact lvf.LspWorkspaceSemanticFact)])
   (:cold) : bool
   (match fact.role
     [(Definition) true]
     [(Use) false]))
 
-(define (lsp-reference-location
-  [fact : lsp_vector_families.LspWorkspaceSemanticFact])
+(define (lsp-reference-location [fact : lvf.LspWorkspaceSemanticFact])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "uri"
     (JsonString fact.uri)
     "range"
-    (lsp-json-object2
+    (lsp-json-obj
       "start"
       (lsp-semantic-span-position (lsp-global-shared-view fact.span) true)
       "end"
@@ -9465,23 +8925,23 @@
     [locations : json.JsonSeq (json.list-empty)]
     (while (>= index 0)
       (let
-        [fact : lsp_vector_families.LspWorkspaceSemanticFact
+        [fact : lvf.LspWorkspaceSemanticFact
           (lsp-workspace-semantic-facts-get query index)]
-        (if (and
-          (lsp-workspace-semantic-fact-real-location?
-            (lsp-global-shared-view fact))
-          (or
-            include-declaration
-            (not (lsp-workspace-semantic-fact-definition? fact))))
+        (when
+          (and
+            (lsp-workspace-semantic-fact-real-location?
+              (lsp-global-shared-view fact))
+            (or
+              include-declaration
+              (not (lsp-workspace-semantic-fact-definition? fact))))
           (set!
             locations
-            (lsp-json-list-cons (lsp-reference-location fact) locations))
-          unit)
+            (lsp-json-list-cons (lsp-reference-location fact) locations)))
         (-= index 1)))
     (lsp-json-array locations)))
 
 (define (lsp-rename-span-real?
-  [span : compiler_semantic_index.CompilerSemanticSpan]
+  [span : sem.CompilerSemanticSpan]
   [text : (& text str)])
   (:cold) : bool
   (and
@@ -9493,10 +8953,10 @@
 ;; rename edits only its final identifier component; aliases have a different
 ;; source spelling and therefore keep their exact alias span.
 (define (lsp-rename-effective-span
-  [span : compiler_semantic_index.CompilerSemanticSpan]
+  [span : sem.CompilerSemanticSpan]
   [display-name : (& display-name str)]
   [text : (& text str)])
-  (:cold) : compiler_semantic_index.CompilerSemanticSpan
+  (:cold) : sem.CompilerSemanticSpan
   (if (not (lsp-rename-span-real? (lsp-global-shared-view span) text))
     span
     (let
@@ -9522,7 +8982,7 @@
           [source : ast.AstSourceSpan span.source]
           [end-line : i64 (ast.ast-source-span-end-line source)]
           [end-col : i64 (ast.ast-source-span-end-col source)]
-          (compiler_semantic_index.CompilerSemanticSpan
+          (sem.CompilerSemanticSpan
             (string.copy (& span.path))
             candidate-start
             span.end-byte
@@ -9531,7 +8991,7 @@
             span.utf16-end-col))))))
 
 (define (lsp-rename-span-text
-  [span : compiler_semantic_index.CompilerSemanticSpan]
+  [span : sem.CompilerSemanticSpan]
   [text : (& text str)])
   (:cold) : String
   (if (lsp-rename-span-real? (lsp-global-shared-view span) text)
@@ -9539,7 +8999,7 @@
     ""))
 
 (define (lsp-rename-target-at
-  [doc : (& doc lsp_vector_families.LspDocument)]
+  [doc : (& doc lvf.LspDocument)]
   [byte-position : i64])
   (:cold) : LspRenameTargetLookup
   (match (lsp-document-semantic-snapshot-status doc)
@@ -9547,44 +9007,41 @@
       (if (not complete)
         Missing
         (let
-          [index : compiler_semantic_index.CompilerSemanticSourceIndex
-            doc.semantic.index]
+          [index : sem.CompilerSemanticSourceIndex doc.semantic.index]
           [best-width : i64 999999999]
           [result : LspRenameTargetLookup Missing]
           [source-text : String (string.copy (& doc.text))]
           (for [record-index
             (iterator.range
               0
-              (compiler_semantic_index.compiler-semantic-source-index-len
-                (& index)))]
+              (sem.compiler-semantic-source-index-len (& index)))]
             (let
-              [record : compiler_semantic_index.CompilerSemanticRecord
-                (compiler_semantic_index.compiler-semantic-source-index-get
-                  (& index)
-                  record-index)]
-              [record-span : compiler_semantic_index.CompilerSemanticSpan
+              [record : sem.CompilerSemanticRecord
+                (sem.compiler-semantic-source-index-get (& index) record-index)]
+              [record-span : sem.CompilerSemanticSpan
                 (lsp-global-shared-view record.span)]
-              [edit-span : compiler_semantic_index.CompilerSemanticSpan
+              [edit-span : sem.CompilerSemanticSpan
                 (lsp-rename-effective-span
                   (lsp-global-shared-view record-span)
                   record.display-name
                   source-text)]
               [width : i64 (- edit-span.end-byte edit-span.start-byte)]
-              (if (and
-                (lsp-semantic-record-exact-editable? record)
-                (string.eq
-                  (lsp-normalized-absolute-path
-                    (string.copy (& record-span.path)))
-                  (lsp-normalized-absolute-path (string.copy (& doc.path))))
-                (lsp-rename-span-real?
-                  (lsp-global-shared-view edit-span)
-                  source-text)
-                (>= byte-position edit-span.start-byte)
-                (< byte-position edit-span.end-byte)
-                (< width best-width))
+              (when
+                (and
+                  (lsp-semantic-record-exact-editable? record)
+                  (string.eq
+                    (lsp-normalized-absolute-path
+                      (string.copy (& record-span.path)))
+                    (lsp-normalized-absolute-path (string.copy (& doc.path))))
+                  (lsp-rename-span-real?
+                    (lsp-global-shared-view edit-span)
+                    source-text)
+                  (>= byte-position edit-span.start-byte)
+                  (< byte-position edit-span.end-byte)
+                  (< width best-width))
                 (let
                   [canonical-key : String
-                    (compiler_semantic_index.compiler-semantic-source-index-record-canonical-key
+                    (sem.compiler-semantic-source-index-record-canonical-key
                       (& index)
                       (& record))]
                   [surface-name : String
@@ -9604,37 +9061,35 @@
                           surface-name
                           record.kind
                           record-span
-                          edit-span)))))
-                unit)))
+                          edit-span))))))))
           result))]
     [_ Missing]))
 
 (define (lsp-rename-source-for-fact
-  [state : (& state lsp_vector_families.LspServerState)]
-  [fact : (& fact lsp_vector_families.LspWorkspaceSemanticFact)])
+  [state : (& state lvf.LspServerState)]
+  [fact : (& fact lvf.LspWorkspaceSemanticFact)])
   (:cold) : LspRenameSourceLookup
   (let
     [doc-index : i64
       (lsp-documents-find-path-index (& state.documents) fact.span.path)]
     (if (>= doc-index 0)
       (let
-        [view : (& state (Slice lsp_vector_families.LspDocument))
+        [view : (& state (Slice lvf.LspDocument))
           (lsp_document_vec.view (& state.documents))]
-        [doc : (& state lsp_vector_families.LspDocument)
-          (& (array-ref view doc-index))]
+        [doc : (& state lvf.LspDocument) (& (array-ref view doc-index))]
         (Found (string.copy (& doc.text))))
       (match (io.try-read-file (& fact.span.path))
         [(OkIoBytes contents) (Found (byte_buf.to-string contents))]
         [(ErrIoBytes _) Missing]))))
 
 (define (lsp-rename-fact-surface-span
-  [fact : lsp_vector_families.LspWorkspaceSemanticFact]
+  [fact : lvf.LspWorkspaceSemanticFact]
   [text : (& text str)])
-  (:cold) : compiler_semantic_index.CompilerSemanticSpan
+  (:cold) : sem.CompilerSemanticSpan
   (lsp-rename-effective-span fact.span fact.display-name text))
 
 (define (lsp-rename-fact-selected?
-  [fact : lsp_vector_families.LspWorkspaceSemanticFact]
+  [fact : lvf.LspWorkspaceSemanticFact]
   [text : (& text str)]
   [surface-name : (& surface-name str)])
   (:cold) : bool
@@ -9643,13 +9098,13 @@
     surface-name))
 
 (define (lsp-rename-module-kind?
-  [kind : (& kind compiler_semantic_index.CompilerSemanticSymbolKind)])
+  [kind : (& kind sem.CompilerSemanticSymbolKind)])
   (:cold) : bool
   (match (deref kind)
     [(Module) true]
     [_ false]))
 
-(define (lsp-rename-path-leaf-start [path : (& path str)] [name : String])
+(define (lsp-rename-path-leaf-start [path : (& path str)] [name : (& str)])
   (:cold) : i64
   (let
     [path-len : i64 (string.string-length path)]
@@ -9657,7 +9112,9 @@
     [start : i64 (- path-len leaf-len)]
     (if (and
       (>= start 0)
-      (string.eq (string.substring path start leaf-len) (lsp-str2 name ".tl"))
+      (string.eq
+        (string.substring path start leaf-len)
+        (string.concat3-borrowed name ".tl" ""))
       (or
         (= start 0)
         (= (string.string-ref path (- start 1)) '/')
@@ -9667,14 +9124,14 @@
 
 (define (lsp-rename-module-new-path
   [path : (& path str)]
-  [old-name : String]
-  [new-name : String])
+  [old-name : (& str)]
+  [new-name : (& str)])
   (:cold) : String
   (let
     [start : i64 (lsp-rename-path-leaf-start path old-name)]
     (if (< start 0)
       ""
-      (lsp-str3 (string.substring path 0 start) new-name ".tl"))))
+      (string.concat3-borrowed (string.substring path 0 start) new-name ".tl"))))
 
 ;; Keep workspace-boundary and filesystem-probe decisions deterministic and
 ;; directly testable. Callers pass a dummy successful probe for an outside
@@ -9699,10 +9156,10 @@
 ;; selected import aliases have no matching source leaf and therefore need no
 ;; resource operation.
 (define (lsp-rename-module-move
-  [state : (& state lsp_vector_families.LspServerState)]
+  [state : (& state lvf.LspServerState)]
   [query : (& query LspWorkspaceSemanticQuery)]
-  [target : LspRenameTarget]
-  [new-name : String])
+  [target : (& LspRenameTarget)]
+  [new-name : (& str)])
   (:cold) : LspRenameModuleMoveLookup
   (if (not (lsp-rename-module-kind? (& target.kind)))
     (Ok Missing)
@@ -9711,28 +9168,28 @@
       [new-path : String ""]
       (for [index (iterator.range 0 query.len)]
         (let
-          [fact : lsp_vector_families.LspWorkspaceSemanticFact
+          [fact : lvf.LspWorkspaceSemanticFact
             (lsp-workspace-semantic-facts-get query index)]
-          (if (and
-            (lsp-workspace-semantic-fact-definition? fact)
-            (lsp-rename-module-kind? (& fact.kind))
-            (>=
-              (lsp-rename-path-leaf-start
-                fact.span.path
-                (lsp-global-shared-view target.surface-name))
-              0))
+          (when
+            (and
+              (lsp-workspace-semantic-fact-definition? fact)
+              (lsp-rename-module-kind? (& fact.kind))
+              (>=
+                (lsp-rename-path-leaf-start fact.span.path target.surface-name)
+                0))
             (match (lsp-rename-source-for-fact state fact)
               [(Found text)
-                (if (lsp-rename-fact-selected?
-                  (lsp-global-shared-view fact)
-                  text
-                  target.surface-name)
+                (when
+                  (lsp-rename-fact-selected?
+                    (lsp-global-shared-view fact)
+                    text
+                    target.surface-name)
                   (let
                     [candidate : String
                       (lsp-rename-module-new-path
                         fact.span.path
-                        (lsp-global-shared-view target.surface-name)
-                        (lsp-global-shared-view new-name))]
+                        target.surface-name
+                        new-name)]
                     (cond
                       [(= (string.string-length old-path) 0)
                         (set! old-path (string.copy (& fact.span.path)))
@@ -9741,10 +9198,8 @@
                         (return
                           (Err
                             "Rename resolves to multiple module source files"))]
-                      [else unit]))
-                  unit)]
-              [(Missing) unit])
-            unit)))
+                      [else unit])))]
+              [(Missing) unit]))))
       (if (= (string.string-length old-path) 0)
         (Ok Missing)
         (match (lsp-workspace-root-for-path
@@ -9785,19 +9240,17 @@
     [len : i64 (string.string-length name)]
     [index : i64 0]
     [valid : bool (> len 0)]
-    [dot : String "."]
-    [colon : String ":"]
-    (if (and
-      valid
-      (or
-        (and
-          (>= (string.string-ref name 0) '0')
-          (<= (string.string-ref name 0) '9'))
-        (string.eq name "_")
-        (string.contains name (& dot))
-        (string.contains name (& colon))))
-      (set! valid false)
-      unit)
+    (when
+      (and
+        valid
+        (or
+          (and
+            (>= (string.string-ref name 0) '0')
+            (<= (string.string-ref name 0) '9'))
+          (string.eq name "_")
+          (string.contains name ".")
+          (string.contains name ":")))
+      (set! valid false))
     (while (and valid (< index len))
       (if (lsp-ident-char? (string.string-ref name index))
         (+= index 1)
@@ -9806,10 +9259,13 @@
       valid
       (not
         (lsp-rename-space-list-contains?
-          (lsp-str3
+          (string.concat3-borrowed
             (lsp-completion-keywords)
             " "
-            (lsp-str3 (lsp-completion-types) " " "true false unit"))
+            (string.concat3-borrowed
+              (lsp-completion-types)
+              " "
+              "true false unit"))
           name)))))
 
 (define (lsp-rename-valid-new-name-for-target?
@@ -9819,14 +9275,12 @@
   (and
     (lsp-rename-valid-new-name? name)
     (if (lsp-rename-module-kind? (& target.kind))
-      (let
-        [slash : String "/"]
-        (not (string.contains name (& slash))))
+      (not (string.contains name "/"))
       true)))
 
 (define (lsp-rename-fact-workspace-editable?
-  [state : (& state lsp_vector_families.LspServerState)]
-  [fact : lsp_vector_families.LspWorkspaceSemanticFact])
+  [state : (& state lvf.LspServerState)]
+  [fact : lvf.LspWorkspaceSemanticFact])
   (:cold) : bool
   (and
     fact.editable
@@ -9841,12 +9295,12 @@
         [(Missing) false]))))
 
 (define (lsp-rename-fact-collision-in-index?
-  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
-  [fact : lsp_vector_families.LspWorkspaceSemanticFact]
+  [index : (& index sem.CompilerSemanticSourceIndex)]
+  [fact : lvf.LspWorkspaceSemanticFact]
   [canonical-key : (& canonical-key str)]
   [new-name : (& new-name str)])
   (:cold) : bool
-  (compiler_semantic_index.compiler-semantic-source-index-rename-collision?
+  (sem.compiler-semantic-source-index-rename-collision?
     index
     canonical-key
     fact.span.path
@@ -9855,17 +9309,16 @@
     new-name))
 
 (define (lsp-rename-fact-collision?
-  [state : (& state lsp_vector_families.LspServerState)]
-  [fact : lsp_vector_families.LspWorkspaceSemanticFact]
+  [state : (& state lvf.LspServerState)]
+  [fact : lvf.LspWorkspaceSemanticFact]
   [canonical-key : (& canonical-key str)]
   [new-name : (& new-name str)])
   (:cold) : bool
   (for [doc-index (iterator.range 0 (lsp_document_vec.len (& state.documents)))]
     (let
-      [view : (& state (Slice lsp_vector_families.LspDocument))
+      [view : (& state (Slice lvf.LspDocument))
         (lsp_document_vec.view (& state.documents))]
-      [doc : (& state lsp_vector_families.LspDocument)
-        (& (array-ref view doc-index))]
+      [doc : (& state lvf.LspDocument) (& (array-ref view doc-index))]
       (when
         (lsp-rename-fact-collision-in-index?
           (& doc.semantic.index)
@@ -9884,10 +9337,10 @@
   false)
 
 (define (lsp-rename-validate-query
-  [state : (& state lsp_vector_families.LspServerState)]
+  [state : (& state lvf.LspServerState)]
   [query : (& query LspWorkspaceSemanticQuery)]
   [target : (& target LspRenameTarget)]
-  [new-name : String]
+  [new-name : (& str)]
   [check-collisions : bool])
   (:cold) : LspRenameValidation
   (if (not (= query.completeness 0))
@@ -9899,13 +9352,13 @@
       [error : String ""]
       (while (and (< index query.len) (= (string.string-length error) 0))
         (let
-          [fact : lsp_vector_families.LspWorkspaceSemanticFact
+          [fact : lvf.LspWorkspaceSemanticFact
             (lsp-workspace-semantic-facts-get query index)]
           (match (lsp-rename-source-for-fact state fact)
             [(Missing)
-              (if (string.eq fact.display-name target.surface-name)
-                (set! error "A rename occurrence has no current source text")
-                unit)]
+              (when
+                (string.eq fact.display-name target.surface-name)
+                (set! error "A rename occurrence has no current source text"))]
             [(Found text)
               (when
                 (lsp-rename-fact-selected?
@@ -9913,9 +9366,9 @@
                   text
                   target.surface-name)
                 (+= selected 1)
-                (if (lsp-workspace-semantic-fact-definition? fact)
-                  (+= definitions 1)
-                  unit)
+                (when
+                  (lsp-workspace-semantic-fact-definition? fact)
+                  (+= definitions 1))
                 (cond
                   [(not
                       (lsp-rename-fact-workspace-editable?
@@ -9948,18 +9401,18 @@
         [else (Ok selected)]))))
 
 (define (lsp-rename-text-edit
-  [span : compiler_semantic_index.CompilerSemanticSpan]
-  [new-name : String])
+  [span : sem.CompilerSemanticSpan]
+  [new-name : (& str)])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "range"
-    (lsp-json-object2
+    (lsp-json-obj
       "start"
       (lsp-semantic-span-position (lsp-global-shared-view span) true)
       "end"
       (lsp-semantic-span-position span false))
     "newText"
-    (JsonString new-name)))
+    (JsonString (string.copy new-name))))
 
 (define (lsp-rename-document-edit
   [uri : String]
@@ -9967,9 +9420,9 @@
   [version : i64]
   [edits : json.JsonSeq])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "textDocument"
-    (lsp-json-object2
+    (lsp-json-obj
       "uri"
       (JsonString uri)
       "version"
@@ -9981,7 +9434,7 @@
 
 (define (lsp-rename-file-operation [old-path : String] [new-path : String])
   (:cold) : json.Json
-  (lsp-json-object3
+  (lsp-json-obj
     "kind"
     (JsonString "rename")
     "oldUri"
@@ -10003,7 +9456,7 @@
     [(Missing) changes]))
 
 (define (lsp-rename-workspace-edit
-  [state : (& state lsp_vector_families.LspServerState)]
+  [state : (& state lvf.LspServerState)]
   [query : (& query LspWorkspaceSemanticQuery)]
   [target : LspRenameTarget]
   [new-name : String]
@@ -10014,7 +9467,7 @@
     [changes : json.JsonSeq (json.list-empty)]
     (while (>= index 0)
       (let
-        [last : lsp_vector_families.LspWorkspaceSemanticFact
+        [last : lvf.LspWorkspaceSemanticFact
           (lsp-workspace-semantic-facts-get query index)]
         [uri : String last.uri]
         [open : bool last.open]
@@ -10026,17 +9479,18 @@
           (>= index 0)
           (string.eq (lsp-workspace-semantic-facts-get query index).uri uri))
           (let
-            [fact : lsp_vector_families.LspWorkspaceSemanticFact
+            [fact : lvf.LspWorkspaceSemanticFact
               (lsp-workspace-semantic-facts-get query index)]
             (match (lsp-rename-source-for-fact state fact)
               [(Missing) unit]
               [(Found text)
-                (if (lsp-rename-fact-selected?
-                  (lsp-global-shared-view fact)
-                  text
-                  target.surface-name)
+                (when
+                  (lsp-rename-fact-selected?
+                    (lsp-global-shared-view fact)
+                    text
+                    target.surface-name)
                   (let
-                    [span : compiler_semantic_index.CompilerSemanticSpan
+                    [span : sem.CompilerSemanticSpan
                       (lsp-rename-fact-surface-span fact text)]
                     (unless
                       (and
@@ -10047,27 +9501,24 @@
                       (set!
                         edits
                         (lsp-json-list-cons
-                          (lsp-rename-text-edit
-                            span
-                            (lsp-global-shared-view new-name))
-                          edits))))
-                  unit)])
+                          (lsp-rename-text-edit span new-name)
+                          edits)))))])
             (-= index 1)))
-        (if (> (json.list-count (lsp-global-shared-view edits)) 0)
+        (when
+          (> (json.list-count-ref (& edits)) 0)
           (set!
             changes
             (lsp-json-list-cons
               (lsp-rename-document-edit uri open version edits)
-              changes))
-          unit)))
+              changes)))))
     (set! changes (lsp-rename-append-module-move changes module-move))
-    (lsp-json-object1 "documentChanges" (lsp-json-array changes))))
+    (lsp-json-obj "documentChanges" (lsp-json-array changes))))
 
 (define (lsp-prepare-rename-result [target : LspRenameTarget])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "range"
-    (lsp-json-object2
+    (lsp-json-obj
       "start"
       (lsp-semantic-span-position
         (lsp-global-shared-view target.edit-span)
@@ -10078,10 +9529,10 @@
     (JsonString target.surface-name)))
 
 (define (lsp-server-state-initialize-workspaces
-  [state : lsp_vector_families.LspServerState]
+  [state : lvf.LspServerState]
   [message : json.Json]
   [options : (& cli_option.CliCompileOptions)])
-  (:cold) : lsp_vector_families.LspServerState
+  (:cold) : lvf.LspServerState
   (let
     [previous : i64 (arena.tl_arena_current)]
     [owner : i64 (arena.tl_arena_make)]
@@ -10089,8 +9540,8 @@
       (unsafe
         (arena.tl_arena_set owner))]
     [docs : lsp_document_vec.Vec (lsp-documents-copy state.documents)]
-    [workspace : lsp_vector_families.LspWorkspaceIndex
-      (lsp_vector_families.LspWorkspaceIndex
+    [workspace : lvf.LspWorkspaceIndex
+      (lvf.LspWorkspaceIndex
         (lsp-initialize-workspace-roots message)
         (lsp-workspace-sources-new)
         (cli_option.clone-cli-compile-options options))]
@@ -10098,28 +9549,20 @@
       (for [i (iterator.range 0 (lsp_document_vec.len (& docs)))]
         (set! (array-ref docs.slots i).outline ""))]
     [_build : unit (lsp-workspace-index-build-sources! (&mut workspace) docs)]
-    [semantic-cache : lsp_vector_families.LspWorkspaceSemanticCache
+    [semantic-cache : lvf.LspWorkspaceSemanticCache
       (lsp-workspace-semantic-cache-copy state.semantic-cache)]
     [_invalidate : unit
       (lsp-workspace-semantic-cache-release-all! (&mut semantic-cache))]
-    [draft : lsp_vector_families.LspServerState
-      (lsp_vector_families.LspServerState 0 docs workspace semantic-cache)]
+    [draft : lvf.LspServerState
+      (lvf.LspServerState 0 docs workspace semantic-cache)]
     (lsp-server-state-finish-swap state draft owner previous)))
 
 (define lsp-workspace-symbol-result-limit : i64
   256)
 
 (define (lsp-workspace-decl-row-fallback)
-  (:cold) : lsp_vector_families.LspWorkspaceDeclRow
-  (lsp_vector_families.LspWorkspaceDeclRow
-    ""
-    ""
-    ""
-    ""
-    ""
-    false
-    false
-    (lsp-decl-entry-fallback)))
+  (:cold) : lvf.LspWorkspaceDeclRow
+  (lvf.LspWorkspaceDeclRow "" "" "" "" "" false false (lsp-decl-entry-fallback)))
 
 (define (lsp-workspace-symbol-candidate-fallback)
   (:cold) : LspWorkspaceSymbolCandidate
@@ -10162,10 +9605,10 @@
   [right : LspWorkspaceSymbolCandidate])
   (:cold) : bool
   (let
-    [left-row : lsp_vector_families.LspWorkspaceDeclRow left.row]
-    [right-row : lsp_vector_families.LspWorkspaceDeclRow right.row]
-    [left-decl : lsp_vector_families.LspDeclEntry left-row.decl]
-    [right-decl : lsp_vector_families.LspDeclEntry right-row.decl]
+    [left-row : lvf.LspWorkspaceDeclRow left.row]
+    [right-row : lvf.LspWorkspaceDeclRow right.row]
+    [left-decl : lvf.LspDeclEntry left-row.decl]
+    [right-decl : lvf.LspDeclEntry right-row.decl]
     [left-name : String left-decl.name]
     [right-name : String right-decl.name]
     [left-container : String left-row.module]
@@ -10195,10 +9638,10 @@
   [right : LspWorkspaceSymbolCandidate])
   (:cold) : bool
   (let
-    [left-row : lsp_vector_families.LspWorkspaceDeclRow left.row]
-    [right-row : lsp_vector_families.LspWorkspaceDeclRow right.row]
-    [left-decl : lsp_vector_families.LspDeclEntry left-row.decl]
-    [right-decl : lsp_vector_families.LspDeclEntry right-row.decl]
+    [left-row : lvf.LspWorkspaceDeclRow left.row]
+    [right-row : lvf.LspWorkspaceDeclRow right.row]
+    [left-decl : lvf.LspDeclEntry left-row.decl]
+    [right-decl : lvf.LspDeclEntry right-row.decl]
     (and
       (string.eq left-row.uri right-row.uri)
       (string.eq left-decl.name right-decl.name)
@@ -10213,11 +9656,11 @@
     [index : i64 0]
     [found : bool false]
     (while (and (< index results.len) (not found))
-      (if (lsp-workspace-symbol-candidate-same?
-        candidate
-        (lsp-workspace-symbol-results-get results index))
-        (set! found true)
-        unit)
+      (when
+        (lsp-workspace-symbol-candidate-same?
+          candidate
+          (lsp-workspace-symbol-results-get results index))
+        (set! found true))
       (+= index 1))
     found))
 
@@ -10228,8 +9671,8 @@
   [results : (&mut results LspWorkspaceSymbolResults)]
   [candidate : LspWorkspaceSymbolCandidate])
   (:cold) : unit
-  (if (lsp-workspace-symbol-results-contain? results candidate)
-    unit
+  (unless
+    (lsp-workspace-symbol-results-contain? results candidate)
     (let
       [len : i64 results.len]
       [position : i64 0]
@@ -10240,8 +9683,8 @@
             (owned_view.compiler-owned-shared-view candidate)
             (lsp-workspace-symbol-results-get results position))))
         (+= position 1))
-      (if (>= position lsp-workspace-symbol-result-limit)
-        unit
+      (unless
+        (>= position lsp-workspace-symbol-result-limit)
         (let
           [write : i64
             (if (< len lsp-workspace-symbol-result-limit)
@@ -10255,68 +9698,62 @@
                 (- write 1)))
             (-= write 1))
           (set! (array-ref results.slots position) candidate)
-          (if (< len lsp-workspace-symbol-result-limit)
-            (set! results.len (+ len 1))
-            unit))))))
+          (when
+            (< len lsp-workspace-symbol-result-limit)
+            (set! results.len (+ len 1))))))))
 
 (define (lsp-workspace-symbol-query
-  [index : (& index lsp_vector_families.LspWorkspaceIndex)]
+  [index : (& index lvf.LspWorkspaceIndex)]
   [query : String])
   (:cold) : LspWorkspaceSymbolResults
   (let
     [results : LspWorkspaceSymbolResults (lsp-workspace-symbol-results-new)]
-    [sources : lsp_vector_families.LspWorkspaceSources index.sources]
+    [sources : lvf.LspWorkspaceSources index.sources]
     (for [source-index
       (iterator.range 0 (lsp-workspace-sources-len (& sources)))]
       (let
-        [source : lsp_vector_families.LspWorkspaceSource
+        [source : lvf.LspWorkspaceSource
           (lsp-workspace-sources-get (& sources) source-index)]
         [decls : lsp_decl_vec.Vec
           (owned_view.compiler-owned-shared-view source.decls)]
         (for [decl-index (iterator.range 0 (lsp_decl_vec.len (& decls)))]
           (let
-            [decl : lsp_vector_families.LspDeclEntry
-              (lsp_vector_families.lsp-decl-vec-get
-                (& decls)
-                decl-index
-                (lsp-decl-entry-fallback))]
+            [decl (lvf.lsp-decl-vec-ref decls decl-index)]
             [rank : i64 (lsp-workspace-symbol-match-rank decl.name query)]
-            (if (>= rank 0)
+            (when
+              (>= rank 0)
               (lsp-workspace-symbol-results-insert!
                 (&mut results)
                 (LspWorkspaceSymbolCandidate
                   rank
-                  (lsp_vector_families.LspWorkspaceDeclRow
-                    (owned_view.compiler-owned-shared-view source.root-uri)
-                    (owned_view.compiler-owned-shared-view source.root-path)
-                    (owned_view.compiler-owned-shared-view source.uri)
-                    (owned_view.compiler-owned-shared-view source.path)
-                    (owned_view.compiler-owned-shared-view source.module)
+                  (lvf.LspWorkspaceDeclRow
+                    (string.copy (& source.root-uri))
+                    (string.copy (& source.root-path))
+                    (string.copy (& source.uri))
+                    (string.copy (& source.path))
+                    (string.copy (& source.module))
                     source.explicit-module
                     source.overlay
-                    decl)))
-              unit)))))
+                    (lvf.lsp-decl-entry-clone decl)))))))))
     results))
 
 (define (lsp-workspace-index-refresh-path!
-  [index : (&mut index lsp_vector_families.LspWorkspaceIndex)]
+  [index : (&mut index lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
-  [path : String]
+  [path : (& str)]
   [deleted : bool])
   (:cold) : unit
   (let
     [normalized : String (lsp-normalized-absolute-path path)]
-    [uri : String
-      (lsp-path-to-file-uri (owned_view.compiler-owned-shared-view normalized))]
-    [existing : i64 (lsp-workspace-sources-find-uri (& index.sources) uri)]
+    [uri : String (lsp-path-to-file-uri normalized)]
+    [existing : i64 (lsp-workspace-sources-find-uri (& index.sources) (& uri))]
     [doc-index : i64 (lsp-documents-find-path-index (& docs) normalized)]
     (if (>= doc-index 0)
       (let
-        [view : (& docs (Slice lsp_vector_families.LspDocument))
+        [view : (& docs (Slice lvf.LspDocument))
           (lsp_document_vec.view (& docs))]
-        [doc : (& docs lsp_vector_families.LspDocument)
-          (& (array-ref view doc-index))]
-        [root : lsp_vector_families.LspWorkspaceRootLookup
+        [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
+        [root : lvf.LspWorkspaceRootLookup
           (lsp-workspace-root-for-path (& index.roots) normalized false)]
         (lsp-workspace-index-set-text-source!
           index
@@ -10325,16 +9762,16 @@
           (string.copy (& doc.text))
           true))
       (if deleted
-        (if (>= existing 0)
-          (lsp-workspace-sources-remove-index! (&mut index.sources) existing)
-          unit)
+        (when
+          (>= existing 0)
+          (lsp-workspace-sources-remove-index! (&mut index.sources) existing))
         (match (lsp-workspace-root-for-path (& index.roots) normalized true)
           [(Missing)
-            (if (>= existing 0)
+            (when
+              (>= existing 0)
               (lsp-workspace-sources-remove-index!
                 (&mut index.sources)
-                existing)
-              unit)]
+                existing))]
           [(Found root)
             (match (io.try-read-file (& normalized))
               [(OkIoBytes contents)
@@ -10347,35 +9784,34 @@
                     text
                     false))]
               [(ErrIoBytes _)
-                (if (>= existing 0)
+                (when
+                  (>= existing 0)
                   (lsp-workspace-sources-remove-index!
                     (&mut index.sources)
-                    existing)
-                  unit)])])))))
+                    existing))])])))))
 
 (define (lsp-workspace-index-refresh-documents!
-  [index : (&mut index lsp_vector_families.LspWorkspaceIndex)]
+  [index : (&mut index lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)])
   (:cold) : unit
   (let
     [doc-index : i64 0]
     (while (< doc-index (lsp_document_vec.len (& docs)))
       (let
-        [view : (& docs (Slice lsp_vector_families.LspDocument))
+        [view : (& docs (Slice lvf.LspDocument))
           (lsp_document_vec.view (& docs))]
-        [doc : (& docs lsp_vector_families.LspDocument)
-          (& (array-ref view doc-index))]
-        (if (> (string.string-length (& doc.path)) 0)
+        [doc : (& docs lvf.LspDocument) (& (array-ref view doc-index))]
+        (when
+          (> (string.string-length (& doc.path)) 0)
           (lsp-workspace-index-refresh-path!
             index
             docs
             (string.copy (& doc.path))
-            false)
-          unit)
+            false))
         (+= doc-index 1)))))
 
 (define (lsp-server-state-refresh-document-result
-  [state : lsp_vector_families.LspServerState]
+  [state : lvf.LspServerState]
   [result : LspDocumentHandleResult]
   [uri : String]
   [deleted : bool])
@@ -10392,26 +9828,22 @@
               (unsafe
                 (arena.tl_arena_set owner))]
             [docs : lsp_document_vec.Vec (lsp-documents-copy next-documents)]
-            [workspace : lsp_vector_families.LspWorkspaceIndex
+            [workspace : lvf.LspWorkspaceIndex
               (lsp-workspace-index-copy state.workspace)]
-            [semantic-cache : lsp_vector_families.LspWorkspaceSemanticCache
+            [semantic-cache : lvf.LspWorkspaceSemanticCache
               (lsp-workspace-semantic-cache-copy state.semantic-cache)]
             [_refresh : unit
               (lsp-workspace-index-refresh-path!
                 (&mut workspace)
                 docs
-                (owned_view.compiler-owned-shared-view path)
+                path
                 deleted)]
             [_invalidate : unit
               (lsp-workspace-semantic-cache-invalidate-path!
                 (&mut semantic-cache)
                 path)]
-            [draft : lsp_vector_families.LspServerState
-              (lsp_vector_families.LspServerState
-                0
-                docs
-                workspace
-                semantic-cache)]
+            [draft : lvf.LspServerState
+              (lvf.LspServerState 0 docs workspace semantic-cache)]
             (Continue (lsp-server-state-finish-swap state draft owner previous)))])]
     [(Exit next-documents)
       (match (lsp-server-state-refresh-document-result
@@ -10423,7 +9855,7 @@
         [(Exit next) (Exit next)])]))
 
 (define (lsp-server-state-copy-document-result
-  [state : lsp_vector_families.LspServerState]
+  [state : lvf.LspServerState]
   [result : LspDocumentHandleResult]
   [refresh-documents : bool])
   (:cold) : LspHandleResult
@@ -10436,20 +9868,20 @@
           (unsafe
             (arena.tl_arena_set owner))]
         [docs : lsp_document_vec.Vec (lsp-documents-copy next-documents)]
-        [workspace : lsp_vector_families.LspWorkspaceIndex
+        [workspace : lvf.LspWorkspaceIndex
           (lsp-workspace-index-copy state.workspace)]
-        [semantic-cache : lsp_vector_families.LspWorkspaceSemanticCache
+        [semantic-cache : lvf.LspWorkspaceSemanticCache
           (lsp-workspace-semantic-cache-copy state.semantic-cache)]
         [_refresh : unit
-          (if refresh-documents
-            (lsp-workspace-index-refresh-documents! (&mut workspace) docs)
-            unit)]
+          (when
+            refresh-documents
+            (lsp-workspace-index-refresh-documents! (&mut workspace) docs))]
         [_invalidate : unit
-          (if refresh-documents
-            (lsp-workspace-semantic-cache-release-all! (&mut semantic-cache))
-            unit)]
-        [draft : lsp_vector_families.LspServerState
-          (lsp_vector_families.LspServerState 0 docs workspace semantic-cache)]
+          (when
+            refresh-documents
+            (lsp-workspace-semantic-cache-release-all! (&mut semantic-cache)))]
+        [draft : lvf.LspServerState
+          (lvf.LspServerState 0 docs workspace semantic-cache)]
         (Continue (lsp-server-state-finish-swap state draft owner previous)))]
     [(Exit next-documents)
       (match (lsp-server-state-copy-document-result
@@ -10460,19 +9892,15 @@
         [(Exit next) (Exit next)])]))
 
 (define (lsp-watched-files-refresh-items!
-  [workspace : (&mut workspace lsp_vector_families.LspWorkspaceIndex)]
-  [semantic-cache
-    : (&mut semantic-cache lsp_vector_families.LspWorkspaceSemanticCache)]
+  [workspace : (&mut workspace lvf.LspWorkspaceIndex)]
+  [semantic-cache : (&mut semantic-cache lvf.LspWorkspaceSemanticCache)]
   [docs : (& docs lsp_document_vec.Vec)]
   [items : json.JsonSeq])
   (:cold) : unit
   (let
-    [count : i64
-      (json.list-count (owned_view.compiler-owned-shared-view items))]
+    [count : i64 (json.list-count-ref (& items))]
     (for [index (iterator.range 0 count)]
-      (match (json.list-get-index
-        (owned_view.compiler-owned-shared-view items)
-        index)
+      (match (json.list-get-index-owned (& items) index)
         [(JsonMissing) unit]
         [(JsonFound change)
           (match (lsp-json-string-field change "uri")
@@ -10485,7 +9913,7 @@
                     (string.eq (fs.extension (& path)) "tl")
                     (lsp-workspace-semantic-cache-invalidate-path!
                       semantic-cache
-                      (owned_view.compiler-owned-shared-view path))
+                      path)
                     (lsp-workspace-index-refresh-path!
                       workspace
                       docs
@@ -10493,20 +9921,18 @@
                       (= (lsp-json-int-field-default change "type" 2) 3)))])])]))))
 
 (define (lsp-server-state-did-change-watched-files
-  [state : (& state lsp_vector_families.LspServerState)]
+  [state : (& state lvf.LspServerState)]
   [params : json.Json])
-  (:cold) : lsp_vector_families.LspServerState
+  (:cold) : lvf.LspServerState
   (let
     [previous : i64 (arena.tl_arena_current)]
     [owner : i64 (arena.tl_arena_make)]
     [_install : unit
       (unsafe
         (arena.tl_arena_set owner))]
-    [draft : lsp_vector_families.LspServerState
-      (lsp-server-state-copy-in-current state)]
-    [changes-key : String "changes"]
+    [draft : lvf.LspServerState (lsp-server-state-copy-in-current state)]
     [_refresh : unit
-      (match (json.object-get params (& changes-key))
+      (match (json.object-get params "changes")
         [(JsonMissing) unit]
         [(JsonFound changes)
           (match changes
@@ -10520,14 +9946,12 @@
     (lsp-server-state-finish-swap state draft owner previous)))
 
 (define (lsp-workspace-index-remove-root-uri!
-  [workspace : (&mut workspace lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (&mut workspace lvf.LspWorkspaceIndex)]
   [uri : String])
   (:cold) : unit
   (let
     [root-index : i64
-      (lsp-workspace-roots-find-uri
-        (& workspace.roots)
-        (owned_view.compiler-owned-shared-view uri))]
+      (lsp-workspace-roots-find-uri (& workspace.roots) (& uri))]
     (unless
       (< root-index 0)
       (lsp-workspace-roots-remove-index! (&mut workspace.roots) root-index)
@@ -10537,7 +9961,7 @@
           source-index
           (lsp-workspace-sources-len (& workspace.sources)))
           (let
-            [source : lsp_vector_families.LspWorkspaceSource
+            [source : lvf.LspWorkspaceSource
               (lsp-workspace-sources-get (& workspace.sources) source-index)]
             (if (string.eq source.root-uri uri)
               (lsp-workspace-sources-remove-index!
@@ -10546,7 +9970,7 @@
               (+= source-index 1))))))))
 
 (define (lsp-workspace-index-recover-live-paths!
-  [workspace : (&mut workspace lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (&mut workspace lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
   [paths : lsp_svec.Vec])
   (:cold) : unit
@@ -10558,20 +9982,20 @@
       false)))
 
 (define (lsp-workspace-index-remove-root!
-  [workspace : (&mut workspace lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (&mut workspace lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
-  [root : lsp_vector_families.LspWorkspaceRoot])
+  [root : lvf.LspWorkspaceRoot])
   (:cold) : unit
   (let
     [paths : lsp_svec.Vec (lsp_svec.new)]
     (for [source-index
       (iterator.range 0 (lsp-workspace-sources-len (& workspace.sources)))]
       (let
-        [source : lsp_vector_families.LspWorkspaceSource
+        [source : lvf.LspWorkspaceSource
           (lsp-workspace-sources-get (& workspace.sources) source-index)]
-        (if (string.eq source.root-uri root.uri)
-          (lsp_svec.push-ref! (&mut paths) (string.copy (& source.path)))
-          unit)))
+        (when
+          (string.eq source.root-uri root.uri)
+          (lsp_svec.push-ref! (&mut paths) (string.copy (& source.path))))))
     (lsp-workspace-index-remove-root-uri! workspace root.uri)
     ;; Only paths whose owning root disappeared are reconsidered. They may
     ;; transfer to an overlapping remaining root, remain as open rootless
@@ -10579,37 +10003,33 @@
     (lsp-workspace-index-recover-live-paths! workspace docs paths)))
 
 (define (lsp-workspace-index-adopt-rootless-overlays!
-  [workspace : (&mut workspace lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (&mut workspace lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
-  [root : (& root lsp_vector_families.LspWorkspaceRoot)])
+  [root : (& root lvf.LspWorkspaceRoot)])
   (:cold) : unit
   (let
     [paths : lsp_svec.Vec (lsp_svec.new)]
     (for [source-index
       (iterator.range 0 (lsp-workspace-sources-len (& workspace.sources)))]
       (let
-        [source : lsp_vector_families.LspWorkspaceSource
+        [source : lvf.LspWorkspaceSource
           (lsp-workspace-sources-get (& workspace.sources) source-index)]
-        (if (and
-          (string.eq source.root-uri "")
-          (package_source_core.package-source-path-location-eligible-for-root?
-            root.path
-            source.path))
-          (lsp_svec.push-ref! (&mut paths) (string.copy (& source.path)))
-          unit)))
+        (when
+          (and
+            (string.eq source.root-uri "")
+            (package_source_core.package-source-path-location-eligible-for-root?
+              root.path
+              source.path))
+          (lsp_svec.push-ref! (&mut paths) (string.copy (& source.path))))))
     (lsp-workspace-index-recover-live-paths! workspace docs paths)))
 
 (define (lsp-workspace-index-add-root!
-  [workspace : (&mut workspace lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (&mut workspace lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
-  [root : lsp_vector_families.LspWorkspaceRoot])
+  [root : lvf.LspWorkspaceRoot])
   (:cold) : unit
   (unless
-    (>=
-      (lsp-workspace-roots-find-uri
-        (& workspace.roots)
-        (owned_view.compiler-owned-shared-view root.uri))
-      0)
+    (>= (lsp-workspace-roots-find-uri (& workspace.roots) (& root.uri)) 0)
     (lsp-workspace-roots-push!
       (&mut workspace.roots)
       (owned_view.compiler-owned-shared-view root))
@@ -10619,17 +10039,14 @@
     (lsp-workspace-index-build-root! workspace docs root)))
 
 (define (lsp-workspace-folders-remove-items!
-  [workspace : (&mut workspace lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (&mut workspace lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
   [items : json.JsonSeq])
   (:cold) : unit
   (let
-    [count : i64
-      (json.list-count (owned_view.compiler-owned-shared-view items))]
+    [count : i64 (json.list-count-ref (& items))]
     (for [index (iterator.range 0 count)]
-      (match (json.list-get-index
-        (owned_view.compiler-owned-shared-view items)
-        index)
+      (match (json.list-get-index-owned (& items) index)
         [(JsonMissing) unit]
         [(JsonFound folder)
           (match (lsp-json-string-field folder "uri")
@@ -10641,17 +10058,14 @@
                   (lsp-workspace-index-remove-root! workspace docs root)])])]))))
 
 (define (lsp-workspace-folders-add-items!
-  [workspace : (&mut workspace lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (&mut workspace lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
   [items : json.JsonSeq])
   (:cold) : unit
   (let
-    [count : i64
-      (json.list-count (owned_view.compiler-owned-shared-view items))]
+    [count : i64 (json.list-count-ref (& items))]
     (for [index (iterator.range 0 count)]
-      (match (json.list-get-index
-        (owned_view.compiler-owned-shared-view items)
-        index)
+      (match (json.list-get-index-owned (& items) index)
         [(JsonMissing) unit]
         [(JsonFound folder)
           (match (lsp-json-string-field folder "uri")
@@ -10663,16 +10077,13 @@
                   (lsp-workspace-index-add-root! workspace docs root)])])]))))
 
 (define (lsp-workspace-folders-apply-event!
-  [workspace : (&mut workspace lsp_vector_families.LspWorkspaceIndex)]
+  [workspace : (&mut workspace lvf.LspWorkspaceIndex)]
   [docs : (& docs lsp_document_vec.Vec)]
   [event : json.Json])
   (:cold) : unit
   (let
-    [removed-key : String "removed"]
     [added-key : String "added"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view event)
-      (& removed-key))
+    (match (json.object-get-value-owned-ref (& event) "removed")
       [(JsonMissing) unit]
       [(JsonFound removed)
         (match removed
@@ -10688,20 +10099,18 @@
           [_ unit])])))
 
 (define (lsp-server-state-did-change-workspace-folders
-  [state : (& state lsp_vector_families.LspServerState)]
+  [state : (& state lvf.LspServerState)]
   [params : json.Json])
-  (:cold) : lsp_vector_families.LspServerState
+  (:cold) : lvf.LspServerState
   (let
     [previous : i64 (arena.tl_arena_current)]
     [owner : i64 (arena.tl_arena_make)]
     [_install : unit
       (unsafe
         (arena.tl_arena_set owner))]
-    [draft : lsp_vector_families.LspServerState
-      (lsp-server-state-copy-in-current state)]
-    [event-key : String "event"]
+    [draft : lvf.LspServerState (lsp-server-state-copy-in-current state)]
     [_update : unit
-      (match (json.object-get params (& event-key))
+      (match (json.object-get params "event")
         [(JsonMissing) unit]
         [(JsonFound event)
           (lsp-workspace-folders-apply-event!
@@ -10715,32 +10124,34 @@
 ;; Helper: extract document from params
 (define (lsp-get-document [params : json.Json] [docs : lsp_document_vec.Vec])
   (:cold) : LspDocumentLookup
-  (let
-    [key : String "textDocument"]
-    (match (json.object-get params (& key))
-      [(JsonFound document)
-        (match (lsp-json-string-field document "uri")
-          [(Ok uri) (lsp-documents-lookup-resynced docs uri)]
-          [(Missing) Missing])]
-      [(JsonMissing) Missing])))
+  (lsp-get-document-ref (& params) docs))
+
+(define (lsp-get-document-ref
+  [params : (& json.Json)]
+  [docs : lsp_document_vec.Vec])
+  (:cold) : LspDocumentLookup
+  (match (json.object-get-value-owned-ref params "textDocument")
+    [(JsonFound document)
+      (match (lsp-json-string-field document "uri")
+        [(Ok uri) (lsp-documents-lookup-resynced docs uri)]
+        [(Missing) Missing])]
+    [(JsonMissing) Missing]))
 
 (define (lsp-get-semantic-document
-  [params : json.Json]
+  [params : (& json.Json)]
   [docs : lsp_document_vec.Vec])
   (:cold) : LspSemanticDocumentLookup
-  (let
-    [key : String "textDocument"]
-    (match (json.object-get params (& key))
-      [(JsonMissing) Missing]
-      [(JsonFound document)
-        (match (lsp-json-string-field document "uri")
-          [(Missing) Missing]
-          [(Ok uri)
-            (let
-              [index : i64 (lsp-documents-find-index docs uri)]
-              (if (>= index 0)
-                (Found (lsp-document-refresh-from-disk docs index))
-                Missing))])])))
+  (match (json.object-get-value-owned-ref params "textDocument")
+    [(JsonMissing) Missing]
+    [(JsonFound document)
+      (match (lsp-json-string-field document "uri")
+        [(Missing) Missing]
+        [(Ok uri)
+          (let
+            [index : i64 (lsp-documents-find-index docs uri)]
+            (if (>= index 0)
+              (Found (lsp-document-refresh-from-disk docs index))
+              Missing))])]))
 
 ;; --------------------------------------------------------------------------
 ;; Full semantic tokens (textDocument/semanticTokens/full).
@@ -10827,9 +10238,9 @@
   [tokens : (&mut tokens LspSemanticTokenCandidates)]
   [candidate : LspSemanticTokenCandidate])
   (:cold) : unit
-  (if (>= tokens.len (array-length tokens.slots))
-    (lsp-semantic-token-candidates-grow! tokens)
-    unit)
+  (when
+    (>= tokens.len (array-length tokens.slots))
+    (lsp-semantic-token-candidates-grow! tokens))
   (set! (array-ref tokens.slots tokens.len) candidate)
   (+= tokens.len 1))
 
@@ -10856,7 +10267,8 @@
         end)]
     [segment-start : i64 safe-start]
     (for [index (iterator.range safe-start safe-end)]
-      (if (= (string.string-ref text index) '\n')
+      (when
+        (= (string.string-ref text index) '\n')
         (let
           [segment-end : i64
             (if (and
@@ -10864,7 +10276,8 @@
               (= (string.string-ref text (- index 1)) '\r'))
               (- index 1)
               index)]
-          (if (> segment-end segment-start)
+          (when
+            (> segment-end segment-start)
             (lsp-semantic-token-candidates-push!
               tokens
               (LspSemanticTokenCandidate
@@ -10872,10 +10285,8 @@
                 segment-end
                 token-type
                 modifiers
-                priority))
-            unit)
-          (set! segment-start (+ index 1)))
-        unit))
+                priority)))
+          (set! segment-start (+ index 1)))))
     (let
       [final-end : i64
         (if (and
@@ -10885,7 +10296,8 @@
           (= (string.string-ref text (- safe-end 1)) '\r'))
           (- safe-end 1)
           safe-end)]
-      (if (> final-end segment-start)
+      (when
+        (> final-end segment-start)
         (lsp-semantic-token-candidates-push!
           tokens
           (LspSemanticTokenCandidate
@@ -10893,8 +10305,7 @@
             final-end
             token-type
             modifiers
-            priority))
-        unit))))
+            priority))))))
 
 (define (lsp-semantic-token-keyword? [name : (& name str)])
   (:cold) : bool
@@ -10910,12 +10321,11 @@
 
 (define (lsp-semantic-token-add-lexical!
   [tokens : (&mut tokens LspSemanticTokenCandidates)]
-  [text : String])
+  [text : (& str)])
   (:cold) : unit
   (let
     [stream : format_tokens.FormatTokenStream
-      (format_tokens.format-lex-recover
-        (owned_view.compiler-owned-shared-view text))]
+      (format_tokens.format-lex-recover (string.copy text))]
     ;; 0 is an ordinary datum, 1 is a parenthesized form head, and 2 is the
     ;; first datum in a bracket arm. Brackets also introduce parameters and let
     ;; bindings, so only `else` is a keyword in their head position. A
@@ -10987,7 +10397,8 @@
                     0
                     0)]
                 [else unit])
-              (if (and (= head-position 2) (string.eq spelling "else"))
+              (when
+                (and (= head-position 2) (string.eq spelling "else"))
                 (lsp-semantic-token-add-split-span!
                   tokens
                   text
@@ -10995,8 +10406,7 @@
                   (+ start (string.string-length spelling))
                   lsp-semantic-token-type-keyword
                   0
-                  0)
-                unit))
+                  0)))
             (when
               (and
                 (= head-position 3)
@@ -11021,7 +10431,7 @@
     unit))
 
 (define (lsp-semantic-token-type-for-kind
-  [kind : compiler_semantic_index.CompilerSemanticSymbolKind])
+  [kind : sem.CompilerSemanticSymbolKind])
   (:cold) : i64
   (match kind
     [(Module) lsp-semantic-token-type-namespace]
@@ -11034,7 +10444,7 @@
     [_ lsp-semantic-token-type-variable]))
 
 (define (lsp-semantic-token-modifiers-for-record
-  [record : compiler_semantic_index.CompilerSemanticRecord])
+  [record : sem.CompilerSemanticRecord])
   (:cold) : i64
   (match record.role
     [(Use) 0]
@@ -11046,25 +10456,19 @@
 
 (define (lsp-semantic-token-add-records!
   [tokens : (&mut tokens LspSemanticTokenCandidates)]
-  [doc : (& doc lsp_vector_families.LspDocument)])
+  [doc : (& doc lvf.LspDocument)])
   (:cold) : unit
   (match (lsp-document-semantic-snapshot-status doc)
     [(Current _ _)
       (let
-        [index : compiler_semantic_index.CompilerSemanticSourceIndex
-          doc.semantic.index]
+        [index : sem.CompilerSemanticSourceIndex doc.semantic.index]
         [source-text : String (string.copy (& doc.text))]
         (for [record-index
-          (iterator.range
-            0
-            (compiler_semantic_index.compiler-semantic-source-index-len
-              (& index)))]
+          (iterator.range 0 (sem.compiler-semantic-source-index-len (& index)))]
           (let
-            [record : compiler_semantic_index.CompilerSemanticRecord
-              (compiler_semantic_index.compiler-semantic-source-index-get
-                (& index)
-                record-index)]
-            [span : compiler_semantic_index.CompilerSemanticSpan
+            [record : sem.CompilerSemanticRecord
+              (sem.compiler-semantic-source-index-get (& index) record-index)]
+            [span : sem.CompilerSemanticSpan
               (lsp-rename-effective-span
                 (owned_view.compiler-owned-shared-view record.span)
                 record.display-name
@@ -11077,13 +10481,14 @@
               (=
                 (ast.ast-source-span-start-line source)
                 (ast.ast-source-span-end-line source))]
-            (if (and
-              exact-editable?
-              path-match?
-              (>= span.start-byte 0)
-              (> span.end-byte span.start-byte)
-              (<= span.end-byte (string.string-length source-text))
-              single-line?)
+            (when
+              (and
+                exact-editable?
+                path-match?
+                (>= span.start-byte 0)
+                (> span.end-byte span.start-byte)
+                (<= span.end-byte (string.string-length source-text))
+                single-line?)
               (lsp-semantic-token-candidates-push!
                 tokens
                 (LspSemanticTokenCandidate
@@ -11091,8 +10496,7 @@
                   span.end-byte
                   (lsp-semantic-token-type-for-kind record.kind)
                   (lsp-semantic-token-modifiers-for-record record)
-                  3))
-              unit))))]
+                  3))))))]
     [_ unit]))
 
 (define (lsp-semantic-token-radix-copy-back!
@@ -11179,16 +10583,13 @@
           (+= index 1)))
       (lsp-semantic-token-radix-copy-back! tokens (& scratch)))))
 
-(define (lsp-semantic-tokens-for-document
-  [doc : (& doc lsp_vector_families.LspDocument)])
+(define (lsp-semantic-tokens-for-document [doc : (& doc lvf.LspDocument)])
   (:cold) : json.Json
   (let
     [source-text : String (string.copy (& doc.text))]
     [tokens : LspSemanticTokenCandidates (lsp-semantic-token-candidates-new)]
     [_lexical : unit
-      (lsp-semantic-token-add-lexical!
-        (&mut tokens)
-        (owned_view.compiler-owned-shared-view source-text))]
+      (lsp-semantic-token-add-lexical! (&mut tokens) source-text)]
     [_semantic : unit (lsp-semantic-token-add-records! (&mut tokens) doc)]
     [_sort : unit (lsp-semantic-token-sort! (&mut tokens))]
     [encoded : (__tl_dyn-array json.Json)
@@ -11202,7 +10603,8 @@
       (let
         [candidate : LspSemanticTokenCandidate
           (array-ref tokens.slots candidate-index)]
-        (if (>= candidate.start-byte last-end)
+        (when
+          (>= candidate.start-byte last-end)
           (let
             [start : LspLineCol
               (lsp-line-col-cache-at-offset!
@@ -11242,11 +10644,8 @@
               (+= encoded-len 5)
               (set! previous-line line)
               (set! previous-start start-character)
-              (set! last-end candidate.end-byte)))
-          unit)))
-    (lsp-json-object1
-      "data"
-      (lsp-json-array (json.JsonSeq encoded encoded-len)))))
+              (set! last-end candidate.end-byte))))))
+    (lsp-json-obj "data" (lsp-json-array (json.JsonSeq encoded encoded-len)))))
 
 (define (lsp-handle-semantic-tokens-with-params!
   [id : json.Json]
@@ -11267,8 +10666,7 @@
       (owned_view.compiler-owned-reference-shared-view params)]
     [docs : lsp_document_vec.Vec
       (owned_view.compiler-owned-reference-shared-view docs)]
-    [key : String "textDocument"]
-    (match (json.object-get params (& key))
+    (match (json.object-get params "textDocument")
       [(JsonFound document)
         (match (lsp-json-string-field document "uri")
           [(Ok uri)
@@ -11276,7 +10674,7 @@
               [idx : i64 (lsp-documents-find-index docs uri)]
               (if (>= idx 0)
                 (let
-                  [doc : lsp_vector_families.LspDocument
+                  [doc : lvf.LspDocument
                     (lsp-document-refresh-from-disk
                       (owned_view.compiler-owned-shared-view docs)
                       idx)]
@@ -11293,15 +10691,14 @@
 
 ;; Helper: get cached decls or scan and cache them
 (define (lsp-document-decls-cache-on-current-arena
-  [doc : lsp_vector_families.LspDocument]
+  [doc : lvf.LspDocument]
   [docs : lsp_document_vec.Vec])
   (:cold) : lsp_decl_vec.Vec
   (let
-    [text : String (owned_view.compiler-owned-shared-view doc.text)]
+    [text : String (string.copy (& doc.text))]
     [uri : String doc.uri]
-    [scanned : lsp_decl_vec.Vec
-      (lsp-scan-decls (owned_view.compiler-owned-shared-view text))]
-    [slots : (__tl_dyn-array lsp_vector_families.LspDocument)
+    [scanned : lsp_decl_vec.Vec (lsp-scan-decls text)]
+    [slots : (__tl_dyn-array lvf.LspDocument)
       (owned_view.compiler-owned-shared-view docs.slots)]
     [idx : i64 (lsp-documents-find-index docs uri)]
     ;; `doc` may be a request-arena copy; only the decls scanned on the cache
@@ -11316,7 +10713,7 @@
     scanned))
 
 (define (lsp-document-decls
-  [doc : lsp_vector_families.LspDocument]
+  [doc : lvf.LspDocument]
   [docs : lsp_document_vec.Vec])
   (:cold) : lsp_decl_vec.Vec
   (let
@@ -11337,20 +10734,15 @@
   (if (>= idx (lsp_decl_vec.len (& decls)))
     (json.list-empty)
     (let
-      [entry : lsp_vector_families.LspDeclEntry
-        (lsp_vector_families.lsp-decl-vec-get
-          (& decls)
-          idx
-          (lsp-decl-entry-fallback))]
-      [name : String entry.name]
+      [entry (lvf.lsp-decl-vec-ref decls idx)]
+      [name : String (string.copy (& entry.name))]
       (lsp-json-list-cons
         (JsonString name)
         (lsp-decls-to-name-list decls (+ idx 1))))))
 
-(define (lsp-decl-selection-range-json
-  [entry : (& entry lsp_vector_families.LspDeclEntry)])
+(define (lsp-decl-selection-range-json [entry : (& entry lvf.LspDeclEntry)])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "start"
     (lsp-position entry.name-line entry.name-col)
     "end"
@@ -11360,15 +10752,15 @@
   [candidate : LspWorkspaceSymbolCandidate])
   (:cold) : json.Json
   (let
-    [row : lsp_vector_families.LspWorkspaceDeclRow candidate.row]
-    [decl : lsp_vector_families.LspDeclEntry row.decl]
-    (lsp-json-object4
+    [row : lvf.LspWorkspaceDeclRow candidate.row]
+    [decl : lvf.LspDeclEntry row.decl]
+    (lsp-json-obj
       "name"
-      (JsonString (owned_view.compiler-owned-shared-view decl.name))
+      (JsonString (string.copy (& decl.name)))
       "kind"
       (lsp-json-number decl.symbol-kind)
       "location"
-      (lsp-json-object2
+      (lsp-json-obj
         "uri"
         (JsonString row.uri)
         "range"
@@ -11388,7 +10780,7 @@
       (lsp-workspace-symbol-information-list results (+ index 1)))))
 
 (define (lsp-workspace-symbol-result-json
-  [index : (& index lsp_vector_families.LspWorkspaceIndex)]
+  [index : (& index lvf.LspWorkspaceIndex)]
   [query : String])
   (:cold) : json.Json
   (let
@@ -11408,10 +10800,10 @@
       (if (not (= candidate.rank 0))
         (json.list-empty)
         (let
-          [row : lsp_vector_families.LspWorkspaceDeclRow candidate.row]
-          [decl : lsp_vector_families.LspDeclEntry row.decl]
+          [row : lvf.LspWorkspaceDeclRow candidate.row]
+          [decl : lvf.LspDeclEntry row.decl]
           (lsp-json-list-cons
-            (lsp-json-object2
+            (lsp-json-obj
               "uri"
               (JsonString row.uri)
               "name"
@@ -11419,50 +10811,17 @@
             (lsp-project-search-result-list results (+ index 1))))))))
 
 (define (lsp-project-search-result-json
-  [index : (& index lsp_vector_families.LspWorkspaceIndex)]
+  [index : (& index lvf.LspWorkspaceIndex)]
   [name : String])
   (:cold) : json.Json
   (let
     [results : LspWorkspaceSymbolResults
       (lsp-workspace-symbol-query index name)]
-    (lsp-json-object2
+    (lsp-json-obj
       "success"
       (JsonBool true)
       "results"
       (lsp-json-array (lsp-project-search-result-list (& results) 0)))))
-
-(define (lsp-decl-document-symbol-json
-  [entry : lsp_vector_families.LspDeclEntry])
-  (:cold) : json.Json
-  (lsp-json-object4
-    "name"
-    (JsonString (owned_view.compiler-owned-shared-view entry.name))
-    "kind"
-    (lsp-json-number entry.symbol-kind)
-    "range"
-    (lsp-decl-entry-form-range-json entry)
-    "selectionRange"
-    (lsp-decl-selection-range-json entry)))
-
-(define (lsp-decls-to-document-symbol-list
-  [decls : lsp_decl_vec.Vec]
-  [idx : i64])
-  (:cold) : json.JsonSeq
-  (if (>= idx (lsp_decl_vec.len (& decls)))
-    (json.list-empty)
-    (let
-      [entry : lsp_vector_families.LspDeclEntry
-        (lsp_vector_families.lsp-decl-vec-get
-          (& decls)
-          idx
-          (lsp-decl-entry-fallback))]
-      (lsp-json-list-cons
-        (lsp-decl-document-symbol-json entry)
-        (lsp-decls-to-document-symbol-list decls (+ idx 1))))))
-
-(define (lsp-document-symbols-json [decls : lsp_decl_vec.Vec])
-  (:cold) : json.Json
-  (lsp-json-array (lsp-decls-to-document-symbol-list decls 0)))
 
 ;; One slot per source token. Delimiter pairs supply full ranges while checked
 ;; definitions supply binding identity. Only balanced forms enter the outline.
@@ -11690,8 +11049,7 @@
                         kind))))))]
           [_ unit])))))
 
-(define (lsp-outline-record-kind
-  [record : (& compiler_semantic_index.CompilerSemanticRecord)])
+(define (lsp-outline-record-kind [record : (& sem.CompilerSemanticRecord)])
   (:cold) : i64
   (match record.kind
     [(Field) 8]
@@ -11704,9 +11062,9 @@
 
 (define (lsp-outline-record!
   [tree : (&mut LspOutline)]
-  [index : (& compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [index : (& sem.CompilerSemanticSourceIndex)]
   [text : (& str)]
-  [record : (& compiler_semantic_index.CompilerSemanticRecord)])
+  [record : (& sem.CompilerSemanticRecord)])
   (:cold) : unit
   (let
     [start record.span.start-byte]
@@ -11741,7 +11099,7 @@
             (lsp-semantic-record-exact-editable? record))
           (let
             [m
-              (compiler_semantic_index.compiler-semantic-module-index-find
+              (sem.compiler-semantic-module-index-find
                 (& index.modules)
                 index.module-len
                 record.symbol.module-id)]
@@ -11753,7 +11111,7 @@
                   (array-ref tree.slots group).generator
                   (if (string.eq module-name "")
                     (string.copy (& record.display-name))
-                    (lsp-str3
+                    (string.concat3-borrowed
                       module-name
                       "/"
                       (string.copy (& record.display-name))))))))
@@ -11943,7 +11301,7 @@
   [end : (& LspLineCol)]
   [width : i64])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "start"
     (lsp-position start.line start.col)
     "end"
@@ -12004,7 +11362,7 @@
         (set! i slot.next-sibling)))
     (lsp-json-array (json.JsonSeq items count))))
 
-(define (lsp-outline-json [doc : (& doc lsp_vector_families.LspDocument)])
+(define (lsp-outline-json [doc : (& doc lvf.LspDocument)])
   (:cold) : json.Json
   (let
     [tree (lsp-outline-init (& doc.text))]
@@ -12013,7 +11371,7 @@
       [(Current _ _)
         (for [i (iterator.range 0 doc.semantic.index.len)]
           (let
-            [record : (& doc compiler_semantic_index.CompilerSemanticRecord)
+            [record : (& doc sem.CompilerSemanticRecord)
               (& (array-ref doc.semantic.index.records i))]
             (when
               (string.eq (& record.span.path) (& doc.path))
@@ -12050,13 +11408,13 @@
               [sel (array-ref tree.slots slot.selection).position]
               (set!
                 (array-ref items j)
-                (lsp-json-object3
+                (lsp-json-obj
                   "name"
                   (JsonString (string.copy (& slot.name)))
                   "kind"
                   (lsp-json-number slot.kind)
                   "location"
-                  (lsp-json-object2
+                  (lsp-json-obj
                     "uri"
                     (JsonString (string.copy uri))
                     "range"
@@ -12079,8 +11437,7 @@
         (when
           (>= i 0)
           (let
-            [doc : (&mut docs lsp_vector_families.LspDocument)
-              (&mut (array-ref docs.slots i))]
+            [doc : (&mut docs lvf.LspDocument) (&mut (array-ref docs.slots i))]
             (unless
               (lsp-document-refresh-disk-text! doc)
               (lsp-write-response id (lsp-json-array (json.list-empty)))
@@ -12093,7 +11450,7 @@
                   doc.outline
                   (lsp-cache-string-copy (json.stringify result)))))
             (lsp-frame-write-body
-              (lsp-str5
+              (cat.str-cat
                 "{\"jsonrpc\":\"2.0\",\"id\":"
                 (json.stringify id)
                 ",\"result\":"
@@ -12110,13 +11467,9 @@
   (if (>= idx (lsp_decl_vec.len (& decls)))
     (json.member-list-empty)
     (let
-      [entry : lsp_vector_families.LspDeclEntry
-        (lsp_vector_families.lsp-decl-vec-get
-          (& decls)
-          idx
-          (lsp-decl-entry-fallback))]
+      [entry (lvf.lsp-decl-vec-ref decls idx)]
       (lsp-json-member
-        entry.name
+        (string.copy (& entry.name))
         (lsp-position entry.name-line entry.name-col)
         (lsp-decls-to-position-map-members decls (+ idx 1))))))
 
@@ -12127,10 +11480,10 @@
 ;; Helper: replace text from (sl,sc) to (el,ec) with new-text
 ;; Positions are 1-based (from scanner), convert to 0-based for offset-at-position
 (define (lsp-edit-range-at-offset
-  [text : String]
+  [text : (& str)]
   [start-off : i64]
   [end-off : i64]
-  [new-text : String])
+  [new-text : (& str)])
   (:cold) : String
   (let
     [n : i64 (string.string-length text)]
@@ -12140,22 +11493,24 @@
     [buf : byte_buf.ByteBuf (byte_buf.with-capacity capacity)]
     (set!
       buf
-      (byte_buf.append-string-range
+      (byte_buf.append-bytes-range buf (byte_buf.str-as-bytes text) 0 start-off))
+    (set! buf (byte_buf.append-bytes buf (byte_buf.str-as-bytes new-text)))
+    (set!
+      buf
+      (byte_buf.append-bytes-range
         buf
-        (owned_view.compiler-owned-shared-view text)
-        0
-        start-off))
-    (set! buf (byte_buf.append-string buf new-text))
-    (set! buf (byte_buf.append-string-range buf text end-off (- n end-off)))
+        (byte_buf.str-as-bytes text)
+        end-off
+        (- n end-off)))
     (byte_buf.to-string buf)))
 
 (define (lsp-edit-at-pos
-  [text : String]
+  [text : (& str)]
   [sl : i64]
   [sc : i64]
   [el : i64]
   [ec : i64]
-  [new-text : String])
+  [new-text : (& str)])
   (:cold) : String
   (let
     [start-off : i64 (lsp-offset-at-position text (- sl 1) (- sc 1))]
@@ -12174,9 +11529,7 @@
         [items : json.JsonSeq (lsp-decls-to-name-list decls 0)]
         (lsp-write-response id (lsp-json-array items))
         (Continue docs))]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 ;; tl/findPosition - Find the name position {line, character} of a top-level form
 (define (lsp-handle-tl-find-position
@@ -12190,7 +11543,7 @@
         [(Ok name)
           (let
             [kind-param : String
-              (lsp-json-string-field-default params "kind" "")]
+              (lsp-json-string-field-default (& params) "kind" "")]
             [i : i64 0]
             [n : i64 (lsp_decl_vec.len (& decls))]
             [found : bool false]
@@ -12198,11 +11551,7 @@
             [result-col : i64 0]
             (while (and (< i n) (not found))
               (let
-                [entry : lsp_vector_families.LspDeclEntry
-                  (lsp_vector_families.lsp-decl-vec-get
-                    (& decls)
-                    i
-                    (lsp-decl-entry-fallback))]
+                [entry (lvf.lsp-decl-vec-ref decls i)]
                 (if (and
                   (string.eq entry.name name)
                   (or
@@ -12211,16 +11560,13 @@
                   (begin
                     (set! result-line entry.name-line)
                     (set! result-col entry.name-col)
-                    (set! found true)
-                    unit)
-                  (begin
-                    (+= i 1)
-                    unit))))
+                    (set! found true))
+                  (+= i 1))))
             (if found
               (begin
                 (lsp-write-response
                   id
-                  (lsp-json-object2
+                  (lsp-json-obj
                     "line"
                     (lsp-json-number (- result-line 1))
                     "character"
@@ -12230,17 +11576,14 @@
                 (lsp-write-declaration-not-found-error id decls name)
                 (Continue docs))))]
         [(Missing)
-          (lsp-write-error id -32600 "Missing name parameter")
-          (Continue docs)])]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+          (lsp-document-request-error id "Missing name parameter" docs)])]
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 ;; tl/replace - Replace a top-level declaration by name, with position fallback
 ;; Helper: get offset from LspDeclEntry start position
 (define (lsp-offset-from-entry-start
   [text : (& text str)]
-  [entry : (& entry lsp_vector_families.LspDeclEntry)])
+  [entry : (& entry lvf.LspDeclEntry)])
   (:cold) : i64
   (lsp-offset-at-position
     text
@@ -12250,8 +11593,8 @@
 ;; Helper: move a form after another form
 (define (lsp-move-form-after
   [text : (& text str)]
-  [source : lsp_vector_families.LspDeclEntry]
-  [dest : lsp_vector_families.LspDeclEntry])
+  [source : (& lvf.LspDeclEntry)]
+  [dest : (& lvf.LspDeclEntry)])
   (:cold) : String
   (let
     [source-start : i64 (lsp-offset-from-entry-start text source)]
@@ -12261,7 +11604,7 @@
     [source-text : String
       (string.substring text source-start (- source-end source-start))]
     [text-without-source : String
-      (str_cat.str-cat
+      (cat.str-cat
         (string.substring text 0 source-start)
         (string.substring
           text
@@ -12277,13 +11620,13 @@
         text-without-source
         dest-end-new
         (- (string.string-length text-without-source) dest-end-new))]
-    (lsp-str4 before "
+    (cat.str-cat before "
 " source-text after)))
 
 ;; Helper: get offset from LspDeclEntry end position
 (define (lsp-offset-from-entry-end
   [text : (& text str)]
-  [entry : lsp_vector_families.LspDeclEntry])
+  [entry : (& lvf.LspDeclEntry)])
   (:cold) : i64
   (lsp-offset-at-position
     text
@@ -12292,7 +11635,7 @@
 
 (define (lsp-decl-entry-contains-offset?
   [text : (& text str)]
-  [entry : lsp_vector_families.LspDeclEntry]
+  [entry : (& lvf.LspDeclEntry)]
   [offset : i64])
   (:cold) : bool
   (let
@@ -12318,11 +11661,7 @@
           [found : i64 -1]
           (while (and (< i n) (= found -1))
             (let
-              [entry : lsp_vector_families.LspDeclEntry
-                (lsp_vector_families.lsp-decl-vec-get
-                  (& decls)
-                  i
-                  (lsp-decl-entry-fallback))]
+              [entry (lvf.lsp-decl-vec-ref decls i)]
               (if (lsp-decl-entry-contains-offset? text entry offset)
                 (set! found i)
                 (+= i 1))))
@@ -12330,32 +11669,27 @@
 
 ;; Helper: resolve a structural edit target from a position parameter.
 (define (lsp-structural-name-from-position-with-decls
-  [params : json.Json]
-  [text : String]
+  [params : (& json.Json)]
+  [text : (& str)]
   [decls : lsp_decl_vec.Vec])
   (:cold) : String
-  (let
-    [pos-key : String "position"]
-    (match (json.object-get params (& pos-key))
-      [(JsonFound position)
-        (let
-          [line : i64 (lsp-json-int-field-default position "line" 0)]
-          [col : i64 (lsp-json-int-field-default position "character" 0)]
-          [idx : i64 (lsp-decl-index-at-position text decls line col)]
-          (if (= idx -1)
-            ""
-            (__tl-project-field
-              (lsp_vector_families.lsp-decl-vec-get
-                (& decls)
-                idx
-                (lsp-decl-entry-fallback))
-              name)))]
-      [(JsonMissing) ""])))
+  (match (json.object-get-value-owned-ref params "position")
+    [(JsonFound position)
+      (let
+        [line : i64 (lsp-json-int-field-default position "line" 0)]
+        [col : i64 (lsp-json-int-field-default position "character" 0)]
+        [idx : i64 (lsp-decl-index-at-position text decls line col)]
+        (if (= idx -1)
+          ""
+          (let
+            [entry (lvf.lsp-decl-vec-ref decls idx)]
+            (string.copy (& entry.name)))))]
+    [(JsonMissing) ""]))
 
 ;; Helper: resolve a structural edit target by name first, then position.
 (define (lsp-structural-move-name-with-decls
-  [params : json.Json]
-  [text : String]
+  [params : (& json.Json)]
+  [text : (& str)]
   [decls : (& decls lsp_decl_vec.Vec)])
   (:cold) : String
   (let
@@ -12369,15 +11703,15 @@
       [(Missing)
         (lsp-structural-name-from-position-with-decls params text decls)])))
 
-(define (lsp-structural-move-name [params : json.Json] [text : String])
+(define (lsp-structural-move-name [params : (& json.Json)] [text : (& str)])
   (:cold) : String
   (let
-    [decls (lsp-scan-decls (owned_view.compiler-owned-shared-view text))]
+    [decls (lsp-scan-decls text)]
     (lsp-structural-move-name-with-decls params text decls)))
 
 (define (lsp-decl-list-find-name
   [decls : (& decls lsp_decl_vec.Vec)]
-  [name : String])
+  [name : (& str)])
   (:cold) : i64
   (let
     [i : i64 0]
@@ -12385,11 +11719,7 @@
     [found : i64 -1]
     (while (and (< i n) (= found -1))
       (let
-        [entry : lsp_vector_families.LspDeclEntry
-          (lsp_vector_families.lsp-decl-vec-get
-            decls
-            i
-            (lsp-decl-entry-fallback))]
+        [entry (lvf.lsp-decl-vec-ref decls i)]
         (if (string.eq entry.name name)
           (set! found i)
           (+= i 1))))
@@ -12405,9 +11735,7 @@
       [line : i64 0]
       [start : i64 0]
       (while (and (< i n) (< line line0))
-        (if (= (string.string-ref text i) '\n')
-          (+= line 1)
-          unit)
+        (when (= (string.string-ref text i) '\n') (+= line 1))
         (+= i 1))
       (if (< line line0)
         ""
@@ -12438,11 +11766,7 @@
     [best-distance : i64 (+ (string.string-length text) 1)]
     (for [i (iterator.range 0 n)]
       (let
-        [entry : lsp_vector_families.LspDeclEntry
-          (lsp_vector_families.lsp-decl-vec-get
-            (& decls)
-            i
-            (lsp-decl-entry-fallback))]
+        [entry (lvf.lsp-decl-vec-ref decls i)]
         [start : i64 (lsp-offset-from-entry-start text entry)]
         [end : i64 (lsp-offset-from-entry-end text entry)]
         [distance : i64 (lsp-decl-range-distance offset start end)]
@@ -12452,10 +11776,9 @@
           (set! best-distance distance))))
     best))
 
-(define (lsp-decl-entry-form-range-json
-  [entry : (& entry lsp_vector_families.LspDeclEntry)])
+(define (lsp-decl-entry-form-range-json [entry : (& entry lvf.LspDeclEntry)])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "start"
     (lsp-position entry.form-start-line entry.form-start-col)
     "end"
@@ -12464,8 +11787,7 @@
 (define (lsp-position-context-json [text : String] [line : i64] [col : i64])
   (:cold) : json.Json
   (let
-    [decls : lsp_decl_vec.Vec
-      (lsp-scan-decls (owned_view.compiler-owned-shared-view text))]
+    [decls : lsp_decl_vec.Vec (lsp-scan-decls text)]
     [offset : i64
       (if (or (< line 0) (< col 0))
         -1
@@ -12476,49 +11798,36 @@
     [nearest-name : String ""]
     [nearest-kind : String ""]
     [nearest-range : json.Json JsonNull]
-    (if (>= nearest-index 0)
+    (when
+      (>= nearest-index 0)
       (let
-        [entry : lsp_vector_families.LspDeclEntry
-          (lsp_vector_families.lsp-decl-vec-get
-            (& decls)
-            nearest-index
-            (lsp-decl-entry-fallback))]
+        [entry (lvf.lsp-decl-vec-ref decls nearest-index)]
         (set! nearest-line (- entry.form-start-line 1))
         (set! nearest-col (- entry.form-start-col 1))
-        (set! nearest-name (owned_view.compiler-owned-shared-view entry.name))
-        (set! nearest-kind (owned_view.compiler-owned-shared-view entry.kind))
-        (set! nearest-range (lsp-decl-entry-form-range-json entry)))
-      unit)
-    (lsp-json-object
-      (lsp-json-member
-        "requestedLine"
-        (lsp-json-number line)
-        (lsp-json-member
-          "requestedCol"
-          (lsp-json-number col)
-          (lsp-json-member
-            "lineText"
-            (JsonString (lsp-line-text-at text line))
-            (lsp-json-member
-              "nearestFormLine"
-              (lsp-json-number nearest-line)
-              (lsp-json-member
-                "nearestFormCol"
-                (lsp-json-number nearest-col)
-                (lsp-json-member
-                  "nearestFormName"
-                  (JsonString nearest-name)
-                  (lsp-json-member
-                    "nearestFormKind"
-                    (JsonString nearest-kind)
-                    (lsp-json-member
-                      "nearestFormRange"
-                      nearest-range
-                      (json.member-list-empty))))))))))))
+        (set! nearest-name (string.copy (& entry.name)))
+        (set! nearest-kind (string.copy (& entry.kind)))
+        (set! nearest-range (lsp-decl-entry-form-range-json entry))))
+    (lsp-json-obj
+      "requestedLine"
+      (lsp-json-number line)
+      "requestedCol"
+      (lsp-json-number col)
+      "lineText"
+      (JsonString (lsp-line-text-at text line))
+      "nearestFormLine"
+      (lsp-json-number nearest-line)
+      "nearestFormCol"
+      (lsp-json-number nearest-col)
+      "nearestFormName"
+      (JsonString nearest-name)
+      "nearestFormKind"
+      (JsonString nearest-kind)
+      "nearestFormRange"
+      nearest-range)))
 
 (define (lsp-position-error-message [base : String] [line : i64] [col : i64])
   (:cold) : String
-  (lsp-str7
+  (cat.str-cat
     base
     " (line "
     (string.int->string line)
@@ -12553,17 +11862,13 @@
   (if (or (>= idx (lsp_decl_vec.len (& decls))) (<= remaining 0))
     (json.list-empty)
     (let
-      [entry : lsp_vector_families.LspDeclEntry
-        (lsp_vector_families.lsp-decl-vec-get
-          (& decls)
-          idx
-          (lsp-decl-entry-fallback))]
-      [name : String entry.name]
+      [entry (lvf.lsp-decl-vec-ref decls idx)]
+      [name : String (string.copy (& entry.name))]
       (lsp-json-list-cons
         (JsonString name)
         (lsp-decls-to-name-list-capped decls (+ idx 1) (- remaining 1))))))
 
-(define (lsp-common-prefix-len [left : String] [right : String])
+(define (lsp-common-prefix-len [left : String] [right : (& str)])
   (:cold) : i64
   (let
     [left-len : i64 (string.string-length left)]
@@ -12580,13 +11885,13 @@
         (set! done true)))
     i))
 
-(define (lsp-decl-name-similar? [needle : String] [name : String])
+(define (lsp-decl-name-similar? [needle : String] [name : (& str)])
   (:cold) : bool
   (if (or (= (string.string-length needle) 0) (= (string.string-length name) 0))
     false
     (or
-      (string.contains (& name) (& needle))
-      (string.contains (& needle) (& name))
+      (string.contains name (& needle))
+      (string.contains (& needle) name)
       (>= (lsp-common-prefix-len needle name) 2))))
 
 (define (lsp-decls-to-similar-name-list
@@ -12597,20 +11902,14 @@
   (if (>= idx (lsp_decl_vec.len (& decls)))
     (json.list-empty)
     (let
-      [entry : lsp_vector_families.LspDeclEntry
-        (lsp_vector_families.lsp-decl-vec-get
-          (& decls)
-          idx
-          (lsp-decl-entry-fallback))]
-      [name : String entry.name]
+      [entry (lvf.lsp-decl-vec-ref decls idx)]
+      [name : String (string.copy (& entry.name))]
       [rest : json.JsonSeq
         (lsp-decls-to-similar-name-list
           decls
           (+ idx 1)
-          (owned_view.compiler-owned-shared-view needle))]
-      (if (lsp-decl-name-similar?
-        needle
-        (owned_view.compiler-owned-shared-view name))
+          (string.copy (& needle)))]
+      (if (lsp-decl-name-similar? needle name)
         (lsp-json-list-cons (JsonString name) rest)
         rest))))
 
@@ -12620,39 +11919,28 @@
   (:cold) : json.Json
   (let
     [all-name-count : i64 (lsp_decl_vec.len (& decls))]
-    (lsp-json-object
-      (lsp-json-member
-        "requestedName"
-        (JsonString (owned_view.compiler-owned-shared-view name))
-        (lsp-json-member
-          "similarNames"
-          (lsp-json-array (lsp-decls-to-similar-name-list decls 0 name))
-          (lsp-json-member
-            "allNames"
-            (lsp-json-array
-              (lsp-decls-to-name-list-capped
-                decls
-                0
-                lsp-declaration-context-name-cap))
-            (lsp-json-member
-              "allNameCount"
-              (lsp-json-number all-name-count)
-              (lsp-json-member
-                "allNamesTruncated"
-                (JsonBool (> all-name-count lsp-declaration-context-name-cap))
-                (lsp-json-member
-                  "allNameLimit"
-                  (lsp-json-number lsp-declaration-context-name-cap)
-                  (lsp-json-member
-                    "declarationCount"
-                    (lsp-json-number all-name-count)
-                    (json.member-list-empty)))))))))))
+    (lsp-json-obj
+      "requestedName"
+      (JsonString (string.copy (& name)))
+      "similarNames"
+      (lsp-json-array (lsp-decls-to-similar-name-list decls 0 name))
+      "allNames"
+      (lsp-json-array
+        (lsp-decls-to-name-list-capped decls 0 lsp-declaration-context-name-cap))
+      "allNameCount"
+      (lsp-json-number all-name-count)
+      "allNamesTruncated"
+      (JsonBool (> all-name-count lsp-declaration-context-name-cap))
+      "allNameLimit"
+      (lsp-json-number lsp-declaration-context-name-cap)
+      "declarationCount"
+      (lsp-json-number all-name-count))))
 
 (define (lsp-declaration-not-found-message [name : String])
   (:cold) : String
   (if (= (string.string-length name) 0)
     "Declaration not found"
-    (lsp-str3 "Declaration '" name "' not found")))
+    (string.concat3-borrowed "Declaration '" name "' not found")))
 
 (define (lsp-write-declaration-context-error
   [id : json.Json]
@@ -12674,29 +11962,26 @@
   (lsp-write-declaration-context-error
     id
     decls
-    (owned_view.compiler-owned-shared-view name)
+    (string.copy (& name))
     (lsp-declaration-not-found-message name)))
 
-(define (lsp-tl-request-uri [params : json.Json])
+(define (lsp-tl-request-uri [params : (& json.Json)])
   (:cold) : LspJsonText
-  (let
-    [key : String "textDocument"]
-    (match (json.object-get params (& key))
-      [(JsonFound document) (lsp-json-string-field document "uri")]
-      [(JsonMissing) Missing])))
+  (match (json.object-get-value-owned-ref params "textDocument")
+    [(JsonFound document) (lsp-json-string-field document "uri")]
+    [(JsonMissing) Missing]))
 
-(define (lsp-cache-string-copy [text : String])
+(define (lsp-cache-string-copy [text : (& str)])
   (:cold) : String
   (if (> lsp-document-cache-arena 0)
     (in-arena
       (unsafe
         (arena.from-raw-handle lsp-document-cache-arena))
-      (string.copy (& text)))
-    (string.copy (& text))))
+      (string.copy text))
+    (string.copy text)))
 
-(define (lsp-diagnostic-uris-copy
-  [uris : (& uris lsp_vector_families.LspDiagnosticUris)])
-  (:cold) : lsp_vector_families.LspDiagnosticUris
+(define (lsp-diagnostic-uris-copy [uris : (& uris lvf.LspDiagnosticUris)])
+  (:cold) : lvf.LspDiagnosticUris
   (let
     [n : i64 uris.len]
     [slots : (__tl_dyn-array String) (__tl_make-array String n)]
@@ -12704,11 +11989,10 @@
       (set!
         (array-ref slots index)
         (string.copy (& (array-ref uris.slots index)))))
-    (lsp_vector_families.LspDiagnosticUris slots n)))
+    (lvf.LspDiagnosticUris slots n)))
 
-(define (lsp-cache-diagnostic-uris-copy
-  [uris : (& uris lsp_vector_families.LspDiagnosticUris)])
-  (:cold) : lsp_vector_families.LspDiagnosticUris
+(define (lsp-cache-diagnostic-uris-copy [uris : (& uris lvf.LspDiagnosticUris)])
+  (:cold) : lvf.LspDiagnosticUris
   (if (> lsp-document-cache-arena 0)
     (in-arena
       (unsafe
@@ -12720,15 +12004,12 @@
   [docs : lsp_document_vec.Vec]
   [uri : String]
   [path : String]
-  [diagnostic-uris : lsp_vector_families.LspDiagnosticUris]
-  [formatted : String])
+  [diagnostic-uris : lvf.LspDiagnosticUris]
+  [formatted : (& str)])
   (:cold) : LspSaveResult
   (let
-    [_
-      (try
-        (lsp-validate-edited-document
-          (owned_view.compiler-owned-shared-view formatted)))]
-    (match (io.try-write-file (& path) (byte_buf.str-as-bytes (& formatted)))
+    [_ (try (lsp-validate-edited-document formatted))]
+    (match (io.try-write-file (& path) (byte_buf.str-as-bytes formatted))
       [(OkIoUnit)
         (let
           [cached-uri : String (lsp-cache-string-copy uri)]
@@ -12742,14 +12023,18 @@
               cached-text
               diagnostic-uris)))]
       [(ErrIoUnit message)
-        (Err (lsp-str2 "Failed to write document: " (io.error-message message)))])))
+        (Err
+          (string.concat3-borrowed
+            "Failed to write document: "
+            (io.error-message message)
+            ""))])))
 
 (define (lsp-tl-save-known-and-continue
   [id : json.Json]
   [docs : lsp_document_vec.Vec]
   [uri : String]
   [path : String]
-  [diagnostic-uris : lsp_vector_families.LspDiagnosticUris]
+  [diagnostic-uris : lvf.LspDiagnosticUris]
   [formatted : String])
   (:cold) : LspDocumentHandleResult
   (match (lsp-tl-save-doc
@@ -12757,25 +12042,23 @@
     uri
     path
     diagnostic-uris
-    (owned_view.compiler-owned-shared-view formatted))
+    formatted)
     [(Ok next-docs)
       (lsp-write-response
         id
-        (lsp-json-object3
+        (lsp-json-obj
           "success"
           (JsonBool true)
           "text"
-          (JsonString (owned_view.compiler-owned-shared-view formatted))
+          (JsonString (string.copy (& formatted)))
           "positionMap"
           (lsp-position-map-for-text formatted)))
       (Continue next-docs)]
-    [(Err message)
-      (lsp-write-error id -32600 message)
-      (Continue docs)]))
+    [(Err message) (lsp-document-request-error id message docs)]))
 
 (define (lsp-tl-save-and-continue
   [id : json.Json]
-  [params : json.Json]
+  [params : (& json.Json)]
   [docs : lsp_document_vec.Vec]
   [formatted : String])
   (:cold) : LspDocumentHandleResult
@@ -12800,16 +12083,16 @@
                 path
                 (lsp-diagnostic-uris-empty)
                 formatted)]
-            [(Err message)
-              (lsp-write-error id -32600 message)
-              (Continue docs)])])]
+            [(Err message) (lsp-document-request-error id message docs)])])]
     [(Missing)
-      (lsp-write-error id -32600 "Missing uri in textDocument parameter")
-      (Continue docs)]))
+      (lsp-document-request-error
+        id
+        "Missing uri in textDocument parameter"
+        docs)]))
 
 (define (lsp-write-structural-edit-success
   [id : json.Json]
-  [params : json.Json]
+  [params : (& json.Json)]
   [docs : lsp_document_vec.Vec]
   [result : String])
   (:cold) : LspDocumentHandleResult
@@ -12819,33 +12102,27 @@
 
 (define (lsp-write-position-context-error-from-params
   [id : json.Json]
-  [params : json.Json]
+  [params : (& json.Json)]
   [docs : lsp_document_vec.Vec]
   [base-message : String])
   (:cold) : LspDocumentHandleResult
-  (match (lsp-get-document
-    (owned_view.compiler-owned-shared-view params)
+  (match (lsp-get-document-ref
+    params
     (owned_view.compiler-owned-shared-view docs))
     [(Found _ text _)
-      (let
-        [pos-key : String "position"]
-        (match (json.object-get params (& pos-key))
-          [(JsonFound position)
-            (let
-              [line : i64 (lsp-json-int-field-default position "line" 0)]
-              [col : i64 (lsp-json-int-field-default position "character" 0)]
-              (lsp-write-position-context-error id text line col base-message)
-              (Continue docs))]
-          [(JsonMissing)
-            (lsp-write-error id -32600 base-message)
-            (Continue docs)]))]
-    [(Missing)
-      (lsp-write-error id -32600 base-message)
-      (Continue docs)]))
+      (match (json.object-get-value-owned-ref params "position")
+        [(JsonFound position)
+          (let
+            [line : i64 (lsp-json-int-field-default position "line" 0)]
+            [col : i64 (lsp-json-int-field-default position "character" 0)]
+            (lsp-write-position-context-error id text line col base-message)
+            (Continue docs))]
+        [(JsonMissing) (lsp-document-request-error id base-message docs)])]
+    [(Missing) (lsp-document-request-error id base-message docs)]))
 
 (define (lsp-write-declaration-context-error-from-params
   [id : json.Json]
-  [params : json.Json]
+  [params : (& json.Json)]
   [docs : lsp_document_vec.Vec])
   (:cold) : LspDocumentHandleResult
   (match (lsp-get-document-decls params docs)
@@ -12854,13 +12131,11 @@
         [name : String (lsp-structural-move-name-with-decls params text decls)]
         (lsp-write-declaration-not-found-error id decls name)
         (Continue docs))]
-    [(Missing)
-      (lsp-write-error id -32600 "Declaration not found")
-      (Continue docs)]))
+    [(Missing) (lsp-document-request-error id "Declaration not found" docs)]))
 
 (define (lsp-write-contextual-edit-error
   [id : json.Json]
-  [params : json.Json]
+  [params : (& json.Json)]
   [docs : lsp_document_vec.Vec]
   [message : String])
   (:cold) : LspDocumentHandleResult
@@ -12869,13 +12144,11 @@
       (lsp-write-position-context-error-from-params id params docs message)]
     [(string.eq message "Declaration not found")
       (lsp-write-declaration-context-error-from-params id params docs)]
-    [else
-      (lsp-write-error id -32600 message)
-      (Continue docs)]))
+    [else (lsp-document-request-error id message docs)]))
 
 (define (lsp-write-structural-edit-result
   [id : json.Json]
-  [params : json.Json]
+  [params : (& json.Json)]
   [docs : lsp_document_vec.Vec]
   [result : LspEditResult])
   (:cold) : LspDocumentHandleResult
@@ -12891,8 +12164,7 @@
   (lsp-write-error-with-data
     id
     -32600
-    (lsp-replace-body-validation-message
-      (owned_view.compiler-owned-shared-view new-body))
+    (lsp-replace-body-validation-message new-body)
     (lsp-replace-body-validation-data new-body))
   (Continue docs))
 
@@ -12903,7 +12175,7 @@
   (:cold) : LspDocumentHandleResult
   (lsp-write-response
     id
-    (lsp-json-object2 "success" (JsonBool true) "form" (JsonString form-text)))
+    (lsp-json-obj "success" (JsonBool true) "form" (JsonString form-text)))
   (Continue docs))
 
 (define (lsp-write-read-form-result
@@ -12921,20 +12193,15 @@
   [params : json.Json]
   [docs : lsp_document_vec.Vec])
   (:cold) : LspDocumentHandleResult
-  (let
-    [pos-key : String "position"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view params)
-      (& pos-key))
-      [(JsonFound _)
-        (lsp-write-position-context-error-from-params
-          id
-          params
-          docs
-          "Could not extract function name at position")]
-      [(JsonMissing)
-        (lsp-write-error id -32600 "Missing name or position parameter")
-        (Continue docs)])))
+  (match (json.object-get-value-owned-ref (& params) "position")
+    [(JsonFound _)
+      (lsp-write-position-context-error-from-params
+        id
+        params
+        docs
+        "Could not extract function name at position")]
+    [(JsonMissing)
+      (lsp-document-request-error id "Missing name or position parameter" docs)]))
 
 (define (lsp-structural-move-after-destination
   [id : json.Json]
@@ -12948,8 +12215,8 @@
   (match (lsp-structural-move-after-destination-text
     text
     decls
-    (owned_view.compiler-owned-shared-view name)
-    (owned_view.compiler-owned-shared-view destination))
+    name
+    destination)
     [(Ok result) (lsp-write-structural-edit-success id params docs result)]
     [(Err message)
       (cond
@@ -12960,12 +12227,13 @@
           (lsp-write-declaration-context-error
             id
             decls
-            (owned_view.compiler-owned-shared-view destination)
-            (lsp-str3 "Destination declaration '" destination "' not found"))
+            (string.copy (& destination))
+            (string.concat3-borrowed
+              "Destination declaration '"
+              destination
+              "' not found"))
           (Continue docs)]
-        [else
-          (lsp-write-error id -32600 message)
-          (Continue docs)])]))
+        [else (lsp-document-request-error id message docs)])]))
 
 (define (lsp-structural-move-direction
   [id : json.Json]
@@ -12976,20 +12244,14 @@
   [name : String]
   [direction : String])
   (:cold) : LspDocumentHandleResult
-  (match (lsp-structural-move-direction-text
-    text
-    decls
-    (owned_view.compiler-owned-shared-view name)
-    direction)
+  (match (lsp-structural-move-direction-text text decls name direction)
     [(Ok result) (lsp-write-structural-edit-success id params docs result)]
     [(Err message)
       (if (string.eq message "Declaration not found")
         (begin
           (lsp-write-declaration-not-found-error id decls name)
           (Continue docs))
-        (begin
-          (lsp-write-error id -32600 message)
-          (Continue docs)))]))
+        (lsp-document-request-error id message docs))]))
 
 ;; tl/move - Move a form by name or position.
 (define (lsp-handle-tl-structural-move
@@ -13000,11 +12262,7 @@
   (match (lsp-get-document-decls params docs)
     [(Found path text _ decls)
       (let
-        [name : String
-          (lsp-structural-move-name-with-decls
-            (owned_view.compiler-owned-shared-view params)
-            (owned_view.compiler-owned-shared-view text)
-            decls)]
+        [name : String (lsp-structural-move-name-with-decls params text decls)]
         (if (= (string.string-length name) 0)
           (lsp-write-missing-structural-name-error id params docs)
           (match (lsp-json-string-field params "destination")
@@ -13029,14 +12287,11 @@
                     name
                     direction)]
                 [(Missing)
-                  (lsp-write-error
+                  (lsp-document-request-error
                     id
-                    -32600
-                    "Missing direction or destination parameter")
-                  (Continue docs)])])))]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+                    "Missing direction or destination parameter"
+                    docs)])])))]
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 ;; One `tl/expandMacro` frame: the macro, its defining source and the
 ;; invocation range in the document.
@@ -13044,13 +12299,13 @@
   [text : (& text str)]
   [frame : expand.CompilerExpandFrame])
   (:cold) : json.Json
-  (lsp-json-object3
+  (lsp-json-obj
     "macro"
     (JsonString frame.macro-name)
     "definedIn"
     (JsonString frame.module-path)
     "range"
-    (lsp-json-object2
+    (lsp-json-obj
       "start"
       (lsp-position-from-byte-line-col text frame.start-line frame.start-col)
       "end"
@@ -13085,108 +12340,93 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env])
   (:cold) : LspDocumentHandleResult
-  (match (lsp-get-document
-    (owned_view.compiler-owned-shared-view params)
+  (match (lsp-get-document-ref
+    params
     (owned_view.compiler-owned-shared-view docs))
     [(Found path text _)
-      (let
-        [pos-key : String "position"]
-        (match (json.object-get params (& pos-key))
-          [(JsonFound position)
-            (let
-              [line0 : i64 (lsp-json-int-field-default position "line" -1)]
-              [char0 : i64 (lsp-json-int-field-default position "character" -1)]
-              (match (lsp-offset-at-position-checked
-                (string.copy (& text))
-                line0
-                char0)
-                [(Missing)
-                  (lsp-write-error id -32602 "Invalid position parameter")
-                  (Continue docs)]
-                [(Found offset)
-                  (let
-                    [byte-lc : LspLineCol
-                      (lsp-byte-line-col-at-offset text offset)]
-                    (match (expand.compiler-expand-source-at
-                      path
-                      (owned_view.compiler-owned-shared-view text)
-                      stdlib-roots
-                      cfgs
-                      byte-lc.line
-                      byte-lc.col
-                      expand.compiler-expand-default-max-bytes)
-                      [(Expanded frames expansion truncated _)
-                        (let
-                          [selected : expand.CompilerExpandFrame
-                            (expand.compiler-expand-frame-ref
-                              (& frames)
-                              (- frames.len 1))]
-                          (lsp-write-response
-                            id
-                            (lsp-json-object
-                              (lsp-json-member
-                                "success"
-                                (JsonBool true)
-                                (lsp-json-member
-                                  "macro"
-                                  (JsonString selected.macro-name)
-                                  (lsp-json-member
-                                    "definedIn"
-                                    (JsonString selected.module-path)
-                                    (lsp-json-member
-                                      "frames"
-                                      (lsp-expand-frames-json
-                                        (& text)
-                                        (& frames))
-                                      (lsp-json-member
-                                        "expansion"
-                                        (JsonString expansion)
-                                        (lsp-json-member
-                                          "truncated"
-                                          (JsonBool truncated)
-                                          (json.member-list-empty)))))))))
-                          (Continue docs))]
-                      [(NotFound _)
+      (match (json.object-get params "position")
+        [(JsonFound position)
+          (let
+            [line0 : i64 (lsp-json-int-field-default position "line" -1)]
+            [char0 : i64 (lsp-json-int-field-default position "character" -1)]
+            (match (lsp-offset-at-position-checked
+              (& (string.copy (& text)))
+              line0
+              char0)
+              [(Missing)
+                (lsp-write-error id -32602 "Invalid position parameter")
+                (Continue docs)]
+              [(Found offset)
+                (let
+                  [byte-lc : LspLineCol
+                    (lsp-byte-line-col-at-offset text offset)]
+                  (match (expand.compiler-expand-source-at
+                    path
+                    (string.copy (& text))
+                    stdlib-roots
+                    cfgs
+                    byte-lc.line
+                    byte-lc.col
+                    expand.compiler-expand-default-max-bytes)
+                    [(Expanded frames expansion truncated _)
+                      (let
+                        [selected : expand.CompilerExpandFrame
+                          (expand.compiler-expand-frame-ref
+                            (& frames)
+                            (- frames.len 1))]
                         (lsp-write-response
                           id
-                          (lsp-json-object2
+                          (lsp-json-obj
                             "success"
-                            (JsonBool false)
-                            "error"
-                            (JsonString "No macro invocation at this position")))
-                        (Continue docs)]
-                      [(Failed _)
-                        (lsp-write-response
-                          id
-                          (lsp-json-object2
-                            "success"
-                            (JsonBool false)
-                            "error"
-                            (JsonString
-                              "The document does not load; run tl/check for its diagnostics")))
-                        (Continue docs)]))]))]
-          [(JsonMissing)
-            (lsp-write-error id -32600 "Missing position parameter")
-            (Continue docs)]))]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+                            (JsonBool true)
+                            "macro"
+                            (JsonString selected.macro-name)
+                            "definedIn"
+                            (JsonString selected.module-path)
+                            "frames"
+                            (lsp-expand-frames-json (& text) (& frames))
+                            "expansion"
+                            (JsonString expansion)
+                            "truncated"
+                            (JsonBool truncated)))
+                        (Continue docs))]
+                    [(NotFound _)
+                      (lsp-write-response
+                        id
+                        (lsp-json-obj
+                          "success"
+                          (JsonBool false)
+                          "error"
+                          (JsonString "No macro invocation at this position")))
+                      (Continue docs)]
+                    [(Failed _)
+                      (lsp-write-response
+                        id
+                        (lsp-json-obj
+                          "success"
+                          (JsonBool false)
+                          "error"
+                          (JsonString
+                            "The document does not load; run tl/check for its diagnostics")))
+                      (Continue docs)]))]))]
+        [(JsonMissing)
+          (lsp-document-request-error id "Missing position parameter" docs)])]
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
-(define (lsp-check-cache-valid?
-  [check-cache : lsp_vector_families.LspCheckCache])
+(define (lsp-check-cache-valid? [check-cache : (& lvf.LspCheckCache)])
   (:cold) : bool
   (match check-cache
     [(LspCheckCacheInvalid) false]
     [_ true]))
 
-(define (lsp-check-cache-json [check-cache : lsp_vector_families.LspCheckCache])
+(define (lsp-check-cache-json [check-cache : lvf.LspCheckCache])
   (:cold) : json.Json
   (match check-cache
-    [(LspCheckCacheOk) (lsp-json-object1 "success" (JsonBool true))]
+    [(LspCheckCacheOk) (lsp-json-obj "success" (JsonBool true))]
     [(LspCheckCacheErr message)
-      (lsp-json-object2 "success" (JsonBool false) "error" (JsonString message))]
+      (lsp-json-obj "success" (JsonBool false) "error" (JsonString message))]
     [(LspCheckCacheInvalid)
-      (lsp-json-object2
+      (lsp-json-obj
         "success"
         (JsonBool false)
         "error"
@@ -13207,7 +12447,7 @@
 
 (define (lsp-write-check-cache-response
   [id : json.Json]
-  [check-cache : lsp_vector_families.LspCheckCache])
+  [check-cache : lvf.LspCheckCache])
   (:cold) : unit
   (lsp-write-response id (lsp-check-cache-json check-cache)))
 
@@ -13217,9 +12457,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
-  (:cold) : lsp_vector_families.LspCheckCache
-  (match (lsp-validate-forms-result
-    (owned_view.compiler-owned-shared-view text))
+  (:cold) : lvf.LspCheckCache
+  (match (lsp-validate-forms-result text)
     [(Valid)
       (match (compiler_check_core.compiler-check-source-in-project
         path
@@ -13250,7 +12489,7 @@
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : LspDocumentHandleResult
   (let
-    [check-cache : lsp_vector_families.LspCheckCache LspCheckCacheInvalid]
+    [check-cache : lvf.LspCheckCache LspCheckCacheInvalid]
     (lsp-typecheck-tool-session-before!)
     (set!
       check-cache
@@ -13274,31 +12513,26 @@
       (match (lsp-json-string-field params "uri")
         [(Ok u) u]
         [(Missing)
-          (let
-            [td-key : String "textDocument"]
-            (match (json.object-get params (& td-key))
-              [(JsonFound document)
-                (match (lsp-json-string-field document "uri")
-                  [(Ok u) u]
-                  [(Missing) ""])]
-              [(JsonMissing) ""]))])]
+          (match (json.object-get params "textDocument")
+            [(JsonFound document)
+              (match (lsp-json-string-field document "uri")
+                [(Ok u) u]
+                [(Missing) ""])]
+            [(JsonMissing) ""])])]
     (if (string.eq uri "")
-      (begin
-        (lsp-write-error id -32600 "Missing uri parameter")
-        (Continue docs))
+      (lsp-document-request-error id "Missing uri parameter" docs)
       (let
         [doc-index : i64 (lsp-documents-find-index docs uri)]
         (if (>= doc-index 0)
           (let
-            [check-cache : lsp_vector_families.LspCheckCache
+            [check-cache : lvf.LspCheckCache
               (lsp-check-cache-copy
                 (& (array-ref docs.slots doc-index).check-cache))]
             [doc-path : String
               (string.copy (& (array-ref docs.slots doc-index).path))]
             [doc-text : String
               (string.copy (& (array-ref docs.slots doc-index).text))]
-            (if (lsp-check-cache-valid?
-              (owned_view.compiler-owned-shared-view check-cache))
+            (if (lsp-check-cache-valid? check-cache)
               (begin
                 (lsp-write-check-cache-response id check-cache)
                 (Continue docs))
@@ -13319,7 +12553,7 @@
                   (begin
                     (lsp-write-response
                       id
-                      (lsp-json-object2
+                      (lsp-json-obj
                         "success"
                         (JsonBool false)
                         "error"
@@ -13337,7 +12571,7 @@
             [(Err message)
               (lsp-write-response
                 id
-                (lsp-json-object2
+                (lsp-json-obj
                   "success"
                   (JsonBool false)
                   "error"
@@ -13396,82 +12630,77 @@
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : LspDocumentHandleResult
-  (match (lsp-get-document
-    (owned_view.compiler-owned-shared-view params)
+  (match (lsp-get-document-ref
+    params
     (owned_view.compiler-owned-shared-view docs))
     [(Found path text _)
-      (let
-        [pos-key : String "position"]
-        (match (json.object-get params (& pos-key))
-          [(JsonFound position)
+      (match (json.object-get params "position")
+        [(JsonFound position)
+          (let
+            [line0 : i64 (lsp-json-int-field-default position "line" 0)]
+            [char0 : i64 (lsp-json-int-field-default position "character" 0)]
+            [position-off : i64 (lsp-offset-at-position text line0 char0)]
+            [byte-lc : LspLineCol
+              (lsp-byte-line-col-at-offset text position-off)]
+            [line1 : i64 byte-lc.line]
+            [col1 : i64 byte-lc.col]
+            [inlay-state : tc.TcInlayHintState
+              (tc.tc-job-state-inlay-hints job-state)]
+            (tc.tc-inlay-hints-enable-for-state! inlay-state)
+            (match (compiler_check_core.compiler-check-source-in-project
+              path
+              (string.copy (& text))
+              stdlib-roots
+              cfgs
+              project
+              job-state)
+              [(or (Ok _ _) (Err _ _)) unit])
             (let
-              [line0 : i64 (lsp-json-int-field-default position "line" 0)]
-              [char0 : i64 (lsp-json-int-field-default position "character" 0)]
-              [position-off : i64 (lsp-offset-at-position text line0 char0)]
-              [byte-lc : LspLineCol
-                (lsp-byte-line-col-at-offset text position-off)]
-              [line1 : i64 byte-lc.line]
-              [col1 : i64 byte-lc.col]
-              [inlay-state : tc.TcInlayHintState
-                (tc.tc-job-state-inlay-hints job-state)]
-              (tc.tc-inlay-hints-enable-for-state! inlay-state)
-              (match (compiler_check_core.compiler-check-source-in-project
-                path
-                (owned_view.compiler-owned-shared-view text)
-                stdlib-roots
-                cfgs
-                project
-                job-state)
-                [(or (Ok _ _) (Err _ _)) unit])
-              (let
-                [found-idx : i64
-                  (lsp-nearest-inlay-hint-index inlay-state text line1 col1)]
-                (tc.tc-inlay-hints-disable-for-state! inlay-state)
-                (if (= found-idx -1)
-                  ;; Fallback: try to find explicit type annotation
-                  (let
-                    [off : i64 (lsp-offset-at-position text line0 char0)]
-                    [sym : String (lsp-symbol-at-offset text off)]
-                    [bind-type : String
-                      (if (string.eq sym "")
-                        ""
-                        (lsp-binding-type text (lsp-symbol-base sym) off))]
-                    (if (string.eq bind-type "")
-                      (begin
-                        (lsp-write-response
-                          id
-                          (lsp-json-object2
-                            "success"
-                            (JsonBool false)
-                            "error"
-                            (JsonString "No type information at this position")))
-                        (Continue docs))
-                      (begin
-                        (lsp-write-response
-                          id
-                          (lsp-json-object2
-                            "success"
-                            (JsonBool true)
-                            "type"
-                            (JsonString bind-type)))
-                        (Continue docs))))
-                  (let
-                    [found-type : String
-                      (tc.tc-inlay-hint-type-at-for-state inlay-state found-idx)]
-                    (lsp-write-response
-                      id
-                      (lsp-json-object2
-                        "success"
-                        (JsonBool true)
-                        "type"
-                        (JsonString found-type)))
-                    (Continue docs)))))]
-          [(JsonMissing)
-            (lsp-write-error id -32600 "Missing position parameter")
-            (Continue docs)]))]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+              [found-idx : i64
+                (lsp-nearest-inlay-hint-index inlay-state text line1 col1)]
+              (tc.tc-inlay-hints-disable-for-state! inlay-state)
+              (if (= found-idx -1)
+                ;; Fallback: try to find explicit type annotation
+                (let
+                  [off : i64 (lsp-offset-at-position text line0 char0)]
+                  [sym : String (lsp-symbol-at-offset text off)]
+                  [bind-type : String
+                    (if (string.eq sym "")
+                      ""
+                      (lsp-binding-type text (lsp-symbol-base sym) off))]
+                  (if (string.eq bind-type "")
+                    (begin
+                      (lsp-write-response
+                        id
+                        (lsp-json-obj
+                          "success"
+                          (JsonBool false)
+                          "error"
+                          (JsonString "No type information at this position")))
+                      (Continue docs))
+                    (begin
+                      (lsp-write-response
+                        id
+                        (lsp-json-obj
+                          "success"
+                          (JsonBool true)
+                          "type"
+                          (JsonString bind-type)))
+                      (Continue docs))))
+                (let
+                  [found-type : String
+                    (tc.tc-inlay-hint-type-at-for-state inlay-state found-idx)]
+                  (lsp-write-response
+                    id
+                    (lsp-json-obj
+                      "success"
+                      (JsonBool true)
+                      "type"
+                      (JsonString found-type)))
+                  (Continue docs)))))]
+        [(JsonMissing)
+          (lsp-document-request-error id "Missing position parameter" docs)])]
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 (define (lsp-quoted-datum-end [text : (& text str)] [start : i64] [limit : i64])
   (:cold) : i64
@@ -13617,7 +12846,7 @@
                     (+ cursor 1)))))])))
     false))
 
-(define (lsp-symbol-in-quoted-data? [text : String] [target : i64])
+(define (lsp-symbol-in-quoted-data? [text : (& str)] [target : i64])
   (:cold) : bool
   (lsp-symbol-in-quoted-data-range?
     text
@@ -13659,7 +12888,7 @@
 (define (lsp-document-highlight-range
   [candidate : (& candidate LspDocumentHighlightCandidate)])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "start"
     (lsp-position
       candidate.start-line
@@ -13676,14 +12905,13 @@
 (define (lsp-document-highlight
   [candidate : (& candidate LspDocumentHighlightCandidate)])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "range"
     (lsp-document-highlight-range candidate)
     "kind"
     (lsp-json-number candidate.kind)))
 
-(define (lsp-document-highlight-kind
-  [access : compiler_semantic_index.CompilerSemanticAccess])
+(define (lsp-document-highlight-kind [access : sem.CompilerSemanticAccess])
   (:cold) : i64
   (match access
     [(None) 1]
@@ -13712,18 +12940,19 @@
       (let
         [existing : LspDocumentHighlightCandidate
           (array-ref results.slots index)]
-        (if (and
-          (= candidate.start-byte existing.start-byte)
-          (= candidate.end-byte existing.end-byte))
-          (set! duplicate index)
-          unit)
+        (when
+          (and
+            (= candidate.start-byte existing.start-byte)
+            (= candidate.end-byte existing.end-byte))
+          (set! duplicate index))
         (+= index 1)))
     (if (>= duplicate 0)
-      (if (> candidate.kind (array-ref results.slots duplicate).kind)
-        (set! (array-ref results.slots duplicate).kind candidate.kind)
-        unit)
+      (when
+        (> candidate.kind (array-ref results.slots duplicate).kind)
+        (set! (array-ref results.slots duplicate).kind candidate.kind))
       (begin
-        (if (>= results.len (array-length results.slots))
+        (when
+          (>= results.len (array-length results.slots))
           (let
             [old-capacity : i64 (array-length results.slots)]
             [new-capacity : i64
@@ -13737,8 +12966,7 @@
                 (ptr-write!
                   (ptr-offset (__tl_array-data bigger) copy-index)
                   (array-ref results.slots copy-index))))
-            (set! results.slots bigger))
-          unit)
+            (set! results.slots bigger)))
         (let
           [position : i64 0]
           [write : i64 results.len]
@@ -13760,7 +12988,7 @@
           (+= results.len 1))))))
 
 (define (lsp-document-highlights-at
-  [doc : (& doc lsp_vector_families.LspDocument)]
+  [doc : (& doc lvf.LspDocument)]
   [byte-position : i64])
   (:cold) : LspDocumentHighlightResults
   (let
@@ -13773,10 +13001,9 @@
     (if (< cursor-index 0)
       results
       (let
-        [semantic-index : compiler_semantic_index.CompilerSemanticSourceIndex
-          doc.semantic.index]
-        [cursor : compiler_semantic_index.CompilerSemanticRecord
-          (compiler_semantic_index.compiler-semantic-source-index-get
+        [semantic-index : sem.CompilerSemanticSourceIndex doc.semantic.index]
+        [cursor : sem.CompilerSemanticRecord
+          (sem.compiler-semantic-source-index-get
             (& semantic-index)
             cursor-index)]
         [document-path : String
@@ -13787,23 +13014,23 @@
             (for [record-index
               (iterator.range
                 0
-                (compiler_semantic_index.compiler-semantic-source-index-len
-                  (& semantic-index)))]
+                (sem.compiler-semantic-source-index-len (& semantic-index)))]
               (let
-                [record : compiler_semantic_index.CompilerSemanticRecord
-                  (compiler_semantic_index.compiler-semantic-source-index-get
+                [record : sem.CompilerSemanticRecord
+                  (sem.compiler-semantic-source-index-get
                     (& semantic-index)
                     record-index)]
                 (+= results.record-visits 1)
-                (if (and
-                  (compiler_semantic_index.compiler-semantic-symbol-id-eq?
-                    cursor.symbol
-                    record.symbol)
-                  (lsp-semantic-record-exact-editable? record)
-                  (string.eq
-                    (lsp-normalized-absolute-path
-                      (string.copy (& record.span.path)))
-                    document-path))
+                (when
+                  (and
+                    (sem.compiler-semantic-symbol-id-eq?
+                      cursor.symbol
+                      record.symbol)
+                    (lsp-semantic-record-exact-editable? record)
+                    (string.eq
+                      (lsp-normalized-absolute-path
+                        (string.copy (& record.span.path)))
+                      document-path))
                   (lsp-document-highlight-results-insert!
                     (&mut results)
                     (let
@@ -13817,8 +13044,7 @@
                         (ast.ast-source-span-end-col source)
                         record.span.utf16-start-col
                         record.span.utf16-end-col
-                        (lsp-document-highlight-kind record.access))))
-                  unit)))
+                        (lsp-document-highlight-kind record.access)))))))
             results))))))
 
 (define (lsp-document-highlight-results-json
@@ -13856,36 +13082,29 @@
   [params : json.Json]
   [docs : lsp_document_vec.Vec])
   (:cold) : unit
-  (match (lsp-get-semantic-document
-    (owned_view.compiler-owned-shared-view params)
-    docs)
+  (match (lsp-get-semantic-document params docs)
     [(Found doc)
-      (let
-        [position-key : String "position"]
-        (match (json.object-get params (& position-key))
-          [(JsonFound position)
-            (if (and
-              (lsp-json-int-field-usable? (& position) "line")
-              (lsp-json-int-field-usable? (& position) "character"))
-              (let
-                [line : i64 (lsp-json-int-field-default position "line" 0)]
-                [col : i64 (lsp-json-int-field-default position "character" 0)]
-                (match (lsp-offset-at-position-checked
-                  (owned_view.compiler-owned-shared-view doc.text)
-                  line
-                  col)
-                  [(Missing)
-                    (lsp-write-response id (lsp-json-array (json.list-empty)))]
-                  [(Found off)
-                    (let
-                      [results : LspDocumentHighlightResults
-                        (lsp-document-highlights-at (& doc) off)]
-                      (lsp-write-response
-                        id
-                        (lsp-document-highlight-results-json (& results))))]))
-              (lsp-write-response id (lsp-json-array (json.list-empty))))]
-          [(JsonMissing)
-            (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
+      (match (json.object-get params "position")
+        [(JsonFound position)
+          (if (and
+            (lsp-json-int-field-usable? (& position) "line")
+            (lsp-json-int-field-usable? (& position) "character"))
+            (let
+              [line : i64 (lsp-json-int-field-default position "line" 0)]
+              [col : i64 (lsp-json-int-field-default position "character" 0)]
+              (match (lsp-offset-at-position-checked (& doc.text) line col)
+                [(Missing)
+                  (lsp-write-response id (lsp-json-array (json.list-empty)))]
+                [(Found off)
+                  (let
+                    [results : LspDocumentHighlightResults
+                      (lsp-document-highlights-at (& doc) off)]
+                    (lsp-write-response
+                      id
+                      (lsp-document-highlight-results-json (& results))))]))
+            (lsp-write-response id (lsp-json-array (json.list-empty))))]
+        [(JsonMissing)
+          (lsp-write-response id (lsp-json-array (json.list-empty)))])]
     [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))]))
 
 ;; --------------------------------------------------------------------------
@@ -13918,8 +13137,8 @@
   1)
 
 (define (lsp-fold-range-fallback)
-  (:cold) : lsp_vector_families.LspFoldRange
-  (lsp_vector_families.LspFoldRange 0 0 0 0 lsp-fold-kind-region -1 false))
+  (:cold) : lvf.LspFoldRange
+  (lvf.LspFoldRange 0 0 0 0 lsp-fold-kind-region -1 false))
 
 ;; Advance the cursor across `[from, to)`. Used for spans the lexical skips
 ;; consume in one step (comments, strings, character literals), which may cross
@@ -13940,9 +13159,7 @@
           (set! cursor.code false))
         (begin
           (+= cursor.col (lsp-position-units-for-byte c))
-          (if (source_text.source-text-space? c)
-            unit
-            (set! cursor.code true)))))))
+          (unless (source_text.source-text-space? c) (set! cursor.code true)))))))
 
 (define (lsp-fold-clamp [value : i64] [limit : i64])
   (:cold) : i64
@@ -13953,7 +13170,7 @@
 ;; Extend the running comment block, or open a new one when the previous
 ;; comment-only line was not the immediately preceding line.
 (define (lsp-fold-comment-line!
-  [folds : (&mut lsp_vector_families.LspFoldRanges)]
+  [folds : (&mut lvf.LspFoldRanges)]
   [slot : i64]
   [previous-line : i64]
   [line : i64]
@@ -13961,15 +13178,12 @@
   (:cold) : i64
   (if (and (>= slot 0) (= line (+ previous-line 1)))
     (let
-      [open : lsp_vector_families.LspFoldRange
-        (lsp_vector_families.lsp-fold-ranges-get
-          folds
-          slot
-          (lsp-fold-range-fallback))]
-      (lsp_vector_families.lsp-fold-ranges-set!
+      [open : lvf.LspFoldRange
+        (lvf.lsp-fold-ranges-get folds slot (lsp-fold-range-fallback))]
+      (lvf.lsp-fold-ranges-set!
         folds
         slot
-        (lsp_vector_families.LspFoldRange
+        (lvf.LspFoldRange
           open.start-line
           open.start-char
           line
@@ -13979,10 +13193,10 @@
           true))
       slot)
     (let
-      [fresh : i64 (lsp_vector_families.lsp-fold-ranges-len folds)]
-      (lsp_vector_families.lsp-fold-ranges-push!
+      [fresh : i64 folds.len]
+      (lvf.lsp-fold-ranges-push!
         folds
-        (lsp_vector_families.LspFoldRange
+        (lvf.LspFoldRange
           line
           end-col
           line
@@ -13993,11 +13207,10 @@
       fresh)))
 
 (define (lsp-fold-ranges-scan [text : (& text str)])
-  (:cold) : lsp_vector_families.LspFoldRanges
+  (:cold) : lvf.LspFoldRanges
   (let
     [n : i64 (string.string-length text)]
-    [folds : lsp_vector_families.LspFoldRanges
-      (lsp_vector_families.lsp-fold-ranges-new)]
+    [folds : lvf.LspFoldRanges (lvf.lsp-fold-ranges-new)]
     [cursor : LspFoldCursor (LspFoldCursor 1 1 false)]
     [i : i64 0]
     [top : i64 -1]
@@ -14057,9 +13270,9 @@
               (set! cursor.code true)
               (set! i past))]
           [(or (= c '(') (= c '['))
-            (lsp_vector_families.lsp-fold-ranges-push!
+            (lvf.lsp-fold-ranges-push!
               (&mut folds)
-              (lsp_vector_families.LspFoldRange
+              (lvf.LspFoldRange
                 cursor.line
                 (+ cursor.col 1)
                 0
@@ -14067,46 +13280,44 @@
                 lsp-fold-kind-region
                 top
                 false))
-            (set! top (- (lsp_vector_families.lsp-fold-ranges-len (& folds)) 1))
+            (set! top (- folds.len 1))
             (+= cursor.col 1)
             (set! cursor.code true)
             (+= i 1)]
           [(or (= c ')') (= c ']'))
-            (if (>= top 0)
+            (when
+              (>= top 0)
               (let
-                [open : lsp_vector_families.LspFoldRange
-                  (lsp_vector_families.lsp-fold-ranges-get
+                [open : lvf.LspFoldRange
+                  (lvf.lsp-fold-ranges-get
                     (& folds)
                     top
                     (lsp-fold-range-fallback))]
                 [parent : i64 open.parent]
-                (if (> cursor.line open.start-line)
-                  (lsp_vector_families.lsp-fold-ranges-set!
+                (when
+                  (> cursor.line open.start-line)
+                  (lvf.lsp-fold-ranges-set!
                     (&mut folds)
                     top
-                    (lsp_vector_families.LspFoldRange
+                    (lvf.LspFoldRange
                       open.start-line
                       open.start-char
                       cursor.line
                       cursor.col
                       lsp-fold-kind-region
                       -1
-                      true))
-                  unit)
-                (set! top parent))
-              unit)
+                      true)))
+                (set! top parent)))
             (+= cursor.col 1)
             (set! cursor.code true)
             (+= i 1)]
           [else
             (+= cursor.col (lsp-position-units-for-byte c))
-            (if (source_text.source-text-space? c)
-              unit
-              (set! cursor.code true))
+            (unless (source_text.source-text-space? c) (set! cursor.code true))
             (+= i 1)])))
     folds))
 
-(define (lsp-fold-range-json [fold : lsp_vector_families.LspFoldRange])
+(define (lsp-fold-range-json [fold : lvf.LspFoldRange])
   (:cold) : json.Json
   (lsp-json-object
     (lsp-json-member
@@ -14134,19 +13345,16 @@
 (define (lsp-folding-ranges-in-text [text : String])
   (:cold) : json.JsonSeq
   (let
-    [folds : lsp_vector_families.LspFoldRanges (lsp-fold-ranges-scan text)]
-    [i : i64 (- (lsp_vector_families.lsp-fold-ranges-len (& folds)) 1)]
+    [folds : lvf.LspFoldRanges (lsp-fold-ranges-scan text)]
+    [i : i64 (- folds.len 1)]
     [acc : json.JsonSeq (json.list-empty)]
     (while (>= i 0)
       (let
-        [fold : lsp_vector_families.LspFoldRange
-          (lsp_vector_families.lsp-fold-ranges-get
-            (& folds)
-            i
-            (lsp-fold-range-fallback))]
-        (if fold.emit
-          (set! acc (lsp-json-list-cons (lsp-fold-range-json fold) acc))
-          unit)
+        [fold : lvf.LspFoldRange
+          (lvf.lsp-fold-ranges-get (& folds) i (lsp-fold-range-fallback))]
+        (when
+          fold.emit
+          (set! acc (lsp-json-list-cons (lsp-fold-range-json fold) acc)))
         (-= i 1)))
     acc))
 
@@ -14155,7 +13363,7 @@
   [params : json.Json]
   [docs : lsp_document_vec.Vec])
   (:cold) : unit
-  (match (lsp-get-document params docs)
+  (match (lsp-get-document-ref params docs)
     [(Found _ text _)
       (lsp-write-response id (lsp-json-array (lsp-folding-ranges-in-text text)))]
     [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))]))
@@ -14170,28 +13378,21 @@
     [(Found path text _ decls)
       (match (lsp-json-string-field params "newText")
         [(Ok new-text)
-          (if (not
-            (lsp-text-is-valid-forms
-              (owned_view.compiler-owned-shared-view new-text)))
-            (begin
-              (lsp-write-error
-                id
-                -32600
-                (lsp-str2
-                  "newText is not valid form(s): "
-                  (lsp-validate-forms-error new-text)))
-              (Continue docs))
+          (if (not (lsp-text-is-valid-forms new-text))
+            (lsp-document-request-error
+              id
+              (string.concat3-borrowed
+                "newText is not valid form(s): "
+                (lsp-validate-forms-error new-text)
+                "")
+              docs)
             (let
               [n : i64 (lsp_decl_vec.len (& decls))]
               [result : String ""]
               (if (= n 0)
-                (set! result (lsp-str3 text "\n\n" new-text))
+                (set! result (string.concat3-borrowed text "\n\n" new-text))
                 (let
-                  [last-entry : lsp_vector_families.LspDeclEntry
-                    (lsp_vector_families.lsp-decl-vec-get
-                      (& decls)
-                      (- n 1)
-                      (lsp-decl-entry-fallback))]
+                  [last-entry (lvf.lsp-decl-vec-ref decls (- n 1))]
                   (set!
                     result
                     (lsp-edit-at-pos
@@ -14200,17 +13401,55 @@
                       last-entry.form-end-col
                       last-entry.form-end-line
                       last-entry.form-end-col
-                      (lsp-str2 "\n\n" new-text)))))
+                      (string.concat3-borrowed "\n\n" new-text "")))))
               (lsp-write-structural-edit-success id params docs result)))]
         [(Missing)
-          (lsp-write-error id -32600 "Missing newText parameter")
-          (Continue docs)])]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+          (lsp-document-request-error id "Missing newText parameter" docs)])]
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 ;; Document/provider dispatch. The production wrapper below owns workspace
 ;; state and adapts these existing document-only handlers.
+(define (lsp-document-request-method? [method : (& method str)])
+  (:cold) : bool
+  (or
+    (string.eq method "textDocument/codeAction")
+    (string.eq method "textDocument/definition")
+    (string.eq method "textDocument/documentHighlight")
+    (string.eq method "textDocument/signatureHelp")
+    (string.eq method "textDocument/inlayHint")
+    (string.eq method "textDocument/formatting")
+    (string.eq method "textDocument/hover")
+    (string.eq method "textDocument/documentLink")
+    (string.eq method "textDocument/foldingRange")))
+
+(define (lsp-handle-document-request
+  [method : (& method str)]
+  [id : json.Json]
+  [params : json.Json]
+  [docs : lsp_document_vec.Vec]
+  [stdlib-roots : lsp_svec.Vec]
+  [job-state : tc.TcJobState]
+  [cfgs : sym_i64_env.SymI64Env]
+  [project : (& compiler_check_core.CompilerCheckSourceProject)])
+  (:cold) : unit
+  (cond
+    [(string.eq method "textDocument/codeAction")
+      (lsp-handle-code-action id params docs stdlib-roots cfgs project)]
+    [(string.eq method "textDocument/definition")
+      (lsp-handle-definition id params docs stdlib-roots)]
+    [(string.eq method "textDocument/documentHighlight")
+      (lsp-handle-document-highlight id params docs)]
+    [(string.eq method "textDocument/signatureHelp")
+      (lsp-signature-help-respond id params docs)]
+    [(string.eq method "textDocument/inlayHint")
+      (lsp-handle-inlay id params docs stdlib-roots job-state cfgs project)]
+    [(string.eq method "textDocument/formatting")
+      (lsp-handle-formatting id params docs)]
+    [(string.eq method "textDocument/hover") (lsp-handle-hover id params docs)]
+    [(string.eq method "textDocument/documentLink")
+      (lsp-handle-document-link id params docs stdlib-roots)]
+    [else (lsp-handle-folding-range id params docs)]))
+
 (define (lsp-handle-document-message
   [message : json.Json]
   [docs : lsp_document_vec.Vec]
@@ -14221,239 +13460,41 @@
   (:cold) : LspDocumentHandleResult
   (match (lsp-json-string-field message "method")
     [(Ok method)
-      (let
-        [handled : bool false]
-        [result : LspDocumentHandleResult
-          (Continue (owned_view.compiler-owned-shared-view docs))]
-        (when
-          (and (not handled) (string.eq method "textDocument/didClose"))
-          (set! handled true)
-          (let
-            [key : String "params"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& key))
-              [(JsonFound params)
-                (set!
-                  result
-                  (lsp-did-close
+      (cond
+        [(string.eq method "textDocument/didClose")
+          (match (json.object-get-value-owned-ref (& message) "params")
+            [(JsonFound params) (lsp-did-close params docs)]
+            [(JsonMissing) (Continue docs)])]
+        [(lsp-document-request-method? method)
+          (match (json.object-get-value-owned-ref (& message) "id")
+            [(JsonFound id)
+              (match (json.object-get-value-owned-ref (& message) "params")
+                [(JsonFound params)
+                  (lsp-handle-document-request
+                    method
+                    id
                     params
-                    (owned_view.compiler-owned-shared-view docs)))]
-              [(JsonMissing)
-                (set!
-                  result
-                  (Continue (owned_view.compiler-owned-shared-view docs)))])))
-        (when
-          (and (not handled) (string.eq method "textDocument/codeAction"))
-          (set! handled true)
-          (let
-            [id-key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& id-key))
-              [(JsonFound id)
-                (let
-                  [params-key : String "params"]
-                  (match (json.object-get
-                    (owned_view.compiler-owned-shared-view message)
-                    (& params-key))
-                    [(JsonFound params)
-                      (lsp-handle-code-action
-                        id
-                        params
-                        docs
-                        (owned_view.compiler-owned-shared-view stdlib-roots)
-                        cfgs
-                        project)]
-                    [(JsonMissing)
-                      (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "textDocument/definition"))
-          (set! handled true)
-          (let
-            [id-key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& id-key))
-              [(JsonFound id)
-                (let
-                  [params-key : String "params"]
-                  (match (json.object-get
-                    (owned_view.compiler-owned-shared-view message)
-                    (& params-key))
-                    [(JsonFound params)
-                      (lsp-handle-definition
-                        id
-                        params
-                        docs
-                        (owned_view.compiler-owned-shared-view stdlib-roots))]
-                    [(JsonMissing) (lsp-write-response id JsonNull)]))]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and
-            (not handled)
-            (string.eq method "textDocument/documentHighlight"))
-          (set! handled true)
-          (let
-            [id-key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& id-key))
-              [(JsonFound id)
-                (let
-                  [params-key : String "params"]
-                  (match (json.object-get
-                    (owned_view.compiler-owned-shared-view message)
-                    (& params-key))
-                    [(JsonFound params)
-                      (lsp-handle-document-highlight
-                        id
-                        params
-                        (owned_view.compiler-owned-shared-view docs))]
-                    [(JsonMissing)
-                      (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "textDocument/signatureHelp"))
-          (set! handled true)
-          (let
-            [id-key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& id-key))
-              [(JsonFound id)
-                (let
-                  [params-key : String "params"]
-                  (match (json.object-get
-                    (owned_view.compiler-owned-shared-view message)
-                    (& params-key))
-                    [(JsonFound params)
-                      (lsp-signature-help-respond id params docs)]
-                    [(JsonMissing) (lsp-write-response id JsonNull)]))]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "textDocument/inlayHint"))
-          (set! handled true)
-          (let
-            [id-key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& id-key))
-              [(JsonFound id)
-                (let
-                  [params-key : String "params"]
-                  (match (json.object-get
-                    (owned_view.compiler-owned-shared-view message)
-                    (& params-key))
-                    [(JsonFound params)
-                      (lsp-handle-inlay
-                        id
-                        params
-                        docs
-                        (owned_view.compiler-owned-shared-view stdlib-roots)
-                        job-state
-                        cfgs
-                        project)]
-                    [(JsonMissing)
-                      (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "textDocument/formatting"))
-          (set! handled true)
-          (let
-            [id-key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& id-key))
-              [(JsonFound id)
-                (let
-                  [params-key : String "params"]
-                  (match (json.object-get
-                    (owned_view.compiler-owned-shared-view message)
-                    (& params-key))
-                    [(JsonFound params) (lsp-handle-formatting id params docs)]
-                    [(JsonMissing)
-                      (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "textDocument/hover"))
-          (set! handled true)
-          (let
-            [id-key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& id-key))
-              [(JsonFound id)
-                (let
-                  [params-key : String "params"]
-                  (match (json.object-get
-                    (owned_view.compiler-owned-shared-view message)
-                    (& params-key))
-                    [(JsonFound params) (lsp-handle-hover id params docs)]
-                    [(JsonMissing) (lsp-write-response id JsonNull)]))]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "textDocument/documentLink"))
-          (set! handled true)
-          (let
-            [id-key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& id-key))
-              [(JsonFound id)
-                (let
-                  [params-key : String "params"]
-                  (match (json.object-get
-                    (owned_view.compiler-owned-shared-view message)
-                    (& params-key))
-                    [(JsonFound params)
-                      (lsp-handle-document-link
-                        id
-                        params
-                        docs
-                        (owned_view.compiler-owned-shared-view stdlib-roots))]
-                    [(JsonMissing)
-                      (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "textDocument/foldingRange"))
-          (set! handled true)
-          (let
-            [id-key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& id-key))
-              [(JsonFound id)
-                (let
-                  [params-key : String "params"]
-                  (match (json.object-get
-                    (owned_view.compiler-owned-shared-view message)
-                    (& params-key))
-                    [(JsonFound params)
-                      (lsp-handle-folding-range
-                        id
-                        params
-                        (owned_view.compiler-owned-shared-view docs))]
-                    [(JsonMissing)
-                      (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (if (not handled)
+                    (owned_view.compiler-owned-shared-view docs)
+                    stdlib-roots
+                    job-state
+                    cfgs
+                    project)]
+                [(JsonMissing)
+                  (lsp-write-response
+                    id
+                    (if (or
+                      (string.eq method "textDocument/definition")
+                      (string.eq method "textDocument/signatureHelp")
+                      (string.eq method "textDocument/hover"))
+                      JsonNull
+                      (lsp-json-array (json.list-empty))))])]
+            [(JsonMissing) unit])
+          (Continue docs)]
+        [else
           (let
             [enclosing : i64 (arena.tl_arena_current)]
             [scratch : i64 (arena.tl_arena_make)]
             [old-cache-arena : i64 lsp-document-cache-arena]
-            [tool-result : LspDocumentHandleResult
-              (Continue (owned_view.compiler-owned-shared-view docs))]
             (set!
               lsp-document-cache-arena
               (if (> old-cache-arena 0)
@@ -14461,24 +13502,22 @@
                 enclosing))
             (unsafe
               (arena.tl_arena_set scratch))
-            (set!
-              tool-result
-              (lsp-handle-tool-message!
-                method
-                message
-                docs
-                stdlib-roots
-                job-state
-                cfgs
-                project))
-            (unsafe
-              (arena.tl_arena_set enclosing))
-            (set! lsp-document-cache-arena old-cache-arena)
-            (unsafe
-              (arena.tl_arena_destroy scratch))
-            (set! result tool-result))
-          unit)
-        result)]
+            (let
+              [tool-result : LspDocumentHandleResult
+                (lsp-handle-tool-message!
+                  method
+                  message
+                  docs
+                  stdlib-roots
+                  job-state
+                  cfgs
+                  project)]
+              (unsafe
+                (arena.tl_arena_set enclosing))
+              (set! lsp-document-cache-arena old-cache-arena)
+              (unsafe
+                (arena.tl_arena_destroy scratch))
+              tool-result))])]
     [(Missing) (Continue docs)]))
 
 (define (lsp-tool-method-mutates-document? [method : (& method str)])
@@ -14496,47 +13535,39 @@
 
 (define (lsp-handle-initialize-state
   [message : json.Json]
-  [state : lsp_vector_families.LspServerState])
+  [state : lvf.LspServerState])
   (:cold) : LspHandleResult
-  (let
-    [id-key : String "id"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view message)
-      (& id-key))
-      [(JsonMissing) (Continue state)]
-      [(JsonFound id)
-        (match (lsp-initialize-language-config
-          (owned_view.compiler-owned-shared-view message)
-          (& state.workspace.options))
-          [(Err config-error)
-            (lsp-write-error id -32602 config-error)
-            (Continue state)]
-          [(Ok options)
-            (set!
-              lsp-hierarchical-symbols
-              (lsp-initialize-hierarchical-symbols? (& message)))
-            (set!
-              lsp-position-encoding-utf8
-              (lsp-initialize-position-encoding-utf8?
-                (owned_view.compiler-owned-shared-view message)))
-            ;; Declaration ranges are scanned only after the negotiated
-            ;; encoding has been installed.
-            (let
-              [next : lsp_vector_families.LspServerState
-                (lsp-server-state-initialize-workspaces
-                  state
-                  message
-                  (& options))]
-              (lsp-write-response id (lsp-initialize-result))
-              (Continue next))])])))
+  (match (json.object-get-value-owned-ref (& message) "id")
+    [(JsonMissing) (Continue state)]
+    [(JsonFound id)
+      (match (lsp-initialize-language-config
+        (& message)
+        (& state.workspace.options))
+        [(Err config-error)
+          (lsp-write-error id -32602 config-error)
+          (Continue state)]
+        [(Ok options)
+          (set!
+            lsp-hierarchical-symbols
+            (lsp-initialize-hierarchical-symbols? (& message)))
+          (set!
+            lsp-position-encoding-utf8
+            (lsp-initialize-position-encoding-utf8? (& message)))
+          ;; Declaration ranges are scanned only after the negotiated
+          ;; encoding has been installed.
+          (let
+            [next : lvf.LspServerState
+              (lsp-server-state-initialize-workspaces state message (& options))]
+            (lsp-write-response id (lsp-initialize-result))
+            (Continue next))])]))
 
 (define (lsp-handle-document-event
   [method : String]
   [params : json.Json]
-  [state : lsp_vector_families.LspServerState]
-  [stdlib-roots : lsp_svec.Vec])
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : LspHandleResult
-  (match (lsp-tl-request-uri (owned_view.compiler-owned-shared-view params))
+  (match (lsp-tl-request-uri params)
     [(Missing) (Continue state)]
     [(Ok uri)
       (let
@@ -14544,7 +13575,7 @@
           (lsp-resolve-uri-compiler-config
             (& state.workspace)
             (& uri)
-            (& stdlib-roots))]
+            stdlib-roots)]
         [config-error : LspConfigDiagnostic (None)]
         [project : compiler_check_core.CompilerCheckSourceProject File]
         [config : compiler_load.ResolvedCompilerConfig
@@ -14595,17 +13626,16 @@
               false)]))]))
 
 (define (lsp-configuration-refresh
-  [state : (& lsp_vector_families.LspServerState)]
+  [state : (& lvf.LspServerState)]
   [options : (& cli_option.CliCompileOptions)]
-  [stdlib-roots : (& lsp_svec.Vec)]) : lsp_vector_families.LspServerState
+  [stdlib-roots : (& lsp_svec.Vec)]) : lvf.LspServerState
   (let
     [previous : i64 (arena.tl_arena_current)]
     [owner : i64 (arena.tl_arena_make)]
     [_install : unit
       (unsafe
         (arena.tl_arena_set owner))]
-    [draft : lsp_vector_families.LspServerState
-      (lsp-server-state-copy-in-current state)]
+    [draft : lvf.LspServerState (lsp-server-state-copy-in-current state)]
     [docs : lsp_document_vec.Vec draft.documents]
     (set!
       draft.workspace.options
@@ -14658,7 +13688,7 @@
 
 (define (lsp-handle-configuration-change
   [params : json.Json]
-  [state : lsp_vector_families.LspServerState]
+  [state : lvf.LspServerState]
   [stdlib-roots : (& lsp_svec.Vec)]) : LspHandleResult
   (match (json.object-get params "settings")
     [(JsonMissing) (Continue state)]
@@ -14699,42 +13729,40 @@
 (define (lsp-handle-stateful-notification
   [method : String]
   [message : json.Json]
-  [state : lsp_vector_families.LspServerState]
-  [stdlib-roots : lsp_svec.Vec])
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : LspHandleResult
-  (let
-    [params-key : String "params"]
-    (match (json.object-get message (& params-key))
-      [(JsonMissing) (Continue state)]
-      [(JsonFound params)
-        (cond
-          [(string.eq method "workspace/didChangeConfiguration")
-            (lsp-handle-configuration-change params state (& stdlib-roots))]
-          [(or
-              (string.eq method "textDocument/didOpen")
-              (string.eq method "textDocument/didChange")
-              (string.eq method "textDocument/didClose"))
-            (lsp-handle-document-event method params state stdlib-roots)]
-          [(string.eq method "workspace/didChangeWatchedFiles")
-            (let
-              [settings? : bool (lsp-watched-package-settings? (& params))]
-              [next : lsp_vector_families.LspServerState
-                (lsp-server-state-did-change-watched-files state params)]
-              (if settings?
-                (Continue
-                  (lsp-configuration-refresh
-                    (& next)
-                    (& next.workspace.options)
-                    (& stdlib-roots)))
-                (Continue next)))]
-          [else
-            (Continue
-              (lsp-server-state-did-change-workspace-folders state params))])])))
+  (match (json.object-get message "params")
+    [(JsonMissing) (Continue state)]
+    [(JsonFound params)
+      (cond
+        [(string.eq method "workspace/didChangeConfiguration")
+          (lsp-handle-configuration-change params state stdlib-roots)]
+        [(or
+            (string.eq method "textDocument/didOpen")
+            (string.eq method "textDocument/didChange")
+            (string.eq method "textDocument/didClose"))
+          (lsp-handle-document-event method params state stdlib-roots)]
+        [(string.eq method "workspace/didChangeWatchedFiles")
+          (let
+            [settings? : bool (lsp-watched-package-settings? (& params))]
+            [next : lvf.LspServerState
+              (lsp-server-state-did-change-watched-files state params)]
+            (if settings?
+              (Continue
+                (lsp-configuration-refresh
+                  (& next)
+                  (& next.workspace.options)
+                  stdlib-roots))
+              (Continue next)))]
+        [else
+          (Continue
+            (lsp-server-state-did-change-workspace-folders state params))])]))
 
 (define (lsp-handle-workspace-symbol-with-params!
   [id : json.Json]
   [params : json.Json]
-  [state : (& state lsp_vector_families.LspServerState)])
+  [state : (& state lvf.LspServerState)])
   (:cold) : unit
   (match (lsp-json-string-field params "query")
     [(Missing)
@@ -14747,7 +13775,7 @@
 (define (lsp-handle-project-search-with-params!
   [id : json.Json]
   [params : json.Json]
-  [state : (& state lsp_vector_families.LspServerState)])
+  [state : (& state lvf.LspServerState)])
   (:cold) : unit
   (match (lsp-json-string-field params "name")
     [(Missing) (lsp-write-error id -32602 "Missing name parameter")]
@@ -14760,18 +13788,15 @@
 
 (define (lsp-reference-include-declaration? [params : json.Json])
   (:cold) : bool
-  (let
-    [context-key : String "context"]
-    [include-key : String "includeDeclaration"]
-    (match (json.object-get params (& context-key))
-      [(JsonMissing) false]
-      [(JsonFound context)
-        (match (json.object-get context (& include-key))
-          [(JsonMissing) false]
-          [(JsonFound include)
-            (match include
-              [(JsonBool enabled) enabled]
-              [_ false])])])))
+  (match (json.object-get params "context")
+    [(JsonMissing) false]
+    [(JsonFound context)
+      (match (json.object-get context "includeDeclaration")
+        [(JsonMissing) false]
+        [(JsonFound include)
+          (match include
+            [(JsonBool enabled) enabled]
+            [_ false])])]))
 
 (define (lsp-reference-write-query-result!
   [id : json.Json]
@@ -14789,20 +13814,18 @@
 
 (define (lsp-reference-query-with-key!
   [id : json.Json]
-  [state : lsp_vector_families.LspServerState]
-  [stdlib-roots : lsp_svec.Vec]
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)]
   [canonical-key : (& canonical-key str)]
   [include-declaration : bool])
-  (:cold) : lsp_vector_families.LspServerState
+  (:cold) : lvf.LspServerState
   (let
     [query : LspWorkspaceSemanticQuery
       (lsp-workspace-semantic-query (& state) stdlib-roots canonical-key)]
     (if (= query.completeness 1)
       (let
-        [refreshed : lsp_vector_families.LspServerState
-          (lsp-server-state-refresh-semantic-cache
-            state
-            (lsp-global-shared-view stdlib-roots))]
+        [refreshed : lvf.LspServerState
+          (lsp-server-state-refresh-semantic-cache-ref state stdlib-roots)]
         [refreshed-query : LspWorkspaceSemanticQuery
           (lsp-workspace-semantic-query
             (& refreshed)
@@ -14821,10 +13844,10 @@
   [id : json.Json]
   [position : json.Json]
   [params : json.Json]
-  [state : lsp_vector_families.LspServerState]
-  [stdlib-roots : lsp_svec.Vec]
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)]
   [doc-index : i64])
-  (:cold) : lsp_vector_families.LspServerState
+  (:cold) : lvf.LspServerState
   (if (not
     (and
       (lsp-json-int-field-usable? (& position) "line")
@@ -14837,7 +13860,7 @@
       [character : i64 (lsp-json-int-field-default position "character" -1)]
       [doc-text : String
         (string.copy (& (array-ref state.documents.slots doc-index).text))]
-      (match (lsp-offset-at-position-checked doc-text line character)
+      (match (lsp-offset-at-position-checked (& doc-text) line character)
         [(Missing)
           (lsp-write-response id (lsp-json-array (json.list-empty)))
           state]
@@ -14861,10 +13884,10 @@
 (define (lsp-handle-references-with-params!
   [id : json.Json]
   [params : json.Json]
-  [state : lsp_vector_families.LspServerState]
-  [stdlib-roots : lsp_svec.Vec])
-  (:cold) : lsp_vector_families.LspServerState
-  (match (lsp-tl-request-uri (lsp-global-shared-view params))
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)])
+  (:cold) : lvf.LspServerState
+  (match (lsp-tl-request-uri params)
     [(Missing)
       (lsp-write-response id (lsp-json-array (json.list-empty)))
       state]
@@ -14875,65 +13898,54 @@
           (begin
             (lsp-write-response id (lsp-json-array (json.list-empty)))
             state)
-          (let
-            [position-key : String "position"]
-            (match (json.object-get
-              (lsp-global-shared-view params)
-              (& position-key))
-              [(JsonMissing)
-                (lsp-write-response id (lsp-json-array (json.list-empty)))
-                state]
-              [(JsonFound position)
-                (lsp-handle-references-position!
-                  id
-                  position
-                  params
-                  state
-                  stdlib-roots
-                  doc-index)]))))]))
+          (match (json.object-get-value-owned-ref (& params) "position")
+            [(JsonMissing)
+              (lsp-write-response id (lsp-json-array (json.list-empty)))
+              state]
+            [(JsonFound position)
+              (lsp-handle-references-position!
+                id
+                position
+                params
+                state
+                stdlib-roots
+                doc-index)])))]))
 
 ;; References may refresh the persistent unopened-source cache. Request-local
 ;; keys, facts, and JSON live in a scratch arena and are released after the
 ;; response has been framed, while a refreshed state keeps its own arena.
 (define (lsp-handle-references-message
   [message : json.Json]
-  [state : lsp_vector_families.LspServerState]
-  [stdlib-roots : lsp_svec.Vec])
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : LspHandleResult
-  (let
-    [id-key : String "id"]
-    (match (json.object-get (lsp-global-shared-view message) (& id-key))
-      [(JsonMissing) (Continue state)]
-      [(JsonFound id)
-        (let
-          [previous : i64 (arena.tl_arena_current)]
-          [scratch : i64 (arena.tl_arena_make)]
-          [_install : unit
-            (unsafe
-              (arena.tl_arena_set scratch))]
-          [params-key : String "params"]
-          [next : lsp_vector_families.LspServerState
-            (match (json.object-get message (& params-key))
-              [(JsonMissing)
-                (lsp-write-response id (lsp-json-array (json.list-empty)))
-                state]
-              [(JsonFound params)
-                (lsp-handle-references-with-params!
-                  id
-                  params
-                  state
-                  stdlib-roots)])]
+  (match (json.object-get-value-owned-ref (& message) "id")
+    [(JsonMissing) (Continue state)]
+    [(JsonFound id)
+      (let
+        [previous : i64 (arena.tl_arena_current)]
+        [scratch : i64 (arena.tl_arena_make)]
+        [_install : unit
           (unsafe
-            (arena.tl_arena_set previous))
-          (unsafe
-            (arena.tl_arena_destroy scratch))
-          (Continue next))])))
+            (arena.tl_arena_set scratch))]
+        [next : lvf.LspServerState
+          (match (json.object-get message "params")
+            [(JsonMissing)
+              (lsp-write-response id (lsp-json-array (json.list-empty)))
+              state]
+            [(JsonFound params)
+              (lsp-handle-references-with-params! id params state stdlib-roots)])]
+        (unsafe
+          (arena.tl_arena_set previous))
+        (unsafe
+          (arena.tl_arena_destroy scratch))
+        (Continue next))]))
 
 (define (lsp-rename-write-result!
   [method : String]
   [id : json.Json]
   [params : json.Json]
-  [state : (& state lsp_vector_families.LspServerState)]
+  [state : (& state lvf.LspServerState)]
   [query : (& query LspWorkspaceSemanticQuery)]
   [target : LspRenameTarget])
   (:cold) : unit
@@ -14954,18 +13966,14 @@
           [(string.eq new-name target.surface-name)
             (lsp-write-error id -32602 "newName is unchanged")]
           [else
-            (match (lsp-rename-module-move
-              state
-              query
-              (lsp-global-shared-view target)
-              (lsp-global-shared-view new-name))
+            (match (lsp-rename-module-move state query target new-name)
               [(Err message) (lsp-write-error id -32803 message)]
               [(Ok module-move)
                 (match (lsp-rename-validate-query
                   state
                   query
                   target
-                  (lsp-global-shared-view new-name)
+                  new-name
                   true)
                   [(Ok _)
                     (lsp-write-response
@@ -14983,10 +13991,10 @@
   [id : json.Json]
   [position : json.Json]
   [params : json.Json]
-  [state : lsp_vector_families.LspServerState]
-  [stdlib-roots : lsp_svec.Vec]
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)]
   [doc-index : i64])
-  (:cold) : lsp_vector_families.LspServerState
+  (:cold) : lvf.LspServerState
   (if (not
     (and
       (lsp-json-int-field-usable? (& position) "line")
@@ -15010,7 +14018,7 @@
               (lsp-json-int-field-default position "character" -1)]
             [doc-text : String
               (string.copy (& (array-ref state.documents.slots doc-index).text))]
-            (match (lsp-offset-at-position-checked doc-text line character)
+            (match (lsp-offset-at-position-checked (& doc-text) line character)
               [(Missing)
                 (lsp-write-response id JsonNull)
                 state]
@@ -15030,10 +14038,10 @@
                           target.canonical-key)]
                       (if (= query.completeness 1)
                         (let
-                          [refreshed : lsp_vector_families.LspServerState
-                            (lsp-server-state-refresh-semantic-cache
+                          [refreshed : lvf.LspServerState
+                            (lsp-server-state-refresh-semantic-cache-ref
                               state
-                              (lsp-global-shared-view stdlib-roots))]
+                              stdlib-roots)]
                           [refreshed-query : LspWorkspaceSemanticQuery
                             (lsp-workspace-semantic-query
                               (& refreshed)
@@ -15067,10 +14075,10 @@
   [method : String]
   [id : json.Json]
   [params : json.Json]
-  [state : lsp_vector_families.LspServerState]
-  [stdlib-roots : lsp_svec.Vec])
-  (:cold) : lsp_vector_families.LspServerState
-  (match (lsp-tl-request-uri (lsp-global-shared-view params))
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)])
+  (:cold) : lvf.LspServerState
+  (match (lsp-tl-request-uri params)
     [(Missing)
       (lsp-write-error id -32602 "Rename requires textDocument.uri")
       state]
@@ -15081,59 +14089,52 @@
           (begin
             (lsp-write-response id JsonNull)
             state)
-          (let
-            [position-key : String "position"]
-            (match (json.object-get
-              (lsp-global-shared-view params)
-              (& position-key))
-              [(JsonMissing)
-                (lsp-write-error id -32602 "Rename requires position")
-                state]
-              [(JsonFound position)
-                (lsp-handle-rename-position!
-                  method
-                  id
-                  position
-                  params
-                  state
-                  stdlib-roots
-                  doc-index)]))))]))
+          (match (json.object-get-value-owned-ref (& params) "position")
+            [(JsonMissing)
+              (lsp-write-error id -32602 "Rename requires position")
+              state]
+            [(JsonFound position)
+              (lsp-handle-rename-position!
+                method
+                id
+                position
+                params
+                state
+                stdlib-roots
+                doc-index)])))]))
 
 (define (lsp-handle-rename-message
   [method : String]
   [message : json.Json]
-  [state : lsp_vector_families.LspServerState]
-  [stdlib-roots : lsp_svec.Vec])
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : LspHandleResult
-  (let
-    [id-key : String "id"]
-    (match (json.object-get (lsp-global-shared-view message) (& id-key))
-      [(JsonMissing) (Continue state)]
-      [(JsonFound id)
-        (let
-          [previous : i64 (arena.tl_arena_current)]
-          [scratch : i64 (arena.tl_arena_make)]
-          [_install : unit
-            (unsafe
-              (arena.tl_arena_set scratch))]
-          [params-key : String "params"]
-          [next : lsp_vector_families.LspServerState
-            (match (json.object-get message (& params-key))
-              [(JsonMissing)
-                (lsp-write-error id -32602 "Rename requires params")
-                state]
-              [(JsonFound params)
-                (lsp-handle-rename-with-params!
-                  method
-                  id
-                  params
-                  state
-                  stdlib-roots)])]
+  (match (json.object-get-value-owned-ref (& message) "id")
+    [(JsonMissing) (Continue state)]
+    [(JsonFound id)
+      (let
+        [previous : i64 (arena.tl_arena_current)]
+        [scratch : i64 (arena.tl_arena_make)]
+        [_install : unit
           (unsafe
-            (arena.tl_arena_set previous))
-          (unsafe
-            (arena.tl_arena_destroy scratch))
-          (Continue next))])))
+            (arena.tl_arena_set scratch))]
+        [next : lvf.LspServerState
+          (match (json.object-get message "params")
+            [(JsonMissing)
+              (lsp-write-error id -32602 "Rename requires params")
+              state]
+            [(JsonFound params)
+              (lsp-handle-rename-with-params!
+                method
+                id
+                params
+                state
+                stdlib-roots)])]
+        (unsafe
+          (arena.tl_arena_set previous))
+        (unsafe
+          (arena.tl_arena_destroy scratch))
+        (Continue next))]))
 
 ;; Workspace queries are read-only and run in a request-local arena. Repeated
 ;; searches therefore retain neither candidate arrays nor JSON result graphs,
@@ -15141,52 +14142,44 @@
 (define (lsp-handle-workspace-query-message
   [method : String]
   [message : json.Json]
-  [state : lsp_vector_families.LspServerState])
+  [state : lvf.LspServerState])
   (:cold) : LspHandleResult
-  (let
-    [id-key : String "id"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view message)
-      (& id-key))
-      [(JsonMissing) (Continue state)]
-      [(JsonFound id)
-        (let
-          [previous : i64 (arena.tl_arena_current)]
-          [scratch : i64 (arena.tl_arena_make)]
-          [_install : unit
-            (unsafe
-              (arena.tl_arena_set scratch))]
-          [params-key : String "params"]
-          (match (json.object-get message (& params-key))
-            [(JsonMissing)
-              (if (string.eq method "workspace/symbol")
-                (lsp-write-error
-                  id
-                  -32602
-                  "workspace/symbol requires a string query")
-                (lsp-write-error id -32600 "Missing params"))]
-            [(JsonFound params)
-              (if (string.eq method "workspace/symbol")
-                (lsp-handle-workspace-symbol-with-params! id params (& state))
-                (lsp-handle-project-search-with-params! id params (& state)))])
+  (match (json.object-get-value-owned-ref (& message) "id")
+    [(JsonMissing) (Continue state)]
+    [(JsonFound id)
+      (let
+        [previous : i64 (arena.tl_arena_current)]
+        [scratch : i64 (arena.tl_arena_make)]
+        [_install : unit
           (unsafe
-            (arena.tl_arena_set previous)
-            (arena.tl_arena_destroy scratch))
-          (Continue state))])))
+            (arena.tl_arena_set scratch))]
+        (match (json.object-get message "params")
+          [(JsonMissing)
+            (if (string.eq method "workspace/symbol")
+              (lsp-write-error
+                id
+                -32602
+                "workspace/symbol requires a string query")
+              (lsp-write-error id -32600 "Missing params"))]
+          [(JsonFound params)
+            (if (string.eq method "workspace/symbol")
+              (lsp-handle-workspace-symbol-with-params! id params (& state))
+              (lsp-handle-project-search-with-params! id params (& state)))])
+        (unsafe
+          (arena.tl_arena_set previous)
+          (arena.tl_arena_destroy scratch))
+        (Continue state))]))
 
 ;; Build tokens and outlines in request scratch. A document retains only its
 ;; serialized outline so warm requests skip lexing and semantic record visits.
 (define (lsp-handle-document-index-message
   [method : (& str)]
   [message : json.Json]
-  [state : lsp_vector_families.LspServerState])
+  [state : lvf.LspServerState])
   (:cold) : LspHandleResult
   (let
     [state state]
-    [id-key : String "id"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view message)
-      (& id-key))
+    (match (json.object-get-value-owned-ref (& message) "id")
       [(JsonMissing) (Continue state)]
       [(JsonFound id)
         (let
@@ -15195,8 +14188,7 @@
           [_install : unit
             (unsafe
               (arena.tl_arena_set scratch))]
-          [params-key : String "params"]
-          (match (json.object-get message (& params-key))
+          (match (json.object-get message "params")
             [(JsonMissing) (lsp-write-response id JsonNull)]
             [(JsonFound params)
               (if (string.eq method "textDocument/documentSymbol")
@@ -15218,65 +14210,56 @@
 
 (define (lsp-invalid-request-id [message : (& message json.Json)])
   (:cold) : json.Json
-  (let
-    [key : String "id"]
-    (match (lsp-json-field-ref message (& key))
-      [(Found id)
-        (if (lsp-json-rpc-id? id)
-          (json.clone-json id)
-          JsonNull)]
-      [(Missing) JsonNull])))
+  (match (lsp-json-field-ref message "id")
+    [(Found id)
+      (if (lsp-json-rpc-id? id)
+        (json.clone-json id)
+        JsonNull)]
+    [(Missing) JsonNull]))
 
 (define (lsp-json-rpc-error? [value : (& value json.Json)])
   (:cold) : bool
-  (let
-    [code-key : String "code"]
-    [message-key : String "message"]
-    (match (lsp-json-field-ref value (& code-key))
-      [(Found code)
-        (match code
-          [(JsonNumber text)
-            (if (json.number-integer-text? text)
-              (match (lsp-json-field-ref value (& message-key))
-                [(Found message)
-                  (match message
-                    [(JsonString _) true]
-                    [_ false])]
-                [(Missing) false])
-              false)]
-          [_ false])]
-      [(Missing) false])))
+  (match (lsp-json-field-ref value "code")
+    [(Found code)
+      (match code
+        [(JsonNumber text)
+          (if (json.number-integer-text? text)
+            (match (lsp-json-field-ref value "message")
+              [(Found message)
+                (match message
+                  [(JsonString _) true]
+                  [_ false])]
+              [(Missing) false])
+            false)]
+        [_ false])]
+    [(Missing) false]))
 
 ;; Only a valid request may dispatch. Valid client responses are ignored; a
 ;; missing method alone cannot distinguish a response from an invalid request.
 (define (lsp-message-envelope [message : (& message json.Json)])
   (:cold) : LspMessageEnvelope
   (let
-    [version-key : String "jsonrpc"]
-    [method-key : String "method"]
-    [id-key : String "id"]
-    [result-key : String "result"]
     [error-key : String "error"]
-    (match (lsp-json-field-ref message (& version-key))
+    (match (lsp-json-field-ref message "jsonrpc")
       [(Found version)
         (match version
           [(JsonString text)
             (when (not (string.eq text "2.0")) (return Invalid))]
           [_ (return Invalid)])]
       [(Missing) (return Invalid)])
-    (match (lsp-json-field-ref message (& id-key))
+    (match (lsp-json-field-ref message "id")
       [(Found id) (when (not (lsp-json-rpc-id? id)) (return Invalid))]
       [(Missing) unit])
-    (match (lsp-json-field-ref message (& method-key))
+    (match (lsp-json-field-ref message "method")
       [(Found method)
         (match method
           [(JsonString _) (return Request)]
           [_ (return Invalid)])]
       [(Missing) unit])
-    (match (lsp-json-field-ref message (& id-key))
+    (match (lsp-json-field-ref message "id")
       [(Missing) (return Invalid)]
       [(Found _) unit])
-    (match (lsp-json-field-ref message (& result-key))
+    (match (lsp-json-field-ref message "result")
       [(Found _)
         (match (lsp-json-field-ref message (& error-key))
           [(Missing) Response]
@@ -15300,27 +14283,24 @@
 
 (define (lsp-params-position-error [params : (& params json.Json)])
   (:cold) : LspJsonText
-  (let
-    [key : String "position"]
-    (match (lsp-json-field-ref params (& key))
-      [(Missing) (Ok "Missing position parameter")]
-      [(Found position)
-        (if (and
-          (lsp-json-int-field-usable? position "line")
-          (lsp-json-int-field-usable? position "character"))
-          Missing
-          (Ok "Invalid position parameter"))])))
+  (match (lsp-json-field-ref params "position")
+    [(Missing) (Ok "Missing position parameter")]
+    [(Found position)
+      (if (and
+        (lsp-json-int-field-usable? position "line")
+        (lsp-json-int-field-usable? position "character"))
+        Missing
+        (Ok "Invalid position parameter"))]))
 
 (define (lsp-params-selector-error
   [method : (& method str)]
   [params : (& params json.Json)])
   (:cold) : LspJsonText
   (let
-    [path-key : String "path"]
     [name-key : String "name"]
     (when
       (or (string.eq method "tl/replace") (string.eq method "tl/replaceBody"))
-      (match (lsp-json-field-ref params (& path-key))
+      (match (lsp-json-field-ref params "path")
         [(Found _)
           (return
             (match (lsp-json-path-field params)
@@ -15384,32 +14364,27 @@
         [direct-uri : bool false]
         (when
           (string.eq method "tl/check")
-          (let
-            [key : String "uri"]
-            (match (lsp-json-field-ref params (& key))
-              [(Found _)
-                (unless
-                  (lsp-params-string? params "uri")
-                  (return (Ok "Invalid uri parameter")))
-                (set! direct-uri true)]
-              [(Missing) unit])))
+          (match (lsp-json-field-ref params "uri")
+            [(Found _)
+              (unless
+                (lsp-params-string? params "uri")
+                (return (Ok "Invalid uri parameter")))
+              (set! direct-uri true)]
+            [(Missing) unit]))
         (unless
           direct-uri
-          (let
-            [key : String "textDocument"]
-            (match (lsp-json-field-ref params (& key))
-              [(Found text-document)
-                (unless
-                  (lsp-params-string? text-document "uri")
-                  (return
-                    (Ok "Missing or invalid uri in textDocument parameter")))
-                (when
-                  (and
-                    (string.eq method "textDocument/didOpen")
-                    (not (lsp-params-string? text-document "text")))
-                  (return
-                    (Ok "Missing or invalid text in textDocument parameter")))]
-              [(Missing) (return (Ok "Missing uri in textDocument parameter"))])))))
+          (match (lsp-json-field-ref params "textDocument")
+            [(Found text-document)
+              (unless
+                (lsp-params-string? text-document "uri")
+                (return (Ok "Missing or invalid uri in textDocument parameter")))
+              (when
+                (and
+                  (string.eq method "textDocument/didOpen")
+                  (not (lsp-params-string? text-document "text")))
+                (return
+                  (Ok "Missing or invalid text in textDocument parameter")))]
+            [(Missing) (return (Ok "Missing uri in textDocument parameter"))]))))
     (when
       position
       (match (lsp-params-position-error params)
@@ -15441,7 +14416,10 @@
           (Ok
             (if (string.eq method "workspace/symbol")
               "workspace/symbol requires a string query"
-              (lsp-str3 "Missing or invalid " required " parameter"))))))
+              (string.concat3-borrowed
+                "Missing or invalid "
+                required
+                " parameter"))))))
     (when
       (string.eq method "tl/replacePattern")
       (unless
@@ -15454,27 +14432,23 @@
         (return (Ok "Missing or invalid newText parameter"))))
     (when
       (string.eq method "tl/move")
-      (let
-        [key : String "destination"]
-        (match (lsp-json-field-ref params (& key))
-          [(Found _)
-            (unless
-              (lsp-params-string? params "destination")
-              (return (Ok "destination must be a string")))]
-          [(Missing)
-            (unless
-              (lsp-params-string? params "direction")
-              (return (Ok "Missing direction or destination parameter")))])))
+      (match (lsp-json-field-ref params "destination")
+        [(Found _)
+          (unless
+            (lsp-params-string? params "destination")
+            (return (Ok "destination must be a string")))]
+        [(Missing)
+          (unless
+            (lsp-params-string? params "direction")
+            (return (Ok "Missing direction or destination parameter")))]))
     (when
       (string.eq method "tl/batch")
-      (let
-        [key : String "operations"]
-        (match (lsp-json-field-ref params (& key))
-          [(Found operations)
-            (match operations
-              [(JsonArray _) unit]
-              [_ (return (Ok "operations must be an array"))])]
-          [(Missing) (return (Ok "Missing operations parameter"))])))
+      (match (lsp-json-field-ref params "operations")
+        [(Found operations)
+          (match operations
+            [(JsonArray _) unit]
+            [_ (return (Ok "operations must be an array"))])]
+        [(Missing) (return (Ok "Missing operations parameter"))]))
     (if (or
       (string.eq method "tl/replace")
       (string.eq method "tl/replaceBody")
@@ -15490,22 +14464,20 @@
   [method : (& method str)]
   [message : (& message json.Json)])
   (:cold) : LspJsonText
-  (let
-    [key : String "params"]
-    (match (lsp-json-field-ref message (& key))
-      [(Found params) (lsp-method-params-error method params)]
-      [(Missing)
-        (let
-          [absent : json.Json JsonNull]
-          (lsp-method-params-error method (& absent)))])))
+  (match (lsp-json-field-ref message "params")
+    [(Found params) (lsp-method-params-error method params)]
+    [(Missing)
+      (let
+        [absent : json.Json JsonNull]
+        (lsp-method-params-error method (& absent)))]))
 
 ;; Production state dispatch. All long-lived data crosses the loop through the
 ;; explicit aggregate; document providers never receive mutable workspace
 ;; vectors.
 (define (lsp-handle-message
   [message : json.Json]
-  [state : lsp_vector_families.LspServerState]
-  [stdlib-roots : lsp_svec.Vec]
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)]
   [job-state : tc.TcJobState])
   (:cold) : LspHandleResult
   (match (lsp-message-envelope (& message))
@@ -15530,17 +14502,12 @@
           (match (lsp-message-params-error (& method) (& message))
             [(Missing) false]
             [(Ok error-message)
-              (let
-                [id-key : String "id"]
-                (match (lsp-json-field-ref (& message) (& id-key))
-                  [(Found id)
-                    (unsafe
-                      ;; unsafe: stdout text lives in the arena of the global lsp-frame-memory-state.owner handle
-                      (lsp-write-error
-                        (json.clone-json id)
-                        -32602
-                        error-message))]
-                  [(Missing) unit]))
+              (match (lsp-json-field-ref (& message) "id")
+                [(Found id)
+                  (unsafe
+                    ;; unsafe: stdout text lives in the arena of the global lsp-frame-memory-state.owner handle
+                    (lsp-write-error (json.clone-json id) -32602 error-message))]
+                [(Missing) unit])
               true]))
         (return (Continue state)))
       (cond
@@ -15585,7 +14552,7 @@
               (match (lsp-resolve-uri-compiler-config
                 (& state.workspace)
                 (& uri)
-                (& stdlib-roots))
+                stdlib-roots)
                 [(Err error)
                   (match (lsp-json-field-ref (& message) "id")
                     [(Found id)
@@ -15724,49 +14691,41 @@
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : LspDocumentHandleResult
-  (let
-    [id-key : String "id"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view message)
-      (& id-key))
-      [(JsonFound id)
-        (let
-          [params-key : String "params"]
-          (match (json.object-get
-            (owned_view.compiler-owned-shared-view message)
-            (& params-key))
-            [(JsonFound params)
-              (lsp-handle-tool-with-params!
-                method
-                message
-                id
-                params
-                docs
-                stdlib-roots
-                job-state
-                cfgs
-                project)]
-            [(JsonMissing)
-              (lsp-handle-tool-missing-params! method message id)
-              (Continue docs)]))]
-      [(JsonMissing)
-        (if (not (lsp-known-tool-method? method))
-          (lsp-maybe-write-method-not-found message)
-          unit)
-        (Continue docs)])))
+  (match (json.object-get-value-owned-ref (& message) "id")
+    [(JsonFound id)
+      (match (json.object-get-value-owned-ref (& message) "params")
+        [(JsonFound params)
+          (lsp-handle-tool-with-params!
+            method
+            message
+            id
+            params
+            docs
+            stdlib-roots
+            job-state
+            cfgs
+            project)]
+        [(JsonMissing)
+          (lsp-handle-tool-missing-params! method message id)
+          (Continue docs)])]
+    [(JsonMissing)
+      (when
+        (not (lsp-known-tool-method? method))
+        (lsp-maybe-write-method-not-found message))
+      (Continue docs)]))
 
 (define (lsp-frame-session-cache-enable!)
   (:cold) : unit
   (compiler_load.compiler-load-session-cache-enable!))
 
 (define (lsp-frame-run-with-config
-  [stdlib-roots : lsp_svec.Vec]
+  [stdlib-roots : (& lsp_svec.Vec)]
   [prefix-cache-stats : bool])
   (:cold) : i64
   (let
     [done : bool false]
     [status : i64 0]
-    [state : lsp_vector_families.LspServerState (lsp-server-state-new)]
+    [state : lvf.LspServerState (lsp-server-state-new)]
     [job-state : tc.TcJobState (tc.tc-job-state-new)]
     (set! lsp-hierarchical-symbols false)
     (lsp-position-encoding-use-utf16!)
@@ -15781,7 +14740,7 @@
                 (match (lsp-handle-message
                   message
                   (owned_view.compiler-owned-shared-view state)
-                  (owned_view.compiler-owned-shared-view stdlib-roots)
+                  stdlib-roots
                   job-state)
                   [(Continue next-state) (set! state next-state)]
                   [(Exit next-state)
@@ -15790,14 +14749,11 @@
               [(ErrJson message) (lsp-write-parse-error message)]))]
         [(Eof) (set! done true)]
         [(Err message)
-          (lsp-write-parse-error
-            (owned_view.compiler-owned-shared-view message))
+          (lsp-write-parse-error message)
           (lsp-frame-stderr-write message)
           (set! status 1)
           (set! done true)]))
-    (if prefix-cache-stats
-      (tc.tc-prefix-snapshot-cache-print-stats "lsp")
-      unit)
+    (when prefix-cache-stats (tc.tc-prefix-snapshot-cache-print-stats "lsp"))
     (tc.tc-inlay-hints-reset-for-state! (tc.tc-job-state-inlay-hints job-state))
     (lsp-server-state-destroy! state)
     status))
@@ -15824,6 +14780,13 @@
 (define (lsp-frame-run-transcript
   [input : (& input str)]
   [stdlib-roots : lsp_svec.Vec]
+  [prefix-cache-stats : bool])
+  (:cold) : LspTranscriptResult
+  (lsp-frame-run-transcript-ref input (& stdlib-roots) prefix-cache-stats))
+
+(define (lsp-frame-run-transcript-ref
+  [input : (& input str)]
+  [stdlib-roots : (& lsp_svec.Vec)]
   [prefix-cache-stats : bool])
   (:cold) : LspTranscriptResult
   (let
@@ -15897,11 +14860,11 @@
         (lsp-transcript-batch-tab text (+ tab4 1) end)
         end)]
     [line-label : String
-      (str_cat.str-cat
+      (cat.str-cat
         "lsp: invalid transcript batch manifest line "
         (string.int->string line-number))]
     (if (or (= tab1 end) (= tab2 end) (= tab3 end) (= tab4 end) (< extra end))
-      (Err (str_cat.str-cat line-label ": expected five tab-separated fields"))
+      (Err (cat.str-cat line-label ": expected five tab-separated fields"))
       (let
         [case-id : String (lsp-transcript-batch-field text start tab1)]
         [input-path : String (lsp-transcript-batch-field text (+ tab1 1) tab2)]
@@ -15914,7 +14877,7 @@
           (= (string.string-length stdout-path) 0)
           (= (string.string-length stderr-path) 0)
           (= (string.string-length status-path) 0))
-          (Err (str_cat.str-cat line-label ": fields must be non-empty"))
+          (Err (cat.str-cat line-label ": fields must be non-empty"))
           (Ok
             (LspTranscriptBatchEntry
               case-id
@@ -15931,9 +14894,7 @@
     [i : i64 0]
     [seen : bool false]
     (while (and (< i (lsp_svec.len (& ids))) (not seen))
-      (if (string.eq (lsp_svec.get (& ids) i "") case-id)
-        (set! seen true)
-        unit)
+      (when (string.eq (lsp_svec.get (& ids) i "") case-id) (set! seen true))
       (+= i 1))
     seen))
 
@@ -15949,9 +14910,9 @@
     [ids : lsp_svec.Vec (lsp_svec.new)]
     [result-paths : lsp_svec.Vec (lsp_svec.new)]
     [error : String ""]
-    (if (not (string.eq first lsp-transcript-batch-header))
-      (set! error "lsp: invalid transcript batch manifest header")
-      unit)
+    (when
+      (not (string.eq first lsp-transcript-batch-header))
+      (set! error "lsp: invalid transcript batch manifest header"))
     (while (and (= (string.string-length error) 0) (< cursor n))
       (let
         [line-end : i64 (source_text.line-end text cursor)]
@@ -15959,7 +14920,7 @@
         (if (= cursor line-end)
           (set!
             error
-            (str_cat.str-cat
+            (cat.str-cat
               "lsp: invalid transcript batch manifest empty line "
               (string.int->string line-number)))
           (match (lsp-transcript-batch-parse-entry
@@ -15978,7 +14939,7 @@
                   [(lsp-transcript-batch-id-seen? ids case-id)
                     (set!
                       error
-                      (str_cat.str-cat
+                      (cat.str-cat
                         "lsp: duplicate transcript batch case id: "
                         case-id))]
                   [(or
@@ -15990,15 +14951,13 @@
                       (string.eq stderr-path status-path))
                     (set!
                       error
-                      (str_cat.str-cat
+                      (cat.str-cat
                         "lsp: duplicate transcript batch result path in case: "
                         case-id))]
-                  [(not
-                      (io.file-exists?
-                        (owned_view.compiler-owned-shared-view entry.input-path)))
+                  [(not (io.file-exists? (string.copy (& entry.input-path))))
                     (set!
                       error
-                      (str_cat.str-cat
+                      (cat.str-cat
                         "lsp: transcript batch input does not exist: "
                         entry.input-path))]
                   [else
@@ -16042,18 +15001,21 @@
               [input : String
                 (byte_buf.to-string (io.read-file entry.input-path))]
               [result : LspTranscriptResult
-                (lsp-frame-run-transcript
+                (lsp-frame-run-transcript-ref
                   (& input)
-                  (owned_view.compiler-owned-shared-view stdlib-roots)
+                  stdlib-roots
                   prefix-cache-stats)]
               (lsp-write-file-text entry.stdout-path result.stdout)
               (lsp-write-file-text entry.stderr-path result.stderr)
               (lsp-write-file-text
                 entry.status-path
-                (str_cat.str-cat (string.int->string result.status) "\n"))
+                (cat.str-cat (string.int->string result.status) "\n"))
               (io.print-format
                 "{}"
-                (lsp-str3 "lsp-transcript-batch-result\t" entry.case-id "\n")))])
+                (string.concat3-borrowed
+                  "lsp-transcript-batch-result\t"
+                  entry.case-id
+                  "\n")))])
         (set! cursor next)
         (+= line-number 1)))
     status))
@@ -16063,11 +15025,10 @@
   [stdlib-roots : lsp_svec.Vec]
   [prefix-cache-stats : bool])
   (:cold) : i64
-  (if (not
-    (io.file-exists? (owned_view.compiler-owned-shared-view manifest-path)))
+  (if (not (io.file-exists? (string.copy (& manifest-path))))
     (begin
       (io.print-error
-        (str_cat.str-cat
+        (cat.str-cat
           "lsp: transcript batch manifest does not exist: "
           manifest-path))
       (io.print-error "\n")
@@ -16128,7 +15089,7 @@
 (define (lsp-replace-pattern-words
   [text : String]
   [old : (& old str)]
-  [new : String])
+  [new : (& str)])
   (:cold) : String
   (let
     [n : i64 (string.string-length text)]
@@ -16143,18 +15104,13 @@
           (>= (+ i old-len) n)
           (not (lsp-ident-char? (string.string-ref text (+ i old-len))))))
         (begin
-          (set!
-            result
-            (str_cat.str-cat
-              result
-              (owned_view.compiler-owned-shared-view new)
-              ""))
+          (set! result (cat.str-cat result (string.copy new) ""))
           (+= i old-len))
         (begin
-          (set! result (str_cat.str-cat result (string.substring text i 1) ""))
+          (set! result (cat.str-cat result (string.substring text i 1) ""))
           (+= i 1))))
     (while (< i n)
-      (set! result (str_cat.str-cat result (string.substring text i 1) ""))
+      (set! result (cat.str-cat result (string.substring text i 1) ""))
       (+= i 1))
     result))
 
@@ -16172,11 +15128,7 @@
     [err : String ""]
     (while (and (< i n) (not found))
       (let
-        [entry : lsp_vector_families.LspDeclEntry
-          (lsp_vector_families.lsp-decl-vec-get
-            (& decls)
-            i
-            (lsp-decl-entry-fallback))]
+        [entry (lvf.lsp-decl-vec-ref decls i)]
         (if (string.eq entry.name name)
           (begin
             (set! found true)
@@ -16215,33 +15167,29 @@
                         (lsp-line-col-at-offset text body-start-off)]
                       [body-end-lc : LspLineCol
                         (lsp-line-col-at-offset text body-end-off)]
-                      (if (not
-                        (lsp-text-is-valid-forms
-                          (owned_view.compiler-owned-shared-view new-body)))
+                      (if (not (lsp-text-is-valid-forms new-body))
                         (begin
                           (set!
                             err
-                            (lsp-str2
+                            (string.concat3-borrowed
                               "newBody is not a valid form: "
-                              (lsp-validate-forms-error
-                                (owned_view.compiler-owned-shared-view new-body))))
+                              (lsp-validate-forms-error new-body)
+                              ""))
                           (set! result ""))
                         (set!
                           result
                           (lsp-edit-at-pos
-                            (owned_view.compiler-owned-shared-view text)
+                            text
                             body-start-lc.line
                             body-start-lc.col
                             body-end-lc.line
                             body-end-lc.col
-                            (owned_view.compiler-owned-shared-view new-body)))))
+                            new-body))))
                     (set!
                       err
                       "replaceBody only supported for function/macro definitions with parameter lists")))
                 (set! err "replaceBody only supported for define and defmacro"))))
-          (begin
-            (+= i 1)
-            unit))))
+          (+= i 1))))
     (unless found (return (Err "Declaration not found")))
     (unless (string.eq err "") (return (Err err)))
     (when (string.eq result "") (return (Err "replaceBody: unknown error")))
@@ -16264,11 +15212,7 @@
       [err : String ""]
       (while (and (< i n) (not found))
         (let
-          [entry : lsp_vector_families.LspDeclEntry
-            (lsp_vector_families.lsp-decl-vec-get
-              (& decls)
-              i
-              (lsp-decl-entry-fallback))]
+          [entry (lvf.lsp-decl-vec-ref decls i)]
           (if (string.eq entry.name name)
             (begin
               (set! found true)
@@ -16316,22 +15260,20 @@
                           (lsp-replace-pattern-words
                             body-text
                             old-pattern
-                            (owned_view.compiler-owned-shared-view new-pattern))]
-                        (if (not
-                          (lsp-text-is-valid-forms
-                            (owned_view.compiler-owned-shared-view
-                              replaced-body)))
+                            new-pattern)]
+                        (if (not (lsp-text-is-valid-forms replaced-body))
                           (begin
                             (set!
                               err
-                              (lsp-str2
+                              (string.concat3-borrowed
                                 "newPattern produces an invalid form in body: "
-                                (lsp-validate-forms-error replaced-body)))
+                                (lsp-validate-forms-error replaced-body)
+                                ""))
                             (set! result ""))
                           (set!
                             result
                             (lsp-edit-at-pos
-                              (owned_view.compiler-owned-shared-view text)
+                              text
                               body-start-lc.line
                               body-start-lc.col
                               body-end-lc.line
@@ -16343,9 +15285,7 @@
                   (set!
                     err
                     "replacePattern only supported for define and defmacro"))))
-            (begin
-              (+= i 1)
-              unit))))
+            (+= i 1))))
       (unless found (return (Err "Declaration not found")))
       (unless (string.eq err "") (return (Err err)))
       (when
@@ -16359,12 +15299,12 @@
   [new-text : String]
   [decls : lsp_decl_vec.Vec])
   (:cold) : LspEditResult
-  (if (not
-    (lsp-text-is-valid-forms (owned_view.compiler-owned-shared-view new-text)))
+  (if (not (lsp-text-is-valid-forms new-text))
     (Err
-      (lsp-str2
+      (string.concat3-borrowed
         "newText is not valid form(s): "
-        (lsp-validate-forms-error new-text)))
+        (lsp-validate-forms-error new-text)
+        ""))
     (let
       [i : i64 0]
       [n : i64 (lsp_decl_vec.len (& decls))]
@@ -16372,27 +15312,20 @@
       [result : String ""]
       (while (and (< i n) (not found))
         (let
-          [entry : lsp_vector_families.LspDeclEntry
-            (lsp_vector_families.lsp-decl-vec-get
-              (& decls)
-              i
-              (lsp-decl-entry-fallback))]
+          [entry (lvf.lsp-decl-vec-ref decls i)]
           (if (string.eq entry.name name)
             (begin
               (set!
                 result
                 (lsp-edit-at-pos
-                  (owned_view.compiler-owned-shared-view text)
+                  text
                   entry.form-start-line
                   entry.form-start-col
                   entry.form-end-line
                   entry.form-end-col
-                  (owned_view.compiler-owned-shared-view new-text)))
-              (set! found true)
-              unit)
-            (begin
-              (+= i 1)
-              unit))))
+                  new-text))
+              (set! found true))
+            (+= i 1))))
       (if found
         (Ok result)
         (Err "Declaration not found")))))
@@ -16430,13 +15363,12 @@
             (Err "oldText occurs more than once in document")
             (let
               [replaced : String (string.replace text old-text new-text)]
-              (if (not
-                (lsp-text-is-valid-forms
-                  (owned_view.compiler-owned-shared-view replaced)))
+              (if (not (lsp-text-is-valid-forms replaced))
                 (Err
-                  (lsp-str2
+                  (string.concat3-borrowed
                     "Patch produces invalid form(s): "
-                    (lsp-validate-forms-error replaced)))
+                    (lsp-validate-forms-error replaced)
+                    ""))
                 (Ok replaced)))))))))
 
 ;; tl/patch - Handler for find-and-replace patch
@@ -16445,8 +15377,8 @@
   [params : json.Json]
   [docs : lsp_document_vec.Vec])
   (:cold) : LspDocumentHandleResult
-  (match (lsp-get-document
-    (owned_view.compiler-owned-shared-view params)
+  (match (lsp-get-document-ref
+    params
     (owned_view.compiler-owned-shared-view docs))
     [(Found path text _)
       (match (lsp-json-string-field params "oldText")
@@ -16456,23 +15388,17 @@
               (match (lsp-patch-text text old-text new-text)
                 [(Ok replaced)
                   (lsp-write-structural-edit-success id params docs replaced)]
-                [(Err message)
-                  (lsp-write-error id -32600 message)
-                  (Continue docs)])]
+                [(Err message) (lsp-document-request-error id message docs)])]
             [(Missing)
-              (lsp-write-error id -32600 "Missing newText parameter")
-              (Continue docs)])]
+              (lsp-document-request-error id "Missing newText parameter" docs)])]
         [(Missing)
-          (lsp-write-error id -32600 "Missing oldText parameter")
-          (Continue docs)])]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+          (lsp-document-request-error id "Missing oldText parameter" docs)])]
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 ;; Position-based editing helpers
 ;; Find start index of innermost form containing offset. Returns -1 if not found.
 ;; Uses string.string-ref on literal parens since char literals for parens confuse the parser.
-(define (lsp-find-form-at-offset [text : String] [offset : i64])
+(define (lsp-find-form-at-offset [text : (& str)] [offset : i64])
   (:cold) : i64
   (if (or (< offset 0) (>= offset (string.string-length text)))
     -1
@@ -16485,16 +15411,16 @@
           [c : char (string.string-ref text i)]
           (if (= c (string.string-ref ")" 0))
             (+= depth 1)
-            (if (= c (string.string-ref "(" 0))
+            (when
+              (= c (string.string-ref "(" 0))
               (if (= depth 0)
                 (set! result i)
-                (-= depth 1))
-              unit))
+                (-= depth 1))))
           (-= i 1)))
       result)))
 
 ;; Find end index (exclusive) of form starting at start. Returns -1 if unterminated.
-(define (lsp-find-form-end-at-offset [text : String] [start : i64])
+(define (lsp-find-form-end-at-offset [text : (& str)] [start : i64])
   (:cold) : i64
   (let
     [n : i64 (string.string-length text)]
@@ -16515,9 +15441,7 @@
               (when
                 (= c (string.string-ref ")" 0))
                 (-= depth 1)
-                (if (= depth 0)
-                  (set! result (+ i 1))
-                  unit)))
+                (when (= depth 0) (set! result (+ i 1)))))
             (+= i 1)))
         result))))
 
@@ -16535,11 +15459,7 @@
     (if (= idx -1)
       (Err "No form found at position")
       (let
-        [entry : lsp_vector_families.LspDeclEntry
-          (lsp_vector_families.lsp-decl-vec-get
-            (& decls)
-            idx
-            (lsp-decl-entry-fallback))]
+        [entry (lvf.lsp-decl-vec-ref decls idx)]
         [start : i64 (lsp-offset-from-entry-start text entry)]
         [end : i64 (lsp-offset-from-entry-end text entry)]
         (if (or (< start 0) (<= end start) (> end (string.string-length text)))
@@ -16549,18 +15469,16 @@
 (define (lsp-replace-form-at-position-from-params-with-decls
   [text : String]
   [decls : lsp_decl_vec.Vec]
-  [params : json.Json]
+  [params : (& json.Json)]
   [new-text : String])
   (:cold) : LspEditResult
-  (let
-    [pos-key : String "position"]
-    (match (json.object-get params (& pos-key))
-      [(JsonFound position)
-        (let
-          [line : i64 (lsp-json-int-field-default position "line" 0)]
-          [col : i64 (lsp-json-int-field-default position "character" 0)]
-          (lsp-replace-form-at-position-with-decls text decls line col new-text))]
-      [(JsonMissing) (Err "Missing name or position parameter")])))
+  (match (json.object-get-value-owned-ref params "position")
+    [(JsonFound position)
+      (let
+        [line : i64 (lsp-json-int-field-default position "line" 0)]
+        [col : i64 (lsp-json-int-field-default position "character" 0)]
+        (lsp-replace-form-at-position-with-decls text decls line col new-text))]
+    [(JsonMissing) (Err "Missing name or position parameter")]))
 
 ;; tl/replace - Replace a top-level declaration by name, with position fallback
 (define (lsp-handle-tl-structural-replace-at
@@ -16584,15 +15502,13 @@
                     path-items
                     new-text
                     decls))]
-              [(Err message)
-                (lsp-write-error id -32600 message)
-                (Continue docs)])
+              [(Err message) (lsp-document-request-error id message docs)])
             (match (lsp-json-string-field params "name")
               [(Ok name)
                 (if (= (string.string-length name) 0)
                   (lsp-write-structural-edit-result
                     id
-                    (owned_view.compiler-owned-shared-view params)
+                    params
                     docs
                     (lsp-replace-form-at-position-from-params-with-decls
                       text
@@ -16611,7 +15527,7 @@
               [(Missing)
                 (lsp-write-structural-edit-result
                   id
-                  (owned_view.compiler-owned-shared-view params)
+                  params
                   docs
                   (lsp-replace-form-at-position-from-params-with-decls
                     text
@@ -16619,25 +15535,19 @@
                     params
                     new-text))]))]
         [(Missing)
-          (lsp-write-error id -32600 "Missing newText parameter")
-          (Continue docs)])]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+          (lsp-document-request-error id "Missing newText parameter" docs)])]
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 ;; Find the start of the outer form enclosing the form at start.
 ;; outer = 0 means return start itself.
-(define (lsp-find-outer-form-start [text : String] [start : i64] [outer : i64])
+(define (lsp-find-outer-form-start [text : (& str)] [start : i64] [outer : i64])
   (:cold) : i64
   (if (<= outer 0)
     start
     (if (<= start 0)
       -1
       (let
-        [prev-start : i64
-          (lsp-find-form-at-offset
-            (owned_view.compiler-owned-shared-view text)
-            (- start 1))]
+        [prev-start : i64 (lsp-find-form-at-offset text (- start 1))]
         (if (= prev-start -1)
           -1
           (lsp-find-outer-form-start text prev-start (- outer 1)))))))
@@ -16656,25 +15566,17 @@
       (if (>= offset (string.string-length text))
         ""
         (let
-          [form-start : i64
-            (lsp-find-form-at-offset
-              (owned_view.compiler-owned-shared-view text)
-              offset)]
+          [form-start : i64 (lsp-find-form-at-offset text offset)]
           (if (= form-start -1)
             ""
             (let
               [actual-start : i64
-                (lsp-find-outer-form-start
-                  (owned_view.compiler-owned-shared-view text)
-                  form-start
-                  outer)]
+                (lsp-find-outer-form-start text form-start outer)]
               (if (= actual-start -1)
                 ""
                 (let
                   [form-end : i64
-                    (lsp-find-form-end-at-offset
-                      (owned_view.compiler-owned-shared-view text)
-                      actual-start)]
+                    (lsp-find-form-end-at-offset text actual-start)]
                   (if (= form-end -1)
                     ""
                     (string.substring
@@ -16686,25 +15588,21 @@
   [text : String]
   [params : json.Json])
   (:cold) : LspStringResult
-  (let
-    [pos-key : String "position"]
-    (match (json.object-get
-      (owned_view.compiler-owned-shared-view params)
-      (& pos-key))
-      [(JsonFound position)
-        (let
-          [line : i64 (lsp-json-int-field-default position "line" 0)]
-          [col : i64 (lsp-json-int-field-default position "character" 0)]
-          [outer : i64 (lsp-json-int-field-default params "outer" 0)]
-          [form-text : String (lsp-read-form-at-position text line col outer)]
-          (if (= (string.string-length form-text) 0)
-            (Err "No form found at position")
-            (Ok form-text)))]
-      [(JsonMissing) (Err "Missing name or position parameter")])))
+  (match (json.object-get-value-owned-ref (& params) "position")
+    [(JsonFound position)
+      (let
+        [line : i64 (lsp-json-int-field-default position "line" 0)]
+        [col : i64 (lsp-json-int-field-default position "character" 0)]
+        [outer : i64 (lsp-json-int-field-default params "outer" 0)]
+        [form-text : String (lsp-read-form-at-position text line col outer)]
+        (if (= (string.string-length form-text) 0)
+          (Err "No form found at position")
+          (Ok form-text)))]
+    [(JsonMissing) (Err "Missing name or position parameter")]))
 
 (define (lsp-form-text-by-entry
   [text : (& text str)]
-  [entry : lsp_vector_families.LspDeclEntry])
+  [entry : (& lvf.LspDeclEntry)])
   (:cold) : LspStringResult
   (let
     [start : i64 (lsp-offset-from-entry-start text entry)]
@@ -16722,12 +15620,7 @@
     [idx : i64 (lsp-decl-list-find-name (& decls) name)]
     (if (= idx -1)
       (Err "Declaration not found")
-      (lsp-form-text-by-entry
-        text
-        (lsp_vector_families.lsp-decl-vec-get
-          (& decls)
-          idx
-          (lsp-decl-entry-fallback))))))
+      (lsp-form-text-by-entry text (lvf.lsp-decl-vec-ref decls idx)))))
 
 (define (lsp-json-has-field? [value : (& value json.Json)] [key : String])
   (:cold) : bool
@@ -16747,24 +15640,22 @@
 
 (define (lsp-json-path-field [params : (& params json.Json)])
   (:cold) : LspPathParam
-  (let
-    [key : String "path"]
-    (match (lsp-json-field-ref params (& key))
-      [(Found value)
-        (match value
-          [(JsonArray items)
-            (if (= (json.list-count-ref items) 0)
-              (Err "path must not be empty")
-              (if (lsp-json-list-all-strings? items)
-                (Ok (json.clone-json-seq items))
-                (Err "path entries must be strings")))]
-          [_ (Err "path must be an array")])]
-      [(Missing) (Err "Missing path parameter")])))
+  (match (lsp-json-field-ref params "path")
+    [(Found value)
+      (match value
+        [(JsonArray items)
+          (if (= (json.list-count-ref items) 0)
+            (Err "path must not be empty")
+            (if (lsp-json-list-all-strings? items)
+              (Ok (json.clone-json-seq items))
+              (Err "path entries must be strings")))]
+        [_ (Err "path must be an array")])]
+    [(Missing) (Err "Missing path parameter")]))
 
-(define (lsp-json-path-single-name [path : json.JsonSeq])
+(define (lsp-json-path-single-name [path : (& json.JsonSeq)])
   (:cold) : String
-  (if (= (json.list-count (owned_view.compiler-owned-shared-view path)) 1)
-    (match (json.list-get-index path 0)
+  (if (= (json.list-count-ref path) 1)
+    (match (json.list-get-index-owned path 0)
       [(JsonFound first)
         (match first
           [(JsonString name) name]
@@ -16799,7 +15690,7 @@
   (:cold) : json.Json
   (let
     [lc : LspLineCol (lsp-line-col-at-offset text off)]
-    (lsp-json-object2
+    (lsp-json-obj
       "line"
       (lsp-json-number (- lc.line 1))
       "character"
@@ -16807,7 +15698,7 @@
 
 (define (lsp-offset-range-json [text : (& text str)] [start : i64] [end : i64])
   (:cold) : json.Json
-  (lsp-json-object2
+  (lsp-json-obj
     "start"
     (lsp-offset-position-json text start)
     "end"
@@ -16855,7 +15746,7 @@
   [start : i64]
   [end : i64])
   (:cold) : LspPathLookup
-  (match (json.list-get-index (owned_view.compiler-owned-shared-view path) 0)
+  (match (json.list-get-index-owned (& path) 0)
     [(JsonMissing) (Found start end (lsp-form-head-name-at text start end))]
     [(JsonFound first)
       (match first
@@ -16864,7 +15755,7 @@
             [child-start : i64
               (lsp-find-nested-form-by-head text start end name)]
             (if (= child-start -1)
-              (Err (lsp-str2 "Path segment not found: " name))
+              (Err (string.concat3-borrowed "Path segment not found: " name ""))
               (let
                 [child-end : i64 (lsp-skip-paren-group text child-start end)]
                 (if (<= child-end child-start)
@@ -16881,24 +15772,17 @@
   [decls : lsp_decl_vec.Vec]
   [path : json.JsonSeq])
   (:cold) : LspPathLookup
-  (match (json.list-get-index (owned_view.compiler-owned-shared-view path) 0)
+  (match (json.list-get-index-owned (& path) 0)
     [(JsonMissing) (Err "path must not be empty")]
     [(JsonFound first)
       (match first
         [(JsonString name)
           (let
-            [idx : i64
-              (lsp-decl-list-find-name
-                (& decls)
-                (owned_view.compiler-owned-shared-view name))]
+            [idx : i64 (lsp-decl-list-find-name (& decls) name)]
             (if (= idx -1)
               (Err "Declaration not found")
               (let
-                [entry : lsp_vector_families.LspDeclEntry
-                  (lsp_vector_families.lsp-decl-vec-get
-                    (& decls)
-                    idx
-                    (lsp-decl-entry-fallback))]
+                [entry (lvf.lsp-decl-vec-ref decls idx)]
                 [start : i64 (lsp-offset-from-entry-start text entry)]
                 [end : i64 (lsp-offset-from-entry-end text entry)]
                 (if (or
@@ -16906,10 +15790,7 @@
                   (<= end start)
                   (> end (string.string-length text)))
                   (Err "Declaration range is invalid")
-                  (if (<=
-                    (json.list-count
-                      (owned_view.compiler-owned-shared-view path))
-                    1)
+                  (if (<= (json.list-count-ref (& path)) 1)
                     (Found start end name)
                     (lsp-lookup-form-path-tail
                       text
@@ -16924,12 +15805,12 @@
   [new-text : String]
   [decls : lsp_decl_vec.Vec])
   (:cold) : LspEditResult
-  (if (not
-    (lsp-text-is-valid-forms (owned_view.compiler-owned-shared-view new-text)))
+  (if (not (lsp-text-is-valid-forms new-text))
     (Err
-      (lsp-str2
+      (string.concat3-borrowed
         "newText is not valid form(s): "
-        (lsp-validate-forms-error new-text)))
+        (lsp-validate-forms-error new-text)
+        ""))
     (match (lsp-lookup-form-path text decls path)
       [(Found start end _)
         (Ok (lsp-edit-range-at-offset text start end new-text))]
@@ -16952,17 +15833,15 @@
   [decls : lsp_decl_vec.Vec])
   (:cold) : LspEditResult
   (let
-    [single-name : String
-      (lsp-json-path-single-name (owned_view.compiler-owned-shared-view path))]
+    [single-name : String (lsp-json-path-single-name path)]
     (if (> (string.string-length single-name) 0)
       (lsp-replace-body-text-with-decls text single-name new-body decls)
-      (if (not
-        (lsp-text-is-valid-forms
-          (owned_view.compiler-owned-shared-view new-body)))
+      (if (not (lsp-text-is-valid-forms new-body))
         (Err
-          (lsp-str2
+          (string.concat3-borrowed
             "newBody is not a valid form: "
-            (lsp-validate-forms-error new-body)))
+            (lsp-validate-forms-error new-body)
+            ""))
         (match (lsp-lookup-form-path text decls path)
           [(Found start end _)
             (let
@@ -16985,11 +15864,7 @@
     (if (= idx -1)
       (Err "No form found at position")
       (let
-        [entry : lsp_vector_families.LspDeclEntry
-          (lsp_vector_families.lsp-decl-vec-get
-            (& decls)
-            idx
-            (lsp-decl-entry-fallback))]
+        [entry (lvf.lsp-decl-vec-ref decls idx)]
         [start : i64 (lsp-offset-from-entry-start text entry)]
         [end : i64 (lsp-offset-from-entry-end text entry)]
         (if (or (< start 0) (<= end start) (> end (string.string-length text)))
@@ -16999,17 +15874,15 @@
 (define (lsp-delete-form-at-position-from-params-with-decls
   [text : String]
   [decls : lsp_decl_vec.Vec]
-  [params : json.Json])
+  [params : (& json.Json)])
   (:cold) : LspEditResult
-  (let
-    [pos-key : String "position"]
-    (match (json.object-get params (& pos-key))
-      [(JsonFound position)
-        (let
-          [line : i64 (lsp-json-int-field-default position "line" 0)]
-          [col : i64 (lsp-json-int-field-default position "character" 0)]
-          (lsp-delete-form-at-position-with-decls text decls line col))]
-      [(JsonMissing) (Err "Missing name or position parameter")])))
+  (match (json.object-get-value-owned-ref params "position")
+    [(JsonFound position)
+      (let
+        [line : i64 (lsp-json-int-field-default position "line" 0)]
+        [col : i64 (lsp-json-int-field-default position "character" 0)]
+        (lsp-delete-form-at-position-with-decls text decls line col))]
+    [(JsonMissing) (Err "Missing name or position parameter")]))
 
 (define (lsp-delete-form-by-name-with-decls
   [text : String]
@@ -17021,11 +15894,7 @@
     (if (= idx -1)
       (Err "Declaration not found")
       (let
-        [entry : lsp_vector_families.LspDeclEntry
-          (lsp_vector_families.lsp-decl-vec-get
-            (& decls)
-            idx
-            (lsp-decl-entry-fallback))]
+        [entry (lvf.lsp-decl-vec-ref decls idx)]
         [start : i64 (lsp-offset-from-entry-start text entry)]
         [end : i64 (lsp-offset-from-entry-end text entry)]
         (if (or (< start 0) (<= end start) (> end (string.string-length text)))
@@ -17034,7 +15903,7 @@
 
 (define (lsp-insert-after-entry
   [text : (& text str)]
-  [entry : lsp_vector_families.LspDeclEntry]
+  [entry : (& lvf.LspDeclEntry)]
   [new-text : String])
   (:cold) : LspEditResult
   (let
@@ -17048,7 +15917,7 @@
             text
             form-end
             (- (string.string-length text) form-end))]
-        (Ok (lsp-str4 before "\n" new-text after))))))
+        (Ok (cat.str-cat before "\n" new-text after))))))
 
 (define (lsp-insert-after-position-with-decls
   [text : (& text str)]
@@ -17061,42 +15930,34 @@
     [idx : i64 (lsp-decl-index-at-position text decls line col)]
     (if (= idx -1)
       (Err "No form found at position")
-      (lsp-insert-after-entry
-        text
-        (lsp_vector_families.lsp-decl-vec-get
-          (& decls)
-          idx
-          (lsp-decl-entry-fallback))
-        new-text))))
+      (lsp-insert-after-entry text (lvf.lsp-decl-vec-ref decls idx) new-text))))
 
 (define (lsp-insert-after-position-from-params-with-decls
   [text : String]
   [decls : lsp_decl_vec.Vec]
-  [params : json.Json]
+  [params : (& json.Json)]
   [new-text : String])
   (:cold) : LspEditResult
-  (let
-    [pos-key : String "position"]
-    (match (json.object-get params (& pos-key))
-      [(JsonFound position)
-        (let
-          [line : i64 (lsp-json-int-field-default position "line" 0)]
-          [col : i64 (lsp-json-int-field-default position "character" 0)]
-          (lsp-insert-after-position-with-decls text decls line col new-text))]
-      [(JsonMissing) (Err "Missing name or position parameter")])))
+  (match (json.object-get-value-owned-ref params "position")
+    [(JsonFound position)
+      (let
+        [line : i64 (lsp-json-int-field-default position "line" 0)]
+        [col : i64 (lsp-json-int-field-default position "character" 0)]
+        (lsp-insert-after-position-with-decls text decls line col new-text))]
+    [(JsonMissing) (Err "Missing name or position parameter")]))
 
 (define (lsp-insert-after-text-with-decls
   [text : String]
-  [params : json.Json]
+  [params : (& json.Json)]
   [new-text : String]
   [decls : lsp_decl_vec.Vec])
   (:cold) : LspEditResult
-  (if (not
-    (lsp-text-is-valid-forms (owned_view.compiler-owned-shared-view new-text)))
+  (if (not (lsp-text-is-valid-forms new-text))
     (Err
-      (lsp-str2
+      (string.concat3-borrowed
         "newText is not valid form(s): "
-        (lsp-validate-forms-error new-text)))
+        (lsp-validate-forms-error new-text)
+        ""))
     (match (lsp-json-string-field params "name")
       [(Ok name)
         (if (= (string.string-length name) 0)
@@ -17111,10 +15972,7 @@
               (Err "Declaration not found")
               (lsp-insert-after-entry
                 text
-                (lsp_vector_families.lsp-decl-vec-get
-                  (& decls)
-                  idx
-                  (lsp-decl-entry-fallback))
+                (lvf.lsp-decl-vec-ref decls idx)
                 new-text))))]
       [(Missing)
         (lsp-insert-after-position-from-params-with-decls
@@ -17136,7 +15994,7 @@
           (if (= (string.string-length name) 0)
             (lsp-write-structural-edit-result
               id
-              (owned_view.compiler-owned-shared-view params)
+              params
               docs
               (lsp-delete-form-at-position-from-params-with-decls
                 text
@@ -17150,15 +16008,13 @@
         [(Missing)
           (lsp-write-structural-edit-result
             id
-            (owned_view.compiler-owned-shared-view params)
+            params
             docs
             (lsp-delete-form-at-position-from-params-with-decls
               text
               decls
               params))])]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 ;; tl/insertAfter - Insert a new form after the form at a given position
 (define (lsp-handle-tl-insert-after
@@ -17172,15 +16028,12 @@
         [(Ok new-text)
           (lsp-write-structural-edit-result
             id
-            (owned_view.compiler-owned-shared-view params)
+            params
             docs
             (lsp-insert-after-text-with-decls text params new-text decls))]
         [(Missing)
-          (lsp-write-error id -32600 "Missing newText parameter")
-          (Continue docs)])]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+          (lsp-document-request-error id "Missing newText parameter" docs)])]
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 ;; tl/replaceBody - Replace body of a function by name, with position fallback
 (define (lsp-handle-tl-replace-body
@@ -17192,9 +16045,7 @@
     [(Found path text _ decls)
       (match (lsp-json-string-field params "newBody")
         [(Ok new-body)
-          (if (not
-            (lsp-text-is-valid-forms
-              (owned_view.compiler-owned-shared-view new-body)))
+          (if (not (lsp-text-is-valid-forms new-body))
             (lsp-write-replace-body-validation-error id docs new-body)
             (if (lsp-json-has-field? (& params) "path")
               (match (lsp-json-path-field (& params))
@@ -17208,15 +16059,10 @@
                       path-items
                       new-body
                       decls))]
-                [(Err message)
-                  (lsp-write-error id -32600 message)
-                  (Continue docs)])
+                [(Err message) (lsp-document-request-error id message docs)])
               (let
                 [name : String
-                  (lsp-structural-move-name-with-decls
-                    (owned_view.compiler-owned-shared-view params)
-                    (owned_view.compiler-owned-shared-view text)
-                    decls)]
+                  (lsp-structural-move-name-with-decls params text decls)]
                 (if (= (string.string-length name) 0)
                   (lsp-write-missing-structural-name-error id params docs)
                   (lsp-write-structural-edit-result
@@ -17225,11 +16071,8 @@
                     docs
                     (lsp-replace-body-text-with-decls text name new-body decls))))))]
         [(Missing)
-          (lsp-write-error id -32600 "Missing newBody parameter")
-          (Continue docs)])]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+          (lsp-document-request-error id "Missing newBody parameter" docs)])]
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 ;; tl/replacePattern - Replace a pattern in a function by name, with position fallback
 (define (lsp-handle-tl-replace-pattern-at
@@ -17245,10 +16088,7 @@
             [(Ok new-pattern)
               (let
                 [name : String
-                  (lsp-structural-move-name-with-decls
-                    (owned_view.compiler-owned-shared-view params)
-                    (owned_view.compiler-owned-shared-view text)
-                    decls)]
+                  (lsp-structural-move-name-with-decls params text decls)]
                 (if (= (string.string-length name) 0)
                   (lsp-write-missing-structural-name-error id params docs)
                   (lsp-write-structural-edit-result
@@ -17262,14 +16102,13 @@
                       new-pattern
                       decls))))]
             [(Missing)
-              (lsp-write-error id -32600 "Missing newPattern parameter")
-              (Continue docs)])]
+              (lsp-document-request-error
+                id
+                "Missing newPattern parameter"
+                docs)])]
         [(Missing)
-          (lsp-write-error id -32600 "Missing oldPattern parameter")
-          (Continue docs)])]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+          (lsp-document-request-error id "Missing oldPattern parameter" docs)])]
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 ;; tl/read - Read a top-level declaration by name, with position fallback
 (define (lsp-handle-tl-read-form-at
@@ -17284,7 +16123,7 @@
           (if (= (string.string-length name) 0)
             (lsp-write-read-form-result
               id
-              (owned_view.compiler-owned-shared-view params)
+              (json.clone-json (& params))
               (lsp-read-form-at-position-from-params text params)
               docs)
             (lsp-write-read-form-result
@@ -17295,18 +16134,16 @@
         [(Missing)
           (lsp-write-read-form-result
             id
-            (owned_view.compiler-owned-shared-view params)
+            (json.clone-json (& params))
             (lsp-read-form-at-position-from-params text params)
             docs)])]
-    [(Missing)
-      (lsp-write-error id -32600 "Document not found")
-      (Continue docs)]))
+    [(Missing) (lsp-document-request-error id "Document not found" docs)]))
 
 (define (lsp-structural-move-after-destination-text
   [text : String]
   [decls : (& decls lsp_decl_vec.Vec)]
-  [name : String]
-  [destination : String])
+  [name : (& str)]
+  [destination : (& str)])
   (:cold) : LspEditResult
   (let
     [found-idx : i64 (lsp-decl-list-find-name (& decls) name)]
@@ -17317,22 +16154,14 @@
       [(= found-idx dest-idx) (Err "Cannot move declaration to itself")]
       [else
         (let
-          [found-entry : lsp_vector_families.LspDeclEntry
-            (lsp_vector_families.lsp-decl-vec-get
-              (& decls)
-              found-idx
-              (lsp-decl-entry-fallback))]
-          [dest-entry : lsp_vector_families.LspDeclEntry
-            (lsp_vector_families.lsp-decl-vec-get
-              (& decls)
-              dest-idx
-              (lsp-decl-entry-fallback))]
+          [found-entry (lvf.lsp-decl-vec-ref decls found-idx)]
+          [dest-entry (lvf.lsp-decl-vec-ref decls dest-idx)]
           (Ok (lsp-move-form-after text found-entry dest-entry)))])))
 
 (define (lsp-structural-move-direction-text
   [text : (& text str)]
   [decls : (& decls lsp_decl_vec.Vec)]
-  [name : String]
+  [name : (& str)]
   [direction : String])
   (:cold) : LspEditResult
   (let
@@ -17350,25 +16179,19 @@
         (Err "Invalid direction or cannot move further")]
       [else
         (let
-          [found-entry : lsp_vector_families.LspDeclEntry
-            (lsp_vector_families.lsp-decl-vec-get
-              (& decls)
-              found-idx
-              (lsp-decl-entry-fallback))]
-          [target-entry : lsp_vector_families.LspDeclEntry
-            (lsp_vector_families.lsp-decl-vec-get
-              (& decls)
-              target-idx
-              (lsp-decl-entry-fallback))]
           [found-first : bool (< found-idx target-idx)]
-          [first-entry : lsp_vector_families.LspDeclEntry
-            (if found-first
-              (owned_view.compiler-owned-shared-view found-entry)
-              (owned_view.compiler-owned-shared-view target-entry))]
-          [second-entry : lsp_vector_families.LspDeclEntry
-            (if found-first
-              target-entry
-              found-entry)]
+          [first-entry
+            (lvf.lsp-decl-vec-ref
+              decls
+              (if found-first
+                found-idx
+                target-idx))]
+          [second-entry
+            (lvf.lsp-decl-vec-ref
+              decls
+              (if found-first
+                target-idx
+                found-idx))]
           [first-start : i64 (lsp-offset-from-entry-start text first-entry)]
           [first-end : i64 (lsp-offset-from-entry-end text first-entry)]
           [second-start : i64 (lsp-offset-from-entry-start text second-entry)]
@@ -17385,19 +16208,16 @@
               text
               second-end
               (- (string.string-length text) second-end))]
-          (Ok (lsp-str5 text-before second-text middle first-text text-after)))])))
+          (Ok
+            (cat.str-cat text-before second-text middle first-text text-after)))])))
 
 (define (lsp-structural-move-text-with-decls
   [text : String]
-  [params : json.Json]
+  [params : (& json.Json)]
   [decls : lsp_decl_vec.Vec])
   (:cold) : LspEditResult
   (let
-    [name : String
-      (lsp-structural-move-name-with-decls
-        (owned_view.compiler-owned-shared-view params)
-        (owned_view.compiler-owned-shared-view text)
-        decls)]
+    [name : String (lsp-structural-move-name-with-decls params text decls)]
     (if (= (string.string-length name) 0)
       (Err "Missing name or position parameter")
       (match (lsp-json-string-field params "destination")
@@ -17415,7 +16235,7 @@
 
 (define (lsp-batch-apply-edit
   [method : String]
-  [params : json.Json]
+  [params : (& json.Json)]
   [text : String])
   (:cold) : LspEditResult
   (let
@@ -17425,7 +16245,7 @@
       [(string.eq method "tl/replace")
         (match (lsp-json-string-field params "newText")
           [(Ok new-text)
-            (if (lsp-json-has-field? (& params) "path")
+            (if (lsp-json-has-field? params "path")
               (let
                 [path-items (try (lsp-json-path-field params))]
                 (lsp-replace-form-by-path-with-decls
@@ -17477,7 +16297,7 @@
       [(string.eq method "tl/replaceBody")
         (match (lsp-json-string-field params "newBody")
           [(Ok new-body)
-            (if (lsp-json-has-field? (& params) "path")
+            (if (lsp-json-has-field? params "path")
               (let
                 [path-items (try (lsp-json-path-field params))]
                 (lsp-replace-body-by-path-with-decls
@@ -17487,10 +16307,7 @@
                   decls))
               (let
                 [name : String
-                  (lsp-structural-move-name-with-decls
-                    params
-                    (owned_view.compiler-owned-shared-view text)
-                    decls)]
+                  (lsp-structural-move-name-with-decls params text decls)]
                 (if (= (string.string-length name) 0)
                   (Err "Missing name or position parameter")
                   (lsp-replace-body-text-with-decls text name new-body decls))))]
@@ -17502,10 +16319,7 @@
               [(Ok new-pattern)
                 (let
                   [name : String
-                    (lsp-structural-move-name-with-decls
-                      params
-                      (owned_view.compiler-owned-shared-view text)
-                      decls)]
+                    (lsp-structural-move-name-with-decls params text decls)]
                   (if (= (string.string-length name) 0)
                     (Err "Missing name or position parameter")
                     (lsp-replace-pattern-text-with-decls
@@ -17516,14 +16330,16 @@
                       decls)))]
               [(Missing) (Err "Missing newPattern parameter")])]
           [(Missing) (Err "Missing oldPattern parameter")])]
-      [else (Err (lsp-str2 "Unsupported batch operation: " method))])))
+      [else
+        (Err
+          (string.concat3-borrowed "Unsupported batch operation: " method ""))])))
 
 (define (lsp-batch-operation-result [index : i64])
   (:cold) : json.Json
-  (lsp-json-object2 "index" (lsp-json-number index) "success" (JsonBool true)))
+  (lsp-json-obj "index" (lsp-json-number index) "success" (JsonBool true)))
 
 (define (lsp-batch-position-error?
-  [operation : json.Json]
+  [operation : (& json.Json)]
   [message : (& message str)])
   (:cold) : bool
   (if (lsp-json-has-field? operation "position")
@@ -17532,24 +16348,22 @@
       (string.eq message "Missing name or position parameter"))
     false))
 
-(define (lsp-batch-position-message [operation : json.Json] [message : String])
+(define (lsp-batch-position-message
+  [operation : (& json.Json)]
+  [message : String])
   (:cold) : String
-  (if (lsp-batch-position-error?
-    (owned_view.compiler-owned-shared-view operation)
-    message)
-    (let
-      [pos-key : String "position"]
-      (match (json.object-get operation (& pos-key))
-        [(JsonFound position)
-          (let
-            [line : i64 (lsp-json-int-field-default position "line" 0)]
-            [col : i64 (lsp-json-int-field-default position "character" 0)]
-            [base : String
-              (if (string.eq message "No form found at position")
-                "No form found at position"
-                "Could not extract function name at position")]
-            (lsp-position-error-message base line col))]
-        [(JsonMissing) message]))
+  (if (lsp-batch-position-error? operation message)
+    (match (json.object-get-value-owned-ref operation "position")
+      [(JsonFound position)
+        (let
+          [line : i64 (lsp-json-int-field-default position "line" 0)]
+          [col : i64 (lsp-json-int-field-default position "character" 0)]
+          [base : String
+            (if (string.eq message "No form found at position")
+              "No form found at position"
+              "Could not extract function name at position")]
+          (lsp-position-error-message base line col))]
+      [(JsonMissing) message])
     message))
 
 (define (lsp-batch-position-context
@@ -17557,40 +16371,31 @@
   [text : String]
   [message : String])
   (:cold) : json.Json
-  (if (lsp-batch-position-error?
-    (owned_view.compiler-owned-shared-view operation)
-    message)
-    (let
-      [pos-key : String "position"]
-      (match (json.object-get operation (& pos-key))
-        [(JsonFound position)
-          (let
-            [line : i64 (lsp-json-int-field-default position "line" 0)]
-            [col : i64 (lsp-json-int-field-default position "character" 0)]
-            (lsp-position-context-json text line col))]
-        [(JsonMissing) JsonNull]))
+  (if (lsp-batch-position-error? operation message)
+    (match (json.object-get operation "position")
+      [(JsonFound position)
+        (let
+          [line : i64 (lsp-json-int-field-default position "line" 0)]
+          [col : i64 (lsp-json-int-field-default position "character" 0)]
+          (lsp-position-context-json text line col))]
+      [(JsonMissing) JsonNull])
     JsonNull))
 
 (define (lsp-batch-contextual-error-message
-  [operation : json.Json]
-  [text : String]
+  [operation : (& json.Json)]
+  [text : (& str)]
   [message : String])
   (:cold) : String
   (cond
     [(and
         (string.eq
-          (lsp-json-string-field-default
-            (owned_view.compiler-owned-shared-view operation)
-            "method"
-            "")
+          (lsp-json-string-field-default operation "method" "")
           "tl/replaceBody")
         (source_text.starts-with? message "newBody is not a valid form: "))
       (match (lsp-json-string-field operation "newBody")
         [(Ok new-body) (lsp-replace-body-validation-message new-body)]
         [(Missing) message])]
-    [(lsp-batch-position-error?
-        (owned_view.compiler-owned-shared-view operation)
-        message)
+    [(lsp-batch-position-error? operation message)
       (lsp-batch-position-message operation message)]
     [(string.eq message "Declaration not found")
       (lsp-declaration-not-found-message
@@ -17598,7 +16403,10 @@
     [(string.eq message "Destination declaration not found")
       (match (lsp-json-string-field operation "destination")
         [(Ok destination)
-          (lsp-str3 "Destination declaration '" destination "' not found")]
+          (string.concat3-borrowed
+            "Destination declaration '"
+            destination
+            "' not found")]
         [(Missing) message])]
     [else message]))
 
@@ -17609,10 +16417,7 @@
   (:cold) : json.Json
   (if (and
     (string.eq
-      (lsp-json-string-field-default
-        (owned_view.compiler-owned-shared-view operation)
-        "method"
-        "")
+      (lsp-json-string-field-default (& operation) "method" "")
       "tl/replaceBody")
     (source_text.starts-with? message "newBody is not a valid form: "))
     (match (lsp-json-string-field operation "newBody")
@@ -17627,21 +16432,17 @@
   (:cold) : LspBatchOpResult
   (match (lsp-json-string-field operation "method")
     [(Ok method)
-      (match (lsp-batch-apply-edit
-        method
-        (owned_view.compiler-owned-shared-view operation)
-        (owned_view.compiler-owned-shared-view text))
+      (match (lsp-batch-apply-edit method operation (string.copy (& text)))
         [(Ok next-text)
-          (match (lsp-validate-edited-document
-            (owned_view.compiler-owned-shared-view next-text))
+          (match (lsp-validate-edited-document next-text)
             [(Ok _) (Ok next-text (lsp-batch-operation-result index))]
             [(Err message) (Err message JsonNull)])]
         [(Err message)
           (Err
             (lsp-batch-contextual-error-message
-              (owned_view.compiler-owned-shared-view operation)
-              (owned_view.compiler-owned-shared-view text)
-              (owned_view.compiler-owned-shared-view message))
+              operation
+              text
+              (string.copy (& message)))
             (lsp-batch-contextual-error-context operation text message))])]
     [(Missing) (Err "Missing method parameter" JsonNull)]))
 
@@ -17650,13 +16451,10 @@
   [index : i64]
   [text : String])
   (:cold) : LspBatchRunResult
-  (match (json.list-get-index (owned_view.compiler-owned-shared-view ops) 0)
+  (match (json.list-get-index-owned (& ops) 0)
     [(JsonMissing) (Ok text (json.list-empty))]
     [(JsonFound first)
-      (match (lsp-batch-apply-operation
-        first
-        index
-        (owned_view.compiler-owned-shared-view text))
+      (match (lsp-batch-apply-operation first index (string.copy (& text)))
         [(Ok next-text result-json)
           (match (lsp-batch-run-operations
             (json.list-rest ops)
@@ -17670,11 +16468,11 @@
 
 (define (lsp-batch-success-json [text : String] [results : json.JsonSeq])
   (:cold) : json.Json
-  (lsp-json-object4
+  (lsp-json-obj
     "success"
     (JsonBool true)
     "text"
-    (JsonString (owned_view.compiler-owned-shared-view text))
+    (JsonString (string.copy (& text)))
     "results"
     (lsp-json-array results)
     "positionMap"
@@ -17686,9 +16484,9 @@
   [partial-text : String]
   [context : json.Json])
   (:cold) : json.Json
-  (match (lsp-global-shared-view context)
+  (match (json.clone-json (& context))
     [(JsonNull)
-      (lsp-json-object4
+      (lsp-json-obj
         "success"
         (JsonBool false)
         "error"
@@ -17698,46 +16496,40 @@
         "partialText"
         (JsonString partial-text))]
     [_
-      (lsp-json-object
-        (lsp-json-member
-          "success"
-          (JsonBool false)
-          (lsp-json-member
-            "error"
-            (JsonString message)
-            (lsp-json-member
-              "failedIndex"
-              (lsp-json-number failed-index)
-              (lsp-json-member
-                "partialText"
-                (JsonString partial-text)
-                (lsp-json-member "context" context (json.member-list-empty)))))))]))
+      (lsp-json-obj
+        "success"
+        (JsonBool false)
+        "error"
+        (JsonString message)
+        "failedIndex"
+        (lsp-json-number failed-index)
+        "partialText"
+        (JsonString partial-text)
+        "context"
+        context)]))
 
 (define (lsp-batch-save-success-or-failure
   [id : json.Json]
   [docs : lsp_document_vec.Vec]
   [uri : String]
   [path : String]
-  [diagnostic-uris : lsp_vector_families.LspDiagnosticUris]
+  [diagnostic-uris : lvf.LspDiagnosticUris]
   [edited-text : String]
   [formatted : String]
   [results : json.JsonSeq])
   (:cold) : LspDocumentHandleResult
-  (match (lsp-validate-edited-document
-    (owned_view.compiler-owned-shared-view formatted))
+  (match (lsp-validate-edited-document formatted)
     [(Ok _)
       (match (lsp-tl-save-doc
         (owned_view.compiler-owned-shared-view docs)
         uri
         path
         diagnostic-uris
-        (owned_view.compiler-owned-shared-view formatted))
+        formatted)
         [(Ok next-docs)
           (lsp-write-response id (lsp-batch-success-json formatted results))
           (Continue next-docs)]
-        [(Err message)
-          (lsp-write-error id -32600 message)
-          (Continue docs)])]
+        [(Err message) (lsp-document-request-error id message docs)])]
     [(Err message)
       (lsp-write-response
         id
@@ -17749,52 +16541,52 @@
   [params : json.Json]
   [docs : lsp_document_vec.Vec])
   (:cold) : LspDocumentHandleResult
-  (match (lsp-tl-request-uri (owned_view.compiler-owned-shared-view params))
+  (match (lsp-tl-request-uri params)
     [(Ok uri)
       (match (lsp-documents-lookup-resynced
         (owned_view.compiler-owned-shared-view docs)
         uri)
         [(Found path text diagnostic-uris)
-          (let
-            [operations-key : String "operations"]
-            (match (json.object-get params (& operations-key))
-              [(JsonFound operations)
-                (match operations
-                  [(JsonArray items)
-                    (match (lsp-batch-run-operations (deref items) 0 text)
-                      [(Ok edited-text results)
-                        (let
-                          [formatted : String
-                            (lsp-format-edit-text
-                              (owned_view.compiler-owned-shared-view
-                                edited-text))]
-                          (lsp-batch-save-success-or-failure
-                            id
-                            docs
-                            uri
-                            path
-                            diagnostic-uris
-                            edited-text
-                            formatted
-                            results))]
-                      [(Err message failed-index partial-text context)
-                        (lsp-write-response
+          (match (json.object-get params "operations")
+            [(JsonFound operations)
+              (match operations
+                [(JsonArray items)
+                  (match (lsp-batch-run-operations (deref items) 0 text)
+                    [(Ok edited-text results)
+                      (let
+                        [formatted : String
+                          (lsp-format-edit-text (string.copy (& edited-text)))]
+                        (lsp-batch-save-success-or-failure
                           id
-                          (lsp-batch-failure-json
-                            message
-                            failed-index
-                            partial-text
-                            context))
-                        (Continue docs)])]
-                  [_
-                    (lsp-write-error id -32600 "operations must be an array")
-                    (Continue docs)])]
-              [(JsonMissing)
-                (lsp-write-error id -32600 "Missing operations parameter")
-                (Continue docs)]))]
-        [(Missing)
-          (lsp-write-error id -32600 "Document not found")
-          (Continue docs)])]
+                          docs
+                          uri
+                          path
+                          diagnostic-uris
+                          edited-text
+                          formatted
+                          results))]
+                    [(Err message failed-index partial-text context)
+                      (lsp-write-response
+                        id
+                        (lsp-batch-failure-json
+                          message
+                          failed-index
+                          partial-text
+                          context))
+                      (Continue docs)])]
+                [_
+                  (lsp-document-request-error
+                    id
+                    "operations must be an array"
+                    docs)])]
+            [(JsonMissing)
+              (lsp-document-request-error
+                id
+                "Missing operations parameter"
+                docs)])]
+        [(Missing) (lsp-document-request-error id "Document not found" docs)])]
     [(Missing)
-      (lsp-write-error id -32600 "Missing uri in textDocument parameter")
-      (Continue docs)]))
+      (lsp-document-request-error
+        id
+        "Missing uri in textDocument parameter"
+        docs)]))

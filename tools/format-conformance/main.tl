@@ -90,6 +90,7 @@
     [allocation (field fields 9)]
     [status (field fields 10)]
     [rationale (field fields 11)]
+    [package? (string.eq (field fields 7) "source-check+installed-release")]
     [failure? (string.eq kind "compile-fail")]
     [property? (string.eq kind "property")]
     [dir
@@ -120,29 +121,37 @@
       (reject "noncanonical fixture path" line))
     (unless
       (and
-        (string.eq (field fields 7) "source+embedded")
+        (or
+          (string.eq (field fields 7) "source+embedded")
+          (and package? (string.eq kind "runtime-success")))
         (string.eq (field fields 8) "portable"))
       (reject "unsupported route or platform" line))
     (unless
-      (if failure?
-        (and (string.eq destination "none") (string.eq allocation "none"))
-        (or
+      (cond
+        [package?
           (and
-            (string.eq destination "String")
-            (string.eq allocation "string-materialization"))
-          (and
-            (not property?)
-            (string.eq destination "Arguments-replay")
-            (string.eq allocation "plan-and-string"))
-          (and
-            (not property?)
-            (or
-              (string.eq destination "caller-writer")
-              (string.eq destination "stdout")
-              (string.eq destination "stderr"))
-            (or
-              (string.eq allocation "direct-sink")
-              (string.eq allocation "plan-and-direct-sink")))))
+            (string.eq destination "String+Arguments+writer+stdout+stderr")
+            (string.eq allocation "plan-and-string-and-writer"))]
+        [failure?
+          (and (string.eq destination "none") (string.eq allocation "none"))]
+        [else
+          (or
+            (and
+              (string.eq destination "String")
+              (string.eq allocation "string-materialization"))
+            (and
+              (not property?)
+              (string.eq destination "Arguments-replay")
+              (string.eq allocation "plan-and-string"))
+            (and
+              (not property?)
+              (or
+                (string.eq destination "caller-writer")
+                (string.eq destination "stdout")
+                (string.eq destination "stderr"))
+              (or
+                (string.eq allocation "direct-sink")
+                (string.eq allocation "plan-and-direct-sink"))))])
       (reject "unsupported destination or allocation class for this kind" line))
     (unless
       (or

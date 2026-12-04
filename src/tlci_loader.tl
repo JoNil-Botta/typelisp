@@ -15,10 +15,6 @@
 (import tlci_core as tlci)
 (import tlci_pages as pages)
 
-(defmacro (tlci-loader-global-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (unsafe
   (extern (tlci-loader-call-image-entry-raw
     [entry-addr : i64]
@@ -163,9 +159,6 @@
 ;: an unregistered image must not hold a reference into the arena that
 ;: happened to be current when it was mapped, even one nothing dereferences.
 ;: Registration replaces the slots it actually uses with owner-arena storage.
-(define tlci-loader-no-retained-storage : (__tl_dyn-array i64)
-  (__tl_make-array i64 0))
-
 (define (tlci-loader-section-contains-slot?
   [slot-offset : i64]
   [section-offset : i64]
@@ -331,7 +324,7 @@
             symbols
             name-offset
             name-len
-            (tlci.tlci-image-entry-symbol-shared-view))
+            (& tlci.tlci-image-entry-symbol))
           (if found
             (return (Err "tlci loader: duplicate tlci_image_entry entry"))
             (begin
@@ -364,14 +357,11 @@
             symbols
             name-offset
             name-len
-            (tlci.tlci-macro-table-symbol-shared-view)))
+            (& tlci.tlci-macro-table-symbol)))
           (set! found (tlci.tlci-read-u64 entries (+ record-offset 16)))
           unit)
         (+= index 1)))
     found))
-
-(define (tlci-loader-native-image? [image : (& image tlci.TlciImage)]) : bool
-  (>= (tlci-loader-native-table-offset image) 0))
 
 (define (tlci-loader-find-entry-code-offset [image : (& image tlci.TlciImage)]) : ResultTlciLoaderI64
   (let
@@ -449,10 +439,6 @@
     (set! (array-ref items 6) table.reserved2)
     (set! (array-ref items 7) table.abort-callback)
     items))
-
-(define (tlci-loader-registration-storage [owner-arena : i64]) : (__tl_dyn-array
-    i64)
-  (tlci-loader-alloc-i64-array-in-arena owner-arena 8))
 
 (define (tlci-loader-read-registration [addr : i64]) : tlci.TlciImageRegistration
   (tlci.TlciImageRegistration
@@ -653,8 +639,8 @@
     image-region.writable
     image-region.executable
     (+ image-base (+ code-offset entry-code-offset))
-    (tlci-loader-global-shared-view tlci-loader-no-retained-storage)
-    (tlci-loader-global-shared-view tlci-loader-no-retained-storage)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
     0
     0
     0
@@ -715,14 +701,6 @@
     (__tl_make-array i64 0)
     0
     loaded.live))
-
-(define (tlci-loader-registration-status-error [status : i64]) : String
-  (str_cat.str-cat
-    "tlci loader: tlci_image_entry returned status "
-    (string.int->string status)))
-
-(define (tlci-loader-registration-error [message : String]) : String
-  (str_cat.str-cat "tlci loader: invalid image registration: " message))
 
 ;; Install the code-resident macro table of a native package image: the count
 ;; word sits at table-offset in the code section, records follow it, and every
@@ -803,7 +781,7 @@
     [host-storage : (__tl_dyn-array i64)
       (tlci-loader-host-table-storage owner-arena host-table)]
     [registration-storage : (__tl_dyn-array i64)
-      (tlci-loader-registration-storage owner-arena)]
+      (tlci-loader-alloc-i64-array-in-arena owner-arena 8)]
     [host-table-addr : i64 (tlci-loader-i64-array-addr host-storage)]
     [registration-addr : i64 (tlci-loader-i64-array-addr registration-storage)]
     [status : i64
@@ -815,7 +793,9 @@
     (if (not (= status tlci.tlci-image-entry-success))
       (tlci-loader-rollback-loaded
         loaded
-        (tlci-loader-registration-status-error status))
+        (str_cat.str-cat
+          "tlci loader: tlci_image_entry returned status "
+          (string.int->string status)))
       (let
         [registration : tlci.TlciImageRegistration
           (tlci-loader-read-registration registration-addr)]
@@ -823,7 +803,9 @@
           [(Err message)
             (tlci-loader-rollback-loaded
               loaded
-              (tlci-loader-registration-error message))]
+              (str_cat.str-cat
+                "tlci loader: invalid image registration: "
+                message))]
           [(Ok)
             (let
               [registered : TlciLoadedImage
@@ -904,7 +886,7 @@
         [code-offset : i64 (tlci.tlci-read-u64 bytes 88)]
         [entry-code-offset
           (try
-            (if (tlci-loader-native-image? image)
+            (if (>= (tlci-loader-native-table-offset image) 0)
               (ResultTlciLoaderI64.Ok 0)
               (tlci-loader-find-entry-code-offset image)))]
         [_ (try (tlci-loader-validate-fixups image rodata-offset code-offset))]
@@ -1451,14 +1433,17 @@
   [resolved : TlciResolvedMacroEntry]) : ResultTlciLoaderUnit
   (let
     [_ (try (tlci-loader-resolved-macro-entry loaded resolved))]
-    [states : (__tl_dyn-array i64)
-      (owned_view.compiler-owned-reference-shared-view
-        (& loaded.macro-index-entry-states))]
     [index : i64 resolved.entry-index]
-    (if (not (= (array-length states) loaded.macro-entry-count))
+    (if (not
+      (=
+        (array-length loaded.macro-index-entry-states)
+        loaded.macro-entry-count))
       (Err "tlci loader: macro entry state index is unavailable")
       (begin
-        (set! (array-ref states index) 1)
+        (owned_view.compiler-owned-cell-set!
+          loaded.macro-index-entry-states
+          index
+          1)
         (Ok)))))
 
 (define (tlci-loader-find-macro-entry

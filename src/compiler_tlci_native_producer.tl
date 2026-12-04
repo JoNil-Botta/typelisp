@@ -14,7 +14,7 @@
 (import compiler_backend_state as be_state)
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
-(import compiler_ast_types)
+(import compiler_ast_types as ast)
 (import compiler_diagnostic)
 (import compiler_backend)
 (import compiler_lower)
@@ -29,16 +29,12 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 
-(defmacro (embedded-native-global-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 ;; Captured IDs are meaningful only in these live source owners. This context
 ;; borrows their storage for source generation; it neither installs them nor
 ;; copies the intern table. The caller finishes generation before either owner
 ;; is reset or retired. Generated source alone crosses that lifetime boundary.
 (defstruct TlciNativeSourceContext
-  (pools compiler_ast_types.AstNodePoolContext)
+  (pools ast.AstNodePoolContext)
   (intern-state ci.InternCompatState)
   (module-id i64)
   (lower-module-id i64)
@@ -56,7 +52,7 @@
     [(InternLookupMissing) -1]))
 
 (define (tlci-native-source-context-new
-  [pools : compiler_ast_types.AstNodePoolContext]
+  [pools : ast.AstNodePoolContext]
   [intern-state : ci.InternCompatState])
   (:cold) : TlciNativeSourceContext
   (let
@@ -84,8 +80,8 @@
   [name-id : i64])
   (:cold) : String
   (if (= (string.string-length module) 0)
-    (embedded-native-intern-str context name-id)
-    (str_cat.str-cat module "/" (embedded-native-intern-str context name-id))))
+    (native-intern-str context name-id)
+    (str_cat.str-cat module "/" (native-intern-str context name-id))))
 
 ;; Every collected macro's parsed source is captured so the producer can
 ;; compile each eligible expression body to a native entry; identities whose
@@ -95,13 +91,13 @@
 ;; image in the same process. Refs #5212, #5213, #2754.
 (defstruct TlciNativeMacroCapture
   (identity String)
-  (params compiler_ast_types.AstMacroParamList)
+  (params ast.AstMacroParamList)
   (result-kind i64)
   (body i64))
 
 (define (embedded-native-macro-result-kind
   [context : (& context TlciNativeSourceContext)]
-  [ret : compiler_ast_types.AstType])
+  [ret : ast.AstType])
   (:cold) : i64
   (match ret
     [(Var name)
@@ -122,12 +118,12 @@
 ;; shadow earlier ones. Module generators can bind a broad public surface in
 ;; one let (vector's full family currently exceeds 32), so keep this aligned
 ;; with the host session's immediate-slot budget. Refs #5603, #6556.
-(define embedded-native-locals-cap : i64
+(define native-locals-cap : i64
   64)
-(define embedded-native-local-names : (__tl_dyn-array String)
-  (__tl_make-array String embedded-native-locals-cap))
-(define embedded-native-local-bools : (__tl_dyn-array bool)
-  (__tl_make-array bool embedded-native-locals-cap))
+(define native-local-names : (__tl_dyn-array String)
+  (__tl_make-array String native-locals-cap))
+(define native-local-bools : (__tl_dyn-array bool)
+  (__tl_make-array bool native-locals-cap))
 (define embedded-native-local-len : (__tl_dyn-array i64)
   (__tl_make-array 0))
 
@@ -140,77 +136,75 @@
 ;; scalars live beside the existing display-dispatch probes. Keep the producer
 ;; table aligned with the host session's immediate-slot budget. Refs #5617,
 ;; #5701, #6646.
-(define embedded-native-data-locals-cap : i64
+(define native-data-locals-cap : i64
   64)
-(define embedded-native-data-local-names : (__tl_dyn-array String)
-  (__tl_make-array String embedded-native-data-locals-cap))
-(define embedded-native-data-local-texts : (__tl_dyn-array String)
-  (__tl_make-array String embedded-native-data-locals-cap))
-(define embedded-native-data-local-len : (__tl_dyn-array i64)
+(define native-data-local-names : (__tl_dyn-array String)
+  (__tl_make-array String native-data-locals-cap))
+(define native-data-local-texts : (__tl_dyn-array String)
+  (__tl_make-array String native-data-locals-cap))
+(define native-data-local-len : (__tl_dyn-array i64)
   (__tl_make-array 0))
 
 ;; Serial number for generated i64 temporaries; unique names keep an arm body's
 ;; own temporaries from shadowing a scrutinee its default arm still reads.
-(define embedded-native-temp-seq : (__tl_dyn-array i64)
+(define native-temp-seq : (__tl_dyn-array i64)
   (__tl_make-array 0))
 
-(define (embedded-native-locals-reset!)
+(define (native-locals-reset!)
   (:cold) : unit
   (set! (array-ref embedded-native-local-len 0) 0)
-  (set! (array-ref embedded-native-data-local-len 0) 0)
-  (set! (array-ref embedded-native-temp-seq 0) 0))
+  (set! (array-ref native-data-local-len 0) 0)
+  (set! (array-ref native-temp-seq 0) 0))
 
-(define (embedded-native-temp-name!)
+(define (native-temp-name!)
   (:cold) : String
   (let
-    [seq : i64 (array-ref embedded-native-temp-seq 0)]
-    (set! (array-ref embedded-native-temp-seq 0) (+ seq 1))
+    [seq : i64 (array-ref native-temp-seq 0)]
+    (set! (array-ref native-temp-seq 0) (+ seq 1))
     (str_cat.str-cat "k" (string.int->string seq))))
 
 ;; Source spelling for a plain interned id, or "" for an expansion-produced
 ;; (hygienic/structural) id that has no plain pool slot.
-(define (embedded-native-intern-str
+(define (native-intern-str
   [context : (& context TlciNativeSourceContext)]
   [id : i64])
   (:cold) : String
   (ci.intern-compat-state-syntax-name-text-or context.intern-state id ""))
 
 ;; The generated i64 variable of a compile-time data local, or "" when unbound.
-(define (embedded-native-data-local-text [name : String])
+(define (native-data-local-text [name : String])
   (:cold) : String
   (if (= (string.string-length (& name)) 0)
     ""
     (let
-      [index : i64 (- (array-ref embedded-native-data-local-len 0) 1)]
+      [index : i64 (- (array-ref native-data-local-len 0) 1)]
       [found : i64 -1]
       (while (and (< found 0) (>= index 0))
-        (if (string.eq (array-ref embedded-native-data-local-names index) name)
+        (if (string.eq (array-ref native-data-local-names index) name)
           (set! found index)
           (-= index 1)))
       (if (< found 0)
         ""
-        (owned_view.compiler-owned-element-view
-          (embedded-native-global-shared-view embedded-native-data-local-texts)
-          found)))))
+        (string.copy (& (array-ref native-data-local-texts found)))))))
 
 ;; Bind `name` to the generated i64 variable `text`; false when the slot budget
 ;; is exhausted or `name` is empty (the caller then keeps the fallback shell).
-(define (embedded-native-data-local-push! [name : String] [text : String])
+(define (native-data-local-push! [name : String] [text : String])
   (:cold) : bool
   (let
-    [slot : i64 (array-ref embedded-native-data-local-len 0)]
+    [slot : i64 (array-ref native-data-local-len 0)]
     (if (or
       (= (string.string-length (& name)) 0)
-      (>= slot embedded-native-data-locals-cap))
+      (>= slot native-data-locals-cap))
       false
       (begin
-        (set! (array-ref embedded-native-data-local-names slot) name)
-        (set! (array-ref embedded-native-data-local-texts slot) text)
-        (set! (array-ref embedded-native-data-local-len 0) (+ slot 1))
+        (set! (array-ref native-data-local-names slot) name)
+        (set! (array-ref native-data-local-texts slot) text)
+        (set! (array-ref native-data-local-len 0) (+ slot 1))
         true))))
 
 ;; The session-slot index of a let-bound local, or -1 when unbound.
-(define (embedded-native-local-index [name : String])
+(define (native-local-index [name : String])
   (:cold) : i64
   (if (= (string.string-length (& name)) 0)
     -1
@@ -218,47 +212,38 @@
       [index : i64 (- (array-ref embedded-native-local-len 0) 1)]
       [found : i64 -1]
       (while (and (< found 0) (>= index 0))
-        (if (string.eq (array-ref embedded-native-local-names index) name)
+        (if (string.eq (array-ref native-local-names index) name)
           (set! found index)
           (-= index 1)))
       found)))
 
 ;; Bind `name` into the next session slot; returns the slot, or -1 when the
 ;; slot budget is exhausted or `name` is empty (the caller keeps the fallback).
-(define (embedded-native-local-push-kind! [name : String] [boolean? : bool])
+(define (native-local-push-kind! [name : String] [boolean? : bool])
   (:cold) : i64
   (let
     [slot : i64 (array-ref embedded-native-local-len 0)]
-    (if (or
-      (= (string.string-length (& name)) 0)
-      (>= slot embedded-native-locals-cap))
+    (if (or (= (string.string-length (& name)) 0) (>= slot native-locals-cap))
       -1
       (begin
-        (set! (array-ref embedded-native-local-names slot) name)
-        (set! (array-ref embedded-native-local-bools slot) boolean?)
+        (set! (array-ref native-local-names slot) name)
+        (set! (array-ref native-local-bools slot) boolean?)
         (set! (array-ref embedded-native-local-len 0) (+ slot 1))
         slot))))
 
-(define (embedded-native-local-push! [name : String])
+(define (native-local-push! [name : String])
   (:cold) : i64
-  (embedded-native-local-push-kind! name false))
+  (native-local-push-kind! name false))
 
 ;; A pattern binder's local slot, or -1 for an expansion-produced (hygienic)
 ;; binder that has no source spelling: such a pattern stays interpreted.
-(define (embedded-native-binder-push!
+(define (native-binder-push!
   [context : (& context TlciNativeSourceContext)]
   [bind-id : i64])
   (:cold) : i64
   (if (and (>= bind-id 0) (< bind-id (ci.intern-capacity)))
-    (embedded-native-local-push! (embedded-native-intern-str context bind-id))
+    (native-local-push! (native-intern-str context bind-id))
     -1))
-
-(define (embedded-native-local-bool? [slot : i64])
-  (:cold) : bool
-  (and
-    (>= slot 0)
-    (< slot (array-ref embedded-native-local-len 0))
-    (array-ref embedded-native-local-bools slot)))
 
 (defstruct TlciNativeMacroCaptures
   (slots (__tl_dyn-array TlciNativeMacroCapture))
@@ -314,17 +299,17 @@
 (define (embedded-stdlib-tlci-unwrap-expr
   [context : (& context TlciNativeSourceContext)]
   [node : i64])
-  (:cold) : compiler_ast_types.AstExpr
-  (match (compiler_ast_types.ast-node-pool-context-expr-get context.pools node)
+  (:cold) : ast.AstExpr
+  (match (ast.ast-node-pool-context-expr-get context.pools node)
     [(or (Spanned inner _) (MacroExpansion inner _ _))
       (embedded-stdlib-tlci-unwrap-expr context inner)]
-    [_ (compiler_ast_types.ast-node-pool-context-expr-get context.pools node)]))
+    [_ (ast.ast-node-pool-context-expr-get context.pools node)]))
 
 ;; Is this template position an unquote? Its substituted value already carries
 ;; the caller's span, so the template span only applies when it does not --
 ;; `ctfe-quote-preserve-unquoted-source-span?` states the same rule for the
 ;; interpreted quote.
-(define (embedded-native-unquote-template-node?
+(define (native-unquote-template-node?
   [context : (& context TlciNativeSourceContext)]
   [node : i64])
   (:cold) : bool
@@ -334,15 +319,8 @@
 
 ;; The immediates one template source span travels in: start line, start
 ;; column, then end line and column packed into one word. Refs #5212.
-(define (embedded-native-span-end-arg [span : compiler_ast_types.AstSourceSpan])
-  (:cold) : String
-  (string.int->string
-    (bit-or
-      (shl (compiler_ast_types.ast-source-span-end-line span) 32)
-      (compiler_ast_types.ast-source-span-end-col span))))
-
 (define (embedded-stdlib-tlci-param-index
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [name-id : i64])
   (:cold) : i64
   (let
@@ -366,9 +344,10 @@
 ;; a win -- but it makes the native entry count an upper bound on coverage, so
 ;; the emitted arm carries a marker comment and the producer reports how many
 ;; such sites and entries the image contains. Refs #5596.
-(define embedded-native-interpreted-arm-marker : String
+(define native-interpreted-arm-marker : String
   ";; tlci-interpreted-arm")
-(define embedded-native-interpreted-arm-code : String
+
+(define (native-interpreted-arm-code) : String
   "  ;; tlci-interpreted-arm\n  0\n")
 
 ;; Why the last body compiled fell back to a registration shell. The producer
@@ -376,7 +355,7 @@
 ;; where the decision is actually made (rather than inferred afterwards from
 ;; the body's AST) and reported per identity. It never reaches generated text,
 ;; so images stay byte-identical. Refs #5596.
-(define embedded-native-fallback-reason : (__tl_dyn-array String)
+(define native-fallback-reason : (__tl_dyn-array String)
   (__tl_make-array ""))
 
 ;; Per-identity shell reasons for this image, one `identity<TAB>reason` line
@@ -395,21 +374,21 @@
   false)
 (define embedded-native-full-blocker-diagnostic-active : bool
   false)
-(define embedded-native-full-blocker-cap : i64
+(define native-full-blocker-cap : i64
   256)
-(define embedded-native-full-blockers : (__tl_dyn-array String)
-  (__tl_make-array String embedded-native-full-blocker-cap))
-(define embedded-native-full-blocker-len : i64
+(define native-full-blockers : (__tl_dyn-array String)
+  (__tl_make-array String native-full-blocker-cap))
+(define native-full-blocker-len : i64
   0)
-(define embedded-native-full-blocker-events : i64
+(define native-full-blocker-events : i64
   0)
-(define embedded-native-full-walked : (__tl_dyn-array String)
-  (__tl_make-array String embedded-native-full-blocker-cap))
-(define embedded-native-full-walked-len : i64
+(define native-full-walked : (__tl_dyn-array String)
+  (__tl_make-array String native-full-blocker-cap))
+(define native-full-walked-len : i64
   0)
-(define embedded-native-full-blocker-overflow : bool
+(define native-full-blocker-overflow : bool
   false)
-(define embedded-native-full-walked-overflow : bool
+(define native-full-walked-overflow : bool
   false)
 
 ;; Full-mode lines are explicit about polarity:
@@ -424,7 +403,7 @@
   (:cold) : unit
   (set! embedded-native-full-blocker-report-enabled enabled))
 
-(define (embedded-native-full-string-set-contains?
+(define (native-full-string-set-contains?
   [items : (& items (__tl_dyn-array String))]
   [len : i64]
   [item : (& item str)])
@@ -438,108 +417,99 @@
         (+= index 1)))
     found))
 
-(define (embedded-native-full-string-set-add!
+(define (native-full-string-set-add!
   [items : (&mut items (__tl_dyn-array String))]
   [len : i64]
   [item : (& item str)])
   (:cold) : i64
   (if (or
-    (>= len embedded-native-full-blocker-cap)
-    (embedded-native-full-string-set-contains? (& items) len item))
+    (>= len native-full-blocker-cap)
+    (native-full-string-set-contains? (& items) len item))
     len
     (begin
       (set! (array-ref items len) (string.copy item))
       (+ len 1))))
 
-(define (embedded-native-full-blocker-reset!)
+(define (native-full-blocker-reset!)
   (:cold) : unit
-  (set! embedded-native-full-blocker-len 0)
-  (set! embedded-native-full-blocker-events 0)
-  (set! embedded-native-full-walked-len 0)
-  (set! embedded-native-full-blocker-overflow false)
-  (set! embedded-native-full-walked-overflow false))
+  (set! native-full-blocker-len 0)
+  (set! native-full-blocker-events 0)
+  (set! native-full-walked-len 0)
+  (set! native-full-blocker-overflow false)
+  (set! native-full-walked-overflow false))
 
-(define (embedded-native-full-walked-note! [capability : String])
+(define (native-full-walked-note! [capability : String])
   (:cold) : unit
   (when
     embedded-native-full-blocker-diagnostic-active
     (when
       (and
-        (>= embedded-native-full-walked-len embedded-native-full-blocker-cap)
+        (>= native-full-walked-len native-full-blocker-cap)
         (not
-          (embedded-native-full-string-set-contains?
-            (& embedded-native-full-walked)
-            embedded-native-full-walked-len
+          (native-full-string-set-contains?
+            (& native-full-walked)
+            native-full-walked-len
             capability)))
-      (set! embedded-native-full-walked-overflow true))
+      (set! native-full-walked-overflow true))
     (set!
-      embedded-native-full-walked-len
-      (embedded-native-full-string-set-add!
-        (&mut embedded-native-full-walked)
-        embedded-native-full-walked-len
+      native-full-walked-len
+      (native-full-string-set-add!
+        (&mut native-full-walked)
+        native-full-walked-len
         capability))))
-
-(define (embedded-native-fallback-reason-reset!)
-  (:cold) : unit
-  (set! (array-ref embedded-native-fallback-reason 0) ""))
 
 ;; First writer wins: the outermost walker that gives up would otherwise
 ;; overwrite the specific inner construct that actually failed.
-(define (embedded-native-fallback-reason-note! [reason : String])
+(define (native-fallback-reason-note! [reason : String])
   (:cold) : unit
   (if embedded-native-full-blocker-diagnostic-active
     (begin
-      (+= embedded-native-full-blocker-events 1)
+      (+= native-full-blocker-events 1)
       (when
         (and
-          (>= embedded-native-full-blocker-len embedded-native-full-blocker-cap)
+          (>= native-full-blocker-len native-full-blocker-cap)
           (not
-            (embedded-native-full-string-set-contains?
-              (& embedded-native-full-blockers)
-              embedded-native-full-blocker-len
+            (native-full-string-set-contains?
+              (& native-full-blockers)
+              native-full-blocker-len
               reason)))
-        (set! embedded-native-full-blocker-overflow true))
+        (set! native-full-blocker-overflow true))
       (set!
-        embedded-native-full-blocker-len
-        (embedded-native-full-string-set-add!
-          (&mut embedded-native-full-blockers)
-          embedded-native-full-blocker-len
+        native-full-blocker-len
+        (native-full-string-set-add!
+          (&mut native-full-blockers)
+          native-full-blocker-len
           reason)))
     (let
       [empty : bool
-        (=
-          (string.string-length
-            (& (array-ref embedded-native-fallback-reason 0)))
-          0)]
-      (when empty (set! (array-ref embedded-native-fallback-reason 0) reason)))))
+        (= (string.string-length (& (array-ref native-fallback-reason 0))) 0)]
+      (when empty (set! (array-ref native-fallback-reason 0) reason)))))
 
 ;; Recovery helpers are used only at explicit give-up leaves. The normal pass
 ;; retains its load-bearing failure sentinels; diagnostic mode substitutes a
 ;; neutral value so the parent can keep walking other children.
-(define (embedded-native-fallback-opened [reason : String])
+(define (native-fallback-opened [reason : String])
   (:cold) : i64
-  (embedded-native-fallback-reason-note! reason)
+  (native-fallback-reason-note! reason)
   (if embedded-native-full-blocker-diagnostic-active
     0
     -1))
 
-(define (embedded-native-fallback-code [reason : String])
+(define (native-fallback-code [reason : String])
   (:cold) : String
-  (embedded-native-fallback-reason-note! reason)
+  (native-fallback-reason-note! reason)
   (if embedded-native-full-blocker-diagnostic-active
     "  0\n"
     ""))
 
-(define (embedded-native-fallback-unreported-since? [blockers-before : i64])
+(define (native-fallback-unreported-since? [blockers-before : i64])
   (:cold) : bool
   (if embedded-native-full-blocker-diagnostic-active
-    (= embedded-native-full-blocker-events blockers-before)
-    (=
-      (string.string-length (& (array-ref embedded-native-fallback-reason 0)))
-      0)))
+    (= native-full-blocker-events blockers-before)
+    (= (string.string-length (& (array-ref native-fallback-reason 0))) 0)))
 
 ;; The source-level spelling of an expression node, for the reason string.
-(define (embedded-native-expr-kind-name [e : compiler_ast_types.AstExpr])
+(define (native-expr-kind-name [e : ast.AstExpr])
   (:cold) : String
   (match e
     [(Literal (Float _)) "float-literal"]
@@ -549,7 +519,7 @@
          (ProgramArgv) (ProgramEnvp) (CpuIdEax _ _) (CpuIdEbx _ _)
          (CpuIdEcx _ _) (CpuIdEdx _ _) (Xgetbv _) (Syscall _))
       "unclassified"]
-    [_ (compiler_ast_types.ast-expr-kind-name (& e))]))
+    [_ (ast.ast-expr-kind-name (& e))]))
 
 ;: Entries that compiled natively but still contain at least one interpreted
 ;: arm site.
@@ -603,31 +573,25 @@
   (Ok (__tl_dyn-array u8))
   (Err String))
 
-(define (clone-result-producer-bytes [value : (& value ResultProducerBytes)])
+(define (clone-result-producer-bytes [value : (& ResultProducerBytes)])
   (:cold) : ResultProducerBytes
   (match value
-    [(Ok bytes)
-      (let
-        [count : i64 (array-length bytes)]
-        [dst : (__tl_dyn-array u8) (__tl_make-array u8 count)]
-        (for [index (iterator.range 0 count)]
-          (set! (array-ref dst index) (array-ref bytes index)))
-        (Ok dst))]
+    [(Ok bytes) (Ok (tlci_core.tlci-copy-bytes bytes))]
     [(Err message) (Err (string.copy message))]))
 
 ;; Per-body op budget. A template node costs its construction op plus the
 ;; span op that rebuilds the parser's wrapper, so a body needs about two ops
 ;; per template node; a 4096 cap drops `stdlib.text_buf_family/owned` back to a
 ;; registration shell.
-(define embedded-native-ops-cap : i64
+(define native-ops-cap : i64
   8192)
 
 ;; Large native arms use bounded chunks only when necessary; ordinary entries
 ;; retain their exact legacy nested source shape.
-(define embedded-native-op-chunk-cap : i64
+(define native-op-chunk-cap : i64
   256)
 
-(define (embedded-native-ops-push!
+(define (native-ops-push!
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))]
   [line : String])
@@ -635,11 +599,11 @@
   (let
     [slot : i64 (array-ref ops-count 0)]
     (when
-      (< slot embedded-native-ops-cap)
+      (< slot native-ops-cap)
       (set! (array-ref ops slot) line)
       (set! (array-ref ops-count 0) (+ slot 1)))))
 
-(define (embedded-native-op-call
+(define (native-op-call
   [op : String]
   [arg-a : String]
   [arg-b : String]
@@ -658,26 +622,22 @@
 
 ;; Render a neutral callback call as one link in the legacy nested data-probe
 ;; chain. The data-value paths still close one let/if pair per operation.
-(define (embedded-native-op-open-from-call [status-index : i64] [call : String])
+(define (native-op-open-from-call [status-index : i64] [call : (& call str)])
   (:cold) : String
   (let
     [sname : String (str_cat.str-cat "q" (string.int->string status-index))]
     (str_cat.str-cat
       "  (let ["
-      (owned_view.compiler-owned-shared-view sname)
+      (string.copy (& sname))
       " : i64 "
-      call
+      (string.copy call)
       "] (if (not (= "
-      (owned_view.compiler-owned-shared-view sname)
+      (string.copy (& sname))
       " 0)) "
       sname
       "\n")))
 
-(define (embedded-native-fuel-open)
-  (:cold) : String
-  "  (let [q99 : i64 (comptime-host-fuel-check host session 0 0 0)] (if (not (= q99 0)) q99\n")
-
-(define (embedded-native-name-arg [name : (& name str)])
+(define (native-name-arg [name : (& name str)])
   (:cold) : String
   (string.concat3-borrowed
     "(cast (unsafe (ptr->int (string-data \""
@@ -687,9 +647,9 @@
 ;; Emit the push for an unquoted name in template/computed position: a macro
 ;; parameter pushes its operand, while a let-bound local pushes its session
 ;; slot. Returns 1, or -1 when the name is unbound. Refs #5603.
-(define (embedded-native-unquote-ops
+(define (native-unquote-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [pname : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
@@ -698,28 +658,14 @@
     [param : i64 (embedded-stdlib-tlci-param-index params pname)]
     (if (>= param 0)
       (begin
-        (embedded-native-template-push!
-          ops
-          ops-count
-          (tlci_core.tlci-host-callback-name push-operand)
-          (string.int->string param)
-          "0"
-          "0")
+        (native-push-op! ops ops-count push-operand (string.int->string param))
         1)
       (let
-        [slot : i64
-          (embedded-native-local-index
-            (embedded-native-intern-str context pname))]
+        [slot : i64 (native-local-index (native-intern-str context pname))]
         (if (< slot 0)
           -1
           (begin
-            (embedded-native-template-push!
-              ops
-              ops-count
-              (tlci_core.tlci-host-callback-name local-get)
-              (string.int->string slot)
-              "0"
-              "0")
+            (native-push-op! ops ops-count local-get (string.int->string slot))
             1))))))
 
 ;; Emit neutral callback calls for one eligible body into `ops`; returns the
@@ -727,29 +673,27 @@
 ;; Quasiquoted bodies go through the general template walker; plain bodies may
 ;; be a macro parameter (the identity transformer), a `(comptime.expr-var
 ;; "name")` builder call, or one of the expr-list fold intrinsics.
-(define (embedded-native-body-ops
+(define (native-body-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [body-node : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
   (match (embedded-stdlib-tlci-unwrap-expr context body-node)
     [(Quasiquote quoted)
-      (embedded-native-template-ops context params quoted ops ops-count)]
+      (native-template-ops context params quoted ops ops-count)]
     [(Var pname)
       (let
         [param : i64 (embedded-stdlib-tlci-param-index params pname)]
         (if (< param 0)
           -1
           (begin
-            (embedded-native-template-push!
+            (native-push-op!
               ops
               ops-count
-              (tlci_core.tlci-host-callback-name push-operand)
-              (string.int->string param)
-              "0"
-              "0")
+              push-operand
+              (string.int->string param))
             1)))]
     [(Call fold-func fold-args)
       ;; Plain (not quasiquoted) call to the expr-list fold intrinsic: the
@@ -760,30 +704,30 @@
           (if (and
             (or
               (string.eq
-                (embedded-native-intern-str context fold-head)
+                (native-intern-str context fold-head)
                 "comptime.expr-clause-list-fold-if")
               (string.eq
-                (embedded-native-intern-str context fold-head)
+                (native-intern-str context fold-head)
                 "expr-clause-list-fold-if"))
-            (= (compiler_ast_types.ast-expr-list-len (& fold-args)) 3))
+            (= (ast.ast-expr-list-len (& fold-args)) 3))
             (let
               [clauses-index : i64
-                (embedded-native-var-param-index
+                (native-var-param-index
                   context
                   params
-                  (compiler_ast_types.ast-expr-list-get (& fold-args) 0 0))]
+                  (ast.ast-expr-list-get (& fold-args) 0 0))]
               [missing-opened : i64
-                (embedded-native-computed-expr-ops
+                (native-computed-expr-ops
                   context
                   params
-                  (compiler_ast_types.ast-expr-list-get (& fold-args) 1 0)
+                  (ast.ast-expr-list-get (& fold-args) 1 0)
                   ops
                   ops-count)]
               [else-not-final-opened : i64
-                (embedded-native-computed-expr-ops
+                (native-computed-expr-ops
                   context
                   params
-                  (compiler_ast_types.ast-expr-list-get (& fold-args) 2 0)
+                  (ast.ast-expr-list-get (& fold-args) 2 0)
                   ops
                   ops-count)]
               (if (or
@@ -792,10 +736,10 @@
                 (< else-not-final-opened 0))
                 -1
                 (begin
-                  (embedded-native-ops-push!
+                  (native-ops-push!
                     ops
                     ops-count
-                    (embedded-native-op-call
+                    (native-op-call
                       (tlci_core.tlci-host-callback-name
                         expr-clause-list-fold-if)
                       (string.int->string clauses-index)
@@ -805,30 +749,30 @@
             (if (and
               (or
                 (string.eq
-                  (embedded-native-intern-str context fold-head)
+                  (native-intern-str context fold-head)
                   "comptime.expr-list-fold-if")
                 (string.eq
-                  (embedded-native-intern-str context fold-head)
+                  (native-intern-str context fold-head)
                   "expr-list-fold-if"))
-              (= (compiler_ast_types.ast-expr-list-len (& fold-args)) 4))
+              (= (ast.ast-expr-list-len (& fold-args)) 4))
               (let
                 [items-index : i64
-                  (embedded-native-var-param-index
+                  (native-var-param-index
                     context
                     params
-                    (compiler_ast_types.ast-expr-list-get (& fold-args) 0 0))]
+                    (ast.ast-expr-list-get (& fold-args) 0 0))]
                 [when-true : i64
-                  (embedded-native-expr-bool-flag
+                  (native-expr-bool-flag
                     context
-                    (compiler_ast_types.ast-expr-list-get (& fold-args) 1 0))]
+                    (ast.ast-expr-list-get (& fold-args) 1 0))]
                 [when-false : i64
-                  (embedded-native-expr-bool-flag
+                  (native-expr-bool-flag
                     context
-                    (compiler_ast_types.ast-expr-list-get (& fold-args) 2 0))]
+                    (ast.ast-expr-list-get (& fold-args) 2 0))]
                 [continue-flag : i64
-                  (embedded-native-bool-literal-flag
+                  (native-bool-literal-flag
                     context
-                    (compiler_ast_types.ast-expr-list-get (& fold-args) 3 0))]
+                    (ast.ast-expr-list-get (& fold-args) 3 0))]
                 (if (or
                   (< items-index 0)
                   (< when-true 0)
@@ -836,52 +780,49 @@
                   (< continue-flag 0))
                   -1
                   (begin
-                    (embedded-native-ops-push!
+                    (native-ops-push!
                       ops
                       ops-count
-                      (embedded-native-op-call
+                      (native-op-call
                         (tlci_core.tlci-host-callback-name expr-bool-literal)
                         (string.int->string when-true)
                         "0"
                         "0"))
-                    (embedded-native-ops-push!
+                    (native-ops-push!
                       ops
                       ops-count
-                      (embedded-native-op-call
+                      (native-op-call
                         (tlci_core.tlci-host-callback-name expr-bool-literal)
                         (string.int->string when-false)
                         "0"
                         "0"))
-                    (embedded-native-ops-push!
+                    (native-ops-push!
                       ops
                       ops-count
-                      (embedded-native-op-call
+                      (native-op-call
                         (tlci_core.tlci-host-callback-name expr-list-fold-if)
                         (string.int->string items-index)
                         (string.int->string continue-flag)
                         "0"))
                     3)))
               (let
-                [var-name : String
-                  (embedded-native-expr-var-name context body-node)]
+                [var-name : String (native-expr-var-name context body-node)]
                 (if (= (string.string-length var-name) 0)
                   -1
                   (begin
-                    (embedded-native-template-push!
+                    (native-push-op!
                       ops
                       ops-count
-                      (tlci_core.tlci-host-callback-name expr-var)
-                      (embedded-native-name-arg
-                        (owned_view.compiler-owned-shared-view var-name))
+                      expr-var
+                      (native-name-arg (& var-name))
                       (string.int->string (string.string-length var-name))
-                      ;; A String-built name, not a template `Var` (#9681).
                       "1")
                     1)))))]
         [_ -1])]
     [_ -1]))
 
 ;: The literal name of a (comptime.expr-var "name") argument; "" otherwise.
-(define (embedded-native-expr-var-name
+(define (native-expr-var-name
   [context : (& context TlciNativeSourceContext)]
   [node : i64])
   (:cold) : String
@@ -892,18 +833,16 @@
           (if (and
             (or
               (string.eq
-                (embedded-native-intern-str context var-head)
+                (native-intern-str context var-head)
                 "comptime.expr-var")
-              (string.eq
-                (embedded-native-intern-str context var-head)
-                "expr-var"))
-            (= (compiler_ast_types.ast-expr-list-len (& var-args)) 1))
+              (string.eq (native-intern-str context var-head) "expr-var"))
+            (= (ast.ast-expr-list-len (& var-args)) 1))
             (match (embedded-stdlib-tlci-unwrap-expr
               context
-              (compiler_ast_types.ast-expr-list-get (& var-args) 0 0))
+              (ast.ast-expr-list-get (& var-args) 0 0))
               [(Literal lit)
                 (match lit
-                  [(String text) (embedded-native-intern-str context text)]
+                  [(String text) (native-intern-str context text)]
                   [_ ""])]
               [_ ""])
             "")]
@@ -911,7 +850,7 @@
     [_ ""]))
 
 ;: 1/0 for a (comptime.expr-bool <literal>) argument; -1 otherwise.
-(define (embedded-native-expr-bool-flag
+(define (native-expr-bool-flag
   [context : (& context TlciNativeSourceContext)]
   [node : i64])
   (:cold) : i64
@@ -922,21 +861,19 @@
           (if (and
             (or
               (string.eq
-                (embedded-native-intern-str context bool-head)
+                (native-intern-str context bool-head)
                 "comptime.expr-bool")
-              (string.eq
-                (embedded-native-intern-str context bool-head)
-                "expr-bool"))
-            (= (compiler_ast_types.ast-expr-list-len (& bool-args)) 1))
-            (embedded-native-bool-literal-flag
+              (string.eq (native-intern-str context bool-head) "expr-bool"))
+            (= (ast.ast-expr-list-len (& bool-args)) 1))
+            (native-bool-literal-flag
               context
-              (compiler_ast_types.ast-expr-list-get (& bool-args) 0 0))
+              (ast.ast-expr-list-get (& bool-args) 0 0))
             -1)]
         [_ -1])]
     [_ -1]))
 
 ;: 1/0 for a literal bool node; -1 otherwise.
-(define (embedded-native-bool-literal-flag
+(define (native-bool-literal-flag
   [context : (& context TlciNativeSourceContext)]
   [node : i64])
   (:cold) : i64
@@ -973,7 +910,7 @@
 
 ;; Push one neutral host-op call, keeping operation order stable across the
 ;; whole entry; consumers choose nested-data or flat-status rendering later.
-(define (embedded-native-template-push!
+(define (native-template-push!
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))]
   [op : String]
@@ -981,14 +918,11 @@
   [arg-b : String]
   [arg-c : String])
   (:cold) : unit
-  (embedded-native-ops-push!
-    ops
-    ops-count
-    (embedded-native-op-call op arg-a arg-b arg-c)))
+  (native-ops-push! ops ops-count (native-op-call op arg-a arg-b arg-c)))
 
 ;; AstBinOp ordinal contract shared with the host callback consumer; the
 ;; embedded image and its consumer are always the same source-bound binary.
-(define (embedded-native-binop-ordinal [op : compiler_ast_types.AstBinOp])
+(define (native-binop-ordinal [op : ast.AstBinOp])
   (:cold) : i64
   (match op
     [(Add) 0]
@@ -1010,14 +944,14 @@
     [(Shl) 16]
     [(Shr) 17]))
 
-(define (embedded-native-unop-ordinal [op : compiler_ast_types.AstUnOp])
+(define (native-unop-ordinal [op : ast.AstUnOp])
   (:cold) : i64
   (match op
     [(Neg) 0]
     [(Not) 1]
     [(BitNot) 2]))
 
-(define (embedded-native-comparison-spelling [ordinal : i64])
+(define (native-comparison-spelling [ordinal : i64])
   (:cold) : String
   (cond
     [(= ordinal 5) "="]
@@ -1037,11 +971,11 @@
   (arg-b String)
   (arg-c String))
 
-(define (embedded-native-op-spec [op : String] [arg-a : String])
+(define (native-op-spec [op : String] [arg-a : String])
   (:cold) : EmbeddedNativeTemplateOpSpec
   (EmbeddedNativeTemplateOpSpec op arg-a "0" "0"))
 
-(define (embedded-native-text-op-spec
+(define (native-text-op-spec
   [op : String]
   [text : (& text str)]
   [escape? : bool])
@@ -1049,26 +983,25 @@
   (EmbeddedNativeTemplateOpSpec
     op
     (if escape?
-      (embedded-native-name-arg (embedded-native-escape-string text))
-      (embedded-native-name-arg text))
+      (native-name-arg (embedded-native-escape-string text))
+      (native-name-arg text))
     (string.int->string (string.string-length text))
     "0"))
 
-(define (embedded-native-name-op-spec
+(define (native-name-op-spec
   [context : (& context TlciNativeSourceContext)]
   [op : String]
   [name-id : i64])
   (:cold) : EmbeddedNativeTemplateOpSpec
   (if (not (ci.intern-renderable-id? name-id))
-    (embedded-native-op-spec "" "0")
+    (native-op-spec "" "0")
     (let
-      [name : String (embedded-native-intern-str context name-id)]
-      (embedded-native-text-op-spec op (& name) false))))
+      [name : String (native-intern-str context name-id)]
+      (native-text-op-spec op (& name) false))))
 
 ;; Per-variant TLCI host callback name for uniform zero-immediate template
 ;; expressions whose children walk in payload order via `ast-expr-children`.
-(define (embedded-native-template-uniform-callback
-  [expr : (& expr compiler_ast_types.AstExpr)])
+(define (native-template-uniform-callback [expr : (& expr ast.AstExpr)])
   (:cold) : String
   (match expr
     [(Break) (tlci_core.tlci-host-callback-name expr-break)]
@@ -1104,23 +1037,23 @@
 
 ;; Map every uniform template expression (zero-immediate or scalar/name
 ;; immediate) to its callback descriptor; empty `op` marks unsupported nodes.
-(define (embedded-native-template-uniform-spec
+(define (native-template-uniform-spec
   [context : (& context TlciNativeSourceContext)]
-  [expr : (& expr compiler_ast_types.AstExpr)])
+  [expr : (& expr ast.AstExpr)])
   (:cold) : EmbeddedNativeTemplateOpSpec
   (match expr
     [(Var name-id)
-      (embedded-native-name-op-spec
+      (native-name-op-spec
         context
         (tlci_core.tlci-host-callback-name expr-var)
         name-id)]
     [(StructGet _ field)
-      (embedded-native-name-op-spec
+      (native-name-op-spec
         context
         (tlci_core.tlci-host-callback-name expr-struct-get)
         field)]
     [(Set name-id _)
-      (embedded-native-name-op-spec
+      (native-name-op-spec
         context
         (tlci_core.tlci-host-callback-name expr-set-var)
         name-id)]
@@ -1129,88 +1062,77 @@
       (if (and
         (>= context.unquote-set-target-id 0)
         (= field context.unquote-set-target-id))
-        (embedded-native-op-spec
+        (native-op-spec
           (tlci_core.tlci-host-callback-name expr-set-from-place)
           "0")
-        (embedded-native-name-op-spec
+        (native-name-op-spec
           context
           (tlci_core.tlci-host-callback-name expr-struct-set)
           field))]
     [(TupleRef _ index)
-      (embedded-native-op-spec
+      (native-op-spec
         (tlci_core.tlci-host-callback-name expr-tuple-ref)
         (string.int->string index))]
     [(Binary op _ _)
-      (embedded-native-op-spec
+      (native-op-spec
         (tlci_core.tlci-host-callback-name expr-binary-op)
-        (string.int->string (embedded-native-binop-ordinal op)))]
+        (string.int->string (native-binop-ordinal op)))]
     [(Unary op _)
-      (embedded-native-op-spec
+      (native-op-spec
         (tlci_core.tlci-host-callback-name expr-unary-op)
-        (string.int->string (embedded-native-unop-ordinal op)))]
+        (string.int->string (native-unop-ordinal op)))]
     [(Borrow mutable lifetime-id _)
       (let
         [mut-flag : String
           (if mutable
             "1"
             "0")]
-        (match (compiler_ast_types.ast-borrow-lifetime-from-id lifetime-id)
+        (match (ast.ast-borrow-lifetime-from-id lifetime-id)
           [(Inferred)
-            (embedded-native-op-spec
+            (native-op-spec
               (tlci_core.tlci-host-callback-name expr-borrow)
               mut-flag)]
           [(Named lid)
             (if (not (ci.intern-renderable-id? lid))
-              (embedded-native-op-spec "" "0")
+              (native-op-spec "" "0")
               (let
-                [lname : String (embedded-native-intern-str context lid)]
+                [lname : String (native-intern-str context lid)]
                 (EmbeddedNativeTemplateOpSpec
                   (tlci_core.tlci-host-callback-name expr-borrow)
                   mut-flag
-                  (embedded-native-name-arg (& lname))
+                  (native-name-arg (& lname))
                   (string.int->string (string.string-length (& lname))))))]))]
-    [_
-      (embedded-native-op-spec
-        (embedded-native-template-uniform-callback expr)
-        "0")]))
+    [_ (native-op-spec (native-template-uniform-callback expr) "0")]))
 
 ;; Walk every Expr and TypeId child of `expr` in payload order via
 ;; `ast-expr-children`, bailing on -1, then push `spec` and return sum + 1.
-(define (embedded-native-template-uniform-ops
+(define (native-template-uniform-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [expr : compiler_ast_types.AstExpr]
+  [params : (& params ast.AstMacroParamList)]
+  [expr : ast.AstExpr]
   [spec : EmbeddedNativeTemplateOpSpec]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
   (let
-    [children : compiler_ast_types.AstExprChildList
-      (compiler_ast_types.ast-expr-children expr)]
+    [children : ast.AstExprChildList (ast.ast-expr-children expr)]
     [index : i64 0]
     [opened : i64 0]
     [ok : bool true]
     (while (and ok (< index children.len))
       (let
         [child-opened : i64
-          (match (compiler_ast_types.ast-expr-child-list-get
+          (match (ast.ast-expr-child-list-get
             (& children)
             index
-            (compiler_ast_types.ast-expr-child-fallback))
+            (ast.ast-expr-child-fallback))
             [(Expr child-id)
-              (embedded-native-template-ops
-                context
-                params
-                child-id
-                ops
-                ops-count)]
+              (native-template-ops context params child-id ops ops-count)]
             [(TypeId type-id)
-              (embedded-native-template-type-ops
+              (native-template-type-ops
                 context
                 params
-                (compiler_ast_types.ast-node-pool-context-type-get
-                  context.pools
-                  type-id)
+                (ast.ast-node-pool-context-type-get context.pools type-id)
                 ops
                 ops-count)]
             [_ -1])]
@@ -1221,7 +1143,7 @@
             (+= index 1)))))
     (if ok
       (begin
-        (embedded-native-template-push!
+        (native-template-push!
           ops
           ops-count
           spec.op
@@ -1234,10 +1156,10 @@
 ;; Lower template nodes carrying a spliceable `AstExprList` (`Begin`, `Tuple`,
 ;; `Array`, `DynArray`, `BracketClause`, `Unsafe`, `Call`, `While`).
 ;; Returns -2 when `expr` is not one.
-(define (embedded-native-template-list-ops
+(define (native-template-list-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [expr : (& expr compiler_ast_types.AstExpr)]
+  [params : (& params ast.AstMacroParamList)]
+  [expr : (& expr ast.AstExpr)]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
@@ -1264,7 +1186,7 @@
         [head-opened : i64
           (if (< head 0)
             0
-            (embedded-native-template-ops context params head ops ops-count))]
+            (native-template-ops context params head ops ops-count))]
         (if (< head-opened 0)
           -1
           (let
@@ -1273,17 +1195,12 @@
                 [(or (Call _ items) (While _ items) (Begin items) (Tuple items)
                      (Array items) (DynArray items) (BracketClause items)
                      (Unsafe items))
-                  (embedded-native-template-args-ops
-                    context
-                    params
-                    items
-                    ops
-                    ops-count)]
+                  (native-template-args-ops context params items ops ops-count)]
                 [_ -1])]
             (if (< items-opened 0)
               -1
               (begin
-                (embedded-native-template-push!
+                (native-template-push!
                   ops
                   ops-count
                   op
@@ -1300,94 +1217,148 @@
 ;; operands, and the intrinsic array nodes. Returns the number of opened op
 ;; lets, or -1 when the node is outside the supported template subset (the
 ;; caller then keeps the counted fallback shell). Refs #5596.
-(define (embedded-native-template-ops
+(define (native-template-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (embedded-native-full-walked-note!
+  (native-full-walked-note!
     (str_cat.str-cat
       "template-node:"
-      (embedded-native-expr-kind-name
-        (embedded-stdlib-tlci-unwrap-expr context node))))
-  (embedded-native-template-spanned-ops context params node ops ops-count))
+      (native-expr-kind-name (embedded-stdlib-tlci-unwrap-expr context node))))
+  (native-template-spanned-ops context params node ops ops-count))
 
 ;; The parser wraps every expression it reads, and `ctfe-quote-expr` rebuilds
 ;; that wrapper around every template node it reconstructs. A native expansion
 ;; that dropped the wrappers handed lowering a differently spanned tree than
 ;; the interpreted one -- same instructions, different located runtime-abort
 ;; sites -- so rebuild each wrapper here in the same order and leave the node
-;; kinds themselves to `embedded-native-template-ops-inner`. A MacroExpansion
+;; kinds themselves to `native-template-ops-inner`. A MacroExpansion
 ;; wrapper stays transparent, as the reconstruction has always treated it.
-(define (embedded-native-template-spanned-ops
+(define (native-template-spanned-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (match (compiler_ast_types.ast-node-pool-context-expr-get context.pools node)
+  (match (ast.ast-node-pool-context-expr-get context.pools node)
     [(Spanned inner span)
       (let
         [inner-opened : i64
-          (embedded-native-template-spanned-ops
-            context
-            params
-            inner
-            ops
-            ops-count)]
+          (native-template-spanned-ops context params inner ops ops-count)]
         (if (< inner-opened 0)
           -1
           (begin
-            (embedded-native-template-push!
+            (native-template-push!
               ops
               ops-count
-              (if (embedded-native-unquote-template-node? context inner)
+              (if (native-unquote-template-node? context inner)
                 (tlci_core.tlci-host-callback-name expr-span-unquoted)
                 (tlci_core.tlci-host-callback-name expr-span))
+              (string.int->string (ast.ast-source-span-start-line span))
+              (string.int->string (ast.ast-source-span-start-col span))
               (string.int->string
-                (compiler_ast_types.ast-source-span-start-line span))
-              (string.int->string
-                (compiler_ast_types.ast-source-span-start-col span))
-              (embedded-native-span-end-arg span))
+                (bit-or
+                  (shl (ast.ast-source-span-end-line span) 32)
+                  (ast.ast-source-span-end-col span))))
             (+ inner-opened 1))))]
     [(MacroExpansion inner _ _)
-      (embedded-native-template-spanned-ops context params inner ops ops-count)]
-    [_ (embedded-native-template-ops-inner context params node ops ops-count)]))
+      (native-template-spanned-ops context params inner ops ops-count)]
+    [_ (native-template-ops-inner context params node ops ops-count)]))
 
-(define (embedded-native-template-ops-inner
+;; Stage each child in order and skip the remaining operations on the first
+;; unsupported child. Expansion retains the unrolled, straight-line staging.
+(defmacro (native-op-sequence [steps : Expr ...]) : Expr
+  (let
+    [count : i64 (expr-list-length steps)]
+    [names : ExprList (expr-list-empty)]
+    [sum : Expr (comptime.expr-int 0)]
+    [index : i64 0]
+    (while (< index count)
+      (let
+        [name : Expr
+          (comptime.expr-var
+            (comptime.syntax-name-fresh
+              (comptime.string-append "opened-" (comptime.int->string index))))]
+        (set! names (expr-list-cons name names))
+        (set! sum `(+ ,sum ,name))
+        (+= index 1)))
+    (let
+      [result : Expr `(cast ,sum : i64)]
+      [reverse-index : i64 0]
+      (while (> index 0)
+        (-= index 1)
+        (let
+          [name : Expr (expr-list-nth names reverse-index)]
+          [step : Expr (expr-list-nth steps index)]
+          (match name
+            [(comptime.Expr.Var binding)
+              (set!
+                result
+                (comptime.expr-let-scope
+                  binding
+                  `(cast ,step : i64)
+                  `(if (< ,name 0)
+                    -1
+                    ,result)))]
+            [_ (comptime-error "expected a generated operation binding")])
+          (+= reverse-index 1)))
+      result)))
+
+;; Callback immediates omitted at the call site are zero.
+(defmacro (native-push-op!
+  [ops : Expr]
+  [count : Expr]
+  [callback : Expr]
+  [immediates : Expr ...]) : Expr
+  (let
+    [size : i64 (expr-list-length immediates)]
+    [a : Expr
+      (if (> size 0)
+        (expr-list-nth immediates 0)
+        `"0")]
+    [b : Expr
+      (if (> size 1)
+        (expr-list-nth immediates 1)
+        `"0")]
+    [c : Expr
+      (if (> size 2)
+        (expr-list-nth immediates 2)
+        `"0")]
+    `(native-template-push!
+      ,ops
+      ,count
+      (tlci_core.tlci-host-callback-name ,callback)
+      ,a
+      ,b
+      ,c)))
+
+(define (native-template-ops-inner
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
   (let
-    [expr : compiler_ast_types.AstExpr
-      (embedded-stdlib-tlci-unwrap-expr context node)]
+    [expr : ast.AstExpr (embedded-stdlib-tlci-unwrap-expr context node)]
     (match (& expr)
       [(Unquote inner)
         (match (embedded-stdlib-tlci-unwrap-expr context inner)
-          [(Var pname)
-            (embedded-native-unquote-ops context params pname ops ops-count)]
+          [(Var pname) (native-unquote-ops context params pname ops ops-count)]
           ;; Any other unquoted operand is a computed comptime expression whose
           ;; value substitutes into the template, matching the interpreted
           ;; quote's unquote step. Refs #5617.
-          [_
-            (embedded-native-computed-expr-ops
-              context
-              params
-              inner
-              ops
-              ops-count)])]
+          [_ (native-computed-expr-ops context params inner ops ops-count)])]
       [(Literal lit)
         (let
           [spec : EmbeddedNativeTemplateOpSpec
             (match lit
               [(Bool flag)
-                (embedded-native-op-spec
+                (native-op-spec
                   (tlci_core.tlci-host-callback-name expr-bool-literal)
                   (if flag
                     "1"
@@ -1396,35 +1367,35 @@
                 (if (or
                   (= (string.string-length text) 0)
                   (string.eq text (string.int->string value)))
-                  (embedded-native-op-spec
+                  (native-op-spec
                     (tlci_core.tlci-host-callback-name expr-int-literal)
                     (string.int->string value))
-                  (embedded-native-op-spec "" "0"))]
+                  (native-op-spec "" "0"))]
               [(String sid)
                 (let
-                  [text : String (embedded-native-intern-str context sid)]
-                  (embedded-native-text-op-spec
+                  [text : String (native-intern-str context sid)]
+                  (native-text-op-spec
                     (tlci_core.tlci-host-callback-name expr-string)
                     (& text)
                     true))]
               [(Char c)
-                (embedded-native-op-spec
+                (native-op-spec
                   (tlci_core.tlci-host-callback-name expr-char-literal)
                   (string.int->string (cast c : i64)))]
               [(Unit)
-                (embedded-native-op-spec
+                (native-op-spec
                   (tlci_core.tlci-host-callback-name expr-unit-literal)
                   "0")]
               [(Float text)
-                (embedded-native-text-op-spec
+                (native-text-op-spec
                   (tlci_core.tlci-host-callback-name expr-float-literal)
                   text
                   true)]
-              [_ (embedded-native-op-spec "" "0")])]
+              [_ (native-op-spec "" "0")])]
           (if (= (string.string-length (& spec.op)) 0)
             -1
             (begin
-              (embedded-native-template-push!
+              (native-template-push!
                 ops
                 ops-count
                 spec.op
@@ -1435,190 +1406,112 @@
       [(Match match-node)
         (match match-node
           [(Match scrutinee arms)
-            (let
-              [scrut-opened : i64
-                (embedded-native-template-ops
-                  context
-                  params
-                  scrutinee
-                  ops
-                  ops-count)]
-              (if (< scrut-opened 0)
-                -1
-                (let
-                  [arms-opened : i64
-                    (embedded-native-template-match-arms-ops
-                      context
-                      params
-                      arms
-                      ops
-                      ops-count)]
-                  (if (< arms-opened 0)
-                    -1
-                    (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name expr-match)
-                        "0"
-                        "0"
-                        "0")
-                      (+ scrut-opened arms-opened 1))))))])]
+            (native-op-sequence
+              (native-template-ops context params scrutinee ops ops-count)
+              (native-template-match-arms-ops context params arms ops ops-count)
+              (begin
+                (native-push-op! ops ops-count expr-match)
+                1))])]
       [(Let let-node)
         (match let-node
           [(Let bindings body)
-            (embedded-native-template-push!
-              ops
-              ops-count
-              (tlci_core.tlci-host-callback-name let-binding-list-empty)
-              "0"
-              "0"
-              "0")
-            (let
-              [bindings-opened : i64
-                (embedded-native-template-let-bindings-ops
-                  context
-                  params
-                  bindings
-                  0
-                  ops
-                  ops-count)]
-              (if (< bindings-opened 0)
-                -1
-                (let
-                  [body-opened : i64
-                    (embedded-native-template-ops
-                      context
-                      params
-                      body
-                      ops
-                      ops-count)]
-                  (if (< body-opened 0)
-                    -1
-                    (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name expr-let)
-                        "0"
-                        "0"
-                        "0")
-                      (+ bindings-opened body-opened 2))))))])]
+            (native-push-op! ops ops-count let-binding-list-empty)
+            (native-op-sequence
+              (native-template-let-bindings-ops
+                context
+                params
+                bindings
+                0
+                ops
+                ops-count)
+              (native-template-ops context params body ops ops-count)
+              (begin
+                (native-push-op! ops ops-count expr-let)
+                2))])]
       [(Lambda lambda-node)
         (match lambda-node
           [(Lambda lambda-params maybe-ret body)
-            (match (embedded-native-template-lambda-param-payload
-              context
-              lambda-params)
+            (match (native-template-lambda-param-payload context lambda-params)
               [(EmbeddedNativePayloadUnrenderable) -1]
               [(EmbeddedNativePayloadOk payload)
                 (let
-                  [param-count : i64
-                    (compiler_ast_types.ast-param-list-len lambda-params)]
-                  [params-opened : i64
-                    (embedded-native-template-lambda-param-type-ops
+                  [param-count : i64 (ast.ast-param-list-len lambda-params)]
+                  (native-op-sequence
+                    (native-template-lambda-param-type-ops
                       context
                       params
                       lambda-params
                       0
                       ops
-                      ops-count)]
-                  (if (< params-opened 0)
-                    -1
-                    (let
-                      [ret-opened : i64
-                        (match (compiler_ast_types.clone-ast-maybe-type
-                          maybe-ret)
-                          [(No) 0]
-                          [(Some ret-ty)
-                            (embedded-native-template-type-ops
-                              context
-                              params
-                              ret-ty
-                              ops
-                              ops-count)])]
-                      (if (< ret-opened 0)
-                        -1
-                        (let
-                          [body-opened : i64
-                            (embedded-native-template-ops
-                              context
-                              params
-                              body
-                              ops
-                              ops-count)]
-                          (if (< body-opened 0)
-                            -1
-                            (begin
-                              (embedded-native-template-push!
-                                ops
-                                ops-count
-                                (tlci_core.tlci-host-callback-name expr-lambda)
-                                (embedded-native-name-arg
-                                  (embedded-native-escape-string (& payload)))
-                                (string.int->string
-                                  (string.string-length (& payload)))
-                                (string.int->string
-                                  (+
-                                    (* param-count 2)
-                                    (match maybe-ret
-                                      [(No) 0]
-                                      [(Some _) 1]))))
-                              (+ params-opened ret-opened body-opened 1))))))))])])]
+                      ops-count)
+                    (match (ast.clone-ast-maybe-type maybe-ret)
+                      [(No) 0]
+                      [(Some ret-ty)
+                        (native-template-type-ops
+                          context
+                          params
+                          ret-ty
+                          ops
+                          ops-count)])
+                    (native-template-ops context params body ops ops-count)
+                    (begin
+                      (native-push-op!
+                        ops
+                        ops-count
+                        expr-lambda
+                        (native-name-arg
+                          (embedded-native-escape-string (& payload)))
+                        (string.int->string (string.string-length (& payload)))
+                        (string.int->string
+                          (+
+                            (* param-count 2)
+                            (match maybe-ret
+                              [(No) 0]
+                              [(Some _) 1]))))
+                      1)))])])]
       [_
         (let
           [list-opened : i64
-            (embedded-native-template-list-ops
-              context
-              params
-              (& expr)
-              ops
-              ops-count)]
+            (native-template-list-ops context params (& expr) ops ops-count)]
           (if (not (= list-opened -2))
             list-opened
             (let
               [spec : EmbeddedNativeTemplateOpSpec
-                (embedded-native-template-uniform-spec context (& expr))]
+                (native-template-uniform-spec context (& expr))]
               (if (> (string.string-length (& spec.op)) 0)
-                (embedded-native-template-uniform-ops
+                (native-template-uniform-ops
                   context
                   params
                   expr
                   spec
                   ops
                   ops-count)
-                (embedded-native-fallback-opened
+                (native-fallback-opened
                   (str_cat.str-cat
                     "template-node:"
-                    (embedded-native-expr-kind-name expr)))))))])))
+                    (native-expr-kind-name expr)))))))])))
 
 ;; Emit ops building one template argument/expression list: expr-list-empty,
 ;; then per item either list-append of a pushed template value or expr-splice
 ;; of a variadic operand's whole ExprList, matching the interpreted quote's
 ;; unquote-splicing step. Returns the opened op-let count or -1 when an item
 ;; is outside the supported subset.
-(define (embedded-native-template-args-ops
+(define (native-template-args-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [args : (& args compiler_ast_types.AstExprList)]
+  [params : (& params ast.AstMacroParamList)]
+  [args : (& args ast.AstExprList)]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
   (let
-    [count : i64 (compiler_ast_types.ast-expr-list-len args)]
+    [count : i64 (ast.ast-expr-list-len args)]
     [index : i64 0]
     [opened : i64 1]
     [ok : bool true]
-    (embedded-native-template-push!
-      ops
-      ops-count
-      (tlci_core.tlci-host-callback-name expr-list-empty)
-      "0"
-      "0"
-      "0")
+    (native-push-op! ops ops-count expr-list-empty)
     (while (and ok (< index count))
       (let
-        [item : i64 (compiler_ast_types.ast-expr-list-get args index 0)]
+        [item : i64 (ast.ast-expr-list-get args index 0)]
         (match (embedded-stdlib-tlci-unwrap-expr context item)
           [(UnquoteSplicing inner)
             (match (embedded-stdlib-tlci-unwrap-expr context inner)
@@ -1627,13 +1520,12 @@
                   [param : i64 (embedded-stdlib-tlci-param-index params pname)]
                   [slot : i64
                     (if (< param 0)
-                      (embedded-native-local-index
-                        (embedded-native-intern-str context pname))
+                      (native-local-index (native-intern-str context pname))
                       -1)]
                   (if (and (< param 0) (< slot 0))
                     (set! ok false)
                     (begin
-                      (embedded-native-template-push!
+                      (native-template-push!
                         ops
                         ops-count
                         (if (< param 0)
@@ -1645,35 +1537,22 @@
                             param))
                         "0"
                         "0")
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name expr-splice)
-                        "0"
-                        "0"
-                        "0")
+                      (native-push-op! ops ops-count expr-splice)
                       (+= opened 2)
                       (+= index 1))))]
               [_
-                (embedded-native-fallback-reason-note!
-                  "template-splice:non-variable")
+                (native-fallback-reason-note! "template-splice:non-variable")
                 (if embedded-native-full-blocker-diagnostic-active
                   (+= index 1)
                   (set! ok false))])]
           [_
             (let
               [item-opened : i64
-                (embedded-native-template-ops context params item ops ops-count)]
+                (native-template-ops context params item ops ops-count)]
               (if (< item-opened 0)
                 (set! ok false)
                 (begin
-                  (embedded-native-template-push!
-                    ops
-                    ops-count
-                    (tlci_core.tlci-host-callback-name expr-list-append)
-                    "0"
-                    "0"
-                    "0")
+                  (native-push-op! ops ops-count expr-list-append)
                   (set! opened (+ opened item-opened 1))
                   (+= index 1))))])))
     (if ok
@@ -1684,10 +1563,10 @@
 ;; per arm the pattern, the body template, match-arm, and match-arm-list-cons.
 ;; Returns the opened op-let count or -1 when any piece is outside the
 ;; supported subset. Refs #5603.
-(define (embedded-native-template-match-arms-ops
+(define (native-template-match-arms-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [params : (& params ast.AstMacroParamList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
@@ -1696,44 +1575,28 @@
     [index : i64 0]
     [opened : i64 1]
     [ok : bool true]
-    (embedded-native-template-push!
-      ops
-      ops-count
-      (tlci_core.tlci-host-callback-name match-arm-list-empty)
-      "0"
-      "0"
-      "0")
+    (native-push-op! ops ops-count match-arm-list-empty)
     (while (and ok (< index count))
-      (match (owned_view.compiler-owned-array-element-shared-view
-        arms.slots
-        index)
+      (match (& (array-ref arms.slots index))
         [(Arm pattern body-node)
           (let
             [pat-opened : i64
               (match pattern
                 [(Wildcard)
-                  (embedded-native-template-push!
-                    ops
-                    ops-count
-                    (tlci_core.tlci-host-callback-name pattern-wildcard)
-                    "0"
-                    "0"
-                    "0")
+                  (native-push-op! ops ops-count pattern-wildcard)
                   1]
                 [(Binding pat-name-id)
                   (if (not (ci.intern-renderable-id? pat-name-id))
                     -1
                     (let
                       [pat-name : String
-                        (embedded-native-intern-str context pat-name-id)]
-                      (embedded-native-template-push!
+                        (native-intern-str context pat-name-id)]
+                      (native-push-op!
                         ops
                         ops-count
-                        (tlci_core.tlci-host-callback-name pattern-binding)
-                        (embedded-native-name-arg
-                          (owned_view.compiler-owned-shared-view pat-name))
-                        (string.int->string (string.string-length pat-name))
-                        "0")
+                        pattern-binding
+                        (native-name-arg (& pat-name))
+                        (string.int->string (string.string-length pat-name)))
                       1))]
                 [(Var pat-name-id pat-maybe-ty)
                   (match pat-maybe-ty
@@ -1742,15 +1605,13 @@
                         -1
                         (let
                           [pat-name : String
-                            (embedded-native-intern-str context pat-name-id)]
-                          (embedded-native-template-push!
+                            (native-intern-str context pat-name-id)]
+                          (native-push-op!
                             ops
                             ops-count
-                            (tlci_core.tlci-host-callback-name pattern-var)
-                            (embedded-native-name-arg
-                              (owned_view.compiler-owned-shared-view pat-name))
-                            (string.int->string (string.string-length pat-name))
-                            "0")
+                            pattern-var
+                            (native-name-arg (& pat-name))
+                            (string.int->string (string.string-length pat-name)))
                           1))]
                     [_ -1])]
                 [(Variant pat-name-id pat-args-box)
@@ -1758,58 +1619,38 @@
                     -1
                     (let
                       [pat-name : String
-                        (embedded-native-intern-str context pat-name-id)]
-                      [pat-args : compiler_ast_types.AstPatternList
-                        (deref pat-args-box)]
+                        (native-intern-str context pat-name-id)]
                       [pat-arg-opened : i64
-                        (embedded-native-pattern-list-ops
+                        (native-pattern-list-ops
                           context
-                          (& pat-args)
+                          pat-args-box
                           ops
                           ops-count
                           0)]
                       (if (< pat-arg-opened 0)
                         -1
                         (begin
-                          (embedded-native-template-push!
+                          (native-push-op!
                             ops
                             ops-count
-                            (tlci_core.tlci-host-callback-name pattern-variant)
-                            (embedded-native-name-arg
-                              (owned_view.compiler-owned-shared-view pat-name))
+                            pattern-variant
+                            (native-name-arg (& pat-name))
                             (string.int->string (string.string-length pat-name))
-                            (string.int->string pat-args.len))
+                            (string.int->string pat-args-box.len))
                           (+ pat-arg-opened 1)))))]
                 [_
-                  (embedded-native-fallback-opened
+                  (native-fallback-opened
                     "template-match-arm:unsupported-pattern")])]
             (if (< pat-opened 0)
               (set! ok false)
               (let
                 [body-opened : i64
-                  (embedded-native-template-ops
-                    context
-                    params
-                    body-node
-                    ops
-                    ops-count)]
+                  (native-template-ops context params body-node ops ops-count)]
                 (if (< body-opened 0)
                   (set! ok false)
                   (begin
-                    (embedded-native-template-push!
-                      ops
-                      ops-count
-                      (tlci_core.tlci-host-callback-name match-arm)
-                      "0"
-                      "0"
-                      "0")
-                    (embedded-native-template-push!
-                      ops
-                      ops-count
-                      (tlci_core.tlci-host-callback-name match-arm-list-cons)
-                      "0"
-                      "0"
-                      "0")
+                    (native-push-op! ops ops-count match-arm)
+                    (native-push-op! ops ops-count match-arm-list-cons)
                     (set! opened (+ opened pat-opened body-opened 2))
                     (+= index 1))))))]
         [_ (set! ok false)]))
@@ -1821,35 +1662,27 @@
 ;; through unmarked; binding and unit-variable names carry the template-source
 ;; mark, matching the interpreted quote. Returns the opened op-let count or
 ;; -1 outside the supported subset.
-(define (embedded-native-pattern-ops
+(define (native-pattern-ops
   [context : (& context TlciNativeSourceContext)]
-  [pattern : compiler_ast_types.AstPattern]
+  [pattern : ast.AstPattern]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
   (match pattern
     [(Wildcard)
-      (embedded-native-template-push!
-        ops
-        ops-count
-        (tlci_core.tlci-host-callback-name pattern-wildcard)
-        "0"
-        "0"
-        "0")
+      (native-push-op! ops ops-count pattern-wildcard)
       1]
     [(Binding name-id)
       (if (not (ci.intern-renderable-id? name-id))
         -1
         (let
-          [name : String (embedded-native-intern-str context name-id)]
-          (embedded-native-template-push!
+          [name : String (native-intern-str context name-id)]
+          (native-push-op!
             ops
             ops-count
-            (tlci_core.tlci-host-callback-name pattern-binding)
-            (embedded-native-name-arg
-              (owned_view.compiler-owned-shared-view name))
-            (string.int->string (string.string-length name))
-            "0")
+            pattern-binding
+            (native-name-arg (& name))
+            (string.int->string (string.string-length name)))
           1))]
     [(Var name-id maybe-ty)
       (match maybe-ty
@@ -1857,42 +1690,44 @@
           (if (not (ci.intern-renderable-id? name-id))
             -1
             (let
-              [name : String (embedded-native-intern-str context name-id)]
-              (embedded-native-template-push!
+              [name : String (native-intern-str context name-id)]
+              (native-push-op!
                 ops
                 ops-count
-                (tlci_core.tlci-host-callback-name pattern-var)
-                (embedded-native-name-arg
-                  (owned_view.compiler-owned-shared-view name))
-                (string.int->string (string.string-length name))
-                "0")
+                pattern-var
+                (native-name-arg (& name))
+                (string.int->string (string.string-length name)))
               1))]
         [_ -1])]
     [(Variant name-id args-box)
       (if (not (ci.intern-renderable-id? name-id))
         -1
         (let
-          [name : String (embedded-native-intern-str context name-id)]
-          [args : compiler_ast_types.AstPatternList (deref args-box)]
+          [name : String (native-intern-str context name-id)]
           [arg-opened : i64
-            (embedded-native-pattern-list-ops context (& args) ops ops-count 0)]
+            (native-pattern-list-ops
+              context
+              (& (__tl-box-place args-box))
+              ops
+              ops-count
+              0)]
           (if (< arg-opened 0)
             -1
             (begin
-              (embedded-native-template-push!
+              (native-push-op!
                 ops
                 ops-count
-                (tlci_core.tlci-host-callback-name pattern-variant)
-                (embedded-native-name-arg
-                  (owned_view.compiler-owned-shared-view name))
+                pattern-variant
+                (native-name-arg (& name))
                 (string.int->string (string.string-length name))
-                (string.int->string args.len))
+                (string.int->string
+                  (__tl-project-field (__tl-box-place args-box) len)))
               (+ arg-opened 1)))))]
-    [_ (embedded-native-fallback-opened "template-pattern:unsupported")]))
+    [_ (native-fallback-opened "template-pattern:unsupported")]))
 
-(define (embedded-native-pattern-list-ops
+(define (native-pattern-list-ops
   [context : (& context TlciNativeSourceContext)]
-  [args : (& args compiler_ast_types.AstPatternList)]
+  [args : (& args ast.AstPatternList)]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))]
   [opened : i64])
@@ -1900,12 +1735,9 @@
   (for [index (iterator.range 0 args.len)]
     (let
       [item-opened : i64
-        (embedded-native-pattern-ops
+        (native-pattern-ops
           context
-          (compiler_ast_types.ast-pattern-list-get
-            args
-            index
-            (compiler_ast_types.ast-pattern-fallback))
+          (ast.ast-pattern-list-get args index (ast.ast-pattern-fallback))
           ops
           ops-count)]
       (if (< item-opened 0)
@@ -1916,7 +1748,7 @@
 ;; Scalar AstType ordinal contract shared with the host callback consumer;
 ;; the embedded image and its consumer are always the same source-bound
 ;; binary. Refs #5603.
-(define (embedded-native-scalar-type-ordinal [ty : compiler_ast_types.AstType])
+(define (native-scalar-type-ordinal [ty : ast.AstType])
   (:cold) : i64
   (match ty
     [(I64) 0]
@@ -1949,9 +1781,9 @@
 ;; and scalar types. Other shapes keep the fallback shell. Returns the opened
 ;; op-let count or -1 outside the subset.
 ;; The element/inner type template followed by a one-immediate wrapper op.
-(define (embedded-native-template-type-wrap-ops
+(define (native-template-type-wrap-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [elem-id : i64]
   [op : String]
   [immediate : String]
@@ -1960,18 +1792,16 @@
   (:cold) : i64
   (let
     [elem-opened : i64
-      (embedded-native-template-type-ops
+      (native-template-type-ops
         context
         params
-        (compiler_ast_types.ast-node-pool-context-type-get
-          context.pools
-          elem-id)
+        (ast.ast-node-pool-context-type-get context.pools elem-id)
         ops
         ops-count)]
     (if (< elem-opened 0)
       -1
       (begin
-        (embedded-native-template-push! ops ops-count op immediate "0" "0")
+        (native-template-push! ops ops-count op immediate "0" "0")
         (+ elem-opened 1)))))
 
 (defenum EmbeddedNativePayloadResult
@@ -1980,9 +1810,9 @@
 
 ;; `(& r T)` / `(&mut r T)`: the inner template, then the wrapper carrying the
 ;; mutability flag and the lifetime name.
-(define (embedded-native-template-type-ref-ops
+(define (native-template-type-ref-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [inner-id : i64]
   [region-id : i64]
   [mutable : i64]
@@ -1992,26 +1822,23 @@
   (if (not (ci.intern-renderable-id? region-id))
     -1
     (let
-      [region : String (embedded-native-intern-str context region-id)]
+      [region : String (native-intern-str context region-id)]
       [inner-opened : i64
-        (embedded-native-template-type-ops
+        (native-template-type-ops
           context
           params
-          (compiler_ast_types.ast-node-pool-context-type-get
-            context.pools
-            inner-id)
+          (ast.ast-node-pool-context-type-get context.pools inner-id)
           ops
           ops-count)]
       (if (< inner-opened 0)
         -1
         (begin
-          (embedded-native-template-push!
+          (native-push-op!
             ops
             ops-count
-            (tlci_core.tlci-host-callback-name type-ref)
+            type-ref
             (string.int->string mutable)
-            (embedded-native-name-arg
-              (owned_view.compiler-owned-shared-view region))
+            (native-name-arg (& region))
             (string.int->string (string.string-length region)))
           (+ inner-opened 1))))))
 
@@ -2020,23 +1847,22 @@
 ;; reconstruct the list without allocating an operation or stack value per
 ;; lifetime. The callback also receives the exact item count; truncated,
 ;; trailing, or empty fields therefore fail closed. Refs #6551.
-(define (embedded-native-template-type-var-args-payload
+(define (native-template-type-var-args-payload
   [context : (& context TlciNativeSourceContext)]
   [name : i64]
-  [lifetimes : (& lifetimes compiler_ast_types.AstLifetimeList)])
+  [lifetimes : (& lifetimes ast.AstLifetimeList)])
   (:cold) : EmbeddedNativePayloadResult
   (if (not (ci.intern-renderable-id? name))
     EmbeddedNativePayloadUnrenderable
     (let
-      [payload : String (embedded-native-intern-str context name)]
-      (for [index
-        (iterator.range 0 (compiler_ast_types.ast-lifetime-list-len lifetimes))]
+      [payload : String (native-intern-str context name)]
+      (for [index (iterator.range 0 (ast.ast-lifetime-list-len lifetimes))]
         (let
           [lifetime-id : i64
-            (compiler_ast_types.ast-lifetime-list-get
+            (ast.ast-lifetime-list-get
               lifetimes
               index
-              (compiler_ast_types.ast-lifetime-fallback))]
+              (ast.ast-lifetime-fallback))]
           (when
             (not (ci.intern-renderable-id? lifetime-id))
             (return EmbeddedNativePayloadUnrenderable))
@@ -2045,22 +1871,22 @@
             (str_cat.str-cat
               payload
               "\n"
-              (embedded-native-intern-str context lifetime-id)))))
+              (native-intern-str context lifetime-id)))))
       (EmbeddedNativePayloadOk payload))))
 
-(define (embedded-native-template-type-ops
+(define (native-template-type-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [ty : compiler_ast_types.AstType]
+  [params : (& params ast.AstMacroParamList)]
+  [ty : ast.AstType]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (match (owned_view.compiler-owned-shared-view ty)
+  (match (& ty)
     ;; Composite annotations: the element/inner type is a *type-pool node id*,
     ;; read through the capture's explicit type-pool owner. Each arm emits its
     ;; element template before the wrapper op; the installed pool is irrelevant.
     [(Ptr elem-id)
-      (embedded-native-template-type-wrap-ops
+      (native-template-type-wrap-ops
         context
         params
         elem-id
@@ -2069,7 +1895,7 @@
         ops
         ops-count)]
     [(MutPtr elem-id)
-      (embedded-native-template-type-wrap-ops
+      (native-template-type-wrap-ops
         context
         params
         elem-id
@@ -2078,7 +1904,7 @@
         ops
         ops-count)]
     [(Box elem-id)
-      (embedded-native-template-type-wrap-ops
+      (native-template-type-wrap-ops
         context
         params
         elem-id
@@ -2087,7 +1913,7 @@
         ops
         ops-count)]
     [(DynArray elem-id)
-      (embedded-native-template-type-wrap-ops
+      (native-template-type-wrap-ops
         context
         params
         elem-id
@@ -2096,7 +1922,7 @@
         ops
         ops-count)]
     [(Slice elem-id)
-      (embedded-native-template-type-wrap-ops
+      (native-template-type-wrap-ops
         context
         params
         elem-id
@@ -2105,7 +1931,7 @@
         ops
         ops-count)]
     [(Array elem-id count)
-      (embedded-native-template-type-wrap-ops
+      (native-template-type-wrap-ops
         context
         params
         elem-id
@@ -2114,7 +1940,7 @@
         ops
         ops-count)]
     [(Ref region-id inner-id)
-      (embedded-native-template-type-ref-ops
+      (native-template-type-ref-ops
         context
         params
         inner-id
@@ -2123,7 +1949,7 @@
         ops
         ops-count)]
     [(MutRef region-id inner-id)
-      (embedded-native-template-type-ref-ops
+      (native-template-type-ref-ops
         context
         params
         inner-id
@@ -2133,26 +1959,22 @@
         ops-count)]
     [(Tuple elems-box)
       (let
-        [elems : compiler_ast_types.AstTypeList (deref elems-box)]
         [elem-opened : i64
-          (embedded-native-template-type-list-ops
+          (native-template-type-list-ops
             context
             params
-            (& elems)
+            elems-box
             0
             ops
             ops-count)]
         (if (< elem-opened 0)
           -1
           (begin
-            (embedded-native-template-push!
+            (native-push-op!
               ops
               ops-count
-              (tlci_core.tlci-host-callback-name type-tuple)
-              (string.int->string
-                (compiler_ast_types.ast-type-list-len (& elems)))
-              "0"
-              "0")
+              type-tuple
+              (string.int->string (ast.ast-type-list-len elems-box)))
             (+ elem-opened 1))))]
     ;; Quasiquoted `,T` in type position is represented by the parser as the
     ;; internal `(unquote T)` VarArgs sentinel. Mirror interpreted quote
@@ -2160,17 +1982,16 @@
     ;; let-bound type value. Refs #5606.
     [(VarArgs name lifetimes-box)
       (let
-        [lifetimes : compiler_ast_types.AstLifetimeList (deref lifetimes-box)]
+        [lifetimes lifetimes-box]
         (if (and (>= context.unquote-id 0) (= name context.unquote-id))
           (let
-            [valid : bool
-              (= (compiler_ast_types.ast-lifetime-list-len (& lifetimes)) 1)]
+            [valid : bool (= (ast.ast-lifetime-list-len lifetimes) 1)]
             [operand-name : i64
               (if valid
-                (compiler_ast_types.ast-lifetime-list-get
-                  (& lifetimes)
+                (ast.ast-lifetime-list-get
+                  lifetimes
                   0
-                  (compiler_ast_types.ast-lifetime-fallback))
+                  (ast.ast-lifetime-fallback))
                 -1)]
             [param : i64
               (if valid
@@ -2178,13 +1999,12 @@
                 -1)]
             [slot : i64
               (if (and valid (< param 0))
-                (embedded-native-local-index
-                  (embedded-native-intern-str context operand-name))
+                (native-local-index (native-intern-str context operand-name))
                 -1)]
             (if (and (< param 0) (< slot 0))
-              (embedded-native-fallback-opened "template-type:unquote")
+              (native-fallback-opened "template-type:unquote")
               (begin
-                (embedded-native-template-push!
+                (native-template-push!
                   ops
                   ops-count
                   (if (>= param 0)
@@ -2198,83 +2018,74 @@
                   "0")
                 1)))
           (let
-            [count : i64
-              (compiler_ast_types.ast-lifetime-list-len (& lifetimes))]
+            [count : i64 (ast.ast-lifetime-list-len lifetimes)]
             (if (= count 0)
-              (embedded-native-fallback-opened "template-type:var-args-empty")
-              (match (embedded-native-template-type-var-args-payload
+              (native-fallback-opened "template-type:var-args-empty")
+              (match (native-template-type-var-args-payload
                 context
                 name
-                (& lifetimes))
+                lifetimes)
                 [(EmbeddedNativePayloadUnrenderable) -1]
                 [(EmbeddedNativePayloadOk payload)
-                  (embedded-native-template-push!
+                  (native-push-op!
                     ops
                     ops-count
-                    (tlci_core.tlci-host-callback-name type-var-args)
+                    type-var-args
                     (string.int->string count)
-                    (embedded-native-name-arg
-                      (embedded-native-escape-string
-                        (owned_view.compiler-owned-shared-view payload)))
+                    (native-name-arg
+                      (embedded-native-escape-string (& payload)))
                     (string.int->string (string.string-length payload)))
                   1])))))]
     [(Var type-name-id)
       (if (not (ci.intern-renderable-id? type-name-id))
         -1
         (let
-          [type-name : String (embedded-native-intern-str context type-name-id)]
-          (embedded-native-template-push!
+          [type-name : String (native-intern-str context type-name-id)]
+          (native-push-op!
             ops
             ops-count
-            (tlci_core.tlci-host-callback-name type-var)
-            (embedded-native-name-arg
-              (owned_view.compiler-owned-shared-view type-name))
-            (string.int->string (string.string-length type-name))
-            "0")
+            type-var
+            (native-name-arg (& type-name))
+            (string.int->string (string.string-length type-name)))
           1))]
     [_
       (let
-        [ordinal : i64 (embedded-native-scalar-type-ordinal ty)]
+        [ordinal : i64 (native-scalar-type-ordinal ty)]
         (if (< ordinal 0)
-          (embedded-native-fallback-opened "template-type:non-scalar")
+          (native-fallback-opened "template-type:non-scalar")
           (begin
-            (embedded-native-template-push!
+            (native-push-op!
               ops
               ops-count
-              (tlci_core.tlci-host-callback-name type-scalar)
-              (string.int->string ordinal)
-              "0"
-              "0")
+              type-scalar
+              (string.int->string ordinal))
             1)))]))
 
-(define (embedded-native-template-type-list-ops
+(define (native-template-type-list-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [types : (& types compiler_ast_types.AstTypeList)]
+  [params : (& params ast.AstMacroParamList)]
+  [types : (& types ast.AstTypeList)]
   [index : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (if (>= index (compiler_ast_types.ast-type-list-len types))
+  (if (>= index (ast.ast-type-list-len types))
     0
     (let
       [head-opened : i64
-        (embedded-native-template-type-ops
+        (native-template-type-ops
           context
           params
-          (compiler_ast_types.ast-node-pool-context-type-get
+          (ast.ast-node-pool-context-type-get
             context.pools
-            (compiler_ast_types.ast-type-list-get
-              types
-              index
-              (compiler_ast_types.ast-type-id-fallback)))
+            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
           ops
           ops-count)]
       (if (< head-opened 0)
         -1
         (let
           [rest-opened : i64
-            (embedded-native-template-type-list-ops
+            (native-template-type-list-ops
               context
               params
               types
@@ -2289,18 +2100,14 @@
 ;; `<flags>:<name>\n`, where bit 0 is comptime, and emit
 ;; the corresponding types on the host value stack in the same order. The
 ;; final expr-lambda callback validates and combines both streams. Refs #6868.
-(define (embedded-native-template-lambda-param-payload
+(define (native-template-lambda-param-payload
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstParamList)])
+  [params : (& params ast.AstParamList)])
   (:cold) : EmbeddedNativePayloadResult
   (let
     [payload : String ""]
-    (for [index
-      (iterator.range 0 (compiler_ast_types.ast-param-list-len params))]
-      (match (compiler_ast_types.ast-param-list-get
-        params
-        index
-        (compiler_ast_types.ast-param-fallback))
+    (for [index (iterator.range 0 (ast.ast-param-list-len params))]
+      (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
         [(Param name _ comptime?)
           (when
             (not (ci.intern-renderable-id? name))
@@ -2314,38 +2121,30 @@
                   1
                   0))
               ":"
-              (embedded-native-intern-str context name)
+              (native-intern-str context name)
               "\n"))]))
     (EmbeddedNativePayloadOk payload)))
 
-(define (embedded-native-template-lambda-param-type-ops
+(define (native-template-lambda-param-type-ops
   [context : (& context TlciNativeSourceContext)]
-  [macro-params : (& macro-params compiler_ast_types.AstMacroParamList)]
-  [lambda-params : (& lambda-params compiler_ast_types.AstParamList)]
+  [macro-params : (& macro-params ast.AstMacroParamList)]
+  [lambda-params : (& lambda-params ast.AstParamList)]
   [index : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (if (>= index (compiler_ast_types.ast-param-list-len lambda-params))
+  (if (>= index (ast.ast-param-list-len lambda-params))
     0
-    (match (compiler_ast_types.ast-param-list-get
-      lambda-params
-      index
-      (compiler_ast_types.ast-param-fallback))
+    (match (ast.ast-param-list-get lambda-params index (ast.ast-param-fallback))
       [(Param _ ty _)
         (let
           [head-opened : i64
-            (embedded-native-template-type-ops
-              context
-              macro-params
-              ty
-              ops
-              ops-count)]
+            (native-template-type-ops context macro-params ty ops ops-count)]
           (if (< head-opened 0)
             -1
             (let
               [rest-opened : i64
-                (embedded-native-template-lambda-param-type-ops
+                (native-template-lambda-param-type-ops
                   context
                   macro-params
                   lambda-params
@@ -2356,46 +2155,44 @@
                 -1
                 (+ head-opened rest-opened)))))])))
 
-(define (embedded-native-template-let-bindings-ops
+(define (native-template-let-bindings-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [bindings : (& bindings compiler_ast_types.AstLetBindingList)]
+  [params : (& params ast.AstMacroParamList)]
+  [bindings : (& bindings ast.AstLetBindingList)]
   [index : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
   (if (>= index bindings.len)
     0
-    (match (compiler_ast_types.ast-let-binding-list-get
+    (match (ast.ast-let-binding-list-get
       bindings
       index
-      (compiler_ast_types.ast-let-binding-fallback))
+      (ast.ast-let-binding-fallback))
       [(Binding name-id maybe-ty init)
         (if (not (ci.intern-renderable-id? name-id))
           -1
           (let
-            [name : String (embedded-native-intern-str context name-id)]
+            [name : String (native-intern-str context name-id)]
             [init-opened : i64
-              (embedded-native-template-ops context params init ops ops-count)]
+              (native-template-ops context params init ops ops-count)]
             (if (< init-opened 0)
               -1
               (let
                 [binding-opened : i64
                   (match maybe-ty
                     [(No)
-                      (embedded-native-template-push!
+                      (native-push-op!
                         ops
                         ops-count
-                        (tlci_core.tlci-host-callback-name let-binding)
-                        (embedded-native-name-arg
-                          (owned_view.compiler-owned-shared-view name))
-                        (string.int->string (string.string-length name))
-                        "0")
+                        let-binding
+                        (native-name-arg (& name))
+                        (string.int->string (string.string-length name)))
                       1]
                     [(Some ty)
                       (let
                         [type-opened : i64
-                          (embedded-native-template-type-ops
+                          (native-template-type-ops
                             context
                             params
                             ty
@@ -2404,32 +2201,23 @@
                         (if (< type-opened 0)
                           -1
                           (begin
-                            (embedded-native-template-push!
+                            (native-push-op!
                               ops
                               ops-count
-                              (tlci_core.tlci-host-callback-name
-                                let-binding-typed)
-                              (embedded-native-name-arg
-                                (owned_view.compiler-owned-shared-view name))
-                              (string.int->string (string.string-length name))
-                              "0")
+                              let-binding-typed
+                              (native-name-arg (& name))
+                              (string.int->string (string.string-length name)))
                             (+ type-opened 1))))]
                     [_
-                      (embedded-native-fallback-opened
+                      (native-fallback-opened
                         "template-let-binding:unsupported")])]
                 (if (< binding-opened 0)
                   -1
                   (begin
-                    (embedded-native-template-push!
-                      ops
-                      ops-count
-                      (tlci_core.tlci-host-callback-name let-binding-list-cons)
-                      "0"
-                      "0"
-                      "0")
+                    (native-push-op! ops ops-count let-binding-list-cons)
                     (let
                       [rest-opened : i64
-                        (embedded-native-template-let-bindings-ops
+                        (native-template-let-bindings-ops
                           context
                           params
                           bindings
@@ -2442,23 +2230,23 @@
       [_ -1])))
 
 ;; Preserve the exact legacy nested source shape for ordinary-sized arms.
-(define (embedded-native-arm-block-legacy
+(define (native-arm-block-legacy
   [ops : (__tl_dyn-array String)]
   [ops-count : i64]
   [opened : i64]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
   (let
-    [out : String (embedded-native-ops-open-text ops ops-count)]
-    (str_cat.str-cat out final (embedded-native-closing-parens (* 2 opened)))))
+    [out : String (embedded-native-ops-open-text-range ops 0 ops-count)]
+    (string.concat3-borrowed out final (native-closing-parens (* 2 opened)))))
 
 ;; Bound lowering depth only for the rare arms whose callback count exceeds the
 ;; legacy chain cap. Each chunk remains a balanced nested chain; the outer
 ;; status block sequences those chunks without constructing one giant AST.
-(define (embedded-native-arm-block-chunked
+(define (native-arm-block-chunked
   [ops : (__tl_dyn-array String)]
   [ops-count : i64]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
   (let
     [out : String "  (let [qstatus : i64 0]\n    (begin\n"]
@@ -2468,17 +2256,14 @@
       (let
         [remaining : i64 (- ops-count start)]
         [chunk-count : i64
-          (if (< remaining embedded-native-op-chunk-cap)
+          (if (< remaining native-op-chunk-cap)
             remaining
-            embedded-native-op-chunk-cap)]
+            native-op-chunk-cap)]
         [chunk : String
           (str_cat.str-cat
-            (embedded-native-ops-open-text-range
-              (owned_view.compiler-owned-shared-view ops)
-              start
-              chunk-count)
+            (embedded-native-ops-open-text-range (& ops) start chunk-count)
             "0\n"
-            (embedded-native-closing-parens (* 2 chunk-count)))]
+            (native-closing-parens (* 2 chunk-count)))]
         (set!
           out
           (str_cat.str-cat
@@ -2495,41 +2280,39 @@
         (+= chunk-index 1)))
     (set!
       out
-      (str_cat.str-cat
+      (string.concat4-borrowed
         out
-        "      (if (not (= qstatus 0))\n"
-        "        qstatus\n"
-        "        "
+        "      (if (not (= qstatus 0))\n        qstatus\n        "
         final
         "      )))\n"))
     out))
 
 ;; Keep ordinary-sized arms in the legacy nested shape and use bounded status
 ;; chunks only when that chain would be too deep.
-(define (embedded-native-arm-block-with-final
+(define (native-arm-block-with-final
   [ops : (__tl_dyn-array String)]
   [ops-count : i64]
   [opened : i64]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
-  (if (<= ops-count embedded-native-op-chunk-cap)
-    (embedded-native-arm-block-legacy ops ops-count opened final)
-    (embedded-native-arm-block-chunked ops ops-count final)))
+  (if (<= ops-count native-op-chunk-cap)
+    (native-arm-block-legacy ops ops-count opened final)
+    (native-arm-block-chunked ops ops-count final)))
 
-(define (embedded-native-arm-block
+(define (native-arm-block
   [ops : (__tl_dyn-array String)]
   [ops-count : i64]
   [opened : i64])
   (:cold) : String
-  (embedded-native-arm-block-with-final
+  (native-arm-block-with-final
     ops
     ops-count
     opened
     "  (comptime-host-commit-result host session 0 0 0)\n"))
 
-(define (embedded-native-var-param-index
+(define (native-var-param-index
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : i64
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -2541,23 +2324,160 @@
 ;; string-append, the expr-var builder, type-key/type-kind reflection on a
 ;; type parameter, a parameter operand, or a let-bound local. Returns the
 ;; opened op-let count, or -1 outside the subset. Refs #5603.
-(define (embedded-native-computed-expr-ops
+(define (native-computed-expr-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (embedded-native-full-walked-note!
+  (native-full-walked-note!
     (str_cat.str-cat
       "computed-node:"
-      (embedded-native-expr-kind-name
-        (embedded-stdlib-tlci-unwrap-expr context node))))
-  (embedded-native-computed-expr-ops-inner context params node ops ops-count))
+      (native-expr-kind-name (embedded-stdlib-tlci-unwrap-expr context node))))
+  (native-computed-expr-ops-inner context params node ops ops-count))
 
-(define (embedded-native-computed-expr-ops-inner
+;; The table pairs each surface spelling with its stack or immediate-argument
+;; protocol. Explicit tests retain the specialized operand handling.
+(defmacro (native-computed-call?
+  [head : Expr]
+  [argc : Expr]
+  [name : Expr]
+  [arity : Expr]) : Expr
+  (match name
+    [(comptime.Expr.Var text)
+      `(if (if (string.eq
+        ,head
+        ,(comptime.expr-string (comptime.string-append "comptime." text)))
+        true
+        (string.eq ,head ,(comptime.expr-string text)))
+        (= ,argc ,arity)
+        false)]
+    [_ (comptime-error "expected a computed call name")]))
+
+(defmacro (native-computed-call-cases
+  [context : Expr]
+  [params : Expr]
+  [first-arg : Expr]
+  [second-arg : Expr]
+  [third-arg : Expr]
+  [ops : Expr]
+  [ops-count : Expr]
+  [head : Expr]
+  [argc : Expr]
+  [arms : ExprClause ...]) : Expr
+  (let
+    [index : i64 (- (expr-clause-list-length arms) 1)]
+    [out : Expr (expr-clause-second (expr-clause-list-nth arms index))]
+    (while (> index 0)
+      (-= index 1)
+      (match (expr-clause-list-nth arms index)
+        [(ExprClause test result)
+          (match test
+            [(comptime.Expr.Var name)
+              (match result
+                [(comptime.Expr.Call mode fields)
+                  (let
+                    [count : i64 (expr-list-length fields)]
+                    [callback : Expr
+                      (if (= count 0)
+                        test
+                        (expr-list-nth fields 0))]
+                    [selector : Expr
+                      (if (< count 2)
+                        `"0"
+                        (expr-list-nth fields 1))]
+                    [op : Expr `(tlci_core.tlci-host-callback-name ,callback)]
+                    [kind : String
+                      (match mode
+                        [(comptime.Expr.Var text) text]
+                        [_ (comptime-error "expected a computed call protocol")])]
+                    [arity : i64
+                      (match kind
+                        ["nullary" 0]
+                        ["unary" 1]
+                        [(or "indexed" "binary") 2]
+                        [(or "double-indexed" "ternary") 3]
+                        [_ (comptime-error "unknown computed call protocol")])]
+                    [call : Expr
+                      (match kind
+                        ["nullary"
+                          `(begin
+                            (native-template-push!
+                              ,ops
+                              ,ops-count
+                              ,op
+                              ,selector
+                              "0"
+                              "0")
+                            1)]
+                        ["unary"
+                          `(native-computed-type-query-ops
+                            ,context
+                            ,params
+                            ,first-arg
+                            ,op
+                            ,selector
+                            ,ops
+                            ,ops-count)]
+                        ["indexed"
+                          `(native-computed-data-arg-ops
+                            ,context
+                            ,params
+                            ,first-arg
+                            ,second-arg
+                            ,op
+                            ,ops
+                            ,ops-count)]
+                        ["double-indexed"
+                          `(native-computed-double-indexed-type-query-ops
+                            ,context
+                            ,params
+                            ,first-arg
+                            ,second-arg
+                            ,third-arg
+                            ,op
+                            ,ops
+                            ,ops-count)]
+                        ["binary"
+                          `(native-computed-binary-ops
+                            ,context
+                            ,params
+                            ,first-arg
+                            ,second-arg
+                            ,op
+                            ,ops
+                            ,ops-count)]
+                        ["ternary"
+                          `(native-computed-ternary-ops
+                            ,context
+                            ,params
+                            ,first-arg
+                            ,second-arg
+                            ,third-arg
+                            ,op
+                            ,ops
+                            ,ops-count)]
+                        [_ (comptime-error "unknown computed call protocol")])]
+                    (set!
+                      out
+                      `(if (if (if (string.eq
+                        ,head
+                        ,(comptime.expr-string
+                          (comptime.string-append "comptime." name)))
+                        true
+                        (string.eq ,head ,(comptime.expr-string name)))
+                        (= ,argc ,(comptime.expr-int arity))
+                        false)
+                        ,call
+                        ,out)))]
+                [_ (comptime-error "expected a computed call protocol")])]
+            [_ (set! out (comptime.expr-if test result out))])]))
+    out))
+
+(define (native-computed-expr-ops-inner
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
@@ -2568,50 +2488,33 @@
     ;; This is needed for computed match-arm bodies in enum dispatch. Refs
     ;; #5626.
     [(Quasiquote inner)
-      (embedded-native-template-ops context params inner ops ops-count)]
+      (native-template-ops context params inner ops ops-count)]
     [(Literal lit)
       (match lit
         [(String sid)
           (let
-            [text : String (embedded-native-intern-str context sid)]
-            (embedded-native-template-push!
+            [text : String (native-intern-str context sid)]
+            (native-push-op!
               ops
               ops-count
-              (tlci_core.tlci-host-callback-name string-value)
-              (embedded-native-name-arg
-                (embedded-native-escape-string
-                  (owned_view.compiler-owned-shared-view text)))
-              (string.int->string (string.string-length text))
-              "0")
+              string-value
+              (native-name-arg (embedded-native-escape-string (& text)))
+              (string.int->string (string.string-length text)))
             1)]
         [(Unit)
-          (embedded-native-template-push!
-            ops
-            ops-count
-            (tlci_core.tlci-host-callback-name value-unit)
-            "0"
-            "0"
-            "0")
+          (native-push-op! ops ops-count value-unit)
           1]
         [(Int value _)
-          (embedded-native-template-push!
-            ops
-            ops-count
-            (tlci_core.tlci-host-callback-name value-i64)
-            (string.int->string value)
-            "0"
-            "0")
+          (native-push-op! ops ops-count value-i64 (string.int->string value))
           1]
         [(Bool flag)
-          (embedded-native-template-push!
+          (native-push-op!
             ops
             ops-count
-            (tlci_core.tlci-host-callback-name value-bool)
+            value-bool
             (if flag
               "1"
-              "0")
-            "0"
-            "0")
+              "0"))
           1]
         [_ -1])]
     ;; A computed choice between two already-bound values can stay in the
@@ -2620,7 +2523,7 @@
     ;; observationally equivalent to interpreted `if`. Refs #5606.
     [(If cond-node then-node else-node)
       (let
-        [condition : String (embedded-native-data-index-text context cond-node)]
+        [condition : String (native-data-index-text context cond-node)]
         [safe : bool
           (and
             (match (embedded-stdlib-tlci-unwrap-expr context then-node)
@@ -2633,17 +2536,12 @@
           -1
           (let
             [then-opened : i64
-              (embedded-native-computed-expr-ops
-                context
-                params
-                then-node
-                ops
-                ops-count)]
+              (native-computed-expr-ops context params then-node ops ops-count)]
             (if (< then-opened 0)
               -1
               (let
                 [else-opened : i64
-                  (embedded-native-computed-expr-ops
+                  (native-computed-expr-ops
                     context
                     params
                     else-node
@@ -2652,181 +2550,88 @@
                 (if (< else-opened 0)
                   -1
                   (begin
-                    (embedded-native-template-push!
-                      ops
-                      ops-count
-                      (tlci_core.tlci-host-callback-name value-select)
-                      condition
-                      "0"
-                      "0")
+                    (native-push-op! ops ops-count value-select condition)
                     (+ then-opened else-opened 1))))))))]
-    [(Var pname)
-      (embedded-native-unquote-ops context params pname ops ops-count)]
+    [(Var pname) (native-unquote-ops context params pname ops ops-count)]
     [(Call func args)
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (embedded-native-intern-str context head-id)]
-            [argc : i64 (compiler_ast_types.ast-expr-list-len (& args))]
+            [head : String (native-intern-str context head-id)]
+            [argc : i64 (ast.ast-expr-list-len (& args))]
+            [first-arg : i64 (ast.ast-expr-list-get (& args) 0 0)]
+            [second-arg : i64 (ast.ast-expr-list-get (& args) 1 0)]
+            [third-arg : i64 (ast.ast-expr-list-get (& args) 2 0)]
             [_walked : unit
-              (embedded-native-full-walked-note!
-                (str_cat.str-cat
-                  "computed-call:"
-                  (owned_view.compiler-owned-shared-view head)))]
-            (cond
-              [(and
-                  (or
-                    (string.eq head "comptime.string-append")
-                    (string.eq head "string-append"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name string-append)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.syntax-name-fresh")
-                    (string.eq head "syntax-name-fresh"))
-                  (= argc 1))
-                (let
-                  [opened : i64
-                    (embedded-native-computed-expr-ops
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                      ops
-                      ops-count)]
-                  (if (< opened 0)
-                    -1
-                    (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name syntax-name-fresh)
-                        "0"
-                        "0"
-                        "0")
-                      (+ opened 1))))]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-begin-unit")
-                    (string.eq head "expr-begin-unit"))
-                  (= argc 1))
-                (let
-                  [opened : i64
-                    (embedded-native-computed-expr-ops
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                      ops
-                      ops-count)]
-                  (if (< opened 0)
-                    -1
-                    (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name expr-begin-unit)
-                        "0"
-                        "0"
-                        "0")
-                      (+ opened 1))))]
+              (native-full-walked-note!
+                (string.concat3-borrowed "computed-call:" (& head) ""))]
+            (native-computed-call-cases
+              context
+              params
+              first-arg
+              second-arg
+              third-arg
+              ops
+              ops-count
+              head
+              argc
+              [string-append (binary)]
+              [syntax-name-fresh (unary)]
+              [expr-begin-unit (unary)]
               ;; `(comptime.int->string n)` over a computed i64 value: the host
               ;; op mirrors the interpreted builtin. Refs #5700.
-              [(and
-                  (or
-                    (string.eq head "comptime.int->string")
-                    (string.eq head "int->string"))
-                  (= argc 1))
+              [(native-computed-call? head argc int->string 1)
                 (let
                   [data-text : String
-                    (embedded-native-data-index-text
-                      context
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0))]
+                    (native-data-index-text context first-arg)]
                   (if (not (string.eq data-text ""))
                     ;; A literal or compile-time data local: stage it as a
                     ;; comptime i64 first, since only stack values reach 113.
                     (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name value-i64)
-                        data-text
-                        "0"
-                        "0")
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name int->string)
-                        "0"
-                        "0"
-                        "0")
+                      (native-push-op! ops ops-count value-i64 data-text)
+                      (native-push-op! ops ops-count int->string)
                       ;; Two ops were pushed; the caller closes one op-let per
                       ;; counted op, so returning 1 here leaves the generated
                       ;; arm one paren short of balanced.
                       2)
                     (let
                       [opened : i64
-                        (embedded-native-computed-expr-ops
+                        (native-computed-expr-ops
                           context
                           params
-                          (compiler_ast_types.ast-expr-list-get (& args) 0 0)
+                          first-arg
                           ops
                           ops-count)]
                       (if (< opened 0)
                         -1
                         (begin
-                          (embedded-native-template-push!
-                            ops
-                            ops-count
-                            (tlci_core.tlci-host-callback-name int->string)
-                            "0"
-                            "0"
-                            "0")
+                          (native-push-op! ops ops-count int->string)
                           (+ opened 1))))))]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-var")
-                    (string.eq head "expr-var"))
-                  (= argc 1))
+              [(native-computed-call? head argc expr-var 1)
                 (let
-                  [lit-name : String
-                    (embedded-native-expr-var-name context node)]
+                  [lit-name : String (native-expr-var-name context node)]
                   (if (> (string.string-length lit-name) 0)
                     (begin
-                      (embedded-native-template-push!
+                      (native-push-op!
                         ops
                         ops-count
-                        (tlci_core.tlci-host-callback-name expr-var)
-                        (embedded-native-name-arg
-                          (owned_view.compiler-owned-shared-view lit-name))
+                        expr-var
+                        (native-name-arg (& lit-name))
                         (string.int->string (string.string-length lit-name))
-                        ;; A String-built name, not a template `Var` (#9681).
                         "1")
                       1)
                     (let
                       [inner-opened : i64
-                        (embedded-native-computed-expr-ops
+                        (native-computed-expr-ops
                           context
                           params
-                          (compiler_ast_types.ast-expr-list-get (& args) 0 0)
+                          first-arg
                           ops
                           ops-count)]
                       (if (< inner-opened 0)
                         -1
                         (begin
-                          (embedded-native-template-push!
-                            ops
-                            ops-count
-                            (tlci_core.tlci-host-callback-name
-                              expr-var-from-value)
-                            "0"
-                            "0"
-                            "0")
+                          (native-push-op! ops ops-count expr-var-from-value)
                           (+ inner-opened 1))))))]
               ;; Module operands arrive as canonical identity Strings. Preserve
               ;; that value through the module-name op so computed consumers use
@@ -2838,163 +2643,58 @@
                   (= argc 1))
                 (let
                   [inner-opened : i64
-                    (embedded-native-computed-expr-ops
+                    (native-computed-expr-ops
                       context
                       params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
+                      first-arg
                       ops
                       ops-count)]
                   (if (< inner-opened 0)
                     -1
                     (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name module-name)
-                        "0"
-                        "0"
-                        "0")
+                      (native-push-op! ops ops-count module-name)
                       (+ inner-opened 1))))]
               ;; Resolve a literal or computed hook name against a Module
               ;; operand through the host's interpreted-CTFE export index.
-              [(and
-                  (or
-                    (string.eq head "comptime.module-hook")
-                    (string.eq head "module-hook"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name module-hook)
-                  ops
-                  ops-count)]
+              [module-hook (binary)]
               ;; Resolve the public signature recorded for a module value. Both
               ;; names are computed Strings/Names, and the host replaces them
               ;; with the reflected type just like interpreted CTFE. Refs #5606.
-              [(and
-                  (or
-                    (string.eq head "comptime.module-value-type")
-                    (string.eq head "module-value-type"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name module-value-type)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.module-value-expr")
-                    (string.eq head "module-value-expr"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name module-value-expr)
-                  ops
-                  ops-count)]
+              [module-value-type (binary)]
+              [module-value-expr (binary)]
               ;; `(comptime.expr-type e)`: the checked type of an Expr operand
               ;; or let-bound expression value. Refs #5626, #5606.
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-type")
-                    (string.eq head "expr-type"))
-                  (= argc 1))
-                (let
-                  [opened : i64
-                    (embedded-native-computed-expr-ops
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                      ops
-                      ops-count)]
-                  (if (< opened 0)
-                    -1
-                    (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name expr-type)
-                        "0"
-                        "0"
-                        "0")
-                      (+ opened 1))))]
+              [expr-type (unary)]
               ;; `(comptime.type-expr T)`: turn any computed reflected Type
               ;; value into one opaque TypeLiteral Expr in the host pools.
-              [(and
-                  (or
-                    (string.eq head "comptime.type-expr")
-                    (string.eq head "type-expr"))
-                  (= argc 1))
-                (let
-                  [opened : i64
-                    (embedded-native-computed-expr-ops
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                      ops
-                      ops-count)]
-                  (if (< opened 0)
-                    -1
-                    (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name type-expr)
-                        "0"
-                        "0"
-                        "0")
-                      (+ opened 1))))]
+              [type-expr (unary)]
               ;; `(comptime.expr-string-value p)`: the literal text of a
               ;; string-literal Expr operand, as a comptime String value.
               ;; Refs #5626.
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-string-value")
-                    (string.eq head "expr-string-value"))
-                  (= argc 1))
+              [(native-computed-call? head argc expr-string-value 1)
                 (let
                   [param : i64
-                    (embedded-native-var-param-index
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0))]
+                    (native-var-param-index context params first-arg)]
                   (if (>= param 0)
                     (begin
-                      (embedded-native-template-push!
+                      (native-push-op!
                         ops
                         ops-count
-                        (tlci_core.tlci-host-callback-name
-                          operand-expr-string-value)
-                        (string.int->string param)
-                        "0"
-                        "0")
+                        operand-expr-string-value
+                        (string.int->string param))
                       1)
                     (let
                       [opened : i64
-                        (embedded-native-computed-expr-ops
+                        (native-computed-expr-ops
                           context
                           params
-                          (compiler_ast_types.ast-expr-list-get (& args) 0 0)
+                          first-arg
                           ops
                           ops-count)]
                       (if (< opened 0)
                         -1
                         (begin
-                          (embedded-native-template-push!
-                            ops
-                            ops-count
-                            (tlci_core.tlci-host-callback-name
-                              expr-string-value)
-                            "0"
-                            "0"
-                            "0")
+                          (native-push-op! ops ops-count expr-string-value)
                           (+ opened 1))))))]
               ;; `(comptime.expr-string e)`: the argument's comptime String
               ;; value becomes a string-literal expression, carrying the same
@@ -3006,273 +2706,69 @@
                   (= argc 1))
                 (let
                   [inner-opened : i64
-                    (embedded-native-computed-expr-ops
+                    (native-computed-expr-ops
                       context
                       params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
+                      first-arg
                       ops
                       ops-count)]
                   (if (< inner-opened 0)
                     -1
                     (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name
-                          expr-string-from-value)
-                        "0"
-                        "0"
-                        "0")
+                      (native-push-op! ops ops-count expr-string-from-value)
                       (+ inner-opened 1))))]
               ;; `(comptime.string-slice <String local> start len)`: the host
               ;; slices the bound local and pushes the generated String value,
               ;; with start and length as computed data immediates. Refs #5701.
-              [(and
-                  (or
-                    (string.eq head "comptime.string-slice")
-                    (string.eq head "string-slice"))
-                  (= argc 3))
+              [(native-computed-call? head argc string-slice 3)
                 (let
                   [slot : i64
-                    (embedded-native-string-local-slot
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0))]
+                    (native-string-local-slot context params first-arg)]
                   [start-text : String
-                    (embedded-native-data-index-text
-                      context
-                      (compiler_ast_types.ast-expr-list-get (& args) 1 0))]
-                  [len-text : String
-                    (embedded-native-data-index-text
-                      context
-                      (compiler_ast_types.ast-expr-list-get (& args) 2 0))]
+                    (native-data-index-text context second-arg)]
+                  [len-text : String (native-data-index-text context third-arg)]
                   (if (or
                     (< slot 0)
                     (string.eq start-text "")
                     (string.eq len-text ""))
                     -1
                     (begin
-                      (embedded-native-template-push!
+                      (native-push-op!
                         ops
                         ops-count
-                        (tlci_core.tlci-host-callback-name local-string-slice)
+                        local-string-slice
                         (string.int->string slot)
                         start-text
                         len-text)
                       1)))]
               [(or
-                (string.eq head "comptime.current-module")
-                (string.eq head "current-module"))
-                (embedded-native-template-push!
-                  ops
-                  ops-count
-                  (tlci_core.tlci-host-callback-name type-key)
-                  "3"
-                  (string.int->string argc)
-                  "0")
-                1]
-              [(and
-                  (or
-                    (string.eq head "comptime.type-key")
-                    (string.eq head "type-key"))
-                  (= argc 1))
-                (embedded-native-computed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (tlci_core.tlci-host-callback-name type-key)
-                  "0"
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.type-nominal-module")
-                    (string.eq head "type-nominal-module"))
-                  (= argc 1))
-                (embedded-native-computed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (tlci_core.tlci-host-callback-name type-key)
-                  "1"
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.type-nominal-name")
-                    (string.eq head "type-nominal-name"))
-                  (= argc 1))
-                (embedded-native-computed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (tlci_core.tlci-host-callback-name type-key)
-                  "2"
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.type-kind")
-                    (string.eq head "type-kind"))
-                  (= argc 1))
-                (embedded-native-computed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (tlci_core.tlci-host-callback-name type-kind)
-                  "0"
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.array-element-type")
-                    (string.eq head "array-element-type"))
-                  (= argc 1))
-                (embedded-native-computed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (tlci_core.tlci-host-callback-name array-element-type)
-                  "0"
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.box-element-type")
-                    (string.eq head "box-element-type"))
-                  (= argc 1))
-                (embedded-native-computed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (tlci_core.tlci-host-callback-name box-element-type)
-                  "0"
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.reference-element-type")
-                    (string.eq head "reference-element-type"))
-                  (= argc 1))
-                (embedded-native-computed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (tlci_core.tlci-host-callback-name reference-element-type)
-                  "0"
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.function-return-type")
-                    (string.eq head "function-return-type"))
-                  (= argc 1))
-                (embedded-native-computed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (tlci_core.tlci-host-callback-name function-return-type)
-                  "0"
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.type-cleanup-function")
-                    (string.eq head "type-cleanup-function"))
-                  (= argc 1))
-                (embedded-native-computed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (tlci_core.tlci-host-callback-name type-cleanup-function)
-                  "0"
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.struct-field-name")
-                    (string.eq head "struct-field-name"))
-                  (= argc 2))
-                (embedded-native-computed-indexed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name struct-field-name)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.enum-variant-name")
-                    (string.eq head "enum-variant-name"))
-                  (= argc 2))
-                (embedded-native-computed-indexed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name enum-variant-name)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.struct-field-type")
-                    (string.eq head "struct-field-type"))
-                  (= argc 2))
-                (embedded-native-computed-indexed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name struct-field-type)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.enum-variant-payload-type")
-                    (string.eq head "enum-variant-payload-type"))
-                  (= argc 3))
-                (embedded-native-computed-double-indexed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 2 0)
-                  (tlci_core.tlci-host-callback-name enum-variant-payload-type)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.function-param-type")
-                    (string.eq head "function-param-type"))
-                  (= argc 2))
-                (embedded-native-computed-indexed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name function-param-type)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.tuple-element-type")
-                    (string.eq head "tuple-element-type"))
-                  (= argc 2))
-                (embedded-native-computed-indexed-type-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name tuple-element-type)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-for-owned-state")
-                    (string.eq head "expr-for-owned-state"))
-                  (= argc 4))
-                (embedded-native-computed-for-owned-ops
+                  (string.eq head "comptime.current-module")
+                  (string.eq head "current-module"))
+                (begin
+                  (native-push-op!
+                    ops
+                    ops-count
+                    type-key
+                    "3"
+                    (string.int->string argc))
+                  1)]
+              [type-key (unary)]
+              [type-nominal-module (unary type-key "1")]
+              [type-nominal-name (unary type-key "2")]
+              [type-kind (unary)]
+              [array-element-type (unary)]
+              [box-element-type (unary)]
+              [reference-element-type (unary)]
+              [function-return-type (unary)]
+              [type-cleanup-function (unary)]
+              [struct-field-name (indexed)]
+              [enum-variant-name (indexed)]
+              [struct-field-type (indexed)]
+              [enum-variant-payload-type (double-indexed)]
+              [function-param-type (indexed)]
+              [tuple-element-type (indexed)]
+              [(native-computed-call? head argc expr-for-owned-state 4)
+                (native-computed-for-owned-ops
                   context
                   params
                   (& args)
@@ -3280,12 +2776,8 @@
                   0
                   ops
                   ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-for-owned-step")
-                    (string.eq head "expr-for-owned-step"))
-                  (= argc 5))
-                (embedded-native-computed-for-owned-ops
+              [(native-computed-call? head argc expr-for-owned-step 5)
+                (native-computed-for-owned-ops
                   context
                   params
                   (& args)
@@ -3293,12 +2785,8 @@
                   1
                   ops
                   ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-for-owned-step-typed")
-                    (string.eq head "expr-for-owned-step-typed"))
-                  (= argc 6))
-                (embedded-native-computed-for-owned-ops
+              [(native-computed-call? head argc expr-for-owned-step-typed 6)
+                (native-computed-for-owned-ops
                   context
                   params
                   (& args)
@@ -3306,500 +2794,63 @@
                   2
                   ops
                   ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-resource-scope")
-                    (string.eq head "expr-resource-scope"))
-                  (= argc 5))
-                (embedded-native-computed-resource-scope-ops
+              [(native-computed-call? head argc expr-resource-scope 5)
+                (native-computed-resource-scope-ops
                   context
                   params
                   (& args)
                   ops
                   ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-if")
-                    (string.eq head "expr-if"))
-                  (= argc 3))
-                (embedded-native-computed-ternary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 2 0)
-                  (tlci_core.tlci-host-callback-name expr-if)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-let-scope")
-                    (string.eq head "expr-let-scope"))
-                  (= argc 3))
-                (embedded-native-computed-ternary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 2 0)
-                  (tlci_core.tlci-host-callback-name expr-let-scope)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.borrowed-owner-hook")
-                    (string.eq head "borrowed-owner-hook"))
-                  (= argc 3))
-                (embedded-native-computed-ternary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 2 0)
-                  (tlci_core.tlci-host-callback-name borrowed-owner-hook)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-shared-let-scope")
-                    (string.eq head "expr-shared-let-scope"))
-                  (= argc 3))
-                (embedded-native-computed-ternary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 2 0)
-                  (tlci_core.tlci-host-callback-name expr-shared-let-scope)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-lambda1")
-                    (string.eq head "expr-lambda1"))
-                  (= argc 3))
-                (embedded-native-computed-ternary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 2 0)
-                  (tlci_core.tlci-host-callback-name expr-lambda1)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-set-var")
-                    (string.eq head "expr-set-var"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name expr-set-var)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-not")
-                    (string.eq head "expr-not"))
-                  (= argc 1))
+              [expr-if (ternary)]
+              [expr-let-scope (ternary)]
+              [borrowed-owner-hook (ternary)]
+              [expr-shared-let-scope (ternary)]
+              [expr-lambda1 (ternary)]
+              [expr-set-var (binary)]
+              [expr-not (unary)]
+              [expr-while (binary)]
+              [(native-computed-call? head argc expr-bool 1)
                 (let
-                  [opened : i64
-                    (embedded-native-computed-expr-ops
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                      ops
-                      ops-count)]
-                  (if (< opened 0)
-                    -1
-                    (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name expr-not)
-                        "0"
-                        "0"
-                        "0")
-                      (+ opened 1))))]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-while")
-                    (string.eq head "expr-while"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name expr-while)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-bool")
-                    (string.eq head "expr-bool"))
-                  (= argc 1))
-                (let
-                  [value : String
-                    (embedded-native-data-index-text
-                      context
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0))]
+                  [value : String (native-data-index-text context first-arg)]
                   (if (string.eq value "")
                     -1
                     (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name expr-bool-literal)
-                        value
-                        "0"
-                        "0")
+                      (native-push-op! ops ops-count expr-bool-literal value)
                       1)))]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-call")
-                    (string.eq head "expr-call"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name expr-call)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-shared-call1")
-                    (string.eq head "expr-shared-call1"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name expr-shared-call1)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-array-ref")
-                    (string.eq head "expr-array-ref"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name expr-array-ref)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-replace")
-                    (string.eq head "expr-replace"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name expr-replace)
-                  ops
-                  ops-count)]
-              [(and
-                (or
-                  (string.eq head "comptime.expr-list-empty")
-                  (string.eq head "expr-list-empty"))
-                (= argc 0))
-                (embedded-native-template-push!
-                  ops
-                  ops-count
-                  (tlci_core.tlci-host-callback-name expr-list-empty)
-                  "0"
-                  "0"
-                  "0")
-                1]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-list-cons")
-                    (string.eq head "expr-list-cons"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name expr-list-cons)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-borrow")
-                    (string.eq head "expr-borrow"))
-                  (= argc 1))
-                (let
-                  [opened : i64
-                    (embedded-native-computed-expr-ops
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                      ops
-                      ops-count)]
-                  (if (< opened 0)
-                    -1
-                    (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name expr-borrow)
-                        "0"
-                        "0"
-                        "0")
-                      (+ opened 1))))]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-mut-borrow")
-                    (string.eq head "expr-mut-borrow"))
-                  (= argc 1))
-                (let
-                  [opened : i64
-                    (embedded-native-computed-expr-ops
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                      ops
-                      ops-count)]
-                  (if (< opened 0)
-                    -1
-                    (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name expr-borrow)
-                        "1"
-                        "0"
-                        "0")
-                      (+ opened 1))))]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-struct-get")
-                    (string.eq head "expr-struct-get"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name expr-struct-get-from-value)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-struct-set")
-                    (string.eq head "expr-struct-set"))
-                  (= argc 3))
-                (embedded-native-computed-ternary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 2 0)
-                  (tlci_core.tlci-host-callback-name expr-struct-set-from-value)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-tuple-ref")
-                    (string.eq head "expr-tuple-ref"))
-                  (= argc 2))
-                (embedded-native-computed-indexed-expr-query-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name expr-tuple-ref)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.pattern-list-bindings")
-                    (string.eq head "pattern-list-bindings"))
-                  (= argc 2))
-                (embedded-native-computed-data-arg-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name pattern-list-bindings)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.pattern-binding")
-                    (string.eq head "pattern-binding"))
-                  (= argc 1))
-                (let
-                  [opened : i64
-                    (embedded-native-computed-expr-ops
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                      ops
-                      ops-count)]
-                  (if (< opened 0)
-                    -1
-                    (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        (tlci_core.tlci-host-callback-name pattern-binding)
-                        "0"
-                        "0"
-                        "0")
-                      (+ opened 1))))]
-              [(and
-                  (or
-                    (string.eq head "comptime.pattern-binding-typed")
-                    (string.eq head "pattern-binding-typed"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name pattern-binding-typed)
-                  ops
-                  ops-count)]
-              [(and
-                (or
-                  (string.eq head "comptime.pattern-list-empty")
-                  (string.eq head "pattern-list-empty"))
-                (= argc 0))
-                (embedded-native-template-push!
-                  ops
-                  ops-count
-                  (tlci_core.tlci-host-callback-name pattern-list-empty)
-                  "0"
-                  "0"
-                  "0")
-                1]
-              [(and
-                  (or
-                    (string.eq head "comptime.pattern-list-cons")
-                    (string.eq head "pattern-list-cons"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name
-                    pattern-list-cons-from-values)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.pattern-variant")
-                    (string.eq head "pattern-variant"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name pattern-variant-from-value)
-                  ops
-                  ops-count)]
-              [(and
-                (or
-                  (string.eq head "comptime.pattern-wildcard")
-                  (string.eq head "pattern-wildcard"))
-                (= argc 0))
-                (embedded-native-template-push!
-                  ops
-                  ops-count
-                  (tlci_core.tlci-host-callback-name pattern-wildcard)
-                  "0"
-                  "0"
-                  "0")
-                1]
-              [(and
-                  (or
-                    (string.eq head "comptime.match-arm")
-                    (string.eq head "match-arm"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name match-arm)
-                  ops
-                  ops-count)]
-              [(and
-                (or
-                  (string.eq head "comptime.match-arm-list-empty")
-                  (string.eq head "match-arm-list-empty"))
-                (= argc 0))
-                (embedded-native-template-push!
-                  ops
-                  ops-count
-                  (tlci_core.tlci-host-callback-name match-arm-list-empty)
-                  "0"
-                  "0"
-                  "0")
-                1]
-              [(and
-                  (or
-                    (string.eq head "comptime.match-arm-list-cons")
-                    (string.eq head "match-arm-list-cons"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name
-                    match-arm-list-cons-from-values)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-match")
-                    (string.eq head "expr-match"))
-                  (= argc 2))
-                (embedded-native-computed-binary-ops
-                  context
-                  params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
-                  (tlci_core.tlci-host-callback-name expr-match)
-                  ops
-                  ops-count)]
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-int")
-                    (string.eq head "expr-int"))
-                  (= argc 1))
-                (match (embedded-stdlib-tlci-unwrap-expr
-                  context
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0))
+              [expr-call (binary)]
+              [expr-shared-call1 (binary)]
+              [expr-array-ref (binary)]
+              [expr-replace (binary)]
+              [expr-list-empty (nullary)]
+              [expr-list-cons (binary)]
+              [expr-borrow (unary)]
+              [expr-mut-borrow (unary expr-borrow "1")]
+              [expr-struct-get (binary expr-struct-get-from-value)]
+              [expr-struct-set (ternary expr-struct-set-from-value)]
+              [expr-tuple-ref (indexed)]
+              [pattern-list-bindings (indexed)]
+              [pattern-binding (unary)]
+              [pattern-binding-typed (binary)]
+              [pattern-list-empty (nullary)]
+              [pattern-list-cons (binary pattern-list-cons-from-values)]
+              [pattern-variant (binary pattern-variant-from-value)]
+              [pattern-wildcard (nullary)]
+              [match-arm (binary)]
+              [match-arm-list-empty (nullary)]
+              [match-arm-list-cons (binary match-arm-list-cons-from-values)]
+              [expr-match (binary)]
+              [(native-computed-call? head argc expr-int 1)
+                (match (embedded-stdlib-tlci-unwrap-expr context first-arg)
                   [(Literal (Int value text))
                     (if (or
                       (= (string.string-length text) 0)
                       (string.eq text (string.int->string value)))
                       (begin
-                        (embedded-native-template-push!
+                        (native-push-op!
                           ops
                           ops-count
-                          (tlci_core.tlci-host-callback-name expr-int-literal)
-                          (string.int->string value)
-                          "0"
-                          "0")
+                          expr-int-literal
+                          (string.int->string value))
                         1)
                       -1)]
                   ;; A compile-time data local (a computed match binder), or
@@ -3807,50 +2858,33 @@
                   ;; data. Refs #5617, #5602.
                   [_
                     (let
-                      [text : String
-                        (embedded-native-data-index-text
-                          context
-                          (compiler_ast_types.ast-expr-list-get (& args) 0 0))]
+                      [text : String (native-data-index-text context first-arg)]
                       (if (string.eq text "")
                         -1
                         (begin
-                          (embedded-native-template-push!
+                          (native-push-op!
                             ops
                             ops-count
-                            (tlci_core.tlci-host-callback-name
-                              expr-int-from-data)
-                            text
-                            "0"
-                            "0")
+                            expr-int-from-data
+                            text)
                           1)))])]
               ;; `(comptime.expr-binding-clause-list-nth p index)` over the
               ;; variadic binding operand used by `for`. Refs #5606.
-              [(and
-                  (or
-                    (string.eq head "comptime.expr-binding-clause-list-nth")
-                    (string.eq head "expr-binding-clause-list-nth"))
-                  (= argc 2))
+              [(native-computed-call? head argc expr-binding-clause-list-nth 2)
                 (let
                   [list-param : i64
-                    (embedded-native-var-param-index
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0))]
+                    (native-var-param-index context params first-arg)]
                   [index-text : String
-                    (embedded-native-data-index-text
-                      context
-                      (compiler_ast_types.ast-expr-list-get (& args) 1 0))]
+                    (native-data-index-text context second-arg)]
                   (if (or (< list-param 0) (string.eq index-text ""))
                     -1
                     (begin
-                      (embedded-native-template-push!
+                      (native-push-op!
                         ops
                         ops-count
-                        (tlci_core.tlci-host-callback-name
-                          expr-binding-clause-list-nth)
+                        expr-binding-clause-list-nth
                         (string.int->string list-param)
-                        index-text
-                        "0")
+                        index-text)
                       1)))]
               [(and
                   (= argc 1)
@@ -3867,10 +2901,10 @@
                     (string.eq head "expr-call-args")))
                 (let
                   [opened : i64
-                    (embedded-native-computed-expr-ops
+                    (native-computed-expr-ops
                       context
                       params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
+                      first-arg
                       ops
                       ops-count)]
                   [op : String
@@ -3902,13 +2936,7 @@
                   (if (< opened 0)
                     -1
                     (begin
-                      (embedded-native-template-push!
-                        ops
-                        ops-count
-                        op
-                        "0"
-                        "0"
-                        "0")
+                      (native-template-push! ops ops-count op "0" "0" "0")
                       (+ opened 1))))]
               ;; Index an operand or local ExprList. The type variant resolves
               ;; a captured TypeLiteral for subsequent reflection.
@@ -3925,10 +2953,7 @@
                       (string.eq head "comptime.expr-list-type-nth")
                       (string.eq head "expr-list-type-nth"))]
                   [list-param : i64
-                    (embedded-native-var-param-index
-                      context
-                      params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0))]
+                    (native-var-param-index context params first-arg)]
                   ;; A destructured list payload lives in a session local, so
                   ;; the local-slot twin op indexes it. Refs #5602.
                   [list-slot : i64
@@ -3936,21 +2961,19 @@
                       -1
                       (match (embedded-stdlib-tlci-unwrap-expr
                         context
-                        (compiler_ast_types.ast-expr-list-get (& args) 0 0))
+                        first-arg)
                         [(Var list-name)
-                          (embedded-native-local-index
-                            (embedded-native-intern-str context list-name))]
+                          (native-local-index
+                            (native-intern-str context list-name))]
                         [_ -1]))]
                   [index-text : String
-                    (embedded-native-data-index-text
-                      context
-                      (compiler_ast_types.ast-expr-list-get (& args) 1 0))]
+                    (native-data-index-text context second-arg)]
                   (if (or
                     (and (< list-param 0) (< list-slot 0))
                     (string.eq index-text ""))
                     -1
                     (begin
-                      (embedded-native-template-push!
+                      (native-template-push!
                         ops
                         ops-count
                         (cond
@@ -3972,21 +2995,20 @@
                           "0"))
                       1)))]
               [else
-                (embedded-native-fallback-opened
-                  (str_cat.str-cat "computed-call:" head))]))]
+                (native-fallback-opened (str_cat.str-cat "computed-call:" head))]))]
         [_ -1])]
     [_
-      (embedded-native-fallback-opened
+      (native-fallback-opened
         (str_cat.str-cat
           "computed-node:"
-          (embedded-native-expr-kind-name
+          (native-expr-kind-name
             (embedded-stdlib-tlci-unwrap-expr context node))))]))
 
 ;: The generated spelling of an arithmetic ordinal usable in data position, or
 ;: "" for an operator that is not. Division and remainder are deliberately
 ;: absent: the interpreted path reports a comptime diagnostic on a zero divisor
 ;: and generated i64 code would trap instead. Refs #5617, #5701.
-(define (embedded-native-arithmetic-spelling [ordinal : i64])
+(define (native-arithmetic-spelling [ordinal : i64])
   (:cold) : String
   (cond [(= ordinal 0) "+"] [(= ordinal 1) "-"] [(= ordinal 2) "*"] [else ""]))
 
@@ -3994,7 +3016,7 @@
 ;: representation is already exact for. Comptime `char` values travel as their
 ;: i64 code, so `(cast ch : i64)` is the identity on the generated text.
 ;: Refs #5701.
-(define (embedded-native-data-cast-type? [ty : compiler_ast_types.AstType])
+(define (native-data-cast-type? [ty : ast.AstType])
   (:cold) : bool
   (match ty
     [(or (I64) (Char)) true]
@@ -4003,7 +3025,7 @@
 ;: The generated i64 text of a canonical int literal, a compile-time data
 ;: local, their sums, differences and products, or an identity cast over one;
 ;: "" for anything else. Refs #5617, #5701.
-(define (embedded-native-data-index-text
+(define (native-data-index-text
   [context : (& context TlciNativeSourceContext)]
   [node : i64])
   (:cold) : String
@@ -4018,22 +3040,20 @@
       (if flag
         "1"
         "0")]
-    [(Var name)
-      (embedded-native-data-local-text
-        (embedded-native-intern-str context name))]
+    [(Var name) (native-data-local-text (native-intern-str context name))]
     [(Cast inner ty-id)
-      (if (embedded-native-data-cast-type?
-        (compiler_ast_types.ast-node-pool-context-type-get context.pools ty-id))
-        (embedded-native-data-index-text context inner)
+      (if (native-data-cast-type?
+        (ast.ast-node-pool-context-type-get context.pools ty-id))
+        (native-data-index-text context inner)
         "")]
     ;; `(+ i 1)` in an index or literal-builder position stays plain generated
     ;; i64 arithmetic over the data locals. Refs #5602.
     [(Binary op left-node right-node)
       (let
-        [ordinal : i64 (embedded-native-binop-ordinal op)]
-        [spelling : String (embedded-native-arithmetic-spelling ordinal)]
-        [left : String (embedded-native-data-index-text context left-node)]
-        [right : String (embedded-native-data-index-text context right-node)]
+        [ordinal : i64 (native-binop-ordinal op)]
+        [spelling : String (native-arithmetic-spelling ordinal)]
+        [left : String (native-data-index-text context left-node)]
+        [right : String (native-data-index-text context right-node)]
         ;; A generated source literal at the i32 boundary is inferred before
         ;; the surrounding callback ABI supplies its i64 context. Preserve
         ;; source interpretation's negative i64 AST by folding `(0 - N)` into
@@ -4066,21 +3086,21 @@
   (text String)
   (opens i64))
 
-(define (embedded-native-data-value-none)
+(define (native-data-value-none)
   (:cold) : EmbeddedNativeDataValue
   (EmbeddedNativeDataValue "" "" 0))
 
 ;; The open chain for a data-returning probe: bind it, then unwind the public
 ;; bad-request status on the negative malformed-request sentinel.
-(define (embedded-native-data-probe-open
-  [name : String]
+(define (native-data-probe-open
+  [name : (& name str)]
   [op : String]
   [arg : String]
   [arg-b : String])
   (:cold) : String
   (str_cat.str-cat
     "  (let ["
-    (owned_view.compiler-owned-shared-view name)
+    (string.copy name)
     " : i64 (comptime-host-"
     op
     " host session "
@@ -4089,25 +3109,18 @@
     arg-b
     " 0)]\n"
     "  (if (< "
-    name
+    (string.copy name)
     " 0)\n  "
     (string.int->string tlci_core.tlci-host-callback-status-bad-request)
     "\n"))
 
 ;; One probe bound to a fresh temporary, as a data value.
-(define (embedded-native-data-probe-value
-  [op : String]
-  [arg : String]
-  [arg-b : String])
+(define (native-data-probe-value [op : String] [arg : String] [arg-b : String])
   (:cold) : EmbeddedNativeDataValue
   (let
-    [name : String (embedded-native-temp-name!)]
+    [name : String (native-temp-name!)]
     (EmbeddedNativeDataValue
-      (embedded-native-data-probe-open
-        (owned_view.compiler-owned-shared-view name)
-        op
-        arg
-        arg-b)
+      (native-data-probe-open (& name) op arg arg-b)
       name
       1)))
 
@@ -4119,7 +3132,7 @@
 
 ;; The end of the decimal integer at `index` of `line` (an optional `-` and
 ;; 1 to 18 digits), or -1.
-(define (embedded-native-int-token-end [line : (& line str)] [index : i64])
+(define (native-int-token-end [line : (& line str)] [index : i64])
   (:cold) : i64
   (let
     [cursor : i64
@@ -4139,13 +3152,13 @@
       cursor)))
 
 ;; The batch alphabet: bytes 48 to 111 in order, so `(+ 48 n)` is entry `n`.
-(define embedded-native-batch-alphabet : String
+(define native-batch-alphabet : String
   "0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmno")
 
 ;; The batch byte `48 + index`, for `index` in 0..63.
 (define (embedded-native-batch-char [index : i64])
   (:cold) : String
-  (string.substring embedded-native-batch-alphabet index 1))
+  (string.substring native-batch-alphabet index 1))
 
 ;; `value` in the batch integer encoding that
 ;; `compiler-comptime-host-batch-int!` reads: a header byte, `@` + digit
@@ -4178,11 +3191,8 @@
       digits)))
 
 ;; The value of the decimal integer `[start, end)` of `line`, which
-;; `embedded-native-int-token-end` has checked.
-(define (embedded-native-decimal-value
-  [line : (& line str)]
-  [start : i64]
-  [end : i64])
+;; `native-int-token-end` has checked.
+(define (native-decimal-value [line : (& line str)] [start : i64] [end : i64])
   (:cold) : i64
   (let
     [negative : bool (= (string.string-ref line start) '-')]
@@ -4200,13 +3210,13 @@
       (- 0 value)
       value)))
 
-;; The name-arg form `embedded-native-name-arg` renders around a literal.
-(define embedded-native-name-arg-prefix : String
+;; The name-arg form `native-name-arg` renders around a literal.
+(define native-name-arg-prefix : String
   "(cast (unsafe (ptr->int (string-data \"")
-(define embedded-native-name-arg-suffix : String
+(define native-name-arg-suffix : String
   "\"))) : i64)")
 
-;; Split an op line rendered by `embedded-native-op-call` into its callback
+;; Split an op line rendered by `native-op-call` into its callback
 ;; name and batch tokens: a decimal immediate becomes a batch integer, and a
 ;; name-arg literal becomes `#`, its byte length and its bytes with the escapes
 ;; undone, which is only accepted when the next immediate is that length --
@@ -4236,14 +3246,11 @@
       (+= cursor (string.string-length session-infix))
       (set! ok false))
     (while (and ok (< arg 3))
-      (if (string.is-string-prefix-at
-        line
-        (& embedded-native-name-arg-prefix)
-        cursor)
+      (if (string.is-string-prefix-at line (& native-name-arg-prefix) cursor)
         (let
           [raw : String ""]
           [done : bool false]
-          (+= cursor (string.string-length embedded-native-name-arg-prefix))
+          (+= cursor (string.string-length native-name-arg-prefix))
           (while (and ok (not done))
             (cond
               [(>= cursor length) (set! ok false)]
@@ -4272,12 +3279,9 @@
             ok
             (< arg 2)
             (< pending-length 0)
-            (string.is-string-prefix-at
-              line
-              (& embedded-native-name-arg-suffix)
-              cursor))
+            (string.is-string-prefix-at line (& native-name-arg-suffix) cursor))
             (begin
-              (+= cursor (string.string-length embedded-native-name-arg-suffix))
+              (+= cursor (string.string-length native-name-arg-suffix))
               (set! pending-length (string.string-length raw))
               (set!
                 tokens
@@ -4288,11 +3292,11 @@
                   raw)))
             (set! ok false)))
         (let
-          [end : i64 (embedded-native-int-token-end line cursor)]
+          [end : i64 (native-int-token-end line cursor)]
           (if (< end 0)
             (set! ok false)
             (let
-              [value : i64 (embedded-native-decimal-value line cursor end)]
+              [value : i64 (native-decimal-value line cursor end)]
               (when
                 (and (>= pending-length 0) (not (= value pending-length)))
                 (set! ok false))
@@ -4319,7 +3323,7 @@
       (EmbeddedNativeBatchOpNone))))
 
 ;; The index of `name` among the first `count` batch names, or -1.
-(define (embedded-native-batch-name-index
+(define (native-batch-name-index
   [names : (& names (__tl_dyn-array String))]
   [count : i64]
   [name : (& name str)])
@@ -4341,7 +3345,7 @@
 ;; status, so the chain's result is unchanged. The run's other pairs open
 ;; empty `begin`s, which keeps every caller's closing-paren count. Refs #8274.
 (define (embedded-native-ops-open-text-range
-  [ops : (__tl_dyn-array String)]
+  [ops : (& (__tl_dyn-array String))]
   [start : i64]
   [count : i64])
   (:cold) : String
@@ -4359,15 +3363,11 @@
         [cursor : i64 index]
         [open : bool true]
         (while (and open (< cursor limit))
-          (match (embedded-native-batch-op
-            (owned_view.compiler-owned-array-element-shared-view ops cursor))
+          (match (embedded-native-batch-op (& (array-ref ops cursor)))
             [(EmbeddedNativeBatchOpSome name tokens)
               (let
                 [slot : i64
-                  (embedded-native-batch-name-index
-                    (& names)
-                    name-count
-                    (& name))]
+                  (native-batch-name-index (& names) name-count (& name))]
                 (if (and
                   (< slot 0)
                   (>= name-count tlci_core.tlci-run-ops-names-cap))
@@ -4395,26 +3395,19 @@
               out
               (str_cat.str-cat
                 out
-                (embedded-native-op-open-from-call
-                  index
-                  (owned_view.compiler-owned-array-element-shared-view
-                    ops
-                    index))))
+                (native-op-open-from-call index (& (array-ref ops index)))))
             (+= index 1))
           (let
             [batch : String (embedded-native-batch-int name-count)]
             (for [name-index (iterator.range 0 name-count)]
               (let
-                [name : String
-                  (owned_view.compiler-owned-array-element-shared-view
-                    names
-                    name-index)]
+                [name (& (array-ref names name-index))]
                 (set!
                   batch
-                  (str_cat.str-cat
+                  (string.concat4-borrowed
                     batch
                     (embedded-native-batch-int
-                      (tlci_core.tlci-host-callback-row-index (& name)))
+                      (tlci_core.tlci-host-callback-row-index name))
                     (embedded-native-batch-int (string.string-length name))
                     name))))
             (set!
@@ -4427,13 +3420,11 @@
               out
               (str_cat.str-cat
                 out
-                (embedded-native-op-open-from-call
+                (native-op-open-from-call
                   index
-                  (embedded-native-op-call
+                  (native-op-call
                     (tlci_core.tlci-host-callback-name run-ops)
-                    (embedded-native-name-arg
-                      (embedded-native-escape-string
-                        (owned_view.compiler-owned-shared-view batch)))
+                    (native-name-arg (embedded-native-escape-string (& batch)))
                     (string.int->string (string.string-length batch))
                     "0"))))
             (+= index 1)
@@ -4442,28 +3433,21 @@
               (+= index 1))))))
     out))
 
-(define (embedded-native-ops-open-text
-  [ops : (__tl_dyn-array String)]
-  [count : i64])
-  (:cold) : String
-  (embedded-native-ops-open-text-range ops 0 count))
-
 ;; A data-returning reflection op first consumes a computed type stack value,
 ;; then returns its count directly. Keep both open chains visible to the
 ;; surrounding data expression so its caller closes them together. Refs #5626.
-(define (embedded-native-stacked-data-probe-value
+(define (native-stacked-data-probe-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [type-node : i64]
   [op : String]
   [arg : String])
   (:cold) : EmbeddedNativeDataValue
   (let
-    [ops : (__tl_dyn-array String)
-      (__tl_make-array String embedded-native-ops-cap)]
+    [ops : (__tl_dyn-array String) (__tl_make-array String native-ops-cap)]
     [ops-count : (__tl_dyn-array i64) (__tl_make-array 0)]
     [type-opened : i64
-      (embedded-native-computed-expr-ops
+      (native-computed-expr-ops
         context
         params
         type-node
@@ -4471,19 +3455,15 @@
         (&mut ops-count))]
     (if (or
       (< type-opened 0)
-      (>= type-opened embedded-native-ops-cap)
-      (>= (array-ref ops-count 0) embedded-native-ops-cap))
-      (embedded-native-data-value-none)
+      (>= type-opened native-ops-cap)
+      (>= (array-ref ops-count 0) native-ops-cap))
+      (native-data-value-none)
       (let
-        [name : String (embedded-native-temp-name!)]
+        [name : String (native-temp-name!)]
         (EmbeddedNativeDataValue
           (str_cat.str-cat
-            (embedded-native-ops-open-text ops (array-ref ops-count 0))
-            (embedded-native-data-probe-open
-              (owned_view.compiler-owned-shared-view name)
-              op
-              arg
-              "0"))
+            (embedded-native-ops-open-text-range ops 0 (array-ref ops-count 0))
+            (native-data-probe-open (& name) op arg "0"))
           name
           (+ type-opened 1))))))
 
@@ -4491,48 +3471,44 @@
 ;; must not be emitted through the ordinary status-op chain: true is `1`, which
 ;; status chaining would mistake for an error. Open only the two operand chains,
 ;; then invoke the data callback once in probe position. Refs #5606.
-(define (embedded-native-stacked-binary-data-probe-value
+(define (native-stacked-binary-data-probe-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [left-node : i64]
   [right-node : i64]
   [op : String])
   (:cold) : EmbeddedNativeDataValue
   (let
-    [ops : (__tl_dyn-array String)
-      (__tl_make-array String embedded-native-ops-cap)]
+    [ops : (__tl_dyn-array String) (__tl_make-array String native-ops-cap)]
     [ops-count : (__tl_dyn-array i64) (__tl_make-array 0)]
     [left-opened : i64
-      (embedded-native-computed-expr-ops
+      (native-computed-expr-ops
         context
         params
         left-node
         (&mut ops)
         (&mut ops-count))]
     (if (< left-opened 0)
-      (embedded-native-data-value-none)
+      (native-data-value-none)
       (let
         [right-opened : i64
-          (embedded-native-computed-expr-ops
+          (native-computed-expr-ops
             context
             params
             right-node
             (&mut ops)
             (&mut ops-count))]
-        (if (or
-          (< right-opened 0)
-          (>= (array-ref ops-count 0) embedded-native-ops-cap))
-          (embedded-native-data-value-none)
+        (if (or (< right-opened 0) (>= (array-ref ops-count 0) native-ops-cap))
+          (native-data-value-none)
           (let
-            [name : String (embedded-native-temp-name!)]
+            [name : String (native-temp-name!)]
             (EmbeddedNativeDataValue
               (str_cat.str-cat
-                (embedded-native-ops-open-text ops (array-ref ops-count 0))
-                (embedded-native-data-probe-open
-                  (owned_view.compiler-owned-shared-view name)
-                  op
-                  "0"
-                  "0"))
+                (embedded-native-ops-open-text-range
+                  ops
+                  0
+                  (array-ref ops-count 0))
+                (native-data-probe-open (& name) op "0" "0"))
               name
               (+ left-opened right-opened 1))))))))
 
@@ -4541,123 +3517,117 @@
 ;; String session local, each hoist one. Arithmetic recurses so a probed
 ;; sub-value can appear inside a sum -- the scanner bodies write
 ;; `(- (cast (string.string-ref key i) : i64) 48)`. Refs #5602, #5701.
-(define (embedded-native-data-value
+(define (native-data-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : EmbeddedNativeDataValue
   (let
-    [plain : String (embedded-native-data-index-text context node)]
+    [plain : String (native-data-index-text context node)]
     (if (not (string.eq plain ""))
       (EmbeddedNativeDataValue "" plain 0)
       (match (embedded-stdlib-tlci-unwrap-expr context node)
-        [(Var name-id) (embedded-native-data-value-none)]
+        [(Var name-id) (native-data-value-none)]
         [(Cast inner ty-id)
-          (if (embedded-native-data-cast-type?
-            (compiler_ast_types.ast-node-pool-context-type-get
-              context.pools
-              ty-id))
-            (embedded-native-data-value context params inner)
-            (embedded-native-data-value-none))]
+          (if (native-data-cast-type?
+            (ast.ast-node-pool-context-type-get context.pools ty-id))
+            (native-data-value context params inner)
+            (native-data-value-none))]
         [(If cond-node then-node else-node)
-          (embedded-native-data-if-value
-            context
-            params
-            cond-node
-            then-node
-            else-node)]
-        [(Match match-box)
-          (embedded-native-data-match-value context params match-box)]
+          (native-data-if-value context params cond-node then-node else-node)]
+        [(Match match-box) (native-data-match-value context params match-box)]
         [(Binary op left-node right-node)
           (let
-            [ordinal : i64 (embedded-native-binop-ordinal op)]
-            [arithmetic : String (embedded-native-arithmetic-spelling ordinal)]
+            [ordinal : i64 (native-binop-ordinal op)]
+            [arithmetic : String (native-arithmetic-spelling ordinal)]
             (if (not (string.eq arithmetic ""))
-              (embedded-native-data-binary-value
+              (native-data-binary-value
                 context
                 params
                 arithmetic
                 left-node
                 right-node)
               (if (and (>= ordinal 5) (<= ordinal 10))
-                (embedded-native-data-comparison-value
+                (native-data-comparison-value
                   context
                   params
-                  (embedded-native-comparison-spelling ordinal)
+                  (native-comparison-spelling ordinal)
                   left-node
                   right-node)
-                (embedded-native-data-value-none))))]
+                (native-data-value-none))))]
         [(Unary op inner-node)
-          (if (= (embedded-native-unop-ordinal op) 1)
+          (if (= (native-unop-ordinal op) 1)
             (let
               [inner : EmbeddedNativeDataValue
-                (embedded-native-data-value context params inner-node)]
+                (native-data-value context params inner-node)]
               (if (string.eq inner.text "")
-                (embedded-native-data-value-none)
+                (native-data-value-none)
                 (EmbeddedNativeDataValue
                   inner.open
                   (str_cat.str-cat "(if (= " inner.text " 0) 1 0)")
                   inner.opens)))
-            (embedded-native-data-value-none))]
-        [_ (embedded-native-data-call-value context params node)]))))
+            (native-data-value-none))]
+        [_ (native-data-call-value context params node)]))))
 
 ;; A bool-valued session local is data only when it is used as a condition.
 ;; Treating every reference to such a local as scalar data can steal an Expr
 ;; initializer from the established session-value lowering path.
-(define (embedded-native-condition-data-value
+(define (native-condition-data-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : EmbeddedNativeDataValue
   (match (embedded-stdlib-tlci-unwrap-expr context node)
     [(Var name-id)
       (let
-        [slot : i64
-          (embedded-native-local-index
-            (embedded-native-intern-str context name-id))]
-        (if (not (embedded-native-local-bool? slot))
-          (embedded-native-data-value context params node)
-          (embedded-native-data-probe-value
+        [slot : i64 (native-local-index (native-intern-str context name-id))]
+        (if (not
+          (and
+            (>= slot 0)
+            (< slot (array-ref embedded-native-local-len 0))
+            (array-ref native-local-bools slot)))
+          (native-data-value context params node)
+          (native-data-probe-value
             (tlci_core.tlci-host-callback-name local-bool-value)
             (string.int->string slot)
             "0")))]
-    [_ (embedded-native-data-value context params node)]))
+    [_ (native-data-value context params node)]))
 
-(define (embedded-native-data-binary-value
+(define (native-data-binary-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [spelling : String]
   [left-node : i64]
   [right-node : i64])
   (:cold) : EmbeddedNativeDataValue
   (if (string.eq spelling "")
-    (embedded-native-data-value-none)
+    (native-data-value-none)
     (let
       [left : EmbeddedNativeDataValue
-        (embedded-native-data-value context params left-node)]
+        (native-data-value context params left-node)]
       [right : EmbeddedNativeDataValue
-        (embedded-native-data-value context params right-node)]
+        (native-data-value context params right-node)]
       (if (or (string.eq left.text "") (string.eq right.text ""))
-        (embedded-native-data-value-none)
+        (native-data-value-none)
         (EmbeddedNativeDataValue
           (str_cat.str-cat left.open right.open)
           (str_cat.str-cat "(" spelling " " left.text " " right.text ")")
           (+ left.opens right.opens))))))
 
-(define (embedded-native-data-comparison-value
+(define (native-data-comparison-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [spelling : String]
   [left-node : i64]
   [right-node : i64])
   (:cold) : EmbeddedNativeDataValue
   (let
     [left : EmbeddedNativeDataValue
-      (embedded-native-data-value context params left-node)]
+      (native-data-value context params left-node)]
     [right : EmbeddedNativeDataValue
-      (embedded-native-data-value context params right-node)]
+      (native-data-value context params right-node)]
     (if (or (string.eq left.text "") (string.eq right.text ""))
-      (embedded-native-data-value-none)
+      (native-data-value-none)
       (EmbeddedNativeDataValue
         (str_cat.str-cat left.open right.open)
         (str_cat.str-cat "(if (" spelling " " left.text " " right.text ") 1 0)")
@@ -4666,38 +3636,30 @@
 ;; Select the operand- or local-slot form of one unary Expr shape probe.
 ;; The argument must be a plain macro parameter or a session-local Expr.
 ;; Refs #5656.
-(define (embedded-native-data-expr-probe-value
+(define (native-data-expr-probe-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [subject : i64]
   [operand-op : String]
   [local-op : String])
   (:cold) : EmbeddedNativeDataValue
   (let
-    [param : i64 (embedded-native-var-param-index context params subject)]
+    [param : i64 (native-var-param-index context params subject)]
     (if (>= param 0)
-      (embedded-native-data-probe-value
-        operand-op
-        (string.int->string param)
-        "0")
+      (native-data-probe-value operand-op (string.int->string param) "0")
       (match (embedded-stdlib-tlci-unwrap-expr context subject)
         [(Var name)
           (let
-            [slot : i64
-              (embedded-native-local-index
-                (embedded-native-intern-str context name))]
+            [slot : i64 (native-local-index (native-intern-str context name))]
             (if (< slot 0)
-              (embedded-native-data-value-none)
-              (embedded-native-data-probe-value
-                local-op
-                (string.int->string slot)
-                "0")))]
-        [_ (embedded-native-data-value-none)]))))
+              (native-data-value-none)
+              (native-data-probe-value local-op (string.int->string slot) "0")))]
+        [_ (native-data-value-none)]))))
 
 ;; Recognize a unary Expr-inspector call and return its 1/0 data probe.
-(define (embedded-native-data-expr-probe-call-value
+(define (native-data-expr-probe-call-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64]
   [qualified-name : String]
   [short-name : String]
@@ -4709,65 +3671,61 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (if (and
-            (= (compiler_ast_types.ast-expr-list-len (& args)) 1)
+            (= (ast.ast-expr-list-len (& args)) 1)
             (or
-              (string.eq
-                (embedded-native-intern-str context head-id)
-                qualified-name)
-              (string.eq
-                (embedded-native-intern-str context head-id)
-                short-name)))
-            (embedded-native-data-expr-probe-value
+              (string.eq (native-intern-str context head-id) qualified-name)
+              (string.eq (native-intern-str context head-id) short-name)))
+            (native-data-expr-probe-value
               context
               params
-              (compiler_ast_types.ast-expr-list-get (& args) 0 0)
+              (ast.ast-expr-list-get (& args) 0 0)
               operand-op
               local-op)
-            (embedded-native-data-value-none))]
-        [_ (embedded-native-data-value-none)])]
-    [_ (embedded-native-data-value-none)]))
+            (native-data-value-none))]
+        [_ (native-data-value-none)])]
+    [_ (native-data-value-none)]))
 
 ;; Render a data value as a status expression that stores its successful value
 ;; in `target`. Probe failures remain the public bad-request status instead of
 ;; becoming ordinary scalar data. Refs #5656.
-(define (embedded-native-data-store-status-code
+(define (native-data-store-status-code
   [value : EmbeddedNativeDataValue]
-  [target : String])
+  [target : (& target str)])
   (:cold) : String
   (str_cat.str-cat
     value.open
     "  (begin\n"
     "  (set! "
-    target
+    (string.copy target)
     " "
     value.text
     ")\n"
     "  0)\n"
-    (embedded-native-closing-parens (* 2 value.opens))))
+    (native-closing-parens (* 2 value.opens))))
 
 ;; A scalar `if` can itself initialize a data local. Its selected branch may
 ;; contain a host probe, so keep a separate status local and open a continuation
 ;; only after that status succeeds. Refs #5656.
-(define (embedded-native-data-if-value
+(define (native-data-if-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [cond-node : i64]
   [then-node : i64]
   [else-node : i64])
   (:cold) : EmbeddedNativeDataValue
   (let
     [cond-value : EmbeddedNativeDataValue
-      (embedded-native-data-value context params cond-node)]
+      (native-data-value context params cond-node)]
     [then-value : EmbeddedNativeDataValue
-      (embedded-native-data-value context params then-node)]
+      (native-data-value context params then-node)]
     [else-value : EmbeddedNativeDataValue
-      (embedded-native-data-value context params else-node)]
-    (embedded-native-data-if-values cond-value then-value else-value)))
+      (native-data-value context params else-node)]
+    (native-data-if-values cond-value then-value else-value)))
 
 ;; Combine three already-lowered scalar values without eagerly evaluating the
 ;; selected branch. Match lowering reuses this to preserve arm order while
 ;; sharing the same status propagation as an ordinary scalar `if`.
-(define (embedded-native-data-if-values
+(define (native-data-if-values
   [cond-value : EmbeddedNativeDataValue]
   [then-value : EmbeddedNativeDataValue]
   [else-value : EmbeddedNativeDataValue])
@@ -4776,31 +3734,27 @@
     (string.eq cond-value.text "")
     (string.eq then-value.text "")
     (string.eq else-value.text ""))
-    (embedded-native-data-value-none)
+    (native-data-value-none)
     (let
-      [result : String (embedded-native-temp-name!)]
-      [status : String (embedded-native-temp-name!)]
+      [result : String (native-temp-name!)]
+      [status : String (native-temp-name!)]
       (EmbeddedNativeDataValue
         (str_cat.str-cat
           cond-value.open
           "  (let ["
-          (owned_view.compiler-owned-shared-view result)
+          (string.copy (& result))
           " : i64 0]\n"
           "  (let ["
-          (owned_view.compiler-owned-shared-view status)
+          (string.copy (& status))
           " : i64\n"
           "  (if (= "
           cond-value.text
           " 1)\n"
-          (embedded-native-data-store-status-code
-            then-value
-            (owned_view.compiler-owned-shared-view result))
-          (embedded-native-data-store-status-code
-            else-value
-            (owned_view.compiler-owned-shared-view result))
+          (native-data-store-status-code then-value (& result))
+          (native-data-store-status-code else-value (& result))
           ")]\n"
           "  (if (not (= "
-          (owned_view.compiler-owned-shared-view status)
+          (string.copy (& status))
           " 0)) "
           status
           "\n"
@@ -4812,45 +3766,44 @@
 ;; scrutinee is a macro operand or an already-bound session local, so reading it
 ;; for each ordered arm does not repeat user computation. `string-eq` is a data
 ;; callback: keep it outside the ordinary status chain because true is `1`.
-(define (embedded-native-data-string-literal-eq-value
+(define (native-data-string-literal-eq-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [scrutinee : i64]
   [sid : i64])
   (:cold) : EmbeddedNativeDataValue
   (let
-    [ops : (__tl_dyn-array String)
-      (__tl_make-array String embedded-native-ops-cap)]
+    [ops : (__tl_dyn-array String) (__tl_make-array String native-ops-cap)]
     [ops-count : (__tl_dyn-array i64) (__tl_make-array 0)]
     [scrutinee-opened : i64
-      (embedded-native-computed-expr-ops
+      (native-computed-expr-ops
         context
         params
         scrutinee
         (&mut ops)
         (&mut ops-count))]
     (if (< scrutinee-opened 0)
-      (embedded-native-data-value-none)
+      (native-data-value-none)
       (let
-        [literal : String (embedded-native-intern-str context sid)]
-        (embedded-native-template-push!
+        [literal : String (native-intern-str context sid)]
+        (native-push-op!
           (&mut ops)
           (&mut ops-count)
-          (tlci_core.tlci-host-callback-name string-value)
-          (embedded-native-name-arg
-            (embedded-native-escape-string
-              (owned_view.compiler-owned-shared-view literal)))
-          (string.int->string (string.string-length literal))
-          "0")
-        (if (>= (array-ref ops-count 0) embedded-native-ops-cap)
-          (embedded-native-data-value-none)
+          string-value
+          (native-name-arg (embedded-native-escape-string (& literal)))
+          (string.int->string (string.string-length literal)))
+        (if (>= (array-ref ops-count 0) native-ops-cap)
+          (native-data-value-none)
           (let
-            [result : String (embedded-native-temp-name!)]
+            [result : String (native-temp-name!)]
             (EmbeddedNativeDataValue
               (str_cat.str-cat
-                (embedded-native-ops-open-text ops (array-ref ops-count 0))
-                (embedded-native-data-probe-open
-                  (owned_view.compiler-owned-shared-view result)
+                (embedded-native-ops-open-text-range
+                  ops
+                  0
+                  (array-ref ops-count 0))
+                (native-data-probe-open
+                  (& result)
                   (tlci_core.tlci-host-callback-name string-eq)
                   "0"
                   "0"))
@@ -4861,139 +3814,108 @@
 ;; values. This is the compile-time shape used by stdlib.sort/vec and
 ;; stdlib.serialize/serialize to classify reflected type keys. Unsupported
 ;; patterns or bodies still fail closed to the registered fallback shell.
-(define (embedded-native-data-string-match-arms-value
+(define (native-data-string-match-arms-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [scrutinee : i64]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [index : i64])
   (:cold) : EmbeddedNativeDataValue
   (if (>= index arms.len)
-    (embedded-native-data-value-none)
-    (match (owned_view.compiler-owned-array-element-shared-view
-      arms.slots
-      index)
+    (native-data-value-none)
+    (match (& (array-ref arms.slots index))
       [(Arm pattern body-node)
         (match pattern
           [(Literal (String sid))
-            (embedded-native-data-if-values
-              (embedded-native-data-string-literal-eq-value
-                context
-                params
-                scrutinee
-                sid)
-              (embedded-native-data-value context params body-node)
-              (embedded-native-data-string-match-arms-value
+            (native-data-if-values
+              (native-data-string-literal-eq-value context params scrutinee sid)
+              (native-data-value context params body-node)
+              (native-data-string-match-arms-value
                 context
                 params
                 scrutinee
                 arms
                 (+ index 1)))]
-          [(Wildcard) (embedded-native-data-value context params body-node)]
-          [_ (embedded-native-data-value-none)])])))
+          [(Wildcard) (native-data-value context params body-node)]
+          [_ (native-data-value-none)])])))
 
-(define (embedded-native-data-string-match-value
+(define (native-data-string-match-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [scrutinee : i64]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)])
+  [arms : (& arms ast.AstMatchArmList)])
   (:cold) : EmbeddedNativeDataValue
   ;; Restrict the scrutinee to an operand or session local. This preserves the
   ;; interpreted single-evaluation rule while still covering reflected
   ;; type-key/type-kind values bound by the surrounding let.
   (if (or
-    (>= (embedded-native-var-param-index context params scrutinee) 0)
+    (>= (native-var-param-index context params scrutinee) 0)
     (match (embedded-stdlib-tlci-unwrap-expr context scrutinee)
-      [(Var name)
-        (>=
-          (embedded-native-local-index
-            (embedded-native-intern-str context name))
-          0)]
+      [(Var name) (>= (native-local-index (native-intern-str context name)) 0)]
       [_ false]))
-    (embedded-native-data-string-match-arms-value
-      context
-      params
-      scrutinee
-      arms
-      0)
-    (embedded-native-data-value-none)))
+    (native-data-string-match-arms-value context params scrutinee arms 0)
+    (native-data-value-none)))
 
 ;; The boolean Expr.Var match used by the scoped string concatenator is a pure
 ;; shape test. Lower it directly to the corresponding operand/local data probe
 ;; when it has exactly `[Var _ => true] [_ => false]`. Refs #5656.
-(define (embedded-native-data-var-match-value
+(define (native-data-var-match-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [scrutinee : i64]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)])
+  [arms : (& arms ast.AstMatchArmList)])
   (:cold) : EmbeddedNativeDataValue
   (if (not (= arms.len 2))
-    (embedded-native-data-value-none)
-    (match (owned_view.compiler-owned-array-element-shared-view arms.slots 0)
+    (native-data-value-none)
+    (match (& (array-ref arms.slots 0))
       [(Arm first-pattern first-body)
-        (match (owned_view.compiler-owned-array-element-shared-view
-          arms.slots
-          1)
+        (match (& (array-ref arms.slots 1))
           [(Arm second-pattern second-body)
             (match first-pattern
               [(Variant name-id args-box)
-                (let
-                  [args : compiler_ast_types.AstPatternList (deref args-box)]
-                  (if (and
-                    (string.eq
-                      (embedded-native-expr-variant-name context name-id)
-                      "Var")
-                    (= args.len 1)
-                    (match (compiler_ast_types.ast-pattern-list-get
-                      (& args)
-                      0
-                      (compiler_ast_types.ast-pattern-fallback))
-                      [(Wildcard) true]
-                      [_ false])
-                    (match second-pattern
-                      [(Wildcard) true]
-                      [_ false])
-                    (= (embedded-native-bool-literal-flag context first-body) 1)
-                    (=
-                      (embedded-native-bool-literal-flag context second-body)
-                      0))
-                    (embedded-native-data-expr-probe-value
-                      context
-                      params
-                      scrutinee
-                      (tlci_core.tlci-host-callback-name operand-expr-var?)
-                      (tlci_core.tlci-host-callback-name local-expr-var?))
-                    (embedded-native-data-value-none)))]
-              [_ (embedded-native-data-value-none)])])]
-      [_ (embedded-native-data-value-none)])))
+                (if (and
+                  (string.eq (native-expr-variant-name context name-id) "Var")
+                  (= args-box.len 1)
+                  (match (ast.ast-pattern-list-get
+                    args-box
+                    0
+                    (ast.ast-pattern-fallback))
+                    [(Wildcard) true]
+                    [_ false])
+                  (match second-pattern
+                    [(Wildcard) true]
+                    [_ false])
+                  (= (native-bool-literal-flag context first-body) 1)
+                  (= (native-bool-literal-flag context second-body) 0))
+                  (native-data-expr-probe-value
+                    context
+                    params
+                    scrutinee
+                    (tlci_core.tlci-host-callback-name operand-expr-var?)
+                    (tlci_core.tlci-host-callback-name local-expr-var?))
+                  (native-data-value-none))]
+              [_ (native-data-value-none)])])]
+      [_ (native-data-value-none)])))
 
-(define (embedded-native-data-match-value
+(define (native-data-match-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [match-box : (Box compiler_ast_types.AstMatch)])
+  [params : (& params ast.AstMacroParamList)]
+  [match-box : (Box ast.AstMatch)])
   (:cold) : EmbeddedNativeDataValue
   (match (deref match-box)
     [(Match scrutinee arms)
       (let
         [var-match : EmbeddedNativeDataValue
-          (embedded-native-data-var-match-value
-            context
-            params
-            scrutinee
-            (& arms))]
+          (native-data-var-match-value context params scrutinee (& arms))]
         (if (string.eq var-match.text "")
-          (embedded-native-data-string-match-value
-            context
-            params
-            scrutinee
-            (& arms))
+          (native-data-string-match-value context params scrutinee (& arms))
           var-match))]
-    [_ (embedded-native-data-value-none)]))
+    [_ (native-data-value-none)]))
 
 ;; One reflection count over a type operand/session local, or no value.
-(define (embedded-native-reflection-count-value
+(define (native-reflection-count-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : EmbeddedNativeDataValue
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -5001,8 +3923,8 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (embedded-native-intern-str context head-id)]
-            [argc : i64 (compiler_ast_types.ast-expr-list-len (& args))]
+            [head : String (native-intern-str context head-id)]
+            [argc : i64 (ast.ast-expr-list-len (& args))]
             [op : String
               (cond
                 [(and
@@ -5049,30 +3971,30 @@
                   (tlci_core.tlci-host-callback-name type-cleanup-owning?)]
                 [else ""])]
             (if (= (string.string-length op) 0)
-              (embedded-native-data-value-none)
+              (native-data-value-none)
               (let
                 [index-text : String
                   (if (= argc 2)
-                    (embedded-native-data-index-text
+                    (native-data-index-text
                       context
-                      (compiler_ast_types.ast-expr-list-get (& args) 1 0))
+                      (ast.ast-expr-list-get (& args) 1 0))
                     "0")]
                 (if (string.eq index-text "")
-                  (embedded-native-data-value-none)
-                  (embedded-native-stacked-data-probe-value
+                  (native-data-value-none)
+                  (native-stacked-data-probe-value
                     context
                     params
-                    (compiler_ast_types.ast-expr-list-get (& args) 0 0)
+                    (ast.ast-expr-list-get (& args) 0 0)
                     op
                     index-text)))))]
-        [_ (embedded-native-data-value-none)])]
-    [_ (embedded-native-data-value-none)]))
+        [_ (native-data-value-none)])]
+    [_ (native-data-value-none)]))
 
 ;; The probe-backed data calls: expression-list lengths, reflection counts, and
 ;; comptime string reads over a String session local. Refs #5602, #5626, #5701.
-(define (embedded-native-expr-binding-clause-list-length-param
+(define (native-expr-binding-clause-list-length-param
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : i64
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -5080,25 +4002,25 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (if (and
-            (= (compiler_ast_types.ast-expr-list-len (& args)) 1)
+            (= (ast.ast-expr-list-len (& args)) 1)
             (or
               (string.eq
-                (embedded-native-intern-str context head-id)
+                (native-intern-str context head-id)
                 "comptime.expr-binding-clause-list-length")
               (string.eq
-                (embedded-native-intern-str context head-id)
+                (native-intern-str context head-id)
                 "expr-binding-clause-list-length")))
-            (embedded-native-var-param-index
+            (native-var-param-index
               context
               params
-              (compiler_ast_types.ast-expr-list-get (& args) 0 0))
+              (ast.ast-expr-list-get (& args) 0 0))
             -1)]
         [_ -1])]
     [_ -1]))
 
-(define (embedded-native-binding-clause-has-type-value
+(define (native-binding-clause-has-type-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : EmbeddedNativeDataValue
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -5106,37 +4028,36 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (if (and
-            (= (compiler_ast_types.ast-expr-list-len (& args)) 1)
+            (= (ast.ast-expr-list-len (& args)) 1)
             (or
               (string.eq
-                (embedded-native-intern-str context head-id)
+                (native-intern-str context head-id)
                 "comptime.expr-binding-clause-has-type?")
               (string.eq
-                (embedded-native-intern-str context head-id)
+                (native-intern-str context head-id)
                 "expr-binding-clause-has-type?")))
             (match (embedded-stdlib-tlci-unwrap-expr
               context
-              (compiler_ast_types.ast-expr-list-get (& args) 0 0))
+              (ast.ast-expr-list-get (& args) 0 0))
               [(Var name-id)
                 (let
                   [slot : i64
-                    (embedded-native-local-index
-                      (embedded-native-intern-str context name-id))]
+                    (native-local-index (native-intern-str context name-id))]
                   (if (< slot 0)
-                    (embedded-native-data-value-none)
-                    (embedded-native-data-probe-value
+                    (native-data-value-none)
+                    (native-data-probe-value
                       (tlci_core.tlci-host-callback-name
                         expr-binding-clause-has-type?)
                       (string.int->string slot)
                       "0")))]
-              [_ (embedded-native-data-value-none)])
-            (embedded-native-data-value-none))]
-        [_ (embedded-native-data-value-none)])]
-    [_ (embedded-native-data-value-none)]))
+              [_ (native-data-value-none)])
+            (native-data-value-none))]
+        [_ (native-data-value-none)])]
+    [_ (native-data-value-none)]))
 
-(define (embedded-native-data-string-eq-value
+(define (native-data-string-eq-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : EmbeddedNativeDataValue
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -5144,27 +4065,27 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (embedded-native-intern-str context head-id)]
+            [head : String (native-intern-str context head-id)]
             (if (and
-              (= (compiler_ast_types.ast-expr-list-len (& args)) 2)
+              (= (ast.ast-expr-list-len (& args)) 2)
               (or
                 (string.eq head "comptime.string-eq")
                 (string.eq head "string-eq")
                 (string.eq head "string=?")
                 (string.eq head "string.eq")))
-              (embedded-native-stacked-binary-data-probe-value
+              (native-stacked-binary-data-probe-value
                 context
                 params
-                (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                (compiler_ast_types.ast-expr-list-get (& args) 1 0)
+                (ast.ast-expr-list-get (& args) 0 0)
+                (ast.ast-expr-list-get (& args) 1 0)
                 (tlci_core.tlci-host-callback-name string-eq))
-              (embedded-native-data-value-none)))]
-        [_ (embedded-native-data-value-none)])]
-    [_ (embedded-native-data-value-none)]))
+              (native-data-value-none)))]
+        [_ (native-data-value-none)])]
+    [_ (native-data-value-none)]))
 
-(define (embedded-native-data-module-value-exists-value
+(define (native-data-module-value-exists-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : EmbeddedNativeDataValue
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -5172,25 +4093,25 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (embedded-native-intern-str context head-id)]
+            [head : String (native-intern-str context head-id)]
             (if (and
-              (= (compiler_ast_types.ast-expr-list-len (& args)) 2)
+              (= (ast.ast-expr-list-len (& args)) 2)
               (or
                 (string.eq head "comptime.module-value?")
                 (string.eq head "module-value?")))
-              (embedded-native-stacked-binary-data-probe-value
+              (native-stacked-binary-data-probe-value
                 context
                 params
-                (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                (compiler_ast_types.ast-expr-list-get (& args) 1 0)
+                (ast.ast-expr-list-get (& args) 0 0)
+                (ast.ast-expr-list-get (& args) 1 0)
                 (tlci_core.tlci-host-callback-name module-value?))
-              (embedded-native-data-value-none)))]
-        [_ (embedded-native-data-value-none)])]
-    [_ (embedded-native-data-value-none)]))
+              (native-data-value-none)))]
+        [_ (native-data-value-none)])]
+    [_ (native-data-value-none)]))
 
-(define (embedded-native-data-function-shared-borrow-returns-string-value
+(define (native-data-function-shared-borrow-returns-string-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : EmbeddedNativeDataValue
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -5198,33 +4119,33 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (embedded-native-intern-str context head-id)]
+            [head : String (native-intern-str context head-id)]
             (if (and
-              (= (compiler_ast_types.ast-expr-list-len (& args)) 2)
+              (= (ast.ast-expr-list-len (& args)) 2)
               (or
                 (string.eq
                   head
                   "comptime.function-shared-borrow-returns-string?")
                 (string.eq head "function-shared-borrow-returns-string?")))
-              (embedded-native-stacked-binary-data-probe-value
+              (native-stacked-binary-data-probe-value
                 context
                 params
-                (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                (compiler_ast_types.ast-expr-list-get (& args) 1 0)
+                (ast.ast-expr-list-get (& args) 0 0)
+                (ast.ast-expr-list-get (& args) 1 0)
                 (tlci_core.tlci-host-callback-name
                   function-shared-borrow-returns-string?))
-              (embedded-native-data-value-none)))]
-        [_ (embedded-native-data-value-none)])]
-    [_ (embedded-native-data-value-none)]))
+              (native-data-value-none)))]
+        [_ (native-data-value-none)])]
+    [_ (native-data-value-none)]))
 
-(define (embedded-native-data-call-value
+(define (native-data-call-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : EmbeddedNativeDataValue
   (let
     [expr-string : EmbeddedNativeDataValue
-      (embedded-native-data-expr-probe-call-value
+      (native-data-expr-probe-call-value
         context
         params
         node
@@ -5236,12 +4157,12 @@
       expr-string
       (let
         [string-eq : EmbeddedNativeDataValue
-          (embedded-native-data-string-eq-value context params node)]
+          (native-data-string-eq-value context params node)]
         (if (not (string.eq string-eq.text ""))
           string-eq
           (let
             [signature-match : EmbeddedNativeDataValue
-              (embedded-native-data-function-shared-borrow-returns-string-value
+              (native-data-function-shared-borrow-returns-string-value
                 context
                 params
                 node)]
@@ -5249,64 +4170,58 @@
               signature-match
               (let
                 [module-value : EmbeddedNativeDataValue
-                  (embedded-native-data-module-value-exists-value
-                    context
-                    params
-                    node)]
+                  (native-data-module-value-exists-value context params node)]
                 (if (not (string.eq module-value.text ""))
                   module-value
                   (let
                     [has-type : EmbeddedNativeDataValue
-                      (embedded-native-binding-clause-has-type-value
-                        context
-                        params
-                        node)]
+                      (native-binding-clause-has-type-value context params node)]
                     (if (not (string.eq has-type.text ""))
                       has-type
                       (let
                         [binding-operand : i64
-                          (embedded-native-expr-binding-clause-list-length-param
+                          (native-expr-binding-clause-list-length-param
                             context
                             params
                             node)]
                         (if (>= binding-operand 0)
-                          (embedded-native-data-probe-value
+                          (native-data-probe-value
                             (tlci_core.tlci-host-callback-name
                               expr-binding-clause-list-length)
                             (string.int->string binding-operand)
                             "0")
                           (let
                             [operand : i64
-                              (embedded-native-expr-list-length-param
+                              (native-expr-list-length-param
                                 context
                                 params
                                 node)]
                             (if (>= operand 0)
-                              (embedded-native-data-probe-value
+                              (native-data-probe-value
                                 (tlci_core.tlci-host-callback-name
                                   expr-list-length)
                                 (string.int->string operand)
                                 "0")
                               (let
                                 [slot : i64
-                                  (embedded-native-expr-list-length-local
+                                  (native-expr-list-length-local
                                     context
                                     params
                                     node)]
                                 (if (>= slot 0)
-                                  (embedded-native-data-probe-value
+                                  (native-data-probe-value
                                     (tlci_core.tlci-host-callback-name
                                       local-expr-list-length)
                                     (string.int->string slot)
                                     "0")
                                   (let
                                     [reflection : EmbeddedNativeDataValue
-                                      (embedded-native-reflection-count-value
+                                      (native-reflection-count-value
                                         context
                                         params
                                         node)]
                                     (if (string.eq reflection.text "")
-                                      (embedded-native-string-scan-value
+                                      (native-string-scan-value
                                         context
                                         params
                                         node)
@@ -5317,9 +4232,9 @@
 ;; comptime scanners call, evaluated by the host against the bound local rather
 ;; than emitted as runtime code. The index is itself a data value, so a probed
 ;; sub-expression can index the string. Refs #5701.
-(define (embedded-native-string-scan-value
+(define (native-string-scan-value
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : EmbeddedNativeDataValue
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -5327,43 +4242,43 @@
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (embedded-native-intern-str context head-id)]
-            [argc : i64 (compiler_ast_types.ast-expr-list-len (& args))]
+            [head : String (native-intern-str context head-id)]
+            [argc : i64 (ast.ast-expr-list-len (& args))]
             [slot : i64
               (if (= argc 0)
                 -1
-                (embedded-native-string-local-slot
+                (native-string-local-slot
                   context
                   params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)))]
+                  (ast.ast-expr-list-get (& args) 0 0)))]
             (cond
-              [(< slot 0) (embedded-native-data-value-none)]
+              [(< slot 0) (native-data-value-none)]
               [(and
                   (or
-                    (embedded-native-stdlib-string-call? head "string-length")
+                    (native-stdlib-string-call? head "string-length")
                     (string.eq head "__tl_string_length"))
                   (= argc 1))
-                (embedded-native-data-probe-value
+                (native-data-probe-value
                   (tlci_core.tlci-host-callback-name local-string-length)
                   (string.int->string slot)
                   "0")]
               [(and
                   (or
-                    (embedded-native-stdlib-string-call? head "string-ref")
-                    (embedded-native-stdlib-string-call? head "char-at")
+                    (native-stdlib-string-call? head "string-ref")
+                    (native-stdlib-string-call? head "char-at")
                     (string.eq head "__tl_string_ref"))
                   (= argc 2))
                 (let
                   [index : EmbeddedNativeDataValue
-                    (embedded-native-data-value
+                    (native-data-value
                       context
                       params
-                      (compiler_ast_types.ast-expr-list-get (& args) 1 0))]
+                      (ast.ast-expr-list-get (& args) 1 0))]
                   (if (string.eq index.text "")
-                    (embedded-native-data-value-none)
+                    (native-data-value-none)
                     (let
                       [probe : EmbeddedNativeDataValue
-                        (embedded-native-data-probe-value
+                        (native-data-probe-value
                           (tlci_core.tlci-host-callback-name local-string-ref)
                           (string.int->string slot)
                           index.text)]
@@ -5371,23 +4286,23 @@
                         (str_cat.str-cat index.open probe.open)
                         probe.text
                         (+ index.opens 1)))))]
-              [else (embedded-native-data-value-none)]))]
-        [_ (embedded-native-data-value-none)])]
-    [_ (embedded-native-data-value-none)]))
+              [else (native-data-value-none)]))]
+        [_ (native-data-value-none)])]
+    [_ (native-data-value-none)]))
 
 ;: The session-local slot a `String`-valued name is bound to, or -1 when the
 ;: node is not a plain name, names a macro parameter, or names nothing bound.
 ;: Refs #5701.
-(define (embedded-native-string-local-slot
+(define (native-string-local-slot
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : i64
   (match (embedded-stdlib-tlci-unwrap-expr context node)
     [(Var name)
       (if (>= (embedded-stdlib-tlci-param-index params name) 0)
         -1
-        (embedded-native-local-index (embedded-native-intern-str context name)))]
+        (native-local-index (native-intern-str context name)))]
     [_ -1]))
 
 ;: A `stdlib.string` helper call spelled the way the module-qualified imports
@@ -5397,49 +4312,23 @@
 ;: the stdlib one. The exact `__tl_string_*` intrinsic spellings admitted by
 ;: the caller above are reserved compiler builtins and therefore cannot be a
 ;: shadowed local function. Refs #5701, #7141.
-(define (embedded-native-stdlib-string-call?
-  [head : (& head str)]
-  [base : String])
+(define (native-stdlib-string-call? [head : (& head str)] [base : (& str)])
   (:cold) : bool
   (or
-    (string.eq
-      head
-      (str_cat.str-cat "string." (owned_view.compiler-owned-shared-view base)))
-    (string.eq
-      head
-      (str_cat.str-cat "string/" (owned_view.compiler-owned-shared-view base)))
-    (string.eq
-      head
-      (str_cat.str-cat
-        "stdlib.string."
-        (owned_view.compiler-owned-shared-view base)))
-    (string.eq
-      head
-      (str_cat.str-cat
-        "stdlib.string/"
-        (owned_view.compiler-owned-shared-view base)))
-    (string.eq
-      head
-      (str_cat.str-cat
-        "stdlib/string."
-        (owned_view.compiler-owned-shared-view base)))
-    (string.eq
-      head
-      (str_cat.str-cat
-        "stdlib/string/"
-        (owned_view.compiler-owned-shared-view base)))
-    (string.eq
-      head
-      (str_cat.str-cat
-        "stdlib/string.tl."
-        (owned_view.compiler-owned-shared-view base)))
-    (string.eq head (str_cat.str-cat "stdlib/string.tl/" base))))
+    (string.eq head (string.concat3-borrowed "string." base ""))
+    (string.eq head (string.concat3-borrowed "string/" base ""))
+    (string.eq head (string.concat3-borrowed "stdlib.string." base ""))
+    (string.eq head (string.concat3-borrowed "stdlib.string/" base ""))
+    (string.eq head (string.concat3-borrowed "stdlib/string." base ""))
+    (string.eq head (string.concat3-borrowed "stdlib/string/" base ""))
+    (string.eq head (string.concat3-borrowed "stdlib/string.tl." base ""))
+    (string.eq head (string.concat3-borrowed "stdlib/string.tl/" base ""))))
 
 ;: The session-local slot of a `(comptime.expr-list-length <local>)` call, or
 ;: -1 for anything else. Refs #5602.
-(define (embedded-native-expr-list-length-local
+(define (native-expr-list-length-local
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : i64
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -5449,24 +4338,23 @@
           (if (and
             (or
               (string.eq
-                (embedded-native-intern-str context length-head)
+                (native-intern-str context length-head)
                 "comptime.expr-list-length")
               (string.eq
-                (embedded-native-intern-str context length-head)
+                (native-intern-str context length-head)
                 "expr-list-length"))
-            (= (compiler_ast_types.ast-expr-list-len (& length-args)) 1)
+            (= (ast.ast-expr-list-len (& length-args)) 1)
             (<
-              (embedded-native-var-param-index
+              (native-var-param-index
                 context
                 params
-                (compiler_ast_types.ast-expr-list-get (& length-args) 0 0))
+                (ast.ast-expr-list-get (& length-args) 0 0))
               0))
             (match (embedded-stdlib-tlci-unwrap-expr
               context
-              (compiler_ast_types.ast-expr-list-get (& length-args) 0 0))
+              (ast.ast-expr-list-get (& length-args) 0 0))
               [(Var list-name)
-                (embedded-native-local-index
-                  (embedded-native-intern-str context list-name))]
+                (native-local-index (native-intern-str context list-name))]
               [_ -1])
             -1)]
         [_ -1])]
@@ -5475,9 +4363,9 @@
 ;; Compile `(if (<cmp> <i64> <i64>) then else)` where each side is a literal,
 ;; a compile-time data local, arithmetic over them, or an operand/local
 ;; expression-list length. Returns "" outside that shape. Refs #5602.
-(define (embedded-native-data-if-body
+(define (native-data-if-body
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [body-node : i64])
   (:cold) : String
   (match (embedded-stdlib-tlci-unwrap-expr context body-node)
@@ -5485,11 +4373,11 @@
       (match (embedded-stdlib-tlci-unwrap-expr context cond-node)
         [(Binary op left-node right-node)
           (let
-            [ordinal : i64 (embedded-native-binop-ordinal op)]
+            [ordinal : i64 (native-binop-ordinal op)]
             [left : EmbeddedNativeDataValue
-              (embedded-native-data-value context params left-node)]
+              (native-data-value context params left-node)]
             [right : EmbeddedNativeDataValue
-              (embedded-native-data-value context params right-node)]
+              (native-data-value context params right-node)]
             (if (or
               (< ordinal 5)
               (> ordinal 10)
@@ -5497,17 +4385,15 @@
               (string.eq right.text ""))
               ""
               (let
-                [then-code : String
-                  (embedded-native-body-code context params then-node)]
-                [else-code : String
-                  (embedded-native-body-code context params else-node)]
+                [then-code : String (native-body-code context params then-node)]
+                [else-code : String (native-body-code context params else-node)]
                 (if (or (string.eq then-code "") (string.eq else-code ""))
                   ""
                   (str_cat.str-cat
                     left.open
                     right.open
                     "  (if ("
-                    (embedded-native-comparison-spelling ordinal)
+                    (native-comparison-spelling ordinal)
                     " "
                     left.text
                     " "
@@ -5516,43 +4402,30 @@
                     then-code
                     else-code
                     ")\n"
-                    (embedded-native-closing-parens
-                      (* 2 (+ left.opens right.opens))))))))]
+                    (native-closing-parens (* 2 (+ left.opens right.opens))))))))]
         [_ ""])]
     [_ ""]))
 
 ;; Two computed expressions then one binary host op over their session values.
-(define (embedded-native-computed-binary-ops
+(define (native-computed-binary-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [left-node : i64]
   [right-node : i64]
   [op : String]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (let
-    [left-opened : i64
-      (embedded-native-computed-expr-ops context params left-node ops ops-count)]
-    (if (< left-opened 0)
-      -1
-      (let
-        [right-opened : i64
-          (embedded-native-computed-expr-ops
-            context
-            params
-            right-node
-            ops
-            ops-count)]
-        (if (< right-opened 0)
-          -1
-          (begin
-            (embedded-native-template-push! ops ops-count op "0" "0" "0")
-            (+ left-opened right-opened 1)))))))
+  (native-op-sequence
+    (native-computed-expr-ops context params left-node ops ops-count)
+    (native-computed-expr-ops context params right-node ops ops-count)
+    (begin
+      (native-template-push! ops ops-count op "0" "0" "0")
+      1)))
 
-(define (embedded-native-computed-ternary-ops
+(define (native-computed-ternary-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [first-node : i64]
   [second-node : i64]
   [third-node : i64]
@@ -5560,63 +4433,37 @@
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (let
-    [first-opened : i64
-      (embedded-native-computed-expr-ops
-        context
-        params
-        first-node
-        ops
-        ops-count)]
-    (if (< first-opened 0)
-      -1
-      (let
-        [second-opened : i64
-          (embedded-native-computed-expr-ops
-            context
-            params
-            second-node
-            ops
-            ops-count)]
-        (if (< second-opened 0)
-          -1
-          (let
-            [third-opened : i64
-              (embedded-native-computed-expr-ops
-                context
-                params
-                third-node
-                ops
-                ops-count)]
-            (if (< third-opened 0)
-              -1
-              (begin
-                (embedded-native-template-push! ops ops-count op "0" "0" "0")
-                (+ first-opened second-opened third-opened 1)))))))))
+  (native-op-sequence
+    (native-computed-expr-ops context params first-node ops ops-count)
+    (native-computed-expr-ops context params second-node ops ops-count)
+    (native-computed-expr-ops context params third-node ops ops-count)
+    (begin
+      (native-template-push! ops ops-count op "0" "0" "0")
+      1)))
 
-(define (embedded-native-computed-call-args-ops
+(define (native-computed-call-args-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [args : (& args compiler_ast_types.AstExprList)]
+  [params : (& params ast.AstMacroParamList)]
+  [args : (& args ast.AstExprList)]
   [index : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (if (>= index (compiler_ast_types.ast-expr-list-len args))
+  (if (>= index (ast.ast-expr-list-len args))
     0
     (let
       [opened : i64
-        (embedded-native-computed-expr-ops
+        (native-computed-expr-ops
           context
           params
-          (compiler_ast_types.ast-expr-list-get args index 0)
+          (ast.ast-expr-list-get args index 0)
           ops
           ops-count)]
       (if (< opened 0)
         -1
         (let
           [rest-opened : i64
-            (embedded-native-computed-call-args-ops
+            (native-computed-call-args-ops
               context
               params
               args
@@ -5627,104 +4474,92 @@
             -1
             (+ opened rest-opened)))))))
 
-(define (embedded-native-computed-for-owned-ops
+(define (native-computed-for-owned-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [args : (& args compiler_ast_types.AstExprList)]
+  [params : (& params ast.AstMacroParamList)]
+  [args : (& args ast.AstExprList)]
   [expected-count : i64]
   [mode : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (if (not (= (compiler_ast_types.ast-expr-list-len args) expected-count))
+  (if (not (= (ast.ast-expr-list-len args) expected-count))
     -1
     (let
       [opened : i64
-        (embedded-native-computed-call-args-ops
-          context
-          params
-          args
-          0
-          ops
-          ops-count)]
+        (native-computed-call-args-ops context params args 0 ops ops-count)]
       (if (< opened 0)
         -1
         (begin
-          (embedded-native-template-push!
+          (native-push-op!
             ops
             ops-count
-            (tlci_core.tlci-host-callback-name expr-for-owned)
-            (string.int->string mode)
-            "0"
-            "0")
+            expr-for-owned
+            (string.int->string mode))
           (+ opened 1))))))
 
-(define (embedded-native-computed-resource-scope-ops
+(define (native-computed-resource-scope-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [args : (& args compiler_ast_types.AstExprList)]
+  [params : (& params ast.AstMacroParamList)]
+  [args : (& args ast.AstExprList)]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
   (let
     [move-aware : String
-      (embedded-native-data-index-text
-        context
-        (compiler_ast_types.ast-expr-list-get args 4 0))]
+      (native-data-index-text context (ast.ast-expr-list-get args 4 0))]
     [name-opened : i64
-      (embedded-native-computed-expr-ops
+      (native-computed-expr-ops
         context
         params
-        (compiler_ast_types.ast-expr-list-get args 0 0)
+        (ast.ast-expr-list-get args 0 0)
         ops
         ops-count)]
     (if (or (string.eq move-aware "") (< name-opened 0))
       -1
       (let
         [init-opened : i64
-          (embedded-native-computed-expr-ops
+          (native-computed-expr-ops
             context
             params
-            (compiler_ast_types.ast-expr-list-get args 1 0)
+            (ast.ast-expr-list-get args 1 0)
             ops
             ops-count)]
         (if (< init-opened 0)
           -1
           (let
             [cleanup-opened : i64
-              (embedded-native-computed-expr-ops
+              (native-computed-expr-ops
                 context
                 params
-                (compiler_ast_types.ast-expr-list-get args 2 0)
+                (ast.ast-expr-list-get args 2 0)
                 ops
                 ops-count)]
             (if (< cleanup-opened 0)
               -1
               (let
                 [body-opened : i64
-                  (embedded-native-computed-expr-ops
+                  (native-computed-expr-ops
                     context
                     params
-                    (compiler_ast_types.ast-expr-list-get args 3 0)
+                    (ast.ast-expr-list-get args 3 0)
                     ops
                     ops-count)]
                 (if (< body-opened 0)
                   -1
                   (begin
-                    (embedded-native-template-push!
+                    (native-push-op!
                       ops
                       ops-count
-                      (tlci_core.tlci-host-callback-name expr-resource-scope)
-                      move-aware
-                      "0"
-                      "0")
+                      expr-resource-scope
+                      move-aware)
                     (+ name-opened init-opened cleanup-opened body-opened 1)))))))))))
 
 ;; Compile one stack-valued argument followed by an i64 literal/data-local
 ;; immediate. Used by dense computed pattern binding construction. Refs #5626.
-(define (embedded-native-computed-data-arg-ops
+(define (native-computed-data-arg-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [value-node : i64]
   [data-node : i64]
   [op : String]
@@ -5732,30 +4567,25 @@
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
   (let
-    [data-text : String (embedded-native-data-index-text context data-node)]
+    [data-text : String (native-data-index-text context data-node)]
     (if (string.eq data-text "")
       -1
-      (let
-        [value-opened : i64
-          (embedded-native-computed-expr-ops
-            context
-            params
-            value-node
-            ops
-            ops-count)]
-        (if (< value-opened 0)
-          -1
-          (begin
-            (embedded-native-template-push! ops ops-count op data-text "0" "0")
-            (+ value-opened 1)))))))
+      (native-computed-type-query-ops
+        context
+        params
+        value-node
+        op
+        data-text
+        ops
+        ops-count))))
 
 ;; `(type-key T)` / `(type-kind T)` over any computed type value. Direct
 ;; operands, projected expression types, and let-bound session values all use
 ;; the same stack-value protocol; the query replaces that value with its
 ;; reflected String result. Refs #5606.
-(define (embedded-native-computed-type-query-ops
+(define (native-computed-type-query-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [arg-node : i64]
   [op : String]
   [arg-a : String]
@@ -5764,50 +4594,19 @@
   (:cold) : i64
   (let
     [opened : i64
-      (embedded-native-computed-expr-ops context params arg-node ops ops-count)]
+      (native-computed-expr-ops context params arg-node ops ops-count)]
     (if (< opened 0)
       -1
       (begin
-        (embedded-native-template-push! ops ops-count op arg-a "0" "0")
+        (native-template-push! ops ops-count op arg-a "0" "0")
         (+ opened 1)))))
-
-;; Compile an indexed reflection query whose type can be either a macro
-;; operand or a let-bound session value and whose index is a literal/data
-;; local. The host operation replaces the pushed type with its reflected
-;; result. Refs #5626.
-(define (embedded-native-computed-indexed-type-query-ops
-  [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [type-node : i64]
-  [index-node : i64]
-  [op : String]
-  [ops : (&mut ops (__tl_dyn-array String))]
-  [ops-count : (&mut ops-count (__tl_dyn-array i64))])
-  (:cold) : i64
-  (let
-    [index-text : String (embedded-native-data-index-text context index-node)]
-    (if (string.eq index-text "")
-      -1
-      (let
-        [type-opened : i64
-          (embedded-native-computed-expr-ops
-            context
-            params
-            type-node
-            ops
-            ops-count)]
-        (if (< type-opened 0)
-          -1
-          (begin
-            (embedded-native-template-push! ops ops-count op index-text "0" "0")
-            (+ type-opened 1)))))))
 
 ;; Compile a reflection query with two literal/data-local indexes. The type
 ;; value stays on the session stack while both indexes travel in the callback
 ;; operation's immediate arguments. Refs #5626.
-(define (embedded-native-computed-double-indexed-type-query-ops
+(define (native-computed-double-indexed-type-query-ops
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [type-node : i64]
   [first-index-node : i64]
   [second-index-node : i64]
@@ -5817,23 +4616,18 @@
   (:cold) : i64
   (let
     [first-index-text : String
-      (embedded-native-data-index-text context first-index-node)]
+      (native-data-index-text context first-index-node)]
     [second-index-text : String
-      (embedded-native-data-index-text context second-index-node)]
+      (native-data-index-text context second-index-node)]
     (if (or (string.eq first-index-text "") (string.eq second-index-text ""))
       -1
       (let
         [type-opened : i64
-          (embedded-native-computed-expr-ops
-            context
-            params
-            type-node
-            ops
-            ops-count)]
+          (native-computed-expr-ops context params type-node ops ops-count)]
         (if (< type-opened 0)
           -1
           (begin
-            (embedded-native-template-push!
+            (native-template-push!
               ops
               ops-count
               op
@@ -5842,39 +4636,9 @@
               "0")
             (+ type-opened 1)))))))
 
-;; Compile an expression projection with a literal/data-local index. The
-;; expression value is pushed first and the host operation replaces it with
-;; the projected expression. Refs #5626.
-(define (embedded-native-computed-indexed-expr-query-ops
-  [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [expr-node : i64]
-  [index-node : i64]
-  [op : String]
-  [ops : (&mut ops (__tl_dyn-array String))]
-  [ops-count : (&mut ops-count (__tl_dyn-array i64))])
-  (:cold) : i64
-  (let
-    [index-text : String (embedded-native-data-index-text context index-node)]
-    (if (string.eq index-text "")
-      -1
-      (let
-        [expr-opened : i64
-          (embedded-native-computed-expr-ops
-            context
-            params
-            expr-node
-            ops
-            ops-count)]
-        (if (< expr-opened 0)
-          -1
-          (begin
-            (embedded-native-template-push! ops ops-count op index-text "0" "0")
-            (+ expr-opened 1)))))))
-
 ;; The `(comptime-host-local-set host session N 0 0)` local-set final text
 ;; for one binding slot.
-(define (embedded-native-local-set-final [slot : i64])
+(define (native-local-set-final [slot : i64])
   (:cold) : String
   (str_cat.str-cat
     "  (comptime-host-local-set host session "
@@ -5885,50 +4649,49 @@
 ;; host status, ending with the `final` operation over the produced session
 ;; value. Quasiquoted fragments reuse the general template walker.
 ;; Returns "" outside the supported subset.
-(define (embedded-native-computed-binary-code
+(define (native-computed-binary-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [left-node : i64]
   [right-node : i64]
   [op : String]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
   (let
     [op-final : String
-      (embedded-native-arm-block-with-final
-        (embedded-native-single-op-ops op "0" "0" "0")
+      (native-arm-block-with-final
+        (native-single-op-ops op "0" "0" "0")
         1
         1
         final)]
     [right-code : String
-      (embedded-native-computed-expr-code context params right-node op-final)]
+      (native-computed-expr-code context params right-node op-final)]
     (if (string.eq right-code "")
       ""
-      (embedded-native-computed-expr-code context params left-node right-code))))
+      (native-computed-expr-code context params left-node right-code))))
 
-(define (embedded-native-computed-expr-code
+(define (native-computed-expr-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
   (match (embedded-stdlib-tlci-unwrap-expr context node)
     [(If cond-node then-node else-node)
-      (embedded-native-computed-if-code
+      (native-computed-if-code
         context
         params
         cond-node
         then-node
         else-node
         final)]
-    [(Begin exprs)
-      (embedded-native-computed-begin-code context params (& exprs) final)]
+    [(Begin exprs) (native-computed-begin-code context params (& exprs) final)]
     [(Match match-box)
-      (embedded-native-computed-match-code context params match-box final)]
+      (native-computed-match-code context params match-box final)]
     ;; A let nested in a computed position preserves the enclosing expression's
     ;; continuation while giving its body access to the new locals. Refs #5603,
     ;; #6552.
-    [(Let _) (embedded-native-computed-let-code context params node final)]
+    [(Let _) (native-computed-let-code context params node final)]
     ;; A mutation can be the selected value of an if/match even though its
     ;; language result is unit. Preserve any diagnostic status from evaluating
     ;; the assignment, then continue with the caller's unit continuation.
@@ -5936,16 +4699,16 @@
     [(Set _ _)
       (let
         [statement : String
-          (embedded-native-computed-statement-code context params node)]
+          (native-computed-statement-code context params node)]
         (if (string.eq statement "")
           ""
-          (embedded-native-status-sequence-code statement final)))]
+          (native-status-sequence-code statement final)))]
     [(Call func args)
       (match (embedded-stdlib-tlci-unwrap-expr context func)
         [(Var head-id)
           (let
-            [head : String (embedded-native-intern-str context head-id)]
-            [argc : i64 (compiler_ast_types.ast-expr-list-len (& args))]
+            [head : String (native-intern-str context head-id)]
+            [argc : i64 (ast.ast-expr-list-len (& args))]
             (cond
               ;; A computed branch feeding `expr-var` must retain the outer
               ;; builder continuation. The linear op walker cannot flatten
@@ -5957,7 +4720,7 @@
                   (= argc 1)
                   (match (embedded-stdlib-tlci-unwrap-expr
                     context
-                    (compiler_ast_types.ast-expr-list-get (& args) 0 0))
+                    (ast.ast-expr-list-get (& args) 0 0))
                     [(or (If _ _ _) (Match _)) true]
                     [(Call inner-func inner-args)
                       (match (embedded-stdlib-tlci-unwrap-expr
@@ -5967,44 +4730,31 @@
                           (and
                             (or
                               (string.eq
-                                (embedded-native-intern-str
-                                  context
-                                  inner-head-id)
+                                (native-intern-str context inner-head-id)
                                 "comptime.string-append")
                               (string.eq
-                                (embedded-native-intern-str
-                                  context
-                                  inner-head-id)
+                                (native-intern-str context inner-head-id)
                                 "string-append"))
-                            (=
-                              (compiler_ast_types.ast-expr-list-len
-                                (& inner-args))
-                              2)
+                            (= (ast.ast-expr-list-len (& inner-args)) 2)
                             (or
                               (match (embedded-stdlib-tlci-unwrap-expr
                                 context
-                                (compiler_ast_types.ast-expr-list-get
-                                  (& inner-args)
-                                  0
-                                  0))
+                                (ast.ast-expr-list-get (& inner-args) 0 0))
                                 [(or (If _ _ _) (Match _)) true]
                                 [_ false])
                               (match (embedded-stdlib-tlci-unwrap-expr
                                 context
-                                (compiler_ast_types.ast-expr-list-get
-                                  (& inner-args)
-                                  1
-                                  0))
+                                (ast.ast-expr-list-get (& inner-args) 1 0))
                                 [(or (If _ _ _) (Match _)) true]
                                 [_ false])))]
                         [_ false])]
                     [_ false]))
-                (embedded-native-computed-expr-code
+                (native-computed-expr-code
                   context
                   params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (embedded-native-arm-block-with-final
-                    (embedded-native-single-op-ops
+                  (ast.ast-expr-list-get (& args) 0 0)
+                  (native-arm-block-with-final
+                    (native-single-op-ops
                       (tlci_core.tlci-host-callback-name expr-var-from-value)
                       "0"
                       "0"
@@ -6020,19 +4770,19 @@
                   (or
                     (match (embedded-stdlib-tlci-unwrap-expr
                       context
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0))
+                      (ast.ast-expr-list-get (& args) 0 0))
                       [(or (If _ _ _) (Match _)) true]
                       [_ false])
                     (match (embedded-stdlib-tlci-unwrap-expr
                       context
-                      (compiler_ast_types.ast-expr-list-get (& args) 1 0))
+                      (ast.ast-expr-list-get (& args) 1 0))
                       [(or (If _ _ _) (Match _)) true]
                       [_ false])))
-                (embedded-native-computed-binary-code
+                (native-computed-binary-code
                   context
                   params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
+                  (ast.ast-expr-list-get (& args) 0 0)
+                  (ast.ast-expr-list-get (& args) 1 0)
                   (tlci_core.tlci-host-callback-name string-append)
                   final)]
               ;; A control-flow value used as the tail of `expr-list-cons`
@@ -6046,14 +4796,14 @@
                   (= argc 2)
                   (match (embedded-stdlib-tlci-unwrap-expr
                     context
-                    (compiler_ast_types.ast-expr-list-get (& args) 1 0))
+                    (ast.ast-expr-list-get (& args) 1 0))
                     [(or (Match _) (If _ _ _)) true]
                     [_ false]))
-                (embedded-native-computed-binary-code
+                (native-computed-binary-code
                   context
                   params
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
-                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
+                  (ast.ast-expr-list-get (& args) 0 0)
+                  (ast.ast-expr-list-get (& args) 1 0)
                   (tlci_core.tlci-host-callback-name expr-list-cons)
                   final)]
               ;; `(comptime.expr-int data)`: reflection counts, local data, and
@@ -6067,24 +4817,22 @@
                   (= argc 1))
                 (let
                   [data : EmbeddedNativeDataValue
-                    (embedded-native-data-value
+                    (native-data-value
                       context
                       params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0))]
+                      (ast.ast-expr-list-get (& args) 0 0))]
                   (if (string.eq data.text "")
-                    (embedded-native-computed-expr-code-linear
-                      context
-                      params
-                      node
-                      final)
-                    (str_cat.str-cat
+                    (native-computed-expr-code-linear context params node final)
+                    (string.concat4-borrowed
                       data.open
-                      "  (let [q0 : i64 (comptime-host-expr-int-from-data host session "
-                      data.text
-                      " 0 0)] (if (not (= q0 0)) q0\n"
+                      (string.concat3-borrowed
+                        "  (let [q0 : i64 (comptime-host-expr-int-from-data host session "
+                        data.text
+                        " 0 0)] (if (not (= q0 0)) q0\n")
                       final
-                      "))\n"
-                      (embedded-native-closing-parens (* 2 data.opens)))))]
+                      (str_cat.str-cat
+                        "))\n"
+                        (native-closing-parens (* 2 data.opens))))))]
               ;; `(comptime.comptime-error msg)` / `(comptime.error msg)`:
               ;; the message flows to the session diagnostic with the
               ;; diagnostic status, ignoring `final`.
@@ -6096,87 +4844,64 @@
                   (= argc 1))
                 (let
                   [ops : (__tl_dyn-array String)
-                    (__tl_make-array String embedded-native-ops-cap)]
+                    (__tl_make-array String native-ops-cap)]
                   [ops-count : (__tl_dyn-array i64) (__tl_make-array 0)]
                   [opened : i64
-                    (embedded-native-computed-expr-ops
+                    (native-computed-expr-ops
                       context
                       params
-                      (compiler_ast_types.ast-expr-list-get (& args) 0 0)
+                      (ast.ast-expr-list-get (& args) 0 0)
                       (&mut ops)
                       (&mut ops-count))]
                   (if (or
                     (< opened 0)
-                    (>= (array-ref ops-count 0) embedded-native-ops-cap))
+                    (>= (array-ref ops-count 0) native-ops-cap))
                     ""
-                    (embedded-native-arm-block-with-final
+                    (native-arm-block-with-final
                       ops
                       (array-ref ops-count 0)
                       opened
                       "  (comptime-host-diagnostic-from-value host session 0 0 0)\n")))]
               [else
-                (embedded-native-computed-expr-code-linear
-                  context
-                  params
-                  node
-                  final)]))]
-        [_
-          (embedded-native-computed-expr-code-linear context params node final)])]
-    [_ (embedded-native-computed-expr-code-linear context params node final)]))
+                (native-computed-expr-code-linear context params node final)]))]
+        [_ (native-computed-expr-code-linear context params node final)])]
+    [_ (native-computed-expr-code-linear context params node final)]))
 
 ;; The linear chain fallback for computed-expr-code.
-(define (embedded-native-computed-expr-code-linear
+(define (native-computed-expr-code-linear
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
   (let
-    [ops : (__tl_dyn-array String)
-      (__tl_make-array String embedded-native-ops-cap)]
+    [ops : (__tl_dyn-array String) (__tl_make-array String native-ops-cap)]
     [ops-count : (__tl_dyn-array i64) (__tl_make-array 0)]
     [opened : i64
       (if (match (embedded-stdlib-tlci-unwrap-expr context node)
         [(Quasiquote _) true]
         [_ false])
-        (embedded-native-body-ops
-          context
-          params
-          node
-          (&mut ops)
-          (&mut ops-count))
-        (embedded-native-computed-expr-ops
+        (native-body-ops context params node (&mut ops) (&mut ops-count))
+        (native-computed-expr-ops
           context
           params
           node
           (&mut ops)
           (&mut ops-count)))]
-    (if (or (< opened 0) (>= (array-ref ops-count 0) embedded-native-ops-cap))
+    (if (or (< opened 0) (>= (array-ref ops-count 0) native-ops-cap))
       ""
-      (embedded-native-arm-block-with-final
-        ops
-        (array-ref ops-count 0)
-        opened
-        final))))
+      (native-arm-block-with-final ops (array-ref ops-count 0) opened final))))
 
 ;; Sequence two generated i64 status expressions without discarding an earlier
 ;; diagnostic/bad-request status.
-(define (embedded-native-status-sequence-code [head : String] [rest : String])
+(define (native-status-sequence-code [head : String] [rest : (& rest str)])
   (:cold) : String
   (let
-    [status : String (embedded-native-temp-name!)]
-    (str_cat.str-cat
-      "  (let ["
-      (owned_view.compiler-owned-shared-view status)
-      " : i64\n"
-      head
-      "] (if (not (= "
-      (owned_view.compiler-owned-shared-view status)
-      " 0)) "
-      status
-      "\n"
-      rest
-      "))\n")))
+    [status : String (native-temp-name!)]
+    [binding : String (string.concat3-borrowed "  (let [" status " : i64\n")]
+    [guard : String
+      (string.concat5-borrowed "] (if (not (= " status " 0)) " status "\n")]
+    (string.concat5-borrowed binding head guard rest "))\n")))
 
 ;; Failure paths below return `$tlci-unsupported`. `$` is excluded by
 ;; lex.is-symbol-char, so this bare token cannot be a source symbol or valid
@@ -6185,10 +4910,10 @@
 ;; Compile the statement prefix of a computed `(begin ...)`; every prefix item
 ;; is an i64 status expression, and the final item is compiled separately with
 ;; the caller's result operation.
-(define (embedded-native-computed-begin-statements-code
+(define (native-computed-begin-statements-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [exprs : (& exprs compiler_ast_types.AstExprList)]
+  [params : (& params ast.AstMacroParamList)]
+  [exprs : (& exprs ast.AstExprList)]
   [index : i64]
   [last : i64])
   (:cold) : String
@@ -6196,15 +4921,15 @@
     "  0\n"
     (let
       [head : String
-        (embedded-native-computed-statement-code
+        (native-computed-statement-code
           context
           params
-          (compiler_ast_types.ast-expr-list-get exprs index 0))]
+          (ast.ast-expr-list-get exprs index 0))]
       (if (string.eq head "")
         "$tlci-unsupported"
         (let
           [rest : String
-            (embedded-native-computed-begin-statements-code
+            (native-computed-begin-statements-code
               context
               params
               exprs
@@ -6212,78 +4937,73 @@
               last)]
           (if (string.eq rest "$tlci-unsupported")
             "$tlci-unsupported"
-            (embedded-native-status-sequence-code head rest)))))))
+            (native-status-sequence-code head rest)))))))
 
-(define (embedded-native-computed-begin-code
+(define (native-computed-begin-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [exprs : (& exprs compiler_ast_types.AstExprList)]
-  [final : String])
+  [params : (& params ast.AstMacroParamList)]
+  [exprs : (& exprs ast.AstExprList)]
+  [final : (& final str)])
   (:cold) : String
   (let
-    [count : i64 (compiler_ast_types.ast-expr-list-len exprs)]
+    [count : i64 (ast.ast-expr-list-len exprs)]
     (if (= count 0)
       ""
       (let
         [prefix : String
-          (embedded-native-computed-begin-statements-code
+          (native-computed-begin-statements-code
             context
             params
             exprs
             0
             (- count 1))]
         [tail : String
-          (embedded-native-computed-expr-code
+          (native-computed-expr-code
             context
             params
-            (compiler_ast_types.ast-expr-list-get exprs (- count 1) 0)
+            (ast.ast-expr-list-get exprs (- count 1) 0)
             final)]
         (if (or (string.eq prefix "$tlci-unsupported") (string.eq tail ""))
           ""
-          (embedded-native-status-sequence-code prefix tail))))))
+          (native-status-sequence-code prefix tail))))))
 
 ;; A statement-position expression in a computed begin. The scoped string
 ;; concatenator needs unit, mutation of an i64-backed bool local, and if over a
 ;; scalar/probe condition. Refs #5656.
-(define (embedded-native-computed-statement-code
+(define (native-computed-statement-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : String
-  (embedded-native-full-walked-note!
+  (native-full-walked-note!
     (str_cat.str-cat
       "statement-node:"
-      (embedded-native-expr-kind-name
-        (embedded-stdlib-tlci-unwrap-expr context node))))
-  (embedded-native-computed-statement-code-inner context params node))
+      (native-expr-kind-name (embedded-stdlib-tlci-unwrap-expr context node))))
+  (native-computed-statement-code-inner context params node))
 
-(define (embedded-native-computed-statement-code-inner
+(define (native-computed-statement-code-inner
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : String
   (match (embedded-stdlib-tlci-unwrap-expr context node)
     [(Literal (Unit)) "  0\n"]
     [(Begin exprs)
-      (embedded-native-computed-statement-list-code context params (& exprs) 0)]
-    [(Let _) (embedded-native-let-statement-code context params node)]
+      (native-computed-statement-list-code context params (& exprs) 0)]
+    [(Let _) (native-let-statement-code context params node)]
     [(While cond-node body-node)
       (let
         [condition : EmbeddedNativeDataValue
-          (embedded-native-condition-data-value context params cond-node)]
+          (native-condition-data-value context params cond-node)]
         [body-code : String
-          (embedded-native-computed-statement-list-code
-            context
-            params
-            (& body-node)
-            0)]
+          (native-computed-statement-list-code context params (& body-node) 0)]
         (if (string.eq condition.text "")
-          (embedded-native-fallback-code "statement-while:condition")
+          (native-fallback-code "statement-while:condition")
           (if (string.eq body-code "")
-            (embedded-native-fallback-code "statement-while:body")
+            (native-fallback-code "statement-while:body")
             (let
-              [status : String (embedded-native-temp-name!)]
-              [guard : String (embedded-native-temp-name!)]
+              [status : String (native-temp-name!)]
+              [guard : String (native-temp-name!)]
               ;; Reevaluate the entire condition, including its probes and
               ;; temporaries, after each successful iteration.
               (str_cat.str-cat
@@ -6299,7 +5019,7 @@
                   " : i64 0]\n  (set! "
                   (& status)
                   "\n")
-                (embedded-native-data-store-status-code
+                (native-data-store-status-code
                   condition
                   (string.copy (& guard)))
                 (string.concat3-borrowed ")\n  (if (= " (& status) " 0) (= ")
@@ -6315,12 +5035,11 @@
     [(Set name-id value-node)
       (let
         [target : String
-          (embedded-native-data-local-text
-            (embedded-native-intern-str context name-id))]
+          (native-data-local-text (native-intern-str context name-id))]
         (if (not (string.eq target ""))
           (let
             [value : EmbeddedNativeDataValue
-              (embedded-native-data-value context params value-node)]
+              (native-data-value context params value-node)]
             (if (string.eq value.text "")
               ""
               (str_cat.str-cat
@@ -6330,34 +5049,33 @@
                 " "
                 value.text
                 ")\n  0)\n"
-                (embedded-native-closing-parens (* 2 value.opens)))))
+                (native-closing-parens (* 2 value.opens)))))
           (let
             [slot : i64
-              (embedded-native-local-index
-                (embedded-native-intern-str context name-id))]
+              (native-local-index (native-intern-str context name-id))]
             (if (< slot 0)
               ""
-              (embedded-native-computed-expr-code
+              (native-computed-expr-code
                 context
                 params
                 value-node
-                (embedded-native-local-set-final slot))))))]
+                (native-local-set-final slot))))))]
     [(If cond-node then-node else-node)
       (let
         [condition : EmbeddedNativeDataValue
-          (embedded-native-data-value context params cond-node)]
+          (native-data-value context params cond-node)]
         [then-code : String
-          (embedded-native-computed-statement-code context params then-node)]
+          (native-computed-statement-code context params then-node)]
         [else-code : String
-          (embedded-native-computed-statement-code context params else-node)]
+          (native-computed-statement-code context params else-node)]
         ;; Preserve the first precise blocker reason in normal lowering.
         ;; lint-allow: nested-if-ladder
         (if (string.eq condition.text "")
-          (embedded-native-fallback-code "statement-if:condition")
+          (native-fallback-code "statement-if:condition")
           (if (string.eq then-code "")
-            (embedded-native-fallback-code "statement-if:then")
+            (native-fallback-code "statement-if:then")
             (if (string.eq else-code "")
-              (embedded-native-fallback-code "statement-if:else")
+              (native-fallback-code "statement-if:else")
               (str_cat.str-cat
                 condition.open
                 "  (if (= "
@@ -6366,70 +5084,68 @@
                 then-code
                 else-code
                 ")\n"
-                (embedded-native-closing-parens (* 2 condition.opens)))))))]
+                (native-closing-parens (* 2 condition.opens)))))))]
     ;; Statement-position matches use the same status continuation as calls:
     ;; mutations and diagnostics in the selected arm are preserved, while an
     ;; ordinary unit result is discarded. Format-plan validation exercises
     ;; this shape inside compile-time loops. Refs #6644.
     [(Match _)
       (let
-        [code : String
-          (embedded-native-computed-expr-code context params node "  0\n")]
+        [code : String (native-computed-expr-code context params node "  0\n")]
         (if (string.eq code "")
-          (embedded-native-fallback-code "statement-match:lowering")
+          (native-fallback-code "statement-match:lowering")
           code))]
     ;; Diagnostic calls ignore this final and retain their interpreted status.
-    [(Call _ _)
-      (embedded-native-computed-expr-code context params node "  0\n")]
+    [(Call _ _) (native-computed-expr-code context params node "  0\n")]
     [_
-      (embedded-native-fallback-code
+      (native-fallback-code
         (str_cat.str-cat
           "statement-node:"
-          (embedded-native-expr-kind-name
+          (native-expr-kind-name
             (embedded-stdlib-tlci-unwrap-expr context node))))]))
 
 ;; Each statement returns a host status. The final status is already the
 ;; sequence result, including any callback failure.
-(define (embedded-native-computed-statement-list-code
+(define (native-computed-statement-list-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [exprs : (& exprs compiler_ast_types.AstExprList)]
+  [params : (& params ast.AstMacroParamList)]
+  [exprs : (& exprs ast.AstExprList)]
   [index : i64])
   (:cold) : String
-  (if (>= index (compiler_ast_types.ast-expr-list-len exprs))
+  (if (>= index (ast.ast-expr-list-len exprs))
     "  0\n"
     (let
       [head : String
-        (embedded-native-computed-statement-code
+        (native-computed-statement-code
           context
           params
-          (compiler_ast_types.ast-expr-list-get exprs index 0))]
+          (ast.ast-expr-list-get exprs index 0))]
       (if (string.eq head "")
-        (embedded-native-fallback-code
+        (native-fallback-code
           (str_cat.str-cat
             "statement-list:item-"
             (string.int->string index)
             ":"
-            (embedded-native-expr-kind-name
+            (native-expr-kind-name
               (embedded-stdlib-tlci-unwrap-expr
                 context
-                (compiler_ast_types.ast-expr-list-get exprs index 0)))))
-        (if (= (+ index 1) (compiler_ast_types.ast-expr-list-len exprs))
+                (ast.ast-expr-list-get exprs index 0)))))
+        (if (= (+ index 1) (ast.ast-expr-list-len exprs))
           head
           (let
             [rest : String
-              (embedded-native-computed-statement-list-code
+              (native-computed-statement-list-code
                 context
                 params
                 exprs
                 (+ index 1))]
             (if (string.eq rest "")
               ""
-              (embedded-native-status-sequence-code head rest))))))))
+              (native-status-sequence-code head rest))))))))
 
-(define (embedded-native-let-statement-code
+(define (native-let-statement-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : String
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -6438,10 +5154,10 @@
         [(Let bindings body)
           (let
             [saved : i64 (array-ref embedded-native-local-len 0)]
-            [data-saved : i64 (array-ref embedded-native-data-local-len 0)]
+            [data-saved : i64 (array-ref native-data-local-len 0)]
             [opens : (__tl_dyn-array i64) (__tl_make-array 0)]
             [open-code : String
-              (embedded-native-let-bindings-open
+              (native-let-bindings-open
                 context
                 params
                 (& bindings)
@@ -6449,37 +5165,37 @@
                 (&mut opens))]
             (if (string.eq open-code "$tlci-unsupported")
               (begin
-                (embedded-native-fallback-reason-note! "statement-let:bindings")
+                (native-fallback-reason-note! "statement-let:bindings")
                 (set! (array-ref embedded-native-local-len 0) saved)
-                (set! (array-ref embedded-native-data-local-len 0) data-saved)
+                (set! (array-ref native-data-local-len 0) data-saved)
                 (if embedded-native-full-blocker-diagnostic-active
                   "  0\n"
                   ""))
               (let
                 [body-code : String
-                  (embedded-native-computed-statement-code context params body)]
+                  (native-computed-statement-code context params body)]
                 (set! (array-ref embedded-native-local-len 0) saved)
-                (set! (array-ref embedded-native-data-local-len 0) data-saved)
+                (set! (array-ref native-data-local-len 0) data-saved)
                 (if (string.eq body-code "")
-                  (embedded-native-fallback-code "statement-let:body")
+                  (native-fallback-code "statement-let:body")
                   (str_cat.str-cat
                     open-code
                     body-code
-                    (embedded-native-closing-parens (array-ref opens 0)))))))])]
+                    (native-closing-parens (array-ref opens 0)))))))])]
     [_ ""]))
 
 ;; Scalar conditions (including mutable data locals and local Expr probes) use
 ;; the same continuation shape as specialized length/string guards.
-(define (embedded-native-computed-data-if-code
+(define (native-computed-data-if-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [cond-node : i64]
   [then-code : String]
   [else-code : String])
   (:cold) : String
   (let
     [condition : EmbeddedNativeDataValue
-      (embedded-native-condition-data-value context params cond-node)]
+      (native-condition-data-value context params cond-node)]
     (if (string.eq condition.text "")
       ""
       (str_cat.str-cat
@@ -6490,56 +5206,45 @@
         then-code
         else-code
         ")\n"
-        (embedded-native-closing-parens (* 2 condition.opens))))))
+        (native-closing-parens (* 2 condition.opens))))))
 
 ;: The type-operand index of `(comptime.expr-int (array-length T))` given the
 ;: builder's argument list, or -1 when the argument is any other shape.
 ;: Refs #5701.
 ;; A one-entry ops array for a single host op.
-(define (embedded-native-single-op-ops
+(define (native-single-op-ops
   [op : String]
   [arg-a : String]
   [arg-b : String]
   [arg-c : String])
   (:cold) : (__tl_dyn-array String)
   (let
-    [ops : (__tl_dyn-array String)
-      (__tl_make-array String embedded-native-ops-cap)]
+    [ops : (__tl_dyn-array String) (__tl_make-array String native-ops-cap)]
     [ops-count : (__tl_dyn-array i64) (__tl_make-array 0)]
-    (embedded-native-template-push!
-      (&mut ops)
-      (&mut ops-count)
-      op
-      arg-a
-      arg-b
-      arg-c)
+    (native-template-push! (&mut ops) (&mut ops-count) op arg-a arg-b arg-c)
     ops))
 
 ;; `(if (string.eq A B) then else)` or `(if (cmp (expr-list-length p) lit)
 ;; then else)` with computed branches sharing one `final` operation.
-(define (embedded-native-computed-if-code
+(define (native-computed-if-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [cond-node : i64]
   [then-node : i64]
   [else-node : i64]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
   (let
     [then-code : String
-      (embedded-native-computed-expr-code
-        context
-        params
-        then-node
-        (owned_view.compiler-owned-shared-view final))]
+      (native-computed-expr-code context params then-node final)]
     (if (string.eq then-code "")
       ""
       (let
         [else-code : String
-          (embedded-native-computed-expr-code context params else-node final)]
+          (native-computed-expr-code context params else-node final)]
         (if (string.eq else-code "")
           ""
-          (match (embedded-native-length-probe context params cond-node)
+          (match (native-length-probe context params cond-node)
             [(LengthProbe param ordinal literal)
               (str_cat.str-cat
                 "  (let [t0 : i64 (comptime-host-expr-list-length host session "
@@ -6549,7 +5254,7 @@
                 (string.int->string
                   tlci_core.tlci-host-callback-status-bad-request)
                 "\n  (if ("
-                (embedded-native-comparison-spelling ordinal)
+                (native-comparison-spelling ordinal)
                 " t0 "
                 (string.int->string literal)
                 ")\n"
@@ -6563,38 +5268,30 @@
                     [(Var cond-head)
                       (let
                         [cond-name : String
-                          (embedded-native-intern-str context cond-head)]
+                          (native-intern-str context cond-head)]
                         (cond
                           [(and
                               (or
                                 (string.eq cond-name "comptime.array-dynamic?")
                                 (string.eq cond-name "array-dynamic?"))
-                              (=
-                                (compiler_ast_types.ast-expr-list-len
-                                  (& cond-args))
-                                1))
+                              (= (ast.ast-expr-list-len (& cond-args)) 1))
                             (let
                               [ops : (__tl_dyn-array String)
-                                (__tl_make-array String embedded-native-ops-cap)]
+                                (__tl_make-array String native-ops-cap)]
                               [ops-count : (__tl_dyn-array i64)
                                 (__tl_make-array 0)]
                               [opened : i64
-                                (embedded-native-computed-expr-ops
+                                (native-computed-expr-ops
                                   context
                                   params
-                                  (compiler_ast_types.ast-expr-list-get
-                                    (& cond-args)
-                                    0
-                                    0)
+                                  (ast.ast-expr-list-get (& cond-args) 0 0)
                                   (&mut ops)
                                   (&mut ops-count))]
                               (if (or
                                 (< opened 0)
-                                (>=
-                                  (array-ref ops-count 0)
-                                  embedded-native-ops-cap))
+                                (>= (array-ref ops-count 0) native-ops-cap))
                                 ""
-                                (embedded-native-arm-block-with-final
+                                (native-arm-block-with-final
                                   ops
                                   (array-ref ops-count 0)
                                   opened
@@ -6613,19 +5310,13 @@
                               (or
                                 (string.eq cond-name "comptime.expr-string?")
                                 (string.eq cond-name "expr-string?"))
-                              (=
-                                (compiler_ast_types.ast-expr-list-len
-                                  (& cond-args))
-                                1))
+                              (= (ast.ast-expr-list-len (& cond-args)) 1))
                             (let
                               [str-param : i64
-                                (embedded-native-var-param-index
+                                (native-var-param-index
                                   context
                                   params
-                                  (compiler_ast_types.ast-expr-list-get
-                                    (& cond-args)
-                                    0
-                                    0))]
+                                  (ast.ast-expr-list-get (& cond-args) 0 0))]
                               (if (< str-param 0)
                                 ""
                                 (str_cat.str-cat
@@ -6639,21 +5330,21 @@
                                   else-code
                                   ")))\n")))]
                           [else
-                            (embedded-native-computed-data-if-code
+                            (native-computed-data-if-code
                               context
                               params
                               cond-node
                               then-code
                               else-code)]))]
                     [_
-                      (embedded-native-computed-data-if-code
+                      (native-computed-data-if-code
                         context
                         params
                         cond-node
                         then-code
                         else-code)])]
                 [_
-                  (embedded-native-computed-data-if-code
+                  (native-computed-data-if-code
                     context
                     params
                     cond-node
@@ -6665,38 +5356,31 @@
 ;; is staged in a session local, so the arm may return it through the caller's
 ;; `final`; the wildcard arm retains the interpreted diagnostic path. Refs
 ;; #5606.
-(define (embedded-native-computed-var-match-arm-code
+(define (native-computed-var-match-arm-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [params : (& params ast.AstMacroParamList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [index : i64]
   [param : i64]
-  [pat-args : (& pat-args compiler_ast_types.AstPatternList)]
+  [pat-args : (& pat-args ast.AstPatternList)]
   [body-node : i64]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
   (let
     [saved : i64 (array-ref embedded-native-local-len 0)]
     [slot : i64
-      (match (compiler_ast_types.ast-pattern-list-get
-        pat-args
-        0
-        (compiler_ast_types.ast-pattern-fallback))
-        [(Binding bind-id) (embedded-native-binder-push! context bind-id)]
+      (match (ast.ast-pattern-list-get pat-args 0 (ast.ast-pattern-fallback))
+        [(Binding bind-id) (native-binder-push! context bind-id)]
         [(Wildcard) -2]
         [_ -1])]
     [arm-code : String
       (if (= slot -1)
         ""
-        (embedded-native-computed-expr-code
-          context
-          params
-          body-node
-          (owned_view.compiler-owned-shared-view final)))]
+        (native-computed-expr-code context params body-node final))]
     (set! (array-ref embedded-native-local-len 0) saved)
     (let
       [rest-code : String
-        (embedded-native-computed-var-match-arms-code
+        (native-computed-var-match-arms-code
           context
           params
           arms
@@ -6706,15 +5390,15 @@
       (if (or (string.eq arm-code "") (string.eq rest-code ""))
         ""
         (let
-          [probe : String (embedded-native-temp-name!)]
+          [probe : String (native-temp-name!)]
           (str_cat.str-cat
             "  (let ["
-            (owned_view.compiler-owned-shared-view probe)
+            (string.copy (& probe))
             " : i64 (comptime-host-operand-expr-var? host session "
             (string.int->string param)
             " 0 0)]\n"
             "  (if (< "
-            (owned_view.compiler-owned-shared-view probe)
+            (string.copy (& probe))
             " 0)\n  "
             (string.int->string tlci_core.tlci-host-callback-status-bad-request)
             "\n  (if (= "
@@ -6725,15 +5409,15 @@
                 "  (let [s"
                 (string.int->string slot)
                 " : i64\n"
-                (embedded-native-arm-block-with-final
-                  (embedded-native-single-op-ops
+                (native-arm-block-with-final
+                  (native-single-op-ops
                     (tlci_core.tlci-host-callback-name operand-expr-var-name)
                     (string.int->string param)
                     "0"
                     "0")
                   1
                   1
-                  (embedded-native-local-set-final slot))
+                  (native-local-set-final slot))
                 "] (if (not (= s"
                 (string.int->string slot)
                 " 0)) s"
@@ -6747,55 +5431,49 @@
             rest-code
             ")))\n"))))))
 
-(define (embedded-native-computed-var-match-arms-code
+(define (native-computed-var-match-arms-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [params : (& params ast.AstMacroParamList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [index : i64]
   [param : i64]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
   (if (>= index arms.len)
     "  0\n"
-    (match (owned_view.compiler-owned-array-element-shared-view
-      arms.slots
-      index)
+    (match (& (array-ref arms.slots index))
       [(Arm pattern body-node)
         (match pattern
           [(Variant name-id args-box)
-            (let
-              [pat-args : compiler_ast_types.AstPatternList (deref args-box)]
-              (if (and
-                (string.eq
-                  (embedded-native-expr-variant-name context name-id)
-                  "Var")
-                (= pat-args.len 1))
-                (embedded-native-computed-var-match-arm-code
-                  context
-                  params
-                  arms
-                  index
-                  param
-                  (& pat-args)
-                  body-node
-                  final)
-                ""))]
+            (if (and
+              (string.eq (native-expr-variant-name context name-id) "Var")
+              (= args-box.len 1))
+              (native-computed-var-match-arm-code
+                context
+                params
+                arms
+                index
+                param
+                args-box
+                body-node
+                final)
+              "")]
           [(Wildcard)
-            (embedded-native-computed-expr-code context params body-node final)]
+            (native-computed-expr-code context params body-node final)]
           [_ ""])])))
 
 ;; The Expr.Var scrutinee may itself be computed (for example an element read
 ;; from a variadic ExprList). Preserve its historical generated names while
 ;; routing the two-arm `[Expr.Var name => ...] [_ => ...]` form through the
 ;; shared single-payload match generator.
-(define (embedded-native-computed-local-var-match-code
+(define (native-computed-local-var-match-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [scrutinee : i64]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
-  [final : String])
+  [arms : (& arms ast.AstMatchArmList)]
+  [final : (& final str)])
   (:cold) : String
-  (embedded-native-computed-local-payload-match-code
+  (native-computed-local-payload-match-code
     context
     params
     scrutinee
@@ -6811,308 +5489,283 @@
 ;; Stage a computed Expr and destructure one single-payload variant from a
 ;; two-arm `[Variant payload => ...] [_ => ...]` match. The probe is data-valued;
 ;; the payload operation pushes the preserved CTFE value into the binding slot.
-(define (embedded-native-computed-local-payload-match-code
+(define (native-computed-local-payload-match-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [scrutinee : i64]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [variant : String]
   [probe-op : String]
   [payload-op : String]
   [local-name : String]
   [scrutinee-status-prefix : String]
   [binding-status-prefix : String]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
   (if (not (= arms.len 2))
     ""
-    (match (owned_view.compiler-owned-array-element-shared-view arms.slots 0)
+    (match (& (array-ref arms.slots 0))
       [(Arm first-pattern first-body)
-        (match (owned_view.compiler-owned-array-element-shared-view
-          arms.slots
-          1)
+        (match (& (array-ref arms.slots 1))
           [(Arm second-pattern second-body)
             (match first-pattern
               [(Variant name-id args-box)
-                (let
-                  [args : compiler_ast_types.AstPatternList (deref args-box)]
-                  (if (or
-                    (not
-                      (string.eq
-                        (embedded-native-expr-variant-name context name-id)
-                        variant))
-                    (not (= args.len 1))
-                    (not
-                      (match second-pattern
-                        [(Wildcard) true]
-                        [_ false])))
-                    ""
-                    (match (compiler_ast_types.ast-pattern-list-get
-                      (& args)
-                      0
-                      (compiler_ast_types.ast-pattern-fallback))
-                      [(Binding bind-id)
-                        (let
-                          [saved : i64 (array-ref embedded-native-local-len 0)]
-                          [scrut-slot : i64
-                            (embedded-native-local-push! local-name)]
-                          [arm-saved : i64
-                            (array-ref embedded-native-local-len 0)]
-                          [bind-slot : i64
-                            (embedded-native-local-push!
-                              (embedded-native-intern-str context bind-id))]
-                          [then-code : String
-                            (if (or (< scrut-slot 0) (< bind-slot 0))
-                              ""
-                              (embedded-native-computed-expr-code
-                                context
-                                params
-                                first-body
-                                (owned_view.compiler-owned-shared-view final)))]
-                          [_restore-arm : unit
-                            (set!
-                              (array-ref embedded-native-local-len 0)
-                              arm-saved)]
-                          [else-code : String
-                            (if (< scrut-slot 0)
-                              ""
-                              (embedded-native-computed-expr-code
-                                context
-                                params
-                                second-body
-                                final))]
-                          [scrut-code : String
-                            (if (< scrut-slot 0)
-                              ""
-                              (embedded-native-computed-expr-code
-                                context
-                                params
-                                scrutinee
-                                (embedded-native-local-set-final scrut-slot)))]
-                          [_restore : unit
-                            (set! (array-ref embedded-native-local-len 0) saved)]
-                          (if (or
-                            (string.eq scrut-code "")
-                            (string.eq then-code "")
-                            (string.eq else-code ""))
+                (if (or
+                  (not
+                    (string.eq
+                      (native-expr-variant-name context name-id)
+                      variant))
+                  (not (= args-box.len 1))
+                  (not
+                    (match second-pattern
+                      [(Wildcard) true]
+                      [_ false])))
+                  ""
+                  (match (ast.ast-pattern-list-get
+                    args-box
+                    0
+                    (ast.ast-pattern-fallback))
+                    [(Binding bind-id)
+                      (let
+                        [saved : i64 (array-ref embedded-native-local-len 0)]
+                        [scrut-slot : i64 (native-local-push! local-name)]
+                        [arm-saved : i64
+                          (array-ref embedded-native-local-len 0)]
+                        [bind-slot : i64
+                          (native-local-push!
+                            (native-intern-str context bind-id))]
+                        [then-code : String
+                          (if (or (< scrut-slot 0) (< bind-slot 0))
                             ""
-                            (let
-                              [probe : String (embedded-native-temp-name!)]
-                              (str_cat.str-cat
-                                "  (let ["
-                                (owned_view.compiler-owned-shared-view
-                                  scrutinee-status-prefix)
-                                (string.int->string scrut-slot)
-                                " : i64\n"
-                                scrut-code
-                                "] (if (not (= "
-                                (owned_view.compiler-owned-shared-view
-                                  scrutinee-status-prefix)
-                                (string.int->string scrut-slot)
-                                " 0)) "
-                                scrutinee-status-prefix
-                                (string.int->string scrut-slot)
-                                "\n  (let ["
-                                (owned_view.compiler-owned-shared-view probe)
-                                " : i64 (comptime-host-"
-                                probe-op
-                                " host session "
-                                (string.int->string scrut-slot)
-                                " 0 0)]\n  (if (< "
-                                (owned_view.compiler-owned-shared-view probe)
-                                " 0)\n  "
-                                (string.int->string
-                                  tlci_core.tlci-host-callback-status-bad-request)
-                                "\n  (if (= "
-                                probe
-                                " 1)\n"
-                                "  (let ["
-                                (owned_view.compiler-owned-shared-view
-                                  binding-status-prefix)
-                                (string.int->string bind-slot)
-                                " : i64\n"
-                                (embedded-native-arm-block-with-final
-                                  (embedded-native-single-op-ops
-                                    payload-op
-                                    (string.int->string scrut-slot)
-                                    "0"
-                                    "0")
-                                  1
-                                  1
-                                  (embedded-native-local-set-final bind-slot))
-                                "] (if (not (= "
-                                (owned_view.compiler-owned-shared-view
-                                  binding-status-prefix)
-                                (string.int->string bind-slot)
-                                " 0)) "
-                                binding-status-prefix
-                                (string.int->string bind-slot)
-                                "\n"
-                                then-code
-                                "))\n"
-                                else-code
-                                ")))))\n"))))]
-                      [_ ""])))]
+                            (native-computed-expr-code
+                              context
+                              params
+                              first-body
+                              final))]
+                        [_restore-arm : unit
+                          (set!
+                            (array-ref embedded-native-local-len 0)
+                            arm-saved)]
+                        [else-code : String
+                          (if (< scrut-slot 0)
+                            ""
+                            (native-computed-expr-code
+                              context
+                              params
+                              second-body
+                              final))]
+                        [scrut-code : String
+                          (if (< scrut-slot 0)
+                            ""
+                            (native-computed-expr-code
+                              context
+                              params
+                              scrutinee
+                              (native-local-set-final scrut-slot)))]
+                        [_restore : unit
+                          (set! (array-ref embedded-native-local-len 0) saved)]
+                        (if (or
+                          (string.eq scrut-code "")
+                          (string.eq then-code "")
+                          (string.eq else-code ""))
+                          ""
+                          (let
+                            [probe : String (native-temp-name!)]
+                            (str_cat.str-cat
+                              "  (let ["
+                              (string.copy (& scrutinee-status-prefix))
+                              (string.int->string scrut-slot)
+                              " : i64\n"
+                              scrut-code
+                              "] (if (not (= "
+                              (string.copy (& scrutinee-status-prefix))
+                              (string.int->string scrut-slot)
+                              " 0)) "
+                              scrutinee-status-prefix
+                              (string.int->string scrut-slot)
+                              "\n  (let ["
+                              (string.copy (& probe))
+                              " : i64 (comptime-host-"
+                              probe-op
+                              " host session "
+                              (string.int->string scrut-slot)
+                              " 0 0)]\n  (if (< "
+                              (string.copy (& probe))
+                              " 0)\n  "
+                              (string.int->string
+                                tlci_core.tlci-host-callback-status-bad-request)
+                              "\n  (if (= "
+                              probe
+                              " 1)\n"
+                              "  (let ["
+                              (string.copy (& binding-status-prefix))
+                              (string.int->string bind-slot)
+                              " : i64\n"
+                              (native-arm-block-with-final
+                                (native-single-op-ops
+                                  payload-op
+                                  (string.int->string scrut-slot)
+                                  "0"
+                                  "0")
+                                1
+                                1
+                                (native-local-set-final bind-slot))
+                              "] (if (not (= "
+                              (string.copy (& binding-status-prefix))
+                              (string.int->string bind-slot)
+                              " 0)) "
+                              binding-status-prefix
+                              (string.int->string bind-slot)
+                              "\n"
+                              then-code
+                              "))\n"
+                              else-code
+                              ")))))\n"))))]
+                    [_ ""]))]
               [_ ""])])])))
 
 ;; Stage a computed Expr and destructure a two-arm `Expr.Int`/wildcard match.
 ;; Unlike Expr.Begin/Expr.Var payloads, the integer binds as generated i64 data
 ;; so arithmetic and list indexing in the selected arm retain their normal
 ;; native lowering. Refs #6644.
-(define (embedded-native-computed-local-int-match-code
+(define (native-computed-local-int-match-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [scrutinee : i64]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
-  [final : String])
+  [arms : (& arms ast.AstMatchArmList)]
+  [final : (& final str)])
   (:cold) : String
   (if (not (= arms.len 2))
     ""
-    (match (owned_view.compiler-owned-array-element-shared-view arms.slots 0)
+    (match (& (array-ref arms.slots 0))
       [(Arm first-pattern first-body)
-        (match (owned_view.compiler-owned-array-element-shared-view
-          arms.slots
-          1)
+        (match (& (array-ref arms.slots 1))
           [(Arm second-pattern second-body)
             (match first-pattern
               [(Variant name-id args-box)
-                (let
-                  [args : compiler_ast_types.AstPatternList (deref args-box)]
-                  (if (or
-                    (not
-                      (string.eq
-                        (embedded-native-expr-variant-name context name-id)
-                        "Int"))
-                    (not (= args.len 1))
-                    (not
-                      (match second-pattern
+                (if (or
+                  (not
+                    (string.eq (native-expr-variant-name context name-id) "Int"))
+                  (not (= args-box.len 1))
+                  (not
+                    (match second-pattern
+                      [(Wildcard) true]
+                      [_ false])))
+                  ""
+                  (let
+                    [saved : i64 (array-ref embedded-native-local-len 0)]
+                    [scrut-slot : i64 (native-local-push! "__tlci_int_match")]
+                    [data-saved : i64 (array-ref native-data-local-len 0)]
+                    [probe : String (native-temp-name!)]
+                    [value : String (native-temp-name!)]
+                    [bound : bool
+                      (match (ast.ast-pattern-list-get
+                        args-box
+                        0
+                        (ast.ast-pattern-fallback))
                         [(Wildcard) true]
-                        [_ false])))
-                    ""
-                    (let
-                      [saved : i64 (array-ref embedded-native-local-len 0)]
-                      [scrut-slot : i64
-                        (embedded-native-local-push! "__tlci_int_match")]
-                      [data-saved : i64
-                        (array-ref embedded-native-data-local-len 0)]
-                      [probe : String (embedded-native-temp-name!)]
-                      [value : String (embedded-native-temp-name!)]
-                      [bound : bool
-                        (match (compiler_ast_types.ast-pattern-list-get
-                          (& args)
-                          0
-                          (compiler_ast_types.ast-pattern-fallback))
-                          [(Wildcard) true]
-                          [(Binding bind-id)
-                            (embedded-native-data-local-push!
-                              (embedded-native-intern-str context bind-id)
-                              (owned_view.compiler-owned-shared-view value))]
-                          [_ false])]
-                      [then-code : String
-                        (if (or (< scrut-slot 0) (not bound))
-                          ""
-                          (embedded-native-computed-expr-code
-                            context
-                            params
-                            first-body
-                            (owned_view.compiler-owned-shared-view final)))]
-                      [_restore-data : unit
-                        (set!
-                          (array-ref embedded-native-data-local-len 0)
-                          data-saved)]
-                      [else-code : String
-                        (if (< scrut-slot 0)
-                          ""
-                          (embedded-native-computed-expr-code
-                            context
-                            params
-                            second-body
-                            final))]
-                      [scrut-code : String
-                        (if (< scrut-slot 0)
-                          ""
-                          (embedded-native-computed-expr-code
-                            context
-                            params
-                            scrutinee
-                            (embedded-native-local-set-final scrut-slot)))]
-                      [_restore : unit
-                        (set! (array-ref embedded-native-local-len 0) saved)]
-                      (if (or
-                        (string.eq scrut-code "")
-                        (string.eq then-code "")
-                        (string.eq else-code ""))
+                        [(Binding bind-id)
+                          (native-data-local-push!
+                            (native-intern-str context bind-id)
+                            (owned_view.compiler-owned-shared-view value))]
+                        [_ false])]
+                    [then-code : String
+                      (if (or (< scrut-slot 0) (not bound))
                         ""
-                        (str_cat.str-cat
-                          "  (let [im"
-                          (string.int->string scrut-slot)
-                          " : i64\n"
-                          scrut-code
-                          "] (if (not (= im"
-                          (string.int->string scrut-slot)
-                          " 0)) im"
-                          (string.int->string scrut-slot)
-                          "\n  (let ["
-                          (owned_view.compiler-owned-shared-view probe)
-                          " : i64 (comptime-host-local-expr-int? host session "
-                          (string.int->string scrut-slot)
-                          " 0 0)]\n  (if (< "
-                          (owned_view.compiler-owned-shared-view probe)
-                          " 0)\n  "
-                          (string.int->string
-                            tlci_core.tlci-host-callback-status-bad-request)
-                          "\n  (if (= "
-                          probe
-                          " 1)\n  (let ["
-                          value
-                          " : i64 (comptime-host-local-expr-int-value host session "
-                          (string.int->string scrut-slot)
-                          " 0 0)]\n"
-                          then-code
-                          ")\n"
-                          else-code
-                          ")))))\n")))))]
+                        (native-computed-expr-code
+                          context
+                          params
+                          first-body
+                          final))]
+                    [_restore-data : unit
+                      (set! (array-ref native-data-local-len 0) data-saved)]
+                    [else-code : String
+                      (if (< scrut-slot 0)
+                        ""
+                        (native-computed-expr-code
+                          context
+                          params
+                          second-body
+                          final))]
+                    [scrut-code : String
+                      (if (< scrut-slot 0)
+                        ""
+                        (native-computed-expr-code
+                          context
+                          params
+                          scrutinee
+                          (native-local-set-final scrut-slot)))]
+                    [_restore : unit
+                      (set! (array-ref embedded-native-local-len 0) saved)]
+                    (if (or
+                      (string.eq scrut-code "")
+                      (string.eq then-code "")
+                      (string.eq else-code ""))
+                      ""
+                      (str_cat.str-cat
+                        "  (let [im"
+                        (string.int->string scrut-slot)
+                        " : i64\n"
+                        scrut-code
+                        "] (if (not (= im"
+                        (string.int->string scrut-slot)
+                        " 0)) im"
+                        (string.int->string scrut-slot)
+                        "\n  (let ["
+                        (string.copy (& probe))
+                        " : i64 (comptime-host-local-expr-int? host session "
+                        (string.int->string scrut-slot)
+                        " 0 0)]\n  (if (< "
+                        (string.copy (& probe))
+                        " 0)\n  "
+                        (string.int->string
+                          tlci_core.tlci-host-callback-status-bad-request)
+                        "\n  (if (= "
+                        probe
+                        " 1)\n  (let ["
+                        value
+                        " : i64 (comptime-host-local-expr-int-value host session "
+                        (string.int->string scrut-slot)
+                        " 0 0)]\n"
+                        then-code
+                        ")\n"
+                        else-code
+                        ")))))\n"))))]
               [_ ""])])])))
 
 ;; Match an i64-valued compile-time expression against integer literal arms.
 ;; Each selected body keeps the enclosing continuation, including diagnostic
 ;; arms; a wildcard is the terminal default.
-(define (embedded-native-computed-int-match-arms-code
+(define (native-computed-int-match-arms-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [params : (& params ast.AstMacroParamList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [index : i64]
-  [value : String]
-  [final : String])
+  [value : (& value str)]
+  [final : (& final str)])
   (:cold) : String
   (if (>= index arms.len)
     "  0\n"
-    (match (owned_view.compiler-owned-array-element-shared-view
-      arms.slots
-      index)
+    (match (& (array-ref arms.slots index))
       [(Arm pattern body-node)
         (match pattern
           [(Literal (Int literal _))
             (let
               [arm-code : String
-                (embedded-native-computed-expr-code
-                  context
-                  params
-                  body-node
-                  (owned_view.compiler-owned-shared-view final))]
+                (native-computed-expr-code context params body-node final)]
               [rest-code : String
-                (embedded-native-computed-int-match-arms-code
+                (native-computed-int-match-arms-code
                   context
                   params
                   arms
                   (+ index 1)
-                  (owned_view.compiler-owned-shared-view value)
+                  value
                   final)]
               (if (or (string.eq arm-code "") (string.eq rest-code ""))
                 ""
                 (str_cat.str-cat
                   "  (if (= "
-                  value
+                  (string.copy value)
                   " "
                   (string.int->string literal)
                   ")\n"
@@ -7120,23 +5773,23 @@
                   rest-code
                   ")\n")))]
           [(Wildcard)
-            (embedded-native-computed-expr-code context params body-node final)]
+            (native-computed-expr-code context params body-node final)]
           [_ ""])])))
 
-(define (embedded-native-computed-int-match-code
+(define (native-computed-int-match-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [scrutinee : i64]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
-  [final : String])
+  [arms : (& arms ast.AstMatchArmList)]
+  [final : (& final str)])
   (:cold) : String
   (let
     [value : EmbeddedNativeDataValue
-      (embedded-native-data-value context params scrutinee)]
+      (native-data-value context params scrutinee)]
     [arms-code : String
       (if (string.eq value.text "")
         ""
-        (embedded-native-computed-int-match-arms-code
+        (native-computed-int-match-arms-code
           context
           params
           arms
@@ -7148,41 +5801,41 @@
       (str_cat.str-cat
         value.open
         arms-code
-        (embedded-native-closing-parens (* 2 value.opens))))))
+        (native-closing-parens (* 2 value.opens))))))
 
 ;; A computed `(match scrutinee ["literal" arm] ... [_ else])` over a String
 ;; scrutinee: the scrutinee is computed into a fresh session slot, then each
 ;; literal arm compares with raw local-get/string-value/string-eq chains.
-(define (embedded-native-computed-match-code
+(define (native-computed-match-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [match-box : (Box compiler_ast_types.AstMatch)]
-  [final : String])
+  [params : (& params ast.AstMacroParamList)]
+  [match-box : (Box ast.AstMatch)]
+  [final : (& final str)])
   (:cold) : String
   (match (__tl-box-place match-box)
     [(Match scrutinee arms)
       (let
-        [param : i64 (embedded-native-var-param-index context params scrutinee)]
+        [param : i64 (native-var-param-index context params scrutinee)]
         [value-text : String
           (if (< param 0)
-            (embedded-native-computed-local-var-match-code
+            (native-computed-local-var-match-code
               context
               params
               scrutinee
               (& arms)
-              (owned_view.compiler-owned-shared-view final))
-            (embedded-native-computed-var-match-arms-code
+              final)
+            (native-computed-var-match-arms-code
               context
               params
               (& arms)
               0
               param
-              (owned_view.compiler-owned-shared-view final)))]
+              final))]
         (if (not (string.eq value-text ""))
           value-text
           (let
             [payload-text : String
-              (embedded-native-computed-local-payload-match-code
+              (native-computed-local-payload-match-code
                 context
                 params
                 scrutinee
@@ -7193,61 +5846,61 @@
                 "__tlci_payload_match"
                 "pm"
                 "pb"
-                (owned_view.compiler-owned-shared-view final))]
+                final)]
             (if (not (string.eq payload-text ""))
               payload-text
               (let
                 [local-int-text : String
-                  (embedded-native-computed-local-int-match-code
+                  (native-computed-local-int-match-code
                     context
                     params
                     scrutinee
                     (& arms)
-                    (owned_view.compiler-owned-shared-view final))]
+                    final)]
                 (if (not (string.eq local-int-text ""))
                   local-int-text
                   (let
                     [int-text : String
-                      (embedded-native-computed-int-match-code
+                      (native-computed-int-match-code
                         context
                         params
                         scrutinee
                         (& arms)
-                        (owned_view.compiler-owned-shared-view final))]
+                        final)]
                     (if (not (string.eq int-text ""))
                       int-text
-                      (embedded-native-computed-string-match-code
+                      (native-computed-string-match-code
                         context
                         params
                         scrutinee
                         (& arms)
                         final)))))))))]))
 
-(define (embedded-native-computed-string-match-code
+(define (native-computed-string-match-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [scrutinee : i64]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
-  [final : String])
+  [arms : (& arms ast.AstMatchArmList)]
+  [final : (& final str)])
   (:cold) : String
   (let
     [saved : i64 (array-ref embedded-native-local-len 0)]
-    [slot : i64 (embedded-native-local-push! "__tlci_match")]
+    [slot : i64 (native-local-push! "__tlci_match")]
     [text : String
       (if (< slot 0)
         ""
         (let
           [scrut-code : String
-            (embedded-native-computed-expr-code
+            (native-computed-expr-code
               context
               params
               scrutinee
-              (embedded-native-local-set-final slot))]
+              (native-local-set-final slot))]
           (if (string.eq scrut-code "")
             ""
             (let
               [arms-code : String
-                (embedded-native-computed-match-arms-code
+                (native-computed-match-arms-code
                   context
                   params
                   arms
@@ -7271,33 +5924,27 @@
     (set! (array-ref embedded-native-local-len 0) saved)
     text))
 
-(define (embedded-native-computed-match-arms-code
+(define (native-computed-match-arms-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [params : (& params ast.AstMacroParamList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [index : i64]
   [slot : i64]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
   (if (>= index arms.len)
     "  0\n"
-    (match (owned_view.compiler-owned-array-element-shared-view
-      arms.slots
-      index)
+    (match (& (array-ref arms.slots index))
       [(Arm pattern body-node)
         (match pattern
           [(Literal (String sid))
             (let
-              [lit : String (embedded-native-intern-str context sid)]
-              [blockers-before : i64 embedded-native-full-blocker-events]
+              [lit : String (native-intern-str context sid)]
+              [blockers-before : i64 native-full-blocker-events]
               [arm-code : String
-                (embedded-native-computed-expr-code
-                  context
-                  params
-                  body-node
-                  (owned_view.compiler-owned-shared-view final))]
+                (native-computed-expr-code context params body-node final)]
               [rest-code : String
-                (embedded-native-computed-match-arms-code
+                (native-computed-match-arms-code
                   context
                   params
                   arms
@@ -7307,13 +5954,13 @@
               (if (string.eq arm-code "")
                 (begin
                   (when
-                    (embedded-native-fallback-unreported-since? blockers-before)
-                    (embedded-native-fallback-reason-note!
+                    (native-fallback-unreported-since? blockers-before)
+                    (native-fallback-reason-note!
                       (str_cat.str-cat
                         "computed-match-arm:"
                         (string.int->string index)
                         ":body-shape:"
-                        (embedded-native-expr-kind-name
+                        (native-expr-kind-name
                           (embedded-stdlib-tlci-unwrap-expr context body-node)))))
                   "")
                 (if (string.eq rest-code "")
@@ -7330,9 +5977,7 @@
                     "\n  (let [u"
                     (string.int->string index)
                     " : i64 (comptime-host-string-value host session "
-                    (embedded-native-name-arg
-                      (embedded-native-escape-string
-                        (owned_view.compiler-owned-shared-view lit)))
+                    (native-name-arg (embedded-native-escape-string (& lit)))
                     " "
                     (string.int->string (string.string-length lit))
                     " 0)] (if (not (= u"
@@ -7354,23 +5999,19 @@
                     ")))))))\n"))))]
           [(Wildcard)
             (let
-              [blockers-before : i64 embedded-native-full-blocker-events]
+              [blockers-before : i64 native-full-blocker-events]
               [arm-code : String
-                (embedded-native-computed-expr-code
-                  context
-                  params
-                  body-node
-                  final)]
+                (native-computed-expr-code context params body-node final)]
               (if (string.eq arm-code "")
                 (begin
                   (when
-                    (embedded-native-fallback-unreported-since? blockers-before)
-                    (embedded-native-fallback-reason-note!
+                    (native-fallback-unreported-since? blockers-before)
+                    (native-fallback-reason-note!
                       (str_cat.str-cat
                         "computed-match-arm:"
                         (string.int->string index)
                         ":body-shape:"
-                        (embedded-native-expr-kind-name
+                        (native-expr-kind-name
                           (embedded-stdlib-tlci-unwrap-expr context body-node)))))
                   "")
                 arm-code))]
@@ -7380,11 +6021,11 @@
 ;; continuation. The binding protocol is shared with body-level lets, but the
 ;; final body expression must feed its enclosing match/call instead of
 ;; committing the macro result directly. Refs #6552.
-(define (embedded-native-computed-let-code
+(define (native-computed-let-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64]
-  [final : String])
+  [final : (& final str)])
   (:cold) : String
   (match (embedded-stdlib-tlci-unwrap-expr context node)
     [(Let let-box)
@@ -7392,10 +6033,10 @@
         [(Let bindings body)
           (let
             [saved : i64 (array-ref embedded-native-local-len 0)]
-            [data-saved : i64 (array-ref embedded-native-data-local-len 0)]
+            [data-saved : i64 (array-ref native-data-local-len 0)]
             [opens : (__tl_dyn-array i64) (__tl_make-array 0)]
             [open-code : String
-              (embedded-native-let-bindings-open
+              (native-let-bindings-open
                 context
                 params
                 (& bindings)
@@ -7404,19 +6045,19 @@
             (if (string.eq open-code "$tlci-unsupported")
               (begin
                 (set! (array-ref embedded-native-local-len 0) saved)
-                (set! (array-ref embedded-native-data-local-len 0) data-saved)
+                (set! (array-ref native-data-local-len 0) data-saved)
                 "")
               (let
                 [body-code : String
-                  (embedded-native-computed-expr-code context params body final)]
+                  (native-computed-expr-code context params body final)]
                 (set! (array-ref embedded-native-local-len 0) saved)
-                (set! (array-ref embedded-native-data-local-len 0) data-saved)
+                (set! (array-ref native-data-local-len 0) data-saved)
                 (if (string.eq body-code "")
                   ""
                   (str_cat.str-cat
                     open-code
                     body-code
-                    (embedded-native-closing-parens (array-ref opens 0)))))))]
+                    (native-closing-parens (array-ref opens 0)))))))]
         [_ ""])]
     [_ ""]))
 
@@ -7425,9 +6066,9 @@
 ;; comptime value, then the body compiles with the new locals visible. let*
 ;; scoping: binding inits see only earlier locals, and both local tables are
 ;; restored afterwards. Refs #5603, #5701.
-(define (embedded-native-let-body-code
+(define (native-let-body-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [body-node : i64])
   (:cold) : String
   (match (embedded-stdlib-tlci-unwrap-expr context body-node)
@@ -7436,10 +6077,10 @@
         [(Let bindings body)
           (let
             [saved : i64 (array-ref embedded-native-local-len 0)]
-            [data-saved : i64 (array-ref embedded-native-data-local-len 0)]
+            [data-saved : i64 (array-ref native-data-local-len 0)]
             [opens : (__tl_dyn-array i64) (__tl_make-array 0)]
             [open-code : String
-              (embedded-native-let-bindings-open
+              (native-let-bindings-open
                 context
                 params
                 (& bindings)
@@ -7448,19 +6089,18 @@
             (if (string.eq open-code "$tlci-unsupported")
               (begin
                 (set! (array-ref embedded-native-local-len 0) saved)
-                (set! (array-ref embedded-native-data-local-len 0) data-saved)
+                (set! (array-ref native-data-local-len 0) data-saved)
                 "")
               (let
-                [body-code : String
-                  (embedded-native-body-code context params body)]
+                [body-code : String (native-body-code context params body)]
                 (set! (array-ref embedded-native-local-len 0) saved)
-                (set! (array-ref embedded-native-data-local-len 0) data-saved)
+                (set! (array-ref native-data-local-len 0) data-saved)
                 (if (string.eq body-code "")
                   ""
                   (str_cat.str-cat
                     open-code
                     body-code
-                    (embedded-native-closing-parens (array-ref opens 0)))))))]
+                    (native-closing-parens (array-ref opens 0)))))))]
         [_ ""])]
     [_ ""]))
 
@@ -7471,41 +6111,35 @@
 ;; let/if pair, a probed data binding opens one pair per probe, and a data
 ;; binding that folds to plain arithmetic over names already in scope opens
 ;; nothing at all.
-(define (embedded-native-let-bindings-open
+(define (native-let-bindings-open
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [bindings : (& bindings compiler_ast_types.AstLetBindingList)]
+  [params : (& params ast.AstMacroParamList)]
+  [bindings : (& bindings ast.AstLetBindingList)]
   [index : i64]
   [opens : (&mut opens (__tl_dyn-array i64))])
   (:cold) : String
   (if (>= index bindings.len)
     ""
-    (match (compiler_ast_types.ast-let-binding-list-get
+    (match (ast.ast-let-binding-list-get
       bindings
       index
-      (compiler_ast_types.ast-let-binding-fallback))
+      (ast.ast-let-binding-fallback))
       [(Binding name maybe-ty init)
         (let
-          [blockers-before : i64 embedded-native-full-blocker-events]
+          [blockers-before : i64 native-full-blocker-events]
           [binding-code : String
-            (embedded-native-let-binding-open
-              context
-              params
-              name
-              maybe-ty
-              init
-              opens)]
+            (native-let-binding-open context params name maybe-ty init opens)]
           (if (string.eq binding-code "$tlci-unsupported")
             (begin
               (when
-                (embedded-native-fallback-unreported-since? blockers-before)
-                (embedded-native-fallback-reason-note!
+                (native-fallback-unreported-since? blockers-before)
+                (native-fallback-reason-note!
                   (str_cat.str-cat
                     "let-binding:"
-                    (embedded-native-intern-str context name)
+                    (native-intern-str context name)
                     ":unsupported-init")))
               (if embedded-native-full-blocker-diagnostic-active
-                (embedded-native-let-bindings-open
+                (native-let-bindings-open
                   context
                   params
                   bindings
@@ -7514,7 +6148,7 @@
                 "$tlci-unsupported"))
             (let
               [rest : String
-                (embedded-native-let-bindings-open
+                (native-let-bindings-open
                   context
                   params
                   bindings
@@ -7533,27 +6167,23 @@
 ;; searched independently, so the shadowed spelling would resolve to the data
 ;; local in index position and to the stale session slot in template position.
 ;; Refs #5603, #5701, #5656.
-(define (embedded-native-let-binding-open
+(define (native-let-binding-open
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [name : i64]
-  [maybe-ty : compiler_ast_types.AstMaybeType]
+  [maybe-ty : ast.AstMaybeType]
   [init : i64]
   [opens : (&mut opens (__tl_dyn-array i64))])
   (:cold) : String
   (let
-    [data : EmbeddedNativeDataValue
-      (embedded-native-data-value context params init)]
+    [data : EmbeddedNativeDataValue (native-data-value context params init)]
     (if (not (string.eq data.text ""))
       (let
-        [generated : String (embedded-native-temp-name!)]
+        [generated : String (native-temp-name!)]
         (if (and
-          (<
-            (embedded-native-local-index
-              (embedded-native-intern-str context name))
-            0)
-          (embedded-native-data-local-push!
-            (embedded-native-intern-str context name)
+          (< (native-local-index (native-intern-str context name)) 0)
+          (native-data-local-push!
+            (native-intern-str context name)
             (owned_view.compiler-owned-shared-view generated)))
           (begin
             (set!
@@ -7568,12 +6198,9 @@
               "]\n"))
           "$tlci-unsupported"))
       (if (not
-        (string.eq
-          (embedded-native-data-local-text
-            (embedded-native-intern-str context name))
-          ""))
+        (string.eq (native-data-local-text (native-intern-str context name)) ""))
         "$tlci-unsupported"
-        (embedded-native-let-session-binding-open
+        (native-let-session-binding-open
           context
           params
           name
@@ -7581,11 +6208,11 @@
           init
           opens)))))
 
-(define (embedded-native-let-session-binding-open
+(define (native-let-session-binding-open
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [name : i64]
-  [maybe-ty : compiler_ast_types.AstMaybeType]
+  [maybe-ty : ast.AstMaybeType]
   [init : i64]
   [opens : (&mut opens (__tl_dyn-array i64))])
   (:cold) : String
@@ -7595,18 +6222,16 @@
         [(Some (Bool)) true]
         [_ false])]
     [slot : i64
-      (embedded-native-local-push-kind!
-        (embedded-native-intern-str context name)
-        boolean?)]
+      (native-local-push-kind! (native-intern-str context name) boolean?)]
     (if (< slot 0)
       "$tlci-unsupported"
       (let
         [init-code : String
-          (embedded-native-computed-expr-code
+          (native-computed-expr-code
             context
             params
             init
-            (embedded-native-local-set-final slot))]
+            (native-local-set-final slot))]
         (if (string.eq init-code "")
           "$tlci-unsupported"
           (begin
@@ -7622,22 +6247,22 @@
               (string.int->string slot)
               "\n")))))))
 
-(define (embedded-native-closing-parens [count : i64])
+(define (native-closing-parens [count : i64])
   (:cold) : String
   (if (<= count 0)
     ""
-    (str_cat.str-cat ")" (embedded-native-closing-parens (- count 1)))))
+    (str_cat.str-cat ")" (native-closing-parens (- count 1)))))
 
 ;; Desugar `(match (type-kind T) ["kind" template] ...)` into nested
 ;; type-kind-eq queries with a complete arm block per match; an unmatched
 ;; scrutinee falls back to the interpreter by returning ok with no result.
 ;; Returns "" when the body is outside the supported shape.
-(define (embedded-native-match-arms
+(define (native-match-arms
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [probe-op : String]
+  [params : (& params ast.AstMacroParamList)]
+  [probe-op : (& probe-op str)]
   [type-index : i64]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [index : i64])
   (:cold) : String
   ;; Falling off the end of the arm chain is itself an interpreted-arm site: it
@@ -7645,22 +6270,19 @@
   ;; for a dispatch with no wildcard default. Mark it so the coverage report
   ;; counts it; a dispatch that does end in a wildcard never reaches here.
   (if (>= index arms.len)
-    (embedded-native-global-shared-view embedded-native-interpreted-arm-code)
-    (match (owned_view.compiler-owned-array-element-shared-view
-      arms.slots
-      index)
+    (native-interpreted-arm-code)
+    (match (& (array-ref arms.slots index))
       [(Arm pattern body-node)
         (match pattern
           [(Literal (String sid))
             (let
-              [kind : String (embedded-native-intern-str context sid)]
-              [arm-code : String
-                (embedded-native-body-code context params body-node)]
+              [kind : String (native-intern-str context sid)]
+              [arm-code : String (native-body-code context params body-node)]
               [rest : String
-                (embedded-native-match-arms
+                (native-match-arms
                   context
                   params
-                  (owned_view.compiler-owned-shared-view probe-op)
+                  probe-op
                   type-index
                   arms
                   (+ index 1))]
@@ -7670,12 +6292,11 @@
                   "  (let [t"
                   (string.int->string index)
                   " : i64 (comptime-host-"
-                  probe-op
+                  (string.copy probe-op)
                   " host session "
                   (string.int->string type-index)
                   " "
-                  (embedded-native-name-arg
-                    (owned_view.compiler-owned-shared-view kind))
+                  (native-name-arg (& kind))
                   " "
                   (string.int->string (string.string-length kind))
                   ")]\n"
@@ -7690,8 +6311,7 @@
                   (string.int->string index)
                   " 1)\n"
                   (if (string.eq arm-code "")
-                    (embedded-native-global-shared-view
-                      embedded-native-interpreted-arm-code)
+                    (native-interpreted-arm-code)
                     arm-code)
                   "\n"
                   rest
@@ -7703,15 +6323,11 @@
           ;; every type except `unit`). Refs #5658.
           [(Wildcard)
             (let
-              [arm-code : String
-                (embedded-native-body-code context params body-node)]
+              [arm-code : String (native-body-code context params body-node)]
               (if (string.eq arm-code "")
-                (embedded-native-global-shared-view
-                  embedded-native-interpreted-arm-code)
+                (native-interpreted-arm-code)
                 arm-code))]
-          [_
-            (embedded-native-global-shared-view
-              embedded-native-interpreted-arm-code)])])))
+          [_ (native-interpreted-arm-code)])])))
 
 ;; One recognized string-dispatch scrutinee: the data probe op and the operand
 ;; index it reads. Refs #5604.
@@ -7723,9 +6339,9 @@
 ;; on: `(type-kind T)` over a type operand, `(type-kind (comptime.expr-type
 ;; e))` over an Expr operand's produced type, and `(type-key T)`. Each maps to
 ;; a probe with the same 1/0-as-data contract, so the arm chain is identical.
-(define (embedded-native-scrutinee-probe
+(define (native-scrutinee-probe
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [scrutinee : i64])
   (:cold) : EmbeddedNativeScrutineeProbe
   (match (embedded-stdlib-tlci-unwrap-expr context scrutinee)
@@ -7733,7 +6349,7 @@
       (match (embedded-stdlib-tlci-unwrap-expr context head-id)
         [(Var head-name)
           (let
-            [head : String (embedded-native-intern-str context head-name)]
+            [head : String (native-intern-str context head-name)]
             [kind? : bool
               (or
                 (string.eq head "type-kind")
@@ -7744,13 +6360,11 @@
                 (string.eq head "comptime.type-key"))]
             (if (or
               (not (or kind? key?))
-              (not (= (compiler_ast_types.ast-expr-list-len (& args)) 1)))
+              (not (= (ast.ast-expr-list-len (& args)) 1)))
               (NoScrutineeProbe)
               (let
-                [arg-node : i64
-                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)]
-                [direct : i64
-                  (embedded-native-var-param-index context params arg-node)]
+                [arg-node : i64 (ast.ast-expr-list-get (& args) 0 0)]
+                [direct : i64 (native-var-param-index context params arg-node)]
                 (if (>= direct 0)
                   (ScrutineeProbe
                     (if kind?
@@ -7764,10 +6378,7 @@
                     (NoScrutineeProbe)
                     (let
                       [expr-index : i64
-                        (embedded-native-expr-type-param-index
-                          context
-                          params
-                          arg-node)]
+                        (native-expr-type-param-index context params arg-node)]
                       (if (< expr-index 0)
                         (NoScrutineeProbe)
                         (ScrutineeProbe
@@ -7778,9 +6389,9 @@
     [_ (NoScrutineeProbe)]))
 
 ;; The operand index behind `(comptime.expr-type <param>)`, or -1.
-(define (embedded-native-expr-type-param-index
+(define (native-expr-type-param-index
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : i64
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -7790,32 +6401,30 @@
           (if (and
             (or
               (string.eq
-                (embedded-native-intern-str context head-name)
+                (native-intern-str context head-name)
                 "comptime.expr-type")
-              (string.eq
-                (embedded-native-intern-str context head-name)
-                "expr-type"))
-            (= (compiler_ast_types.ast-expr-list-len (& args)) 1))
-            (embedded-native-var-param-index
+              (string.eq (native-intern-str context head-name) "expr-type"))
+            (= (ast.ast-expr-list-len (& args)) 1))
+            (native-var-param-index
               context
               params
-              (compiler_ast_types.ast-expr-list-get (& args) 0 0))
+              (ast.ast-expr-list-get (& args) 0 0))
             -1)]
         [_ -1])]
     [_ -1]))
 
-(define (embedded-native-match-body
+(define (native-match-body
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [body-node : i64])
   (:cold) : String
   (match (embedded-stdlib-tlci-unwrap-expr context body-node)
     [(Match match-box)
       (match (__tl-box-place match-box)
         [(Match scrutinee arms)
-          (match (embedded-native-scrutinee-probe context params scrutinee)
+          (match (native-scrutinee-probe context params scrutinee)
             [(ScrutineeProbe probe-op operand-index)
-              (embedded-native-match-arms
+              (native-match-arms
                 context
                 params
                 probe-op
@@ -7834,9 +6443,9 @@
 
 ;: The variadic-operand index of a `(comptime.expr-list-length p)` call; -1 for
 ;: any other expression. Refs #5617.
-(define (embedded-native-expr-list-length-param
+(define (native-expr-list-length-param
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [node : i64])
   (:cold) : i64
   (match (embedded-stdlib-tlci-unwrap-expr context node)
@@ -7846,16 +6455,16 @@
           (if (and
             (or
               (string.eq
-                (embedded-native-intern-str context length-head)
+                (native-intern-str context length-head)
                 "comptime.expr-list-length")
               (string.eq
-                (embedded-native-intern-str context length-head)
+                (native-intern-str context length-head)
                 "expr-list-length"))
-            (= (compiler_ast_types.ast-expr-list-len (& length-args)) 1))
-            (embedded-native-var-param-index
+            (= (ast.ast-expr-list-len (& length-args)) 1))
+            (native-var-param-index
               context
               params
-              (compiler_ast_types.ast-expr-list-get (& length-args) 0 0))
+              (ast.ast-expr-list-get (& length-args) 0 0))
             -1)]
         [_ -1])]
     [_ -1]))
@@ -7863,17 +6472,16 @@
 ;; Extract `(cmp (comptime.expr-list-length p) lit)` with the length call on
 ;; the left and a canonical int literal on the right. Anything else is not a
 ;; length probe.
-(define (embedded-native-length-probe
+(define (native-length-probe
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [cond-node : i64])
   (:cold) : EmbeddedNativeLengthProbe
   (match (embedded-stdlib-tlci-unwrap-expr context cond-node)
     [(Binary op left-node right-node)
       (let
-        [ordinal : i64 (embedded-native-binop-ordinal op)]
-        [param : i64
-          (embedded-native-expr-list-length-param context params left-node)]
+        [ordinal : i64 (native-binop-ordinal op)]
+        [param : i64 (native-expr-list-length-param context params left-node)]
         (if (or (< ordinal 5) (> ordinal 10) (< param 0))
           (NoLengthProbe)
           (match (embedded-stdlib-tlci-unwrap-expr context right-node)
@@ -7892,9 +6500,9 @@
 ;; default. A binder also binds the count as a compile-time data local so the
 ;; arm can rebuild it with `(comptime.expr-int n)`. Returns "" outside that
 ;; shape. Refs #5617.
-(define (embedded-native-int-match-body
+(define (native-int-match-body
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [body-node : i64])
   (:cold) : String
   (match (embedded-stdlib-tlci-unwrap-expr context body-node)
@@ -7903,23 +6511,18 @@
         [(Match scrutinee arms)
           (let
             [param : i64
-              (embedded-native-expr-list-length-param context params scrutinee)]
+              (native-expr-list-length-param context params scrutinee)]
             (if (< param 0)
               ""
               (let
-                [name : String (embedded-native-temp-name!)]
+                [name : String (native-temp-name!)]
                 [arms-code : String
-                  (embedded-native-int-match-arms
-                    context
-                    params
-                    (& arms)
-                    0
-                    (owned_view.compiler-owned-shared-view name))]
+                  (native-int-match-arms context params (& arms) 0 (& name))]
                 (if (string.eq arms-code "")
                   ""
                   (str_cat.str-cat
                     "  (let ["
-                    (owned_view.compiler-owned-shared-view name)
+                    (string.copy (& name))
                     " : i64 (comptime-host-expr-list-length host session "
                     (string.int->string param)
                     " 0 0)]\n"
@@ -7938,9 +6541,9 @@
 ;; the callee expression and the argument list into session local slots, the
 ;; same two values the interpreted `comptime.Expr.Call` pattern binds. Returns
 ;; "" outside that shape. Refs #5602.
-(define (embedded-native-value-match-body
+(define (native-value-match-body
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [body-node : i64])
   (:cold) : String
   (match (embedded-stdlib-tlci-unwrap-expr context body-node)
@@ -7948,20 +6551,19 @@
       (match (__tl-box-place match-box)
         [(Match scrutinee arms)
           (let
-            [param : i64
-              (embedded-native-var-param-index context params scrutinee)]
+            [param : i64 (native-var-param-index context params scrutinee)]
             (if (< param 0)
               ""
-              (embedded-native-value-match-arms context params (& arms) 0 param)))])]
+              (native-value-match-arms context params (& arms) 0 param)))])]
     [_ ""]))
 
 ;: The `comptime.Expr.<name>` variant a pattern names, or "" for anything else.
-(define (embedded-native-expr-variant-name
+(define (native-expr-variant-name
   [context : (& context TlciNativeSourceContext)]
   [name-id : i64])
   (:cold) : String
   (let
-    [name : String (embedded-native-intern-str context name-id)]
+    [name : String (native-intern-str context name-id)]
     (cond
       [(string.eq name "comptime.Expr.Call") "Call"]
       [(string.eq name "Expr.Call") "Call"]
@@ -7976,44 +6578,41 @@
 ;; One `(comptime.Expr.Int i)` arm: the operand's shape is probed as data, and
 ;; the matching arm reads the literal's value into a fresh i64 temporary bound
 ;; as a compile-time data local for the arm body. Refs #5602.
-(define (embedded-native-int-value-arm-code
+(define (native-int-value-arm-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [pat-args : (& pat-args compiler_ast_types.AstPatternList)]
+  [params : (& params ast.AstMacroParamList)]
+  [pat-args : (& pat-args ast.AstPatternList)]
   [body-node : i64]
   [param : i64]
   [rest : String])
   (:cold) : String
   (let
-    [probe : String (embedded-native-temp-name!)]
-    [value : String (embedded-native-temp-name!)]
-    [saved : i64 (array-ref embedded-native-data-local-len 0)]
+    [probe : String (native-temp-name!)]
+    [value : String (native-temp-name!)]
+    [saved : i64 (array-ref native-data-local-len 0)]
     [bound : bool
-      (match (compiler_ast_types.ast-pattern-list-get
-        pat-args
-        0
-        (compiler_ast_types.ast-pattern-fallback))
+      (match (ast.ast-pattern-list-get pat-args 0 (ast.ast-pattern-fallback))
         [(Wildcard) true]
         [(Binding bind-id)
-          (embedded-native-data-local-push!
-            (embedded-native-intern-str context bind-id)
+          (native-data-local-push!
+            (native-intern-str context bind-id)
             (owned_view.compiler-owned-shared-view value))]
         [_ false])]
     [arm-code : String
       (if bound
-        (embedded-native-body-code context params body-node)
+        (native-body-code context params body-node)
         "")]
-    (set! (array-ref embedded-native-data-local-len 0) saved)
+    (set! (array-ref native-data-local-len 0) saved)
     (if (or (string.eq arm-code "") (string.eq rest ""))
       ""
       (str_cat.str-cat
         "  (let ["
-        (owned_view.compiler-owned-shared-view probe)
+        (string.copy (& probe))
         " : i64 (comptime-host-operand-expr-int? host session "
         (string.int->string param)
         " 0 0)]\n"
         "  (if (< "
-        (owned_view.compiler-owned-shared-view probe)
+        (string.copy (& probe))
         " 0)\n  "
         (string.int->string tlci_core.tlci-host-callback-status-bad-request)
         "\n  (if (= "
@@ -8035,41 +6634,38 @@
 ;; `Expr.Int` arm this binds a *session* local rather than a generated i64
 ;; variable, because the payload is a String value the existing string-append
 ;; and expr-var op chains already consume. Refs #5700.
-(define (embedded-native-var-value-arm-code
+(define (native-var-value-arm-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [pat-args : (& pat-args compiler_ast_types.AstPatternList)]
+  [params : (& params ast.AstMacroParamList)]
+  [pat-args : (& pat-args ast.AstPatternList)]
   [body-node : i64]
   [param : i64]
   [rest : String])
   (:cold) : String
   (let
-    [probe : String (embedded-native-temp-name!)]
+    [probe : String (native-temp-name!)]
     [saved : i64 (array-ref embedded-native-local-len 0)]
     [slot : i64
-      (match (compiler_ast_types.ast-pattern-list-get
-        pat-args
-        0
-        (compiler_ast_types.ast-pattern-fallback))
-        [(Binding bind-id) (embedded-native-binder-push! context bind-id)]
+      (match (ast.ast-pattern-list-get pat-args 0 (ast.ast-pattern-fallback))
+        [(Binding bind-id) (native-binder-push! context bind-id)]
         [(Wildcard) -2]
         [_ -1])]
     [arm-code : String
       (if (= slot -1)
         ""
-        (embedded-native-body-code context params body-node))]
+        (native-body-code context params body-node))]
     (set! (array-ref embedded-native-local-len 0) saved)
     (if (or (string.eq arm-code "") (string.eq rest ""))
       ""
       (str_cat.str-cat
         "  (let ["
-        (owned_view.compiler-owned-shared-view probe)
+        (string.copy (& probe))
         " : i64 (comptime-host-operand-expr-var? host session "
         (string.int->string param)
         " 0 0)]
 "
         "  (if (< "
-        (owned_view.compiler-owned-shared-view probe)
+        (string.copy (& probe))
         " 0)
   "
         (string.int->string tlci_core.tlci-host-callback-status-bad-request)
@@ -8084,15 +6680,15 @@
             (string.int->string slot)
             " : i64
 "
-            (embedded-native-arm-block-with-final
-              (embedded-native-single-op-ops
+            (native-arm-block-with-final
+              (native-single-op-ops
                 (tlci_core.tlci-host-callback-name operand-expr-var-name)
                 (string.int->string param)
                 "0"
                 "0")
               1
               1
-              (embedded-native-local-set-final slot))
+              (native-local-set-final slot))
             "] (if (not (= s"
             (string.int->string slot)
             " 0)) s"
@@ -8102,7 +6698,7 @@
           "")
         arm-code
         (if (>= slot 0)
-          (embedded-native-closing-parens 2)
+          (native-closing-parens 2)
           "")
         "
 "
@@ -8110,68 +6706,64 @@
         ")))
 "))))
 
-(define (embedded-native-value-match-arms
+(define (native-value-match-arms
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [params : (& params ast.AstMacroParamList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [index : i64]
   [param : i64])
   (:cold) : String
   (if (>= index arms.len)
     "  0
 "
-    (match (owned_view.compiler-owned-array-element-shared-view
-      arms.slots
-      index)
+    (match (& (array-ref arms.slots index))
       [(Arm pattern body-node)
         (match pattern
           [(Variant name-id args-box)
-            (let
-              [pat-args : compiler_ast_types.AstPatternList (deref args-box)]
-              (embedded-native-value-match-variant-arm
-                context
-                params
-                arms
-                index
-                param
-                (embedded-native-expr-variant-name context name-id)
-                (& pat-args)
-                body-node))]
-          [(Wildcard) (embedded-native-body-code context params body-node)]
+            (native-value-match-variant-arm
+              context
+              params
+              arms
+              index
+              param
+              (native-expr-variant-name context name-id)
+              args-box
+              body-node)]
+          [(Wildcard) (native-body-code context params body-node)]
           [_ ""])])))
 
 ;; One variant-pattern arm of an operand value match. Split out of
-;; `embedded-native-value-match-arms` so the three destructuring shapes form a
+;; `native-value-match-arms` so the three destructuring shapes form a
 ;; flat guard ladder rather than a nested if chain.
-(define (embedded-native-value-match-variant-arm
+(define (native-value-match-variant-arm
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [params : (& params ast.AstMacroParamList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [index : i64]
   [param : i64]
   [variant : String]
-  [pat-args : (& pat-args compiler_ast_types.AstPatternList)]
+  [pat-args : (& pat-args ast.AstPatternList)]
   [body-node : i64])
   (:cold) : String
   (cond
     [(and (string.eq variant "Var") (= pat-args.len 1))
-      (embedded-native-var-value-arm-code
+      (native-var-value-arm-code
         context
         params
         pat-args
         body-node
         param
-        (embedded-native-value-match-arms context params arms (+ index 1) param))]
+        (native-value-match-arms context params arms (+ index 1) param))]
     [(and (string.eq variant "Int") (= pat-args.len 1))
-      (embedded-native-int-value-arm-code
+      (native-int-value-arm-code
         context
         params
         pat-args
         body-node
         param
-        (embedded-native-value-match-arms context params arms (+ index 1) param))]
+        (native-value-match-arms context params arms (+ index 1) param))]
     [(and (string.eq variant "Call") (= pat-args.len 2))
-      (embedded-native-call-value-arm-code
+      (native-call-value-arm-code
         context
         params
         arms
@@ -8183,40 +6775,40 @@
 
 ;; The `(comptime.Expr.Call callee args)` arm: probe the operand's shape, bind
 ;; both payloads into session slots, then chain the remaining arms.
-(define (embedded-native-call-value-arm-code
+(define (native-call-value-arm-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [params : (& params ast.AstMacroParamList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [index : i64]
   [param : i64]
-  [pat-args : (& pat-args compiler_ast_types.AstPatternList)]
+  [pat-args : (& pat-args ast.AstPatternList)]
   [body-node : i64])
   (:cold) : String
   (let
-    [name : String (embedded-native-temp-name!)]
+    [name : String (native-temp-name!)]
     [saved : i64 (array-ref embedded-native-local-len 0)]
     [bind-code : String
       (embedded-native-value-match-bind context pat-args 0 param)]
     [arm-code : String
       (if (string.eq bind-code "$tlci-unsupported")
         ""
-        (embedded-native-body-code context params body-node))]
-    [bound : i64 (embedded-native-pattern-binder-count pat-args 0)]
+        (native-body-code context params body-node))]
+    [bound : i64 (native-pattern-binder-count pat-args 0)]
     (set! (array-ref embedded-native-local-len 0) saved)
     (let
       [rest : String
-        (embedded-native-value-match-arms context params arms (+ index 1) param)]
+        (native-value-match-arms context params arms (+ index 1) param)]
       (if (or (string.eq arm-code "") (string.eq rest ""))
         ""
         (str_cat.str-cat
           "  (let ["
-          (owned_view.compiler-owned-shared-view name)
+          (string.copy (& name))
           " : i64 (comptime-host-operand-expr-call? host session "
           (string.int->string param)
           " 0 0)]
 "
           "  (if (< "
-          (owned_view.compiler-owned-shared-view name)
+          (string.copy (& name))
           " 0)
   "
           (string.int->string tlci_core.tlci-host-callback-status-bad-request)
@@ -8227,27 +6819,27 @@
 "
           bind-code
           arm-code
-          (embedded-native-closing-parens (* 2 bound))
+          (native-closing-parens (* 2 bound))
           "
 "
           rest
           ")))
 ")))))
 
-(define (embedded-native-pattern-binder-count
-  [pat-args : (& pat-args compiler_ast_types.AstPatternList)]
+(define (native-pattern-binder-count
+  [pat-args : (& pat-args ast.AstPatternList)]
   [index : i64])
   (:cold) : i64
   (if (>= index pat-args.len)
     0
     (+
-      (match (compiler_ast_types.ast-pattern-list-get
+      (match (ast.ast-pattern-list-get
         pat-args
         index
-        (compiler_ast_types.ast-pattern-fallback))
+        (ast.ast-pattern-fallback))
         [(Binding _) 1]
         [_ 0])
-      (embedded-native-pattern-binder-count pat-args (+ index 1)))))
+      (native-pattern-binder-count pat-args (+ index 1)))))
 
 ;; Emit the `(let [sN : i64 <accessor>] (if (not (= sN 0)) sN` opens that bind
 ;; one arm's payload patterns to session local slots: a binder takes the value,
@@ -8255,7 +6847,7 @@
 ;; piece.
 (define (embedded-native-value-match-bind
   [context : (& context TlciNativeSourceContext)]
-  [pat-args : (& pat-args compiler_ast_types.AstPatternList)]
+  [pat-args : (& pat-args ast.AstPatternList)]
   [index : i64]
   [param : i64])
   (:cold) : String
@@ -8267,29 +6859,25 @@
           (tlci_core.tlci-host-callback-name operand-expr-call-callee)
           (tlci_core.tlci-host-callback-name operand-expr-call-args))]
       [head : String
-        (match (compiler_ast_types.ast-pattern-list-get
+        (match (ast.ast-pattern-list-get
           pat-args
           index
-          (compiler_ast_types.ast-pattern-fallback))
+          (ast.ast-pattern-fallback))
           [(Wildcard) ""]
           [(Binding bind-id)
             (let
-              [slot : i64 (embedded-native-binder-push! context bind-id)]
+              [slot : i64 (native-binder-push! context bind-id)]
               (if (< slot 0)
                 "$tlci-unsupported"
                 (str_cat.str-cat
                   "  (let [s"
                   (string.int->string slot)
                   " : i64\n"
-                  (embedded-native-arm-block-with-final
-                    (embedded-native-single-op-ops
-                      op
-                      (string.int->string param)
-                      "0"
-                      "0")
+                  (native-arm-block-with-final
+                    (native-single-op-ops op (string.int->string param) "0" "0")
                     1
                     1
-                    (embedded-native-local-set-final slot))
+                    (native-local-set-final slot))
                   "] (if (not (= s"
                   (string.int->string slot)
                   " 0)) s"
@@ -8309,18 +6897,16 @@
             "$tlci-unsupported"
             (str_cat.str-cat head rest)))))))
 
-(define (embedded-native-int-match-arms
+(define (native-int-match-arms
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
-  [arms : (& arms compiler_ast_types.AstMatchArmList)]
+  [params : (& params ast.AstMacroParamList)]
+  [arms : (& arms ast.AstMatchArmList)]
   [index : i64]
-  [name : String])
+  [name : (& name str)])
   (:cold) : String
   (if (>= index arms.len)
     "  0\n"
-    (match (owned_view.compiler-owned-array-element-shared-view
-      arms.slots
-      index)
+    (match (& (array-ref arms.slots index))
       [(Arm pattern body-node)
         (match pattern
           [(Literal (Int value text))
@@ -8329,81 +6915,64 @@
               (not (string.eq text (string.int->string value))))
               ""
               (let
-                [arm-code : String
-                  (embedded-native-body-code context params body-node)]
+                [arm-code : String (native-body-code context params body-node)]
                 [rest : String
-                  (embedded-native-int-match-arms
-                    context
-                    params
-                    arms
-                    (+ index 1)
-                    (owned_view.compiler-owned-shared-view name))]
+                  (native-int-match-arms context params arms (+ index 1) name)]
                 (if (or (string.eq arm-code "") (string.eq rest ""))
                   ""
                   (str_cat.str-cat
                     "  (if (= "
-                    name
+                    (string.copy name)
                     " "
                     (string.int->string value)
                     ")\n"
                     arm-code
                     rest
                     ")\n"))))]
-          [(Wildcard) (embedded-native-body-code context params body-node)]
+          [(Wildcard) (native-body-code context params body-node)]
           [(or (Binding binder) (Var binder (No)))
-            (embedded-native-int-match-default
-              context
-              params
-              body-node
-              binder
-              name)]
+            (native-int-match-default context params body-node binder name)]
           [_ ""])])))
 
 ;; The default arm of a computed integer match: the binder names the probed
 ;; count for the arm body, and the binding is dropped again afterwards.
-(define (embedded-native-int-match-default
+(define (native-int-match-default
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [body-node : i64]
   [binder : i64]
-  [name : String])
+  [name : (& name str)])
   (:cold) : String
   (let
-    [saved : i64 (array-ref embedded-native-data-local-len 0)]
+    [saved : i64 (array-ref native-data-local-len 0)]
     [bound : bool
-      (embedded-native-data-local-push!
-        (embedded-native-intern-str context binder)
-        name)]
+      (native-data-local-push!
+        (native-intern-str context binder)
+        (string.copy name))]
     [code : String
       (if bound
-        (embedded-native-body-code context params body-node)
+        (native-body-code context params body-node)
         "")]
-    (set! (array-ref embedded-native-data-local-len 0) saved)
+    (set! (array-ref native-data-local-len 0) saved)
     code))
 
 ;; Compile a linear op-chain body (template, fold, or plain builder) into a
 ;; complete arm block; returns "" when the body is outside the supported
 ;; subset or would overflow the per-entry op budget (a dropped op can never
 ;; be emitted silently).
-(define (embedded-native-linear-body-code
+(define (native-linear-body-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [body-node : i64])
   (:cold) : String
   (let
-    [ops : (__tl_dyn-array String)
-      (__tl_make-array String embedded-native-ops-cap)]
+    [ops : (__tl_dyn-array String) (__tl_make-array String native-ops-cap)]
     [ops-count : (__tl_dyn-array i64) (__tl_make-array 0)]
     [opened : i64
-      (embedded-native-body-ops
-        context
-        params
-        body-node
-        (&mut ops)
-        (&mut ops-count))]
-    (if (or (< opened 0) (>= (array-ref ops-count 0) embedded-native-ops-cap))
+      (native-body-ops context params body-node (&mut ops) (&mut ops-count))]
+    (if (or (< opened 0) (>= (array-ref ops-count 0) native-ops-cap))
       ""
-      (embedded-native-arm-block ops (array-ref ops-count 0) opened))))
+      (native-arm-block ops (array-ref ops-count 0) opened))))
 
 ;; Unified native body compiler: a type-kind match, a computed list-length
 ;; if, or a linear template/fold/plain body. Returns "" when the body stays
@@ -8412,104 +6981,94 @@
 ;; recorded why, name the body's own shape so the report says something more
 ;; useful than "unreported". The body-level compilers (let/match/if) each have
 ;; several give-up points; this catches all of them at one place. Refs #5596.
-(define (embedded-native-body-code
+(define (native-body-code
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [body-node : i64])
   (:cold) : String
   (let
-    [blockers-before : i64 embedded-native-full-blocker-events]
-    [text : String (embedded-native-body-code-inner context params body-node)]
-    (embedded-native-full-walked-note!
+    [blockers-before : i64 native-full-blocker-events]
+    [text : String (native-body-code-inner context params body-node)]
+    (native-full-walked-note!
       (str_cat.str-cat
         "body-shape:"
-        (embedded-native-expr-kind-name
+        (native-expr-kind-name
           (embedded-stdlib-tlci-unwrap-expr context body-node))))
     (when
       (and
         (= (string.string-length text) 0)
-        (embedded-native-fallback-unreported-since? blockers-before))
-      (embedded-native-fallback-reason-note!
+        (native-fallback-unreported-since? blockers-before))
+      (native-fallback-reason-note!
         (str_cat.str-cat
           "body-shape:"
-          (embedded-native-expr-kind-name
+          (native-expr-kind-name
             (embedded-stdlib-tlci-unwrap-expr context body-node)))))
     text))
 
-(define (embedded-native-body-code-inner
+(define (native-body-code-inner
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [body-node : i64])
   (:cold) : String
   (let
-    [let-blockers-before : i64 embedded-native-full-blocker-events]
-    [let-text : String (embedded-native-let-body-code context params body-node)]
+    [let-blockers-before : i64 native-full-blocker-events]
+    [let-text : String (native-let-body-code context params body-node)]
     (if (not (string.eq let-text ""))
       let-text
       (if (and
         embedded-native-full-blocker-diagnostic-active
-        (> embedded-native-full-blocker-events let-blockers-before))
+        (> native-full-blocker-events let-blockers-before))
         "  0\n"
         (let
-          [match-blockers-before : i64 embedded-native-full-blocker-events]
-          [match-text : String
-            (embedded-native-match-body context params body-node)]
+          [match-blockers-before : i64 native-full-blocker-events]
+          [match-text : String (native-match-body context params body-node)]
           (if (not (string.eq match-text ""))
             match-text
             (if (and
               embedded-native-full-blocker-diagnostic-active
-              (> embedded-native-full-blocker-events match-blockers-before))
+              (> native-full-blocker-events match-blockers-before))
               "  0\n"
               (let
-                [int-match-blockers-before : i64
-                  embedded-native-full-blocker-events]
+                [int-match-blockers-before : i64 native-full-blocker-events]
                 [int-match-text : String
-                  (embedded-native-int-match-body context params body-node)]
+                  (native-int-match-body context params body-node)]
                 (if (not (string.eq int-match-text ""))
                   int-match-text
                   (if (and
                     embedded-native-full-blocker-diagnostic-active
-                    (>
-                      embedded-native-full-blocker-events
-                      int-match-blockers-before))
+                    (> native-full-blocker-events int-match-blockers-before))
                     "  0\n"
                     (let
                       [value-match-blockers-before : i64
-                        embedded-native-full-blocker-events]
+                        native-full-blocker-events]
                       [value-match-text : String
-                        (embedded-native-value-match-body
-                          context
-                          params
-                          body-node)]
+                        (native-value-match-body context params body-node)]
                       (if (not (string.eq value-match-text ""))
                         value-match-text
                         (if (and
                           embedded-native-full-blocker-diagnostic-active
                           (>
-                            embedded-native-full-blocker-events
+                            native-full-blocker-events
                             value-match-blockers-before))
                           "  0\n"
                           (let
                             [data-if-blockers-before : i64
-                              embedded-native-full-blocker-events]
+                              native-full-blocker-events]
                             [data-if-text : String
-                              (embedded-native-data-if-body
-                                context
-                                params
-                                body-node)]
+                              (native-data-if-body context params body-node)]
                             (if (not (string.eq data-if-text ""))
                               data-if-text
                               (if (and
                                 embedded-native-full-blocker-diagnostic-active
                                 (>
-                                  embedded-native-full-blocker-events
+                                  native-full-blocker-events
                                   data-if-blockers-before))
                                 "  0\n"
                                 (let
                                   [linear-blockers-before : i64
-                                    embedded-native-full-blocker-events]
+                                    native-full-blocker-events]
                                   [linear-text : String
-                                    (embedded-native-linear-body-code
+                                    (native-linear-body-code
                                       context
                                       params
                                       body-node)]
@@ -8518,21 +7077,21 @@
                                     (if (and
                                       embedded-native-full-blocker-diagnostic-active
                                       (>
-                                        embedded-native-full-blocker-events
+                                        native-full-blocker-events
                                         linear-blockers-before))
                                       "  0\n"
                                       ;; Computed string matches and string-eq
                                       ;; ifs at body level (the module-generator
                                       ;; dispatch shapes) share the commit final
                                       ;; with template bodies. Refs #5603.
-                                      (embedded-native-computed-expr-code
+                                      (native-computed-expr-code
                                         context
                                         params
                                         body-node
                                         "  (comptime-host-commit-result host session 0 0 0)\n"))))))))))))))))))))
 
-(define (embedded-native-full-report-append!
-  [identity : String]
+(define (native-full-report-append!
+  [identity : (& identity str)]
   [status : String]
   [capability : String])
   (:cold) : unit
@@ -8541,7 +7100,7 @@
     (str_cat.str-cat
       (string.copy
         (& (array-ref embedded-stdlib-tlci-native-report-full-reasons 0)))
-      identity
+      (string.copy identity)
       "\t"
       status
       "\t"
@@ -8551,60 +7110,53 @@
 ;; Revisit the shell, then union in the emitting pass's scalar reason. The union
 ;; makes the full report a strict superset of the stable default even if a
 ;; recovery placeholder takes a slightly different diagnostic-only branch.
-(define (embedded-native-full-blocker-diagnose!
+(define (native-full-blocker-diagnose!
   [context : (& context TlciNativeSourceContext)]
-  [params : (& params compiler_ast_types.AstMacroParamList)]
+  [params : (& params ast.AstMacroParamList)]
   [body-node : i64])
   (:cold) : unit
   (let
     [first-reason : String
-      (string.copy (& (array-ref embedded-native-fallback-reason 0)))]
-    (embedded-native-locals-reset!)
-    (embedded-native-full-blocker-reset!)
+      (string.copy (& (array-ref native-fallback-reason 0)))]
+    (native-locals-reset!)
+    (native-full-blocker-reset!)
     (set! embedded-native-full-blocker-diagnostic-active true)
     (let
-      [_ignored : String (embedded-native-body-code context params body-node)]
+      [_ignored : String (native-body-code context params body-node)]
       (when
         (> (string.string-length first-reason) 0)
-        (embedded-native-fallback-reason-note! first-reason))
+        (native-fallback-reason-note! first-reason))
       (set! embedded-native-full-blocker-diagnostic-active false))))
 
-(define (embedded-native-full-blocker-render! [identity : String])
+(define (native-full-blocker-render! [identity : String])
   (:cold) : unit
-  (if (= embedded-native-full-blocker-len 0)
-    (embedded-native-full-report-append!
-      (owned_view.compiler-owned-shared-view identity)
-      "blocked"
-      "unreported")
-    (for [blocker-index (iterator.range 0 embedded-native-full-blocker-len)]
-      (embedded-native-full-report-append!
-        (owned_view.compiler-owned-shared-view identity)
+  (if (= native-full-blocker-len 0)
+    (native-full-report-append! (& identity) "blocked" "unreported")
+    (for [blocker-index (iterator.range 0 native-full-blocker-len)]
+      (native-full-report-append!
+        (& identity)
         "blocked"
-        (string.copy
-          (& (array-ref embedded-native-full-blockers blocker-index))))))
+        (string.copy (& (array-ref native-full-blockers blocker-index))))))
   (when
-    embedded-native-full-blocker-overflow
-    (embedded-native-full-report-append!
-      (owned_view.compiler-owned-shared-view identity)
+    native-full-blocker-overflow
+    (native-full-report-append!
+      (& identity)
       "blocked"
       "diagnostic-capacity-exceeded"))
-  (for [walked-index (iterator.range 0 embedded-native-full-walked-len)]
+  (for [walked-index (iterator.range 0 native-full-walked-len)]
     (let
       [capability : String
-        (string.copy (& (array-ref embedded-native-full-walked walked-index)))]
+        (string.copy (& (array-ref native-full-walked walked-index)))]
       (when
         (not
-          (embedded-native-full-string-set-contains?
-            (& embedded-native-full-blockers)
-            embedded-native-full-blocker-len
+          (native-full-string-set-contains?
+            (& native-full-blockers)
+            native-full-blocker-len
             capability))
-        (embedded-native-full-report-append!
-          (owned_view.compiler-owned-shared-view identity)
-          "walked"
-          capability))))
+        (native-full-report-append! (& identity) "walked" capability))))
   (when
-    embedded-native-full-walked-overflow
-    (embedded-native-full-report-append!
+    native-full-walked-overflow
+    (native-full-report-append!
       identity
       "walked"
       "diagnostic-capacity-exceeded")))
@@ -8612,7 +7164,7 @@
 ;; The extern text of every host callback the generated entries may call, one
 ;; declaration per `tlci_core.tlci-host-callback-table` row, assembled once at
 ;; compile time.
-(defmacro (embedded-native-host-extern-text [rows : Expr ...]) : String
+(defmacro (native-host-extern-text [rows : Expr ...]) : String
   (let
     [prefix-length : i64
       (string.string-length "compiler-comptime-host-callback-")]
@@ -8639,15 +7191,13 @@
                       " (:symbol \"_tl_comptime_host_"
                       name)
                     "\") : (CFunc non-null (-> i64 i64 i64 i64 i64 i64)))\n")))))]
-        [_
-          (comptime-error
-            "embedded-native-host-extern-text: rows must be bare names")])
+        [_ (comptime-error "native-host-extern-text: rows must be bare names")])
       (set! index (+ index 1)))
     (comptime.expr-string text)))
 
 (define (embedded-native-host-externs)
   (:cold) : String
-  (tlci_core.tlci-host-callback-table embedded-native-host-extern-text))
+  (tlci_core.tlci-host-callback-table native-host-extern-text))
 
 ;; Full source for the native package: the host extern plus one entry function
 ;; per identity in catalog order. Append fragments without copying completed
@@ -8680,16 +7230,12 @@
         [body-text : String
           (if (>= slot 0)
             (begin
-              (embedded-native-locals-reset!)
-              (embedded-native-fallback-reason-reset!)
-              (embedded-native-body-code
+              (native-locals-reset!)
+              (set! (array-ref native-fallback-reason 0) "")
+              (native-body-code
                 context
                 (& (__tl-project-field (array-ref captures.slots slot) params))
-                (__tl-project-field
-                  (owned_view.compiler-owned-array-element-shared-view
-                    captures.slots
-                    slot)
-                  body)))
+                (__tl-project-field (array-ref captures.slots slot) body)))
             "")]
         (source_buf.byte-buf-builder-append-string
           (&mut out)
@@ -8712,26 +7258,21 @@
                 "\t"
                 (if (=
                   (string.string-length
-                    (& (array-ref embedded-native-fallback-reason 0)))
+                    (& (array-ref native-fallback-reason 0)))
                   0)
                   "unreported"
-                  (string.copy
-                    (& (array-ref embedded-native-fallback-reason 0))))
+                  (string.copy (& (array-ref native-fallback-reason 0))))
                 "\n"))
             (when
               embedded-native-full-blocker-report-enabled
               (if (>= slot 0)
-                (embedded-native-full-blocker-diagnose!
+                (native-full-blocker-diagnose!
                   context
                   (&
                     (__tl-project-field (array-ref captures.slots slot) params))
-                  (__tl-project-field
-                    (owned_view.compiler-owned-array-element-shared-view
-                      captures.slots
-                      slot)
-                    body))
-                (embedded-native-full-blocker-reset!))
-              (embedded-native-full-blocker-render!
+                  (__tl-project-field (array-ref captures.slots slot) body))
+                (native-full-blocker-reset!))
+              (native-full-blocker-render!
                 (string.copy (& (array-ref names index)))))
             (source_buf.byte-buf-builder-append-string
               (&mut out)
@@ -8743,13 +7284,13 @@
             [arm-sites : i64
               (embedded-native-count-occurrences
                 body-text
-                (string.copy (& embedded-native-interpreted-arm-marker)))]
+                (string.copy (& native-interpreted-arm-marker)))]
             (+= native-count 1)
             (+= interpreted-arms arm-sites)
             (when (> arm-sites 0) (+= partial-count 1))
             (source_buf.byte-buf-builder-append-string
               (&mut out)
-              (embedded-native-fuel-open))
+              "  (let [q99 : i64 (comptime-host-fuel-check host session 0 0 0)] (if (not (= q99 0)) q99\n")
             (source_buf.byte-buf-builder-append-string (&mut out) body-text)
             (source_buf.byte-buf-builder-append-string (&mut out) ")))\n")))))
     (set! (array-ref embedded-stdlib-tlci-native-report-count 0) native-count)
@@ -8798,21 +7339,19 @@
   [names : (__tl_dyn-array String)]
   [captures : (& captures TlciNativeMacroCaptures)])
   (:cold) : ResultProducerBytes
-  (embedded-native-emit-package-source
-    metadata-text
-    build-hash
-    windows-target
-    rodata
-    (owned_view.compiler-owned-shared-view names)
-    (embedded-native-source context names captures)))
+  (let
+    [source : String (embedded-native-source context (& names) captures)]
+    (embedded-native-emit-package-source
+      metadata-text
+      build-hash
+      windows-target
+      rodata
+      names
+      source)))
 
 ;; Opt 1 propagates constants and drops temporary copies in the generated
 ;; host calls, reducing the bytes expanded and hashed on the native route.
-(define (embedded-native-opt-level)
-  (:cold) : i64
-  1)
-
-(define (embedded-native-lower-source
+(define (native-lower-source
   [source : String]
   [target : be_state.CompilerBackendTarget])
   (:cold) : compiler_lower.ResultCompilerLower
@@ -8835,7 +7374,7 @@
         (match (compiler_optimize.optimize-program-with-spans-and-level
           (& program)
           spans
-          (embedded-native-opt-level))
+          1)
           [(Program optimized optimized-spans)
             (compiler_lower.compiler-lower-arena-state-release-ir!
               (& (compiler_lower.compiler-lower-state-arenas lower-state)))
@@ -8853,7 +7392,7 @@
       (if windows-target
         (Windows)
         (Linux))]
-    (match (embedded-native-lower-source source target)
+    (match (native-lower-source source target)
       [(ResultCompilerLower.Err diag)
         (Err
           (str_cat.str-cat
@@ -8867,7 +7406,7 @@
           [emitted
             (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
               backend-state
-              (compiler_ast_types.ast-node-pool-reader-type-segment-bases)
+              (ast.ast-node-pool-reader-type-segment-bases)
               program
               target
               (Scalar)

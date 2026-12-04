@@ -822,7 +822,7 @@
     (set! (array-ref ops 3) (op-line "expr-span" "3 4 -5"))
     (set! (array-ref ops 4) (op-line "expr-list-empty" "0 0 0"))
     (let
-      [text : String (producer.embedded-native-ops-open-text ops 5)]
+      [text : String (producer.embedded-native-ops-open-text-range (& ops) 0 5)]
       (test.assert-i64-eq
         (open-parens (& text))
         10
@@ -884,7 +884,7 @@
     (set! (array-ref ops 1) (op-line "local-get" "k1 0 0"))
     (set! (array-ref ops 2) (op-line "expr-list-empty" "0 0 0"))
     (let
-      [text : String (producer.embedded-native-ops-open-text ops 3)]
+      [text : String (producer.embedded-native-ops-open-text-range (& ops) 0 3)]
       (test.assert-i64-eq (open-parens (& text)) 6 "three pairs")
       (test.assert-i64-eq
         (occurrences (& text) "comptime-host-run-ops")
@@ -908,7 +908,8 @@
         (array-ref ops index)
         (op-line (str_cat.str-cat "op-" (string.int->string index)) "0 0 0")))
     (let
-      [text : String (producer.embedded-native-ops-open-text ops count)]
+      [text : String
+        (producer.embedded-native-ops-open-text-range (& ops) 0 count)]
       (test.assert-i64-eq
         (open-parens (& text))
         (* 2 count)

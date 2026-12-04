@@ -520,6 +520,47 @@
               (with-field-storage! (ptr-cast base : (MutPtr u64)) action))
             (secret.SecretOk)])])))
 
+;: Like with-secret-field!, with four additional disjoint tight operands.
+;: The callback borrows the handle array. Its codecs occupy bytes 0..95.
+(unsafe
+  (define (with-secret-field-quad!
+    [owner : (&mut secret.SecretBytes)]
+    [action
+      : (->
+        FieldWorkspace
+        (& (Array Tight 4))
+        (MutPtr u8)
+        (MutPtr u8)
+        (MutPtr u8)
+        unit)]) : secret.SecretStatus
+    (match (unsafe
+      (secret.bytes-read-pointer owner 0 64))
+      [(secret.SecretReadErr error) (secret.SecretErr error)]
+      [(secret.SecretReadOk _)
+        (match (unsafe
+          (secret.bytes-write-pointer owner 0 1456))
+          [(secret.SecretWriteErr error) (secret.SecretErr error)]
+          [(secret.SecretWriteOk base)
+            (unsafe
+              (let
+                [work (ptr-offset (ptr-cast base : (MutPtr u64)) 12)]
+                [extra
+                  (array
+                    (Tight (ptr-offset work 130))
+                    (Tight (ptr-offset work 140))
+                    (Tight (ptr-offset work 150))
+                    (Tight (ptr-offset work 160)))]
+                (secret.wipe-words! (ptr-offset work 90) 80)
+                (action
+                  (FieldWorkspace work)
+                  (& extra)
+                  base
+                  (ptr-offset base 32)
+                  (ptr-offset base 64))
+                (secret.wipe-words! work 170)))
+            (scrub.tree!)
+            (secret.SecretOk)])])))
+
 ;: Public callbacks receive the same layout in an aligned stack array.
 (unsafe
   (define (with-public-field!
@@ -530,6 +571,33 @@
         (with-field-storage!
           (ptr-cast (ptr-addr-of storage) : (MutPtr u64))
           action)))))
+
+;: Public callbacks with 24 more disjoint tight operands at work words
+;: 130..369 and no codec ranges. The borrowed `context` is passed through
+;: so the callback needs no captures. No handle may outlive this call.
+(unsafe
+  (define (with-public-field-wide!
+    [context : (&mut bytes)]
+    [action
+      : (-> FieldWorkspace (& slots (Array Tight 24)) (&mut job bytes) unit)]) : unit
+    (let
+      [storage : (Array u64 382) (make-array u64 382)]
+      [base : (MutPtr u64)
+        (unsafe
+          (ptr-cast (ptr-addr-of storage) : (MutPtr u64)))]
+      [extra : (Array Tight 24) (make-array Tight 24)]
+      [i : i64 0]
+      ; Fresh zeroed storage meets every digit bound on callback entry.
+      (while (< i 24)
+        (set!
+          (array-ref extra i)
+          (unsafe
+            (Tight (ptr-offset base (+ 142 (* 10 i))))))
+        (set! i (+ i 1)))
+      (unsafe
+        (action (FieldWorkspace (ptr-offset base 12)) (& extra) context)
+        (secret.wipe-words! (ptr-offset base 12) 370))
+      (scrub.tree!))))
 
 (unsafe
   (define (left [work : FieldWorkspace]) : Tight

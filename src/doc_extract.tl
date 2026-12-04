@@ -30,7 +30,8 @@
   (DefEnum)
   (DefStruct)
   (DefMacro)
-  (GeneratedImport))
+  (GeneratedImport)
+  (ImportAlias))
 
 (defenum DocItem
   ;; `source-line` is one-based for source declarations and zero for synthetic
@@ -59,7 +60,8 @@
     [(DefEnum) 4]
     [(DefStruct) 5]
     [(DefMacro) 6]
-    [(GeneratedImport) 7]))
+    [(GeneratedImport) 7]
+    [(ImportAlias) 8]))
 
 (define (doc-kind-name [kind : DocItemKind])
   (:cold) : String
@@ -70,7 +72,8 @@
     [(DefEnum) "defenum"]
     [(DefStruct) "defstruct"]
     [(DefMacro) "defmacro"]
-    [(GeneratedImport) "generated-module-import"]))
+    [(GeneratedImport) "generated-module-import"]
+    [(ImportAlias) "import-alias"]))
 
 (define (doc-extraction-module-doc [docs : DocExtraction])
   (:cold) : String
@@ -381,6 +384,24 @@
       (doc-info-after-name (DefMacro) src (+ next 1))
       (No))))
 
+;; Publish written aliases of source imports. A bare dotted operand cannot
+;; distinguish a default module alias from an imported item without resolution.
+(define (doc-info-after-import [src : (& src str)] [idx : i64])
+  (:cold) : DocMaybeDeclInfo
+  (let
+    [n : i64 (string.string-length src)]
+    [operand : i64 (doc-decl-next-token src idx n)]
+    (when (not (doc-decl-symbol-start? src operand n)) (return No))
+    (let
+      [as-start : i64
+        (doc-decl-next-token src (doc-decl-symbol-end src operand n) n)]
+      [as-end : i64 (doc-decl-symbol-end src as-start n)]
+      (if (and
+        (= as-end (+ as-start 2))
+        (string.is-string-prefix-at src "as" as-start))
+        (doc-info-after-name ImportAlias src as-end)
+        No))))
+
 (define (doc-decl-info-at-list [src : (& src str)] [open-idx : i64])
   (:cold) : DocMaybeDeclInfo
   (let
@@ -407,6 +428,7 @@
                 (doc-info-after-name (DefStruct) src after-head)]
               [(string.eq head "defmacro")
                 (doc-info-after-defmacro src after-head)]
+              [(string.eq head "import") (doc-info-after-import src after-head)]
               [else (No)]))
           (No)))
       (No))))
@@ -611,7 +633,7 @@
     [(Item kind _ _ signature _)
       (match kind
         [(Extern) (string.copy signature)]
-        [(GeneratedImport) (string.copy signature)]
+        [(or (GeneratedImport) (ImportAlias)) (string.copy signature)]
         [_
           (str_cat.str-cat
             (string.substring
@@ -622,13 +644,77 @@
 
 (define (doc-source-line-at [src : (& src str)] [offset : i64])
   (:cold) : i64
+  (+ 1 (doc-newlines-between src 0 offset)))
+
+(define (doc-newlines-between [src : (& src str)] [start : i64] [end : i64])
+  (:cold) : i64
   (let
-    [line : i64 1]
-    (for [i (iterator.range 0 offset)]
-      (if (= (string.string-ref src i) '\n')
-        (+= line 1)
-        unit))
-    line))
+    [count : i64 0]
+    (for [i (iterator.range start end)]
+      (when (= (string.string-ref src i) '\n') (+= count 1)))
+    count))
+
+(defstruct DocPublicMember
+  (name String)
+  (source-line i64))
+
+;; Scan the original form for source coordinates and reuse the opacity rules
+;; used to render the public signature. Nested forms are skipped in one step.
+(define (doc-item-public-members [item : (& item DocItem)])
+  (:cold) : (__tl_dyn-array DocPublicMember)
+  (let
+    [members : (__tl_dyn-array DocPublicMember)
+      (__tl_make-array DocPublicMember 0)]
+    (match item
+      [(Item kind _ _ signature line)
+        (let
+          [struct? : bool
+            (match kind
+              [(DefStruct) true]
+              [(DefEnum) false]
+              [_ (return members)])]
+          (when (<= line 0) (return members))
+          (let
+            [n : i64 (string.string-length signature)]
+            [cursor : i64 (doc-search-signature-end signature kind)]
+            [member-line : i64
+              (+ line (doc-newlines-between signature 0 cursor))]
+            [start : i64 (doc-decl-next-token signature cursor n)]
+            (while (doc-list-start? signature start n)
+              (let
+                [end : i64 (doc-scan-form-end signature start n)]
+                [name : i64 (doc-decl-next-token signature (+ start 1) end)]
+                (when
+                  (doc-opaque-form? signature start end)
+                  (return (__tl_make-array DocPublicMember 0)))
+                (when
+                  (and
+                    (doc-decl-symbol-start? signature name end)
+                    (not (and struct? (doc-field-opaque? signature start end))))
+                  (+= member-line (doc-newlines-between signature cursor name))
+                  (set! cursor name)
+                  (__tl_array-push!
+                    members
+                    (DocPublicMember
+                      (string.substring
+                        signature
+                        name
+                        (- (doc-decl-symbol-end signature name end) name))
+                      member-line)))
+                (set! start (doc-decl-next-token signature end n))))))])
+    members))
+
+;; A repeated written alias publishes the first documented source occurrence.
+(define (doc-seen-import-alias?
+  [items : (& items (__tl_dyn-array DocItem))]
+  [alias : (& str)])
+  (:cold) : bool
+  (for [item items]
+    (match item
+      [(Item (ImportAlias) name _ _ _)
+        (when (string.eq name alias) (return true))]
+      [_ unit]))
+  false)
 
 (define (doc-extract-source [src : String])
   (:cold) : DocExtraction
@@ -697,15 +783,20 @@
                   (if pending-has
                     (match (doc-decl-info signature)
                       [(DocDeclInfo kind name)
-                        (__tl_array-push!
-                          items
-                          (Item
-                            kind
-                            name
-                            (unsafe
-                              (ptr-read (ptr-addr-of pending-doc)))
-                            signature
-                            (doc-source-line-at src line-start)))]
+                        (unless
+                          (match kind
+                            [(ImportAlias)
+                              (doc-seen-import-alias? (& items) name)]
+                            [_ false])
+                          (__tl_array-push!
+                            items
+                            (Item
+                              kind
+                              name
+                              (unsafe
+                                (ptr-read (ptr-addr-of pending-doc)))
+                              signature
+                              (doc-source-line-at src line-start))))]
                       [(No) unit])
                     unit)
                   (set! pending-doc "")

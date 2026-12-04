@@ -142,6 +142,7 @@
 ;: The coordinator owns the parent mapping; the issued process owns its own
 ;: section reference until native finalization.
 (defstruct ParentChannel
+  (:must-use)
   (:cleanup cleanup-parent-channel)
   (section i64 (:opaque) (:cleanup close-parent-section))
   (address i64 (:opaque) (:cleanup unmap-parent-view))
@@ -226,6 +227,7 @@
 
 ;: Decoded completion state read from a reaped child's harness result channel.
 (defenum Completion
+  (:must-use)
   (Complete String bool)
   (LegacyComplete (__tl_dyn-array LegacyCaseResult))
   (LegacyIncomplete i64 (__tl_dyn-array LegacyCaseResult))

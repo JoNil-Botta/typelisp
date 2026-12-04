@@ -55,6 +55,7 @@
 
 ;: Recoverable bounded draw result.
 (defenum RandomBoundedResult
+  (:must-use)
   (OkRandomBounded RandomState i64)
   (ErrRandomBounded String))
 
@@ -64,6 +65,7 @@
 
 ;: Result of reading OS entropy for a seed.
 (defenum ResultSystemSeed
+  (:must-use)
   (OkSystemSeed i64)
   (ErrSystemSeed RandomSystemSeedError))
 
@@ -115,11 +117,13 @@
 
 ;: Recoverable weighted-index result.
 (defenum RandomWeightedIndexResult
+  (:must-use)
   (OkRandomWeightedIndex RandomState i64)
   (ErrRandomWeightedIndex String))
 
 ;: Internal recoverable total for weight validation.
 (defenum RandomWeightTotalResult
+  (:must-use)
   (OkRandomWeightTotal i64)
   (ErrRandomWeightTotal String))
 

@@ -140,6 +140,7 @@
 ;: native authority; a structural clone receives a different identity and no
 ;: authority. The field cleanup consumes still-live children.
 (defstruct ProcessRuntimeChild
+  (:must-use)
   (:cleanup cleanup-process-runtime-child)
   (authority (Box i64) (:cleanup process-runtime-child-authority-cleanup)))
 
@@ -152,11 +153,13 @@
 
 ;: Private runtime captured-output result.
 (defenum ResultProcessRuntimeOutput
+  (:must-use)
   (OkProcessRuntimeOutput ProcessRuntimeOutput)
   (ErrProcessRuntimeOutput ProcessRuntimeError))
 
 ;: Native observation keeps the process identity claimed and waitable.
 (defenum ProcessRuntimeChildObservation
+  (:must-use)
   (ProcessRuntimeChildExited)
   (ProcessRuntimeChildRunning)
   (ProcessRuntimeChildObservationFailed String bool))
@@ -164,17 +167,20 @@
 ;: Runtime bounded-wait outcome. Recoverable failures leave the authority in
 ;: place. Terminal reap or loss of wait authority retires it.
 (defenum ResultProcessRuntimeWaitFor
+  (:must-use)
   (ProcessRuntimeWaitFinished ResultProcessRuntimeOutput)
   (ProcessRuntimeWaitTimedOut))
 
 ;: Private runtime async-start result.
 (defenum ResultProcessRuntimeChild
+  (:must-use)
   (:cleanup cleanup-result-process-runtime-child)
   (OkProcessRuntimeChild ProcessRuntimeChild (:owned))
   (ErrProcessRuntimeChild ProcessRuntimeError))
 
 ;: Single-pass destructured captured-output result for imported callers.
 (defstruct ProcessRuntimeOutputInfo
+  (:must-use)
   (ok bool)
   (kind i64)
   (status i64)
@@ -185,6 +191,7 @@
 ;: Single-pass destructured child result for imported callers. Error rows carry
 ;: an unregistered dummy authority so no native handle ever crosses modules.
 (defstruct ProcessRuntimeChildInfo
+  (:must-use)
   (ok bool)
   (kind i64)
   (authority (Box i64))
@@ -192,6 +199,7 @@
 
 ;: Native child resources claimed exactly once from the private registry.
 (defstruct ProcessRuntimeChildClaim
+  (:must-use)
   (ok bool)
   (pid i64)
   (stdout-handle i64)
@@ -206,6 +214,7 @@
 ;: Settlement owns auxiliary native resources. Success leaves only the two
 ;: captures open. A finished failure has already released those as well.
 (defenum ProcessRuntimeContainedSettlement
+  (:must-use)
   (ProcessRuntimeContainedSettled i64)
   (ProcessRuntimeContainedSettlementFailed ProcessRuntimeError bool)
   (ProcessRuntimeContainedProtectionFailed
@@ -215,12 +224,14 @@
 
 ;: Internal result of reserving capacity before any native spawn operation.
 (defenum ProcessRuntimeChildReservation
+  (:must-use)
   (:cleanup cleanup-process-runtime-child-reservation)
   (ProcessRuntimeChildReserved ProcessRuntimeChild (:owned))
   (ProcessRuntimeChildRegistryExhausted))
 
 ;: Move-preserving snapshot of a boxed authority's private identity.
 (defstruct ProcessRuntimeChildAuthorityIdentity
+  (:must-use)
   (authority (Box i64))
   (address i64)
   (token i64))
@@ -1505,6 +1516,7 @@
 ;; ---------------------------------------------------------------------------
 ;: Captured spawn state assembled before `fork` so the child does no allocation.
 (defstruct ProcessLinuxSpawn
+  (:must-use)
   (exec-addr i64)
   (argv-addr i64)
   (envp-addr i64)
@@ -1526,6 +1538,7 @@
 ;: It omits capture descriptors while retaining the stdin and exec-failure
 ;: plumbing needed by the regular Linux process path.
 (defstruct ProcessLinuxInheritedSpawn
+  (:must-use)
   (exec-addr i64)
   (argv-addr i64)
   (envp-addr i64)
@@ -1544,17 +1557,20 @@
 
 ;: Exact parent-side interpretation of the close-on-exec status channel.
 (defenum ProcessLinuxExecStatus
+  (:must-use)
   (ProcessLinuxExecSucceeded)
   (ProcessLinuxExecChildFailed i64)
   (ProcessLinuxExecChannelFailed i64))
 
 ;: Exec-channel interpretation plus the independent one-shot close outcome.
 (defstruct ProcessLinuxExecOutcome
+  (:must-use)
   (status ProcessLinuxExecStatus)
   (close-result i64))
 
 ;: Typed result of reading one seekable captured stream.
 (defenum ProcessLinuxCaptureResult
+  (:must-use)
   (ProcessLinuxCaptureOk byte_buf.ByteBuf)
   (ProcessLinuxCaptureFailed i64))
 
@@ -1585,6 +1601,7 @@
 (cfg
   windows
   (defenum ProcessWindowsCaptureProtection
+    (:must-use)
     (CaptureProtected)
     (CaptureProtectionFailed ProcessCaptureStream ProcessCaptureError)))
 
@@ -1595,11 +1612,13 @@
 
 ;: Independent size samples or a native observation failure for one stream.
 (defenum ProcessCaptureSizesResult
+  (:must-use)
   (CaptureSizesOk ProcessCaptureSizes)
   (CaptureSizeFailed ProcessCaptureStream i64))
 
 ;: The owned snapshot or the reason it could not be produced.
 (defenum ProcessCapturePrefixResult
+  (:must-use)
   (CapturePrefixOk ProcessCapturePrefix)
   (CapturePrefixFailed ProcessCaptureError))
 
@@ -1610,6 +1629,7 @@
 
 ;: A complete bounded readback or the typed failure of one stream.
 (defenum ProcessCapturePrefixesResult
+  (:must-use)
   (CapturePrefixesOk ProcessCapturePrefixes)
   (CaptureStreamReadFailed ProcessCaptureStream ProcessCaptureError))
 
@@ -1627,11 +1647,13 @@
 
 ;: A matching issued child's size sample or the reason it could not be read.
 (defenum ProcessRuntimeCaptureSizesResult
+  (:must-use)
   (ProcessRuntimeCaptureSizesReady ProcessCaptureSizes)
   (ProcessRuntimeCaptureSizesErr ProcessRuntimeCaptureFailure))
 
 ;: Bounded wait outcome. A timeout leaves the runtime authority live.
 (defenum ProcessRuntimeCaptureWaitResult
+  (:must-use)
   (ProcessRuntimeCaptureReady ProcessRuntimeCapturedOutput)
   (ProcessRuntimeCaptureOutputLimit ProcessRuntimeCapturedOutput)
   (ProcessRuntimeCaptureTimeout)
@@ -1639,11 +1661,13 @@
 
 ;: Result of closing the native captures after bounded readback.
 (defenum ProcessRuntimeCaptureCloseStatus
+  (:must-use)
   (ProcessRuntimeCapturesClosed)
   (ProcessRuntimeCaptureCloseFailed ProcessRuntimeError))
 
 ;: Completion of the exact read into already allocated storage.
 (defenum ProcessCaptureReadStatus
+  (:must-use)
   (CaptureReadComplete)
   (CaptureReadIncomplete ProcessCaptureError))
 
@@ -1729,6 +1753,7 @@
 ;: syscall results stay private and no acquired descriptor or child identity is
 ;: retained in diagnostics.
 (defstruct ProcessLinuxFailure
+  (:must-use)
   (primary-operation i64)
   (primary-result i64)
   (secondary-operation i64)
@@ -5231,6 +5256,7 @@
 
 ;: Linux wait result and the status word, if the kernel supplied one.
 (defstruct ProcessLinuxChildWait
+  (:must-use)
   (result i64)
   (status i32))
 
@@ -8842,6 +8868,7 @@
 ;: claim happens before any OS operation, so fabricated or duplicate values are
 ;: harmless and an issued child is reaped at most once.
 (define (process-runtime-child-authority-cleanup [authority : (Box i64)]) : unit
+  ;; lint-allow: unused-must-use-value -- implicit cleanup reaps the child without a caller to receive its result.
   (unsafe
     (cfg
       windows

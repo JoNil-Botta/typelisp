@@ -172,5 +172,5 @@ words before calling it, then volatile-wipes all 170 work words and scrubs the
 retired stack. Only the handles have public stack storage. Their digits remain
 in the borrowed secret owner. The Ed25519 signer uses `with-secret-field-wide!` in the same way. Its
 adapter shape is pinned in `tests/codegen/asm-shape.d/ed25519-sign.cases`,
-but its callback frames are not yet included in a depth check against the
-scrubber.
+and `tests/public-tools/ed25519-flow.sh` bounds its callback frames, and the
+signer's other retired trees, against the scrubber.

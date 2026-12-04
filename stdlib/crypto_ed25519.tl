@@ -1026,7 +1026,8 @@
 
 ;: SHA-512(first || second || message) mod L into the payload at `dst`.
 ;: `first` is 32 bytes of secret or unpublished storage, `second` 32 public
-;: bytes or null for none. The state is wiped on every outcome.
+;: bytes or null for none. The state is wiped on every outcome, and the
+;: retired SHA-512 and reduction frames are scrubbed before returning.
 (unsafe
   (define (hash-scalar!
     [payload : (MutPtr u8)]
@@ -1049,27 +1050,30 @@
               (sha.update-from-pointer! (&mut state) second extra))
               [(Sha512UpdateErr error) (sha.Sha512UpdateErr error)]
               [(Sha512UpdateOk) (sha.update! (&mut state) message)])])]
-      (match status
-        [(Sha512UpdateErr error)
-          (sha.wipe-state! (&mut state))
-          (sha.Sha512UpdateErr error)]
-        [(Sha512UpdateOk)
-          (match (unsafe
-            (sha.consume-finalize-into!
-              (&mut state)
-              (ptr-offset payload (digest-offset))
-              64))
-            [(Sha512FinalizeIntoErr error) (sha.Sha512UpdateErr error)]
-            [(Sha512FinalizeIntoOk)
-              (unsafe
-                (scalar-reduce-wide!
-                  (ptr-offset payload dst)
-                  (ptr-cast (ptr-offset payload (digest-offset)) : (Ptr u8))
-                  (ptr-cast (ptr-offset payload (work-offset)) : (MutPtr u64))))
-              (sha.Sha512UpdateOk)])]))))
+      [result : sha.Sha512UpdateResult
+        (match status
+          [(Sha512UpdateErr error)
+            (sha.wipe-state! (&mut state))
+            (sha.Sha512UpdateErr error)]
+          [(Sha512UpdateOk)
+            (match (unsafe
+              (sha.consume-finalize-into!
+                (&mut state)
+                (ptr-offset payload (digest-offset))
+                64))
+              [(Sha512FinalizeIntoErr error) (sha.Sha512UpdateErr error)]
+              [(Sha512FinalizeIntoOk)
+                (unsafe
+                  (scalar-reduce-wide!
+                    (ptr-offset payload dst)
+                    (ptr-cast (ptr-offset payload (digest-offset)) : (Ptr u8))
+                    (ptr-cast (ptr-offset payload (work-offset)) : (MutPtr u64))))
+                (sha.Sha512UpdateOk)])])]
+      (scrub.tree!)
+      result)))
 
-;: Encoding of [n]B for the 32 secret bytes at `scalar`, through the
-;: scratch owner whose payload starts at `payload`.
+;: Encoding of [n]B for the 32 secret bytes already at the payload's scalar
+;: offset, through the scratch owner whose payload starts at `payload`.
 (defenum PointResult
   (PointOk (Array u8 32))
   (PointErr secret.SecretError))
@@ -1077,10 +1081,7 @@
 (unsafe
   (define (fixed-base!
     [scratch : (&mut secret.SecretBytes)]
-    [payload : (MutPtr u8)]
-    [scalar : (Ptr u8)]) : PointResult
-    (unsafe
-      (secret.copy-secret-range! scalar (ptr-offset payload (scalar-offset)) 32))
+    [payload : (MutPtr u8)]) : PointResult
     (match (unsafe
       (fe.with-secret-field-wide!
         scratch
@@ -1103,74 +1104,83 @@
 
 ;: Hash the 32 seed bytes at `seed` once, clamp the lower half as s, keep
 ;: the upper half as the prefix and derive A = [s]B. The expanded key moves
-;: into the signer; every failure wipes it.
+;: into the signer; every failure wipes it. The retired SHA-512 and
+;: fixed-base frames are scrubbed before returning.
 (unsafe
   (define (expand-seed [seed : (Ptr u8)]) : Ed25519SignerResult
     (let
       [expanded : secret.SecretFixed (secret.fixed-zero (secret.Secret64))]
-      (match (unsafe
-        (secret.fixed-write-pointer (&mut expanded) 0 64))
-        [(SecretWriteErr error)
-          (secret.close-fixed expanded)
-          (Ed25519SignerErr (Ed25519SignerStorage error))]
-        [(SecretWriteOk key)
-          (let
-            [state : sha.Sha512State (sha.new)]
-            [hashed : sha.Sha512FinalizeIntoResult
-              (match (unsafe
-                (sha.update-from-pointer! (&mut state) seed 32))
-                [(Sha512UpdateErr error)
-                  (sha.wipe-state! (&mut state))
-                  (sha.Sha512FinalizeIntoErr error)]
-                [(Sha512UpdateOk)
+      [result : Ed25519SignerResult
+        (match (unsafe
+          (secret.fixed-write-pointer (&mut expanded) 0 64))
+          [(SecretWriteErr error)
+            (secret.close-fixed expanded)
+            (Ed25519SignerErr (Ed25519SignerStorage error))]
+          [(SecretWriteOk key)
+            (let
+              [state : sha.Sha512State (sha.new)]
+              [hashed : sha.Sha512FinalizeIntoResult
+                (match (unsafe
+                  (sha.update-from-pointer! (&mut state) seed 32))
+                  [(Sha512UpdateErr error)
+                    (sha.wipe-state! (&mut state))
+                    (sha.Sha512FinalizeIntoErr error)]
+                  [(Sha512UpdateOk)
+                    (unsafe
+                      (sha.consume-finalize-into! (&mut state) key 64))])]
+              (match hashed
+                [(Sha512FinalizeIntoErr error)
+                  (secret.close-fixed expanded)
+                  (Ed25519SignerErr (Ed25519SignerHash error))]
+                [(Sha512FinalizeIntoOk)
                   (unsafe
-                    (sha.consume-finalize-into! (&mut state) key 64))])]
-            (match hashed
-              [(Sha512FinalizeIntoErr error)
-                (secret.close-fixed expanded)
-                (Ed25519SignerErr (Ed25519SignerHash error))]
-              [(Sha512FinalizeIntoOk)
-                (unsafe
-                  (ptr-write! key (bit-and (ptr-read key) (cast 248 : u8)))
-                  (let
-                    [high (ptr-offset key 31)]
-                    (ptr-write!
-                      high
-                      (bit-or
-                        (bit-and (ptr-read high) (cast 127 : u8))
-                        (cast 64 : u8)))))
-                (match (scratch-new)
-                  [(SecretBytesErr error)
-                    (secret.close-fixed expanded)
-                    (Ed25519SignerErr (Ed25519SignerStorage error))]
-                  [(SecretBytesOk owned)
+                    (ptr-write! key (bit-and (ptr-read key) (cast 248 : u8)))
                     (let
-                      [derived : PointResult
-                        (with
-                          ([scratch owned secret.close-bytes])
-                          (match (unsafe
-                            (secret.bytes-write-pointer
-                              (&mut scratch)
-                              0
-                              (scratch-bytes)))
-                            [(SecretWriteErr error) (PointErr error)]
-                            [(SecretWriteOk base)
-                              (unsafe
-                                (fixed-base!
-                                  (&mut scratch)
-                                  (ptr-offset base (fe.secret-wide-bytes))
-                                  (ptr-cast key : (Ptr u8))))]))]
-                      (match derived
-                        [(PointErr error)
-                          (secret.close-fixed expanded)
-                          (Ed25519SignerErr (Ed25519SignerStorage error))]
-                        [(PointOk public)
-                          (match (unsafe
-                            (secret.transfer-fixed expanded (secret.Secret64)))
-                            [(SecretNominalErr error)
-                              (Ed25519SignerErr (Ed25519SignerStorage error))]
-                            [(SecretNominalOk nominal)
-                              (Ed25519SignerOk (Ed25519Signer nominal public))])]))])]))]))))
+                      [high (ptr-offset key 31)]
+                      (ptr-write!
+                        high
+                        (bit-or
+                          (bit-and (ptr-read high) (cast 127 : u8))
+                          (cast 64 : u8)))))
+                  (match (scratch-new)
+                    [(SecretBytesErr error)
+                      (secret.close-fixed expanded)
+                      (Ed25519SignerErr (Ed25519SignerStorage error))]
+                    [(SecretBytesOk owned)
+                      (let
+                        [derived : PointResult
+                          (with
+                            ([scratch owned secret.close-bytes])
+                            (match (unsafe
+                              (secret.bytes-write-pointer
+                                (&mut scratch)
+                                0
+                                (scratch-bytes)))
+                              [(SecretWriteErr error) (PointErr error)]
+                              [(SecretWriteOk base)
+                                (let
+                                  [payload
+                                    (unsafe
+                                      (ptr-offset base (fe.secret-wide-bytes)))]
+                                  (unsafe
+                                    (secret.copy-secret-range!
+                                      (ptr-cast key : (Ptr u8))
+                                      (ptr-offset payload (scalar-offset))
+                                      32)
+                                    (fixed-base! (&mut scratch) payload)))]))]
+                        (match derived
+                          [(PointErr error)
+                            (secret.close-fixed expanded)
+                            (Ed25519SignerErr (Ed25519SignerStorage error))]
+                          [(PointOk public)
+                            (match (unsafe
+                              (secret.transfer-fixed expanded (secret.Secret64)))
+                              [(SecretNominalErr error)
+                                (Ed25519SignerErr (Ed25519SignerStorage error))]
+                              [(SecretNominalOk nominal)
+                                (Ed25519SignerOk (Ed25519Signer nominal public))])]))])]))])]
+      (scrub.tree!)
+      result)))
 
 ;: Construct a signer by consuming an exact 32-byte seed. The seed owner is
 ;: wiped and closed on every outcome; no copy of it is retained.
@@ -1305,13 +1315,9 @@
                   [(Sha512UpdateErr error)
                     (Ed25519SignErr (Ed25519SignHash error))]
                   [(Sha512UpdateOk)
+                    ; r is already at the scalar offset.
                     (match (unsafe
-                      (fixed-base!
-                        (&mut scratch)
-                        payload
-                        (ptr-cast
-                          (ptr-offset payload (scalar-offset))
-                          : (Ptr u8))))
+                      (fixed-base! (&mut scratch) payload))
                       [(PointErr error)
                         (Ed25519SignErr (Ed25519SignStorage error))]
                       [(PointOk _)

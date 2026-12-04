@@ -5,3 +5,4 @@ tests/integration/manifest.d/ed25519-sign.manifest	stage2-native-integration-cor
 tests/safety/ed25519_signer_*.tl	stage2-safety-corpus	@corpus	Importer safety cases for the opaque move-only signer.
 tests/safety/manifest.d/ed25519-signer.manifest	stage2-safety-corpus	@corpus	Ed25519 signer safety inventory.
 tests/codegen/asm-shape.d/ed25519-sign.cases	stage2-regalloc-backend-asm-shape-gates	@corpus	Fixed-work rows for the secret fixed-base kernel, table select and secret wide field.
+tests/public-tools/ed25519-flow.sh	stage2-regalloc-backend-asm-shape-gates	@corpus	Depth walk bounding the retired Ed25519 signer trees against their stack scrubs on both x86-64 targets.

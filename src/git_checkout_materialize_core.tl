@@ -6,6 +6,7 @@
 (import stdlib.crypto_sha256 as sha256)
 (import stdlib.fs_rooted as rooted)
 (import stdlib.iterator)
+(import stdlib.string)
 
 (defenum Operation
   (OpenRoot)
@@ -27,8 +28,7 @@
   (Err Error))
 
 (defstruct Options
-  (flush-files bool)
-  (cancel (-> bool)))
+  (flush-files bool))
 
 ;; A native digest callback suitable for commit resolution and planning.
 (define (native-digest [format : git.GitObjectFormat]) : (-> String String)
@@ -53,6 +53,12 @@
             [_ (return "")])])
       (bytes.bytes-to-string (bytes.as-bytes (& out))))))
 
+;; The caller's `lookup` and `cancel` run inside the writer's scratch scopes.
+;; Each entry scope calls them by name outside `unsafe`, and every call that
+;; passes them on is outside `unsafe`, so the checker proves at each call of
+;; `materialize` that neither callback stores an allocation where it would
+;; outlive an arena scope. That also covers their calls from rooted
+;; operations and from the recursive walk below.
 (defenum Step
   (:must-use)
   (Ok)
@@ -62,19 +68,18 @@
   [parent : (& rooted.Directory)]
   [row : (& plan.Entry)]
   [index : i64]
-  [source : (& plan.Source)]
+  [found : plan.SourceResult]
+  [digest : (-> String String)]
+  [cancel : (-> bool)]
   [options : (& Options)]
   [executable : bool]) : Step
-  (match (plan.verify-planned-blob row source)
+  (match (plan.verify-planned-blob row found digest)
     [(Err failure) (Err (Blob index failure))]
     [(Ok content)
-      (when (options.cancel) (return (Err (Cancelled index))))
+      (when (cancel) (return (Err (Cancelled index))))
       (with
         ([file
-            (rooted.create-file
-              parent
-              (plan.entry-component row)
-              options.cancel)
+            (rooted.create-file parent (plan.entry-component row) cancel)
             rooted.drop-file])
         (let
           [status (rooted.file-status (& file))]
@@ -89,7 +94,7 @@
                 (plan.entry-blob-length row)
                 executable
                 options.flush-files
-                options.cancel)]
+                cancel)]
             (if (rooted.finished? finished)
               (Ok)
               (Err (Filesystem index (FinishFile) finished.status))))))]))
@@ -106,12 +111,13 @@
   [parent-index : i64]
   [end : i64]
   [checked : (& checked plan.Plan)]
-  [source : (& plan.Source)]
+  [lookup : (-> String i64 plan.SourceResult)]
+  [digest : (-> String String)]
+  [cancel : (-> bool)]
   [options : (& Options)]) : Step
   (let
     [index : i64 (+ parent-index 1)]
     (while (< index end)
-      (when (options.cancel) (return (Err (Cancelled index))))
       (let
         [row : (& checked plan.Entry) (plan.entry checked index)]
         (unless
@@ -119,24 +125,49 @@
           (return (Err (InvalidParent index))))
         (let
           [subtree-end (plan.entry-subtree-end row)]
+          [kind : i64
+            (match (plan.entry-kind row)
+              [(Directory) 0]
+              [(Regular) 1]
+              [(Executable) 2])]
           (try
             (with-scratch
               ;; Rooted operations allocate only in this scope. The borrowed
               ;; parent, row and callback configuration keep their owners.
-              (unsafe
-                (match (plan.entry-kind row)
-                  [(Directory)
+              ;; Only the staging calls are unchecked: rooted owners keep the
+              ;; cancel callback in their arena state, which the arena-store
+              ;; check reports as a store through that argument.
+              (cond
+                [(cancel) (Step.Err (Cancelled index))]
+                [(= kind 0)
+                  (unsafe
                     (stage-directory
                       parent
                       row
                       index
                       subtree-end
                       checked
-                      source
-                      options)]
-                  [(Regular) (stage-file parent row index source options false)]
-                  [(Executable)
-                    (stage-file parent row index source options true)]))))
+                      lookup
+                      digest
+                      cancel
+                      options))]
+                [else
+                  (let
+                    [id (plan.entry-id row)]
+                    [found
+                      (lookup
+                        (string.copy (& id.hex))
+                        (plan.entry-blob-length row))]
+                    (unsafe
+                      (stage-file
+                        parent
+                        row
+                        index
+                        found
+                        digest
+                        cancel
+                        options
+                        (= kind 2))))])))
           (set!
             index
             (if (< subtree-end 0)
@@ -161,14 +192,13 @@
   [index : i64]
   [end : i64]
   [checked : (& checked plan.Plan)]
-  [source : (& plan.Source)]
+  [lookup : (-> String i64 plan.SourceResult)]
+  [digest : (-> String String)]
+  [cancel : (-> bool)]
   [options : (& Options)]) : Step
   (with
     ([dir
-        (rooted.create-directory
-          parent
-          (plan.entry-component row)
-          options.cancel)
+        (rooted.create-directory parent (plan.entry-component row) cancel)
         rooted.drop-directory])
     (let
       [status (rooted.directory-status (& dir))]
@@ -176,16 +206,31 @@
         (rooted.ok? status.operation)
         (return (Err (Filesystem index (CreateDirectory) status))))
       (let
-        [children (stage-children (& dir) index end checked source options)]
+        [children
+          (stage-children
+            (& dir)
+            index
+            end
+            checked
+            lookup
+            digest
+            cancel
+            options)]
         (close-directory (&mut dir) index children)))))
 
-(define (stage-root
-  [path : (& str)]
+;; Open the caller's existing unique stage and borrow the plan inventory only
+;; after every operation and close succeeds. The caller owns stage cleanup.
+;; The root owner and digest live in the caller's active arena; each entry
+;; allocates in its own scratch scope.
+(define (materialize
   [checked : (& checked plan.Plan)]
-  [source : (& plan.Source)]
-  [options : (& Options)]) : Step
+  [path : (& str)]
+  [lookup : (-> String i64 plan.SourceResult)]
+  [cancel : (-> bool)]
+  [options : Options]) : (Result checked)
+  (when (cancel) (return (Err (Cancelled -1))))
   (with
-    ([dir (rooted.open-root path options.cancel) rooted.drop-directory])
+    ([dir (rooted.open-root path cancel) rooted.drop-directory])
     (let
       [status (rooted.directory-status (& dir))]
       (unless
@@ -198,28 +243,10 @@
             -1
             (plan.plan-usage checked).entries
             checked
-            source
-            options)]
-        (close-directory (&mut dir) -1 children)))))
-
-;; Open the caller's existing unique stage and borrow the plan inventory only
-;; after every operation and close succeeds. The caller owns stage cleanup.
-(define (materialize
-  [checked : (& checked plan.Plan)]
-  [path : (& str)]
-  [lookup : (-> String i64 plan.SourceResult)]
-  [options : Options]) : (Result checked)
-  (when (options.cancel) (return (Err (Cancelled -1))))
-  (try
-    (with-scratch
-      (let
-        [source
-          (plan.Source
             lookup
-            (native-digest (plan.object-format (plan.plan-root checked))))]
-        (unsafe
-          (stage-root path checked (& source) (& options))))))
-  (when
-    (options.cancel)
-    (return (Err (Cancelled (plan.plan-usage checked).entries))))
+            (native-digest (plan.object-format (plan.plan-root checked)))
+            cancel
+            (& options))]
+        (try (close-directory (&mut dir) -1 children)))))
+  (when (cancel) (return (Err (Cancelled (plan.plan-usage checked).entries))))
   (Ok (plan.inventory-bytes checked)))

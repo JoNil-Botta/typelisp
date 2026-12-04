@@ -4,7 +4,11 @@ Use [checkout preflight](git-checkout-plan.md) to resolve a verified commit
 and build its complete immutable plan. The native entry point is
 `git_checkout_materialize_core.materialize`. It takes a borrow of the plan,
 the path of an existing caller-owned unique staging directory, the bounded
-lookup callback from the planning source, and `Options(flush-files, cancel)`.
+lookup callback from the planning source, a cancellation callback, and
+`Options(flush-files)`. Both callbacks run inside the writer's scratch scopes.
+The writer calls them by name there, so the checker rejects a call that
+passes a callback that stores an allocation where it would outlive an arena
+scope, such as a global.
 
 Use `git_checkout_materialize_core.native-digest(format)` as the digest
 callback for commit resolution and planning. A bounded lookup receives a
@@ -12,8 +16,8 @@ canonical lowercase Git object ID and a ceiling in bytes. It checks the ceiling
 before copying or constructing a record. It returns an object record and its
 declared length, `Missing`, or `OverLimit`. The same lookup can read a
 verified pack store. The writer selects its own native SHA-1 or SHA-256 digest
-from the plan's format. File bytes come from a fresh `verify-planned-blob`
-call with the planned length as its ceiling. The call checks format, ID, kind,
+from the plan's format. File bytes come from a fresh lookup with the planned
+length as its ceiling, checked by `verify-planned-blob`. The call checks format, ID, kind,
 length and the Git preimage digest before the writer creates the file.
 
 The caller supplies an empty directory on a supported filesystem and controls
@@ -23,12 +27,14 @@ the exact entry component. The writer neither resolves the inventory path
 nor reopens an existing child. The planner's exclusive subtree end tells the
 writer when to close each directory. The scope of each file bounds the
 lifetime of the reverified bytes, and the number of open directories is
-bounded by the plan's depth plus the stage root.
+bounded by the plan's depth plus the stage root. The stage root owner
+allocates in the caller's active arena. Each entry allocates in its own
+scratch scope.
 
 File completion writes all promised bytes, applies regular or executable mode
 on Linux, retains executable intent in the inventory on Windows, and closes
 the file. Pass `true` for `flush-files` to request file-data flush before
-close. The option controls file flushes. Use `rooted.never-cancelled` when
+close. The option controls file flushes. Pass `rooted.never-cancelled` when
 there is no cancellation source. The writer checks for cancellation before
 opening the stage, at entry boundaries, after lookup and after closing the
 root. Rooted calls also receive the callback for cancellable native work.

@@ -37,9 +37,10 @@ Any adapter state that survives the call must live in source-owned storage.
 - `inventory-bytes` borrows the canonical v1 byte stream. Lowering a limit
   while still accepting the commit yields the same stream. The common codec
   emits the preflighted stream after the planner accounts for its exact size.
-- `verify-planned-blob` reads a file's object again. It checks the planned ID,
-  kind and length against the fresh result before returning bytes. Use this
-  inside the materializer's per-file write scope.
+- `verify-planned-blob` checks a fresh lookup of a file's object, made with
+  the planned ID and length as the ceiling. It checks the planned ID, kind,
+  length and digest before returning bytes. Use this inside the
+  materializer's per-file write scope.
 
 The traversal expands a shared tree at each path and rejects an ID repeated
 among the active ancestors. Names go through portable component admission and

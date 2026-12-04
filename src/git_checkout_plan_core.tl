@@ -285,13 +285,14 @@
   (Verified String)
   (Invalid ErrorClass))
 
-(define (check-object
+;; Check one lookup result for `id` against its kind and byte ceiling.
+(define (check-found
   [id : (& git.GitObjectId)]
   [kind : git.GitObjectKind]
-  [source : (& Source)]
+  [found : SourceResult]
   [ceiling : i64]
   [limit-error : ErrorClass]) : CheckedObject
-  (match (source.lookup (string.copy (& id.hex)) ceiling)
+  (match found
     [(Missing) (Invalid (MissingObject))]
     [(OverLimit) (Invalid limit-error)]
     [(Object record declared)
@@ -317,6 +318,19 @@
           (return (Invalid (ObjectLength))))
         (when (> actual ceiling) (return (Invalid limit-error)))
         (Verified record.content))]))
+
+(define (check-object
+  [id : (& git.GitObjectId)]
+  [kind : git.GitObjectKind]
+  [source : (& Source)]
+  [ceiling : i64]
+  [limit-error : ErrorClass]) : CheckedObject
+  (check-found
+    id
+    kind
+    (source.lookup (string.copy (& id.hex)) ceiling)
+    ceiling
+    limit-error))
 
 (define (blob-length-in-scope
   [build : (&mut Builder)]
@@ -362,21 +376,25 @@
     (unsafe
       (blob-length-in-scope build at source))))
 
-;; The materializer may call this on a fresh object inside its write scope.
+;; The materializer looks up a fresh object inside its write scope with the
+;; row's ID and planned length as the ceiling, and passes the result here.
 ;; Content is returned only after checking the original planned length and ID.
 (defenum ResultBlob
   (:must-use)
   (Ok String)
   (Err ErrorClass))
 
-(define (verify-planned-blob [row : (& Entry)] [source : (& Source)]) : ResultBlob
+(define (verify-planned-blob
+  [row : (& Entry)]
+  [found : SourceResult]
+  [digest : (-> String String)]) : ResultBlob
   (when
     (= (inventory.git-inventory-kind-tag (& row.kind)) 1)
     (return (Err (ObjectKind))))
-  (match (check-object
+  (match (check-found
     (& row.id)
     (git.Blob)
-    source
+    found
     row.blob-length
     (ObjectLength))
     [(Invalid class) (Err class)]
@@ -389,7 +407,7 @@
             (& row.id)
             (git.Blob)
             (& content)
-            source.digest)
+            digest)
           (Ok content)]
         [else (Err (ObjectIdentity))])]))
 

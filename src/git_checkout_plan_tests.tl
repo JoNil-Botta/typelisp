@@ -478,23 +478,20 @@
   [digest : (-> String String)]) : unit
   (let
     [row : (& planned plan.Entry) (plan.entry result 4)]
-    [changed : plan.Source
-      (plan.Source
-        (lambda ([_hex : String] [_limit : i64]) : plan.SourceResult
-          (Object
-            (git.GitObjectRecord
-              (fixture-id (git.Sha256) 128)
-              (git.Blob)
-              "bad!")
-            4))
-        digest)]
-    (match (plan.verify-planned-blob row source)
+    [id (plan.entry-id row)]
+    [fresh
+      (source.lookup (string.copy (& id.hex)) (plan.entry-blob-length row))]
+    [changed : plan.SourceResult
+      (Object
+        (git.GitObjectRecord (fixture-id (git.Sha256) 128) (git.Blob) "bad!")
+        4)]
+    (match (plan.verify-planned-blob row fresh digest)
       [(Ok bytes)
         (check
           (string.eq (& bytes) "run\n")
           "fresh read returned different bytes")]
       [(Err _) (io.panic "fresh read rejected")])
-    (match (plan.verify-planned-blob row (& changed))
+    (match (plan.verify-planned-blob row changed digest)
       [(Err (ObjectIdentity)) unit]
       [_ (io.panic "changed blob returned usable data")])))
 

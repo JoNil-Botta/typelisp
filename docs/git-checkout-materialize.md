@@ -92,6 +92,13 @@ the planned bytes land in the original object. No case writes outside the
 stage or changes a decoy. Linux creates a directory with `mkdirat` and then
 reopens the name under the full rooted policy. An ordinary directory renamed
 into that window becomes the stage directory, and a link fails the create.
+Each slot must also be swapped at least once while its own handle is open.
+The clean run records those windows: on Linux from the process's
+descriptor depth, and on Windows only for the files `a/run` and `z`, while
+they exist without their planned bytes. Linux must accept every live
+rename. Windows may refuse to move a directory with an open descendant, so
+it compares only outcomes between the two runs, and restoration retries
+around brief third-party handles. File flushes are not swept.
 A worker thread also renames `a` against the outside link while the writer
 runs. The Linux fault payload repeats the sweep with one-byte writes, so
 swaps also land between partial writes.

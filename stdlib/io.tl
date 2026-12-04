@@ -789,6 +789,21 @@
   (unsafe
     (write-string-fd-status 2 (& data))))
 
+;: Consume a borrowed piece synchronously and preserve the first write error.
+(define (format-stdio-write-piece!
+  [formatter : (&mut format.Formatter)]
+  [text : (& str)]) : unit
+  (when
+    (and (= formatter.status 0) (> (string-length text) 0))
+    (set!
+      formatter.status
+      (unsafe
+        (write-string-fd-status
+          (if (= formatter.context 2)
+            2
+            1)
+          text)))))
+
 ;: Write one formatted piece, treating the optional LF as a second piece.
 (define (write-print-piece [fd : i64] [newline? : bool] [text : (& text str)]) : unit
   (let
@@ -918,11 +933,12 @@
       `(match (stdlib.format.format-write-callback-dispatch
         ,template
         (__tl_format_arguments ,@args)
-        0
+        ,fd
         ,write-raw
         (if ,newline
           1
-          0))
+          0)
+        stdlib.io.format-stdio-write-piece!)
         [(stdlib.format.FormatOk) unit]
         [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)])]
     [count : i64 (comptime.expr-list-length args)]

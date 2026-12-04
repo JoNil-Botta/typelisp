@@ -1,0 +1,344 @@
+do none
+target -
+opt -
+
+case manifest-lint-baseline
+file pkg/typelisp.pkg
+(package (name "root") (version "1") (kind "bin")
+  (lint (rule unused-variable deny) (baseline generate "debt.jsonl"))
+  (profile release (lint (baseline check "debt.jsonl"))))
+end-file
+file pkg/src/main.tl
+(define (main [unused : i64]) : i64 0)
+end-file
+file clean.tl
+(define (main) : i64 0)
+end-file
+file fresh.tl
+(define (main [changed : i64]) : i64 0)
+end-file
+cwd pkg/src
+step manifest-generate-remapped
+sh CCV_pkg=$(cc_native_path "{{dir}}/pkg")
+exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/src={{pkg}}/logical" "{{compiler}}" lint --baseline-generated logical/main.tl
+stdout contains error[unused-variable]
+stderr empty
+sh jq -se '.[0].package == "root" and length == 2 and .[1].path == "logical/main.tl" and .[1].provenance == "checked-generated"' "{{dir}}/pkg/debt.jsonl" >/dev/null
+sh test ! -f "{{dir}}/pkg/src/debt.jsonl"
+step ratchet-origin
+exec "{{compiler}}" config show --lint --release --baseline-ratchet stale --format json > "{{dir}}/config.json"
+sh jq -e 'any(.settings[]; .key == "lint.baseline.mode" and .value == "ratchet" and .origin == "cli") and any(.settings[]; .key == "lint.baseline.path" and .value == "debt.jsonl" and .origin == "profile release" and .path == "typelisp.pkg" and .start_line == 3) and any(.settings[]; .key == "lint.rule.unused-variable" and .value == "deny")' "{{dir}}/config.json" >/dev/null
+step explicit-baseline-and-report-origins
+exec "{{compiler}}" config show --lint --release --baseline ../debt.jsonl --baseline-ratchet report --format json > "{{dir}}/explicit.json"
+sh jq -e 'any(.settings[]; .key == "lint.baseline.mode" and .value == "check" and .origin == "cli" and .reason == "--baseline-ratchet") and any(.settings[]; .key == "lint.baseline.path" and .value == "debt.jsonl" and .origin == "cli" and .reason == "--baseline")' "{{dir}}/explicit.json" >/dev/null
+step explicit-baseline-and-stale-origins
+exec "{{compiler}}" config show --lint --release --baseline-ratchet stale --baseline ../debt.jsonl --format json > "{{dir}}/explicit.json"
+sh jq -e 'any(.settings[]; .key == "lint.baseline.mode" and .value == "ratchet" and .origin == "cli" and .reason == "--baseline-ratchet") and any(.settings[]; .key == "lint.baseline.path" and .value == "debt.jsonl" and .origin == "cli" and .reason == "--baseline")' "{{dir}}/explicit.json" >/dev/null
+step matched-deny
+exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/src={{pkg}}/logical" "{{compiler}}" lint --release --baseline-ratchet stale --baseline-generated logical/main.tl
+stdout contains error[unused-variable]
+stdout contains new=0 matched-debt=1 stale=0
+stderr empty
+step inherited-check-conflict
+exec "{{compiler}}" lint --release --check
+exit 2
+stderr contains choose one enforcement mode
+step matched-forbid
+sh cp "{{dir}}/pkg/typelisp.pkg" "{{dir}}/original.pkg" && sed 's/unused-variable deny/unused-variable forbid/' "{{dir}}/original.pkg" > "{{dir}}/pkg/typelisp.pkg"
+exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/src={{pkg}}/logical" "{{compiler}}" lint --release --baseline-generated logical/main.tl
+exit 1
+stdout contains error[unused-variable]
+stdout contains new=0 matched-debt=1 stale=0
+sh cp "{{dir}}/original.pkg" "{{dir}}/pkg/typelisp.pkg"
+step fresh-deny
+sh cp "{{dir}}/fresh.tl" "{{dir}}/pkg/src/main.tl"
+exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/src={{pkg}}/logical" "{{compiler}}" lint --release --baseline-ratchet report --baseline-generated logical/main.tl
+exit 1
+stdout contains new=1 matched-debt=0 stale=1
+step report-stale
+sh cp "{{dir}}/clean.tl" "{{dir}}/pkg/src/main.tl"
+exec "{{compiler}}" lint --release --baseline-ratchet report
+stdout contains new=0 matched-debt=0 stale=1
+step reject-stale
+exec "{{compiler}}" lint --release --baseline-ratchet stale
+exit 1
+stdout contains new=0 matched-debt=0 stale=1
+step cli-binding
+exec "{{compiler}}" lint --generate-baseline here.jsonl
+sh jq -e '.package == "root"' "{{dir}}/pkg/src/here.jsonl" >/dev/null
+
+case manifest-lint-rule-selection
+file pkg/typelisp.pkg
+(package (name "root") (version "1")
+  (lint (rule function-name-case forbid) (rule unused-variable allow))
+  (dependencies (dep "dep")))
+end-file
+file pkg/src/main.tl
+(define (BadFn [UnusedArg : i64]) : i64 0)
+(define (main) : i64 (BadFn 0))
+end-file
+file pkg/dep/typelisp.pkg
+(package (name "child") (version "1") (kind "lib") (entry "src/lib.tl")
+  (lint (rule function-name-case allow) (baseline generate "dep.jsonl")))
+end-file
+file pkg/dep/src/lib.tl
+(define (DepFn [unused : i64]) : i64 0)
+end-file
+cwd pkg
+step individual-name-rule
+exec "{{compiler}}" lint
+exit 1
+stdout contains error[function-name-case]
+stdout not-contains local-name-case
+stdout not-contains unused-variable
+stdout not-contains DepFn
+sh test ! -f "{{dir}}/pkg/dep/dep.jsonl"
+step forbid-floor
+exec "{{compiler}}" lint --name-case --generate-baseline rejected.jsonl
+exit 1
+stdout contains error[function-name-case]
+stdout contains warning[local-name-case]
+stdout contains forbid
+sh test ! -f "{{dir}}/pkg/rejected.jsonl" && test ! -f "{{dir}}/pkg/dep/dep.jsonl"
+cwd pkg/dep/src
+step dependency-config
+exec "{{compiler}}" config show --lint
+stdout contains package = "child"
+stdout contains lint.rule.function-name-case = "allow"
+step dependency-artifact
+exec "{{compiler}}" lint
+stderr empty
+stdout contains warning[unused-variable]
+stdout not-contains function-name-case
+sh jq -se '.[0].package == "child" and any(.[]; .path == "src/lib.tl" and .rule == "unused-variable")' "{{dir}}/pkg/dep/dep.jsonl" >/dev/null
+
+case scaffold-lint-policy
+file scaffold/typelisp.pkg
+(package (name "scaffold") (version "0.1.0") (kind "bin") (entry "src/main.tl")
+  (lint (rule redundant-begin deny)))
+end-file
+file scaffold/src/main.tl
+(define (main) : i64
+  (let [value : i64 0]
+    (begin
+      (set! value 1)
+      value)))
+end-file
+cwd scaffold/src
+step scaffold-policy-origin
+exec "{{compiler}}" config show --lint
+stdout contains lint.rule.redundant-begin = "deny" [project]
+step scaffold-enforcement
+exec "{{compiler}}" lint
+exit 1
+stdout contains error[redundant-begin]
+stderr empty
+step scaffold-legacy-floor
+exec "{{compiler}}" lint --redundant-begin
+exit 1
+stdout contains error[redundant-begin]
+
+case lint-target-selection
+file pkg/typelisp.pkg
+(package (name "platform") (version "1")
+  (lint (rule unused-variable warn))
+  (target-settings linux-x86_64 (lint (rule unused-variable deny)))
+  (target-settings windows-x86_64 (lint (rule unused-variable allow))))
+end-file
+file pkg/src/main.tl
+(define (main [unused : i64]) : i64 0)
+end-file
+cwd pkg/src
+step linux-selection
+exec "{{compiler}}" lint --target linux-x86_64
+exit 1
+stdout contains error[unused-variable]
+step windows-selection
+exec "{{compiler}}" lint --target windows-x86_64
+stdout contains lint: 0 finding(s)
+stderr empty
+
+case lint-incomplete-baseline
+file pkg/typelisp.pkg
+(package (name "broken") (version "1")
+  (lint (rule unused-unsafe allow) (rule unused-must-use-value allow)
+        (baseline generate "debt.jsonl")))
+end-file
+file pkg/src/main.tl
+(define (main) : i64 unknown-value)
+end-file
+cwd pkg
+step semantic-error-before-generation
+exec "{{compiler}}" lint
+exit 1
+stderr contains unbound name unknown-value
+sh test ! -f "{{dir}}/pkg/debt.jsonl"
+
+case lint-suppression-floor
+file pkg/typelisp.pkg
+(package (name "floor") (version "1") (lint (rule unused-variable forbid)))
+end-file
+file pkg/src/main.tl
+;; lint-allow: unused-variable
+(define (main [unused : i64]) : i64 0)
+end-file
+cwd pkg
+step legacy-local-allow
+exec "{{compiler}}" lint src/main.tl --check
+stdout not-contains unused-variable
+stderr empty
+step enforced-local-allow
+exec "{{compiler}}" lint
+exit 1
+stdout contains error[unused-variable]
+step forbidden-baseline
+exec "{{compiler}}" lint --generate-baseline floor.jsonl
+exit 1
+stdout contains forbid
+sh test ! -f "{{dir}}/pkg/floor.jsonl"
+
+case lint-cfg-baseline
+file pkg/typelisp.pkg
+(package (name "selected") (version "1")
+  (lint (rule redundant-begin deny) (rule dead-code allow)))
+end-file
+file pkg/src/main.tl
+(cfg first (define (first-hidden) : i64 (let [n : i64 0] (begin (set! n (+ n 1)) n))))
+(cfg hidden
+  (define (hidden-value) : i64
+    (let [n : i64 0]
+      (begin (set! n (+ n 1)) n))))
+(cfg last (define (last-hidden) : i64 (let [n : i64 0] (begin (set! n (+ n 1)) n))))
+(define (main) : i64 0)
+end-file
+cwd pkg
+step inactive-policy
+exec "{{compiler}}" lint
+stdout not-contains redundant-begin
+stderr empty
+step inactive-generation
+exec "{{compiler}}" lint --generate-baseline cfg.jsonl
+sh jq -es 'length == 1' "{{dir}}/pkg/cfg.jsonl" >/dev/null
+step enabled-debt
+exec "{{compiler}}" lint --cfg hidden --baseline cfg.jsonl
+exit 1
+stdout contains error[redundant-begin]
+stdout contains new=1 matched-debt=0 stale=0
+
+case lint-machine-errors
+file pkg/typelisp.pkg
+(package (name "machine") (version "1")
+  (lint (rule unknown-rule warn)))
+end-file
+file pkg/src/main.tl
+(define (main) : i64 0)
+end-file
+file pkg/other.pkg
+(package (name "machine") (version "1") (lint (baseline generate "debt.jsonl")))
+end-file
+cwd pkg
+step manifest-diagnostic
+exec "{{compiler}}" lint --message-format json > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["diagnostic","command-status"] and (.[0].message | contains("unknown-rule")) and (.[0].primary.path | endswith("typelisp.pkg")) and .[0].primary.start.line == 2 and .[0].primary.end.column > .[0].primary.start.column and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step config-manifest-diagnostic
+exec "{{compiler}}" config show --lint --format json > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["diagnostic","command-status"] and .[0].primary.start.line == 2 and (.[0].message | contains("unknown-rule")) and .[1].command == "config"' "{{dir}}/events" >/dev/null
+step missing-cli-baseline
+exec "{{compiler}}" lint src/main.tl --message-format json --baseline missing.jsonl > "{{dir}}/events"
+exit 2
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("--baseline")) and (.[0].message | contains("missing.jsonl")) and .[1].exit_code == 2' "{{dir}}/events" >/dev/null
+step lint-missing-value
+exec "{{compiler}}" lint --message-format json --baseline > "{{dir}}/events"
+exit 2
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("--baseline"))' "{{dir}}/events" >/dev/null
+step config-missing-value
+exec "{{compiler}}" config show --lint --format json --baseline > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("--baseline"))' "{{dir}}/events" >/dev/null
+step duplicate-baseline-early-format
+exec "{{compiler}}" config show --lint --format json --baseline a --baseline b > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("baseline")) and .[1].command == "config" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step duplicate-baseline-late-format
+exec "{{compiler}}" config show --baseline a --baseline b --format json --lint > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("baseline")) and .[1].command == "config" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step missing-profile-before-format
+exec "{{compiler}}" config show --lint --profile --format json > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("--profile requires a value")) and .[1].command == "config" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step missing-profile-after-format
+exec "{{compiler}}" config show --lint --format json --profile > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("--profile requires a value")) and .[1].command == "config" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step format-as-operand
+exec "{{compiler}}" config show --lint --baseline --format json --baseline b
+exit 1
+stdout empty
+stderr contains baseline
+step config-target-cfg-conflict
+exec "{{compiler}}" config show --lint --format json --manifest-path other.pkg --target linux-x86_64 --cfg windows > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["diagnostic","command-status"] and (.[0].message | contains("contradicts selected target")) and (.[0].primary.path | endswith("other.pkg")) and .[0].primary.start.line == 1 and .[1].command == "config" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step config-check-conflict
+exec "{{compiler}}" config show --lint --format json --check --manifest-path other.pkg > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("choose one enforcement mode"))' "{{dir}}/events" >/dev/null
+step source-check
+exec "{{compiler}}" config show --lint --format json --check src/main.tl > "{{dir}}/settings"
+sh jq -e 'any(.settings[]; .key == "lint.check" and .value == true)' "{{dir}}/settings" >/dev/null
+
+case lint-dead-suppression-floor
+file pkg/typelisp.pkg
+(package (name "dead-floor") (version "1") (kind "bin") (lint (rule dead-code forbid)))
+end-file
+file pkg/src/main.tl
+(define (main) : i64 0)
+;; lint-allow: dead-code
+(define (unreachable) : i64 (also-dead))
+(define (also-dead) : i64 0)
+end-file
+cwd pkg
+step forbidden-root
+exec "{{compiler}}" lint
+exit 1
+stdout contains error[dead-code]
+stdout contains unreachable
+stdout contains also-dead
+stdout contains lint: 2 finding(s)
+
+case lint-typed-suppression-floor
+file pkg/typelisp.pkg
+(package (name "typed-floor") (version "1") (lint (rule unused-must-use-value forbid)))
+end-file
+file pkg/src/main.tl
+(defstruct Marked (:must-use) (number i64))
+(define (make) : Marked (Marked 1))
+(define (main) : i64
+  ;; lint-allow: unused-must-use-value
+  (make)
+  0)
+end-file
+cwd pkg
+step forbidden-typed-value
+exec "{{compiler}}" lint
+exit 1
+stdout contains error[unused-must-use-value]
+step forbidden-typed-generation
+exec "{{compiler}}" lint --generate-baseline typed.jsonl
+exit 1
+stdout contains forbid
+sh test ! -f "{{dir}}/pkg/typed.jsonl"

@@ -45,8 +45,11 @@ can size the limits independently.
   work, and expansion. The entry header further bounds the inflated length.
   `max-inflated-bytes` caps the sum of stored object bodies and delta
   instruction bytes. Buffer space grows as bytes are produced.
-- `max-inflate-work` bounds cumulative inflater work, including each member's
-  decoder workspace initialization.
+- `max-inflate-work` bounds cumulative data-dependent inflater work: decoded
+  symbols, emitted bytes, block tables, and zlib framing. Each member's
+  decoder setup (721 workspace cells plus `inflate.window-bytes`) is charged
+  to that member's `inflate.max-work` instead, so setup across a pack is at
+  most `max-entries` times that amount.
 - `delta` bounds object size, instruction bytes, depth, lookup probes, copied
   bytes, expansion, and work. Indexed waiters queue a delta when its base
   becomes available at a better depth. Each delta's content is reconstructed

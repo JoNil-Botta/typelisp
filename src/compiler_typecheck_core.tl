@@ -28540,6 +28540,35 @@
         [_ (No)])]
     [_ (No)]))
 
+;; Locate an unlocated `message` about operand `id` at that operand when the
+;; operand is caller syntax a macro spliced into its template (a caller-origin
+;; marker under the operand's Spanned view): the primary is the caller's
+;; operand, and the enclosing expansion keeps the invocation as context.
+;; Any other operand leaves `message` to the node that reports it.
+(define (tc-caller-operand-located-error
+  [ctx : TcContext]
+  [id : i64]
+  [message : String])
+  (:cold) : String
+  (let
+    [expr-bases : i64 (tc-context-expr-bases ctx)]
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases id)]
+    [caller-operand? : bool
+      (match (& expr)
+        [(Spanned inner _)
+          (match (ast.ast-expr-segment-bases-get expr-bases inner)
+            [(MacroExpansion _ _ macro-name-id) (< macro-name-id 0)]
+            [_ false])]
+        [_ false])]
+    (if caller-operand?
+      (match (tc-macro-framed-error-from-root
+        expr-bases
+        expr
+        (string.copy (& message)))
+        [(Some framed) framed]
+        [(No) message])
+      message)))
+
 (defstruct TcDecodedDiagnostic
   (diagnostic cdiag.CompilerDiagnostic)
   (primary-origin-claimed bool))
@@ -48450,11 +48479,17 @@
         (No)
         (Some (tc-nominal-name-id-display cached))))))
 
+(define (tc-unresolved-dotted-name-prefix) : String
+  "typecheck: unknown qualified name ")
+
 (define (tc-unresolved-dotted-name-message [name : String]) : String
   (str_cat.str-cat
-    "typecheck: unknown qualified name "
+    (tc-unresolved-dotted-name-prefix)
     name
     "; import the module or use a visible dotted module alias"))
+
+(define (tc-unresolved-dotted-name-message? [message : (& message str)]) : bool
+  (tc-message-text-prefix? message (tc-unresolved-dotted-name-prefix)))
 
 (define (tc-string-prefix-at?
   [text : (& text str)]
@@ -61062,7 +61097,10 @@
         cond-ty
         ast.AstType.Bool
         "typecheck: if condition must be bool")
-        [(ResultTcUnit.Err message) (TcSelectedResult.Err message next)]
+        [(ResultTcUnit.Err message)
+          (TcSelectedResult.Err
+            (tc-caller-operand-located-error ctx cond-id message)
+            next)]
         [(ResultTcUnit.Ok)
           (match (tc-infer-selected-result-id
             ctx
@@ -63347,6 +63385,15 @@
             inner
             span
             message)])]
+    ;; A call through a qualifier the module does not import is located at
+    ;; the call, wherever the call sits in its body.
+    [(and
+        (match (& inner)
+          [(Call _ _) true]
+          [_ false])
+        (tc-unresolved-dotted-name-message? (& message))
+        (not (tc-encoded-error? message)))
+      (Err (tc-located-error span message))]
     [(and
         (tc-message-text-is?
           (& message)
@@ -66265,13 +66312,13 @@
                   arg
                   message))]))))))
 
-;; A constructor's lifetime formals are inference variables of its declaration,
-;; not names at the call site. A formal spelled like a binding there infers
-;; under a hidden name, so an argument checked against its field type cannot
-;; coerce to that binding's lifetime and pin the formal to it (#8998). The
-;; inferred substitution is restated over the declared formals; when the hidden
-;; inference fails, the call infers as declared instead. Any other call, and a
-;; constructor whose formals no binding spells, infers as declared.
+;; A callee's lifetime formals are inference variables of its declaration, not
+;; names at the call site. A formal spelled like a binding there infers under a
+;; hidden name, so an argument checked against its parameter or field type
+;; cannot coerce to that binding's lifetime and pin the formal to it (#8998,
+;; #9600). The inferred substitution is restated over the declared formals;
+;; when the hidden inference fails, the call infers as declared instead. A call
+;; whose formals no binding spells infers as declared.
 (define (tc-infer-call-or-constructor-lifetime-subst
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -66285,9 +66332,7 @@
   [evidence : (&mut evidence TcCallEvidence)]) : ResultTcLifetimeSubst
   (let
     [hidden : TcLifetimeSubst
-      (if constructor?
-        (tc-constructor-bound-formal-subst env (& lifetimes) 0 Nil)
-        TcLifetimeSubst.Nil)]
+      (tc-constructor-bound-formal-subst env (& lifetimes) 0 Nil)]
     (match hidden
       [(Nil)
         (tc-infer-call-lifetime-subst
@@ -66331,14 +66376,14 @@
                   (& (tc-lifetime-subst-type hidden (ast.clone-ast-type ret)))
                   expected
                   evidence
-                  true)]
+                  constructor?)]
               (set! tc-constructor-hidden-formals outer)
               inferred))
             [(Ok inferred)
               (Ok
                 (tc-constructor-formal-subst-restore
                   ctx
-                  (ast.ast-expr-list-empty? (& args))
+                  (and constructor? (ast.ast-expr-list-empty? (& args)))
                   ret
                   hidden
                   (& lifetimes)
@@ -66355,9 +66400,9 @@
                 ret
                 expected
                 evidence
-                true)]))])))
+                constructor?)]))])))
 
-;; The hidden formals a constructor's hidden inference is running with,
+;; The hidden formals a call's hidden inference is running with,
 ;; innermost first; an argument may hold a nested constructor call.
 (define tc-constructor-hidden-formals : TcNameIdList
   TcNameIdList.Nil)
@@ -86988,7 +87033,22 @@
     [lit-ty : ast.AstType (tc-literal-type (tc-global-shared-view lit))]
     (match lit
       [(Int _ _) (tc-integer-type? scrut-ty)]
+      ;; A string literal compares contents with any string handle: an owned
+      ;; `String` or a borrowed `(& str)`, as `lower-literal-payload-eq` does.
+      [(String _) (tc-string-handle-type? scrut-ty)]
       [_ (tc-type-eq lit-ty scrut-ty)])))
+
+(define (tc-literal-pattern-mismatch-message
+  [lit : ast.AstLiteral]
+  [scrut-ty : ast.AstType])
+  (:cold) : String
+  (tc-kind-message
+    (TypeMismatch)
+    (str_cat.str-cat
+      "typecheck: literal pattern type mismatch: scrutinee has type "
+      (tc-type-render (tc-type-without-regions scrut-ty))
+      ", pattern has type "
+      (tc-type-render (tc-literal-type lit)))))
 
 (define (tc-bind-literal-pattern
   [env : TcTypeEnv]
@@ -86996,12 +87056,11 @@
   [scrut-ty : ast.AstType]) : ResultTcEnv
   (let
     [_ (try (tc-literal-type-checked (tc-global-shared-view lit)))]
-    (if (tc-literal-pattern-compatible? lit scrut-ty)
+    (if (tc-literal-pattern-compatible?
+      (ast.clone-ast-literal (& lit))
+      (ast.clone-ast-type (& scrut-ty)))
       (Ok env)
-      (Err
-        (tc-kind-message
-          (TypeMismatch)
-          "typecheck: literal pattern type mismatch")))))
+      (Err (tc-literal-pattern-mismatch-message lit scrut-ty)))))
 
 (define (tc-bind-scalar-match-pattern
   [env : TcTypeEnv]
@@ -120845,7 +120904,10 @@
   [module-id : i64]
   [lookup-name : String]
   [lookup-name-id : i64]
-  [call-expr : ast.AstExpr]) : ResultMacroCallDecl
+  [call-expr : ast.AstExpr]
+  ;; A source call site, not a template's call resolved in its definition
+  ;; module.
+  [use-site? : bool]) : ResultMacroCallDecl
   (if (tc-source-legacy-core-macro-compat? (tc-global-shared-view lookup-name))
     (macro-call-decl-from-name
       ctx
@@ -120878,12 +120940,17 @@
             -1
             call-expr)]
         [(Err message)
-          (Err
-            (box
-              (ctfe_support.ctfe-diagnostic-at-expr
-                (MacroNamespace)
-                (& call-expr)
-                message)))]))))
+          ;; A qualifier this module does not import names no macro here:
+          ;; the call is checked as an ordinary call, which reports the
+          ;; unknown qualified name at the call.
+          (if (and use-site? (tc-unresolved-dotted-name-message? (& message)))
+            (Ok (No))
+            (Err
+              (box
+                (ctfe_support.ctfe-diagnostic-at-expr
+                  (MacroNamespace)
+                  (& call-expr)
+                  message))))]))))
 
 (define (macro-call-decl-from-hygiene-name
   [ctx : TcContext]
@@ -120916,7 +120983,8 @@
         definition-module-id
         lookup-name
         lookup-id
-        call-expr)
+        call-expr
+        false)
       (macro-call-decl-from-name
         ctx
         decls
@@ -121021,7 +121089,8 @@
                 (tc-context-structural-session ctx)
                 name)
               name
-              call-expr))))]
+              call-expr
+              true))))]
     [_ (Ok (No))]))
 
 (define (macro-call-decl-with-context
@@ -131381,6 +131450,10 @@
   [module-id : i64]) : ResultTcEnv
   ;; The marker publishes an import alias (or the unaliased module surface).
   ;; The surface extends the top env, so it binds as an explicit top-env build.
+  ;; Like a source import, an unaliased surface binds under the importer's key
+  ;; (bare only for the entry module), and the target's macros, which existed
+  ;; before this import and so missed the generated-delta replay, are
+  ;; published to the importer too (#10604).
   (tc-top-env-resolution-inputs-changed!)
   (match (ast.ast-decl-list-step decls)
     [(Cons decl _)
@@ -131388,8 +131461,20 @@
         [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
           (if (= alias cbi.compiler-builtin-id-fix-empty)
             (let
+              [alias-key : i64
+                (csym.compiler-symbols-import-alias-key-id module-id alias)]
+              [state : TcMacroState (tc-context-macro-state ctx)]
               [scope : TcTopEnvExplicitBuild
                 (tc-topenv-explicit-build-begin! ctx top-env)]
+              (tc-macro-walk-set!
+                state
+                macro-live-symbols-value
+                (csym.compiler-symbols-replay-module-macro-import
+                  (tc-macro-walk-field state macro-live-symbols-value)
+                  0
+                  target-module
+                  module-id
+                  false))
               (tc-topenv-explicit-build-end!
                 scope
                 top-env
@@ -131398,7 +131483,7 @@
                     ctx
                     top-env
                     target-module
-                    cbi.compiler-builtin-id-fix-empty
+                    alias-key
                     module-id
                     true)
                   (tc-bind-import-alias-module
@@ -131406,7 +131491,7 @@
                     all-decls
                     top-env
                     target-module
-                    cbi.compiler-builtin-id-fix-empty
+                    alias-key
                     module-id
                     true))))
             (begin
@@ -131663,7 +131748,17 @@
             "."
             macro-name
             "`"))]
-      [(No) default-message])))
+      ;; A qualifier the module does not import reports the unknown name.
+      [(No)
+        (match (tc-source-type-name-lookup-key
+          ctx
+          (string.copy (& name))
+          name-id)
+          [(Err message)
+            (if (tc-unresolved-dotted-name-message? (& message))
+              message
+              default-message)]
+          [(Ok _) default-message])])))
 
 (define (macro-call-not-macro-diag
   [ctx : TcContext]

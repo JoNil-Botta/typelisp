@@ -6574,7 +6574,9 @@
 (define (main [n : u8]) : i64 (narrow-u8 n))")
     (compiler-typecheck-error-ok?
       "(define (main [n : u8]) : i64 (match n [true 1] [_ 0]))"
-      "typecheck: literal pattern type mismatch")
+      "typecheck: literal pattern type mismatch: scrutinee has type u8, pattern has type bool")
+    (compiler-typecheck-ok?
+      "(define (main [text : (& str)]) : i64 (match text [\"a\" 1] [_ 0]))")
     (compiler-typecheck-ok?
       "(defstruct Color (r u8) (g u8) (b u8) (a u8))
 (defenum Tone (Tone u8) (Silent))
@@ -6948,7 +6950,7 @@
 (defenum Sexpr (SAtom SexprAtom) (SCons SexprAtom SexprAtom))
 (define (main [s : Sexpr]) : i64
   (match s [(SCons (SInt true) rest) 1] [_ 0]))"
-      "typecheck: literal pattern type mismatch")
+      "typecheck: literal pattern type mismatch: scrutinee has type i64, pattern has type bool")
     (compiler-typecheck-error-ok?
       "(defenum Sexpr (SInt i64) (SSym String) (SNil) (SCons i64 i64))
 (define (main [s : Sexpr]) : i64
@@ -6985,7 +6987,7 @@
       "typecheck: non-exhaustive match")
     (compiler-typecheck-error-ok?
       "(define (main [n : i64]) : i64 (match n [true 1] [_ 0]))"
-      "typecheck: literal pattern type mismatch")
+      "typecheck: literal pattern type mismatch: scrutinee has type i64, pattern has type bool")
     (compiler-typecheck-error-ok?
       "(define (main [n : i64]) : i64 (match n [0 1] [_ true]))"
       "typecheck: match arm result type mismatch: expected i64, found bool")

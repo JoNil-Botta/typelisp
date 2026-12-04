@@ -179,9 +179,13 @@ Summary:
 
 Options:
     --lint                          Explain resolved lint policy and baseline
+    --baseline <file>              Explain a baseline check override with --lint
+    --generate-baseline <file>     Explain a baseline generation override with --lint
+    --baseline-ratchet <report|stale>  Explain a baseline ratchet override with --lint
     --check                         Enable legacy enforcement with --lint
     --name-case                     Enable name-case warnings with --lint
     --redundant-begin               Enable redundant-begin warnings with --lint
+    --manual-result-propagation     Enable manual-result-propagation warnings with --lint
     --redundant-function-name       Enable redundant-function-name warnings with --lint
     --deprecated-string-concat      Enable string-concat warnings with --lint
     --format <human|json>          Output format (default human)
@@ -352,6 +356,7 @@ Options:
     --license 0BSD                  Include the Zero-Clause BSD license
     --ci github                     Include Linux and Windows GitHub Actions checks
     --no-tests                      Omit the sample inline test
+    --lint-policy                   Set the project redundant-begin rule to deny
     --dry-run                       Preview the planned files without writing them
     --message-format <human|json>   Write versioned NDJSON events in json mode
 ```
@@ -385,7 +390,7 @@ Options:
     --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
     --generate-baseline <file>      Write a baseline artifact for this source set
     --baseline <file>               Check findings against a baseline artifact
-    --baseline-ratchet <report|stale>  With --baseline, report stale entries (default) or fail on them
+    --baseline-ratchet <report|stale>  Report stale entries or fail on them
     --baseline-root <dir>           Use this directory as the source path root
     --baseline-package <name>       Set the portable package identity
     --baseline-generated <path>     Mark a package-relative source as generated (repeatable)
@@ -447,6 +452,7 @@ Options:
     --license 0BSD                  Include the Zero-Clause BSD license
     --ci github                     Include Linux and Windows GitHub Actions checks
     --no-tests                      Omit the sample inline test
+    --lint-policy                   Set the project redundant-begin rule to deny
     --dry-run                       Preview the planned files without writing them
     --message-format <human|json>   Write versioned NDJSON events in json mode
 ```

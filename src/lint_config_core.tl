@@ -31,9 +31,36 @@
   (deprecated-string-concat bool)
   (redundant-function-name bool)
   (redundant-begin bool)
+  (manual-result-propagation bool)
   (name-case bool)
   (check bool)
   (baseline CliBaseline))
+
+(define (lint-compatibility) : LintCompatibility
+  (LintCompatibility
+    false
+    false
+    false
+    false
+    false
+    false
+    (CliBaseline Inherit Unspecified)))
+
+(define (compatibility-option!
+  [flags : (&mut LintCompatibility)]
+  [name : (& str)]) : bool
+  (cond
+    [(string.eq name "--check") (set! flags.check true)]
+    [(string.eq name "--deprecated-string-concat")
+      (set! flags.deprecated-string-concat true)]
+    [(string.eq name "--redundant-function-name")
+      (set! flags.redundant-function-name true)]
+    [(string.eq name "--redundant-begin") (set! flags.redundant-begin true)]
+    [(string.eq name "--manual-result-propagation")
+      (set! flags.manual-result-propagation true)]
+    [(string.eq name "--name-case") (set! flags.name-case true)]
+    [else (return false)])
+  true)
 
 (defstruct BaselineBinding
   (mode schema.BaselineMode)
@@ -188,6 +215,7 @@
         (and root flags.deprecated-string-concat)
         (and root flags.redundant-function-name)
         (and root flags.redundant-begin)
+        (and root flags.manual-result-propagation)
         false
         (and root flags.name-case))]
     [slots : policy.LintPolicyAssignments
@@ -330,6 +358,19 @@
                     InvalidMode
                     origin
                     "baseline ratchet requires a check baseline"))]))]))
+    (when
+      (and
+        root
+        flags.check
+        (match baseline.mode
+          [(Disabled) false]
+          [_ true]))
+      (errors.push-ref!
+        (&mut problems)
+        (ConfigError
+          InvalidMode
+          (policy.lint-policy-origin "cli" "--check")
+          "--check enforces all findings; choose one enforcement mode")))
     (let
       [owner-file : String
         (if (string.eq manifest "")
@@ -396,6 +437,7 @@
         false
         false
         false
+        false
         true
         (CliBaseline (Select Generate "root.jsonl") Unspecified))]
     [settings : load.CompilerPkgSettings (load.compiler-pkg-settings-empty)]
@@ -427,7 +469,11 @@
         (= dep.policy.assignments.len 0)
         (not dep.legacy-check)
         (string.eq dep.baseline.bound-path "")
-        (= root.errors.len 0)
+        (= root.errors.len 1)
+        (match (array-ref root.errors.slots 0).kind
+          [(InvalidMode) true]
+          [_ false])
+        (string.eq (& (array-ref root.errors.slots 0).origin.reason) "--check")
         (= root.policy.assignments.len 1)
         root.legacy-check
         (string.eq root.baseline.bound-path "/invocation/root.jsonl")
@@ -443,6 +489,7 @@
       (let
         [flags : LintCompatibility
           (LintCompatibility
+            false
             false
             false
             false

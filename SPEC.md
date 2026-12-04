@@ -6216,6 +6216,11 @@ zero-initializable (reason: function)`.
   remains the short-circuiting boolean macro.
 - Scalar scrutinees support literal patterns plus `_`.
 - String literal patterns compare string contents, not pointer identity.
+  They accept a scrutinee or payload of type `String` or a shared string
+  view `(& str)` / `(& lifetime str)`. A bare `str` place, such as
+  `(deref text)`, does not accept them; match the `(& str)` view instead.
+  Any other scrutinee type is a literal pattern type mismatch (E0206) that
+  names the scrutinee and pattern types.
 - Bindings in aggregate patterns introduce variables for payloads, fields,
   slots, or elements.
 - A bare identifier at the top level of an enum `match` arm, or of one of its

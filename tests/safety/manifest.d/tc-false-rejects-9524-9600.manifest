@@ -1,0 +1,8 @@
+# Safety corpus cases: string literal patterns on string views (#9524) and
+# ordinary-call lifetime formals spelled like a caller local (#9600).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+match_str_deref_literal_pattern_reject|check-fail|tests/safety/match_str_deref_literal_pattern_reject.tl|tests/safety/match_str_deref_literal_pattern_reject.tl:5:6|literal pattern type mismatch: scrutinee has type str, pattern has type String
+call_lifetime_formal_caller_local_ok|check-ok|tests/safety/call_lifetime_formal_caller_local_ok.tl|-|-
+call_lifetime_formal_caller_local_renamed_ok|check-ok|tests/safety/call_lifetime_formal_caller_local_renamed_ok.tl|-|-
+call_lifetime_formal_caller_local_escape_reject|check-fail|tests/safety/call_lifetime_formal_caller_local_escape_reject.tl|tests/safety/call_lifetime_formal_caller_local_escape_reject.tl:18:3|reference value would escape lexical scope

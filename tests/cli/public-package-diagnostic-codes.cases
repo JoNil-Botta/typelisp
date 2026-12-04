@@ -260,3 +260,52 @@ stdout contains Minimal failing example:
 stdout contains Fix:
 stdout contains See also:
 stderr empty
+
+# A non-entry module that calls a stdlib macro through an alias it never
+# imported reports the unknown qualified name at the call, as an entry file
+# does, wherever the call sits in its body (#9526).
+case package-unimported-macro-alias-location
+file typelisp.pkg
+(package (name "app") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file src/model.tl
+;# Model module.
+(import stdlib.format)
+(define (label [n : i64]) : String
+  (format.format "H{:02}" n))
+end-file
+file src/report.tl
+;# Report module that forgot to import stdlib.format.
+(import src.model)
+
+(define (show [n : i64]) : String
+  (format.format "{} #{}" (model.label n) n))
+end-file
+file src/main.tl
+(import src.report)
+(define (main) : i64
+  (string-length (report.show 7)))
+end-file
+step format
+run check --manifest-path "{{dir}}/typelisp.pkg"
+exit 1
+stdout empty
+stderr contains error[E0200]: typecheck: unknown qualified name format.format
+stderr after ^error\[E0200\]:
+next-line .*src/report.tl:5:3$
+stderr not-contains error[E0501]
+file src/report.tl
+;# Report module that forgot to import stdlib.io.
+(import src.model)
+
+(define (show [n : i64]) : String
+  (io.println "x")
+  (model.label n))
+end-file
+step println-statement
+run check --manifest-path "{{dir}}/typelisp.pkg"
+exit 1
+stdout empty
+stderr contains error[E0200]: typecheck: unknown qualified name io.println
+stderr after ^error\[E0200\]:
+next-line .*src/report.tl:5:3$

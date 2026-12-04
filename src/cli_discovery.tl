@@ -193,6 +193,12 @@
           (string.eq arg "--name")
           (and (string.eq command "init") (not (cli.cli-flag? arg)))))
       "--name"]
+    [(and (string.eq command "config") (string.eq arg "--baseline"))
+      "--baseline --generate-baseline"]
+    [(and (string.eq command "config") (string.eq arg "--generate-baseline"))
+      "--baseline --generate-baseline --baseline-ratchet"]
+    [(and (string.eq command "config") (string.eq arg "--baseline-ratchet"))
+      "--generate-baseline"]
     [(string.eq command "lint")
       (cond
         [(string.eq arg "--check")
@@ -354,7 +360,7 @@
             (if (and (string.eq (& command) "config") (not lint-view?))
               (str_cat.str-cat
                 (string.copy (& excluded))
-                " --check --deprecated-string-concat --redundant-function-name --redundant-begin --name-case")
+                " --check --deprecated-string-concat --redundant-function-name --redundant-begin --name-case --generate-baseline --baseline --baseline-ratchet")
               (string.copy (& excluded)))]
           (when (and (not at-cursor?) (string.eq (& arg) "--")) (return out))
           (when

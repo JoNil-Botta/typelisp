@@ -72,6 +72,14 @@ run __complete --prefix=-- lint --generate-baseline debt.jsonl --baseline-genera
 stdout contains --baseline-generated
 stdout not-contains --baseline-ratchet
 stdout not-contains --check
+run __complete --prefix=-- lint --baseline b --baseline-generated a.tl
+stdout contains --baseline-generated
+stdout contains --baseline-ratchet
+stdout not-contains --generate-baseline
+stdout not-contains --check
+run __complete --prefix=--baseline-r lint --generate-baseline b
+stdout contains --baseline-root
+stdout not-contains --baseline-ratchet
 run __complete --prefix=--baseline lint --check
 stdout empty
 run __complete --prefix=--baseline config show
@@ -193,7 +201,7 @@ stderr empty
 case discovery-scaffold-options
 run __complete --prefix=-- new destination
 stdout contains --name
-stdout not-contains --lint-policy
+stdout contains --lint-policy
 stdout not-contains --resume
 run __complete --prefix=-- init project
 stdout contains --resume
@@ -235,8 +243,20 @@ run __complete --prefix=-- config show --lint
 stdout contains --check
 stdout contains --name-case
 stdout contains --deprecated-string-concat
-stdout not-contains --baseline
-stdout not-contains --generate-baseline
+stdout contains --baseline
+stdout contains --generate-baseline
 run config show --lint --redundant-begn
 exit nonzero
 stderr contains Did you mean '--redundant-begin'?
+run __complete --prefix=--baseline config show --lint
+stdout contains --baseline-ratchet
+stdout not-contains --baseline-generated
+stdout not-contains --baseline-package
+run __complete --prefix= config show --lint --baseline-ratchet
+stdout contains report
+stdout contains stale
+run __complete --prefix=--baseline config show --lint --generate-baseline b
+stdout empty
+run config show --lint --baseline debt --generate-baselin
+exit nonzero
+stderr not-contains Did you mean

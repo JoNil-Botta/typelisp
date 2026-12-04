@@ -566,9 +566,9 @@
               true
               (lint-policy-test-origin "legacy-floor")))))]
     [legacy : policy.LintPolicyResolution
-      (policy.lint-policy-legacy-resolution true true true false true)]
+      (policy.lint-policy-legacy-resolution true true true false false true)]
     [dotted-only : policy.LintPolicyResolution
-      (policy.lint-policy-legacy-resolution false false false true false)]
+      (policy.lint-policy-legacy-resolution false false false false true false)]
     (lint-policy-test-expect
       (lint-policy-test-decision-is?
         floor-resolution

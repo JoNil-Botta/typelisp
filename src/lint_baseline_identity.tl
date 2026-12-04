@@ -4,7 +4,8 @@
 (import stdlib.string)
 (import stdlib.text_buf)
 (import stdlib.str_cat_runtime as cat)
-(import stdlib.fs)
+(import cli_option_core as cli)
+(import compiler_ir_types as ir)
 (import compiler_ast_types as ast)
 (import compiler_module_name as modules)
 (import compiler_diagnostic as diag)
@@ -13,18 +14,37 @@
 (import compiler_semantic_lint_facts as facts)
 (import lint_baseline_core as baseline)
 
-(define (absolute [cwd : (& str)] [path : (& str)]) : String
-  (fs.path-normalize
-    (if (fs.path-absolute? path)
-      (string.copy path)
-      (fs.path-join cwd path))))
+(defstruct Paths
+  (cwd String)
+  (root String)
+  (mapped-root String)
+  (remap ir.CompilerDebugPathRemap))
 
-(define (relative-path [root : (& str)] [path : (& str)]) : String
+(define (paths
+  [cwd : (& str)]
+  [root : (& str)]
+  [remap : ir.CompilerDebugPathRemap]) : Paths
   (let
-    [cwd (fs.current-dir)]
+    [physical (cli.compiler-invocation-path root cwd)]
+    (Paths
+      (string.copy cwd)
+      (string.copy (& physical))
+      (ir.compiler-debug-path-remap (& remap) physical)
+      remap)))
+
+(define (relative-path [paths : (& Paths)] [path : (& str)]) : String
+  (let
+    [physical (cli.compiler-invocation-path path (& paths.cwd))]
+    (when
+      (string.eq
+        (packages.package-source-binding-relative-path
+          (& paths.root)
+          (& physical))
+        "")
+      (return ""))
     (packages.package-source-binding-relative-path
-      (& (absolute (& cwd) root))
-      (& (absolute (& cwd) path)))))
+      (& paths.mapped-root)
+      (& (ir.compiler-debug-path-remap (& paths.remap) physical)))))
 
 (define (frame [text : (& str)]) : String
   (cat.str-cat (string.int->string (string-length text)) ":" (string.copy text)))
@@ -319,7 +339,7 @@
 ;; declaration. Its child slot is snapshot-local. The call-site token form
 ;; supplies the physical member spelling.
 (define (declaration-key
-  [root : (& str)]
+  [paths : (& Paths)]
   [value : (& facts.CompilerSemanticFactIdentity)]) : String
   (let
     [kind
@@ -341,7 +361,7 @@
       [path
         (if (string.eq (& value.path) "")
           ""
-          (relative-path root (& value.path)))]
+          (relative-path paths (& value.path)))]
       (if (or
         (string.eq (& kind) "core")
         (not (string.eq (& module) ""))
@@ -359,7 +379,7 @@
   [rule : (& str)]
   [fact : (& facts.CompilerSemanticExpressionFact)]
   [function-name : (& str)]
-  [root : (& str)]
+  [paths : (& Paths)]
   [value : (& facts.CompilerSemanticFactIdentity)]
   [local-form : (& str)]) : String
   (unless (facts.compiler-semantic-fact-editable? fact) (return ""))
@@ -382,7 +402,7 @@
         [binding
           (match (& value.kind)
             [(or (Local) (Parameter)) (string.copy local-form)]
-            [_ (declaration-key root value)])]
+            [_ (declaration-key paths value)])]
         [macro-call
           (if (string.eq (& origin) "macro-argument")
             (call-parents source i)

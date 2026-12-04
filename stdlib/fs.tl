@@ -2828,7 +2828,7 @@
       (ErrIoUnit (io.error-from-label "file-lock-release" status)))))
 
 ;: Check a regular file's size and, where representable, its Git executable bit.
-;: Symlinks and reparse points fail this check.
+;: Missing paths, symlinks and reparse points return false. Other probe errors propagate.
 (define (try-regular-file-matches?
   [path : (& str)]
   [size : i64]
@@ -2845,6 +2845,16 @@
             (= probe.kind fs-file-kind-regular-code)
             (= probe.size size)
             (cfg windows true (= (!= (bit-and probe.mode 64) 0) _executable))))])))
+
+;: Return true when a regular file matches the requested size and executable bit.
+;: An unavailable file returns false. Windows ignores the executable bit.
+(define (regular-file-matches?
+  [path : (& str)]
+  [size : i64]
+  [executable : bool]) : bool
+  (match (try-regular-file-matches? path size executable)
+    [(OkIoBool matches) matches]
+    [(ErrIoBool _) false]))
 
 ;: Probe the coarse filesystem kind of `path`.
 ;:

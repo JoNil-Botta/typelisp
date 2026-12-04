@@ -33,10 +33,11 @@ Existing unrelated files and a regular `.gitignore` are preserved.
 | --- | --- |
 | `--lib` | Static library with a `lib.tl` entry. The default executable uses `main.tl`. |
 | `--layout src\|flat` | Put the entry in `src/` (default) or beside `typelisp.pkg`. |
+| `--lint-policy` | Add `(lint (rule redundant-begin deny))` to the manifest. Inspect its project origin with `typelisp config show --lint`. |
 | `--no-tests` | Omit the sample inline test. |
 | `--readme` | Write a README with the entry path and local project commands. |
 | `--license 0BSD` | Add the Zero-Clause BSD license. Omit the option to leave licensing to the author. |
-| `--ci github` | Add a GitHub Actions workflow for Linux and Windows. Each job installs the published compiler and runs check, test, fmt --check, lint --check and build. |
+| `--ci github` | Add a GitHub Actions workflow for Linux and Windows. Each job builds the CLI from the toolchain checkout using the published seed, then runs check, test, fmt --check, lint --check and build. |
 | `--dry-run` | Check for conflicts and list each file that would be written, in publication order. |
 | `--message-format json` | Emit one NDJSON record per planned or published file and a final command status. |
 

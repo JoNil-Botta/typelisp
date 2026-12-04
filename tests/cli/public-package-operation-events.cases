@@ -218,11 +218,11 @@ case scaffold-projects
 cwd .
 sh mkdir "{{dir}}/parent"
 step preview-flat-library
-exec "{{compiler}}" new --lib --name math --layout flat --readme --license 0BSD --ci github --dry-run "parent/with spaces" --message-format json > "{{dir}}/preview"
+exec "{{compiler}}" new --lib --name math --lint-policy --layout flat --readme --license 0BSD --ci github --dry-run "parent/with spaces" --message-format json > "{{dir}}/preview"
 sh jq -es 'map(.kind) == ([range(6) | "scaffold-plan"] + ["command-status"]) and all(.[:-1][]; .package == "math") and map(select(.kind=="scaffold-plan").path) == ["parent/with spaces/lib.tl","parent/with spaces/.gitignore","parent/with spaces/README.md","parent/with spaces/LICENSE","parent/with spaces/.github/workflows/typelisp.yml","parent/with spaces/typelisp.pkg"]' "{{dir}}/preview" >/dev/null
 test ! -e "{{dir}}/parent/with spaces"
 step create-flat-library
-exec "{{compiler}}" new --lib --name math --layout flat --readme --license 0BSD --ci github "parent/with spaces" --message-format json > "{{dir}}/created"
+exec "{{compiler}}" new --lib --name math --lint-policy --layout flat --readme --license 0BSD --ci github "parent/with spaces" --message-format json > "{{dir}}/created"
 sh jq -sc 'map(select(.kind=="scaffold-plan")|[.artifact_kind,.path])' "{{dir}}/preview" > "{{dir}}/paths"
 sh jq -sc 'map(select(.kind=="artifact")|[.artifact_kind,.path])' "{{dir}}/created" > "{{dir}}/actual"
 sh cmp "{{dir}}/paths" "{{dir}}/actual"
@@ -230,13 +230,17 @@ test ! -d "{{dir}}/parent/with spaces/src"
 in file {{dir}}/parent/with spaces/typelisp.pkg
 contains (name "math")
 contains (entry "lib.tl")
+contains (lint (rule redundant-begin deny))
 in file {{dir}}/parent/with spaces/.github/workflows/typelisp.yml
 contains [ubuntu-latest, windows-latest]
+contains cd target/toolchain && scripts/fetch-stage0.sh && target/stage0/typelisp build --release --stdlib-root stdlib
+contains target/toolchain/target/release:$PATH
+contains target/toolchain/stdlib
 contains typelisp lint --check
 in file {{dir}}/parent/with spaces/LICENSE
 contains SPDX-License-Identifier: 0BSD
 step reproduce
-run new second --lib --name math --layout flat --readme --license 0BSD --ci github
+run new second --lib --name math --lint-policy --layout flat --readme --license 0BSD --ci github
 sh diff -r "{{dir}}/parent/with spaces" "{{dir}}/second"
 step refuse-nonempty
 run new second --name other
@@ -246,16 +250,16 @@ sh diff -r "{{dir}}/parent/with spaces" "{{dir}}/second"
 step incomplete
 cwd second
 sh rm "{{dir}}/second/README.md" "{{dir}}/second/typelisp.pkg"
-run init math --resume --lib --layout flat --readme --license 0BSD --ci github --dry-run
+run init math --resume --lib --lint-policy --layout flat --readme --license 0BSD --ci github --dry-run
 stdout contains would create ./README.md
 stdout contains would create ./typelisp.pkg
 test ! -e "{{dir}}/second/README.md"
 step recover
-run init math --resume --lib --layout flat --readme --license 0BSD --ci github
+run init math --resume --lib --lint-policy --layout flat --readme --license 0BSD --ci github
 sh diff -r "{{dir}}/parent/with spaces" "{{dir}}/second"
 step protect-edit
 sh printf edited > "{{dir}}/second/lib.tl" && rm "{{dir}}/second/typelisp.pkg"
-run init math --resume --lib --layout flat --readme --license 0BSD --ci github
+run init math --resume --lib --lint-policy --layout flat --readme --license 0BSD --ci github
 exit 1
 stderr contains refusing to overwrite
 in file {{dir}}/second/lib.tl
@@ -344,8 +348,11 @@ run lint --check
 step build-application
 run build
 test -s "{{dir}}/parent/hello/target/dev/hello{{exe}}"
-step check-library
+step lint-policy-origin
 cwd parent/with spaces
+exec "{{compiler}}" config show --lint --format json > "{{dir}}/policy.json"
+sh jq -e 'any(.settings[]; .key == "lint.rule.redundant-begin" and .value == "deny" and .origin == "project" and .path == "typelisp.pkg")' "{{dir}}/policy.json" >/dev/null
+step check-library
 run check
 step test-library
 run test
@@ -357,3 +364,30 @@ run lint --check
 step build-library
 run build
 test -s "{{dir}}/parent/with spaces/target/dev/{{lib-prefix}}math{{lib-suffix}}"
+
+case scaffold-policy-enforcement
+file redundant.tl
+(define (main) : i64
+  (let [value : i64 0]
+    (begin
+      (set! value 1)
+      value)))
+end-file
+cwd .
+run new --lint-policy project
+cwd project
+run check
+run test
+run fmt --check
+run lint
+run build
+sh cp "{{dir}}/redundant.tl" "{{dir}}/project/src/main.tl"
+cwd project/src
+run config show --lint
+stdout contains lint.rule.redundant-begin = "deny" [project]
+run lint
+exit 1
+stdout contains error[redundant-begin]
+run lint --redundant-begin
+exit 1
+stdout contains error[redundant-begin]

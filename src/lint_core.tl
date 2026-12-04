@@ -6493,7 +6493,9 @@
         last-start)]
     [found : i64 (- 0 1)]
     (while (and (< found 0) (>= cursor 0))
-      (if (lint-source-prefix-at? source cursor needle)
+      (if (and
+        (lint-source-prefix-at? source cursor needle)
+        (not (lint-source-index-in-trivia? source cursor)))
         (set! found cursor)
         (-= cursor 1)))
     found))
@@ -6518,6 +6520,41 @@
       (lint-source-symbol-boundary? source (- idx 1))
       (lint-source-symbol-boundary? source end))))
 
+;; Return the index just past a `;` comment, string literal or character
+;; literal that starts at `idx`, or `idx` itself when none starts there.
+(define (lint-source-trivia-end [source : (& source str)] [idx : i64] [n : i64]) : i64
+  (let
+    [c : char (string.string-ref source idx)]
+    (cond
+      [(= c ';') (lexer.scan-comment-end source (+ idx 1) n)]
+      [(= c '"')
+        (match (lexer.scan-str-end-result source (+ idx 1) n)
+          [(Ok end) (+ end 1)]
+          [(Err _) n])]
+      [(= c '\'')
+        (match (lexer.apostrophe-char-literal-result source idx n)
+          [(Ok _ end) end]
+          [(No) idx]
+          [(Err _) idx])]
+      [else idx])))
+
+;; Whether `idx` lies inside a comment or a literal that starts on its line.
+(define (lint-source-index-in-trivia? [source : (& source str)] [idx : i64]) : bool
+  (let
+    [n : i64 (string.string-length source)]
+    [i : i64
+      (array-ref lint-source-line-starts (lint-source-index-line-index idx))]
+    [inside : bool false]
+    (while (and (not inside) (< i idx))
+      (let
+        [skipped : i64 (lint-source-trivia-end source i n)]
+        (cond
+          [(> skipped idx) (set! inside true)]
+          [(> skipped i) (set! i skipped)]
+          [else (+= i 1)])))
+    inside))
+
+;; Find `name` as a whole symbol in code, skipping comments and literals.
 (define (lint-source-find-name-from
   [source : (& source str)]
   [name : (& name str)]
@@ -6527,9 +6564,12 @@
     [found : i64 (- 0 1)]
     [i : i64 idx]
     (while (and (< found 0) (< i source-len))
-      (if (lint-source-name-at? source i name)
-        (set! found i)
-        (+= i 1)))
+      (let
+        [skipped : i64 (lint-source-trivia-end source i source-len)]
+        (cond
+          [(> skipped i) (set! i skipped)]
+          [(lint-source-name-at? source i name) (set! found i)]
+          [else (+= i 1)])))
     found))
 
 (define (lint-source-index-line [target : i64]) : i64
@@ -6794,33 +6834,6 @@
         (set! again true)))
     index))
 
-(define (lint-name-case-skip-line [source : (& source str)] [start : i64]) : i64
-  (let
-    [n : i64 (string.string-length source)]
-    [index : i64 start]
-    (while (and (< index n) (not (= (string.string-ref source index) '\n')))
-      (+= index 1))
-    index))
-
-(define (lint-name-case-skip-quoted
-  [source : (& source str)]
-  [start : i64]
-  [delimiter : char]) : i64
-  (let
-    [n : i64 (string.string-length source)]
-    [index : i64 (+ start 1)]
-    [done : bool false]
-    (while (and (< index n) (not done))
-      (let
-        [c : char (string.string-ref source index)]
-        (cond
-          [(= c '\\') (+= index 2)]
-          [(= c delimiter)
-            (+= index 1)
-            (set! done true)]
-          [else (+= index 1)])))
-    index))
-
 ;; Find a form head in source code, excluding text in comments and literals.
 (define (lint-name-case-find-code-prefix-from
   [source : (& source str)]
@@ -6832,12 +6845,9 @@
     [found : i64 (- 0 1)]
     (while (and (< found 0) (< index n))
       (let
-        [c : char (string.string-ref source index)]
+        [skipped : i64 (lint-source-trivia-end source index n)]
         (cond
-          [(= c ';') (set! index (lint-name-case-skip-line source index))]
-          [(= c '"') (set! index (lint-name-case-skip-quoted source index '"'))]
-          [(= c '\'')
-            (set! index (lint-name-case-skip-quoted source index '\''))]
+          [(> skipped index) (set! index skipped)]
           [(lint-source-prefix-at? source index needle) (set! found index)]
           [else (+= index 1)])))
     found))

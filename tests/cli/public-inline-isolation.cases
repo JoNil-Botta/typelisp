@@ -274,3 +274,36 @@ stderr contains FAILED once-aborted
 stderr not-contains test second-file
 stderr contains TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 1 not-run
 stderr not-contains --combined fallback
+
+# #10549: each combined file binds the flat surface of a generated import
+# into the shared top env. Two such files once left a function-body cache in
+# that spine and aborted the unresolved-signature pass. The batch must finish;
+# the combined harness may still fall back to single-file mode here.
+case batch-combined-flat-generated-imports
+file flat-generated-a.tl
+(import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector i64))
+
+(test flat-generated-a
+  (let
+    [v : Vec (new)]
+    (push! v 1)
+    (test.assert-i64-eq (len (& v)) 1 "first flat generated vector")))
+end-file
+file flat-generated-b.tl
+(import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector i64))
+
+(test flat-generated-b
+  (let
+    [v : Vec (new)]
+    (push! v 2)
+    (push! v 3)
+    (test.assert-i64-eq (len (& v)) 2 "second flat generated vector")))
+end-file
+sh printf '%s\n' "{{dir}}/flat-generated-a.tl" "{{dir}}/flat-generated-b.tl" > "{{dir}}/batch"
+run test --batch "{{dir}}/batch" --combined --show-output none --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test batch passed: 2 test(s) in 2 file(s)
+stderr not-contains array index out of bounds

@@ -24,7 +24,6 @@
 (import stdlib.vector)
 (import (thread.handle i64) as worker)
 (import (vector.vector String) as svec)
-(import (vector.vector i64) as ivec)
 
 ;; Slots are the stage root, `a`, `a/e`, `a/run` and `z`.
 (define slot-count : i64
@@ -107,12 +106,12 @@
 ;; The clean runs record, per callback call, the mask of slots whose handle
 ;; the writer holds. A live swap counts toward a slot's liveness only inside
 ;; that slot's own window, never at a boundary after its handle closed. The
-;; callback runs inside the writer's scratch scope, so the records are
-;; reserved before the run and never grow inside it.
+;; callback runs inside the writer's scratch scopes, so the records live in a
+;; fixed array allocated before the run and written by index, never grown.
 (define open-capacity : i64
   4096)
-(define swap-open : ivec.Vec
-  (ivec.new))
+(define swap-open : (__tl_dyn-array i64)
+  (__tl_make-array i64 0))
 (define observed-baseline : i64
   0)
 (define observed-mask : i64
@@ -181,10 +180,12 @@
 
 (define (record-open! [mask : i64]) : unit
   (suite.require (< swap-calls open-capacity) "open-window records exhausted")
-  (ivec.push-ref! (&mut swap-open) mask))
+  (set! (array-ref swap-open (- swap-calls 1)) mask))
 
 (define (open-at [call : i64]) : i64
-  (ivec.get (& swap-open) (- call 1) 0))
+  (if (and (>= call 1) (<= call (array-length swap-open)))
+    (array-ref swap-open (- call 1))
+    0))
 
 (define (exists? [path : (& str)]) : bool
   (match (fs.try-file-kind-no-follow path)
@@ -455,7 +456,8 @@
           checked
           (& path)
           suite.record-lookup
-          (stage.Options false swapping-cancel))]
+          swapping-cancel
+          (stage.Options false))]
       [signature : i64 (outcome-signature result slot)]
       [outcome : Case
         (Case
@@ -554,7 +556,9 @@
 ;; Count the callback calls of a clean run and record its open windows.
 ;; Linux sees every slot's handle issued and closed again by the last call.
 (define (counted-calls [parent : (& str)] [checked : (& checked plan.Plan)]) : i64
-  (set! swap-open (ivec.with-capacity open-capacity))
+  (set! swap-open (__tl_make-array i64 open-capacity))
+  (for [i (iterator.range 0 open-capacity)]
+    (set! (array-ref swap-open i) 0))
   (set! observed-mask 0)
   (set! observed-next 0)
   (let
@@ -630,6 +634,7 @@
                 checked
                 (& path)
                 suite.record-lookup
+                rooted.never-cancelled
                 (suite.options false))]
             (suite.require
               (= (worker.join-value-or (worker.join toggler) 10) 0)

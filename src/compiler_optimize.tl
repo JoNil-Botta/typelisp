@@ -82378,8 +82378,9 @@
 ;;
 ;; The two moves share this walk and differ in what they accept and emit: the
 ;; hoist (`counter-only?` false) needs an entry index it can re-issue the check
-;; on, the tighten (true) moves the check as it stands onto the counter and
-;; stops after `cap` of them.
+;; on, the tighten (true) moves a check on the counter, or on the counter plus a
+;; non-negative literal (`opt-bce-tighten-check-offset`), and stops after `cap`
+;; of them.
 (define (opt-bce-scan-window
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [index : i64]
@@ -82406,7 +82407,9 @@
             (when
               (or
                 (not (opt-unroll-invariant-bound? defs length))
-                (and counter-only? (not (opt-bce-hoist-var? idx iphi))))
+                (and
+                  counter-only?
+                  (< (opt-bce-tighten-check-offset body-blocks idx iphi) 0)))
               (break))
             (ir.compiler-ir-instr-builder-push!
               builder
@@ -82576,6 +82579,18 @@
 ;; index no check covers. The versioner spends a guard conjunct on that; this
 ;; pass has no guard to spend, so it takes the step the arithmetic is free for.
 ;;
+;; OFFSET CHECKS. A check on `i + k`, a loop value defined as the counter plus
+;; a literal `k >= 0`, takes `len - k` into the min chain instead of `len`
+;; (`len >= 0`, so it cannot wrap). Every body index after the first is then
+;; `i + k` with `seed <= i < safe <= len - k`, so `seed + k <= i + k < len`; the
+;; preheader's copy checks `seed + k` itself, so the low end holds too. Both
+;; re-issued copies recompute the index with the original's own wrapping add on
+;; the counter value that iteration would have had, `seed + k` in the preheader
+;; and `inext + k` on the way out, and the checks re-run in their original
+;; order, so the first to fail is still the original's. This is a CSR row
+;; loop's `row_ptr[i]`, `row_ptr[i + 1]` pair. A negative or non-literal `k`
+;; closes the window.
+;;
 ;; ONLY A PREFIX OF THE HEADER'S CHECKS. The window is the hoist's: it closes at
 ;; the first barrier and at the first check that is not on the counter. A check
 ;; left behind sits AFTER every removed one, so at the index the loop stops on,
@@ -82629,6 +82644,76 @@
         [(No) false])]
     [_ false]))
 
+;; The literal `k` a tightened check's index adds to the counter: 0 for the
+;; counter itself, `k` for a loop value defined as `iphi + k` (either operand
+;; order) on I64 with a literal `k >= 0`, and -1 for anything else, which closes
+;; the window. A negative `k` stays refused: the argument above bounds an
+;; offset index from below only through the preheader's seed check, and that is
+;; stated for indices at or above the counter.
+(define (opt-bce-tighten-check-offset
+  [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
+  [idx : (& idx ir.CompilerIrValue)]
+  [iphi : i64]) : i64
+  (match idx
+    [(Var id)
+      (if (= id iphi)
+        0
+        (match (opt-bce-mb-find-def
+          (ir.compiler-ir-block-list-view body-blocks)
+          id)
+          [(Some instr)
+            (match instr
+              [(BinOp _ op lhs rhs ty)
+                (if (and
+                  (match op
+                    [(Add) true]
+                    [_ false])
+                  (opt-i64-type? (& ty)))
+                  (match (& lhs)
+                    [(Var l)
+                      (if (= l iphi)
+                        (match (& rhs)
+                          [(I64 k)
+                            (if (>= k 0)
+                              k
+                              (- 0 1))]
+                          [_ (- 0 1)])
+                        (- 0 1))]
+                    [(I64 k)
+                      (if (and (>= k 0) (opt-bce-hoist-var? (& rhs) iphi))
+                        k
+                        (- 0 1))]
+                    [_ (- 0 1)])
+                  (- 0 1))]
+              [_ (- 0 1)])]
+          [(No) (- 0 1)]))]
+    [_ (- 0 1)]))
+
+;; The offsets of a tightened check list, in check order.
+(define (opt-bce-tighten-offsets
+  [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
+  [checks : (& checks ir.CompilerIrInstrSeq)]
+  [iphi : i64]) : (__tl_dyn-array i64)
+  (let
+    [count : i64 (ir.compiler-ir-instr-seq-count checks)]
+    [offsets : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    (for [step (iterator.range 0 count)]
+      (match (ir.compiler-ir-instr-seq-borrow checks step)
+        [(BoundsCheck idx _ _)
+          (set!
+            (array-ref offsets step)
+            (opt-bce-tighten-check-offset body-blocks (& idx) iphi))]
+        [_ unit]))
+    offsets))
+
+;; Whether any tightened check sits at a positive offset, which is what
+;; reserves the three extra ids per check below.
+(define (opt-bce-tighten-any-offset?
+  [offsets : (& offsets (__tl_dyn-array i64))]) : bool
+  (for [step (iterator.range 0 (array-length offsets))]
+    (when (> (array-ref offsets step) 0) (return true)))
+  false)
+
 ;; The counter the multi-block versioner recovers from the latch compare
 ;; (opt-bce-mb-counter-step), narrowed to the one form the argument above is
 ;; stated for: a unit step and the unshifted `inext < limit` on I64, with no
@@ -82679,25 +82764,51 @@
 ;; the span table and the backend silently degrades `tl_oob_abort_at` to the
 ;; bare handler -- the abort would still fire on the same index, but it would
 ;; stop reporting where.
+;;
+;; A check at offset `k > 0` is re-issued on `index + k`, computed just ahead of
+;; it into the id `opt-bce-tighten-offset-var` reserves for that check and use
+;; (`slot` 1 for the preheader, 2 for the exit path). It is the same wrapping
+;; add the original iteration ran on the same counter value, so the check sees
+;; the index the original would have checked.
 (define (opt-bce-tighten-checks-at
   [checks : (& checks ir.CompilerIrInstrSeq)]
+  [offsets : (& offsets (__tl_dyn-array i64))]
   [index : (& ir.CompilerIrValue)]
-  [copy? : bool]) : ir.CompilerIrInstrSeq
+  [copy? : bool]
+  [base : i64]
+  [slot : i64]
+  [ty : (& ast.AstType)]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count checks)]
     [builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity count)]
+      (ir.compiler-ir-instr-builder-with-capacity (* count 2))]
     (for [next (iterator.range 0 count)]
       (match (ir.compiler-ir-instr-seq-borrow checks next)
         [(BoundsCheck _ length ok-label)
-          (ir.compiler-ir-instr-builder-push!
-            (&mut builder)
-            (ir.CompilerIrInstr.BoundsCheck
-              (owned_view.compiler-owned-reference-shared-view index)
-              (ir.compiler-ir-clone-value length)
-              (if copy?
-                (opt-clone-suffixed ok-label (opt-unroll-copy-suffix 0))
-                ok-label)))]
+          (let
+            [k : i64 (array-ref offsets next)]
+            [at : ir.CompilerIrValue
+              (if (> k 0)
+                (Var (opt-bce-tighten-offset-var base count next slot))
+                (ir.compiler-ir-clone-value index))]
+            (when
+              (> k 0)
+              (ir.compiler-ir-instr-builder-push!
+                (&mut builder)
+                (ir.CompilerIrInstr.BinOp
+                  (opt-bce-tighten-offset-var base count next slot)
+                  (Add)
+                  (ir.compiler-ir-clone-value index)
+                  (I64 k)
+                  (ast.ty-node-persist ty))))
+            (ir.compiler-ir-instr-builder-push!
+              (&mut builder)
+              (ir.CompilerIrInstr.BoundsCheck
+                at
+                (ir.compiler-ir-clone-value length)
+                (if copy?
+                  (opt-clone-suffixed ok-label (opt-unroll-copy-suffix 0))
+                  ok-label))))]
         [_ unit]))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
@@ -82744,15 +82855,37 @@
 (define (opt-bce-tighten-exit-var [base : i64] [count : i64]) : i64
   (+ base (+ (* count 2) 1)))
 
-(define (opt-bce-tighten-frame [base : i64] [count : i64]) : i64
-  (+ base (+ (* count 2) 2)))
+;; A loop with any positive-offset check reserves three more ids per check after
+;; those: `slot` 0 holds `len - k` for the min chain, 1 the preheader's
+;; `seed + k`, 2 the exit path's `inext + k`. A loop whose checks are all on the
+;; counter itself keeps the original layout and frame.
+(define (opt-bce-tighten-offset-var
+  [base : i64]
+  [count : i64]
+  [step : i64]
+  [slot : i64]) : i64
+  (+ base (+ (+ (* count 2) 2) (+ (* step 3) slot))))
+
+(define (opt-bce-tighten-frame [base : i64] [count : i64] [offset? : bool]) : i64
+  (+
+    base
+    (+
+      (+ (* count 2) 2)
+      (if offset?
+        (* count 3)
+        0))))
 
 ;; The `min(cur, len_k)` chain, three blocks per length: a compare block, the
 ;; arm that takes the length, and a join phi. Entered from the preheader; the
 ;; last join jumps to the header.
+;;
+;; A check at offset `k > 0` contributes `len - k` instead, computed in its
+;; compare block: `i + k < len` is `i < len - k`, and with `len >= 0` and
+;; `k >= 0` the subtraction cannot wrap.
 (define (opt-bce-tighten-min-blocks!
   [out : (&mut out ir.CompilerIrBlockBuilder)]
   [checks : (& ir.CompilerIrInstrSeq)]
+  [offsets : (& offsets (__tl_dyn-array i64))]
   [count : i64]
   [header : i64]
   [base : i64]
@@ -82762,10 +82895,15 @@
     [cur : ir.CompilerIrValue (ir.compiler-ir-clone-value init-cur)]
     (for [step (iterator.range 0 count)]
       (let
-        [length : ir.CompilerIrValue
+        [k : i64 (array-ref offsets step)]
+        [raw-length : ir.CompilerIrValue
           (match (ir.compiler-ir-instr-seq-ref checks step)
             [(BoundsCheck _ len _) len]
             [_ (I64 0)])]
+        [length : ir.CompilerIrValue
+          (if (> k 0)
+            (Var (opt-bce-tighten-offset-var base count step 0))
+            (ir.compiler-ir-clone-value (& raw-length)))]
         [min-label : i64 (opt-bce-tighten-step-label header "__pred_min." step)]
         [hi-label : i64 (opt-bce-tighten-step-label header "__pred_hi." step)]
         [join-label : i64
@@ -82780,14 +82918,29 @@
           out
           (ir.CompilerIrBlock.Block
             min-label
-            (ir.compiler-ir-instr-seq2
-              (BinOp
-                cond-var
-                (Lt)
-                (ir.compiler-ir-clone-value (& cur))
-                (ir.compiler-ir-clone-value (& length))
-                (ast.ty-node-persist ty))
-              (Branch (Var cond-var) join-label hi-label))))
+            (if (> k 0)
+              (ir.compiler-ir-instr-seq3
+                (BinOp
+                  (opt-bce-tighten-offset-var base count step 0)
+                  (Sub)
+                  raw-length
+                  (I64 k)
+                  (ast.ty-node-persist ty))
+                (BinOp
+                  cond-var
+                  (Lt)
+                  (ir.compiler-ir-clone-value (& cur))
+                  (ir.compiler-ir-clone-value (& length))
+                  (ast.ty-node-persist ty))
+                (Branch (Var cond-var) join-label hi-label))
+              (ir.compiler-ir-instr-seq2
+                (BinOp
+                  cond-var
+                  (Lt)
+                  (ir.compiler-ir-clone-value (& cur))
+                  (ir.compiler-ir-clone-value (& length))
+                  (ast.ty-node-persist ty))
+                (Branch (Var cond-var) join-label hi-label)))))
         (ir.compiler-ir-block-builder-push!
           out
           (ir.CompilerIrBlock.Block
@@ -82856,10 +83009,14 @@
 ;; jump the abort never reaches.
 (define (opt-bce-tighten-abort-instrs
   [checks : (& ir.CompilerIrInstrSeq)]
+  [offsets : (& offsets (__tl_dyn-array i64))]
   [inext : (& ir.CompilerIrValue)]
-  [exit-label : i64]) : ir.CompilerIrInstrSeq
+  [exit-label : i64]
+  [base : i64]
+  [ty : (& ast.AstType)]) : ir.CompilerIrInstrSeq
   (let
-    [at : ir.CompilerIrInstrSeq (opt-bce-tighten-checks-at checks inext true)]
+    [at : ir.CompilerIrInstrSeq
+      (opt-bce-tighten-checks-at checks offsets inext true base 2 ty)]
     [count : i64 (ir.compiler-ir-instr-seq-count at)]
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity (+ count 1))]
@@ -82936,6 +83093,8 @@
   (latch i64)
   (exit-label i64)
   (checks ir.CompilerIrInstrSeq)
+  ;; each check's literal offset from the counter, in check order
+  (offsets (__tl_dyn-array i64))
   (drop OptBceVersionKeep)
   (count i64)
   (base i64)
@@ -82964,12 +83123,17 @@
                   (&
                     (opt-bce-tighten-checks-at
                       (& edit.checks)
+                      (& edit.offsets)
                       (& edit.seed)
-                      false))
+                      false
+                      edit.base
+                      1
+                      (& edit.ty)))
                   (opt-bce-tighten-step-label edit.header "__pred_min." 0))))
             (opt-bce-tighten-min-blocks!
               out
               (& edit.checks)
+              (& edit.offsets)
               edit.count
               edit.header
               edit.base
@@ -83023,8 +83187,11 @@
                 (opt-clone-suffixed edit.header "__pred_abort")
                 (opt-bce-tighten-abort-instrs
                   (& edit.checks)
+                  (& edit.offsets)
                   (& edit.inext)
-                  edit.exit-label)))]
+                  edit.exit-label
+                  edit.base
+                  (& edit.ty))))]
           [(= label edit.exit-label)
             (ir.compiler-ir-block-builder-push!
               out
@@ -83051,8 +83218,72 @@
     [(Some latch-block)
       (opt-bce-mb-latch-branch latch-block header body-labels false)]))
 
-;; ADMISSION: a counted loop that CONTAINS ANOTHER LOOP and CALLS OUT of its
-;; body, which is the only class the trade pays in.
+;; The trip-count proxy, in two halves: the latch limit is a literal or a var
+;; no loop enclosing this one defines, and the counter's seed is not read from
+;; memory (`opt-bce-tighten-seed-loaded?`). A loop whose range is re-read per
+;; entry walks a SEGMENT -- a CSR row's `[off[i], off[i + 1])`, a node's
+;; predecessor run, a live range's segment list -- and segments are short:
+;; cfg_domloops' idom walk over a node's predecessors runs 1.2 trips per entry,
+;; and its min chain, early-exit test and the spill they force cost several
+;; times the one check removed per trip. A segment walk at the top of a helper
+;; has no enclosing loop to give it away, but its seed is still a load
+;; (regalloc_greedy's `[seg-lo[v], seg-hi[v])`). A range that starts at a
+;; literal or a computed value and ends at a bound fixed across every
+;; enclosing iteration is a whole collection, which is what the trade is for.
+;; The seed's value, through moves and width/reinterpret casts, is a Load.
+;; A parameter, a literal or any computed value is not.
+(define (opt-bce-tighten-seed-loaded?
+  [blocks : (& ir.CompilerIrBlockList)]
+  [seed : (& seed ir.CompilerIrValue)]
+  [fuel : i64]) : bool
+  (if (<= fuel 0)
+    false
+    (match seed
+      [(Var id)
+        (match (opt-bce-mb-find-def (ir.compiler-ir-block-list-view blocks) id)
+          [(Some instr)
+            (match instr
+              [(Load _ _ _) true]
+              [(Mov _ src _)
+                (opt-bce-tighten-seed-loaded? blocks (& src) (- fuel 1))]
+              [(Cast _ src _ _)
+                (opt-bce-tighten-seed-loaded? blocks (& src) (- fuel 1))]
+              [(Bitcast _ src _ _)
+                (opt-bce-tighten-seed-loaded? blocks (& src) (- fuel 1))]
+              [_ false])]
+          [(No) false])]
+      [_ false])))
+
+(define (opt-bce-tighten-limit-outer-invariant?
+  [blocks : (& ir.CompilerIrBlockList)]
+  [loops : (& loops (Slice OptNaturalLoop))]
+  [header : i64]
+  [limit : (& limit ir.CompilerIrValue)]) : bool
+  (match limit
+    [(Var id)
+      (for [i (iterator.range 0 (array-length loops))]
+        (let
+          [outer (& (array-ref loops i))]
+          (when
+            (and
+              (not (= (opt-natural-loop-header outer) header))
+              (opt-label-contains (opt-natural-loop-body outer) header))
+            (let
+              [outer-blocks : ir.CompilerIrBlockList
+                (opt-natural-loop-current-body-blocks outer blocks)]
+              (match (opt-bce-mb-find-def
+                (ir.compiler-ir-block-list-view outer-blocks)
+                id)
+                [(Some _) (return false)]
+                [(No) unit]))
+            (match (opt-cfg-find-block blocks (opt-natural-loop-header outer))
+              [(Some (Block _ instrs))
+                (when (>= (opt-bce-mb-def-index instrs id) 0) (return false))]
+              [_ unit]))))
+      true]
+    [_ true]))
+
+;; ADMISSION: a counted loop that CONTAINS ANOTHER LOOP.
 ;;
 ;; The trade is per-ENTRY cost against per-TRIP saving: the min chain and the
 ;; early-exit test run once per entry, every removed check leaves every trip. A
@@ -83062,13 +83293,18 @@
 ;; The losers are all FLAT innermost loops entered about as often as they trip
 ;; -- a CFG successor walk, idom intersection walks, a loop-body worklist,
 ;; Euler scans -- so their one removed check never repays the entry. The
-;; winning shape is an outer loop that walks every line of its input, calls an
-;; interner per line and holds the interner's own probe loop inline.
+;; winning shapes walk a collection and run another loop per element: an outer
+;; loop that walks every line of its input, calls an interner per line and
+;; holds the interner's own probe loop inline, or a CSR row loop that reads
+;; `row_ptr[i]` and `row_ptr[i + 1]` around its inner nonzero loop. The second
+;; makes no call, so the gate asks for the nested loop and for a limit no
+;; enclosing loop redefines (`opt-bce-tighten-limit-outer-invariant?`), not for
+;; a call.
 ;;
 ;; A nested loop is not a trip count and this comment does not claim it is. It
 ;; is the property that separates the winners from the losers: a loop whose
 ;; body runs another loop is walking a collection, and a flat innermost scan
-;; with a call on one arm is not.
+;; is not.
 (define (opt-bce-predicate-loop
   [blocks : (& ir.CompilerIrBlockList)]
   [loops : (& opt_natural_loop_vec.Vec)]
@@ -83086,7 +83322,10 @@
           (opt-natural-loop-current-body-blocks loop blocks)]
         [body (ir.compiler-ir-block-list-view body-blocks)]
         ;; Tightening edits the header and latch separately. It is profitable
-        ;; for a loop with a nested loop and at least one call.
+        ;; for a loop with a nested loop, and not for the checked original of
+        ;; a loop the versioner already cloned: that copy runs only when a
+        ;; guard has failed, so its checks are cold and the preheader and
+        ;; exit copies are pure size.
         (when
           (or
             (!= (opt-natural-loop-latch-count loop) 1)
@@ -83094,12 +83333,12 @@
               tighten?
               (or
                 (= header latch)
+                (opt-unroll-versioned-slow-path? blocks header)
                 (not
                   (opt-bce-mb-has-nested-loop?
                     (opt_natural_loop_vec.view loops)
                     header
-                    body-labels))
-                (< (opt-bce-mb-body-calls body 0) 1)))
+                    body-labels))))
             (not (opt-bce-hoist-body-ok? body)))
           (return (No)))
         (match (opt-cfg-find-block blocks preheader)
@@ -83180,36 +83419,53 @@
                         drop)
                       frame)]
                   [(Some _ seed inext limit ty)
-                    (if (or
-                      (not
-                        (opt-bce-tighten-labels-fresh? blocks header removed))
-                      (opt-cfg-block-exists?
-                        blocks
-                        (opt-clone-suffixed header "__pred_exit"))
-                      (opt-cfg-block-exists?
-                        blocks
-                        (opt-clone-suffixed header "__pred_abort")))
-                      (No)
-                      (Some
-                        (opt-blocks-build
+                    (let
+                      [checks : ir.CompilerIrInstrSeq
+                        (ir.compiler-ir-instr-builder-to-seq builder)]
+                      [offsets : (__tl_dyn-array i64)
+                        (opt-bce-tighten-offsets
+                          (& body-blocks)
+                          (& checks)
+                          iphi)]
+                      [offset? : bool (opt-bce-tighten-any-offset? (& offsets))]
+                      (if (or
+                        (not
+                          (opt-bce-tighten-limit-outer-invariant?
+                            blocks
+                            (opt_natural_loop_vec.view loops)
+                            header
+                            (& limit)))
+                        (opt-bce-tighten-seed-loaded? blocks (& seed) 8)
+                        (not
+                          (opt-bce-tighten-labels-fresh? blocks header removed))
+                        (opt-cfg-block-exists?
                           blocks
-                          opt-bce-tighten-rewrite-blocks!
-                          (&
-                            (OptBceTightenEdit
-                              header
-                              preheader
-                              latch
-                              exit-label
-                              (ir.compiler-ir-instr-builder-to-seq builder)
-                              drop
-                              removed
-                              frame
-                              cond-var
-                              seed
-                              inext
-                              limit
-                              ty)))
-                        (opt-bce-tighten-frame frame removed)))]))]
+                          (opt-clone-suffixed header "__pred_exit"))
+                        (opt-cfg-block-exists?
+                          blocks
+                          (opt-clone-suffixed header "__pred_abort")))
+                        (No)
+                        (Some
+                          (opt-blocks-build
+                            blocks
+                            opt-bce-tighten-rewrite-blocks!
+                            (&
+                              (OptBceTightenEdit
+                                header
+                                preheader
+                                latch
+                                exit-label
+                                checks
+                                offsets
+                                drop
+                                removed
+                                frame
+                                cond-var
+                                seed
+                                inext
+                                limit
+                                ty)))
+                          (opt-bce-tighten-frame frame removed offset?))))]))]
             [_ (No)])))]))
 
 ;; One loop at a time, MOVE first and TIGHTEN second: a check the move reaches
@@ -83701,6 +83957,22 @@
           false
           (owned_view.compiler-owned-reference-shared-view func))
           [(Result next _) next]))]))
+
+;; Test-only driver: the clone-free hoist and tightening alone, without the two
+;; versioners ahead of it, so a fixture small enough for the multi-block
+;; versioner to clone still reaches the predication it is written for. Each
+;; application is verified exactly as in the production pipeline.
+(define (opt-bce-hoist-only-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (match (& func)
+    [(Function _ _ _ frame blocks _ _)
+      (opt-function-addr-taken-install! frame (& blocks))
+      (opt-loop-taint-install! frame blocks)])
+  (match (opt-bce-hoist-function-budget-result
+    (opt-cfg-context-build (opt-function-blocks (& func)))
+    func
+    (opt-loop-apply-budget)
+    (Nil))
+    [(Result next _) next]))
 
 ;; --- x2 unrolling for versioned conditional diamonds ---------------------------
 ;;

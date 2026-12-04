@@ -159,11 +159,11 @@ post-move state (13/13), joined state (13/15), failed cleanup after a partial
 move, and failed use on a later loop iteration. Each mutant must compile and
 then exit normally with its exact named mismatch and empty stderr. Together
 the initialization programs contribute nine positive runs and seven mutations.
-The loan programs below contribute another fifteen runs and twenty-five mutations.
+The loan programs below contribute another fifteen runs and thirty-three mutations.
 The cleanup programs contribute twelve runs and sixteen mutations, and the
 allocation program three runs and five mutations.
-The whole campaign requires 184 enforced build/run reports: 39 positive runs,
-31 production mutants and 22 model mutants, each with a separate build and run.
+The whole campaign requires 200 enforced build/run reports: 39 positive runs,
+39 production mutants and 22 model mutants, each with a separate build and run.
 These checks do not cover application runtime obligations.
 
 ## Concrete loan executions
@@ -202,14 +202,16 @@ interpreter. The latter include the eight authored controls and all 60
 structurally valid direct/sibling/chain configurations, eight retention masks
 and eight subsequent accesses. Shared input construction lives in
 `loan_cases.tl`; it contains no expected decisions or transfer semantics.
-Seventeen authored CFGs cover diamonds, joins, branch-local expiry, early
+Eighteen authored CFGs cover diamonds, joins, branch-local expiry, early
 returns, ending across backedges, old children across exclusive- and
-shared-parent reissue, and references that may hold either branch's loan. The
-adapter enumerates 54 concrete paths, including zero through three loop
+shared-parent reissue, references that may hold either branch's loan, and a
+reference overwritten on every loop trip whose first value's parent loan is
+needed only on the path that skips the loop. The
+adapter enumerates 58 concrete paths, including zero through three loop
 iterations, and never filters a rejected path. These bounded loop executions
 are evidence for the authored graphs, not an exhaustive argument about all
 loops. Success is exactly
-`ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=17 paths=54 kill=17280 passed`.
+`ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=18 paths=58 kill=17280 holders=6480 passed`.
 
 The two cells are one reference's referent. A `Kill` event overwrites that
 reference (production `KillLoans`, #10397): each token records the referent
@@ -227,11 +229,29 @@ fixtures `nll_kill_loop_*`. Four core mutations (`kill-noop`,
 `killed-descendants`, `killed-child`, `direct-issue`) are each detected by
 this family.
 
-The traces have no reference values: a Keep or MayKeep names a static loan
-slot, and a later issue of that loan takes the slot over. So the model cannot
-express a reference that still holds an earlier issue after its loan is issued
-again, or the holder-keyed demands that a Copy or Move into a reference ends.
-Those production rules are witnessed by the core cases
+Five references (holders) hold tokens as values. `StoreRef H` stores a new
+value into H: the tokens issued since the last store or move and, when a
+reference was read since then (`ReadRef`, a reborrow through it), the tokens
+that reference holds. `MoveRef` moves one holder's value into another, and
+`KeepVia L H`, a use of H that may carry loan L, keeps exactly the token of L
+that H holds, or a token that one it holds depends on. Production maps them to
+Read, Assign, Move and MayUseLoan of the holder's place. The 6,480 holder
+cases (`cases.holder-trace`) store a reborrow of a reference H into a
+temporary T for every three-loan configuration, H overwritten before the
+reborrow or after it or not at all, T used in place or moved into another
+holder, and one of five accesses before the reborrow, after it or before T's
+last use, compared exactly. T's uses name every loan H held before the
+reborrow, as a reference's origin does: those H no longer holds are dead at
+the reborrow (#10397). Four core mutations are each detected: `window-issue`
+by these cases, and `lender-end`, `lender-bridge` and `holder-ancestors` by
+the loop graph, which runs first. The core's check that a reborrow's window
+is its own (`ownership-reborrow-window`) only makes temporaries fall back to
+plain demands; no trace interleaves two reborrows, so no case reaches it.
+
+`Keep` and `MayKeep` name a static loan slot, and a later issue of that loan
+takes the slot over. So the model cannot express a reference that still holds
+an earlier issue after its loan is issued again on a loop path. That and the
+other holder-keyed rules are witnessed by the core cases
 `ownership-loan-holder-overwrite` and `ownership-loan-reissue` and by the
 safety fixtures `mir_nll_loop_if_join_reference_*`,
 `mir_reference_copy_then_write_reject`,

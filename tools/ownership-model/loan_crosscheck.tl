@@ -71,6 +71,19 @@
         core.OwnershipAccess.Write)]
     [(model.Event.End id)
       (core.OwnershipOperation.EndLoan (loan-cross-loan id))]
+    ;; Holder H is the reference local at place 4 + H.
+    [(model.Event.ReadRef holder)
+      (core.OwnershipOperation.Read (loan-cross-place (+ 4 holder)))]
+    [(model.Event.StoreRef holder)
+      (core.OwnershipOperation.Assign (loan-cross-place (+ 4 holder)))]
+    [(model.Event.MoveRef from to)
+      (core.OwnershipOperation.Move
+        (loan-cross-place (+ 4 from))
+        (loan-cross-place (+ 4 to)))]
+    [(model.Event.KeepVia id holder)
+      (core.OwnershipOperation.MayUseLoan
+        (loan-cross-loan id)
+        (loan-cross-place (+ 4 holder)))]
     ;; The cells are one reference's referent, rooted at place 0.
     [(model.Event.Kill)
       (core.OwnershipOperation.KillLoans (loan-cross-place 0))]))
@@ -117,7 +130,29 @@
   [blocks : (__tl_dyn-array core.OwnershipBlock)]) : core.OwnershipBody
   (let
     [locals : (__tl_dyn-array core.OwnershipLocal)
-      (__tl_make-array core.OwnershipLocal 2)]
+      (__tl_make-array core.OwnershipLocal (+ 2 (model.holders)))]
+    [places : (__tl_dyn-array core.OwnershipPlace)
+      (__tl_make-array
+        (core.OwnershipPlace
+          (core.OwnershipLocalId (loan-cross-id) 0)
+          (loan-cross-type 2)
+          core.OwnershipProjection.Root
+          (loan-cross-source 1))
+        (core.OwnershipPlace
+          (core.OwnershipLocalId (loan-cross-id) 0)
+          (loan-cross-type 0)
+          (core.OwnershipProjection.Field (loan-cross-place 0) 0)
+          (loan-cross-source 1))
+        (core.OwnershipPlace
+          (core.OwnershipLocalId (loan-cross-id) 0)
+          (loan-cross-type 0)
+          (core.OwnershipProjection.Field (loan-cross-place 0) 1)
+          (loan-cross-source 1))
+        (core.OwnershipPlace
+          (core.OwnershipLocalId (loan-cross-id) 1)
+          (loan-cross-type 1)
+          core.OwnershipProjection.Root
+          (loan-cross-source 1)))]
     [records : (__tl_dyn-array core.OwnershipLoan)
       (__tl_make-array core.OwnershipLoan count)]
     [i : i64 0]
@@ -128,6 +163,24 @@
       (set!
         (array-ref locals 1)
         (core.OwnershipLocal (loan-cross-type 1) true (loan-cross-source 1)))
+      ;; The holders: scalar references, uninitialized until stored.
+      (while (< i (model.holders))
+        (begin
+          (set!
+            (array-ref locals (+ 2 i))
+            (core.OwnershipLocal
+              (loan-cross-type 0)
+              false
+              (loan-cross-source 2)))
+          (__tl_array-push!
+            places
+            (core.OwnershipPlace
+              (core.OwnershipLocalId (loan-cross-id) (+ 2 i))
+              (loan-cross-type 0)
+              core.OwnershipProjection.Root
+              (loan-cross-source 2)))
+          (set! i (+ i 1))))
+      (set! i 0)
       (while (< i count)
         (begin
           (set!
@@ -154,27 +207,7 @@
                 (__tl_make-array (loan-cross-type 0) (loan-cross-type 0))))
             false))
         locals
-        (__tl_make-array
-          (core.OwnershipPlace
-            (core.OwnershipLocalId (loan-cross-id) 0)
-            (loan-cross-type 2)
-            core.OwnershipProjection.Root
-            (loan-cross-source 1))
-          (core.OwnershipPlace
-            (core.OwnershipLocalId (loan-cross-id) 0)
-            (loan-cross-type 0)
-            (core.OwnershipProjection.Field (loan-cross-place 0) 0)
-            (loan-cross-source 1))
-          (core.OwnershipPlace
-            (core.OwnershipLocalId (loan-cross-id) 0)
-            (loan-cross-type 0)
-            (core.OwnershipProjection.Field (loan-cross-place 0) 1)
-            (loan-cross-source 1))
-          (core.OwnershipPlace
-            (core.OwnershipLocalId (loan-cross-id) 1)
-            (loan-cross-type 1)
-            core.OwnershipProjection.Root
-            (loan-cross-source 1)))
+        places
         records
         (__tl_make-array core.OwnershipCleanup 0)
         (__tl_make-array core.OwnershipObligation 0)
@@ -590,9 +623,15 @@
   [operation : (& operation core.OwnershipOperation)]) : model.Event
   (match operation
     [(core.OwnershipOperation.Read place)
-      (model.Event.Read (loan-cross-model-cell place.index))]
+      (if (>= place.index 4)
+        (model.Event.ReadRef (- place.index 4))
+        (model.Event.Read (loan-cross-model-cell place.index)))]
     [(core.OwnershipOperation.Assign place)
-      (model.Event.Write (loan-cross-model-cell place.index))]
+      (if (>= place.index 4)
+        (model.Event.StoreRef (- place.index 4))
+        (model.Event.Write (loan-cross-model-cell place.index)))]
+    [(core.OwnershipOperation.Move from to)
+      (model.Event.MoveRef (- from.index 4) (- to.index 4))]
     [(core.OwnershipOperation.Consume place)
       (model.Event.Consume (loan-cross-model-cell place.index))]
     [(core.OwnershipOperation.Invalidate place)
@@ -600,8 +639,10 @@
     [(core.OwnershipOperation.Borrow loan) (model.Event.Borrow loan.index)]
     [(core.OwnershipOperation.Reborrow loan) (model.Event.Reborrow loan.index)]
     [(core.OwnershipOperation.UseLoan loan) (model.Event.Keep loan.index)]
-    [(core.OwnershipOperation.MayUseLoan loan _)
-      (model.Event.MayKeep loan.index)]
+    [(core.OwnershipOperation.MayUseLoan loan holder)
+      (if (>= holder.index 4)
+        (model.Event.KeepVia loan.index (- holder.index 4))
+        (model.Event.MayKeep loan.index))]
     [(core.OwnershipOperation.EndLoan loan) (model.Event.End loan.index)]
     [(core.OwnershipOperation.KillLoans _) model.Event.Kill]
     [(core.OwnershipOperation.AccessThrough loan place access)
@@ -877,9 +918,18 @@
       (set!
         (array-ref blocks 0)
         (loan-cross-events-block
-          (if (or (= mode 0) (= mode 5) (= mode 6) (= mode 7) (>= mode 12))
-            (__tl_make-array model.Event 0)
-            (__tl_make-array (model.Event.Borrow 0)))
+          (cond
+            ;; Reference H (holder 2) holds loan 1, reborrowed from loan 0.
+            [(= mode 17)
+              (__tl_make-array
+                (model.Event.Borrow 0)
+                (model.Event.Reborrow 1)
+                (model.Event.StoreRef 0)
+                (model.Event.KeepVia 1 0)
+                (model.Event.MoveRef 0 2))]
+            [(or (= mode 0) (= mode 5) (= mode 6) (= mode 7) (>= mode 12))
+              (__tl_make-array model.Event 0)]
+            [else (__tl_make-array (model.Event.Borrow 0))])
           true
           (if (loan-cross-loop-mode? mode)
             (loan-cross-goto 1)
@@ -935,6 +985,15 @@
             [14 (__tl_make-array (model.Event.Borrow 1))]
             [15 (__tl_make-array (model.Event.Borrow 1))]
             [16 (__tl_make-array (model.Event.Borrow 1))]
+            ;; Each trip overwrites H with loan 2, which overlaps loan 0: loan
+            ;; 0 is needed only while H may still hold its reborrow, so only
+            ;; on the path that skips the loop, not on the loop's paths.
+            [17
+              (__tl_make-array
+                (model.Event.Borrow 2)
+                (model.Event.StoreRef 1)
+                (model.Event.KeepVia 2 1)
+                (model.Event.MoveRef 1 2))]
             [_ (__tl_make-array model.Event 0)])
           false
           (if (loan-cross-loop-mode? mode)
@@ -975,6 +1034,10 @@
                 (model.Event.MayKeep 0)
                 (model.Event.MayKeep 1)
                 (model.Event.Write model.Cell.Left))]
+            [17
+              (__tl_make-array
+                (model.Event.KeepVia 1 2)
+                (model.Event.KeepVia 2 2))]
             [_ (__tl_make-array (model.Event.Write model.Cell.Whole))])
           false
           (loan-cross-return)))
@@ -1001,22 +1064,30 @@
     ;; other graph.
     [paths : i64 0]
     (begin
-      (while (< mode 17)
+      (while (< mode 18)
         (let
           [loans : (Array model.Loan 3)
-            (if (>= mode 14)
-              (array
-                (model.Loan model.Cell.Left false -1)
-                (model.Loan model.Cell.Right false -1)
-                (model.Loan model.Cell.Right false -1))
-              (array
-                (model.Loan model.Cell.Whole (< mode 12) -1)
-                (model.Loan model.Cell.Left false 0)
-                (model.Loan model.Cell.Right false 0)))]
+            (cond
+              [(= mode 17)
+                (array
+                  (model.Loan model.Cell.Whole true -1)
+                  (model.Loan model.Cell.Left true 0)
+                  (model.Loan model.Cell.Right true -1))]
+              [(>= mode 14)
+                (array
+                  (model.Loan model.Cell.Left false -1)
+                  (model.Loan model.Cell.Right false -1)
+                  (model.Loan model.Cell.Right false -1))]
+              [else
+                (array
+                  (model.Loan model.Cell.Whole (< mode 12) -1)
+                  (model.Loan model.Cell.Left false 0)
+                  (model.Loan model.Cell.Right false 0))])]
           [count : i64
-            (if (or (< mode 2) (and (>= mode 8) (< mode 12)))
-              1
-              2)]
+            (cond
+              [(or (< mode 2) (and (>= mode 8) (< mode 12))) 1]
+              [(= mode 17) 3]
+              [else 2])]
           [body : core.OwnershipBody (loan-cross-graph mode (& loans) count)]
           [actual : core.OwnershipResult
             (core.ownership-check (& body) (core.ownership-default-limits))]
@@ -1094,7 +1165,7 @@
                 (return false)))
             (set! mode (+ mode 1)))))
       (unless
-        (= paths 54)
+        (= paths 58)
         (begin
           (io.println "ownership-loan-crosscheck path count mismatch: {}" paths)
           (return false)))
@@ -1165,6 +1236,36 @@
         (set! mode (+ mode 1)))
       true)))
 
+;; Every three-loan configuration with a reference H holding loan 0 (or,
+;; overwritten, loan 1) reborrowed into a temporary T issuing loan 2, kept or
+;; moved into X, H overwritten after the reborrow or not, and one action
+;; before the reborrow, after it, or before T's last use
+;; (`cases.holder-trace`). T's uses name every loan issued before it that H
+;; held, as a reference's origin does: those H no longer holds are dead at the
+;; reborrow, those it holds and the reborrow's own stay live with T.
+(define (loan-cross-holders?) : bool
+  (let
+    [mode : i64 0]
+    (begin
+      (while (< mode 6480)
+        (let
+          [position : i64 (% mode 3)]
+          [action : i64 (% (/ mode 3) 6)]
+          [shape : i64 (% (/ mode 18) 6)]
+          [configuration : i64 (/ mode 108)]
+          [loans : (Array model.Loan 3) (cases.configuration configuration)]
+          [trace : (__tl_dyn-array model.Event)
+            (cases.holder-trace (& loans) shape action position)]
+          (unless
+            (with-arena scratch (loan-cross-linear? (& loans) 3 (& trace) 3))
+            (begin
+              (io.println
+                "ownership-loan-crosscheck holder mismatch: mode={}"
+                mode)
+              (return false))))
+        (set! mode (+ mode 1)))
+      true)))
+
 (define (main) : i64
   (if (and
     (loan-cross-direct?)
@@ -1172,9 +1273,10 @@
     (loan-cross-reborrow-matrix?)
     (loan-cross-three?)
     (loan-cross-graphs?)
-    (loan-cross-kill?))
+    (loan-cross-kill?)
+    (loan-cross-holders?))
     (begin
       (io.println
-        "ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=17 paths=54 kill=17280 passed")
+        "ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=18 paths=58 kill=17280 holders=6480 passed")
       0)
     1))

@@ -248,7 +248,9 @@ may insert a RequireEmpty of the destination between them, which the scan
 skips. A transfer with no such operations (a source without a recorded origin,
 or a Move synthesized by cleanup elaboration) carries unknown loans, so each
 demand continues as the source's own demand of its loan if it has one, and
-otherwise as a plain demand of its loan. A reference joined from two branches inside a loop
+otherwise as a plain demand of its loan. Such a holder demands the loan's
+ancestors through itself too, and a reborrow temporary's Assign ends or
+continues its demands the same way (see "Reborrow temporaries", #10397). A reference joined from two branches inside a loop
 therefore demands a branch's loan only on paths through that branch's
 assignment (`mir_nll_loop_if_join_reference_ok`), while a copy or move of a
 reference keeps the loan across the transfer
@@ -1223,15 +1225,49 @@ loans. `tools/ownership-model/loan_model.tl` states the semantics with
 referent generations per token, and `loan_crosscheck.tl` compares 17,280
 straight-line traces with a kill after each issue exactly.
 
-Still rejected (fails closed): reassigning a local reference from a fresh
-reborrow while an earlier value of it is no longer used
-(`inner = &mut *h.slot; inner = &mut *h.slot; *inner`, also in a loop). The
-reborrow temporary of `(deref inner)` names every loan of `inner`'s region,
-and its assignment keeps them as plain demands, so the old value's loan stays
-live. Ending those demands at `inner`'s overwrite needs a liveness rule for
-temporaries in the core; the normalizer's lender cannot do it, because a
-reborrow `x = &mut *inner` may outlive `inner`'s overwrite
-(`nll_kill_reborrow_kept_reassign_reject`).
+**Reborrow temporaries.** A reborrow `&mut (deref inner)` is a temporary T
+whose origin names every loan of `inner`'s region, the old value's too
+(`inner = &mut *h.slot; inner = &mut *h.slot; *inner`, also in a loop). As
+Rust's `'inner: 'T`, T's value comes from `inner`'s current value and the
+reborrow's own issues, so at T's single Assign (`ownership-reborrow-run`) each
+of T's demands of a loan:
+
+- issued by the reborrow (between the read of `inner` and the Assign) stays a
+  plain demand;
+- in the MayUseLoan run of that read continues as that run's demand, which
+  ends where `inner` is overwritten whole;
+- otherwise ends: `inner`'s current value cannot hold it.
+
+The core recognizes T by the normalizer's shape: the Assign of a root with no
+other write follows only Borrow, Reborrow and UseLoan operations (at least one
+issue), which follow a Read of a place under another root, which follows a
+MayUseLoan run naming that root. Each Reborrow between the Read and the Assign
+must also be held by T, and each UseLoan there must name a loan issued there:
+a store `(set! (deref out) (&mut (deref x)))` reads `out` between `x`'s Read
+and `x`'s reborrow, and that window is not `out`'s. Any other shape keeps the
+plain demands. The run is complete for the read value as it is before a
+transfer, since it is that read's own use demand: a use's loans are the rows of
+the definitions reaching it (`normalize-split-place!`), and a binding is split
+only when every flow into it is a whole definition, so one written through a
+`&mut` borrow or a field keeps its whole row. Origins are per region of a
+place's type, so a loan stored into the referent's contents is in the row of
+every reference whose type names that region, the lender's included
+(`nll_reborrow_contents_kept_reject`). A reborrow kept
+past the overwrite (`x = &mut *inner`, moved or returned through a call) holds
+the loan through its own holder, whose demand does not end at `inner`'s
+overwrite (`nll_reborrow_cond_reassign_reject`, `nll_reborrow_loop_path_reject`,
+`nll_reborrow_field_call_kept_reject`); one through a local reassigned later is
+still refused by the normalizer (`nll_kill_reborrow_kept_reassign_reject`,
+`nll_reborrow_nested_reassign_reject`, `nll_reborrow_local_call_kept_reject`).
+
+A demand keyed by a holder that can be overwritten (a Copy or Move
+destination, or a reborrow temporary) keys the demands of its loan's ancestors
+by that holder too, so a parent stays live exactly while its reborrow may be
+read through the holder. A plain parent demand would reach the parent's
+definition and keep an earlier trip's issue across a loop that overwrites the
+holder (`nll_reborrow_loop_reassign_ok`). The loan model holds tokens in
+references and checks both rules (holder cases and the loop graph in
+`tools/ownership-model/README.md`).
 
 ### Calls that may assign a borrowed global (#7904)
 

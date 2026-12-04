@@ -33,6 +33,11 @@
     [_ (io.panic "mock open failed")]))
 
 (define (signed-in [p : (&mut tx.Peer)]) : ua.Client
+  (sign-in p (ux.begin-auth p "ssh-ed25519") (tx.hash-hex 0)))
+
+; Enumerate, probe and sign under the given session ID over a client started
+; up to Enumerate.
+(define (sign-in [p : (&mut tx.Peer)] [c : ua.Client] [session : String]) : ua.Client
   (let
     [observer (credentials.mock-observer)]
     [cancel (credentials.cancellation)]
@@ -40,13 +45,12 @@
     [script (credentials.mock-script (Done) (Done))]
     [blob (ux.ed-key 1)]
     [sig (ux.signature-bytes 64 7)]
-    [c (ux.begin-auth p "ssh-ed25519")]
     (ux.add-identity! (&mut script) 3 (ux.ed-key 1) (One (credentials.Ed25519)))
     (ux.add-step!
       (&mut script)
       3
       (credentials.Ed25519)
-      (ux.expected-preimage "ssh-ed25519" (& blob))
+      (ux.expected-preimage-for session "ssh-ed25519" (& blob))
       (Reply (credentials.Ed25519) (ux.signature-bytes 64 7)))
     (with
       ([provider (opened script (& observer)) mock.release-provider])
@@ -138,13 +142,19 @@
   [p : (&mut tx.Peer)]
   [env : sess.Environment]
   [l : sess.Limits]) : ex.Exec
+  (exec-after p (signed-in p) env l))
+
+; USERAUTH_SUCCESS, then start the exec over the signed-in client.
+(define (exec-after
+  [p : (&mut tx.Peer)]
+  [c : ua.Client]
+  [env : sess.Environment]
+  [l : sess.Limits]) : ex.Exec
+  (tx.peer-send! p (ux.success-hex))
+  (tx.release!)
   (let
-    [c (signed-in p)]
-    (tx.peer-send! p (ux.success-hex))
-    (tx.release!)
-    (let
-      [cmd "git-upload-pack 'repo'"]
-      (started (ex.start (connected c) l env (buf.str-as-bytes (& cmd)) 1)))))
+    [cmd "git-upload-pack 'repo'"]
+    (started (ex.start (connected c) l env (buf.str-as-bytes (& cmd)) 1))))
 
 ; Exec driving.
 (define (event-code [e : (& ex.Event)]) : i64
@@ -317,32 +327,33 @@
 
 ; Open, optional env, exec accepted; returns the running exec.
 (define (running [p : (&mut tx.Peer)] [env : bool]) : ex.Exec
-  (let
-    [x
-      (begin-exec
-        p
-        (if env
-          (sess.SetEnv "GIT_PROTOCOL" "version=2")
-          (sess.NoEnv))
-        (limits 4096 1000))]
-    (set! x (expect x 0 1 0 "open written"))
-    (client!
+  (run-exec
+    p
+    (begin-exec
       p
-      (open-hex 4096 1000)
-      "CHANNEL_OPEN is the first connection packet")
-    (send! p (confirm 65536 512))
-    (tx.release!)
-    (when
-      env
-      (set! x (expect x 0 1 0 "env written"))
-      (client! p (env-request) "env request")
-      (send! p (head 99 0))
-      (tx.release!))
-    (set! x (expect x 0 1 0 "exec written"))
-    (client! p (exec-request) "exec request")
+      (if env
+        (sess.SetEnv "GIT_PROTOCOL" "version=2")
+        (sess.NoEnv))
+      (limits 4096 1000))
+    env))
+
+; Open the channel, set the optional environment and run the exec request.
+(define (run-exec [p : (&mut tx.Peer)] [x : ex.Exec] [env : bool]) : ex.Exec
+  (set! x (expect x 0 1 0 "open written"))
+  (client! p (open-hex 4096 1000) "CHANNEL_OPEN is the first connection packet")
+  (send! p (confirm 65536 512))
+  (tx.release!)
+  (when
+    env
+    (set! x (expect x 0 1 0 "env written"))
+    (client! p (env-request) "env request")
     (send! p (head 99 0))
-    (tx.release!)
-    (expect x 0 1 0 "exec accepted")))
+    (tx.release!))
+  (set! x (expect x 0 1 0 "exec written"))
+  (client! p (exec-request) "exec request")
+  (send! p (head 99 0))
+  (tx.release!)
+  (expect x 0 1 0 "exec accepted"))
 
 ; Full path under the given read split: env, exec, stdout, stderr,
 ; exit-status 0, EOF and CLOSE, then one reciprocal CLOSE and one teardown.

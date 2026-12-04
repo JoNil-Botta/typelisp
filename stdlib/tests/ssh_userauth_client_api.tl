@@ -77,8 +77,15 @@
     (buf.as-bytes blob)))
 
 (define (expected-preimage [alg : String] [blob : (& buf.ByteBuf)]) : buf.ByteBuf
+  (expected-preimage-for (tx.hash-hex 0) alg blob))
+
+; The signing preimage under the given session ID.
+(define (expected-preimage-for
+  [session : String]
+  [alg : String]
+  [blob : (& buf.ByteBuf)]) : buf.ByteBuf
   (let
-    [id (fx.hex (tx.hash-hex 0))]
+    [id (fx.hex session)]
     [prefix (request-prefix true alg blob)]
     (buf.append-bytes
       (wire.push-string (buf.new) (buf.as-bytes (& id)))
@@ -258,11 +265,7 @@
 ; the session and start auth up to Enumerate. Checks the client's packets.
 (define (begin-auth [p : (&mut tx.Peer)] [algs : String]) : ua.Client
   (tx.script-initial! true)
-  (let
-    [e (server-ext algs)]
-    (tx.peer-send-bytes! p (buf.as-bytes (& e))))
-  (tx.peer-send! p (tx.service-accept))
-  (tx.release!)
+  (script-service! p algs)
   (let
     [t
       (tx.expect
@@ -289,6 +292,14 @@
               "one ssh-userauth SERVICE_REQUEST")
             c]
           [(StartFailed _) (io.panic "start")])])))
+
+; Seal EXT_INFO and SERVICE_ACCEPT after the scripted exchange and release them.
+(define (script-service! [p : (&mut tx.Peer)] [algs : String]) : unit
+  (let
+    [e (server-ext algs)]
+    (tx.peer-send-bytes! p (buf.as-bytes (& e))))
+  (tx.peer-send! p (tx.service-accept))
+  (tx.release!))
 
 (define (enumerate!
   [c : (&mut ua.Client)]

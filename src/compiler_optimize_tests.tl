@@ -81622,12 +81622,14 @@ done:
 ;; Variants 4 and 5 put the nest inside an enclosing loop: 4 recomputes the
 ;; row loop's limit on every enclosing trip, the short segment walk the
 ;; trip-count proxy refuses, and 5 keeps it fixed and is tightened. Variant 6
-;; starts the counter at a loaded offset, the other half of the proxy. The
-;; nest is small enough for the multi-block versioner to clone, so the fixture
+;; starts the counter at a loaded offset, the other half of the proxy. Variant
+;; 7 is variant 0 beside a `header__bce_fast` twin: the checked original of a
+;; loop the versioner already cloned runs only after a guard failed, so it is
+;; left alone. The nest is small enough for the multi-block versioner to clone, so the fixture
 ;; runs the predication pass on its own.
 (define (opt-bce-tighten-offset-source [variant : i64]) : String
   (let
-    [outer? : bool (>= variant 4)]
+    [outer? : bool (and (>= variant 4) (< variant 7))]
     [limit : String
       (if (= variant 4)
         "%44"
@@ -81647,9 +81649,16 @@ outer:
           " : i64
   branch %20, pre, outer_latch
 ")
-        "  %20 = lt 0, %0 : i64
+        (if (= variant 7)
+          "  %20 = lt 0, %0 : i64
+  branch %20, guard, exit
+guard:
+  %21 = lt %0, %1 : i64
+  branch %21, header__bce_fast, pre
+"
+          "  %20 = lt 0, %0 : i64
   branch %20, pre, exit
-")
+"))
       (if (= variant 6)
         "pre:
   %45 = load %2 : i64
@@ -81699,11 +81708,17 @@ outer_latch:
 exit:
   return %42
 }"
-        "  branch %7, header, exit
+        (str_cat.str-cat
+          "  branch %7, header, exit
 exit:
   %13 = phi [0, entry], [%12, latch] : i64
   return %13
-}"))))
+"
+          (if (= variant 7)
+            "header__bce_fast:
+  return 0
+}"
+            "}"))))))
 
 (define (opt-bce-tighten-offset-function [variant : i64]) : ir.CompilerIrFunction
   (irt.func (opt-bce-tighten-offset-source variant)))
@@ -81777,6 +81792,7 @@ exit:
     [v4 : ir.CompilerIrFunction (opt-bce-tighten-offset-rewrite 4)]
     [v5 : ir.CompilerIrFunction (opt-bce-tighten-offset-rewrite 5)]
     [v6 : ir.CompilerIrFunction (opt-bce-tighten-offset-rewrite 6)]
+    [v7 : ir.CompilerIrFunction (opt-bce-tighten-offset-rewrite 7)]
     (cond
       ;; every input and every rewrite passes the IR verifier
       [(not
@@ -81791,7 +81807,8 @@ exit:
             (opt.opt-verify-ok? (& (opt.opt-verify-function (& v3))))
             (opt.opt-verify-ok? (& (opt.opt-verify-function (& v4))))
             (opt.opt-verify-ok? (& (opt.opt-verify-function (& v5))))
-            (opt.opt-verify-ok? (& (opt.opt-verify-function (& v6))))))
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& v6))))
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& v7))))))
         1]
       ;; 0: the call-free nest is admitted and both row checks leave the header
       [(not
@@ -81910,6 +81927,18 @@ exit:
               "header")
             2))
         19]
+      ;; 7: the checked original of an already-versioned loop keeps both checks
+      [(not
+          (=
+            (opt-bce-mask-block-checks
+              (& (opt.opt-function-blocks (& v7)))
+              "header")
+            2))
+        20]
+      [(opt-bce-mask-has-block?
+          (& (opt.opt-function-blocks (& v7)))
+          "header__pred_exit")
+        21]
       [else 42])))
 
 (test
@@ -81917,7 +81946,7 @@ exit:
   (test.assert-i64-eq
     (compiler-optimize-bce-tighten-offset-self-test)
     42
-    "a call-free row loop that runs an inner loop per row tightens its trip range over `row_ptr[i]` and `row_ptr[i + 1]`: the preheader checks the seed and seed + 1, the min chain takes len - 1 for the offset check, and the early exit re-runs both checks in their original order on inext and inext + 1; a negative or non-literal offset closes the window after the counter's own check, a flat innermost loop is still refused, and only a range that starts at an unloaded seed and ends at a limit no enclosing loop redefines is tightened"))
+    "a call-free row loop that runs an inner loop per row tightens its trip range over `row_ptr[i]` and `row_ptr[i + 1]`: the preheader checks the seed and seed + 1, the min chain takes len - 1 for the offset check, and the early exit re-runs both checks in their original order on inext and inext + 1; a negative or non-literal offset closes the window after the counter's own check, a flat innermost loop is still refused, and only a range that starts at an unloaded seed and ends at a limit no enclosing loop redefines is tightened, and never the checked original of a loop the versioner already cloned"))
 
 ;; --- INL-5: global-cell stores in inlinable bodies ---------------------------
 ;;

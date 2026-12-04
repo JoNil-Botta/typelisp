@@ -83322,7 +83322,10 @@
           (opt-natural-loop-current-body-blocks loop blocks)]
         [body (ir.compiler-ir-block-list-view body-blocks)]
         ;; Tightening edits the header and latch separately. It is profitable
-        ;; for a loop with a nested loop.
+        ;; for a loop with a nested loop, and not for the checked original of
+        ;; a loop the versioner already cloned: that copy runs only when a
+        ;; guard has failed, so its checks are cold and the preheader and
+        ;; exit copies are pure size.
         (when
           (or
             (!= (opt-natural-loop-latch-count loop) 1)
@@ -83330,6 +83333,7 @@
               tighten?
               (or
                 (= header latch)
+                (opt-unroll-versioned-slow-path? blocks header)
                 (not
                   (opt-bce-mb-has-nested-loop?
                     (opt_natural_loop_vec.view loops)

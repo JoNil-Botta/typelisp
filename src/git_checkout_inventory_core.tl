@@ -36,6 +36,8 @@
 
 (define git-inventory-domain : String
   "typelisp-git-checkout-inventory")
+(define git-inventory-schema : i64
+  1)
 (define git-inventory-max-i64 : i64
   9223372036854775807)
 
@@ -165,6 +167,19 @@
           (set! (array-ref siblings depth) 0))))
     true))
 
+;; Width and path size have already been checked by the producer.
+(define (git-inventory-record-size
+  [width : i64]
+  [path-size : i64]
+  [directory : bool]) : i64
+  (+
+    (+ 5 width)
+    (+
+      path-size
+      (if directory
+        0
+        8))))
+
 (define (git-inventory-entry-size [entry : (& GitInventoryEntry)] [width : i64])
   (:cold) : i64
   (let
@@ -174,14 +189,52 @@
       (git-inventory-path-valid? (& entry.path))
       (>= entry.blob-length 0)
       (or (!= tag 1) (= entry.blob-length 0)))
-      (+
-        (+ 5 width)
-        (+
-          (string.string-length (& entry.path))
-          (if (= tag 1)
-            0
-            8)))
+      (git-inventory-record-size
+        width
+        (string.string-length (& entry.path))
+        (= tag 1))
       -1)))
+
+(define (git-inventory-write-bytes!
+  [out : (&mut buffer.ByteBufBuilder)]
+  [value : (& str)]) : unit
+  (for [i (iterator.range 0 (string.string-length value))]
+    (buffer.byte-buf-builder-push out (cast (git.git-object-byte value i) : u8))))
+
+;; Both producers preflight the complete stream before writing the header.
+(define (git-inventory-write-header!
+  [out : (&mut buffer.ByteBufBuilder)]
+  [format : (& git.GitObjectFormat)]
+  [commit : (& str)]
+  [root : (& str)]
+  [count : i64]
+  [aggregate : i64]) : unit
+  (byte_le.push-u32! out (string.string-length (& git-inventory-domain)))
+  (git-inventory-write-bytes! out (& git-inventory-domain))
+  (byte_le.push-u32! out git-inventory-schema)
+  (buffer.byte-buf-builder-push
+    out
+    (cast (git-inventory-format-tag format) : u8))
+  (buffer.byte-buf-builder-push out (cast (string.string-length commit) : u8))
+  (byte_le.push-u16! out 0)
+  (git-inventory-write-bytes! out commit)
+  (git-inventory-write-bytes! out root)
+  (byte_le.push-u64! out count)
+  (byte_le.push-u64! out aggregate))
+
+(define (git-inventory-write-record!
+  [out : (&mut buffer.ByteBufBuilder)]
+  [kind : (& GitInventoryKind)]
+  [path : (& str)]
+  [id : (& str)]
+  [length : i64]) : unit
+  (let
+    [tag : i64 (git-inventory-kind-tag kind)]
+    (buffer.byte-buf-builder-push out (cast tag : u8))
+    (byte_le.push-u32! out (string.string-length path))
+    (git-inventory-write-bytes! out path)
+    (git-inventory-write-bytes! out id)
+    (when (!= tag 1) (byte_le.push-u64! out length))))
 
 (define (git-inventory-encode [inventory : (& inventory GitCheckoutInventory)])
   (:cold) : ResultGitInventoryBytes
@@ -216,38 +269,23 @@
       (return (Err "inventory: records are not in Git tree preorder")))
     (let
       [out : buffer.ByteBufBuilder (buffer.byte-buf-builder-with-capacity size)]
-      (byte_le.push-u32! (&mut out) 31)
-      (buffer.byte-buf-builder-append-string
+      (git-inventory-write-header!
         (&mut out)
-        (string.copy (& git-inventory-domain)))
-      (byte_le.push-u32! (&mut out) 1)
-      (buffer.byte-buf-builder-push
-        (&mut out)
-        (cast (git-inventory-format-tag (& inventory.format)) : u8))
-      (buffer.byte-buf-builder-push (&mut out) (cast width : u8))
-      (byte_le.push-u16! (&mut out) 0)
-      (buffer.byte-buf-builder-append-string
-        (&mut out)
-        (string.copy (& inventory.commit)))
-      (buffer.byte-buf-builder-append-string
-        (&mut out)
-        (string.copy (& inventory.tree)))
-      (byte_le.push-u64! (&mut out) count)
-      (byte_le.push-u64! (&mut out) aggregate)
+        (& inventory.format)
+        (& inventory.commit)
+        (& inventory.tree)
+        count
+        aggregate)
       (for [i (iterator.range 0 count)]
         (let
-          [entry : (& inventory GitInventoryEntry)
+          [row : (& inventory GitInventoryEntry)
             (& (array-ref inventory.entries i))]
-          [tag : i64 (git-inventory-kind-tag (& entry.kind))]
-          (buffer.byte-buf-builder-push (&mut out) (cast tag : u8))
-          (byte_le.push-u32! (&mut out) (string.string-length (& entry.path)))
-          (buffer.byte-buf-builder-append-string
+          (git-inventory-write-record!
             (&mut out)
-            (string.copy (& entry.path)))
-          (buffer.byte-buf-builder-append-string
-            (&mut out)
-            (string.copy (& entry.object-id)))
-          (when (!= tag 1) (byte_le.push-u64! (&mut out) entry.blob-length))))
+            (& row.kind)
+            (& row.path)
+            (& row.object-id)
+            row.blob-length)))
       (Ok (buffer.byte-buf-builder-finish-string (& out))))))
 
 ;; Use the same little-endian byte order as the builder, reading from a byte
@@ -274,7 +312,7 @@
           (string.eq
             (string.substring input 4 31)
             (string.copy (& git-inventory-domain))))
-        (!= (git-inventory-read-le input 35 4) 1)
+        (!= (git-inventory-read-le input 35 4) git-inventory-schema)
         (!= (git-inventory-read-le input 41 2) 0))
       (return (Err "inventory: invalid v1 header")))
     (let

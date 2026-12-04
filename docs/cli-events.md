@@ -50,8 +50,10 @@ require a schema version increment.
   Source builds have null package and profile. Kinds include `executable`,
   `static-library`, `assembly`, `object`, `runtime-inputs`, `tli`, `tlci` and
   `debug-symbols` where produced. Static libraries also report `archive_route`,
-  the versioned `archive_profile`, and `archive_digest` from the sidecar's
-  `runtime-output` field. The digest covers the complete archive, including
+  the versioned `archive_profile`, `archive_digest` from the sidecar's
+  `runtime-output` field, and `archive_members` in archive order. Member names
+  include the placeholder for a library with no emitted modules. The digest
+  covers the complete archive, including
   member names, object bytes, and the export index. Private staging files are
   excluded. A rolled-back archive publication emits no artifact records.
   A foreground build terminated by a signal can end before `command-status`.

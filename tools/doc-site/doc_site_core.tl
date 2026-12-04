@@ -254,7 +254,7 @@
 
 (define (doc-site-language-guides) : doc_site_guides.Vec
   (let
-    [guides : doc_site_guides.Vec (doc_site_guides.with-capacity 11)]
+    [guides : doc_site_guides.Vec (doc_site_guides.with-capacity 12)]
     (doc_site_guides.push-ref!
       (&mut guides)
       (GuidePage "TypeLisp Overview" "README.md" "readme.html" "Overview"))
@@ -310,6 +310,13 @@
         "docs/compiler-invariants.md"
         "compiler-invariants.html"
         "Compiler invariants and CLI"))
+    (doc_site_guides.push-ref!
+      (&mut guides)
+      (GuidePage
+        "Command Reference"
+        "docs/command-reference.md"
+        "command-reference.html"
+        "TypeLisp command reference"))
     (doc_site_guides.push-ref!
       (&mut guides)
       (GuidePage
@@ -1649,7 +1656,7 @@ See [the spec](SPEC.md), [the second module](stdlib/second.tl), and [the builder
       (doc-site-vector-core-growth-order?)
       "doc-site: canonical vector core growth/order mismatch")
     (doc-site-require
-      (= (doc-site-guide-page-list-count language-guides) 11)
+      (= (doc-site-guide-page-list-count language-guides) 12)
       "doc-site: language guide inventory mismatch")
     (doc-site-require
       (string.eq

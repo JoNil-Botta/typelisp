@@ -8300,6 +8300,32 @@
 (define (main) : i64 (bytes Missing))"
       "typecheck: unknown type Missing; TypeLisp has no source-level type parameters; use comptime-generated concrete declarations instead")))
 
+;; Typecheck `src` with every top-level `defmacro` rebuilt by its AST
+;; constructor, as a generator or an API client builds one without the parser
+;; (#9639). The rebuilt declaration carries no parser metadata, like a macro
+;; hydrated from a surface image (#9640).
+(define (compiler-typecheck-ast-built-macros-ok? [src : String]) : bool
+  (match (parser.parse-ast-source (& src))
+    [(Ok (Program decls-box))
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        [rebuilt : ast.AstDeclList (ast.ast-decl-list-new)]
+        (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
+          (ast.ast-decl-list-push
+            (&mut rebuilt)
+            (match (ast.ast-decl-list-get
+              (& decls)
+              index
+              (ast.ast-decl-fallback))
+              [(DefMacro _ name params ret body)
+                (ast.ast-decl-def-macro-id name params ret body)]
+              [_
+                (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))])))
+        (match (tc_api.typecheck-compiler-program (ast.ast-program rebuilt))
+          [(Ok _) true]
+          [(Err _) false]))]
+    [(Err _) false]))
+
 ;; Any compile-time type value in a transformer body takes a layout query
 ;; directly, with the wrapped form giving the same answer (#9634, D-C127): a
 ;; `(type T)` literal and a type returned by reflection, from a literal or from
@@ -8356,6 +8382,29 @@
 (define (b) : (Array i64 8) (make-array i64 (module-offset)))
 (define (c) : (Array i64 8) (make-array i64 (alias-align)))
 (define (d) : (Array i64 1) (make-array i64 (other-size)))
+(define (main) : i64 0)")
+    ;; A `defmacro` built without the parser resolves its imported literals
+    ;; in its defining module too; `g` names a different `Point` at the use.
+    (compiler-typecheck-ast-built-macros-ok?
+      "(module wide)
+(defstruct Point (x i64) (y i64))
+(module narrow)
+(defstruct Point (x i8))
+(module macros)
+(import wide as g)
+(import narrow)
+(defmacro (wide-size) : i64 (expr-int (comptime (size-of (type g.Point)))))
+(defmacro (narrow-size) : i64 (expr-int (size-of (type narrow.Point))))
+(defmacro (two-form-align) : i64
+  (size-of (type i64))
+  (expr-int (align-of (type g.Point))))
+(module app)
+(import narrow as g)
+(import macros as m)
+(define (a) : (Array i64 16) (make-array i64 (m.wide-size)))
+(define (b) : (Array i64 1) (make-array i64 (m.narrow-size)))
+(define (c) : (Array i64 8) (make-array i64 (m.two-form-align)))
+(define (d) : (Array i64 1) (make-array i64 (comptime (size-of (type g.Point)))))
 (define (main) : i64 0)")
     ;; Leaving a querying transformer restores the runtime rejection: an
     ;; `Expr` parameter and a literal are runtime values again.

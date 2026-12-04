@@ -10461,17 +10461,18 @@
 
 ;; A resuming-form call that never returns: a direct call to a runtime abort,
 ;; the IR effect model's ControlFlow builtins (tl_oob_abort, tl_div_abort,
-;; tl_shift_abort, the abort label; compiler-ir-runtime-control-flow-id?). An
-;; abort is lowered as `call; jump ok`, so values used after the guard are live
-;; across it in the CFG, but the jump and everything after it are unreachable:
-;; the call's clobbers can never be observed. Its arguments are read by the
+;; tl_shift_abort, the abort label; compiler-ir-runtime-control-flow-id?). Most
+;; are lowered as a `never`-typed call that ends its block, but the optimizer's
+;; total-switch trap still emits a Unit-typed `call; jump self`, and in either
+;; form nothing after the call is reachable: the call's clobbers can never be
+;; observed. Its arguments are read by the
 ;; marshalling before the call, exactly as for a tail call. So, like the
 ;; tail-call family, it constrains no allocation as a clobber point (scalar and
 ;; xmm clobber masks, call crossings, kind 6); kind 0 and the call-region
 ;; boundaries keep counting it, and the cold-call split never targets it.
 ;;
-;; `never`-typed calls are equally unable to return but are deliberately left
-;; out for now: unconstraining them reshapes whole plans (regex_pikevm
+;; Other `never`-typed calls (panic, user noreturn functions) are equally
+;; unable to return but are deliberately left out for now: unconstraining them reshapes whole plans (regex_pikevm
 ;; rx-add-thread), and the loop-park round then parks callee-saved through
 ;; values around a short-trip inner loop for no gain.
 (define (compiler-reg-noreturn-call-instr? [instr : (& ir.CompilerIrInstr)]) : bool

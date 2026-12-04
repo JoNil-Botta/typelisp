@@ -882,6 +882,36 @@
       "!UnsupportedVersion")
     "ls-refs is a v2 command"))
 
+(define (gp-ls-refs-text [refs : (& refs (__tl_dyn-array proto.GitLsRef))]) : String
+  (let
+    [out : String ""]
+    (for [index (iterator.range 0 (array-length refs))]
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          (match (& (array-ref refs index))
+            [(Ref advert)
+              (str_cat.str-cat
+                (string.copy (& advert.name))
+                "="
+                (gp-sub (& advert.id.hex) 0 1)
+                (if advert.has-symref
+                  (str_cat.str-cat "->" (string.copy (& advert.symref-target)))
+                  "")
+                (match (& advert.peeled)
+                  [(Present peeled)
+                    (str_cat.str-cat "^" (gp-sub (& peeled.hex) 0 1))]
+                  [(Absent) ""]))]
+            [(Unborn name target)
+              (str_cat.str-cat
+                "unborn "
+                (string.copy name)
+                "->"
+                (string.copy target))])
+          ",")))
+    out))
+
 (define (gp-ls-refs
   [format : git_object.GitObjectFormat]
   [lines : String]
@@ -892,37 +922,7 @@
     unborn
     (& (gp-limits)))
     [(Err error) (str_cat.str-cat "!" (gp-error-name (& error)))]
-    [(Ok refs)
-      (let
-        [out : String ""]
-        (for [index (iterator.range 0 (array-length refs))]
-          (set!
-            out
-            (str_cat.str-cat
-              out
-              (match (& (array-ref refs index))
-                [(Ref advert)
-                  (str_cat.str-cat
-                    (string.copy (& advert.name))
-                    "="
-                    (gp-sub (& advert.id.hex) 0 1)
-                    (if advert.has-symref
-                      (str_cat.str-cat
-                        "->"
-                        (string.copy (& advert.symref-target)))
-                      "")
-                    (match (& advert.peeled)
-                      [(Present peeled)
-                        (str_cat.str-cat "^" (gp-sub (& peeled.hex) 0 1))]
-                      [(Absent) ""]))]
-                [(Unborn name target)
-                  (str_cat.str-cat
-                    "unborn "
-                    (string.copy name)
-                    "->"
-                    (string.copy target))])
-              ",")))
-        out)]))
+    [(Ok refs) (gp-ls-refs-text (& refs))]))
 
 (test
   git-protocol-ls-refs-parses-ordinary-symbolic-peeled-and-unborn-refs
@@ -1549,7 +1549,9 @@
     [(Complete facts)
       (str_cat.str-cat "complete:" (gp-facts-text (& facts)) "|")]
     [(RemoteFailed text) (str_cat.str-cat "remote:" text "|")]
-    [(Failed error) (str_cat.str-cat "failed:" (gp-error-name (& error)) "|")]))
+    [(Failed error) (str_cat.str-cat "failed:" (gp-error-name (& error)) "|")]
+    [(Refs refs) (str_cat.str-cat "refs:" (gp-ls-refs-text (& refs)) "|")]
+    [(NeedWants) "wants|"]))
 
 (define (gp-terminal? [text : (& text str)]) : bool
   (or
@@ -2000,3 +2002,353 @@
           (gp-require
             (string.eq (& first) (& second))
             "the outcome does not depend on the split"))))))
+
+;; --- ls-refs session ---------------------------------------------------------
+;: "|"-separated texts as a list.
+(define (gp-texts [text : String]) : (__tl_dyn-array String)
+  (let
+    [list : (__tl_dyn-array String) (__tl_make-array String 0)]
+    [items : (__tl_dyn-array String)
+      (if (= (string.string-length (& text)) 0)
+        (__tl_make-array String 0)
+        (gp-payloads text))]
+    (for [index (iterator.range 0 (array-length items))]
+      (__tl_array-push! list (pkt.git-pkt-text (& (array-ref items index)))))
+    list))
+
+;: Run an ls-refs session for `prefixes` over `stream` fed `split` bytes at a
+;: time, answering `NeedWants` with `wants`, then (when `eof`) the end of
+;: input; the events it reports.
+(define (gp-ls-session
+  [stream : (& stream str)]
+  [split : i64]
+  [limits : proto.GitProtocolLimits]
+  [max-bytes : i64]
+  [prefixes : String]
+  [wants : String]
+  [eof : bool]) : String
+  (let
+    [session : proto.GitSession
+      (proto.git-session-new-ls-refs
+        (proto.GitLsRefsOptions (gp-texts prefixes) true max-bytes)
+        (gp-options true true false)
+        limits)]
+    [count : i64 (string.string-length stream)]
+    [at : i64 0]
+    [out : String ""]
+    (for [steps (iterator.range 0 100000)]
+      (let
+        [pump : GpPump (gp-session-pump (&mut session))]
+        (set! out (str_cat.str-cat out (string.copy (& pump.text))))
+        (when pump.terminal (return out))
+        (cond
+          [(gp-ends-with? (& pump.text) "wants|")
+            (proto.git-session-want!
+              (&mut session)
+              (gp-texts (string.copy (& wants))))]
+          [(< at count)
+            (let
+              [take : i64
+                (if (< split (- count at))
+                  split
+                  (- count at))]
+              (proto.git-session-feed!
+                (&mut session)
+                (& (gp-sub stream at (+ at take))))
+              (set! at (+ at take)))]
+          [(not eof) (return out)]
+          [else
+            (proto.git-session-end-of-input! (&mut session))
+            (let
+              [last : GpPump (gp-session-pump (&mut session))]
+              (return (str_cat.str-cat out (string.copy (& last.text)))))])))
+    (io.panic "gp-ls-session: the session did not settle")))
+
+(define (gp-v2-ls-advert) : String
+  (str_cat.str-cat
+    (gp-line "version 2")
+    (gp-line "ls-refs=unborn")
+    (gp-line "fetch=shallow")
+    (gp-line "object-format=sha1")
+    (pkt.git-pkt-flush)))
+
+(define (gp-v2-ls-request [prefixes : String]) : String
+  (str_cat.str-cat
+    (gp-line "command=ls-refs")
+    (gp-line "object-format=sha1")
+    (pkt.git-pkt-delim)
+    (gp-line "peel")
+    (gp-line "symrefs")
+    (gp-line "unborn")
+    (gp-ls-prefix-lines prefixes)
+    (pkt.git-pkt-flush)))
+
+(define (gp-ls-prefix-lines [prefixes : String]) : String
+  (let
+    [out : String ""]
+    [items : (__tl_dyn-array String) (gp-texts prefixes)]
+    (for [index (iterator.range 0 (array-length items))]
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          (gp-line
+            (str_cat.str-cat
+              "ref-prefix "
+              (string.copy (& (array-ref items index))))))))
+    out))
+
+(define (gp-v2-ls-response) : String
+  (str_cat.str-cat
+    (gp-line (str_cat.str-cat (gp-id 97) " HEAD symref-target:refs/heads/main"))
+    (gp-line (str_cat.str-cat (gp-id 97) " refs/heads/main"))
+    (gp-line (str_cat.str-cat (gp-id 98) " refs/tags/v1 peeled:" (gp-id 99)))
+    (pkt.git-pkt-flush)))
+
+(define (gp-v2-fetch-response) : String
+  (str_cat.str-cat
+    (gp-line "shallow-info")
+    (gp-line (str_cat.str-cat "shallow " (gp-id 97)))
+    (pkt.git-pkt-delim)
+    (gp-v2-pack-stream)))
+
+(define (gp-v2-ls-events) : String
+  (str_cat.str-cat
+    "send:"
+    (gp-v2-ls-request "HEAD|refs/")
+    "|refs:HEAD=a->refs/heads/main,refs/heads/main=a,refs/tags/v1=b^c,|wants|"
+    (gp-v2-session-events)))
+
+(test
+  git-protocol-session-ls-refs-then-fetch-in-any-fragmentation
+  (let
+    [stream : String
+      (str_cat.str-cat
+        (gp-v2-ls-advert)
+        (gp-v2-ls-response)
+        (gp-v2-fetch-response))]
+    [expected : String (gp-v2-ls-events)]
+    (for [split (iterator.range 1 (+ (string.string-length (& stream)) 1))]
+      (gp-require
+        (string.eq
+          (gp-ls-session
+            (& stream)
+            split
+            (gp-limits)
+            65536
+            "HEAD|refs/"
+            (gp-id 97)
+            true)
+          (string.copy (& expected)))
+        (str_cat.str-cat "ls-refs session split " (string.int->string split))))))
+
+(test
+  git-protocol-session-ls-refs-empty-malformed-and-misused
+  (gp-require
+    (string.eq
+      (gp-ls-session
+        (&
+          (str_cat.str-cat
+            (gp-v2-ls-advert)
+            (pkt.git-pkt-flush)
+            (gp-v2-fetch-response)))
+        5
+        (gp-limits)
+        65536
+        ""
+        (gp-id 97)
+        true)
+      (gp-own
+        (str_cat.str-cat
+          "send:"
+          (gp-v2-ls-request "")
+          "|refs:|wants|"
+          (gp-v2-session-events))))
+    "an empty ls-refs response still allows a fetch")
+  (gp-require
+    (string.eq
+      (gp-ls-session
+        (&
+          (str_cat.str-cat
+            (gp-v2-ls-advert)
+            (gp-line "garbage")
+            (pkt.git-pkt-flush)))
+        3
+        (gp-limits)
+        65536
+        ""
+        (gp-id 97)
+        true)
+      (gp-own
+        (str_cat.str-cat "send:" (gp-v2-ls-request "") "|failed:MalformedRef|")))
+    "a malformed ref line")
+  (gp-require
+    (string.eq
+      (gp-ls-session
+        (&
+          (str_cat.str-cat
+            (gp-v2-ls-advert)
+            (gp-line (str_cat.str-cat (gp-id 97) " refs/heads/main"))
+            (pkt.git-pkt-delim)))
+        64
+        (gp-limits)
+        65536
+        ""
+        (gp-id 97)
+        true)
+      (gp-own
+        (str_cat.str-cat
+          "send:"
+          (gp-v2-ls-request "")
+          "|failed:UnexpectedPacket|")))
+    "a delimiter in the ls-refs response")
+  (gp-require
+    (string.eq
+      (gp-ls-session
+        (&
+          (str_cat.str-cat
+            (gp-v2-ls-advert)
+            (gp-line (str_cat.str-cat (gp-id 97) " refs/heads/main"))))
+        64
+        (gp-limits)
+        65536
+        ""
+        (gp-id 97)
+        true)
+      (gp-own
+        (str_cat.str-cat
+          "send:"
+          (gp-v2-ls-request "")
+          "|failed:TruncatedResponse|")))
+    "an ls-refs response without its flush")
+  (let
+    [session : proto.GitSession
+      (proto.git-session-new-ls-refs
+        (proto.GitLsRefsOptions (__tl_make-array String 0) false 65536)
+        (gp-options false false false)
+        (gp-limits))]
+    (proto.git-session-want! (&mut session) (gp-texts (gp-id 97)))
+    (gp-require
+      (string.eq
+        (gp-session-event-text (proto.git-session-step! (&mut session)))
+        "failed:InvalidWant|")
+      "wants before NeedWants")))
+
+(test
+  git-protocol-session-ls-refs-is-bounded
+  (let
+    [three : String
+      (str_cat.str-cat
+        (gp-line (str_cat.str-cat (gp-id 97) " refs/heads/a"))
+        (gp-line (str_cat.str-cat (gp-id 98) " refs/heads/b"))
+        (gp-line (str_cat.str-cat (gp-id 99) " refs/heads/c")))]
+    (gp-require
+      (string.eq
+        (gp-ls-session
+          (& (str_cat.str-cat (gp-v2-ls-advert) (string.copy (& three))))
+          1
+          (proto.GitProtocolLimits 2 32 64 4096)
+          65536
+          ""
+          (gp-id 97)
+          false)
+        (gp-own
+          (str_cat.str-cat "send:" (gp-v2-ls-request "") "|failed:RefLimit|")))
+      "more refs than max-refs fail before the flush")
+    (gp-require
+      (string.eq
+        (gp-ls-session
+          (& (str_cat.str-cat (gp-v2-ls-advert) (string.copy (& three))))
+          1
+          (gp-limits)
+          100
+          ""
+          (gp-id 97)
+          false)
+        (gp-own
+          (str_cat.str-cat "send:" (gp-v2-ls-request "") "|failed:RefLimit|")))
+      "more response bytes than max-bytes fail before the flush")
+    (gp-require
+      (proto.git-protocol-starts-with?
+        (&
+          (gp-ls-session
+            (&
+              (str_cat.str-cat
+                (gp-v2-ls-advert)
+                (string.copy (& three))
+                (pkt.git-pkt-flush)))
+            7
+            (proto.GitProtocolLimits 3 32 64 4096)
+            162
+            ""
+            (gp-id 97)
+            false))
+        (&
+          (str_cat.str-cat
+            "send:"
+            (gp-v2-ls-request "")
+            "|refs:refs/heads/a=a,refs/heads/b=b,refs/heads/c=c,|wants|send:")))
+      "a response at both bounds")))
+
+(test
+  git-protocol-session-ls-refs-over-legacy-uses-the-advertisement
+  (let
+    [stream : String
+      (str_cat.str-cat
+        (gp-line "# service=git-upload-pack")
+        (pkt.git-pkt-flush)
+        (gp-pkt
+          (gp-first-ref
+            (gp-id 97)
+            "refs/heads/main"
+            "side-band-64k ofs-delta shallow"))
+        (gp-line (str_cat.str-cat (gp-id 98) " refs/tags/v1"))
+        (gp-line (str_cat.str-cat (gp-id 99) " refs/tags/v1^{}"))
+        (pkt.git-pkt-flush)
+        (gp-line (str_cat.str-cat "shallow " (gp-id 97)))
+        (pkt.git-pkt-flush)
+        (gp-line "NAK")
+        (gp-band 1 "PACK")
+        (pkt.git-pkt-flush))]
+    (gp-require
+      (string.eq
+        (gp-ls-session
+          (& stream)
+          5
+          (gp-limits)
+          65536
+          "refs/heads/"
+          (gp-id 97)
+          true)
+        (gp-own
+          (str_cat.str-cat
+            "refs:refs/heads/main=a,|wants|send:"
+            (gp-line
+              (str_cat.str-cat
+                "want "
+                (gp-id 97)
+                " side-band-64k ofs-delta shallow"))
+            (gp-line "deepen 1")
+            (pkt.git-pkt-flush)
+            (gp-line "done")
+            "|shallow:a|pack:PACK|complete:v0 sha1 deepen ofs-delta wants=1|")))
+      "v0 lists the advertised refs under the prefixes and sends no ls-refs")
+    (gp-require
+      (string.eq
+        (gp-ls-session (& stream) 64 (gp-limits) 65536 "" (gp-id 98) true)
+        (gp-own
+          (str_cat.str-cat
+            "refs:refs/heads/main=a,refs/tags/v1=b^c,|wants|send:"
+            (gp-line
+              (str_cat.str-cat
+                "want "
+                (gp-id 98)
+                " side-band-64k ofs-delta shallow"))
+            (gp-line "deepen 1")
+            (pkt.git-pkt-flush)
+            (gp-line "done")
+            "|shallow:a|pack:PACK|complete:v0 sha1 deepen ofs-delta wants=1|")))
+      "all advertised refs and a tag want")))
+
+(define (gp-own [text : String]) : String
+  text)

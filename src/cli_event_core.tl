@@ -3,11 +3,14 @@
 (import package_cache_core as package_cache)
 (import stdlib.byte_buf)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.json)
 (import stdlib.string)
 (import stdlib.string_utf8 as utf8)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.time)
+(import stdlib.vector)
+(import (vector.vector String) as cli_svec)
 
 (define event-mode : bool
   false)
@@ -581,7 +584,8 @@
   [rebuilt : bool]
   [route : (& str)]
   [archive-profile : (& str)]
-  [digest : (& str)]) : unit
+  [digest : (& str)]
+  [members : (& cli_svec.Vec)]) : unit
   (when
     (enabled?)
     (with-scratch
@@ -591,4 +595,10 @@
         (string-field (&mut out) "archive_route" route)
         (string-field (&mut out) "archive_profile" archive-profile)
         (string-field (&mut out) "archive_digest" digest)
+        (field (&mut out) "archive_members")
+        (append (&mut out) "[")
+        (for [i (iterator.range 0 (cli_svec.len members))]
+          (when (> i 0) (append (&mut out) ","))
+          (json-quote (&mut out) (& (cli_svec.get members i ""))))
+        (append (&mut out) "]")
         (finish-record! out)))))

@@ -120,6 +120,7 @@ cli_transcripts_files() {
                 tests/cli/public-test-name.cases \
                 tests/cli/public-parse-budget.cases \
                 tests/cli/public-package-operation-events.cases \
+                tests/cli/public-discovery.cases \
                 tests/cli/public-help.cases \
                 tests/cli/public-lsp.cases
             ;;

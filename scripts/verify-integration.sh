@@ -3409,7 +3409,6 @@ run_windows_backend_fixtures() {
         "__p__environ:" \
         "    call _lseeki64" \
         "    call _read" \
-        "    ud2" \
         ".L_tl_substring_copy_loop:" \
         ".L_tl_string_concat_copy_a:" \
         ".L_tl_string_concat_copy_b:" \
@@ -3418,6 +3417,18 @@ run_windows_backend_fixtures() {
     do
         assert_not_contains "$_runtime_asm" "$_snippet" windows-backend-runtime
     done
+    # The only `ud2` allowed is the Win64 guard after a body's trailing
+    # noreturn call (keeps the return pc inside `.pdata`); any other trap
+    # (e.g. a reintroduced runtime fallback) still fails.
+    _stray_ud2=$(awk '
+        /^[[:space:]]*ud2[[:space:]]*$/ { if (prev !~ /^[[:space:]]*call[[:space:]]/) n++; next }
+        /^[[:space:]]*$/ || /^[[:space:]]*[.#;]/ || /:[[:space:]]*$/ { next }
+        { prev = $0 }
+        END { print n + 0 }' "$_runtime_asm")
+    if [ "$_stray_ud2" -ne 0 ]; then
+        echo "FAIL: windows-backend-runtime contained $_stray_ud2 ud2 not directly after a call" >&2
+        exit 1
+    fi
     # The direct backend fixture does not lower TypeLisp runtime-prelude bodies.
     # Append freestanding link-only targets for tl_alloc's OOM/provenance paths
     # and the moved string construction helpers; the happy path must not execute

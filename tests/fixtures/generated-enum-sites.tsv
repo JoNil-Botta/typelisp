@@ -1,0 +1,60 @@
+# Production enum templates reviewed at a6867a472. The site number is the 1-based
+# declaration position within the named macro, in source order. The
+# lint-generated-enum-inventory transcript compares those keys with the
+# formatted stdlib sources, including generators that currently emit no enum.
+# Each "exclude" row records a decision to leave the nominal enum unmarked.
+# Of the original 27 exclusions, three redundant set sites disappeared:
+# #8118 replaced the String and i64 trios with one key-generic trio.
+# #10282 moved the three borrowed text-buffer sites to text_buf_borrowed.tl.
+# Vector core mode emits no enum. Hashmap selects exactly one slot-state site.
+# Source	Macro	Site	Template	Branch	Generated family	Role	Decision	Rationale
+stdlib/option.tl	option	1	,option-name	all	Option	public	exclude	Some and None report presence or absence.
+stdlib/queue.tl	deque	1	,pop-name	all	Pop	public	exclude	Ok transfers the removed value. Empty reports an empty deque.
+stdlib/vector.tl	vector	1	IterNext	cleanup-owning full	IterNext	public	exclude	Reports exhaustion or a shared item borrow.
+stdlib/vector.tl	vector	2	IterMutNext	cleanup-owning full	IterMutNext	public	exclude	Reports exhaustion or lends a mutable item borrow.
+stdlib/vector.tl	vector	3	IntoNext	cleanup-owning full	IntoNext	public	exclude	Reports exhaustion or transfers an owned item under the existing cleanup contract.
+stdlib/vector.tl	vector	4	,pop-name	ordinary full	Pop	public	exclude	Ok transfers the removed value. Empty reports an empty vector.
+stdlib/vector.tl	vector	5	,iter-next-name	ordinary full	IterNext	public	exclude	Reports exhaustion or a shared item borrow.
+stdlib/vector.tl	vector	6	,iter-mut-next-name	ordinary full	IterMutNext	public	exclude	Reports exhaustion or lends a mutable item borrow.
+stdlib/vector.tl	vector	7	,into-next-name	ordinary full	IntoNext	public	exclude	Reports exhaustion or transfers the next value from the consuming iterator.
+stdlib/hashmap.tl	hashmap	1	GeneratedHashmapSlotState	scalar slot	GeneratedHashmapSlotState	internal	exclude	Empty, Tombstone and Occupied encode a scalar slot's storage state.
+stdlib/hashmap.tl	hashmap	2	GeneratedHashmapSlotState	hashed slot	GeneratedHashmapSlotState	internal	exclude	Empty, Tombstone and Occupied encode a hashed slot's storage state.
+stdlib/hashmap.tl	hashmap	3	GeneratedHashmapProbe	all	GeneratedHashmapProbe	internal	exclude	Found, Absent and Full guide internal probing and growth.
+stdlib/hashmap.tl	hashmap	4	Lookup	all	Lookup	public	exclude	Reports a missing key or returns its value.
+stdlib/hashmap.tl	hashmap	5	BorrowedValueLookup	all	BorrowedValueLookup	public	exclude	Reports a missing key or borrows its value.
+stdlib/hashmap.tl	hashmap	6	RemoveResult	all	RemoveResult	public	exclude	Reports whether a key was present and removed.
+stdlib/hashmap.tl	hashmap	7	EntryOrInsertResult	all	EntryOrInsertResult	public	exclude	Reports whether the returned value already existed or was inserted.
+stdlib/hashmap.tl	hashmap	8	Entry	all	Entry	public	exclude	Reports whether a slot holds a key/value pair and copies it when present.
+stdlib/set.tl	set	1	Slot	key-generic	Slot	internal	exclude	Empty, Tombstone and Occupied encode slot state for every supported key type.
+stdlib/set.tl	set	2	Probe	key-generic	Probe	internal	exclude	Found, Absent and Full guide internal probing and growth.
+stdlib/set.tl	set	3	Entry	key-generic	Entry	public	exclude	Reports an optional key copied from an occupied slot.
+stdlib/text_buf_family.tl	owned	1	TextBufChunkList	owned	TextBufChunkList	representation	exclude	Stores owned chunk-list variants used to render the buffer.
+stdlib/text_buf_borrowed.tl	borrowed	1	TextBufBorrowedChunk	borrowed	TextBufBorrowedChunk	representation	exclude	Stores a borrowed view, slice, byte, or owned string chunk.
+stdlib/text_buf_borrowed.tl	borrowed	2	TextBufBorrowedChunkList	borrowed	TextBufBorrowedChunkList	representation	exclude	Stores borrowed chunk-list variants with a lifetime anchor.
+stdlib/text_buf_borrowed.tl	borrowed	3	TextBufBorrowed	borrowed	TextBufBorrowed	representation	exclude	Wraps a borrowed chunk list and its length in a single variant.
+# Recoverable enum templates belong to their respective API rollouts. Track
+# their site identities and record the marker status at the reviewed revision.
+# Marked by #10714 (serialize) and #10731 (concurrency).
+stdlib/serialize.tl	serialize	1	Result	struct root	Result	public	recoverable	Decoded record or decode error (#7618).
+stdlib/serialize.tl	serialize	2	Result	other roots	Result	public	recoverable	Decoded value or decode error (#7618).
+stdlib/thread.tl	handle	1	SpawnResult	i64	SpawnResult	public	recoverable	Spawned handle or spawn error (#7619).
+stdlib/thread.tl	handle	2	JoinResult	i64	JoinResult	public	recoverable	Joined value or join error (#7619).
+stdlib/thread.tl	handle	3	SpawnResult	bool	SpawnResult	public	recoverable	Spawned handle or spawn error (#7619).
+stdlib/thread.tl	handle	4	JoinResult	bool	JoinResult	public	recoverable	Joined value or join error (#7619).
+stdlib/thread.tl	handle	5	SpawnResult	unit	SpawnResult	public	recoverable	Spawned handle or spawn error (#7619).
+stdlib/thread.tl	handle	6	JoinResult	unit	JoinResult	public	recoverable	Join completion or join error (#7619).
+stdlib/sync.tl	channel	1	CreateResult	all	CreateResult	public	recoverable	Channel creation or error (#7619).
+stdlib/sync.tl	channel	2	ShareResult	all	ShareResult	public	recoverable	Shared endpoint or share error (#7619).
+stdlib/sync.tl	channel	3	SendResult	all	SendResult	public	recoverable	Send completion or send error (#7619).
+stdlib/sync.tl	channel	4	RecvResult	all	RecvResult	public	recoverable	Received value or receive error (#7619).
+stdlib/sync.tl	mutex	1	CreateResult	all	CreateResult	public	recoverable	Mutex creation or error (#7619).
+stdlib/sync.tl	mutex	2	ShareResult	all	ShareResult	public	recoverable	Shared mutex or share error (#7619).
+# Unmarked recoverable templates at the reviewed revision.
+stdlib/result.tl	result	1	,result-name	all	Result	public	recoverable	Success or caller-visible error (#7617).
+stdlib/ssh_credentials.tl	backend	1	OpenResult	all	OpenResult	public	recoverable	Opened provider or typed opening failure.
+# Reviewed non-emitters include sort/vec, hash/hash, eq/eq, clone declaration
+# emitters, serialize nested-import emitters, json/extra-decls and
+# dense_list/compiler-dense-list-operations.
+# Test-only: OptApiTag, HashState and HashTag are ordinary cfg test
+# declarations. observational_enum_discards.tl.in emits RecoverableResult with
+# a direct (:must-use) marker as its diagnostic control.

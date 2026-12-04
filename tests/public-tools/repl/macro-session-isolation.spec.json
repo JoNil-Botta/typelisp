@@ -1,0 +1,9 @@
+{
+  "exit": 0,
+  "stdout_exact": "TypeLisp REPL. Type .help for commands.\ntl> tl> tl> bool\ntl> ",
+  "stderr_contains": [
+    "error[E0201]: typecheck: unbound name session-value",
+    "error[E0201]: typecheck: unbound name from-macro"
+  ],
+  "stderr_not_contains": ["__tl_tc_", "repl-session"]
+}

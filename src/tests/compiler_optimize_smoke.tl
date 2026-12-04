@@ -3397,14 +3397,28 @@
   (test.assert-i64-eq
     (ot.compiler-optimize-bce-version-mb-second-exit-refusal-self-test)
     42
-    "guard-chain admission keeps chain checks and refuses diamonds and unproven far uses"))
+    "guard-chain admission keeps chain checks, refuses diamonds and wires far header defs"))
 
 (test
   bce-version-multiblock-far-phi-input
   (test.assert-i64-eq
     (ot.compiler-optimize-bce-version-mb-far-phi-input-self-test)
     42
-    "a phi input out of a block the wire point dominates reads the merge phi"))
+    "a phi input out of an outside block reads the merge phi reaching it"))
+
+(test
+  bce-version-multiblock-multi-exit
+  (test.assert-i64-eq
+    (ot.compiler-optimize-bce-version-mb-multi-exit-self-test)
+    42
+    "far uses past several exits read exit phis merged at their join"))
+
+(test
+  bce-version-multiblock-multi-exit-refusal
+  (test.assert-i64-eq
+    (ot.compiler-optimize-bce-version-mb-multi-exit-refusal-self-test)
+    42
+    "a far use an exit edge cannot carry keeps the far-use refusal"))
 
 (test
   pure-call-dedupe
@@ -3425,7 +3439,7 @@
   (test.assert-i64-eq
     (ot.compiler-optimize-bce-version-mb-merged-body-refusal-self-test)
     42
-    "exit-join admission refuses loop-edge joins, checked joins and outside arms"))
+    "joins no forwarder admission takes merge exit phis outside the clone"))
 
 (test
   bce-version-cross-array-fusion

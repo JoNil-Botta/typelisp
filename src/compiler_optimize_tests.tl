@@ -42022,13 +42022,14 @@ exit:
 ;;     diamond with two in-loop successors and the chain walk stops;
 ;;   5 gives the LATCH a second exit as well (`branch f, lexit, header`);
 ;;   6 makes the far use read a header def that is NOT a phi (`i + n`), which
-;;     the wire point does not read either: only header phis are admitted
-;;     without a read at the wire point, so the far repair refuses;
+;;     the wire point does not read either: the header dominates every exit
+;;     edge, so it wires through a merge phi of its own;
 ;;   7 reads the flag through a PHI INPUT: `farjoin` merges it on the edge from
 ;;     `fara`, an outside block the exit dominates (BCE-FARPHI);
 ;;   8 the same phi input, on the edge from the exit block itself;
 ;;   9 the same phi input from `fara`, but `flagexit` jumps to `fara` too, so
-;;     the exit does not dominate the input's source and the loop refuses.
+;;     the exit does not dominate the input's source: `fara` merges the exit's
+;;     phi with an exit phi of its own on the `flagexit` edge.
 (define opt-bce-mb2-test-frame : i64
   20)
 
@@ -42416,11 +42417,16 @@ exit:
     [diamond : ir.CompilerIrBlockList (opt-bce-mb2-test-versioned 4)]
     [latch-exit : ir.CompilerIrBlockList (opt-bce-mb2-test-versioned 5)]
     (cond
-      ;; a far use of a var the wire point itself does not read has no proof
-      ;; that the def dominates the wire point's predecessor edges -- unless it
-      ;; is a header phi (the positive test); a non-phi header def is refused
+      ;; a far use of a non-phi header def the wire point does not read: the
+      ;; header dominates every exit edge, so it reads a merge phi of its own
       [(not (opt-bce-mb2-test-verify-ok? 6)) 1]
-      [(opt-bce-mb2-test-versioned? far-other) 2]
+      [(not (opt-bce-mb2-test-versioned? far-other)) 2]
+      [(<
+          (opt-bce-mb2-test-binop-lhs-var
+            (opt-bce-mb2-test-versioned 6)
+            (ir.compiler-ir-label "farjoin"))
+          opt-bce-mb2-test-frame)
+        12]
       ;; a check ON the guard chain runs one time more than the body does, so
       ;; the compare does not cover it and the clone KEEPS it
       [(not (opt-bce-mb2-test-verify-ok? 3)) 3]
@@ -42460,7 +42466,8 @@ exit:
 ;; the block, the input reads the merge phi the wire point materializes -- the
 ;; same phi the exit's own direct read wires through -- and the loop versions.
 ;; The wire point may be that block itself. A source the wire point does not
-;; dominate keeps the escape refusal.
+;; dominate reads a phi of its own that merges the exit's with its other exit
+;; edge's.
 (define (compiler-optimize-bce-version-mb-far-phi-input-self-test) : i64
   (let
     [dominated : ir.CompilerIrBlockList (opt-bce-mb2-test-versioned 7)]
@@ -42510,9 +42517,221 @@ exit:
               (ir.compiler-ir-label "exit"))
             (opt-bce-mb2-test-branch-var at-wire (ir.compiler-ir-label "exit"))))
         9]
-      ;; a source the wire point does not dominate: refused
+      ;; a source the wire point does not dominate merges at the source
       [(not (opt-bce-mb2-test-verify-ok? 9)) 10]
-      [(opt-bce-mb2-test-versioned? undominated) 11]
+      [(not (opt-bce-mb2-test-versioned? undominated)) 11]
+      [(not
+          (=
+            (opt-bce-mb2-test-block-phis
+              undominated
+              (ir.compiler-ir-label "fara"))
+            1))
+        12]
+      [(<
+          (opt-bce-mb2-test-phi-input-var
+            undominated
+            (ir.compiler-ir-label "farjoin")
+            (ir.compiler-ir-label "fara"))
+          opt-bce-mb2-test-frame)
+        13]
+      [else 42])))
+
+;; --- far uses across several exits (BCE-MULTIEXIT) -----------------------------
+;;
+;; A counted loop whose exits leave through blocks of their own and meet again
+;; only at a join that reads loop values. No outside block dominates the join,
+;; so no single exit block can hold the merge of the slow and fast values: the
+;; far-use repair builds an exit phi in each exit block and a join phi over
+;; them.
+;;
+;;   entry -> header(i phi; branch i < n -> body, ex1)
+;;            body(bounds_check i, len; branch i = base -> ex2, next)
+;;            next  -- variant 0: the latch itself; 1 and 2: body2
+;;   ex1 -> mid1 -> join;  ex2 -> join;  join reads i
+;;
+;; Variants:
+;;   0 two exits, as above;
+;;   1 a third exit: body2 tests `j = i < base` and leaves for ex3, which reads
+;;     `j` itself (a wire point) and branches to mid3 (a far use of `j`) or
+;;     the join;
+;;   2 the join reads `body`'s own def instead of the counter. ex1 leaves from
+;;     the header, before `body` runs, so that def does not dominate the
+;;     header's exit edge (an IR the verifier would reject): the repair finds
+;;     no value for that edge and the loop keeps the `escape:far-use` refusal.
+(define (opt-bce-mx-test-blocks [variant : i64]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:\njump header\n"
+      "header:\n%3 = phi [0, entry], [%8, latch] : i64\n%4 = lt %3, %0 : bool\nbranch %4, body, ex1\n"
+      "body:\nbounds_check %3, %1 message \"mx_ok0\"\n%5 = eq %3, %2 : bool\n"
+      (if (= variant 1)
+        "branch %5, ex2, body2\nbody2:\n%6 = lt %3, %2 : bool\nbranch %6, ex3, latch\n"
+        "branch %5, ex2, latch\n")
+      "latch:\n%8 = add %3, 1 : i64\njump header\n"
+      "ex1:\njump mid1\nmid1:\njump join\nex2:\njump join\n"
+      (if (= variant 1)
+        "ex3:\nbranch %6, mid3, join\nmid3:\n%14 = and %6, %6 : bool\njump join\n"
+        "")
+      (if (= variant 2)
+        "join:\n%11 = and %5, %4 : bool\nreturn 0\n"
+        "join:\n%11 = add %3, %0 : i64\nreturn %11\n"))))
+
+(define (opt-bce-mx-test-versioned-fn [variant : i64]) : ir.CompilerIrFunction
+  (opt.opt-bce-version-function
+    (&
+      (Function
+        (opt-test-symbol "bce_version_mx_fixture")
+        (opt-bce-version-test-params)
+        (I64)
+        opt-bce-mb2-test-frame
+        (opt-bce-mx-test-blocks variant)
+        Ordinary
+        false))))
+
+;; The lhs var of the first BinOp in `label` after versioning variant `variant`.
+(define (opt-bce-mx-test-lhs [variant : i64] [label : String]) : i64
+  (opt-bce-mb2-test-binop-lhs-var
+    (opt-bce-mx-test-versioned variant)
+    (ir.compiler-ir-label (& label))))
+
+(define (opt-bce-mx-test-versioned [variant : i64]) : ir.CompilerIrBlockList
+  (let
+    [func (opt-bce-mx-test-versioned-fn variant)]
+    (opt.opt-function-blocks func)))
+
+(define (opt-bce-mx-test-verify-ok? [variant : i64]) : bool
+  (opt.opt-verify-ok?
+    (& (opt.opt-verify-function (& (opt-bce-mx-test-versioned-fn variant))))))
+
+;; The first phi of the exit block `label` merges `var` from its slow
+;; predecessor with the fast clone's copy from the fast one.
+(define (opt-bce-mx-test-exit-merges?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [label : String]
+  [pred : String]
+  [var : i64]) : bool
+  (let
+    [slow : i64
+      (opt-bce-mb2-test-phi-input-var
+        blocks
+        (ir.compiler-ir-label (& label))
+        (ir.compiler-ir-label (& pred)))]
+    [fast : i64
+      (opt-bce-mb2-test-phi-input-var
+        blocks
+        (ir.compiler-ir-label (& label))
+        (ir.compiler-ir-label (& (str_cat.str-cat pred "__bce_fast"))))]
+    (and (= slow var) (>= fast opt-bce-mb2-test-frame))))
+
+(define (compiler-optimize-bce-version-mb-multi-exit-self-test) : i64
+  (let
+    [two : ir.CompilerIrBlockList (opt-bce-mx-test-versioned 0)]
+    [three : ir.CompilerIrBlockList (opt-bce-mx-test-versioned 1)]
+    (cond
+      ;; two exits: an exit phi in each exit block, a join phi over them
+      [(not (opt-bce-mx-test-verify-ok? 0)) 1]
+      [(not (opt-bce-mb2-test-versioned? (& two))) 2]
+      [(not
+          (=
+            (opt-bce-version-test-block-checks
+              (& two)
+              (ir.compiler-ir-label "body__bce_fast"))
+            0))
+        3]
+      [(not (opt-bce-mx-test-exit-merges? (& two) "ex1" "header" 3)) 4]
+      [(not (opt-bce-mx-test-exit-merges? (& two) "ex2" "body" 3)) 5]
+      [(not
+          (=
+            (opt-bce-mb2-test-block-phis (& two) (ir.compiler-ir-label "join"))
+            1))
+        6]
+      [(< (opt-bce-mx-test-lhs 0 "join") opt-bce-mb2-test-frame) 7]
+      ;; three exits, one a wire point whose own merge phi the far use of `j`
+      ;; shares
+      [(not (opt-bce-mx-test-verify-ok? 1)) 8]
+      [(not (opt-bce-mb2-test-versioned? (& three))) 9]
+      [(not
+          (=
+            (opt-bce-version-test-block-checks
+              (& three)
+              (ir.compiler-ir-label "body__bce_fast"))
+            0))
+        10]
+      [(not (opt-bce-mx-test-exit-merges? (& three) "ex3" "body2" 6)) 11]
+      [(not
+          (=
+            (opt-bce-mb2-test-block-phis (& three) (ir.compiler-ir-label "ex3"))
+            2))
+        12]
+      [(not
+          (=
+            (opt-bce-mx-test-lhs 1 "mid3")
+            (opt-bce-mb2-test-branch-var (& three) (ir.compiler-ir-label "ex3"))))
+        13]
+      [(not
+          (=
+            (opt-bce-mb2-test-block-phis
+              (& three)
+              (ir.compiler-ir-label "join"))
+            1))
+        14]
+      [(< (opt-bce-mx-test-lhs 1 "join") opt-bce-mb2-test-frame) 15]
+      [else 42])))
+
+;; The far-use repair alone on a variant's loop: 0 refused, 1 repaired, 2 nothing
+;; to repair, -1 no loop shape.
+(define (opt-bce-mx-test-far-repair [variant : i64]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList (opt-bce-mx-test-blocks variant)]
+    [context : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed (& blocks))]
+    [loops : opt_natural_loop_vec.Vec (opt.opt-cfg-natural-loops (& blocks))]
+    [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref cell 0) opt-bce-mb2-test-frame)
+    (match (opt.opt-natural-loop-find
+      (opt_natural_loop_vec.view loops)
+      (ir.compiler-ir-label "header")
+      (ir.compiler-ir-label "latch"))
+      [(No) (- 0 1)]
+      [(Some loop)
+        (match (opt.opt-bce-mb-loop-shape
+          (& blocks)
+          (& loops)
+          (ir.compiler-ir-label "entry")
+          false
+          false
+          (& loop))
+          [(No) (- 0 1)]
+          [(Some shape)
+            (match (opt.opt-bce-mb-far-repair
+              (& context.pred-map)
+              (& context.doms)
+              (& blocks)
+              shape.header
+              shape.body-labels
+              (& shape.body-blocks)
+              (&mut cell))
+              [(No) 0]
+              [(Some _) 1]
+              [(Same) 2])])])))
+
+;; A far use no exit merge can feed: the def does not dominate an exit edge
+;; the use is reached from. The repair's explicit dominance check refuses it
+;; (`escape:far-use`) and the loop stays unversioned with its check.
+(define (compiler-optimize-bce-version-mb-multi-exit-refusal-self-test) : i64
+  (let
+    [refused : ir.CompilerIrBlockList (opt-bce-mx-test-versioned 2)]
+    (cond
+      [(not (= (opt-bce-mx-test-far-repair 0) 1)) 1]
+      [(not (= (opt-bce-mx-test-far-repair 2) 0)) 2]
+      [(opt-bce-mb2-test-versioned? (& refused)) 3]
+      [(not
+          (=
+            (opt-bce-version-test-block-checks
+              (& refused)
+              (ir.compiler-ir-label "body"))
+            1))
+        4]
       [else 42])))
 
 ;; --- pure direct-call dedupe (CSE-CALL) ---------------------------------------
@@ -42991,10 +43210,13 @@ exit:
 ;; Variants:
 ;;   0 the merged body: `cjoin` is a pure join of the loop's exits and versions;
 ;;   1 the header exits STRAIGHT to `cjoin`, so a loop edge reaches the join --
-;;     the ordinary exit shape, deliberately not admitted here;
-;;   2 `cjoin` carries a BoundsCheck, so it is not clonable as a forwarder;
+;;     the ordinary exit shape, not admitted as a forwarder: `cjoin` gets an
+;;     exit phi from the far-use repair instead;
+;;   2 `cjoin` carries a BoundsCheck, so it is not clonable as a forwarder and
+;;     merges the exit phis the far-use repair puts in `gexit` and `hexit`;
 ;;   3 the flag arm `gexit` carries a BoundsCheck, so one of the join's
-;;     predecessors is not clonable as a forwarder.
+;;     predecessors is not clonable as a forwarder; it keeps the check and
+;;     gets an exit phi of its own.
 (define opt-bce-mb3-test-frame : i64
   24)
 
@@ -43206,19 +43428,51 @@ exit:
         12]
       [else 42])))
 
-;; The boundaries of the exit-join admission.
+;; The boundaries of the exit-join admission. None of these joins is cloned as a
+;; forwarder; each now versions through the far-use repair instead, the join
+;; and its arms staying outside the clone.
 (define (compiler-optimize-bce-version-mb-merged-body-refusal-self-test) : i64
   (cond
     ;; a loop edge into the join is the ordinary exit shape, not an absorbed
-    ;; continuation: not admitted here
+    ;; continuation: not admitted as a forwarder -- the far-use repair gives
+    ;; the join an exit phi instead, and the continuation reads it
     [(not (opt-bce-mb3-test-verify-ok? 1)) 1]
-    [(opt-bce-mb3-test-versioned? 1) 2]
-    ;; a join carrying a check is not clonable as a forwarder
+    [(not (opt-bce-mb3-test-versioned? 1)) 2]
+    [(<
+        (let
+          [blocks : ir.CompilerIrBlockList (opt-bce-mb3-test-versioned 1)]
+          (opt-bce-mb2-test-phi-input-var
+            (& blocks)
+            (ir.compiler-ir-label "cont")
+            (ir.compiler-ir-label "cjoin")))
+        opt-bce-mb3-test-frame)
+      7]
+    ;; a join carrying a check is not clonable as a forwarder: it stays
+    ;; outside, merging exit phis the far-use repair puts in its two arms
     [(not (opt-bce-mb3-test-verify-ok? 2)) 3]
-    [(opt-bce-mb3-test-versioned? 2) 4]
-    ;; a join predecessor that is not clonable as a forwarder refuses
+    [(not (opt-bce-mb3-test-versioned? 2)) 4]
+    [(not
+        (=
+          (let
+            [blocks : ir.CompilerIrBlockList (opt-bce-mb3-test-versioned 2)]
+            (opt-bce-mb2-test-block-phis
+              (& blocks)
+              (ir.compiler-ir-label "cjoin")))
+          1))
+      8]
+    ;; a join predecessor that is not clonable as a forwarder keeps its check
+    ;; outside the clone and gets an exit phi of its own
     [(not (opt-bce-mb3-test-verify-ok? 3)) 5]
-    [(opt-bce-mb3-test-versioned? 3) 6]
+    [(not (opt-bce-mb3-test-versioned? 3)) 6]
+    [(not
+        (=
+          (let
+            [blocks : ir.CompilerIrBlockList (opt-bce-mb3-test-versioned 3)]
+            (opt-bce-version-test-block-checks
+              (& blocks)
+              (ir.compiler-ir-label "gexit")))
+          1))
+      9]
     [else 42]))
 
 ;; --- cross-array check-domain fusion ------------------------------------------
@@ -85208,6 +85462,14 @@ done:
     (compiler-optimize-bce-version-mb-far-phi-input-self-test)
     42
     "compiler-optimize-bce-version-mb-far-phi-input-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-bce-version-mb-multi-exit-self-test)
+    42
+    "compiler-optimize-bce-version-mb-multi-exit-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-bce-version-mb-multi-exit-refusal-self-test)
+    42
+    "compiler-optimize-bce-version-mb-multi-exit-refusal-self-test")
   (test.assert-i64-eq
     (compiler-optimize-pure-call-dedupe-self-test)
     42

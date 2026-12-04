@@ -75141,9 +75141,6 @@
 
 ;; Physical pushes keep the logical prepend order: readers walk from the live
 ;; end toward zero (newest first).
-(define (opt-bce-mb-var-list-push! [vars : (&mut OptBceMbVarList)] [var : i64]) : unit
-  (opt_dense_i64_vec.push-ref! (&mut vars.items) var))
-
 (define (opt-bce-mb-var-list-prepend [vars : OptBceMbVarList] [var : i64]) : OptBceMbVarList
   (let
     [items : opt_dense_i64_vec.Vec vars.items]
@@ -75873,68 +75870,87 @@
 ;; --- far exit uses ------------------------------------------------------------
 ;;
 ;; The wiring above rewrites a direct outside use only in a block whose every
-;; predecessor is a loop block or a forwarding stub. A loop value that survives
-;; PAST the exit join -- `(while (and (< i n) (not changed)) ...)` whose
-;; `changed` is tested at the exit AND returned many blocks later, which is
-;; `liveness_storage/recompute!` -- has a second use in a block the loop does
-;; not reach directly, and that use alone refused the whole loop.
+;; predecessor is a loop block or a forwarding stub (a wire point), and the
+;; exit-phi extension pairs a phi input that carries a loop def over a group
+;; edge. Every other outside read of a loop def is a FAR use: a direct use in a
+;; block that another path reaches too (`liveness_storage/recompute!` tests its
+;; `changed` flag at the exit and returns it many blocks later; a probe loop
+;; whose exits each leave through their own blocks and meet at one join), or a
+;; phi input on an edge out of such a block. Cloning gives the loop a second def
+;; of the value, so a far use needs whichever of the slow and fast defs reaches
+;; it: an SSA update.
 ;;
-;; It does not have to. Call W the block the exit join wires (its own direct
-;; use is what pulls the stubs into the clone group and materializes the phi
-;; that merges the slow and fast exit values) and B a block with a far use. When
-;; W DOMINATES B, every execution reaching B has passed W, so the value W's
-;; merge carries is exactly the value B's use wants: materialize one more phi in
-;; W over its predecessor edges -- extended with the fast-edge inputs by the
-;; ordinary exit-phi extension, since the stubs join the clone group -- and
-;; rewrite B's use to it.
+;; The repair builds that update on the original function, before cloning, one
+;; far var at a time and on demand from its uses (Braun et al.). The value of
+;; var v on entry to an outside block B is
+;;   * an EXIT phi in B when some predecessor of B is a loop block: v on every
+;;     loop edge, the value reaching the end of each other predecessor on the
+;;     rest. Cloning gives the loop edges fast twins and the exit-phi extension
+;;     adds the fast def on each, so this phi is the one that selects the
+;;     clone; it is never folded. A forwarding stub is an ordinary outside
+;;     block here, so the exit phi lands in the stub, keyed on loop edges, and
+;;     never on a stub edge whose fast twin a folded guard-chain branch could
+;;     leave unreachable;
+;;   * the value at the end of its only predecessor otherwise;
+;;   * else a JOIN phi over all its predecessors -- outside blocks, which
+;;     cloning leaves alone. A join phi whose inputs name only itself and one
+;;     other value folds to that value.
+;; Each far use then reads the value reaching it, and every remaining outside
+;; read of v is an exit-phi input on a loop edge: the shape the extension
+;; already pairs with the fast clone. A wire point's own uses stay with the
+;; wiring, which reuses an exit phi built here (`opt-bce-mb-existing-merge-phi`).
 ;;
-;; The conditions, all required and all checked on the ORIGINAL function:
-;;   * exactly ONE wireable outside block W (several independent wire points
-;;     plus far uses would need a phi placement this pass does not compute);
-;;   * W dominates every far block;
-;;   * every var a far block reads is one W itself reads, which is what makes
-;;     the def dominate W's predecessor edges (the original verified use in W
-;;     already implies it) -- a var live only at the far block gets no such
-;;     guarantee and refuses.
-;; Anything else keeps the original rejection.
+;; Legality, checked on the original function:
+;;   * v's loop def dominates every loop edge P -> B an exit phi keys on
+;;     (`opt-dom-dominates?`), so v is available on it. Verified SSA already
+;;     implies it -- every path to P extends through outside blocks to the use
+;;     being repaired, which the def dominates -- but the check stays explicit;
+;;   * the walk stays in blocks the loop header dominates: any other block is
+;;     a path on which v is undefined;
+;;   * the body defines every var once, so the def is the one the clones copy.
+;; Anything else keeps the `escape:far-use` rejection.
+(defstruct OptBceMbFarCtx
+  (:lifetimes pred-map doms blocks defs)
+  (pred-map (& pred-map OptPredMap))
+  (doms (& doms OptDomInfo))
+  (blocks (& blocks ir.CompilerIrBlockList))
+  (defs (& defs OptBceMbBodyDefs))
+  (body-labels OptLabelSet)
+  (header i64))
+
+;; The far uses, and after the walk the value each one reads instead.
 (defstruct OptBceMbFarPlan
-  ;; the single wireable outside block: -1 none seen, -2 more than one
-  (wire i64)
-  (wire-vars OptBceMbVarList)
-  (far-labels OptLabelSet)
-  (far-vars OptBceMbVarList)
-  ;; BCE-FARPHI: phi inputs carrying a loop def over a non-group edge, as
-  ;; parallel lists of (source label, def). They join the far set only where
-  ;; the wire point dominates the source; the rest stay with the exit-phi
-  ;; extension and the stub widening, which is what decided them before.
-  (phi-labels OptBceMbVarList)
-  (phi-vars OptBceMbVarList))
+  ;; direct uses: block, var, replacement
+  (use-labels opt_dense_i64_vec.Vec)
+  (use-vars opt_dense_i64_vec.Vec)
+  (use-vals opt_dense_i64_vec.Vec)
+  ;; phi inputs: block, edge source, var, replacement
+  (in-labels opt_dense_i64_vec.Vec)
+  (in-sources opt_dense_i64_vec.Vec)
+  (in-vars opt_dense_i64_vec.Vec)
+  (in-vals opt_dense_i64_vec.Vec)
+  ;; the block of each built phi, parallel to the built phi seq
+  (phi-labels opt_dense_i64_vec.Vec)
+  ;; the wire points: outside blocks the wiring rewires for their own uses
+  (wires opt_dense_i64_vec.Vec))
 
-(define (opt-bce-mb-var-list-contains?
-  [vars : (& vars OptBceMbVarList)]
-  [var : i64]) : bool
-  (opt-bce-mb-var-list-contains-from? vars var))
+;; One far var's walk.
+(defstruct OptBceMbFarWalk
+  (var i64)
+  (def-label i64)
+  ;; block -> the value on entry
+  (memo opt_i64_i64_map.Map)
+  ;; the phis built, as parallel vectors: block, dst, first input slot, 1 for
+  ;; an exit phi
+  (labels opt_dense_i64_vec.Vec)
+  (dsts opt_dense_i64_vec.Vec)
+  (starts opt_dense_i64_vec.Vec)
+  (exits opt_dense_i64_vec.Vec)
+  ;; every phi's inputs, in its predecessor order, from its first slot on
+  (vals opt_dense_i64_vec.Vec)
+  ;; folded join phi -> the value replacing it
+  (folded opt_i64_i64_map.Map))
 
-(define (opt-bce-mb-var-list-contains-from?
-  [vars : (& vars OptBceMbVarList)]
-  [var : i64]) : bool
-  (for [index (iterator.range 0 (opt-bce-mb-var-list-count vars))]
-    (when (= (opt-bce-mb-var-list-ref vars index) var) (return true))
-    unit)
-  false)
-
-(define (opt-bce-mb-var-list-union!
-  [vars : (& OptBceMbVarList)]
-  [acc : (&mut OptBceMbVarList)]) : unit
-  (for [index (iterator.range 0 (opt-bce-mb-var-list-count vars))]
-    (let
-      [item : i64 (opt-bce-mb-var-list-ref vars index)]
-      (unless
-        (opt-bce-mb-var-list-contains? acc item)
-        (opt-bce-mb-var-list-push! acc item)))))
-
-;; Classify every outside block with a direct loop-def use as the wire point or
-;; as a far block.
 ;; --- far-scan body defs -------------------------------------------------------
 ;; The far scan asks, once per outside block and once per far phi input, which
 ;; loop defs a small use set names, in the body's walk order -- and
@@ -76054,47 +76070,460 @@
           (+= i 1))
         out)]))
 
+;; A predecessor edge `pred -> label` the clone pairs: from a loop block, or from
+;; a forwarding stub into `label`.
+(define (opt-bce-mb-far-group-edge?
+  [ctx : (& (OptBceMbFarCtx pred-map doms blocks defs))]
+  [pred : i64]
+  [label : i64]) : bool
+  (or
+    (opt-label-contains (opt-bce-label-set-copy (& ctx.body-labels)) pred)
+    (opt-bce-mb-stub-ok?
+      ctx.pred-map
+      ctx.blocks
+      (opt-bce-label-set-copy (& ctx.body-labels))
+      pred
+      label)))
+
+;; Phi inputs of one outside block that carry a loop def over an edge the clone
+;; does not pair. A jump-only exit join is left to the stub widening.
 (define (opt-bce-mb-far-phi-inputs!
-  [body-labels : OptLabelSet]
-  [body-blocks : (& ir.CompilerIrBlockList)]
-  [defs : (& OptBceMbBodyDefs)]
+  [ctx : (& (OptBceMbFarCtx pred-map doms blocks defs))]
+  [label : i64]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [count : i64]
   [plan : (&mut OptBceMbFarPlan)]) : unit
-  (for [index (iterator.range 0 count)]
+  (for [index (iterator.range 0 (opt-unroll-phi-prefix-count instrs 0))]
     (match (ir.compiler-ir-instr-seq-borrow instrs index)
       [(Phi _ inputs _)
         (for [ii (iterator.range 0 inputs.len)]
           (let
             [input (ir.compiler-ir-phi-input-seq-borrow (& inputs) ii)]
-            [label : i64 input.label]
-            (unless
-              (opt-label-contains body-labels label)
-              (match (& input.value)
-                [(Var var)
-                  (let
-                    [uses : opt_i64_i64_map.Map
-                      (opt_i64_i64_map.with-capacity 2)]
-                    [_mark : unit
-                      (opt_i64_i64_map.insert-ref! (&mut uses) var 1)]
-                    [vars : OptBceMbVarList
-                      (opt-bce-mb-body-defs-used
-                        defs
-                        body-blocks
-                        (& uses)
-                        (opt-bce-mb-var-list-new))]
-                    (unless
-                      (opt-bce-mb-var-list-empty? (& vars))
-                      (opt-bce-mb-var-list-push! (&mut plan.phi-labels) label)
-                      (opt-bce-mb-var-list-push! (&mut plan.phi-vars) var)))]
-                [_ unit]))))]
+            [source : i64 input.label]
+            (match (& input.value)
+              [(Var var)
+                (when
+                  (and
+                    (opt_i64_i64_map.contains? (& ctx.defs.positions) var)
+                    (not (opt-bce-mb-far-group-edge? ctx source label))
+                    (match (opt-bce-mb-exit-join-labels
+                      ctx.pred-map
+                      ctx.blocks
+                      (opt-bce-label-set-copy (& ctx.body-labels))
+                      source
+                      label
+                      (Nil))
+                      [(Some _) false]
+                      [(No) true]))
+                  (opt_dense_i64_vec.push-ref! (&mut plan.in-labels) label)
+                  (opt_dense_i64_vec.push-ref! (&mut plan.in-sources) source)
+                  (opt_dense_i64_vec.push-ref! (&mut plan.in-vars) var)
+                  (opt_dense_i64_vec.push-ref! (&mut plan.in-vals) -1))]
+              [_ unit])))]
       [_ unit])))
+
+;; Every far use: a direct loop-def use in an outside block that is not a wire
+;; point, and every far phi input.
+(define (opt-bce-mb-far-scan!
+  [ctx : (& (OptBceMbFarCtx pred-map doms blocks defs))]
+  [body-blocks : (& ir.CompilerIrBlockList)]
+  [plan : (&mut OptBceMbFarPlan)]) : unit
+  (let
+    [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
+    [blocks (ir.compiler-ir-block-list-view ctx.blocks)]
+    (for [bi (iterator.range 0 (array-length blocks))]
+      (match (& (array-ref blocks bi))
+        [(Block label instrs)
+          (unless
+            (opt-label-contains
+              (opt-bce-label-set-copy (& ctx.body-labels))
+              label)
+            (opt-bce-mb-far-phi-inputs! ctx label (& instrs) plan)
+            (let
+              [vars : OptBceMbVarList
+                (opt-bce-mb-body-defs-used
+                  ctx.defs
+                  body-blocks
+                  (&
+                    (opt-bce-mb-nonphi-uses-seq
+                      (&mut ids)
+                      (opt_i64_i64_map.with-capacity 8)
+                      (& instrs)
+                      0))
+                  (opt-bce-mb-var-list-new))]
+              (when
+                (and
+                  (not (opt-bce-mb-var-list-empty? (& vars)))
+                  (match (opt-bce-mb-wire-preds
+                    ctx.pred-map
+                    ctx.blocks
+                    (opt-bce-label-set-copy (& ctx.body-labels))
+                    (opt-pred-map-lookup ctx.pred-map label)
+                    label
+                    (Nil))
+                    [(Some _)
+                      (opt_dense_i64_vec.push-ref! (&mut plan.wires) label)
+                      false]
+                    [(No) true]))
+                (for [index
+                  (iterator.range 0 (opt-bce-mb-var-list-count (& vars)))]
+                  (opt_dense_i64_vec.push-ref! (&mut plan.use-labels) label)
+                  (opt_dense_i64_vec.push-ref!
+                    (&mut plan.use-vars)
+                    (opt-bce-mb-var-list-ref (& vars) index))
+                  (opt_dense_i64_vec.push-ref! (&mut plan.use-vals) -1)))))]))))
+
+;; Does a phi of `label` carry a loop def over the edge from `pred`?
+(define (opt-bce-mb-far-phi-carries?
+  [ctx : (& (OptBceMbFarCtx pred-map doms blocks defs))]
+  [pred : i64]
+  [label : i64]) : bool
+  (match (opt-cfg-find-block ctx.blocks label)
+    [(No) false]
+    [(Some block)
+      (match block
+        [(Block _ instrs)
+          (for [index (iterator.range 0 (opt-unroll-phi-prefix-count instrs 0))]
+            (match (ir.compiler-ir-instr-seq-borrow instrs index)
+              [(Phi _ inputs _)
+                (for [ii (iterator.range 0 inputs.len)]
+                  (let
+                    [input (ir.compiler-ir-phi-input-seq-borrow (& inputs) ii)]
+                    (when
+                      (and
+                        (= input.label pred)
+                        (match (& input.value)
+                          [(Var var)
+                            (opt_i64_i64_map.contains?
+                              (& ctx.defs.positions)
+                              var)]
+                          [_ false]))
+                      (return true))))]
+              [_ unit]))
+          false])]))
+
+;; A predecessor edge `pred -> label` an exit phi keys on: from a loop block, or
+;; from a forwarding stub the clone group takes in anyway -- a stub of a wire
+;; point (the wiring takes it for the wire point's own uses), or one a phi of
+;; `label` already carries a loop def over (the stub widening takes it). Any
+;; other stub is an ordinary outside block: the exit phi lands inside it, keyed
+;; on loop edges. A phi in a stub the group later copies would be duplicated
+;; with its dst, and a stub the group does not take pairs nothing.
+(define (opt-bce-mb-far-paired-edge?
+  [ctx : (& (OptBceMbFarCtx pred-map doms blocks defs))]
+  [wires : (& wires opt_dense_i64_vec.Vec)]
+  [pred : i64]
+  [label : i64]) : bool
+  (or
+    (opt-label-contains (opt-bce-label-set-copy (& ctx.body-labels)) pred)
+    (and
+      (opt-bce-mb-far-has? wires label)
+      (opt-bce-mb-stub-ok?
+        ctx.pred-map
+        ctx.blocks
+        (opt-bce-label-set-copy (& ctx.body-labels))
+        pred
+        label))
+    (and
+      (opt-bce-mb-far-phi-carries? ctx pred label)
+      (match (opt-bce-mb-exit-join-labels
+        ctx.pred-map
+        ctx.blocks
+        (opt-bce-label-set-copy (& ctx.body-labels))
+        pred
+        label
+        (Nil))
+        [(Some _) true]
+        [(No) false]))))
+
+;; The value of the walk's var on entry to the outside block `label`, building
+;; the phis it needs; -1 when the update cannot be built.
+(define (opt-bce-mb-far-read
+  [ctx : (& (OptBceMbFarCtx pred-map doms blocks defs))]
+  [wires : (& wires opt_dense_i64_vec.Vec)]
+  [walk : (&mut OptBceMbFarWalk)]
+  [cell : (&mut cell (__tl_dyn-array i64))]
+  [label : i64]) : i64
+  (let
+    [known : i64 (opt_i64_i64_map.get-value-or (& walk.memo) label -1)]
+    (cond
+      [(>= known 0) known]
+      [(not (opt-dom-dominates? ctx.doms ctx.header label)) -1]
+      [else
+        (let
+          [preds : OptLabelSet (opt-pred-map-lookup ctx.pred-map label)]
+          [count : i64 (opt-label-count preds)]
+          [exit? : bool false]
+          (for [index (iterator.range 0 count)]
+            (when
+              (opt-bce-mb-far-paired-edge?
+                ctx
+                wires
+                (opt-label-ref preds index)
+                label)
+              (set! exit? true)))
+          (cond
+            [(= count 0) -1]
+            ;; A reachable cycle has a block of several predecessors, whose
+            ;; phi is memoized before its inputs are read, so the walk ends.
+            [(and (= count 1) (not exit?))
+              (let
+                [value : i64
+                  (opt-bce-mb-far-read
+                    ctx
+                    wires
+                    walk
+                    cell
+                    (opt-label-ref preds 0))]
+                (opt_i64_i64_map.insert-ref! (&mut walk.memo) label value)
+                value)]
+            [else
+              (let
+                [dst : i64 (opt-bce-version-alloc-var cell)]
+                [start : i64 (opt_dense_i64_vec.len (& walk.vals))]
+                (opt_i64_i64_map.insert-ref! (&mut walk.memo) label dst)
+                (opt_dense_i64_vec.push-ref! (&mut walk.labels) label)
+                (opt_dense_i64_vec.push-ref! (&mut walk.dsts) dst)
+                (opt_dense_i64_vec.push-ref! (&mut walk.starts) start)
+                (opt_dense_i64_vec.push-ref!
+                  (&mut walk.exits)
+                  (if exit?
+                    1
+                    0))
+                (for [_ (iterator.range 0 count)]
+                  (opt_dense_i64_vec.push-ref! (&mut walk.vals) -1))
+                (for [index (iterator.range 0 count)]
+                  (let
+                    [pred : i64 (opt-label-ref preds index)]
+                    [value : i64
+                      (cond
+                        [(not
+                            (opt-bce-mb-far-paired-edge? ctx wires pred label))
+                          (opt-bce-mb-far-read ctx wires walk cell pred)]
+                        [(opt-dom-dominates? ctx.doms walk.def-label pred)
+                          walk.var]
+                        [else -1])]
+                    (when (< value 0) (return -1))
+                    (opt_dense_i64_vec.set-ref!
+                      (&mut walk.vals)
+                      (+ start index)
+                      value)))
+                dst)]))])))
+
+(define (opt-bce-mb-far-resolve
+  [folded : (& folded opt_i64_i64_map.Map)]
+  [value : i64]) : i64
+  (let
+    [current : i64 value]
+    (while (opt_i64_i64_map.contains? folded current)
+      (set! current (opt_i64_i64_map.get-value-or folded current current)))
+    current))
+
+;; One past the last input slot of the walk's phi `k`.
+(define (opt-bce-mb-far-phi-end [walk : (& OptBceMbFarWalk)] [k : i64]) : i64
+  (if (< (+ k 1) (opt_dense_i64_vec.len (& walk.starts)))
+    (opt_dense_i64_vec.get (& walk.starts) (+ k 1) 0)
+    (opt_dense_i64_vec.len (& walk.vals))))
+
+;; Fold every join phi whose inputs name only itself and one other value, until
+;; none is left. Exit phis stay: cloning adds their second value.
+(define (opt-bce-mb-far-fold! [walk : (&mut OptBceMbFarWalk)]) : unit
+  (let
+    [changed : bool true]
+    (while changed
+      (set! changed false)
+      (for [k (iterator.range 0 (opt_dense_i64_vec.len (& walk.dsts)))]
+        (let
+          [dst : i64 (opt_dense_i64_vec.get (& walk.dsts) k -1)]
+          (unless
+            (or
+              (= (opt_dense_i64_vec.get (& walk.exits) k 0) 1)
+              (opt_i64_i64_map.contains? (& walk.folded) dst))
+            (let
+              [same : i64 -1]
+              [unique : bool true]
+              (for [slot
+                (iterator.range
+                  (opt_dense_i64_vec.get (& walk.starts) k 0)
+                  (opt-bce-mb-far-phi-end walk k))]
+                (let
+                  [value : i64
+                    (opt-bce-mb-far-resolve
+                      (& walk.folded)
+                      (opt_dense_i64_vec.get (& walk.vals) slot -1))]
+                  (cond
+                    [(= value dst) unit]
+                    [(< same 0) (set! same value)]
+                    [(!= same value) (set! unique false)]
+                    [else unit])))
+              (when
+                (and unique (>= same 0))
+                (opt_i64_i64_map.insert-ref! (&mut walk.folded) dst same)
+                (set! changed true)))))))))
+
+;; The walk's surviving phis, inputs resolved through the folds.
+(define (opt-bce-mb-far-emit!
+  [ctx : (& (OptBceMbFarCtx pred-map doms blocks defs))]
+  [walk : (& OptBceMbFarWalk)]
+  [ty : (& ast.AstType)]
+  [plan : (&mut OptBceMbFarPlan)]
+  [phis : (&mut phis ir.CompilerIrInstrBuilder)]) : unit
+  (for [k (iterator.range 0 (opt_dense_i64_vec.len (& walk.dsts)))]
+    (let
+      [dst : i64 (opt_dense_i64_vec.get (& walk.dsts) k -1)]
+      (unless
+        (opt_i64_i64_map.contains? (& walk.folded) dst)
+        (let
+          [label : i64 (opt_dense_i64_vec.get (& walk.labels) k -1)]
+          [preds : OptLabelSet (opt-pred-map-lookup ctx.pred-map label)]
+          [start : i64 (opt_dense_i64_vec.get (& walk.starts) k 0)]
+          [inputs : ir.CompilerIrPhiInputBuilder
+            (ir.compiler-ir-phi-input-builder-with-capacity
+              (opt-label-count preds))]
+          (for [index (iterator.range 0 (opt-label-count preds))]
+            (ir.compiler-ir-phi-input-builder-push!
+              (&mut inputs)
+              (ir.CompilerIrPhiInput
+                (Var
+                  (opt-bce-mb-far-resolve
+                    (& walk.folded)
+                    (opt_dense_i64_vec.get (& walk.vals) (+ start index) -1)))
+                (opt-label-ref preds index))))
+          (opt_dense_i64_vec.push-ref! (&mut plan.phi-labels) label)
+          (ir.compiler-ir-instr-builder-push!
+            phis
+            (Phi
+              dst
+              (ir.compiler-ir-phi-input-builder-to-seq inputs)
+              (ast.ty-node-persist ty))))))))
+
+;; The loop block defining var, or -1.
+(define (opt-bce-mb-def-label
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [var : i64]) : i64
+  (for [block blocks]
+    (match block
+      [(Block label instrs)
+        (when (>= (opt-bce-mb-def-index instrs var) 0) (return label))]))
+  -1)
+
+;; Walk one far var from every one of its uses; false when the update cannot
+;; be built.
+(define (opt-bce-mb-far-var!
+  [ctx : (& (OptBceMbFarCtx pred-map doms blocks defs))]
+  [body-blocks : (& ir.CompilerIrBlockList)]
+  [var : i64]
+  [plan : (&mut OptBceMbFarPlan)]
+  [phis : (&mut phis ir.CompilerIrInstrBuilder)]
+  [cell : (&mut cell (__tl_dyn-array i64))]) : bool
+  (let
+    [walk : OptBceMbFarWalk
+      (OptBceMbFarWalk
+        var
+        (opt-bce-mb-def-label (ir.compiler-ir-block-list-view body-blocks) var)
+        (opt_i64_i64_map.with-capacity 8)
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new)
+        (opt_i64_i64_map.with-capacity 4))]
+    (when (< walk.def-label 0) (return false))
+    (for [j (iterator.range 0 (opt_dense_i64_vec.len (& plan.use-vars)))]
+      (when
+        (= (opt_dense_i64_vec.get (& plan.use-vars) j -1) var)
+        (let
+          [value : i64
+            (opt-bce-mb-far-read
+              ctx
+              (& plan.wires)
+              (&mut walk)
+              cell
+              (opt_dense_i64_vec.get (& plan.use-labels) j -1))]
+          (when (< value 0) (return false))
+          (opt_dense_i64_vec.set-ref! (&mut plan.use-vals) j value))))
+    (for [j (iterator.range 0 (opt_dense_i64_vec.len (& plan.in-vars)))]
+      (when
+        (= (opt_dense_i64_vec.get (& plan.in-vars) j -1) var)
+        (let
+          [value : i64
+            (opt-bce-mb-far-read
+              ctx
+              (& plan.wires)
+              (&mut walk)
+              cell
+              (opt_dense_i64_vec.get (& plan.in-sources) j -1))]
+          (when (< value 0) (return false))
+          (opt_dense_i64_vec.set-ref! (&mut plan.in-vals) j value))))
+    (opt-bce-mb-far-fold! (&mut walk))
+    (for [j (iterator.range 0 (opt_dense_i64_vec.len (& plan.use-vars)))]
+      (when
+        (= (opt_dense_i64_vec.get (& plan.use-vars) j -1) var)
+        (opt_dense_i64_vec.set-ref!
+          (&mut plan.use-vals)
+          j
+          (opt-bce-mb-far-resolve
+            (& walk.folded)
+            (opt_dense_i64_vec.get (& plan.use-vals) j -1)))))
+    (for [j (iterator.range 0 (opt_dense_i64_vec.len (& plan.in-vars)))]
+      (when
+        (= (opt_dense_i64_vec.get (& plan.in-vars) j -1) var)
+        (opt_dense_i64_vec.set-ref!
+          (&mut plan.in-vals)
+          j
+          (opt-bce-mb-far-resolve
+            (& walk.folded)
+            (opt_dense_i64_vec.get (& plan.in-vals) j -1)))))
+    (match (opt-bce-mb-find-def
+      (ir.compiler-ir-block-list-view body-blocks)
+      var)
+      [(No) false]
+      [(Some instr)
+        (match (opt-bce-mb-def-type instr)
+          [(No) false]
+          [(Some ty)
+            (opt-bce-mb-far-emit! ctx (& walk) (& ty) plan phis)
+            true])])))
+
+;; The replacement for the phi input carrying var over `source -> label`, or -1.
+(define (opt-bce-mb-far-input-value
+  [plan : (& plan OptBceMbFarPlan)]
+  [label : i64]
+  [source : i64]
+  [var : i64]) : i64
+  (for [j (iterator.range 0 (opt_dense_i64_vec.len (& plan.in-labels)))]
+    (when
+      (and
+        (= (opt_dense_i64_vec.get (& plan.in-labels) j -1) label)
+        (= (opt_dense_i64_vec.get (& plan.in-sources) j -1) source)
+        (= (opt_dense_i64_vec.get (& plan.in-vars) j -1) var))
+      (return (opt_dense_i64_vec.get (& plan.in-vals) j -1))))
+  -1)
+
+(define (opt-bce-mb-far-rewrite-inputs
+  [inputs : (& ir.CompilerIrPhiInputSeq)]
+  [label : i64]
+  [plan : (& plan OptBceMbFarPlan)]) : ir.CompilerIrPhiInputSeq
+  (let
+    [builder : ir.CompilerIrPhiInputBuilder
+      (ir.compiler-ir-phi-input-builder-with-capacity inputs.len)]
+    (for [index (iterator.range 0 inputs.len)]
+      (let
+        [input (ir.compiler-ir-phi-input-seq-ref inputs index)]
+        [value : i64
+          (match (& input.value)
+            [(Var var) (opt-bce-mb-far-input-value plan label input.label var)]
+            [_ -1])]
+        (ir.compiler-ir-phi-input-builder-push!
+          (&mut builder)
+          (if (>= value 0)
+            (ir.CompilerIrPhiInput (Var value) input.label)
+            (ir.CompilerIrPhiInput input.value input.label)))))
+    (ir.compiler-ir-phi-input-builder-to-seq builder)))
 
 (define (opt-bce-mb-far-rewrite-phis
   [instrs : (& ir.CompilerIrInstrSeq)]
-  [wire : i64]
-  [far-labels : OptLabelSet]
-  [env : (& OptCopyEnv)]) : ir.CompilerIrInstrSeq
+  [label : i64]
+  [plan : (& plan OptBceMbFarPlan)]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [phi-count : i64 (opt-unroll-phi-prefix-count instrs 0)]
@@ -76108,237 +76537,74 @@
             [(Phi dst inputs ty)
               (ir.CompilerIrInstr.Phi
                 dst
-                (opt-bce-mb-far-rewrite-inputs (& inputs) wire far-labels env)
+                (opt-bce-mb-far-rewrite-inputs (& inputs) label plan)
                 (ast.ty-node-persist ty))]
             [_ (ir.compiler-ir-instr-seq-ref instrs index)])
           (ir.compiler-ir-instr-seq-ref instrs index))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
-(define (opt-bce-mb-far-resolve
-  [env : (& OptCopyEnv)]
-  [value : ir.CompilerIrValue]) : ir.CompilerIrValue
-  (let
-    [key : i64
-      (match (& value)
-        [(Var id) id]
-        [(Global id) (opt-copy-global-key id)]
-        [_ (return value)])]
-    (match (opt-copy-lookup env key)
-      [(Some resolved) resolved]
-      [(No) value])))
+(define (opt-bce-mb-far-has?
+  [items : (& items opt_dense_i64_vec.Vec)]
+  [item : i64]) : bool
+  (for [index (iterator.range 0 (opt_dense_i64_vec.len items))]
+    (when (= (opt_dense_i64_vec.get items index -1) item) (return true)))
+  false)
 
-(define (opt-bce-mb-far-rewrite-inputs
-  [inputs : (& ir.CompilerIrPhiInputSeq)]
-  [wire : i64]
-  [far-labels : OptLabelSet]
-  [env : (& OptCopyEnv)]) : ir.CompilerIrPhiInputSeq
-  (let
-    [builder : ir.CompilerIrPhiInputBuilder
-      (ir.compiler-ir-phi-input-builder-with-capacity inputs.len)]
-    (for [index (iterator.range 0 inputs.len)]
-      (let
-        [input (ir.compiler-ir-phi-input-seq-ref inputs index)]
-        [label : i64 input.label]
-        (ir.compiler-ir-phi-input-builder-push!
-          (&mut builder)
-          (if (or (= label wire) (opt-label-contains far-labels label))
-            (ir.CompilerIrPhiInput
-              (opt-bce-mb-far-resolve env input.value)
-              label)
-            (ir.CompilerIrPhiInput input.value label)))))
-    (ir.compiler-ir-phi-input-builder-to-seq builder)))
-
-(define (opt-bce-mb-far-scan!
-  [pred-map : (& pred-map OptPredMap)]
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [all-blocks : (& all-blocks ir.CompilerIrBlockList)]
-  [body-labels : OptLabelSet]
-  [body-blocks : (& ir.CompilerIrBlockList)]
-  [defs : (& OptBceMbBodyDefs)]
-  [plan : (&mut OptBceMbFarPlan)]) : unit
-  (let
-    [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-    (for [bi (iterator.range 0 (array-length blocks))]
-      (match (& (array-ref blocks bi))
-        [(Block label instrs)
-          (unless
-            (opt-label-contains body-labels label)
-            ;; BCE-FARPHI: a phi input whose VALUE is a loop def and whose
-            ;; edge comes from an outside block L is a far use at the end
-            ;; of L: the merge phi the wire point materializes for that
-            ;; def is what the input has to read, so L joins the far
-            ;; labels (it must be dominated by the wire point) and the def
-            ;; the far vars. An input on a group edge is the ordinary
-            ;; exit-phi extension's and is left alone.
-            (opt-bce-mb-far-phi-inputs!
-              body-labels
-              body-blocks
-              defs
-              (& instrs)
-              (opt-unroll-phi-prefix-count (& instrs) 0)
-              plan)
-            (let
-              [vars : OptBceMbVarList
-                (opt-bce-mb-body-defs-used
-                  defs
-                  body-blocks
-                  (&
-                    (opt-bce-mb-nonphi-uses-seq
-                      (&mut ids)
-                      (opt_i64_i64_map.with-capacity 8)
-                      (& instrs)
-                      0))
-                  (opt-bce-mb-var-list-new))]
-              (unless
-                (opt-bce-mb-var-list-empty? (& vars))
-                (match (opt-bce-mb-wire-preds
-                  pred-map
-                  all-blocks
-                  body-labels
-                  (opt-pred-map-lookup pred-map label)
-                  label
-                  (Nil))
-                  [(Some _)
-                    (if (= plan.wire -1)
-                      (begin
-                        (set! plan.wire label)
-                        (set! plan.wire-vars vars))
-                      (set! plan.wire -2))]
-                  [(No)
-                    (set!
-                      plan.far-labels
-                      (opt-label-add
-                        (opt-bce-label-set-copy (& plan.far-labels))
-                        label))
-                    (opt-bce-mb-var-list-union! (& vars) (&mut plan.far-vars))]))))]))))
-
-(define (opt-bce-mb-far-labels-dominated?
-  [doms : (& doms OptDomInfo)]
-  [wire : i64]
-  [labels : OptLabelSet]) : bool
-  (match labels
-    [(Nil) true]
-    [(Dense _ _)
-      (and
-        (opt-dom-dominates? doms wire (opt-label-ref labels 0))
-        (opt-bce-mb-far-labels-dominated? doms wire (opt-label-tail labels)))]))
-
-(define (opt-bce-mb-header-phi-vars
-  [blocks : (& ir.CompilerIrBlockList)]
-  [header : i64]) : OptBceMbVarList
-  (match (opt-cfg-find-block blocks header)
-    [(No) (opt-bce-mb-var-list-new)]
-    [(Some block)
-      (match block
-        [(Block _ instrs)
-          (opt-bce-mb-header-phi-vars-from
-            (& instrs)
-            0
-            (opt-unroll-phi-prefix-count instrs 0)
-            (opt-bce-mb-var-list-new))])]))
-
-(define (opt-bce-mb-header-phi-vars-from
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [index : i64]
-  [count : i64]
-  [acc : OptBceMbVarList]) : OptBceMbVarList
-  (if (>= index count)
-    acc
-    (let
-      [next : OptBceMbVarList
-        (match (ir.compiler-ir-instr-seq-borrow instrs index)
-          [(Phi dst _ _) (opt-bce-mb-var-list-prepend acc dst)]
-          [_ acc])]
-      (opt-bce-mb-header-phi-vars-from instrs (+ index 1) count next))))
-
-(define (opt-bce-mb-far-vars-wireable?
-  [far-vars : (& OptBceMbVarList)]
-  [wire-vars : (& OptBceMbVarList)]
-  [header-phis : (& OptBceMbVarList)]
-  [index : i64]) : bool
+(define (opt-bce-mb-far-touches?
+  [plan : (& plan OptBceMbFarPlan)]
+  [label : i64]) : bool
   (or
-    (>= index (opt-bce-mb-var-list-count far-vars))
-    (let
-      [var : i64 (opt-bce-mb-var-list-ref far-vars index)]
-      (and
-        (or
-          (opt-bce-mb-var-list-contains? wire-vars var)
-          (opt-bce-mb-var-list-contains? header-phis var))
-        (opt-bce-mb-far-vars-wireable?
-          far-vars
-          wire-vars
-          header-phis
-          (+ index 1))))))
+    (opt-bce-mb-far-has? (& plan.phi-labels) label)
+    (opt-bce-mb-far-has? (& plan.use-labels) label)
+    (opt-bce-mb-far-has? (& plan.in-labels) label)))
 
-(define (opt-bce-mb-far-plan-ok?
-  [doms : (& doms OptDomInfo)]
-  [header-phis : (& OptBceMbVarList)]
-  [plan : (& OptBceMbFarPlan)]) : bool
-  (and
-    (>= plan.wire 0)
-    (opt-bce-mb-far-labels-dominated?
-      doms
-      plan.wire
-      (opt-bce-label-set-copy (& plan.far-labels)))
-    (opt-bce-mb-far-vars-wireable?
-      (& plan.far-vars)
-      (& plan.wire-vars)
-      header-phis
-      0)))
-
-;; One merge phi per far var, materialized in the wire point over its
-;; predecessor edges, plus the env that rewrites the far uses to them.
+;; The repaired function: each touched block gets its new phis after its phi
+;; prefix, its far phi inputs and its far direct uses rewritten.
 (define (opt-bce-mb-far-rewrite!
   [out : (&mut out ir.CompilerIrBlockBuilder)]
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [wire : i64]
-  [far-labels : OptLabelSet]
-  [phis : ir.CompilerIrInstrSeq]
-  [env : OptCopyEnv]) : unit
-  (match blocks
-    [(slice) unit]
-    [(slice block & rest)
-      (match block
-        [(Block label instrs)
-          (ir.compiler-ir-block-builder-push!
+  [plan : (& plan OptBceMbFarPlan)]
+  [phis : (& phis ir.CompilerIrInstrSeq)]) : unit
+  (for [bi (iterator.range 0 (array-length blocks))]
+    (match (& (array-ref blocks bi))
+      [(Block label instrs)
+        (if (not (opt-bce-mb-far-touches? plan label))
+          (ir.compiler-ir-block-builder-append-slice!
             out
-            (cond
-              [(= label wire)
-                ;; the merge phis join the block's phi prefix; the wire point's
-                ;; OWN uses stay on the original value, so the ordinary wiring
-                ;; still sees it as a using block and still pulls its stub
-                ;; predecessors into the clone group
-                (ir.CompilerIrBlock.Block
-                  label
-                  (opt-bce-mb-wire-block-instrs
-                    (& instrs)
-                    (opt-unroll-phi-prefix-count instrs 0)
-                    (& phis)
-                    (& (opt-copy-env-empty))))]
-              [(opt-label-contains far-labels label)
-                (ir.CompilerIrBlock.Block
-                  label
-                  (opt-bce-mb-far-rewrite-phis
-                    (&
-                      (opt-bce-mb-wire-block-instrs
-                        (& instrs)
-                        (opt-unroll-phi-prefix-count instrs 0)
-                        (& (ir.compiler-ir-instr-seq-empty))
-                        (& env)))
-                    wire
-                    far-labels
-                    (& env)))]
-              ;; BCE-FARPHI: an outside block's phi inputs out of the wire point
-              ;; or a far label read the merge phis.
-              [else
-                (ir.CompilerIrBlock.Block
-                  label
-                  (opt-bce-mb-far-rewrite-phis
-                    (& instrs)
-                    wire
-                    far-labels
-                    (& env)))]))
-          (opt-bce-mb-far-rewrite! out rest wire far-labels phis env)])]))
+            (slice-view blocks bi 1))
+          (let
+            [new-phis : ir.CompilerIrInstrBuilder
+              (ir.compiler-ir-instr-builder-new)]
+            [env : OptCopyEnv (opt-copy-env-empty)]
+            [rewritten : ir.CompilerIrInstrSeq
+              (opt-bce-mb-far-rewrite-phis (& instrs) label plan)]
+            (for [k
+              (iterator.range 0 (opt_dense_i64_vec.len (& plan.phi-labels)))]
+              (when
+                (= (opt_dense_i64_vec.get (& plan.phi-labels) k -1) label)
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut new-phis)
+                  (ir.compiler-ir-instr-seq-ref phis k))))
+            (for [j
+              (iterator.range 0 (opt_dense_i64_vec.len (& plan.use-labels)))]
+              (when
+                (= (opt_dense_i64_vec.get (& plan.use-labels) j -1) label)
+                (set!
+                  env
+                  (opt-copy-env-push
+                    env
+                    (OptCopyEntry.Copy
+                      (opt_dense_i64_vec.get (& plan.use-vars) j -1)
+                      (Var (opt_dense_i64_vec.get (& plan.use-vals) j -1)))))))
+            (ir.compiler-ir-block-builder-push!
+              out
+              (ir.CompilerIrBlock.Block
+                label
+                (opt-bce-mb-wire-block-instrs
+                  (& rewritten)
+                  (opt-unroll-phi-prefix-count (& rewritten) 0)
+                  (& (ir.compiler-ir-instr-builder-to-seq new-phis))
+                  (& env))))))])))
 
 (defenum OptBceMbFarResult
   ;; a far use this pass cannot repair
@@ -76347,78 +76613,81 @@
   (Same)
   (Some ir.CompilerIrBlockList))
 
-(define (opt-bce-mb-far-merge-phis!
-  [doms : (& doms OptDomInfo)]
-  [plan : (&mut OptBceMbFarPlan)]) : unit
-  (for [index
-    (iterator.range 0 (opt-bce-mb-var-list-count (& plan.phi-labels)))]
-    (let
-      [label : i64 (opt-bce-mb-var-list-ref (& plan.phi-labels) index)]
-      [var : i64 (opt-bce-mb-var-list-ref (& plan.phi-vars) index)]
-      (when
-        (opt-dom-dominates? doms plan.wire label)
-        (set!
-          plan.far-labels
-          (opt-label-add (opt-bce-label-set-copy (& plan.far-labels)) label))
+;; The far vars, each once, in first-use order.
+(define (opt-bce-mb-far-vars [plan : (& plan OptBceMbFarPlan)]) : opt_dense_i64_vec.Vec
+  (let
+    [out : opt_dense_i64_vec.Vec (opt_dense_i64_vec.new)]
+    [seen : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    (for [j
+      (iterator.range
+        0
+        (+
+          (opt_dense_i64_vec.len (& plan.use-vars))
+          (opt_dense_i64_vec.len (& plan.in-vars))))]
+      (let
+        [var : i64
+          (if (< j (opt_dense_i64_vec.len (& plan.use-vars)))
+            (opt_dense_i64_vec.get (& plan.use-vars) j -1)
+            (opt_dense_i64_vec.get
+              (& plan.in-vars)
+              (- j (opt_dense_i64_vec.len (& plan.use-vars)))
+              -1))]
         (unless
-          (opt-bce-mb-var-list-contains? (& plan.far-vars) var)
-          (opt-bce-mb-var-list-push! (&mut plan.far-vars) var))))))
+          (opt_i64_i64_map.contains? (& seen) var)
+          (opt_i64_i64_map.insert-ref! (&mut seen) var 1)
+          (opt_dense_i64_vec.push-ref! (&mut out) var))))
+    out))
 
 (define (opt-bce-mb-far-repair
   [pred-map : (& pred-map OptPredMap)]
   [doms : (& doms OptDomInfo)]
-  [blocks : (& ir.CompilerIrBlockList)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [header : i64]
   [body-labels : OptLabelSet]
   [body-blocks : (& ir.CompilerIrBlockList)]
   [cell : (&mut cell (__tl_dyn-array i64))]) : OptBceMbFarResult
   (let
     [defs : OptBceMbBodyDefs (opt-bce-mb-body-defs body-blocks)]
+    [ctx : (OptBceMbFarCtx pred-map doms blocks defs)
+      (OptBceMbFarCtx pred-map doms blocks (& defs) body-labels header)]
     [plan : OptBceMbFarPlan
       (OptBceMbFarPlan
-        -1
-        (opt-bce-mb-var-list-new)
-        (Nil)
-        (opt-bce-mb-var-list-new)
-        (opt-bce-mb-var-list-new)
-        (opt-bce-mb-var-list-new))]
-    (opt-bce-mb-far-scan!
-      pred-map
-      (ir.compiler-ir-block-list-view blocks)
-      blocks
-      body-labels
-      body-blocks
-      (& defs)
-      (&mut plan))
-    (when (>= plan.wire 0) (opt-bce-mb-far-merge-phis! doms (&mut plan)))
-    (if (= (opt-label-count plan.far-labels) 0)
-      (Same)
-      (if (not
-        (opt-bce-mb-far-plan-ok?
-          doms
-          (& (opt-bce-mb-header-phi-vars blocks header))
-          (& plan)))
-        (No)
-        (match (opt-bce-mb-wire-phis
-          (& plan.far-vars)
-          blocks
-          (opt-pred-map-lookup pred-map plan.wire)
-          (&
-            (opt-bce-mb-find-block-seq
-              (ir.compiler-ir-block-list-view blocks)
-              plan.wire))
-          cell
-          (opt-copy-env-empty))
-          [(No) (No)]
-          [(Some env phis)
-            (Some
-              (opt-blocks-build
-                blocks
-                opt-bce-mb-far-rewrite!
-                plan.wire
-                plan.far-labels
-                phis
-                env))])))))
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new)
+        (opt_dense_i64_vec.new))]
+    (opt-bce-mb-far-scan! (& ctx) body-blocks (&mut plan))
+    (cond
+      [(and
+          (= (opt_dense_i64_vec.len (& plan.use-vars)) 0)
+          (= (opt_dense_i64_vec.len (& plan.in-vars)) 0))
+        (Same)]
+      [(not defs.single) (No)]
+      [else
+        (let
+          [phis : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+          [vars : opt_dense_i64_vec.Vec (opt-bce-mb-far-vars (& plan))]
+          (for [j (iterator.range 0 (opt_dense_i64_vec.len (& vars)))]
+            (unless
+              (opt-bce-mb-far-var!
+                (& ctx)
+                body-blocks
+                (opt_dense_i64_vec.get (& vars) j -1)
+                (&mut plan)
+                (&mut phis)
+                cell)
+              (return (No))))
+          (Some
+            (opt-blocks-build
+              blocks
+              opt-bce-mb-far-rewrite!
+              (& plan)
+              (& (ir.compiler-ir-instr-builder-to-seq phis)))))])))
 
 ;; The stub blocks in layout order (they join the fast clone group).
 (define (opt-bce-mb-stub-blocks-from!

@@ -1178,6 +1178,61 @@ region pass grows is grown geometrically. Checking the compiler (opt2 builds
 of each tree, the same input, two runs each) peaks at 1.42 to 1.45 GB against
 1.50 GB before the region pass, and takes 6% longer (26.1 s against 24.5 s).
 
+### Overwritten references: Rust's kill (#10397)
+
+A reference reached through a place the graph does not name (a field
+`h.slot`, a reassigned local reference) has one synthetic opaque referent per
+reference place, borrowed at each formation (`normalize-opaque-referent-of!`).
+Overwriting the reference, or a prefix of it (`(set! h.slot q)`,
+`(set! h (Holder q))`, `(set! cur q)`), makes that place name a new referent,
+as Rust NLL kills the loans of `*P` at an assignment to `P`. The normalizer
+emits `KillLoans R` (dump text `kill-loans %pR`) after the store, for each
+opaque referent formed so far through a reference at or under the
+overwritten place.
+
+`KillLoans R` moves each active loan of `R` or a place under it to a fourth
+loan state, killed (state bit 8, plane 3; the exclusive plane moves to 4).
+A killed loan stays active for its holders: its liveness, its use as a grant
+or parent, and its expiry are unchanged. It leaves the conflict set except:
+
+- a plain access of a place (no grant) still conflicts with it;
+- an access or issue through a loan it descends from still conflicts with it,
+  so a reborrow of the old referent made before or after the kill still
+  conflicts with a write through its parent;
+- a loan issued through a killed loan is killed too.
+
+A direct issue (a formation through the new reference) never examines killed
+loans, and issuing a definition again is refused only while a non-killed issue
+of it is active, so `cur = &mut *cur` on a loop path reissues the formation
+that the previous trip's overwrite killed (its state code is then 10). Joins
+are unions, so a loan killed on one path only stays in the conflict set after
+the join (`nll_kill_cond_reject`, `nll_kill_match_arm_reject`).
+
+Why this is sound: after the overwrite a formation through `P` reaches what
+the new value points at. The old referent is reachable only through loans
+issued before the kill, and a value derived from the old referent that is
+stored into `P` (`cur = &mut *cur`, `h.slot = &mut *inner`) is itself such a
+loan, killed with the rest, so accesses through its holders still see it.
+Moving `P` out while its referent is reborrowed is rejected before any kill
+(`nll_kill_moved_*_reject`). Killed loans of different subtrees were
+compatible when they were killed, and later loans join only their own subtree.
+A missing kill is only conservative: a referent first formed textually after
+the overwrite (reached by a back edge), one reached through an element, a
+view's part, a parameter or a write through another reference keeps its
+loans. `tools/ownership-model/loan_model.tl` states the semantics with
+referent generations per token, and `loan_crosscheck.tl` compares 17,280
+straight-line traces with a kill after each issue exactly.
+
+Still rejected (fails closed): reassigning a local reference from a fresh
+reborrow while an earlier value of it is no longer used
+(`inner = &mut *h.slot; inner = &mut *h.slot; *inner`, also in a loop). The
+reborrow temporary of `(deref inner)` names every loan of `inner`'s region,
+and its assignment keeps them as plain demands, so the old value's loan stays
+live. Ending those demands at `inner`'s overwrite needs a liveness rule for
+temporaries in the core; the normalizer's lender cannot do it, because a
+reborrow `x = &mut *inner` may outlive `inner`'s overwrite
+(`nll_kill_reborrow_kept_reassign_reject`).
+
 ### Calls that may assign a borrowed global (#7904)
 
 Main 4edc5866f rejects a call while a module value is borrowed if the callee

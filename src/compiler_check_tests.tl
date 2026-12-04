@@ -1584,18 +1584,23 @@
       (let
         [decls : ast.AstDeclList (deref decls-box)]
         [index : i64 0]
+        [module-id : i64 (csym.compiler-symbol-root-module-id)]
         [name-id : i64 -1]
+        ;; The nominal's identity is keyed by its declaring module (#10634).
         (while (and (< name-id 0) (< index decls.len))
           (let
             [decl : ast.AstDecl
               (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))]
             (match decl
+              [(Module next-module) (set! module-id next-module)]
               [(or (DefStruct _ candidate _ _ _)
                    (DefStructLifetimes _ candidate _ _ _ _)
                    (DefEnum _ candidate _ _)
                    (DefEnumLifetimes _ candidate _ _ _))
                 (if (string.eq (tc_core.tc-env-key-name-text candidate) name)
-                  (set! name-id candidate)
+                  (set!
+                    name-id
+                    (tc_core.tc-module-name-id-by-id module-id candidate))
                   unit)]
               [_ unit])
             (+= index 1)))

@@ -5757,6 +5757,8 @@
               value.place
               dest
               (& node.source)))
+          (try
+            (normalize-kill-referents! state value.block dest (& node.source)))
           (unless
             assign?
             (try
@@ -6847,6 +6849,46 @@
               (NormalizeRouteResult.Ok
                 (NormalizePlaceRoute referent loan route.binder false false)))))))))
 
+;; A whole overwrite of `place` (a binder, a field, or a struct holding
+;; references) stores new references in it and in the places under it: each
+;; opaque referent formed through one of them stands for what the new
+;; reference points at from here on, so the loans it had leave the conflict
+;; set, still held by whatever holds them (`own.OwnershipOperation.KillLoans`;
+;; Rust NLL kills the loans of `*P` at an assignment to `P` or a prefix of
+;; it). A referent first formed textually after this point is not killed here
+;; (a loop path back to it keeps its loans: conservative), and neither is one
+;; reached through an element, a view's part or another reference.
+(define (normalize-kill-referents!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [count : i64 (array-length state.opaque-binders)]
+    [index : i64 0]
+    (try (normalize-charge! state 0 count 0))
+    (while (< index count)
+      (let
+        [binder : i64 (array-ref state.opaque-binders index)]
+        ;; Each entry is a distinct referent place.
+        [referent : i64 (array-ref state.opaque-places index)]
+        (when
+          (and
+            (>= binder 0)
+            (!= (array-ref state.opaque-kinds index) 0)
+            (!= (normalize-reference-kind (& state) binder) 0)
+            (not (normalize-i64-member? (& state.frame-view-places) binder))
+            (own.ownership-descendant? (& state.body) binder place))
+          (try
+            (normalize-emit!
+              state
+              block
+              (own.OwnershipOperation.KillLoans
+                (normalize-place-id (& state) referent))
+              source))))
+      (set! index (+ index 1)))
+    (NormalizeUnit.Ok unit)))
+
 ;; The loan a local reference binder was initialized from, or -1.
 (define (normalize-local-referent-loan
   [state : (& state NormalizeState)]
@@ -7799,6 +7841,12 @@
             state
             value.block
             value.place
+            formed.place
+            (& node.source)))
+        (try
+          (normalize-kill-referents!
+            state
+            value.block
             formed.place
             (& node.source))))
       (begin
@@ -10879,6 +10927,22 @@
         [position : i64 (array-ref state.pattern-positions index)]
         [place : i64 (array-ref places (- index first))]
         [source-place : i64 (array-ref state.pattern-sources index)]
+        ;; The owner kind of a `let` owner this binder takes whole, else -1.
+        [whole : i64
+          (let
+            [kind : i64
+              (if (>= position 0)
+                (normalize-binder-owner (& state) position)
+                0)]
+            (if (and
+              (normalize-let-owner? kind)
+              (< (array-ref state.pattern-boxes index) 0)
+              (not
+                (normalize-copy-type?
+                  (& state)
+                  (array-ref state.body.places place).type.index)))
+              kind
+              -1))]
         [view-alias? : bool
           (and
             (< position 0)
@@ -10890,6 +10954,15 @@
                   direct
                   (normalize-local-referent-loan (& state) source-place))]
               (and (>= loan 0) (normalize-view-loan? (& state) loan))))]
+        ;; A binder that takes a `let` owner whole owns its value from here,
+        ;; as a `let` binding of it does.
+        (when
+          (>= whole 0)
+          (set!
+            (array-ref
+              state.binders
+              (- (normalize-binder-of (& state) place) 1)).owner
+            whole))
         (when
           declare?
           (try (normalize-initializer! state place))
@@ -10941,7 +11014,13 @@
                   state
                   (array-ref state.pattern-sources index)
                   place)))
-            (try (normalize-transfer! state block position place source))))
+            (begin
+              (try (normalize-transfer! state block position place source))
+              ;; It moves the owner out, as a `let` initializer naming it
+              ;; does.
+              (when
+                (>= whole 0)
+                (try (normalize-owner-moved! state block position place source))))))
         ;; A binder that takes a value carrying a cleanup obligation owns it
         ;; in the arm, as a `let` owner does (SPEC 4.7.1); a later candidate
         ;; of a binding or-pattern sets the first's marker on its own path.
@@ -14171,10 +14250,14 @@
 (define normalize-outer-node-name : i64
   -3)
 
-;; Whether root `place` of shape `shape` gets an outer node: a reference
-;; (not a view) whose outer name is a named region other than `program` and
+;; Whether root `place` of shape `shape` gets an outer node: a reference, or
+;; a view (a value read through a reference, typed with that reference's
+;; region tag), whose outer name is a named region other than `program` and
 ;; recurs in its type, outside the lender lane, and not a parameter or a
 ;; lambda's capture, whose regions the signature or the enclosing body fixes.
+;; A match's view of `om.slot` through `om : (&mut r (Outer r))` is typed
+;; `Slot r` under the tag `r`: without its own outer node its loan would sit in
+;; the node of the invariant `r` and stay live while `om` is (#10496).
 (define (normalize-outer-node?
   [state : (& state NormalizeState)]
   [shapes : (& shapes NormalizeShapes)]
@@ -14188,7 +14271,10 @@
       (or
         shapes.lender?
         (< shape 0)
-        (not (array-ref shapes.references.items shape))
+        (not
+          (or
+            (array-ref shapes.references.items shape)
+            (array-ref shapes.views.items shape)))
         (< (array-ref shapes.lens.items shape) 2)
         (and
           (> slot 0)
@@ -15434,7 +15520,55 @@
                 to-shape
                 0
                 (normalize-outer-node state nodes to)
-                false)])))
+                false)
+              ;; A view passed on to a view (a match binder of its
+              ;; scrutinee's view) aliases the same viewed memory: only its
+              ;; tag, the view's own loan, is covariant; the regions after it
+              ;; are the memory's own, the same both ways, as under `&mut`.
+              ;; A borrow stored into one of them through the binder then
+              ;; reaches the viewed reference's region, which the view's
+              ;; outer node would otherwise cut it off from (#10496). A
+              ;; reassigned binder's regions are also those of the value it
+              ;; may hold of its own (#9288), which are not the memory's:
+              ;; there the view's own loan stays in its first region, as
+              ;; without an outer node.
+              (when
+                (and
+                  (>= from-shape 0)
+                  (>= to-shape 0)
+                  (array-ref shapes.views.items from-shape)
+                  (array-ref shapes.views.items to-shape))
+                (if (normalize-i64-member? (& state.view-reassign-places) to)
+                  (normalize-region-edge!
+                    (&mut edges)
+                    (normalize-outer-node state nodes from)
+                    (normalize-node-of
+                      nodes
+                      shapes
+                      (normalize-region-root
+                        state
+                        (array-ref state.flow-from index))
+                      (normalize-shape-first shapes from-shape)))
+                  (let
+                    [skip : i64
+                      (if (and
+                        (normalize-shape-flat? shapes from-shape)
+                        (normalize-shape-flat? shapes to-shape))
+                        1
+                        0)]
+                    (normalize-relate!
+                      (&mut edges)
+                      nodes
+                      shapes
+                      (normalize-region-root
+                        state
+                        (array-ref state.flow-from index))
+                      from-shape
+                      skip
+                      (normalize-region-root state to)
+                      to-shape
+                      skip
+                      true))))])))
       (set! index (+ index 1)))
     ;; Calls: operands into the callee's formals, its formal result into the
     ;; result place. An indirect callee's own regions also reach the formals
@@ -18447,6 +18581,7 @@
                      (own.OwnershipOperation.MayUseLoan _ _)
                      (own.OwnershipOperation.AccessThrough _ _ _)
                      (own.OwnershipOperation.EndLoan _)
+                     (own.OwnershipOperation.KillLoans _)
                      (own.OwnershipOperation.Unsupported _))
                   unit]))
             (when

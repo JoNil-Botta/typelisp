@@ -13,7 +13,7 @@ set -eu
 #
 # That compare is the whole compiler handoff: it decides which binary every
 # downstream gate runs, and nothing after it can change those bytes. The
-# embedded-provenance parity compile only feeds the lane's proof and the
+# embedded-provenance parity phase only feeds the lane's proof and the
 # converged compiler envelope, so
 # TYPELISP_BOOTSTRAP_PHASE=compiler stops right after the compare (and after
 # TYPELISP_BOOTSTRAP_STAGE1_PATH_FILE / TYPELISP_BOOTSTRAP_STAGE2_PATH_FILE are
@@ -190,6 +190,13 @@ case "$WORKDIR" in
         exit 2
         ;;
 esac
+bootstrap_require_isolated_workdir() {
+    if [ -e "$WORKDIR/stdlib" ] || [ -L "$WORKDIR/stdlib" ]; then
+        echo "bootstrap workdir contains a stdlib path: $WORKDIR/stdlib" >&2
+        return 1
+    fi
+}
+bootstrap_require_isolated_workdir
 # The compiler phase owns the workdir. The parity phase reads the compiler it
 # produced and the assembly it left there, so it never wipes them.
 if [ "$BOOTSTRAP_PHASE" = parity ]; then
@@ -227,7 +234,7 @@ if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
     echo "[bootstrap] isolated stdlib mutation prepared: stdlib.core_macros/when"
 fi
 # Fatal sites retain source paths in release builds. Use the same logical
-# path when the parity compile addresses the sources from its isolated cwd.
+# paths when a compile addresses the sources from its isolated cwd.
 BOOTSTRAP_REMAP_ROOT=$BOOTSTRAP_SOURCE_ROOT
 if [ "$HOST_OS" = windows ]; then
     BOOTSTRAP_REMAP_ROOT=$(cygpath -am "$BOOTSTRAP_REMAP_ROOT")
@@ -277,8 +284,10 @@ STAGE4_BIN="$WORKDIR/stage4$BIN_EXT"
 # GNU ld records the input object basename in the ELF symbol table. Use the
 # same basename for each independent link so equal objects yield equal
 # binaries and can share the exact-binary TLCI tool cache.
-if [ "$HOST_OS" = linux ] && [ "$BOOTSTRAP_PHASE" != parity ]; then
-    mkdir -p "$WORKDIR/stage2-object" "$WORKDIR/stage3-object" "$WORKDIR/stage4-object"
+if [ "$HOST_OS" = linux ]; then
+    if [ "$BOOTSTRAP_PHASE" != parity ]; then
+        mkdir -p "$WORKDIR/stage2-object" "$WORKDIR/stage3-object" "$WORKDIR/stage4-object"
+    fi
     STAGE2_OBJ="$WORKDIR/stage2-object/compiler.$OBJ_EXT"
     STAGE3_OBJ="$WORKDIR/stage3-object/compiler.$OBJ_EXT"
     STAGE4_OBJ="$WORKDIR/stage4-object/compiler.$OBJ_EXT"
@@ -412,7 +421,15 @@ run_bootstrap_compile_only() {
         run_with_heartbeat \
             "$_btc_label" env -C "$BOOTSTRAP_SOURCE_ROOT" TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$@" || return $?
     else
-        run_with_heartbeat "$_btc_label" env TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$@" || return $?
+        case "$_btc_label" in
+            'stage2 -> stage3.s' | 'stage3 -> stage4.s')
+                bootstrap_require_isolated_workdir || return $?
+                run_with_heartbeat "$_btc_label" env -u TYPELISP_STDLIB_ROOT -C "$WORKDIR" TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$@" || return $?
+                ;;
+            *)
+                run_with_heartbeat "$_btc_label" env TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$@" || return $?
+                ;;
+        esac
     fi
 }
 
@@ -845,7 +862,7 @@ bootstrap_build_stage4() {
     bootstrap_mutation_step stage3 snapshot \
         bootstrap_tlci_mutation_snapshot stage3 "$STAGE3_BIN"
     echo "[bootstrap] stage3 -> stage4.s"
-    bootstrap_step stage3 compile run_bootstrap_compile "stage3 -> stage4.s" "$STAGE3_BIN" compile "$BOOTSTRAP_SRC" -o "$STAGE4_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+    bootstrap_step stage3 compile run_bootstrap_compile "stage3 -> stage4.s" "$STAGE3_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$STAGE4_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
     bootstrap_step stage4 link assemble_compiler_output_and_link "$STAGE3_BIN" "stage4" "$STAGE4_ASM" "$STAGE4_OBJ" "$STAGE4_BIN"
 }
 
@@ -857,7 +874,7 @@ bootstrap_build_stage4() {
 BOOTSTRAP_DEFER_FINAL_MUTATION_IMAGE=0
 
 bootstrap_stage3_compile() {
-    bootstrap_step stage2 compile run_bootstrap_compile_only "stage2 -> stage3.s" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC" -o "$STAGE3_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+    bootstrap_step stage2 compile run_bootstrap_compile_only "stage2 -> stage3.s" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$STAGE3_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
 }
 
 bootstrap_stage3_join_bg() {
@@ -873,8 +890,18 @@ bootstrap_stage3_after_sync() {
         bootstrap_tlci_mutation_snapshot stage2 "$STAGE2_BIN"
 }
 
+bootstrap_stage3_route_receipt() (
+    cd "$WORKDIR" || exit $?
+    printf '%s\n' embedded-strict
+    sha256sum -b -- "stage2$BIN_EXT" stage3.s
+)
+
 bootstrap_stage3_record() {
-    record_bootstrap_compile "stage2 -> stage3.s" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC" -o "$STAGE3_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+    record_bootstrap_compile "stage2 -> stage3.s" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$STAGE3_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib || return $?
+    if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 0 ]; then
+        bootstrap_stage3_route_receipt > "$WORKDIR/stage3-route.tmp" || return $?
+        mv -f "$WORKDIR/stage3-route.tmp" "$WORKDIR/stage3-route"
+    fi
 }
 
 bootstrap_compiler_phase() {
@@ -987,20 +1014,44 @@ bootstrap_compiler_phase() {
     write_bootstrap_compiler_path
 }
 
-# What the compiler phase cannot give: the parity compile that proves stage2
-# loads every stdlib module from the embedded payload and emits stage3.s
-# byte-for-byte. It reads the compiler phase's workdir and writes only
-# stage3-embedded.s beside it.
-bootstrap_parity_phase() {
-    # The stage2 -> stage3 compile runs from the repo root, where the loader's
-    # cwd-relative fallback still reads ./stdlib from disk. Run one more stage2
-    # self-compile from the workdir (which has no stdlib directory beneath it) so
-    # every stdlib module genuinely loads from the embedded payload with the
-    # native macro route active, and require byte parity with stage3.s.
-    if [ -e "$WORKDIR/stdlib" ] || [ -L "$WORKDIR/stdlib" ]; then
-        echo "bootstrap parity workdir contains a stdlib path: $WORKDIR/stdlib" >&2
+# Confirm the strict compile's producer and output, including after a
+# speculative recompile. The converged stage2.s already supplies the disk
+# comparison. A stage4 fixpoint needs an independent disk compile by stage2.
+bootstrap_verify_stage3_route() {
+    _bs3_receipt=$(bootstrap_stage3_route_receipt) || return $?
+    if ! printf '%s\n' "$_bs3_receipt" | cmp -s - "$WORKDIR/stage3-route"; then
+        echo "bootstrap parity requires a matching strict embedded stage3 route receipt" >&2
         return 1
     fi
+}
+
+bootstrap_disk_parity() {
+    _bdp_asm="$WORKDIR/stage3-disk.s"
+    run_with_heartbeat "stage2 disk parity" env -u TYPELISP_STDLIB_ROOT TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$_bdp_asm" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+    if ! cmp -s "$STAGE3_ASM" "$_bdp_asm"; then
+        echo "disk-provenance stage2 output differs from stage3.s" >&2
+        return 1
+    fi
+}
+
+bootstrap_parity_phase() {
+    bootstrap_require_isolated_workdir || return $?
+    if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 0 ]; then
+        bootstrap_step stage2 parity bootstrap_strict_parity
+        return $?
+    fi
+    bootstrap_require_parity_inputs
+    echo "[bootstrap] stage2 embedded-provenance parity"
+    EMBEDDED_PARITY_ASM="$WORKDIR/stage3-embedded.s"
+    bootstrap_step stage2 parity run_with_heartbeat "stage2 embedded parity" env -u TYPELISP_STDLIB_ROOT -C "$WORKDIR" TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$EMBEDDED_PARITY_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+    if ! cmp -s "$STAGE3_ASM" "$EMBEDDED_PARITY_ASM"; then
+        echo "embedded-provenance stage2 output differs from stage3.s" >&2
+        exit 1
+    fi
+    echo "[bootstrap] embedded-provenance output matches stage3.s"
+}
+
+bootstrap_require_parity_inputs() {
     if [ -e "$STAGE4_ASM" ] || [ -L "$STAGE4_ASM" ]; then
         if ! cmp -s "$STAGE3_ASM" "$STAGE4_ASM"; then
             bootstrap_report_stage3_stage4_mismatch
@@ -1014,12 +1065,16 @@ bootstrap_parity_phase() {
         echo "bootstrap parity requires a readable embedded stdlib TLCI in stage2" >&2
         return 1
     fi
-    echo "[bootstrap] stage2 embedded-provenance parity"
-    EMBEDDED_PARITY_ASM="$WORKDIR/stage3-embedded.s"
-    bootstrap_step stage2 parity run_with_heartbeat "stage2 embedded parity" env -u TYPELISP_STDLIB_ROOT -C "$WORKDIR" TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$EMBEDDED_PARITY_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
-    if ! cmp -s "$STAGE3_ASM" "$EMBEDDED_PARITY_ASM"; then
-        echo "embedded-provenance stage2 output differs from stage3.s" >&2
-        exit 1
+}
+
+bootstrap_strict_parity() {
+    bootstrap_require_parity_inputs
+    bootstrap_verify_stage3_route
+    if [ -e "$STAGE4_ASM" ] || [ -L "$STAGE4_ASM" ]; then
+        bootstrap_disk_parity
+    elif ! cmp -s "$STAGE2_OBJ" "$STAGE3_OBJ"; then
+        echo "bootstrap parity requires matching stage2 and stage3 objects" >&2
+        return 1
     fi
     echo "[bootstrap] embedded-provenance output matches stage3.s"
 }

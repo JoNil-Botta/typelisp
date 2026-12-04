@@ -595,12 +595,12 @@
       (text_buf.append! out "</ul>\n</nav>\n")
       (text_buf.render out))))
 
-(define (doc-html-source-link [source-url : (& source-url str)] [line : i64])
+(define (doc-html-source-anchor [source-url : (& str)] [line : i64])
   (:cold) : String
   (if (= (string.string-length source-url) 0)
     ""
     (str_cat.str-cat
-      "<dt>Source</dt><dd><a class=\"tl-doc-source-link\" href=\""
+      "<a class=\"tl-doc-source-link\" href=\""
       (doc-html-escape source-url)
       (if (> line 0)
         (str_cat.str-cat "#L" (string.int->string line) "")
@@ -609,7 +609,49 @@
       (if (> line 0)
         (str_cat.str-cat " (line " (string.int->string line) ")")
         "")
-      "</a></dd>")))
+      "</a>")))
+
+(define (doc-html-source-link [source-url : (& str)] [line : i64])
+  (:cold) : String
+  (if (= (string.string-length source-url) 0)
+    ""
+    (str_cat.str-cat
+      "<dt>Source</dt><dd>"
+      (doc-html-source-anchor source-url line)
+      "</dd>")))
+
+(define (doc-html-members
+  [path : (& str)]
+  [source-url : (& str)]
+  [item : (& item doc_extract.DocItem)])
+  (:cold) : String
+  (let
+    [members : (__tl_dyn-array doc_extract.DocPublicMember)
+      (doc_extract.doc-item-public-members item)]
+    (when (= (array-length members) 0) (return ""))
+    (match item
+      [(Item parent-kind owner _ _ _)
+        (let
+          [kind : String (doc_render.doc-render-member-kind parent-kind)]
+          [out : text_buf.TextBuf (text_buf.empty)]
+          (text_buf.append! out "<ul class=\"tl-doc-members\">\n")
+          (for [member (& members)]
+            (text_buf.append!
+              out
+              (str_cat.str-cat
+                "<li id=\""
+                (doc_render.doc-render-member-anchor
+                  path
+                  (& kind)
+                  owner
+                  (& member.name))
+                "\"><code>"
+                (doc-html-escape (& member.name))
+                "</code> "
+                (doc-html-source-anchor source-url member.source-line)
+                "</li>\n")))
+          (text_buf.append! out "</ul>\n")
+          (text_buf.render out))])))
 
 (define (doc-html-item
   [path : (& str)]
@@ -639,6 +681,7 @@
             (doc-html-code-block signature)
             (doc-html-code-block
               (& (doc_extract.doc-item-public-signature item))))
+          (doc-html-members path source-url item)
           (doc-html-doc-block "tl-doc-item-text" doc-text "No item docs.")
           "</section>\n"))]))
 
@@ -743,6 +786,42 @@
           doc-text
           line))]))
 
+(define (doc-html-search-members
+  [out : text_buf.TextBuf]
+  [page : (& str)]
+  [path : (& str)]
+  [item : (& item doc_extract.DocItem)])
+  (:cold) : text_buf.TextBuf
+  (let
+    [members : (__tl_dyn-array doc_extract.DocPublicMember)
+      (doc_extract.doc-item-public-members item)]
+    (when (= (array-length members) 0) (return out))
+    (match item
+      [(Item parent-kind owner _ _ _)
+        (let
+          [kind : String (doc_render.doc-render-member-kind parent-kind)]
+          (for [member (& members)]
+            (let
+              [identity : String
+                (doc_render.doc-render-member-anchor
+                  path
+                  (& kind)
+                  owner
+                  (& member.name))]
+              (text_buf.append! out ",")
+              (text_buf.append!
+                out
+                (doc-html-search-record
+                  (& identity)
+                  (& kind)
+                  (& (string.concat3-borrowed owner "." (& member.name)))
+                  path
+                  (& (string.concat3-borrowed page "#" (& identity)))
+                  ""
+                  ""
+                  member.source-line)))))])
+    out))
+
 ;; Emit one module record followed by its declarations. The caller supplies
 ;; modules in deterministic site order and wraps the records in a JSON array.
 (define (doc-html-search-records-for-module
@@ -771,7 +850,8 @@
               (text_buf.append! out ",")
               (text_buf.append!
                 out
-                (doc-html-search-item-record page path item)))
+                (doc-html-search-item-record page path item))
+              (set! out (doc-html-search-members out page path item)))
             (text_buf.render out))])]))
 
 (define (doc-html-module-nav [modules : (& modules doc_module_vec.Vec)])

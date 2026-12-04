@@ -9,13 +9,15 @@
 ;; self-hosted formatter may separate doc comment lines. Ordinary comments,
 ;; module docs, unsupported top-level forms, or other source text clear pending
 ;; item docs. Pending item docs at EOF are ignored. Declaration identities are read
-;; from the captured top-level form with the formatter token lexer so original
+;; from the captured top-level form using lexer symbol boundaries so original
 ;; source text remains available as the item signature.
 (import cli_event_core as events)
 (import compiler_diagnostic as cdiag)
 (import stdlib.io)
 (import stdlib.byte_buf)
 (import stdlib.iterator)
+(import lex as lexer)
+(import stdlib.set)
 (import stdlib.str_cat_runtime as str_cat)
 (import cli_option_core as cli_option)
 (import stdlib.string)
@@ -30,7 +32,8 @@
   (DefEnum)
   (DefStruct)
   (DefMacro)
-  (GeneratedImport))
+  (GeneratedImport)
+  (ImportAlias))
 
 (defenum DocItem
   ;; `source-line` is one-based for source declarations and zero for synthetic
@@ -38,6 +41,7 @@
   (Item DocItemKind String String String i64))
 
 (import (vector.vector DocItem core) as doc_item_vec)
+(import (set.set String) as doc_alias_set)
 
 (defenum DocExtraction
   (Extraction String doc_item_vec.Vec))
@@ -59,7 +63,8 @@
     [(DefEnum) 4]
     [(DefStruct) 5]
     [(DefMacro) 6]
-    [(GeneratedImport) 7]))
+    [(GeneratedImport) 7]
+    [(ImportAlias) 8]))
 
 (define (doc-kind-name [kind : DocItemKind])
   (:cold) : String
@@ -70,7 +75,8 @@
     [(DefEnum) "defenum"]
     [(DefStruct) "defstruct"]
     [(DefMacro) "defmacro"]
-    [(GeneratedImport) "generated-module-import"]))
+    [(GeneratedImport) "generated-module-import"]
+    [(ImportAlias) "import-alias"]))
 
 (define (doc-extraction-module-doc [docs : DocExtraction])
   (:cold) : String
@@ -254,49 +260,16 @@
         (set! keep false)))
     i))
 
-(define (doc-decl-symbol-char? [c : char])
-  (:cold) : bool
-  (or
-    (and (>= c 'A') (<= c 'Z'))
-    (and (>= c 'a') (<= c 'z'))
-    (and (>= c '0') (<= c '9'))
-    (=
-      (if (or
-        (= c '-')
-        (= c '+')
-        (= c '*')
-        (= c '/')
-        (= c '?')
-        (= c '!')
-        (= c '>')
-        (= c '<')
-        (= c '=')
-        (= c '_')
-        (= c '$')
-        (= c '.')
-        (= c '%')
-        (= c '&'))
-        1
-        0)
-      1)))
-
 (define (doc-decl-symbol-start? [src : (& src str)] [idx : i64] [n : i64])
   (:cold) : bool
   (if (< idx n)
     (let
       [c : char (string.string-ref src idx)]
       (and
-        (doc-decl-symbol-char? c)
-        (not
-          (or
-            (and (>= c '0') (<= c '9'))
-            (and
-              (= c '-')
-              (if (< (+ idx 1) n)
-                (let
-                  [next : char (string.string-ref src (+ idx 1))]
-                  (and (>= next '0') (<= next '9')))
-                false))))))
+        (lexer.is-symbol-char c)
+        (!= c ':')
+        (not (lexer.is-digit c))
+        (not (lexer.negative-number-start? src idx n))))
     false))
 
 (define (doc-decl-next-token [src : (& src str)] [idx : i64] [n : i64])
@@ -318,19 +291,6 @@
         (set! keep false)))
     i))
 
-(define (doc-decl-symbol-end [src : (& src str)] [idx : i64] [n : i64])
-  (:cold) : i64
-  (let
-    [i : i64 idx]
-    [keep : bool true]
-    (while keep
-      (if (< i n)
-        (if (doc-decl-symbol-char? (string.string-ref src i))
-          (+= i 1)
-          (set! keep false))
-        (set! keep false)))
-    i))
-
 (define (doc-info-after-name
   [kind : DocItemKind]
   [src : (& src str)]
@@ -345,7 +305,7 @@
         (string.substring
           src
           name-idx
-          (- (doc-decl-symbol-end src name-idx n) name-idx)))
+          (- (lexer.scan-symbol-end src name-idx n) name-idx)))
       (No))))
 
 (define (doc-info-after-define [src : (& src str)] [idx : i64])
@@ -381,6 +341,24 @@
       (doc-info-after-name (DefMacro) src (+ next 1))
       (No))))
 
+;; Publish written aliases of source imports. A bare dotted operand cannot
+;; distinguish a default module alias from an imported item without resolution.
+(define (doc-info-after-import [src : (& src str)] [idx : i64])
+  (:cold) : DocMaybeDeclInfo
+  (let
+    [n : i64 (string.string-length src)]
+    [operand : i64 (doc-decl-next-token src idx n)]
+    (when (not (doc-decl-symbol-start? src operand n)) (return No))
+    (let
+      [as-start : i64
+        (doc-decl-next-token src (lexer.scan-symbol-end src operand n) n)]
+      [as-end : i64 (lexer.scan-symbol-end src as-start n)]
+      (if (and
+        (= as-end (+ as-start 2))
+        (string.is-string-prefix-at src "as" as-start))
+        (doc-info-after-name ImportAlias src as-end)
+        No))))
+
 (define (doc-decl-info-at-list [src : (& src str)] [open-idx : i64])
   (:cold) : DocMaybeDeclInfo
   (let
@@ -392,12 +370,9 @@
         [head-idx : i64 (doc-decl-next-token src (+ open-idx 1) n)]
         (if (doc-decl-symbol-start? src head-idx n)
           (let
+            [after-head : i64 (lexer.scan-symbol-end src head-idx n)]
             [head : String
-              (string.substring
-                src
-                head-idx
-                (- (doc-decl-symbol-end src head-idx n) head-idx))]
-            [after-head : i64 (doc-decl-symbol-end src head-idx n)]
+              (string.substring src head-idx (- after-head head-idx))]
             (cond
               [(string.eq head "define") (doc-info-after-define src after-head)]
               [(string.eq head "extern") (doc-info-after-extern src after-head)]
@@ -407,6 +382,7 @@
                 (doc-info-after-name (DefStruct) src after-head)]
               [(string.eq head "defmacro")
                 (doc-info-after-defmacro src after-head)]
+              [(string.eq head "import") (doc-info-after-import src after-head)]
               [else (No)]))
           (No)))
       (No))))
@@ -433,16 +409,17 @@
   (:cold) : i64
   (if (doc-list-start? src start end)
     (doc-scan-form-end src start end)
-    (doc-decl-symbol-end src start end)))
+    (lexer.scan-symbol-end src start end)))
 
 (define (doc-opaque-form? [src : (& src str)] [start : i64] [end : i64])
   (:cold) : bool
   (let
     [head : i64 (doc-decl-next-token src (+ start 1) end)]
-    [after : i64 (+ head 7)]
+    [after : i64 (lexer.scan-symbol-end src head end)]
     (and
       (< after end)
       (= (string.string-ref src start) '(')
+      (= after (+ head 7))
       (string.is-string-prefix-at src ":opaque" head)
       (= (doc-decl-next-token src after end) (- end 1))
       (= (string.string-ref src (- end 1)) ')'))))
@@ -451,7 +428,8 @@
   (:cold) : bool
   (let
     [name : i64 (doc-decl-next-token src (+ start 1) end)]
-    [ty : i64 (doc-decl-next-token src (doc-decl-symbol-end src name end) end)]
+    [ty : i64
+      (doc-decl-next-token src (lexer.scan-symbol-end src name end) end)]
     [i : i64 (doc-decl-next-token src (doc-decl-part-end src ty end) end)]
     (while (doc-list-start? src i end)
       (let
@@ -520,9 +498,9 @@
     [name-start : i64
       (doc-decl-next-token
         (& signature)
-        (doc-decl-symbol-end (& signature) form-head n)
+        (lexer.scan-symbol-end (& signature) form-head n)
         n)]
-    [prefix-end : i64 (doc-decl-symbol-end (& signature) name-start n)]
+    [prefix-end : i64 (lexer.scan-symbol-end (& signature) name-start n)]
     [copy-start : i64 0]
     [out : text_buf.TextBuf (text_buf.empty)]
     [opacity : DocAggregateOpacity
@@ -590,7 +568,7 @@
     [n : i64 (string.string-length src)]
     [open : i64 (doc-decl-next-token src 0 n)]
     [head : i64 (doc-decl-next-token src (+ open 1) n)]
-    [start : i64 (doc-decl-next-token src (doc-decl-symbol-end src head n) n)]
+    [start : i64 (doc-decl-next-token src (lexer.scan-symbol-end src head n) n)]
     [end : i64 (doc-decl-part-end src start n)]
     [next : i64 (doc-decl-next-token src end n)]
     (match kind
@@ -611,7 +589,7 @@
     [(Item kind _ _ signature _)
       (match kind
         [(Extern) (string.copy signature)]
-        [(GeneratedImport) (string.copy signature)]
+        [(or (GeneratedImport) (ImportAlias)) (string.copy signature)]
         [_
           (str_cat.str-cat
             (string.substring
@@ -622,13 +600,65 @@
 
 (define (doc-source-line-at [src : (& src str)] [offset : i64])
   (:cold) : i64
+  (+ 1 (doc-newlines-between src 0 offset)))
+
+(define (doc-newlines-between [src : (& src str)] [start : i64] [end : i64])
+  (:cold) : i64
   (let
-    [line : i64 1]
-    (for [i (iterator.range 0 offset)]
-      (if (= (string.string-ref src i) '\n')
-        (+= line 1)
-        unit))
-    line))
+    [count : i64 0]
+    (for [i (iterator.range start end)]
+      (when (= (string.string-ref src i) '\n') (+= count 1)))
+    count))
+
+(defstruct DocPublicMember
+  (name String)
+  (source-line i64))
+
+;; Scan the original form for source coordinates and reuse the opacity rules
+;; used to render the public signature. Nested forms are skipped in one step.
+(define (doc-item-public-members [item : (& item DocItem)])
+  (:cold) : (__tl_dyn-array DocPublicMember)
+  (let
+    [members : (__tl_dyn-array DocPublicMember)
+      (__tl_make-array DocPublicMember 0)]
+    (match item
+      [(Item kind _ _ signature line)
+        (let
+          [struct? : bool
+            (match kind
+              [(DefStruct) true]
+              [(DefEnum) false]
+              [_ (return members)])]
+          (when (<= line 0) (return members))
+          (let
+            [n : i64 (string.string-length signature)]
+            [cursor : i64 (doc-search-signature-end signature kind)]
+            [member-line : i64
+              (+ line (doc-newlines-between signature 0 cursor))]
+            [start : i64 (doc-decl-next-token signature cursor n)]
+            (while (doc-list-start? signature start n)
+              (let
+                [end : i64 (doc-scan-form-end signature start n)]
+                [name : i64 (doc-decl-next-token signature (+ start 1) end)]
+                (when
+                  (doc-opaque-form? signature start end)
+                  (return (__tl_make-array DocPublicMember 0)))
+                (when
+                  (and
+                    (doc-decl-symbol-start? signature name end)
+                    (not (and struct? (doc-field-opaque? signature start end))))
+                  (+= member-line (doc-newlines-between signature cursor name))
+                  (set! cursor name)
+                  (__tl_array-push!
+                    members
+                    (DocPublicMember
+                      (string.substring
+                        signature
+                        name
+                        (- (lexer.scan-symbol-end signature name end) name))
+                      member-line)))
+                (set! start (doc-decl-next-token signature end n))))))])
+    members))
 
 (define (doc-extract-source [src : String])
   (:cold) : DocExtraction
@@ -640,6 +670,7 @@
     [pending-doc : String ""]
     [pending-has : bool false]
     [items : (__tl_dyn-array DocItem) (__tl_make-array DocItem 0)]
+    [seen-aliases : doc_alias_set.Set (doc_alias_set.new)]
     (while (< i n)
       (let
         [line-end : i64 (source_text.line-end src i)]
@@ -697,15 +728,27 @@
                   (if pending-has
                     (match (doc-decl-info signature)
                       [(DocDeclInfo kind name)
-                        (__tl_array-push!
-                          items
-                          (Item
-                            kind
-                            name
-                            (unsafe
-                              (ptr-read (ptr-addr-of pending-doc)))
-                            signature
-                            (doc-source-line-at src line-start)))]
+                        (unless
+                          (match kind
+                            [(ImportAlias)
+                              ;; Publish the first documented occurrence only.
+                              (let
+                                [count : i64
+                                  (doc_alias_set.len (& seen-aliases))]
+                                (doc_alias_set.insert-ref!
+                                  (&mut seen-aliases)
+                                  (string.copy (& name)))
+                                (= count (doc_alias_set.len (& seen-aliases))))]
+                            [_ false])
+                          (__tl_array-push!
+                            items
+                            (Item
+                              kind
+                              name
+                              (unsafe
+                                (ptr-read (ptr-addr-of pending-doc)))
+                              signature
+                              (doc-source-line-at src line-start))))]
                       [(No) unit])
                     unit)
                   (set! pending-doc "")

@@ -41,7 +41,9 @@ if ($Scenario -eq 'race') {
     $info.RedirectStandardOutput = $true
     $process = [Diagnostics.Process]::Start($info)
     try {
-        $process.StandardInput.NewLine = "`n"
+        # Raw bytes: the StandardInput writer may emit a UTF-8 preamble before
+        # its first line, which the fixture's exact `go` check would reject.
+        $go = [byte[]](0x67, 0x6f, 0x0a)
         for ($n = 1; $n -le $swaps.Count; $n++) {
             $read = $process.StandardOutput.ReadLineAsync()
             if (-not $read.Wait(60000)) { throw "Rooted race fixture did not reach boundary $n" }
@@ -82,7 +84,8 @@ if ($Scenario -eq 'race') {
                 }
             }
             [IO.File]::Open((Join-Path (Join-Path $root $peers[$n]) "peer-$n"), 'CreateNew').Dispose()
-            $process.StandardInput.WriteLine('go')
+            $process.StandardInput.BaseStream.Write($go, 0, $go.Length)
+            $process.StandardInput.BaseStream.Flush()
         }
         if (-not $process.WaitForExit(60000)) { throw 'Rooted race fixture timed out' }
         if ($process.ExitCode -ne 42) { throw "Rooted race fixture failed with $($process.ExitCode)" }

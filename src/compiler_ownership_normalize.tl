@@ -268,7 +268,11 @@
 ;; element's is -1 - ordinal). Classes without a shape have no fields.
 (defstruct OwnershipNormalizeProduct
   (fields (__tl_dyn-array i64))
-  (names (__tl_dyn-array i64)))
+  (names (__tl_dyn-array i64))
+  ;; A struct whose cleanup obligation is discharged only whole, by its
+  ;; declared cleanup or a whole move (SPEC 4.7.1): a `(:cleanup f)` hook that
+  ;; does not only forward must still run, so its parts cannot discharge it.
+  (whole? bool))
 
 ;; The declared variance of struct and enum lifetime parameters, from typing
 ;; (`tc-nominal-lifetime-variance-at`): nominal `names[i]`'s parameter `k` is
@@ -1277,6 +1281,19 @@
     (>= type 0)
     (< type (array-length state.type-cleanups))
     (array-ref state.type-cleanups type)))
+
+(define (normalize-whole-cleanup-type?
+  [state : (& state NormalizeState)]
+  [type : i64]) : bool
+  (let
+    [key : i64
+      (if (and (>= type 0) (< type (array-length state.type-keys)))
+        (array-ref state.type-keys type)
+        -1)]
+    (and
+      (>= key 0)
+      (< key (array-length state.products))
+      (array-ref state.products key).whole?)))
 
 (define (normalize-copy-type? [state : (& state NormalizeState)] [type : i64]) : bool
   (array-ref state.body.types type).copy?)
@@ -4452,7 +4469,9 @@
 
 ;; At an exit of kind `exit` leaving box, array or tuple owner `owner`, the
 ;; parts of `place` (within it) that carry a cleanup obligation must have
-;; moved out; a part without one, such as a Copy tuple slot, may stay.
+;; moved out; a part without one, such as a Copy tuple slot, may stay. A
+;; struct discharged only whole must have moved out whole: a part moved out
+;; of it leaves it only partly discharged, as for a `let` owner of it.
 (define (normalize-exit-owning-parts!
   [state : (&mut state NormalizeState)]
   [block : i64]
@@ -4460,7 +4479,12 @@
   [place : i64]
   [exit : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
-  (if (normalize-expanded? (& state) place)
+  (if (and
+    (normalize-expanded? (& state) place)
+    (not
+      (normalize-whole-cleanup-type?
+        (& state)
+        (array-ref state.body.places place).type.index)))
     (let
       [count : i64
         (match (&

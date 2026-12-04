@@ -1545,7 +1545,12 @@ is deliberate and has a regression twin:
   a use of the whole Box or its contents is rejected
   (`box_deref_projection_move_whole_use_reject`), and a part carrying cleanup
   leaves the obligations of the parts still in the Box to be discharged
-  (`box_part_move_cleanup_unmoved_reject`). Contents kept whole (a payload, or
+  (`box_part_move_cleanup_unmoved_reject`). A struct in the Box, or in a
+  tuple, that is discharged only whole (a non-forwarding `(:cleanup f)` hook)
+  must leave whole: a part moved out of it leaves it only partly discharged
+  (`box_part_move_hooked_struct_reject`, `tuple_part_move_hooked_struct_reject`),
+  unless the part is put back first (`tuple_part_move_hooked_struct_reinit_ok`).
+  Contents kept whole (a payload, or
   a recursive type's) are reached as the whole Box: moving a part out of them
   consumes it, and a part carrying cleanup is rejected there.
 - **Main's verdicts kept by new graph rules.** A store into a parameter

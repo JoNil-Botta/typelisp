@@ -67,7 +67,7 @@
             (bytes.bytes-to-string (bytes.as-bytes (& data))))
           size)))))
 
-(define (lookup [hex : String] [ceiling : i64]) : plan.SourceResult
+(define (record-lookup [hex : String] [ceiling : i64]) : plan.SourceResult
   (cond
     [(string.eq (& hex) "226f56c5d03bee6764acac8500214ea53bcf8a9e")
       (fixture-object
@@ -131,12 +131,16 @@
       (fixture-object (& hex) ceiling (git.Blob) "72756e0a")]
     [else (Missing)]))
 
-(define (resolve-lookup [hex : String]) : git.ResultGitObjectRecord
+(define (resolve-lookup
+  [lookup : (-> String i64 plan.SourceResult)]
+  [hex : String]) : git.ResultGitObjectRecord
   (match (lookup hex 4096)
     [(Object record _) (Ok record)]
     [_ (Missing)]))
 
-(define (fixture-plan [wide : bool]) : plan.Plan
+(define (fixture-plan
+  [lookup : (-> String i64 plan.SourceResult)]
+  [wide : bool]) : plan.Plan
   (let
     [format (format-for wide)]
     [hex : String
@@ -154,7 +158,8 @@
       (git.ExactId hex)
       (& refs)
       (& (git.GitObjectLimits 4096 10 0 0 1 0 1))
-      resolve-lookup
+      (lambda ([hex : String]) : git.ResultGitObjectRecord
+        (resolve-lookup lookup hex))
       digest)
       [(Err reason) (io.panic reason)]
       [(Ok commit)
@@ -217,9 +222,12 @@
         "exact inventory")]
     [(Err _) (io.panic "materialization failed")]))
 
-(define (success-test [parent : (& str)] [wide : bool]) : unit
+(define (success-test
+  [lookup : (-> String i64 plan.SourceResult)]
+  [parent : (& str)]
+  [wide : bool]) : unit
   (let
-    [checked : plan.Plan (fixture-plan wide)]
+    [checked : plan.Plan (fixture-plan lookup wide)]
     [path : String (temp parent "valid")]
     [repeat : String (temp parent "repeat")]
     (require-success
@@ -248,7 +256,10 @@
     (cleanup-stage (& repeat))
     (cleanup-stage (& path))))
 
-(define (existing-file-test [parent : (& str)] [checked : (& plan.Plan)]) : unit
+(define (existing-file-test
+  [lookup : (-> String i64 plan.SourceResult)]
+  [parent : (& str)]
+  [checked : (& plan.Plan)]) : unit
   (let
     [path (temp parent "existing")]
     [existing (child (& path) "z")]
@@ -270,11 +281,17 @@
 (define (cancelled) : bool
   cancel-requested)
 
-(define (cancel-lookup [hex : String] [size : i64]) : plan.SourceResult
+(define (cancel-lookup
+  [lookup : (-> String i64 plan.SourceResult)]
+  [hex : String]
+  [size : i64]) : plan.SourceResult
   (set! cancel-requested true)
   (lookup hex size))
 
-(define (cancellation-test [parent : (& str)] [checked : (& plan.Plan)]) : unit
+(define (cancellation-test
+  [lookup : (-> String i64 plan.SourceResult)]
+  [parent : (& str)]
+  [checked : (& plan.Plan)]) : unit
   (let
     [path (temp parent "cancel")]
     (set! cancel-requested true)
@@ -289,7 +306,8 @@
     (match (stage.materialize
       checked
       (& path)
-      cancel-lookup
+      (lambda ([hex : String] [size : i64]) : plan.SourceResult
+        (cancel-lookup lookup hex size))
       (stage.Options true cancelled))
       [(Err (Cancelled 2)) unit]
       [_ (io.panic "cancellation after lookup")])
@@ -297,7 +315,9 @@
     (check-absent (& (child (& path) "z")))
     (cleanup-stage (& path))))
 
-(define (broken-lookup [fault : i64]) : (-> String i64 plan.SourceResult)
+(define (broken-lookup
+  [lookup : (-> String i64 plan.SourceResult)]
+  [fault : i64]) : (-> String i64 plan.SourceResult)
   (lambda ([hex : String] [size : i64]) : plan.SourceResult
     (match (lookup hex size)
       [(Object record length)
@@ -324,14 +344,17 @@
               length)])]
       [_ (io.panic "expected fixture blob")])))
 
-(define (lookup-tests [parent : (& str)] [checked : (& plan.Plan)]) : unit
+(define (lookup-tests
+  [lookup : (-> String i64 plan.SourceResult)]
+  [parent : (& str)]
+  [checked : (& plan.Plan)]) : unit
   (for [fault (iterator.range 0 8)]
     (let
       [path (temp parent "lookup")]
       (match (stage.materialize
         checked
         (& path)
-        (broken-lookup fault)
+        (broken-lookup lookup fault)
         (options false))
         [(Err (Blob 2 class))
           (require
@@ -347,6 +370,12 @@
       (check-absent (& (child (& path) "z")))
       (cleanup-stage (& path)))))
 
+;; The two workers share these values until join. Only the test driver writes
+;; them, before spawn. The worker closure has no transferred captures.
+(cfg
+  (not (any fs-rooted-linux-test-hooks rooted-windows-test))
+  (define concurrent-lookup : (-> String i64 plan.SourceResult)
+    record-lookup))
 (cfg
   (not (any fs-rooted-linux-test-hooks rooted-windows-test))
   (define concurrent-path : String
@@ -354,9 +383,9 @@
 
 (cfg
   (not (any fs-rooted-linux-test-hooks rooted-windows-test))
-  (define (concurrent-attempt) : i64
+  (define (concurrent-attempt [lookup : (-> String i64 plan.SourceResult)]) : i64
     (let
-      [checked : plan.Plan (fixture-plan false)]
+      [checked : plan.Plan (fixture-plan lookup false)]
       (match (stage.materialize
         (& checked)
         (& concurrent-path)
@@ -371,15 +400,18 @@
 
 (cfg
   (not (any fs-rooted-linux-test-hooks rooted-windows-test))
-  (define (concurrent-test [parent : (& str)]) : unit
+  (define (concurrent-test
+    [lookup : (-> String i64 plan.SourceResult)]
+    [parent : (& str)]) : unit
     (set! concurrent-path (temp parent "concurrent"))
+    (set! concurrent-lookup lookup)
     (match (worker.spawn
       (lambda () : i64
-        (concurrent-attempt)))
+        (concurrent-attempt concurrent-lookup)))
       [(I64SpawnErr reason) (io.panic reason)]
       [(I64SpawnOk first)
         (let
-          [second : i64 (concurrent-attempt)]
+          [second : i64 (concurrent-attempt lookup)]
           [joined : i64 (worker.join-value-or (worker.join first) 10)]
           (require (= (+ joined second) 1) "one exclusive winner"))])
     (check-file (& (child (& concurrent-path) "a/run")) "run\n" true)
@@ -388,6 +420,7 @@
 (cfg
   (all linux fs-rooted-linux-test-hooks)
   (define (linux-fault
+    [lookup : (-> String i64 plan.SourceResult)]
     [parent : (& str)]
     [checked : (& plan.Plan)]
     [syscall-kind : i64]
@@ -424,17 +457,74 @@
 
 (cfg
   (all linux fs-rooted-linux-test-hooks)
-  (define (linux-fault-tests [parent : (& str)] [checked : (& plan.Plan)]) : unit
-    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-openat 1 0)
-    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-mkdirat 1 1)
-    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-openat2 3 3)
-    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-write 1 4)
-    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-fchmod 3 4)
-    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-fsync 1 4)
+  (define (linux-fault-tests
+    [lookup : (-> String i64 plan.SourceResult)]
+    [parent : (& str)]
+    [checked : (& plan.Plan)]) : unit
+    (linux-fault
+      lookup
+      parent
+      checked
+      linux.fs-linux-rooted-syscall-kind-openat
+      1
+      0)
+    (linux-fault
+      lookup
+      parent
+      checked
+      linux.fs-linux-rooted-syscall-kind-mkdirat
+      1
+      1)
+    (linux-fault
+      lookup
+      parent
+      checked
+      linux.fs-linux-rooted-syscall-kind-openat2
+      3
+      3)
+    (linux-fault
+      lookup
+      parent
+      checked
+      linux.fs-linux-rooted-syscall-kind-write
+      1
+      4)
+    (linux-fault
+      lookup
+      parent
+      checked
+      linux.fs-linux-rooted-syscall-kind-fchmod
+      3
+      4)
+    (linux-fault
+      lookup
+      parent
+      checked
+      linux.fs-linux-rooted-syscall-kind-fsync
+      1
+      4)
     ;; In preorder completion, e closes first, run second and root fifth.
-    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-close 1 3)
-    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-close 2 4)
-    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-close 5 5)))
+    (linux-fault
+      lookup
+      parent
+      checked
+      linux.fs-linux-rooted-syscall-kind-close
+      1
+      3)
+    (linux-fault
+      lookup
+      parent
+      checked
+      linux.fs-linux-rooted-syscall-kind-close
+      2
+      4)
+    (linux-fault
+      lookup
+      parent
+      checked
+      linux.fs-linux-rooted-syscall-kind-close
+      5
+      5)))
 
 (cfg
   (all linux fs-rooted-linux-test-hooks)
@@ -446,7 +536,10 @@
 
 (cfg
   (all linux fs-rooted-linux-test-hooks)
-  (define (linux-cancel-write-test [parent : (& str)] [checked : (& plan.Plan)]) : unit
+  (define (linux-cancel-write-test
+    [lookup : (-> String i64 plan.SourceResult)]
+    [parent : (& str)]
+    [checked : (& plan.Plan)]) : unit
     (let
       [path (temp parent "cancel-write")]
       (linux.linux-rooted-test-reset!)
@@ -477,10 +570,9 @@
 
 (cfg
   (all windows rooted-windows-test)
-  (define (windows-lookup-fault [fault : windows.TestFault]) : (->
-      String
-      i64
-      plan.SourceResult)
+  (define (windows-lookup-fault
+    [lookup : (-> String i64 plan.SourceResult)]
+    [fault : windows.TestFault]) : (-> String i64 plan.SourceResult)
     (lambda ([hex : String] [size : i64]) : plan.SourceResult
       (windows.inject! fault)
       (lookup hex size))))
@@ -488,6 +580,7 @@
 (cfg
   (all windows rooted-windows-test)
   (define (windows-fault-tests
+    [lookup : (-> String i64 plan.SourceResult)]
     [parent : (& str)]
     [checked : (& checked plan.Plan)]) : unit
     (let
@@ -534,7 +627,7 @@
             (stage.materialize
               checked
               (& path)
-              (windows-lookup-fault (array-ref faults i))
+              (windows-lookup-fault lookup (array-ref faults i))
               (options true))]
           (windows.inject! windows.Normal)
           (match result
@@ -556,21 +649,21 @@
             "all issued handles closed once")
           (cleanup-stage (& path)))))))
 
-(define (run) : i64
+(define (run [lookup : (-> String i64 plan.SourceResult)]) : i64
   (let
     [parent : String (temp "." "git-stage")]
     [sentinel : String (child (& parent) "sentinel")]
     (put (& sentinel) "outside")
-    (success-test (& parent) false)
-    (success-test (& parent) true)
+    (success-test lookup (& parent) false)
+    (success-test lookup (& parent) true)
     (let
-      [checked : plan.Plan (fixture-plan false)]
-      (existing-file-test (& parent) (& checked))
-      (lookup-tests (& parent) (& checked))
-      (cancellation-test (& parent) (& checked)))
+      [checked : plan.Plan (fixture-plan lookup false)]
+      (existing-file-test lookup (& parent) (& checked))
+      (lookup-tests lookup (& parent) (& checked))
+      (cancellation-test lookup (& parent) (& checked)))
     (cfg
       (not (any fs-rooted-linux-test-hooks rooted-windows-test))
-      (concurrent-test (& parent)))
+      (concurrent-test lookup (& parent)))
     (check-file (& sentinel) "outside" false)
     (require-io (fs.try-remove-file (& sentinel)))
     (require-io (fs.try-remove-dir (& parent)))
@@ -578,21 +671,21 @@
 
 (cfg
   (any (all linux fs-rooted-linux-test-hooks) (all windows rooted-windows-test))
-  (define (run-faults) : i64
+  (define (run-faults [lookup : (-> String i64 plan.SourceResult)]) : i64
     (let
       [parent : String (temp "." "git-stage-faults")]
       [sentinel : String (child (& parent) "sentinel")]
       (put (& sentinel) "outside")
       (let
-        [checked : plan.Plan (fixture-plan false)]
+        [checked : plan.Plan (fixture-plan lookup false)]
         (cfg
           (all linux fs-rooted-linux-test-hooks)
           (begin
-            (linux-fault-tests (& parent) (& checked))
-            (linux-cancel-write-test (& parent) (& checked))))
+            (linux-fault-tests lookup (& parent) (& checked))
+            (linux-cancel-write-test lookup (& parent) (& checked))))
         (cfg
           (all windows rooted-windows-test)
-          (windows-fault-tests (& parent) (& checked))))
+          (windows-fault-tests lookup (& parent) (& checked))))
       (check-file (& sentinel) "outside" false)
       (require-io (fs.try-remove-file (& sentinel)))
       (require-io (fs.try-remove-dir (& parent)))

@@ -1838,10 +1838,6 @@
   ;; go through and the reference binder they use, or -1 for an owned place.
   (formed-loan i64)
   (formed-binder i64)
-  ;; A reassigned view binder whose own place the last formed place is, or is
-  ;; in, where its binding may still reach (`normalize-view-own!`), or -1: a
-  ;; borrow of that place reborrows through the view too.
-  (formed-view i64)
   ;; Whether the last formed place is a part the checker cannot name, and
   ;; whether that part is box contents alone.
   (formed-indexed bool)
@@ -7249,7 +7245,6 @@
     (let
       [_form : unit (set! state.form-block active)]
       [_fixed : unit (set! state.walk-fixed false)]
-      [_view : unit (set! state.formed-view -1)]
       [route : NormalizePlaceRoute
         (try (normalize-place! state store lease place (& node.source) 0))]
       (set! state.form-block -1)
@@ -8388,15 +8383,8 @@
           borrowed.place))
       ;; A borrow through a reference keeps that reference's own loans live
       ;; (Rust's `'r: 'c`): the original owner stays borrowed while the
-      ;; reborrow is live, even after the reference's last use. So does a
-      ;; borrow of a reassigned view binder's own place where the binder may
-      ;; still view its referent: there it is a reborrow through the view.
+      ;; reborrow is live, even after the reference's last use.
       (when (>= via 0) (try (normalize-note-outlives! state via result)))
-      (when
-        (and
-          (>= state.formed-view 0)
-          (= (normalize-place-root (& state) borrowed.place) state.formed-view))
-        (try (normalize-note-outlives! state state.formed-view result)))
       (NormalizeValueResult.Ok (NormalizeValue node.type result borrowed.block)))))
 
 ;; Whether `route` is a view binder's own place (`normalize-view-binder!`),
@@ -8496,7 +8484,6 @@
           ;; binder's loans are used there.
           (when
             (!= (bit-and paths 1) 0)
-            (set! state.formed-view route.place)
             (let
               [viewed : NormalizePlaceRoute
                 (try (normalize-opaque-referent! state route type false))]
@@ -15230,7 +15217,55 @@
                 to-shape
                 0
                 (normalize-outer-node state nodes to)
-                false)])))
+                false)
+              ;; A view passed on to a view (a match binder of its
+              ;; scrutinee's view) aliases the same viewed memory: only its
+              ;; tag, the view's own loan, is covariant; the regions after it
+              ;; are the memory's own, the same both ways, as under `&mut`.
+              ;; A borrow stored into one of them through the binder then
+              ;; reaches the viewed reference's region, which the view's
+              ;; outer node would otherwise cut it off from (#10496). A
+              ;; reassigned binder's regions are also those of the value it
+              ;; may hold of its own (#9288), which are not the memory's:
+              ;; there the view's own loan stays in its first region, as
+              ;; without an outer node.
+              (when
+                (and
+                  (>= from-shape 0)
+                  (>= to-shape 0)
+                  (array-ref shapes.views.items from-shape)
+                  (array-ref shapes.views.items to-shape))
+                (if (normalize-i64-member? (& state.view-reassign-places) to)
+                  (normalize-region-edge!
+                    (&mut edges)
+                    (normalize-outer-node state nodes from)
+                    (normalize-node-of
+                      nodes
+                      shapes
+                      (normalize-region-root
+                        state
+                        (array-ref state.flow-from index))
+                      (normalize-shape-first shapes from-shape)))
+                  (let
+                    [skip : i64
+                      (if (and
+                        (normalize-shape-flat? shapes from-shape)
+                        (normalize-shape-flat? shapes to-shape))
+                        1
+                        0)]
+                    (normalize-relate!
+                      (&mut edges)
+                      nodes
+                      shapes
+                      (normalize-region-root
+                        state
+                        (array-ref state.flow-from index))
+                      from-shape
+                      skip
+                      (normalize-region-root state to)
+                      to-shape
+                      skip
+                      true))))])))
       (set! index (+ index 1)))
     ;; Calls: operands into the callee's formals, its formal result into the
     ;; result place. An indirect callee's own regions also reach the formals
@@ -20445,7 +20480,6 @@
           (normalize-no-bools)
           keys
           (normalize-no-i64s)
-          -1
           -1
           -1
           false

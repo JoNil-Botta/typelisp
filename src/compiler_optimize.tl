@@ -71642,6 +71642,13 @@
 (define opt-bce-in-priced-pipeline? : bool
   false)
 
+;; Set while a multi-block versioning runs on blocks whose far-use SSA repair
+;; placed phis in more than one block (opt-bce-mb-far-repair): the loop's far
+;; uses are reached from several data-dependent exits, so the nested-entry price
+;; can tell such a multi-exit loop from one that leaves through a single exit.
+(define opt-bce-mb-far-multi-exit? : bool
+  false)
+
 ;; Is `lhs <op> rhs` a trivially constant or reflexive compare that folds away
 ;; at zero runtime cost (e.g. `0 >= 0`, `x <= x`)?
 (define (opt-bce-trivial-compare?
@@ -76611,7 +76618,9 @@
   (No)
   ;; nothing to repair: the ordinary wiring handles the function as it is
   (Same)
-  (Some ir.CompilerIrBlockList))
+  ;; the repaired function, and whether its phis span several blocks (the far
+  ;; uses are reached from more than one exit)
+  (Some ir.CompilerIrBlockList bool))
 
 ;; The far vars, each once, in first-use order.
 (define (opt-bce-mb-far-vars [plan : (& plan OptBceMbFarPlan)]) : opt_dense_i64_vec.Vec
@@ -76637,6 +76646,19 @@
           (opt_i64_i64_map.insert-ref! (&mut seen) var 1)
           (opt_dense_i64_vec.push-ref! (&mut out) var))))
     out))
+
+;; The distinct blocks the repair placed phis in. One block is the single-wire
+;; merge every exit reaches; more means several exits feed the far uses.
+(define (opt-bce-mb-far-phi-block-count [plan : (& OptBceMbFarPlan)]) : i64
+  (let
+    [seen : opt_dense_i64_vec.Vec (opt_dense_i64_vec.new)]
+    (for [k (iterator.range 0 (opt_dense_i64_vec.len (& plan.phi-labels)))]
+      (let
+        [label : i64 (opt_dense_i64_vec.get (& plan.phi-labels) k -1)]
+        (unless
+          (opt-bce-mb-far-has? (& seen) label)
+          (opt_dense_i64_vec.push-ref! (&mut seen) label))))
+    (opt_dense_i64_vec.len (& seen))))
 
 (define (opt-bce-mb-far-repair
   [pred-map : (& pred-map OptPredMap)]
@@ -76687,7 +76709,8 @@
               blocks
               opt-bce-mb-far-rewrite!
               (& plan)
-              (& (ir.compiler-ir-instr-builder-to-seq phis)))))])))
+              (& (ir.compiler-ir-instr-builder-to-seq phis)))
+            (> (opt-bce-mb-far-phi-block-count (& plan)) 1)))])))
 
 ;; The stub blocks in layout order (they join the fast clone group).
 (define (opt-bce-mb-stub-blocks-from!
@@ -80849,7 +80872,14 @@
                           inputs.shape.delta
                           kept-count
                           derived))
-                      (> (+ conjuncts div-penalty) nested-budget))]
+                      ;; A loop whose exits needed the far-use SSA repair
+                      ;; leaves through data-dependent exits: its trip count per
+                      ;; entry is unknown and typically short (a scan or probe),
+                      ;; so a guard paid on every outer iteration does not
+                      ;; amortize. Such loops version only at an outermost entry.
+                      (or
+                        opt-bce-mb-far-multi-exit?
+                        (> (+ conjuncts div-penalty) nested-budget)))]
                   [_trace : unit
                     (opt-bce-trace-guard! conjuncts inputs.shape.nested-entry?)]
                   (cond
@@ -82177,15 +82207,20 @@
           shape
           (&mut cell)
           frame)]
-      [(Some repaired)
-        (opt-bce-mb-apply-repaired
-          doms
-          descriptor
-          pred-map
-          (& repaired)
-          shape
-          (&mut cell)
-          frame)])))
+      [(Some repaired multi-exit?)
+        (let
+          [_on : unit (set! opt-bce-mb-far-multi-exit? multi-exit?)]
+          [hit : OptBceApplyHit
+            (opt-bce-mb-apply-repaired
+              doms
+              descriptor
+              pred-map
+              (& repaired)
+              shape
+              (&mut cell)
+              frame)]
+          [_off : unit (set! opt-bce-mb-far-multi-exit? false)]
+          hit)])))
 
 (defstruct OptBceMbLoopScan
   (:lifetimes descriptor pred-map doms all-loops)

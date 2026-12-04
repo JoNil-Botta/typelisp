@@ -42712,7 +42712,7 @@ exit:
               (& shape.body-blocks)
               (&mut cell))
               [(No) 0]
-              [(Some _) 1]
+              [(Some _ _) 1]
               [(Same) 2])])])))
 
 ;; A far use no exit merge can feed: the def does not dominate an exit edge

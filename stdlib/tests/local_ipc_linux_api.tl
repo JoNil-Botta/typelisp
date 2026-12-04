@@ -6,6 +6,7 @@
 (import stdlib.byte_buf)
 (import stdlib.local_ipc)
 (import stdlib.local_ipc_linux as linux)
+(cfg (all test (not windows)) (import stdlib.local_ipc_slots as slots))
 (cfg (all test (not windows)) (import stdlib.profile))
 (cfg (all test (not windows)) (import stdlib.str_cat))
 (import stdlib.string)
@@ -883,13 +884,9 @@
     (let
       [slot : i64 0]
       [busy : i64 0]
-      (while (< slot linux.slot-capacity)
-        (if (=
-          (%
-            (unsafe
-              (atomic-load (linux.slot-word slot 0)))
-            8)
-          linux.state-free)
+      (while (< slot slots.slot-capacity)
+        (if (unsafe
+          (slots.slot-free? (& linux.descriptor-table) slot))
           unit
           (set! busy (+ busy 1)))
         (set! slot (+ slot 1)))
@@ -1617,8 +1614,8 @@
       (test.assert-true (> old 0) "first token")
       (test.assert-true (> new 0) "second token")
       (test.assert-i64-eq
-        (linux.token-slot new)
-        (linux.token-slot old)
+        (slots.token-slot new)
+        (slots.token-slot old)
         "slot reused")
       (test.assert-false (= new old) "new generation")
       (let
@@ -1775,14 +1772,14 @@
       (test.assert-i64-eq (open-descriptors) 0 "attempt closed")
       (linux.test-reset!)
       (let
-        [held : (__tl_dyn-array i64) (__tl_make-array i64 linux.slot-capacity)]
+        [held : (__tl_dyn-array i64) (__tl_make-array i64 slots.slot-capacity)]
         [count : i64 0]
         [slot : i64 0]
         (while (>= slot 0)
           (set!
             slot
             (unsafe
-              (linux.slot-reserve!)))
+              (slots.slot-reserve! (& linux.descriptor-table))))
           (when
             (>= slot 0)
             (set! (array-ref held count) slot)
@@ -1798,7 +1795,9 @@
         (set! slot 0)
         (while (< slot count)
           (unsafe
-            (linux.slot-unreserve! (array-ref held slot)))
+            (slots.slot-unreserve!
+              (& linux.descriptor-table)
+              (array-ref held slot)))
           (set! slot (+ slot 1))))
       (test.assert-i64-eq (busy-slots) 0 "slots free")
       (test.assert-i64-eq
@@ -1863,10 +1862,10 @@
         (test.assert-i64-eq (open-descriptors) 0 "closed once"))
       (let
         [token : i64 (direct-connect (& adapter) (& path))]
-        [slot : i64 (linux.token-slot token)]
+        [slot : i64 (slots.token-slot token)]
         [fd : i64
           (unsafe
-            (atomic-load (linux.slot-word slot 1)))]
+            (slots.slot-get (& linux.descriptor-table) slot linux.word-fd))]
         (linux.test-script! linux.syscall-poll 1 1 -1 -1 64 -1)
         (test.assert-i64-eq
           (wait-code (adapter.wait-ready 0 token 0 5))
@@ -1883,7 +1882,10 @@
           (let
             [lost-fd : i64
               (unsafe
-                (atomic-load (linux.slot-word (linux.token-slot again) 1)))]
+                (slots.slot-get
+                  (& linux.descriptor-table)
+                  (slots.token-slot again)
+                  linux.word-fd))]
             [closes : i64 (linux.test-call-count linux.syscall-close)]
             (test.assert-i64-eq
               (status-code (adapter.close 0 again))

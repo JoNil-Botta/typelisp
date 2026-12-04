@@ -1,0 +1,2 @@
+path	required	advisory	reason
+stdlib/net/http_exchange.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-opt1-opt2-build-invariance,stage2-stdlib-modules-and-fixtures,stage2-safety-corpus	@stdlib	HTTP exchange ownership and bounded request source I/O on both targets.

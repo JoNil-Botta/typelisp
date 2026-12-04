@@ -153,8 +153,12 @@ file alpha/typelisp.pkg
 (package (name "alpha") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
 end-file
 file alpha/src/lib.tl
+(import helper)
 (defmacro (increment [value : Expr]) : Expr `(+ ,value 1))
-(define a : i64 1)
+(define a : i64 (helper.seed))
+end-file
+file alpha/src/helper.tl
+(define (seed) : i64 1)
 end-file
 file beta/typelisp.pkg
 (package (name "beta") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
@@ -177,12 +181,34 @@ step fresh
 exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/fresh"
 exit 0
 sh jq -e -s '.[-1].exit_code == 0 and ([.[] | select(.kind == "artifact" and (.artifact_kind == "static-library" or .artifact_kind == "executable")) | .package] == ["alpha","beta","events-root"]) and all(.[] | select(.kind == "artifact"); .state == "fresh")' "{{dir}}/fresh" >/dev/null
-sh for state in rebuilt fresh; do jq -e -s 'map(select(.kind == "artifact" and .artifact_kind == "static-library")) | length == 2 and all(.[]; .archive_route == "in-process-assembler-exports" and .archive_profile == (if .target == "windows-x86_64" then "ms-coff-lib-v1" else "gnu-ar-v1" end) and (.archive_digest | test("^[0-9]+:-?[0-9]+:-?[0-9]+$")))' "{{dir}}/$state" >/dev/null || exit 1; done
+sh for state in rebuilt fresh; do jq -e -s 'map(select(.kind == "artifact" and .artifact_kind == "static-library")) | length == 2 and all(.[]; (if .target == "windows-x86_64" then ".obj" else ".o" end) as $ext | .archive_route == "in-process-assembler-exports" and .archive_profile == (if .target == "windows-x86_64" then "ms-coff-lib-v1" else "gnu-ar-v1" end) and (.archive_digest | test("^[0-9]+:-?[0-9]+:-?[0-9]+$")) and .archive_members == (if .package == "alpha" then ["000_alpha_src_lib" + $ext,"001_helper" + $ext] else ["000_beta_src_lib" + $ext] end))' "{{dir}}/$state" >/dev/null || exit 1; done
 sh for state in rebuilt fresh; do for package in alpha beta; do inputs=$(jq -er --arg package "$package" 'select(.kind == "artifact" and .package == $package and .artifact_kind == "runtime-inputs").path' "{{dir}}/$state") && digest=$(jq -er --arg package "$package" 'select(.kind == "artifact" and .package == $package and .artifact_kind == "static-library").archive_digest' "{{dir}}/$state") && grep -Fx "runtime-output ${#digest}:$digest" "$inputs" >/dev/null || exit 1; done; done
 step fresh-repeat
 exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/fresh-repeat"
 exit 0
 sh diff -u "{{dir}}/fresh" "{{dir}}/fresh-repeat"
+step reconcile-library-inventory
+sh CCV_inputs=$(jq -er 'select(.kind == "artifact" and .package == "alpha" and .artifact_kind == "runtime-inputs").path' "{{dir}}/fresh")
+sh cp "{{inputs}}" "{{dir}}/canonical-inputs"
+sh sed '/^archive-member /s/001_helper/001_otherx/' "{{dir}}/canonical-inputs" > "{{inputs}}"
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/reconciled"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "artifact" and .artifact_kind == "static-library") | [.package, .state, (.archive_members | length)]] == [["alpha","rebuilt",2],["beta","fresh",1]]' "{{dir}}/reconciled" >/dev/null
+sh cmp "{{inputs}}" "{{dir}}/canonical-inputs"
+step reconcile-library-order
+sh awk '/^archive-member / { if (++n == 1) { first=$0; next } print; print first; next } {print}' "{{dir}}/canonical-inputs" > "{{inputs}}"
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/reconciled"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "artifact" and .artifact_kind == "static-library") | [.package, .state, (.archive_members | length)]] == [["alpha","rebuilt",2],["beta","fresh",1]]' "{{dir}}/reconciled" >/dev/null
+sh cmp "{{inputs}}" "{{dir}}/canonical-inputs"
+step upgrade-library-fingerprint
+sh sed '/^archive-member /d; /^archive-member-count /d' "{{inputs}}" > "{{dir}}/legacy-inputs" && cp "{{dir}}/legacy-inputs" "{{inputs}}"
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/upgraded"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "artifact" and .artifact_kind == "static-library") | [.package, .state, (.archive_members | length)]] == [["alpha","rebuilt",2],["beta","fresh",1]]' "{{dir}}/upgraded" >/dev/null
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/upgraded-fresh"
+exit 0
+sh diff -u "{{dir}}/fresh" "{{dir}}/upgraded-fresh"
 step deleted-library-assembly
 sh CCV_asm=$(jq -er 'select(.kind == "artifact" and .package == "alpha" and .artifact_kind == "assembly").path' "{{dir}}/fresh")
 sh rm "{{asm}}"

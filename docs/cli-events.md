@@ -50,8 +50,10 @@ require a schema version increment.
   Source builds have null package and profile. Kinds include `executable`,
   `static-library`, `assembly`, `object`, `runtime-inputs`, `tli`, `tlci` and
   `debug-symbols` where produced. Static libraries also report `archive_route`,
-  the versioned `archive_profile`, and `archive_digest` from the sidecar's
-  `runtime-output` field. The digest covers the complete archive, including
+  the versioned `archive_profile`, `archive_digest` from the sidecar's
+  `runtime-output` field, and `archive_members` in archive order. Member names
+  include the placeholder for a library with no emitted modules. The digest
+  covers the complete archive, including
   member names, object bytes, and the export index. Private staging files are
   excluded. A rolled-back archive publication emits no artifact records.
   A foreground build terminated by a signal can end before `command-status`.
@@ -121,7 +123,9 @@ require a schema version increment.
   `result` of `hit` or `miss` for the archive freshness decision when it is
   evaluated. `package-runtime-assembly` reports the freshness decision for
   assembly and runtime artifacts after assembly emission. For these two caches,
-  `path` is the runtime artifact path. `typecheck-prefix` reports `hits`,
+  `path` is the runtime artifact path. `prebuilt-stdlib` reports `hit` when
+  the build hydrated prebuilt stdlib and `miss` when it used source stdlib.
+  Its `path` is the build entry source. `typecheck-prefix` reports `hits`,
   `misses`, and `stores` from the prefix snapshot cache at the end of a compile
   batch, including a batch that stopped at a failed entry. Its `path` is the
   batch list. The counters have the same scope as `--prefix-cache-stats`.

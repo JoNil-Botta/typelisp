@@ -20,7 +20,7 @@ Linux and Windows.
 | App | What it is | Workflows |
 | --- | --- | --- |
 | `samplegate` | Subtracts the batch mean from signed sensor readings and clamps values below the mean to zero. | Local C pointer-plus-length provider, package `build` and `run --` at opt levels 0, 1 and 2, SSE2 full gangs and multi-lane masked tails checked against a scalar reference |
-| `csvstat` | Summarizes the columns of a CSV file from a path or stdin. It reports malformed input as `PATH:LINE:COL: error: ...`. | check, fmt, lint, inline tests, doctests, docs site, build, file, stdin and CRLF input, `run --`, bad-input diagnostics and exit codes, no-op rebuild, clean, byte-identical rebuild from clean, edit and rebuild, type-error recovery, paths with spaces |
+| `csvstat` | Summarizes the columns of a CSV file from a path or stdin. It reports malformed input as `PATH:LINE:COL: error: ...`. | check, fmt, lint, inline tests, doctests, docs site, build, file, stdin and CRLF input, `run --`, bad-input diagnostics and exit codes, no-op rebuild, clean, byte-identical rebuild from clean, edit and rebuild, type-error recovery, paths with spaces, build interrupted while holding the package lock before compilation, no process surviving an interrupted `run` |
 | `dimmer` | Converts a sequence of lighting cue digits to 8-bit PWM duty cycles. The app computes the limit at comptime and stores the converted values in a generated vector. The local `levels` static library supplies the scalar conversion. | check, fmt, lint, inline test, package doctest and docs site, build and run from outside the package with a spaced manifest path, empty and boundary input, input diagnostics, no-op build, missing dependency recovery, dependency edit and repair |
 
 ## Running
@@ -57,6 +57,25 @@ replays it. To replay one scenario by hand:
 TYPELISP_BIN=target/dev/typelisp sh scripts/verify-codegen-cases.sh \
     --only csvstat-build-run tests/apps/csvstat.cases
 ```
+
+### Interruption
+
+`csvstat-interrupted-build` and `csvstat-leaked-child` source
+`scripts/app-corpus-interrupt.sh`. It runs a workflow under the process-tree containment of
+`scripts/run-memory-bounded.sh` and lets the 5-second containment timeout
+end the whole tree. The workflow's stdout and stderr go to one pipe, so the
+pipe closes only after every process of the tree has exited. The helper
+fails if the pipe stays open after the wrapper returns. Each scenario first
+checks the helper against a deliberately leaked `sleep`.
+
+The build is interrupted while holding the package lock, before compilation: it
+pauses at a fixed point (`TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-admission`,
+reached in milliseconds), so the timeout always interrupts it there and the
+outcome does not depend on timing. The scenario then requires that the previous
+executable and every other file under `target/` are unchanged, and that a
+following `build` and `run --` print the edited output. For `run --`, a feeder
+writes more than a pipe buffer to the app's stdin and keeps stdin open. Its
+marker shows that the app child was alive and reading when the tree ended.
 
 ### samplegate
 
@@ -145,14 +164,21 @@ Hosted PR verification uses the branch-built compiler.
 
 ### csvstat editor and diagnostics
 
-- `csvstat-editor-quickfix` opens a copy of the app with a misspelled
-  `column-line` call. The case checks the E0201 publication and calls
-  `explain E0201`. Its transcript adapter uses the public-tool corpus framer,
-  verifies the returned edit targets the open file and version, and applies
-  the returned range and text. The saved source must match the original
-  bytes. A fresh LSP session must publish empty diagnostics and pass
-  `tl/check`. CLI `check`, a cold `build`, and the repaired executable's
-  stdin run then verify that the saved edit produces the expected summary.
+- `csvstat-editor-quickfix` drives one LSP session over a copy of the app.
+  It opens the saved source, then a full-text `didChange` misspells a
+  `column-line` call. The case checks the E0201 publication for document
+  version 2 and its quick fix. A second `didChange` sends the repaired text,
+  which must republish empty diagnostics and pass `tl/check` in the same
+  session. The case checks the order of every publication and reply. The
+  repaired file's hierarchical `documentSymbol` outline must list the
+  `Column` struct with its six fields first, then the nine functions and the
+  test in source order, with `column-line` holding its parameter.
+  `prepareRename` on the `column-line` definition must return its name
+  range. The case applies the returned quick fix to the misspelled text and
+  requires the saved source's bytes, then calls `explain E0201` and saves
+  the fix. CLI `check`, a cold `build`, and the repaired executable's stdin
+  run then verify the expected summary. The transcript adapter
+  `scripts/csvstat-editor-transcript.sh` uses the public-tool corpus framer.
 - `csvstat-macro-diagnostic` covers #8477 with a bad operand in an existing
   `cond` arm. It checks the quoted user source, primary operand location and
   macro invocation location, then checks the restored app.
@@ -175,9 +201,10 @@ TYPELISP_BIN=target/bootstrap-fixpoint/stage3 sh scripts/verify-codegen-cases.sh
 Use `stage3.exe` on Windows. Two gaps remain in the editor and diagnostic
 workflows:
 
-- The quick-fix case reopens the saved source in a fresh LSP session. In the
-  original session, `textDocument/didChange` with the repaired source can
-  report E0201 for generated `push-ref!` bindings. [#10388](https://github.com/JoNil-Botta/typelisp/issues/10388)
+- The editor case stops at `prepareRename`. Under a package root,
+  `references` and `rename` return only the declaration, so renaming
+  `column-line` would leave its call unchanged and the build would fail.
+  [#10565](https://github.com/JoNil-Botta/typelisp/issues/10565)
 - The macro diagnostic case checks an operand in a `cond` arm body. An
   integer `cond` predicate fails with E0206, but its primary location is in
   `stdlib/core_macros.tl`. The expansion frame points to the user's `cond`

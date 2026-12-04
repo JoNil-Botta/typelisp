@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/format_arguments_owner.tl	stage2-format-conformance	@corpus	Direct Formatter dependency in the public package case.
+tests/integration/format_debug_owner_alpha.tl	stage2-format-conformance	@corpus	Display and custom Debug dependency in the public package case.

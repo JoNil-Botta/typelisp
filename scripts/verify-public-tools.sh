@@ -83,24 +83,25 @@ cli_transcripts_files() {
                 tests/cli/public-package-tli.cases \
                 tests/cli/public-package-comptime-templates.cases \
                 tests/cli/public-package-opaque-provider.cases \
+                tests/cli/public-config-show.cases \
                 tests/cli/public-cond-diagnostics.cases
             ;;
         3)
             printf '%s\n' \
                 tests/cli/public-emission-diagnostic-codes.cases \
+                tests/cli/public-lint.cases \
+                tests/cli/public-fmt-doc.cases \
                 tests/cli/public-check.cases
             ;;
         4)
             printf '%s\n' \
                 tests/cli/public-resolved-config.cases \
                 tests/cli/public-lint-config.cases \
-                tests/cli/public-config-show.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-loader-import-identity.cases \
-                tests/cli/public-lint.cases \
                 tests/cli/public-tool-diagnostic-codes.cases \
                 tests/cli/public-explain-examples.cases \
                 tests/cli/public-expand.cases \
@@ -115,7 +116,6 @@ cli_transcripts_files() {
                 tests/cli/public-root-read.cases \
                 tests/cli/public-cold-generated-import.cases \
                 tests/cli/public-extra-tli-replay-owner.cases \
-                tests/cli/public-fmt-doc.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \
                 tests/cli/public-parse-budget.cases \

@@ -4,10 +4,11 @@ set -eu
 # verify-linux-shared-object-code-model.sh - gate for the Linux shared-object
 # code model (#8257).
 #
-# Every Linux row of tests/integration/manifest.d/*.manifest, at its default level,
-# is staged like scripts/verify-integration.sh stages it and compiled in
-# parallel `compile --batch` jobs with TYPELISP_BACKEND_CODE_MODEL=shared-object.
-# Pinned raw-thread cases must fail compilation with the admission diagnostic.
+# Default-level Linux rows of tests/integration/manifest.d/*.manifest are
+# compiled with TYPELISP_BACKEND_CODE_MODEL=shared-object. Linkable sources use
+# the integration staging layout and run in parallel `compile --batch` jobs.
+# Pinned raw-thread cases compile from the source tree and must fail with the
+# admission diagnostic.
 # Each accepted object is linked with both `cc -shared` and `ld -shared`,
 # and readelf must show:
 #   - no R_X86_64_TPOFF32 (local-exec TLS) relocation in the object;
@@ -32,9 +33,12 @@ esac
 
 . "$ROOT/scripts/lib-gate.sh"
 gate_compiler
+gate_compiler_absolute
 gate_require_compiler
 . "$ROOT/scripts/lib-integration-deps.sh"
 . "$ROOT/scripts/lib-manifest.sh"
+. "$ROOT/scripts/lib-build-invariance-batch.sh"
+. "$ROOT/scripts/lib-linux-memory-limit.sh"
 BOUNDED_POOL_LABEL=shared-object
 . "$ROOT/scripts/lib-bounded-pool.sh"
 
@@ -46,9 +50,6 @@ case "$SHARED_OBJECT_WORKERS" in
         exit 2
         ;;
 esac
-# Compiler batches dominate wall time and can each reach about 1 GiB. Keep
-# four in flight (4 * 1024 = 4096 <= 4352 MiB gate reservation) and join before
-# starting the separate assemble/link/check pool.
 SHARED_OBJECT_COMPILE_WORKERS=${TYPELISP_SHARED_OBJECT_COMPILE_WORKERS:-4}
 case "$SHARED_OBJECT_COMPILE_WORKERS" in
     1 | 2 | 3 | 4) ;;
@@ -58,38 +59,21 @@ case "$SHARED_OBJECT_COMPILE_WORKERS" in
         ;;
 esac
 
-for tool in cc ld readelf; do
-    if ! command -v "$tool" > /dev/null 2>&1; then
-        echo "shared-object code model gate needs $tool" >&2
-        exit 1
-    fi
-done
+# Each slot compiles and then checks its batch. Limit both phases to the
+# smaller worker setting and admit their maximum concurrent caps together.
+SHARED_OBJECT_POOL_WORKERS=$SHARED_OBJECT_COMPILE_WORKERS
+if [ "$SHARED_OBJECT_WORKERS" -lt "$SHARED_OBJECT_POOL_WORKERS" ]; then
+    SHARED_OBJECT_POOL_WORKERS=$SHARED_OBJECT_WORKERS
+fi
+SHARED_OBJECT_POOL_MIB=5632
+SHARED_OBJECT_HEAVY_MIB=1536
+SHARED_OBJECT_MEDIUM_MIB=1280
+SHARED_OBJECT_LIGHT_MIB=384
 
 WORKDIR="$ROOT/target/shared-object-code-model"
-rm -rf "$WORKDIR"
-mkdir -p "$WORKDIR/cases" "$WORKDIR/generated"
-
-# Generate wide_struct_literal_decls.tl inside WORKDIR so this gate has no
-# ordering dependency on stage2-native-integration-corpus and never mutates the
-# repository working tree.
-GENERATED_WIDE_DECLS="$WORKDIR/generated/wide_struct_literal_decls.tl"
-awk -f "$ROOT/tests/integration/wide_struct_literal_decls.awk" > "$GENERATED_WIDE_DECLS"
-
-# The integration runner records copies in a plan; this gate copies at once.
-stage_plan_copy() {
-    mkdir -p "$(dirname -- "$2")"
-    cp "$1" "$2"
-}
-
-COMBINED_MANIFEST="$WORKDIR/manifest.combined"
-manifest_concat_dir "$ROOT/tests/integration/manifest.d" > "$COMBINED_MANIFEST"
-NORMALIZED="$WORKDIR/manifest.normalized"
-awk -v host=linux -f "$ROOT/scripts/expand-integration-manifest.awk" \
-    "$COMBINED_MANIFEST" > "$NORMALIZED"
-
-EXPECTED_RAW_THREADS="$ROOT/tests/shared-object/raw-thread-cases.expected"
-REJECTED="$WORKDIR/rejected.txt"
-: > "$REJECTED"
+COMPILE_CHUNKS_DIR="$WORKDIR/compile-chunks"
+COMPILE_QUEUE="$WORKDIR/compile.queue"
+PROBES="$WORKDIR/admission"
 thread_diagnostic='error[E0723]: backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads'
 
 expect_thread_diagnostic() {
@@ -107,242 +91,17 @@ expect_thread_diagnostic() {
     [ ! -e "$_output" ] && [ ! -e "$_output.fixups" ] || fail "published rejected output $_output"
 }
 
-BATCH="$WORKDIR/batch.txt"
-NAMES="$WORKDIR/names.txt"
-: > "$BATCH"
-: > "$NAMES"
-while IFS='|' read -r name source _want _stdout _args deps extra _suite || [ -n "$name" ]; do
-    case "$name" in
-        "" | \#*) continue ;;
-    esac
-    # A row run at an explicit level repeats a source the default row covers.
-    case "${extra:-}" in
-        opt-level:*) continue ;;
-    esac
-    stage=0
-    case "${extra:-}" in
-        stage-stdlib | stage-stdlib+*) stage=1 ;;
-    esac
-    case_dir="$WORKDIR/cases/$name"
-    stage_plan_copy "$ROOT/$source" "$case_dir/$name.tl"
-    case "$deps" in
-        "" | -) ;;
-        *)
-            for dep in $deps; do
-                if [ "$dep" = "wide_struct_literal_decls.tl" ]; then
-                    stage_plan_copy "$GENERATED_WIDE_DECLS" "$case_dir/$dep"
-                else
-                    copy_dep "$dep" "$(dirname -- "$ROOT/$source")" "$case_dir" "$stage"
-                fi
-            done
-            ;;
-    esac
-    if grep -Fxq "$name" "$EXPECTED_RAW_THREADS"; then
-        printf '%s\n' "$name" >> "$REJECTED"
-        continue
-    fi
-    printf '%s|%s\n' "$case_dir/$name.tl" "$case_dir/$name.s" >> "$BATCH"
-    printf '%s\n' "$name" >> "$NAMES"
-done < "$NORMALIZED"
-
-LC_ALL=C sort "$REJECTED" > "$REJECTED.sorted"
-cmp "$EXPECTED_RAW_THREADS" "$REJECTED.sorted" || fail "stale shared-object thread expectation"
-
-PROBES="$WORKDIR/admission"
-mkdir -p "$PROBES"
-
-echo "[shared-object] compile $(wc -l < "$NAMES" | tr -d ' ') programs, $(wc -l < "$REJECTED" | tr -d ' ') rejections, and admission probes with the shared-object code model"
-COMPILE_POOL_DIR="$WORKDIR/compile-pool"
-COMPILE_CHUNKS_DIR="$WORKDIR/compile-chunks"
-COMPILE_QUEUE="$WORKDIR/compile.queue"
-mkdir -p "$COMPILE_CHUNKS_DIR"
-: > "$COMPILE_QUEUE"
-
-# Smaller batches leave fewer cases queued behind a long-running batch.
-# Queue heavy batches first (LPT) so lighter rejection and admission probe
-# chunks pack into the tail without idle workers.
-COMPILE_CHUNK_COUNT=32
-awk -v buckets="$COMPILE_CHUNK_COUNT" -v dir="$COMPILE_CHUNKS_DIR" -v queue="$COMPILE_QUEUE" '
-    {
-        bucket = ((NR - 1) % buckets) + 1
-        job = sprintf("batch-%03d", bucket)
-        if (!seen[bucket]++) {
-            order[++n] = job
-        }
-        print >> (dir "/" job ".txt")
-        close(dir "/" job ".txt")
-    }
-    END {
-        for (i = 1; i <= n; i++) {
-            print order[i] "|1" >> queue
-        }
-    }
-' "$BATCH"
-
-# Queue the pinned raw-thread rejections in small chunks.
-awk -v size=4 -v dir="$COMPILE_CHUNKS_DIR" -v queue="$COMPILE_QUEUE" '
-    {
-        job = sprintf("reject-%02d", int((NR - 1) / size) + 1)
-        if (job != last) {
-            if (last != "") close(dir "/" last ".names")
-            print job "|1" >> queue
-            last = job
-        }
-        print > (dir "/" job ".names")
-    }
-' "$REJECTED"
-
-# Exercise CLI routes and reference forms that the linked corpus cannot cover.
-PROBE_DIAG_SPECS="$WORKDIR/probe-diag.specs"
-: > "$PROBE_DIAG_SPECS"
-for level in 0 1 2; do
-    for source in \
-        tests/shared-object/thread-init-tail.tl \
-        tests/shared-object/thread-init-stored.tl \
-        tests/shared-object/thread-init-data.tl \
-        "$WORKDIR/cases/thread_runtime/thread_runtime.tl" \
-        "$WORKDIR/cases/thread_safe_i64/thread_safe_i64.tl"; do
-        out="$PROBES/$(basename "$source" .tl)-$level.s"
-        printf '%s|%s|%s|\n' "$out" "$source" "$level" >> "$PROBE_DIAG_SPECS"
-    done
-    for mode in no-entry pic; do
-        out="$PROBES/library-$mode-$level.s"
-        printf '%s|%s|%s|--%s\n' "$out" "$ROOT/tests/shared-object/thread-init-library.tl" "$level" "$mode" >> "$PROBE_DIAG_SPECS"
-    done
-    _allow_job="probe-allow-$level"
-    printf '%s|%s|%s\n' "$PROBES/thread-unused-$level.s" "tests/shared-object/thread-unused.tl" "$level" > "$COMPILE_CHUNKS_DIR/$_allow_job.spec"
-    printf '%s|%s|%s\n' "$PROBES/thread-shadow-$level.s" "tests/shared-object/thread-shadow.tl" "$level" >> "$COMPILE_CHUNKS_DIR/$_allow_job.spec"
-    printf '%s|1\n' "$_allow_job" >> "$COMPILE_QUEUE"
-done
-awk -v size=4 -v dir="$COMPILE_CHUNKS_DIR" -v queue="$COMPILE_QUEUE" '
-    {
-        job = sprintf("probe-diag-%02d", int((NR - 1) / size) + 1)
-        if (job != last) {
-            if (last != "") close(dir "/" last ".spec")
-            print job "|1" >> queue
-            last = job
-        }
-        print > (dir "/" job ".spec")
-    }
-' "$PROBE_DIAG_SPECS"
-printf 'probe-batch|1\n' >> "$COMPILE_QUEUE"
-
-bounded_pool_run_job() {
-    _job=$1
-    case "$_job" in
-        batch-*)
-            TYPELISP_BACKEND_CODE_MODEL=shared-object "$COMPILER" compile \
-                --batch "$COMPILE_CHUNKS_DIR/$_job.txt" \
-                --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" \
-                > "$COMPILE_CHUNKS_DIR/$_job.stdout" 2> "$COMPILE_CHUNKS_DIR/$_job.stderr"
-            ;;
-        reject-*)
-            while IFS= read -r _rname; do
-                [ -n "$_rname" ] || continue
-                _rdir="$WORKDIR/cases/$_rname"
-                expect_thread_diagnostic "$_rdir/$_rname.s" "$_rdir/$_rname.tl" -o "$_rdir/$_rname.s"
-            done < "$COMPILE_CHUNKS_DIR/$_job.names"
-            ;;
-        probe-diag-*)
-            while IFS='|' read -r _pout _psrc _plevel _pmode; do
-                [ -n "$_pout" ] || continue
-                if [ -n "$_pmode" ]; then
-                    expect_thread_diagnostic "$_pout" "$_psrc" "$_pmode" --opt-level "$_plevel" -o "$_pout"
-                else
-                    expect_thread_diagnostic "$_pout" "$_psrc" --opt-level "$_plevel" -o "$_pout"
-                fi
-            done < "$COMPILE_CHUNKS_DIR/$_job.spec"
-            ;;
-        probe-allow-*)
-            while IFS='|' read -r _pout _psrc _plevel; do
-                [ -n "$_pout" ] || continue
-                TYPELISP_BACKEND_CODE_MODEL=shared-object "$COMPILER" compile "$_psrc" \
-                    --stdlib-root "$ROOT/stdlib" --opt-level "$_plevel" -o "$_pout"
-                cc -c "$_pout" -o "$_pout.o"
-                if readelf -rW "$_pout.o" | awk '$5 == "tl_thread_init" { found = 1 } END { exit !found }'; then
-                    fail "unexpected raw thread relocation in $_pout.o"
-                fi
-            done < "$COMPILE_CHUNKS_DIR/$_job.spec"
-            ;;
-        probe-batch)
-            for _order in before after; do
-                _bout="$PROBES/batch-$_order.s"
-                _good="$ROOT/tests/shared-object/thread-unused.tl|$_bout.good"
-                _bad="$ROOT/tests/shared-object/thread-init-stored.tl|$_bout"
-                if [ "$_order" = before ]; then
-                    printf '%s\n' "$_good" "$_bad" > "$_bout.batch"
-                else
-                    printf '%s\n' "$_bad" "$_good" > "$_bout.batch"
-                fi
-                expect_thread_diagnostic "$_bout" --batch "$_bout.batch"
-                if [ "$_order" = before ]; then
-                    [ -s "$_bout.good" ] || fail "missing successful batch output before rejection"
-                else
-                    [ ! -e "$_bout.good" ] || fail "unexpected output after batch rejection"
-                fi
-            done
-            ;;
-        *)
-            fail "unknown shared-object compile pool job: $_job"
-            ;;
-    esac
-}
-
-bounded_pool_init "$COMPILE_POOL_DIR" "$SHARED_OBJECT_COMPILE_WORKERS" "$COMPILE_QUEUE" || exit 1
-bounded_pool_start "$COMPILE_POOL_DIR" "$SHARED_OBJECT_COMPILE_WORKERS"
-compile_status=0
-bounded_pool_join "$COMPILE_POOL_DIR" || compile_status=$?
-: > "$WORKDIR/compile.stdout"
-: > "$WORKDIR/compile.stderr"
-for chunk_out in "$COMPILE_CHUNKS_DIR"/batch-*.stdout; do
-    [ -f "$chunk_out" ] || continue
-    cat "$chunk_out" >> "$WORKDIR/compile.stdout"
-done
-for chunk_err in "$COMPILE_CHUNKS_DIR"/batch-*.stderr; do
-    [ -f "$chunk_err" ] || continue
-    cat "$chunk_err" >> "$WORKDIR/compile.stderr"
-done
-if [ "$compile_status" -ne 0 ]; then
-    echo "shared-object compile failed" >&2
-    sed 's/^/  /' "$WORKDIR/compile.stderr" | head -40 >&2
-    exit 1
-fi
-echo "[shared-object] $(wc -l < "$REJECTED" | tr -d ' ') programs rejected for reachable raw thread creation"
-
-FAILURES="$WORKDIR/failures.txt"
-: > "$FAILURES"
-
-POOL_DIR="$WORKDIR/pool"
-POOL_CHUNKS_DIR="$WORKDIR/pool-chunks"
-POOL_QUEUE="$WORKDIR/pool.queue"
-mkdir -p "$POOL_CHUNKS_DIR"
-: > "$POOL_QUEUE"
-
-CHUNK_SIZE=24
-awk -v size="$CHUNK_SIZE" -v dir="$POOL_CHUNKS_DIR" -v queue="$POOL_QUEUE" '
-    {
-        job = sprintf("chunk-%03d", int((NR - 1) / size) + 1)
-        if (job != last) {
-            if (last != "") close(dir "/" last ".names")
-            print job "|1" >> queue
-            last = job
-        }
-        print > (dir "/" job ".names")
-    }
-' "$NAMES"
-
 chunk_fail() {
     printf '%s: %s\n' "$2" "$3" >> "$1"
 }
 
-bounded_pool_run_job() {
+check_batch() {
     _job=$1
-    _chunk_names="$POOL_CHUNKS_DIR/$_job.names"
-    _chunk_failures="$POOL_CHUNKS_DIR/$_job.failures"
+    _chunk_failures="$COMPILE_CHUNKS_DIR/$_job.failures"
     : > "$_chunk_failures"
-    while IFS= read -r name; do
-        [ -n "$name" ] || continue
-        dir="$WORKDIR/cases/$name"
+    while IFS='|' read -r _source _assembly; do
+        dir=${_assembly%/*}
+        name=${dir##*/}
         if ! "$COMPILER" assemble "$dir/$name.s" -o "$dir/$name.o" 2> "$dir/assemble.stderr"; then
             chunk_fail "$_chunk_failures" "$name" "assembly failed: $(head -1 "$dir/assemble.stderr")"
             continue
@@ -404,15 +163,283 @@ bounded_pool_run_job() {
             }
         '
         rm -f "$dir/$name.s" "$dir/$name.o" "$dir/cc.so" "$dir/ld.so"
-    done < "$_chunk_names"
+    done < "$COMPILE_CHUNKS_DIR/$_job.txt"
     return 0
 }
 
-bounded_pool_init "$POOL_DIR" "$SHARED_OBJECT_WORKERS" "$POOL_QUEUE" || exit 1
-bounded_pool_start "$POOL_DIR" "$SHARED_OBJECT_WORKERS"
-bounded_pool_join "$POOL_DIR" || exit 1
+run_shared_object_job() {
+    _job=$1
+    case "$_job" in
+        batch-*)
+            TYPELISP_BACKEND_CODE_MODEL=shared-object "$COMPILER" compile \
+                --batch "$COMPILE_CHUNKS_DIR/$_job.txt" \
+                --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" \
+                > "$COMPILE_CHUNKS_DIR/$_job.stdout" 2> "$COMPILE_CHUNKS_DIR/$_job.stderr" || return "$?"
+            check_batch "$_job"
+            ;;
+        reject-*)
+            while IFS='|' read -r _rname _rsrc; do
+                _rout="$PROBES/$_rname.s"
+                expect_thread_diagnostic "$_rout" "$ROOT/$_rsrc" -o "$_rout"
+            done < "$COMPILE_CHUNKS_DIR/$_job.names"
+            ;;
+        probe-diag-*)
+            while IFS='|' read -r _pout _psrc _plevel _pmode; do
+                [ -n "$_pout" ] || continue
+                if [ -n "$_pmode" ]; then
+                    expect_thread_diagnostic "$_pout" "$_psrc" "$_pmode" --opt-level "$_plevel" -o "$_pout"
+                else
+                    expect_thread_diagnostic "$_pout" "$_psrc" --opt-level "$_plevel" -o "$_pout"
+                fi
+            done < "$COMPILE_CHUNKS_DIR/$_job.spec"
+            ;;
+        probe-allow-*)
+            while IFS='|' read -r _pout _psrc _plevel; do
+                [ -n "$_pout" ] || continue
+                TYPELISP_BACKEND_CODE_MODEL=shared-object "$COMPILER" compile "$_psrc" \
+                    --stdlib-root "$ROOT/stdlib" --opt-level "$_plevel" -o "$_pout"
+                cc -c "$_pout" -o "$_pout.o"
+                if readelf -rW "$_pout.o" | awk '$5 == "tl_thread_init" { found = 1 } END { exit !found }'; then
+                    fail "unexpected raw thread relocation in $_pout.o"
+                fi
+            done < "$COMPILE_CHUNKS_DIR/$_job.spec"
+            ;;
+        probe-batch)
+            for _order in before after; do
+                _bout="$PROBES/batch-$_order.s"
+                _good="$ROOT/tests/shared-object/thread-unused.tl|$_bout.good"
+                _bad="$ROOT/tests/shared-object/thread-init-stored.tl|$_bout"
+                if [ "$_order" = before ]; then
+                    printf '%s\n' "$_good" "$_bad" > "$_bout.batch"
+                else
+                    printf '%s\n' "$_bad" "$_good" > "$_bout.batch"
+                fi
+                expect_thread_diagnostic "$_bout" --batch "$_bout.batch"
+                if [ "$_order" = before ]; then
+                    [ -s "$_bout.good" ] || fail "missing successful batch output before rejection"
+                else
+                    [ ! -e "$_bout.good" ] || fail "unexpected output after batch rejection"
+                fi
+            done
+            ;;
+        *)
+            fail "unknown shared-object compile pool job: $_job"
+            ;;
+    esac
+}
 
-for chunk_fail_file in "$POOL_CHUNKS_DIR"/chunk-*.failures; do
+# The pool relaunches just one job inside its kernel-enforced reservation.
+# Keep the worker path above the workdir setup so it never restages the corpus.
+if [ "${1:-}" = --pool-job ]; then
+    run_shared_object_job "$2"
+    exit
+fi
+
+bounded_pool_run_job() {
+    TYPELISP_BIN="$COMPILER" linux_memory_limit_run "$(($2 * 1048576))" \
+        timeout --signal=TERM --kill-after=5s 900 "$ROOT/scripts/verify-linux-shared-object-code-model.sh" --pool-job "$1"
+}
+
+for tool in cc ld readelf; do
+    if ! command -v "$tool" > /dev/null 2>&1; then
+        echo "shared-object code model gate needs $tool" >&2
+        exit 1
+    fi
+done
+
+rm -rf "$WORKDIR"
+mkdir -p "$WORKDIR/cases" "$WORKDIR/generated" "$COMPILE_CHUNKS_DIR" "$PROBES"
+
+# Generate wide_struct_literal_decls.tl inside WORKDIR so this gate has no
+# ordering dependency on stage2-native-integration-corpus and never mutates the
+# repository working tree.
+GENERATED_WIDE_DECLS="$WORKDIR/generated/wide_struct_literal_decls.tl"
+awk -f "$ROOT/tests/integration/wide_struct_literal_decls.awk" > "$GENERATED_WIDE_DECLS"
+
+# The integration runner records copies in a plan; this gate copies at once.
+stage_plan_copy() {
+    mkdir -p "$(dirname -- "$2")"
+    cp "$1" "$2"
+}
+
+COMBINED_MANIFEST="$WORKDIR/manifest.combined"
+manifest_concat_dir "$ROOT/tests/integration/manifest.d" > "$COMBINED_MANIFEST"
+NORMALIZED="$WORKDIR/manifest.normalized"
+awk -v host=linux -f "$ROOT/scripts/expand-integration-manifest.awk" \
+    "$COMBINED_MANIFEST" > "$NORMALIZED"
+
+EXPECTED_RAW_THREADS="$ROOT/tests/shared-object/raw-thread-cases.expected"
+REJECTED="$WORKDIR/rejected.txt"
+ACCEPTED="$WORKDIR/accepted.txt"
+: > "$REJECTED"
+: > "$ACCEPTED"
+awk -F '|' -v rejected="$REJECTED" -v accepted="$ACCEPTED" '
+    FILENAME == ARGV[1] { raw[$1] = 1; next }
+    !$1 || /^#/ || $7 ~ /^opt-level:/ { next }
+    $1 in raw { print $1 "|" $2 > rejected; next }
+    { print > accepted }
+' "$EXPECTED_RAW_THREADS" "$NORMALIZED"
+cut -d '|' -f 1 "$REJECTED" | LC_ALL=C sort > "$REJECTED.sorted"
+cmp "$EXPECTED_RAW_THREADS" "$REJECTED.sorted" || fail "stale shared-object thread expectation"
+
+BATCH="$WORKDIR/batch.txt"
+NAMES="$WORKDIR/names.txt"
+: > "$BATCH"
+: > "$NAMES"
+while IFS='|' read -r name source _want _stdout _args deps extra _suite || [ -n "$name" ]; do
+    stage=0
+    case "${extra:-}" in
+        stage-stdlib | stage-stdlib+*) stage=1 ;;
+    esac
+    case_dir="$WORKDIR/cases/$name"
+    stage_plan_copy "$ROOT/$source" "$case_dir/$name.tl"
+    case "$deps" in
+        "" | -) ;;
+        *)
+            for dep in $deps; do
+                if [ "$dep" = "wide_struct_literal_decls.tl" ]; then
+                    stage_plan_copy "$GENERATED_WIDE_DECLS" "$case_dir/$dep"
+                else
+                    copy_dep "$dep" "$(dirname -- "$ROOT/$source")" "$case_dir" "$stage"
+                fi
+            done
+            ;;
+    esac
+    printf '%s|%s\n' "$case_dir/$name.tl" "$case_dir/$name.s" >> "$BATCH"
+    printf '%s\n' "$name" >> "$NAMES"
+done < "$ACCEPTED"
+
+echo "[shared-object] compile $(wc -l < "$NAMES" | tr -d ' ') programs, $(wc -l < "$REJECTED" | tr -d ' ') rejections, and admission probes with the shared-object code model"
+: > "$COMPILE_QUEUE"
+
+# Use transitive compiler LOC for src/ smokes, with a base cost and staged
+# source LOC for other tests. Spread the heaviest rows across batches first
+# and queue the batches by total estimated work.
+SRC_WEIGHTS="$WORKDIR/src-weights.txt"
+build_invariance_write_src_weights "$ACCEPTED" "$SRC_WEIGHTS" "$ROOT"
+paste -d '|' "$ACCEPTED" "$BATCH" | awk -F '|' -v weights="$SRC_WEIGHTS" '
+    BEGIN {
+        while ((getline < weights) > 0) loc[$1] = $2
+        close(weights)
+    }
+    {
+        source = $(NF-1)
+        if ($2 in loc && loc[$2] > 0) {
+            cost = loc[$2]
+        } else {
+            cost = 2000
+            while ((getline line < source) > 0) cost += 4
+            close(source)
+        }
+        print cost "|" source "|" $NF
+    }
+' | LC_ALL=C sort -t '|' -k1,1nr > "$WORKDIR/weighted-batch.txt"
+
+awk -F '|' -v dir="$COMPILE_CHUNKS_DIR" -v heavy="$SHARED_OBJECT_HEAVY_MIB" \
+    -v medium="$SHARED_OBJECT_MEDIUM_MIB" -v light="$SHARED_OBJECT_LIGHT_MIB" '
+    BEGIN { buckets = 32 }
+    {
+        bucket = 1
+        for (i = 2; i <= buckets; i++) {
+            if (weight[i] < weight[bucket]) bucket = i
+        }
+        job = sprintf("batch-%03d", bucket)
+        print $2 "|" $3 >> (dir "/" job ".txt")
+        close(dir "/" job ".txt")
+        weight[bucket] += $1
+        if ($1 > max_row[bucket]) max_row[bucket] = $1
+    }
+    END {
+        for (i = 1; i <= buckets; i++) {
+            if (weight[i] > 0) {
+                cap = (max_row[i] >= 700000 ? heavy : (max_row[i] >= 100000 ? medium : light))
+                print weight[i] "|" sprintf("batch-%03d", i) "|" cap
+            }
+        }
+    }
+' "$WORKDIR/weighted-batch.txt" | LC_ALL=C sort -t '|' -k1,1nr | cut -d '|' -f 2- >> "$COMPILE_QUEUE"
+
+LC_ALL=C sort "$BATCH" > "$WORKDIR/batch.expected"
+cat "$COMPILE_CHUNKS_DIR"/batch-*.txt | LC_ALL=C sort > "$WORKDIR/batch.planned"
+cmp "$WORKDIR/batch.expected" "$WORKDIR/batch.planned" || fail "shared-object compile plan changed case coverage"
+
+# Queue the pinned raw-thread rejections in small chunks.
+awk -v size=4 -v dir="$COMPILE_CHUNKS_DIR" -v queue="$COMPILE_QUEUE" -v cap="$SHARED_OBJECT_LIGHT_MIB" '
+    {
+        job = sprintf("reject-%02d", int((NR - 1) / size) + 1)
+        if (job != last) {
+            if (last != "") close(dir "/" last ".names")
+            print job "|" cap >> queue
+            last = job
+        }
+        print > (dir "/" job ".names")
+    }
+' "$REJECTED"
+
+# Exercise CLI routes and reference forms that the linked corpus cannot cover.
+PROBE_DIAG_SPECS="$WORKDIR/probe-diag.specs"
+THREAD_RUNTIME_SOURCE=$(awk -F '|' '$1 == "thread_runtime" { print $2 }' "$REJECTED")
+THREAD_SAFE_I64_SOURCE=$(awk -F '|' '$1 == "thread_safe_i64" { print $2 }' "$REJECTED")
+[ -n "$THREAD_RUNTIME_SOURCE" ] && [ -n "$THREAD_SAFE_I64_SOURCE" ] || fail "missing raw-thread probe sources"
+: > "$PROBE_DIAG_SPECS"
+for level in 0 1 2; do
+    for source in \
+        tests/shared-object/thread-init-tail.tl \
+        tests/shared-object/thread-init-stored.tl \
+        tests/shared-object/thread-init-data.tl \
+        "$ROOT/$THREAD_RUNTIME_SOURCE" \
+        "$ROOT/$THREAD_SAFE_I64_SOURCE"; do
+        out="$PROBES/$(basename "$source" .tl)-$level.s"
+        printf '%s|%s|%s|\n' "$out" "$source" "$level" >> "$PROBE_DIAG_SPECS"
+    done
+    for mode in no-entry pic; do
+        out="$PROBES/library-$mode-$level.s"
+        printf '%s|%s|%s|--%s\n' "$out" "$ROOT/tests/shared-object/thread-init-library.tl" "$level" "$mode" >> "$PROBE_DIAG_SPECS"
+    done
+    _allow_job="probe-allow-$level"
+    printf '%s|%s|%s\n' "$PROBES/thread-unused-$level.s" "tests/shared-object/thread-unused.tl" "$level" > "$COMPILE_CHUNKS_DIR/$_allow_job.spec"
+    printf '%s|%s|%s\n' "$PROBES/thread-shadow-$level.s" "tests/shared-object/thread-shadow.tl" "$level" >> "$COMPILE_CHUNKS_DIR/$_allow_job.spec"
+    printf '%s|%s\n' "$_allow_job" "$SHARED_OBJECT_LIGHT_MIB" >> "$COMPILE_QUEUE"
+done
+awk -v size=4 -v dir="$COMPILE_CHUNKS_DIR" -v queue="$COMPILE_QUEUE" -v cap="$SHARED_OBJECT_LIGHT_MIB" '
+    {
+        job = sprintf("probe-diag-%02d", int((NR - 1) / size) + 1)
+        if (job != last) {
+            if (last != "") close(dir "/" last ".spec")
+            print job "|" cap >> queue
+            last = job
+        }
+        print > (dir "/" job ".spec")
+    }
+' "$PROBE_DIAG_SPECS"
+printf 'probe-batch|%s\n' "$SHARED_OBJECT_LIGHT_MIB" >> "$COMPILE_QUEUE"
+
+COMPILE_POOL_DIR="$WORKDIR/compile-pool"
+bounded_pool_init "$COMPILE_POOL_DIR" "$SHARED_OBJECT_POOL_MIB" "$COMPILE_QUEUE" || exit 1
+bounded_pool_start "$COMPILE_POOL_DIR" "$SHARED_OBJECT_POOL_WORKERS"
+compile_status=0
+bounded_pool_join "$COMPILE_POOL_DIR" || compile_status=$?
+: > "$WORKDIR/compile.stdout"
+: > "$WORKDIR/compile.stderr"
+for chunk_out in "$COMPILE_CHUNKS_DIR"/batch-*.stdout; do
+    [ -f "$chunk_out" ] || continue
+    cat "$chunk_out" >> "$WORKDIR/compile.stdout"
+done
+for chunk_err in "$COMPILE_CHUNKS_DIR"/batch-*.stderr; do
+    [ -f "$chunk_err" ] || continue
+    cat "$chunk_err" >> "$WORKDIR/compile.stderr"
+done
+if [ "$compile_status" -ne 0 ]; then
+    echo "shared-object compile/check pool failed" >&2
+    sed 's/^/  /' "$WORKDIR/compile.stderr" | head -40 >&2
+    exit 1
+fi
+echo "[shared-object] $(wc -l < "$REJECTED" | tr -d ' ') programs rejected for reachable raw thread creation"
+
+FAILURES="$WORKDIR/failures.txt"
+: > "$FAILURES"
+
+for chunk_fail_file in "$COMPILE_CHUNKS_DIR"/batch-*.failures; do
     [ -f "$chunk_fail_file" ] || continue
     cat "$chunk_fail_file" >> "$FAILURES"
 done

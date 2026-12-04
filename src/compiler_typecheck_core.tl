@@ -28540,6 +28540,35 @@
         [_ (No)])]
     [_ (No)]))
 
+;; Locate an unlocated `message` about operand `id` at that operand when the
+;; operand is caller syntax a macro spliced into its template (a caller-origin
+;; marker under the operand's Spanned view): the primary is the caller's
+;; operand, and the enclosing expansion keeps the invocation as context.
+;; Any other operand leaves `message` to the node that reports it.
+(define (tc-caller-operand-located-error
+  [ctx : TcContext]
+  [id : i64]
+  [message : String])
+  (:cold) : String
+  (let
+    [expr-bases : i64 (tc-context-expr-bases ctx)]
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases id)]
+    [caller-operand? : bool
+      (match (& expr)
+        [(Spanned inner _)
+          (match (ast.ast-expr-segment-bases-get expr-bases inner)
+            [(MacroExpansion _ _ macro-name-id) (< macro-name-id 0)]
+            [_ false])]
+        [_ false])]
+    (if caller-operand?
+      (match (tc-macro-framed-error-from-root
+        expr-bases
+        expr
+        (string.copy (& message)))
+        [(Some framed) framed]
+        [(No) message])
+      message)))
+
 (defstruct TcDecodedDiagnostic
   (diagnostic cdiag.CompilerDiagnostic)
   (primary-origin-claimed bool))
@@ -48450,11 +48479,17 @@
         (No)
         (Some (tc-nominal-name-id-display cached))))))
 
+(define (tc-unresolved-dotted-name-prefix) : String
+  "typecheck: unknown qualified name ")
+
 (define (tc-unresolved-dotted-name-message [name : String]) : String
   (str_cat.str-cat
-    "typecheck: unknown qualified name "
+    (tc-unresolved-dotted-name-prefix)
     name
     "; import the module or use a visible dotted module alias"))
+
+(define (tc-unresolved-dotted-name-message? [message : (& message str)]) : bool
+  (tc-message-text-prefix? message (tc-unresolved-dotted-name-prefix)))
 
 (define (tc-string-prefix-at?
   [text : (& text str)]
@@ -61062,7 +61097,10 @@
         cond-ty
         ast.AstType.Bool
         "typecheck: if condition must be bool")
-        [(ResultTcUnit.Err message) (TcSelectedResult.Err message next)]
+        [(ResultTcUnit.Err message)
+          (TcSelectedResult.Err
+            (tc-caller-operand-located-error ctx cond-id message)
+            next)]
         [(ResultTcUnit.Ok)
           (match (tc-infer-selected-result-id
             ctx
@@ -63347,6 +63385,15 @@
             inner
             span
             message)])]
+    ;; A call through a qualifier the module does not import is located at
+    ;; the call, wherever the call sits in its body.
+    [(and
+        (match (& inner)
+          [(Call _ _) true]
+          [_ false])
+        (tc-unresolved-dotted-name-message? (& message))
+        (not (tc-encoded-error? message)))
+      (Err (tc-located-error span message))]
     [(and
         (tc-message-text-is?
           (& message)
@@ -120845,7 +120892,10 @@
   [module-id : i64]
   [lookup-name : String]
   [lookup-name-id : i64]
-  [call-expr : ast.AstExpr]) : ResultMacroCallDecl
+  [call-expr : ast.AstExpr]
+  ;; A source call site, not a template's call resolved in its definition
+  ;; module.
+  [use-site? : bool]) : ResultMacroCallDecl
   (if (tc-source-legacy-core-macro-compat? (tc-global-shared-view lookup-name))
     (macro-call-decl-from-name
       ctx
@@ -120878,12 +120928,17 @@
             -1
             call-expr)]
         [(Err message)
-          (Err
-            (box
-              (ctfe_support.ctfe-diagnostic-at-expr
-                (MacroNamespace)
-                (& call-expr)
-                message)))]))))
+          ;; A qualifier this module does not import names no macro here:
+          ;; the call is checked as an ordinary call, which reports the
+          ;; unknown qualified name at the call.
+          (if (and use-site? (tc-unresolved-dotted-name-message? (& message)))
+            (Ok (No))
+            (Err
+              (box
+                (ctfe_support.ctfe-diagnostic-at-expr
+                  (MacroNamespace)
+                  (& call-expr)
+                  message))))]))))
 
 (define (macro-call-decl-from-hygiene-name
   [ctx : TcContext]
@@ -120916,7 +120971,8 @@
         definition-module-id
         lookup-name
         lookup-id
-        call-expr)
+        call-expr
+        false)
       (macro-call-decl-from-name
         ctx
         decls
@@ -121021,7 +121077,8 @@
                 (tc-context-structural-session ctx)
                 name)
               name
-              call-expr))))]
+              call-expr
+              true))))]
     [_ (Ok (No))]))
 
 (define (macro-call-decl-with-context
@@ -131663,7 +131720,17 @@
             "."
             macro-name
             "`"))]
-      [(No) default-message])))
+      ;; A qualifier the module does not import reports the unknown name.
+      [(No)
+        (match (tc-source-type-name-lookup-key
+          ctx
+          (string.copy (& name))
+          name-id)
+          [(Err message)
+            (if (tc-unresolved-dotted-name-message? (& message))
+              message
+              default-message)]
+          [(Ok _) default-message])])))
 
 (define (macro-call-not-macro-diag
   [ctx : TcContext]

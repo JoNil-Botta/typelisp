@@ -21,4 +21,4 @@
     (set! (tuple-ref tp 0).t (Token 3))
     (cleanup-res (tuple-ref tp 0))
     (cleanup-token (tuple-ref tp 1)))
-  cleaned)
+  (- cleaned 1900))

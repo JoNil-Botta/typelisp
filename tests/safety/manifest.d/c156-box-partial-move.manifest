@@ -24,4 +24,4 @@ box_pattern_part_move_hooked_struct_reject|check-fail|tests/safety/box_pattern_p
 boxed_tuple_part_move_hooked_struct_reject|check-fail|tests/safety/boxed_tuple_part_move_hooked_struct_reject.tl|tests/safety/boxed_tuple_part_move_hooked_struct_reject.tl:17:3|error[E0211]: typecheck: cleanup obligation of `bx` is only partly discharged at the end of its let scope
 tuple_part_move_hooked_struct_reject|check-fail|tests/safety/tuple_part_move_hooked_struct_reject.tl|tests/safety/tuple_part_move_hooked_struct_reject.tl:17:3|error[E0211]: typecheck: cleanup obligation of `tp` is only partly discharged at the end of its let scope
 box_param_part_move_hooked_struct_reject|check-fail|tests/safety/box_param_part_move_hooked_struct_reject.tl|tests/safety/box_param_part_move_hooked_struct_reject.tl:17:3|error[E0211]: typecheck: cleanup obligation of `bx` is only partly discharged at the end of its function
-tuple_part_move_hooked_struct_reinit_ok|run-exit|tests/safety/tuple_part_move_hooked_struct_reinit_ok.tl|140|-
+tuple_part_move_hooked_struct_reinit_ok|run-exit|tests/safety/tuple_part_move_hooked_struct_reinit_ok.tl|32|-

@@ -176,9 +176,11 @@
   (Mapped sess.Event)
   (Rejected))
 
+;: The bytes of span `s` in `v` as an owned string.
 (define (text [v : (& bytes)] [s : (& wire.SshSpan)]) : String
   (buf.bytes-to-string (wire.span-bytes v s)))
 
+;: Wrap a channel event for local channel `recipient` as a mapped engine event.
 (define (to-channel [recipient : i64] [event : sess.ChannelEvent]) : Decoded
   (Mapped (sess.Channel (cast recipient : u32) event)))
 
@@ -250,6 +252,7 @@
           [_ (Rejected)])]
       [_ (Rejected)])))
 
+;: Whether the session engine is still running.
 (define (live? [x : (& Exec)]) : bool
   (match (& x.engine)
     [(Live _) true]
@@ -403,6 +406,7 @@
           (feed! (&mut x) (sess.Start))
           (Started x))])))
 
+;: Combined stdout and stderr queue length the engine holds for the caller; zero once it stopped.
 (define (queued [x : (& Exec)]) : i64
   (match (& x.engine)
     [(Live s)

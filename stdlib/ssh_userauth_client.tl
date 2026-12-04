@@ -53,6 +53,7 @@
   (Authenticated)
   (Failed Failure))
 
+;: Whether authentication is still running, succeeded, or stopped on a failure.
 (defenum Phase
   (Running)
   (Done)
@@ -118,9 +119,11 @@
   (Quiet)
   (Report Event (:owned)))
 
+;: Cleanup for a retained buffer: wipe its bytes before release.
 (define (wipe-buffer [b : buf.ByteBuf]) : unit
   (random.wipe! (buf.as-mut-bytes (&mut b))))
 
+;: Wipe the retained bytes and empty the slot.
 (define (wipe! [b : (&mut Scratch)]) : unit
   (random.wipe! (buf.as-mut-bytes (&mut b.data)))
   (set! b.data.len 0))
@@ -149,6 +152,7 @@
     (SignWith (credentials.identity-token (& (array-ref keys r.position))))
     (UnknownIdentity)))
 
+;: Whether two byte views have the same length and contents.
 (define (same-bytes? [a : (& bytes)] [b : (& bytes)]) : bool
   (and
     (= (buf.bytes-length a) (buf.bytes-length b))
@@ -171,6 +175,7 @@
       (policy.Advertised s.ed25519 s.rsa-sha2-512 s.rsa-sha2-256)
       (policy.Unadvertised))))
 
+;: The policy's provider error for a credential provider failure.
 (define (provider-error [why : (& credentials.Failure)]) : policy.ProviderError
   (match why
     [(Unavailable) (policy.Unavailable)]
@@ -184,18 +189,21 @@
     [(InvalidState) (policy.InvalidState)]
     [(Corrupt) (policy.InternalCorrupt)]))
 
+;: The credential signature algorithm for a policy algorithm.
 (define (signature-algorithm [a : (& policy.Algorithm)]) : credentials.SignatureAlgorithm
   (match a
     [(Ed25519) (credentials.Ed25519)]
     [(RsaSha512) (credentials.RsaSha512)]
     [(RsaSha256) (credentials.RsaSha256)]))
 
+;: The policy algorithm for a credential signature algorithm.
 (define (policy-algorithm [a : (& credentials.SignatureAlgorithm)]) : policy.Algorithm
   (match a
     [(Ed25519) (policy.Ed25519)]
     [(RsaSha512) (policy.RsaSha512)]
     [(RsaSha256) (policy.RsaSha256)]))
 
+;: An owned copy of a recorded failure, for repeated terminal reports.
 (define (copy-failure [f : (& Failure)]) : Failure
   (match f
     [(AuthFailed e)
@@ -231,16 +239,19 @@
   (tr.expect-pk-ok! (&mut c.transport) false)
   (Report (Failed (copy-failure (& c.failure)))))
 
+;: Whether authentication has neither succeeded nor stopped.
 (define (running? [c : (& Client)]) : bool
   (match c.phase
     [(Running) true]
     [_ false]))
 
+;: The event repeated once authentication ended: success or the recorded failure.
 (define (terminal-event [c : (& Client)]) : Event
   (match c.phase
     [(Done) (Authenticated)]
     [_ (Failed (copy-failure (& c.failure)))]))
 
+;: Queue one encoded payload on the transport; false if it was not accepted.
 (define (send-payload! [c : (&mut Client)] [payload : (& bytes)]) : bool
   (match (tr.send! (&mut c.transport) payload)
     [(Queued) true]
@@ -251,6 +262,7 @@
   (source buf.ByteBuf)
   (fields auth.PublicKeyFields))
 
+;: The public-key request fields for a policy request.
 (define (request-fields [r : (& policy.Request)]) : Fields
   (let
     [user (string.copy (& r.user))]
@@ -276,6 +288,7 @@
         (wire.SshSpan (+ nu ns) na)
         (wire.SshSpan (+ nu (+ ns na)) nb)))))
 
+;: Send the one ssh-userauth SERVICE_REQUEST.
 (define (send-service-request! [c : (&mut Client)]) : Reply
   (let
     [name (buf.from-string (string.copy (& policy.service-name)))]
@@ -412,6 +425,8 @@
         (policy.awaiting-probe? (& c.machine))))
     reply))
 
+;: Index of a PK_OK algorithm name: 0 ssh-ed25519, 1 rsa-sha2-512,
+;: 2 rsa-sha2-256, or -1 for any other name.
 (define (peer-algorithm [v : (& bytes)] [name : (& wire.SshSpan)]) : i64
   (cond
     [(wire.span-equals? v name "ssh-ed25519") 0]
@@ -419,6 +434,8 @@
     [(wire.span-equals? v name "rsa-sha2-256") 2]
     [else -1]))
 
+;: The policy view of a USERAUTH_FAILURE method list: its length and
+;: whether publickey is offered.
 (define (methods [v : (& bytes)] [list : (& wire.SshNameList)]) : policy.Methods
   (let
     [n (length list.names)]
@@ -429,6 +446,7 @@
         (set! publickey true)))
     (policy.Methods n publickey)))
 
+;: Feed one peer event to the policy and apply its action.
 (define (peer!
   [c : (&mut Client)]
   [event : (policy.PeerEvent input)]
@@ -575,7 +593,6 @@
               (close-reply (apply! (&mut c) action now)))
             (Started c))]))))
 
-;: Drive the transport once and feed its queued packets to the policy.
 ;: With nothing to read or process, let the policy check its deadline so a
 ;: silent peer times out. Only this idle path ticks; each tick costs work.
 (define (tick [c : Client] [now : i64] [r : bool] [w : bool]) : Stepped
@@ -585,6 +602,9 @@
       [(Report e) (Stepped c e)]
       [(Quiet) (Stepped c (Idle r w))])))
 
+;: Drive the transport once and feed its queued packets to the policy.
+;: Exchange steps are passed up for the caller to answer; after authentication
+;: ends every call repeats the terminal event.
 (define (progress [c : Client] [now : i64]) : Stepped
   (unless
     (running? (& c))
@@ -623,6 +643,8 @@
   (PolicyIdentity policy.Identity)
   (Unconvertible))
 
+;: The policy identity for provider identity `id` at snapshot `position`:
+;: its key format, an owned public blob and its algorithm order.
 (define (convert [id : (& src credentials.Identity)] [position : i64]) : Converted
   (let
     [parsed : (& src key.KeyBlob) (credentials.identity-key id)]
@@ -677,6 +699,7 @@
           now)]
       (reply-event (apply! c action now)))))
 
+;: The caller event for an applied action: the report, or Busy if quiet.
 (define (reply-event [r : Reply]) : Event
   (match r
     [(Quiet) (Busy)]

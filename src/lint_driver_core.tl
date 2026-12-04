@@ -35,6 +35,7 @@
 (import (vector.vector ast.AstSourceSpan core) as lint_spans)
 (import cli_option_core as cli_option)
 (import lint_core)
+(import lint_result_core as lint_result)
 (import lint_manual_result)
 (import lint_config_core as lint_config)
 (import config_cli_core as config_cli)
@@ -190,58 +191,22 @@
         (Err "selfhost-lint: cannot combine input paths with --manifest-path")]
       [else (Ok (File input-paths options flags flat-output) baseline-options)])))
 
-;; Convert a finding to the common diagnostic model. The diagnostic code is
-;; deliberately the lint suppression key printed by `lint-allow`.
 (define (selfhost-lint-finding-diagnostic
   [path : String]
   [finding : lint_core.LintFinding]) : cdiag.CompilerDiagnostic
-  (let
-    [fspan : ast.AstSourceSpan finding.span]
-    [rule-id : String finding.rule-id]
-    [suggestion : String
-      (match (& finding.fix)
-        [(LintFixUnavailable reason help)
-          (if (string.eq reason "must-use-handling")
-            (string.copy help)
-            (lint_core.lint-rule-suggestion (string.copy (& rule-id))))]
-        [_ (lint_core.lint-rule-suggestion (string.copy (& rule-id)))])]
-    [coded : cdiag.CompilerDiagnostic
-      (cdiag.compiler-diagnostic-with-code
-        (&
-          (cdiag.compiler-diagnostic-with-level
-            (&
-              (cdiag.compiler-diagnostic-from-ast-span
-                path
-                fspan
-                finding.message))
-            CompilerDiagnosticWarning))
-        rule-id)]
-    [diagnostic : cdiag.CompilerDiagnostic
-      (cdiag.compiler-diagnostic-with-help
-        (& (cdiag.compiler-diagnostic-with-category (& coded) "lint"))
-        suggestion)]
-    (match finding.fix
-      [(LintFixAvailable fix)
-        (cdiag.compiler-diagnostic-with-fix diagnostic (& fix))]
-      [(LintFixUnavailable _ _) diagnostic])))
+  (lint_result.lint-result-finding-diagnostic path (& finding) false))
 
 ;; Rich diagnostics are the human-facing default. `--format flat` preserves the
 ;; historical line-oriented form for scripts and editors that parse it. `source`
 ;; is the file's text, line-indexed once for all of its findings (#7895).
+;; Severity comes from the composed result's policy decision.
 (define (selfhost-lint-report-finding
   [path : String]
   [source : (& cdiag.CompilerDiagnosticSource)]
-  [finding : lint_core.LintFinding]
+  [item : (& lint_result.LintResultFinding)]
   [invocation : (& SelfhostLintInvocation)]) : unit
   (let
-    [level
-      (lint_policy.lint-policy-rule-level
-        (& invocation.policy.decisions)
-        (& finding.rule-id))]
-    [diag (selfhost-lint-finding-diagnostic path finding)]
-    (when
-      (>= (lint_core.lint-level-rank level) 2)
-      (set! diag.level CompilerDiagnosticError))
+    [diag (lint_result.lint-result-diagnostic path item)]
     (cond
       [(events.machine?)
         (cdiag.compiler-diagnostic-emit-indexed! (& diag) "lint" source)]
@@ -252,47 +217,37 @@
         (cli_option.cli-tool-write-report
           (cdiag.compiler-diagnostic-render-indexed-source (& diag) source))])))
 
-;; Print every finding to stdout; returns the number printed.
-;; Findings are stored in discovery order; render backward, newest first, to
-;; keep the established output order.
-(define (selfhost-lint-print-findings-from
-  [path : String]
-  [source : (& source cdiag.CompilerDiagnosticSource)]
-  [items : lint_core.LintFindings]
-  [index : i64]
-  [printed : i64]
+;; Print every composed finding; returns the number printed. Ordinary findings
+;; are stored in discovery order and render backward, newest first, to keep the
+;; established output order; package dead-code renders forward.
+(define (selfhost-lint-report-result
+  [path : (& str)]
+  [source : (& cdiag.CompilerDiagnosticSource)]
+  [result : (& lint_result.LintResult)]
+  [backward : bool]
   [invocation : (& SelfhostLintInvocation)]) : i64
-  (if (< index 0)
-    printed
-    (begin
-      (selfhost-lint-report-finding
-        (owned_view.compiler-owned-shared-view path)
-        source
-        (lint_core.lint-findings-ref items index)
-        invocation)
-      (selfhost-lint-print-findings-from
-        path
-        source
-        items
-        (- index 1)
-        (+ printed 1)
-        invocation))))
+  (for [i (iterator.range 0 result.len)]
+    (selfhost-lint-report-finding
+      (string.copy path)
+      source
+      (&
+        (array-ref
+          result.items
+          (if backward
+            (- (- result.len 1) i)
+            i)))
+      invocation))
+  result.len)
 
 (define (selfhost-lint-print-findings
-  [path : String]
+  [path : (& str)]
   [source : String]
-  [items : lint_core.LintFindings]
+  [result : (& lint_result.LintResult)]
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
     [indexed : cdiag.CompilerDiagnosticSource
       (cdiag.compiler-diagnostic-source-index source)]
-    (selfhost-lint-print-findings-from
-      path
-      (& indexed)
-      (owned_view.compiler-owned-shared-view items)
-      (- (lint_core.lint-findings-count items) 1)
-      0
-      invocation)))
+    (selfhost-lint-report-result path (& indexed) result true invocation)))
 
 (define (selfhost-lint-form-delim? [source : (& source str)] [idx : i64]) : bool
   (let
@@ -3942,71 +3897,55 @@
         source-set.explicit-roots)]
     (Ok (selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0))))
 
-(define (selfhost-lint-package-dead-finding-active?
-  [forbid : bool]
-  [source : (& source str)]
-  [decl : (& SelfhostLintDeadDecl)]) : bool
-  (if (not decl.reportable)
-    false
-    (if decl.root
-      false
-      (or
-        forbid
-        (not
-          (selfhost-lint-suppressed?
-            source
-            (lint_core.lint-dead-code-finding
-              (string.copy (& decl.name))
-              (ast.AstSourceSpan
-                decl.span.start-line
-                decl.span.start-col
-                decl.span.end-line
-                decl.span.end-col))))))))
-
 (define (selfhost-lint-package-dead-print-for-source
   [path : String]
   [source : String]
   [items : SelfhostLintDeadDecls]
   [invocation : (& SelfhostLintInvocation)]
-  [files : (&mut (__tl_dyn-array baseline.File))]) : i64
+  [files : (&mut (__tl_dyn-array baseline.File))]) : lint_result.LintResult
   (let
     [indexed (cdiag.compiler-diagnostic-source-index source)]
     [dead (lint_core.lint-findings-empty)]
-    [forbid (selfhost-lint-forbidden? (& invocation.policy) "dead-code")]
-    [printed : i64 0]
     (for [index (iterator.range 0 items.len)]
       (let
         [decl (selfhost-lint-dead-decls-ref items index)]
         (when
           (and
             (string.eq (& decl.path) (& path))
-            (selfhost-lint-package-dead-finding-active?
-              forbid
-              (& indexed.text)
-              (& decl)))
-          (let
-            [finding (lint_core.lint-dead-code-finding decl.name decl.span)]
-            (when
-              (!= invocation.baseline 0)
-              (set!
-                dead
-                (lint_core.lint-findings-add
-                  (lint_core.clone-lint-finding (& finding))
-                  dead)))
-            (selfhost-lint-report-finding
-              (string.copy (& path))
-              (& indexed)
-              finding
-              invocation)
-            (+= printed 1)))))
-    (when
-      (!= invocation.baseline 0)
-      (baseline.collect-findings!
-        invocation.baseline
-        (&mut (array-ref files 0))
-        (& dead)
-        (& invocation.policy.decisions)))
-    printed))
+            decl.reportable
+            (not decl.root))
+          (set!
+            dead
+            (lint_core.lint-findings-add
+              (lint_core.lint-dead-code-finding decl.name decl.span)
+              dead)))))
+    (let
+      [suppressed (__tl_make-array bool dead.len)]
+      (for [i (iterator.range 0 dead.len)]
+        (set!
+          (array-ref suppressed i)
+          (selfhost-lint-suppressed?
+            (& indexed.text)
+            (lint_core.clone-lint-finding (& (array-ref dead.slots i))))))
+      (let
+        [result
+          (lint_result.lint-result-compose
+            (& dead)
+            (& suppressed)
+            (& invocation.policy))]
+        (selfhost-lint-report-result
+          (& path)
+          (& indexed)
+          (& result)
+          false
+          invocation)
+        (when
+          (!= invocation.baseline 0)
+          (baseline.attach!
+            invocation.baseline
+            (&mut (array-ref files 0))
+            (&mut result)))
+        result))))
 
 ;; Lint a file on disk: print its findings + a summary; return 0 (warn-only), or
 ;; 1 when the file could not be loaded.
@@ -4135,34 +4074,6 @@
       (arena.tl_arena_destroy (ast.ast-node-pool-context-base-arena pools)))
     status))
 
-(define (selfhost-lint-enabled-findings
-  [items : lint_core.LintFindings]
-  [policy : (& lint_policy.LintPolicyResolution)]) : lint_core.LintFindings
-  (let
-    [out (lint_core.lint-findings-empty)]
-    (for [i (iterator.range 0 items.len)]
-      (let
-        [finding (lint_core.lint-findings-ref (& items) i)]
-        (when
-          (lint_policy.lint-policy-rule-enabled? policy (& finding.rule-id))
-          (set! out (lint_core.lint-findings-add finding out)))))
-    out))
-
-(define (selfhost-lint-denied?
-  [items : (& lint_core.LintFindings)]
-  [policy : (& lint_policy.LintPolicyResolution)]) : bool
-  (for [i (iterator.range 0 items.len)]
-    (when
-      (>=
-        (lint_core.lint-level-rank
-          (&
-            (lint_policy.lint-policy-rule-level
-              (& policy.decisions)
-              (& (array-ref items.slots i).rule-id))))
-        2)
-      (return true)))
-  false)
-
 (define (selfhost-lint-file
   [input-path : String]
   [stdlib-roots : lint_svec.Vec]
@@ -4198,46 +4109,40 @@
               0
               (unsafe
                 (cast (ptr->int (__tl_array-data files)) : i64)))]
-          [findings : lint_core.LintFindings
-            (selfhost-lint-enabled-findings
-              (selfhost-lint-program-and-typed-findings-for-baseline
-                (owned_view.compiler-owned-shared-view input-path)
-                (owned_view.compiler-owned-shared-view source)
-                program
-                stdlib-roots
-                (& (FileContext))
-                (selfhost-lint-language-cfgs invocation)
-                (& invocation.policy)
-                file)
+          [result : lint_result.LintResult
+            (lint_result.lint-result-compose
+              (&
+                (selfhost-lint-program-and-typed-findings-for-baseline
+                  (owned_view.compiler-owned-shared-view input-path)
+                  (owned_view.compiler-owned-shared-view source)
+                  program
+                  stdlib-roots
+                  (& (FileContext))
+                  (selfhost-lint-language-cfgs invocation)
+                  (& invocation.policy)
+                  file))
+              (& (lint_result.lint-result-unsuppressed))
               (& invocation.policy))]
-          [deny
-            (and
-              (= invocation.baseline 0)
-              (selfhost-lint-denied? (& findings) (& invocation.policy)))]
+          [deny (and (= invocation.baseline 0) result.denied)]
           (when
             (!= file 0)
-            (baseline.collect-findings!
+            (baseline.attach!
               invocation.baseline
               (&mut (array-ref files 0))
-              (& findings)
-              (& invocation.policy.decisions)))
+              (&mut result)))
           (if (string.eq selfhost-lint-typed-error "")
             (begin
               (selfhost-lint-print-findings
-                input-path
+                (& input-path)
                 source
-                (owned_view.compiler-owned-shared-view findings)
+                (& result)
                 invocation)
               (cli_option.cli-tool-write-report
                 (str_cat.str-cat
                   "lint: "
-                  (string.int->string
-                    (lint_core.lint-findings-count
-                      (owned_view.compiler-owned-shared-view findings)))
+                  (string.int->string result.len)
                   " finding(s)\n"))
-              (selfhost-lint-enforce-exit
-                (or enforcing deny)
-                (lint_core.lint-findings-count findings)))
+              (selfhost-lint-enforce-exit (or enforcing deny) result.len))
             (begin
               (cdiag.compiler-diagnostic-report-tool-error
                 (LintAnalysis)
@@ -4288,64 +4193,50 @@
               0
               (unsafe
                 (cast (ptr->int (__tl_array-data files)) : i64)))]
-          [findings : lint_core.LintFindings
-            (selfhost-lint-enabled-findings
-              (selfhost-lint-program-and-typed-findings-for-baseline
-                (owned_view.compiler-owned-shared-view input-path)
-                (owned_view.compiler-owned-shared-view source)
-                program
-                stdlib-roots
-                context
-                (selfhost-lint-language-cfgs invocation)
-                (& invocation.policy)
-                file)
+          [result : lint_result.LintResult
+            (lint_result.lint-result-compose
+              (&
+                (selfhost-lint-program-and-typed-findings-for-baseline
+                  (owned_view.compiler-owned-shared-view input-path)
+                  (owned_view.compiler-owned-shared-view source)
+                  program
+                  stdlib-roots
+                  context
+                  (selfhost-lint-language-cfgs invocation)
+                  (& invocation.policy)
+                  file))
+              (& (lint_result.lint-result-unsuppressed))
               (& invocation.policy))]
-          [deny
-            (and
-              (= invocation.baseline 0)
-              (selfhost-lint-denied? (& findings) (& invocation.policy)))]
+          [deny (and (= invocation.baseline 0) result.denied)]
           (when
             (!= file 0)
-            (baseline.collect-findings!
+            (baseline.attach!
               invocation.baseline
               (&mut (array-ref files 0))
-              (& findings)
-              (& invocation.policy.decisions)))
+              (&mut result)))
           (if (string.eq selfhost-lint-typed-error "")
             (let
               [ordinary-count : i64
                 (selfhost-lint-print-findings
-                  (owned_view.compiler-owned-shared-view input-path)
-                  (owned_view.compiler-owned-shared-view source)
-                  findings
+                  (& input-path)
+                  (string.copy (& source))
+                  (& result)
                   invocation)]
-              [dead-count : i64
+              [dead : lint_result.LintResult
                 (selfhost-lint-package-dead-print-for-source
                   input-path
                   source
                   dead-decls
                   invocation
                   (&mut files))]
-              [total-count : i64 (+ ordinary-count dead-count)]
+              [total-count : i64 (+ ordinary-count dead.len)]
               (cli_option.cli-tool-write-report
                 (str_cat.str-cat
                   "lint: "
                   (string.int->string total-count)
                   " finding(s)\n"))
               (selfhost-lint-enforce-exit
-                (or
-                  enforcing
-                  deny
-                  (and
-                    (= invocation.baseline 0)
-                    (> dead-count 0)
-                    (>=
-                      (lint_core.lint-level-rank
-                        (&
-                          (lint_policy.lint-policy-rule-level
-                            (& invocation.policy.decisions)
-                            "dead-code")))
-                      2)))
+                (or enforcing deny (and (= invocation.baseline 0) dead.denied))
                 total-count))
             (begin
               (cdiag.compiler-diagnostic-report-tool-error

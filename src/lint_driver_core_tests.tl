@@ -2057,10 +2057,14 @@ end
       [next-count : i64
         (if (and
           (string.eq decl.path path)
-          (lint_driver.selfhost-lint-package-dead-finding-active?
-            false
-            source
-            decl))
+          decl.reportable
+          (not decl.root)
+          (not
+            (lint_driver.selfhost-lint-suppressed?
+              source
+              (lint_core.lint-dead-code-finding
+                (string.copy (& decl.name))
+                decl.span))))
           (+ count 1)
           count)]
       (set! count next-count)))

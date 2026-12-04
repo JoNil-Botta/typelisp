@@ -7,7 +7,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 | Question | Current disposition |
 |---|---|
 | Is the report consistent with this checkout? | The `trusted-boundary-report` gate regenerates it, resolves its marked evidence references, and compares the bytes. |
-| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** The surface policy and proof ledger are absent. |
+| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 23 of 23 distinct observed operations match the surface policy. Unreviewed owners: 198. Blocked proofs: 0. Submitted proofs awaiting substantive review: 0. Other production roots remain unassessed. |
 | Is the language ready for safety stabilization? | **Blocked.** Complete dispositions, resolved findings, substantive witnesses and passing gates for both supported hosts are required. |
 
 | Required input | Coverage in this report |
@@ -41,11 +41,219 @@ The ledger producer resolves calls and declaration identities for its checked ro
 
 ### Source operations
 
-Missing input: `tools/public-language-surface/policy.tsv` (#7069). No source-operation census or disposition is available.
+Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 732. 673 have unassessed safety. 7 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
+
+| Surface ID | Class | Safety | Ordinary source | Evidenced route or target | Risk and obligation | Defining sites |
+|---|---|---|---|---|---|---|
+| `surface:CFunc` | public | conditional | conditional | parse | foreign-call / An indirect call must obey its declared ABI, pointer mode and unsafe effect. | [builtin/ctfe,lsp/type,parser/dispatch,parser/type](../src/compiler_parse_core.tl) |
+| `surface:__tl_array-data` | compiler-private | unsafe | unassessed | parse | borrow-escape / Keep array backing storage live and prevent reallocation or conflicting access. | [parser/dispatch,parser/expression,typechecker/unsafe-context/tc-array-data-type](../src/compiler_parse_core.tl) |
+| `surface:__tl_float_from_bits` | compiler-private | unassessed | reachable | unshadowed-call,foreach:reachable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_float_sqrt` | compiler-private | unassessed | reachable | unshadowed-call,foreach:reachable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_float_to_bits` | compiler-private | unassessed | reachable | unshadowed-call,foreach:reachable | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_string_eq` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_string_length` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_string_ref` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:__tl_string_to_int` | compiler-private | unassessed | reachable | unshadowed-call,foreach:unavailable | - / - | [builtin/ctfe,builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:abort-site-word` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:abort-write-site` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:array-zero` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-write / Provide a live writable range with a representable end. Large ranges must be fresh storage from the immediately preceding allocation. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:atomic-add!` | public | unsafe | conditional | unshadowed-call | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
+| `surface:atomic-cas!` | public | unsafe | conditional | unshadowed-call | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
+| `surface:atomic-fetch-add!` | public | unsafe | conditional | unshadowed-call | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
+| `surface:atomic-i32-add-ptr!` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:atomic-i32-cas-ptr!` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:atomic-i32-fetch-add-ptr!` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:atomic-i32-load-ptr` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:atomic-i32-store-ptr!` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:atomic-i64-add-ptr!` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:atomic-i64-cas-ptr!` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:atomic-i64-fetch-add-ptr!` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:atomic-i64-load-ptr` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:atomic-i64-store-ptr!` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:atomic-load` | public | unsafe | conditional | unshadowed-call | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
+| `surface:atomic-store!` | public | unsafe | conditional | unshadowed-call | atomic-memory / Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
+| `surface:c-fn-check` | public | safe | unassessed | unassessed | - / - | [builtin/fixed,lsp/builtin](../src/compiler_builtin_ids.tl) |
+| `surface:cast` | public | conditional | conditional | parse | function-address / Preserve function lifetime, ABI and calling convention when extracting an address. | [builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:deref` | public | conditional | conditional | parse | field-projection / For a raw receiver, validate the address, lifetime, alignment and access to the projected field. | [lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:div-abort-at` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:int->ptr` | public | unsafe | conditional | parse | pointer-representation / Establish provenance, alignment, address validity and access rights before use. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:mem-copy-fwd` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-copy / Provide readable and writable live byte ranges and account for forward order if they overlap. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:mem-fill8` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-write / Provide aligned live writable storage for all count times eight bytes without address overflow. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:oob-abort-at` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:os-write` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | host-call / Provide a valid descriptor and a readable buffer for the complete byte count. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:panic-abort-at` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:program-argv` | public | unsafe | conditional | unshadowed-call | process-entry / Respect the target process-entry pointer bounds, lifetime, terminator and mutability. | [builtin/ctfe,builtin/unsafe-call,lsp/builtin,typechecker/process-entry](../src/compiler_typecheck_core.tl) |
+| `surface:program-envp` | public | unsafe | conditional | unshadowed-call | process-entry / Respect the target process-entry pointer bounds, lifetime, terminator and mutability. | [builtin/ctfe,builtin/unsafe-call,lsp/builtin,typechecker/process-entry](../src/compiler_typecheck_core.tl) |
+| `surface:ptr->int` | public | unsafe | conditional | parse | pointer-representation / Preserve address provenance and lifetime if the integer is converted back. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:ptr-addr-of` | public | unsafe | conditional | parse | borrow-escape / Keep the addressed place live and enforce its aliasing and mutability constraints. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-ptr-addr-of-expr](../src/compiler_parse_core.tl) |
+| `surface:ptr-arg` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | pointer-representation / Keep the passed pointer valid for its native consumer. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:ptr-cast` | public | unsafe | conditional | parse | pointer-representation / Preserve provenance and establish alignment, mutability and extent for subsequent uses. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:ptr-null` | public | safe | conditional | parse | - / - | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:ptr-null?` | public | safe | conditional | parse | - / - | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:ptr-offset` | public | unsafe | conditional | parse | pointer-arithmetic / Keep the resulting element address within the intended live allocation before use. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-offset](../src/compiler_parse_core.tl) |
+| `surface:ptr-read` | public | unsafe | conditional | parse | memory-read / The pointer must be live, initialized and aligned for the complete pointee. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-read](../src/compiler_parse_core.tl) |
+| `surface:ptr-write!` | public | unsafe | conditional | parse | memory-write / Provide exclusive live writable storage aligned and sized for the pointee. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-write](../src/compiler_parse_core.tl) |
+| `surface:runtime-arena-set` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | arena-lifetime / Install a valid live arena and restore the previous thread-local arena before retirement. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:runtime-copy-bytes!` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-copy / Provide live readable source and writable destination for the byte count and obey the memcpy overlap contract. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:runtime-test-suite-begin-with-output!` | stdlib | unsafe | conditional | linux-x86_64,windows-x86_64 | memory-write / Pass zero to retain stderr output or provide a live writable mapping of the stated nonnegative byte capacity. Keep the mapping writable until the harness seals the buffer. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:runtime-windows-write-file` | stdlib | unsafe | unassessed | windows-x86_64 | host-call / Supply a valid Windows handle, readable buffer, writable count and the required ABI. | [stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:set!` | public | conditional | conditional | parse | field-projection / For a raw field store, ensure the projected field is live, writable and correctly aligned. | [builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression](../src/compiler_parse_core.tl) |
+| `surface:shift-abort-at` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | runtime-diagnostic / Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable. | [stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:str-view` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | borrow-escape / Keep the backing text live and select an in-bounds byte range for the view. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:string-concat` | transitional | conditional | unassessed | linux-x86_64,windows-x86_64 | memory-read / For the raw runtime route, each byte range must be live and initialized and all lengths and sums representable. | [builtin/ctfe,builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:string-concat3` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-read / For the raw runtime route, each byte range must be live and initialized and all lengths and sums representable. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:string-concat4` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-read / For the raw runtime route, each byte range must be live and initialized and all lengths and sums representable. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:string-concat5` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-read / For the raw runtime route, each byte range must be live and initialized and all lengths and sums representable. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:string-data` | public | unsafe | conditional | parse | borrow-escape / Keep the string backing storage live for every access through the returned pointer. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-string-data-type](../src/compiler_parse_core.tl) |
+| `surface:string-from-bytes` | public | unsafe | conditional | parse | memory-read / Provide a live initialized buffer covering the supplied byte length. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-string-from-bytes-type](../src/compiler_parse_core.tl) |
+| `surface:substring` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-read / The source must remain initialized and readable for the full selected byte range. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
+| `surface:syscall` | public | unsafe | conditional | unshadowed-call | host-call / Observe the target syscall ABI and uphold each kernel argument and buffer contract. | [builtin/ctfe,builtin/unsafe-call,lsp/builtin,typechecker/process-entry,typechecker/unsafe-context/tc-builtin-start,typechecker/unsafe-context/tc-syscall-type](../src/compiler_typecheck_core.tl) |
+| `surface:tls-current-arena-set!` | public | unsafe | conditional | unshadowed-call | arena-lifetime / Install a valid live arena and restore the previous thread-local arena before retirement. | [builtin/fixed,builtin/unsafe-call,typechecker/unsafe-context/tc-builtin-start](../src/compiler_typecheck_core.tl) |
+| `surface:volatile-load` | public | unsafe | conditional | unshadowed-call | volatile-memory / Provide live aligned storage with appropriate access rights. Volatile access supplies no synchronization. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
+| `surface:volatile-store!` | public | unsafe | conditional | unshadowed-call | volatile-memory / Provide live aligned storage with appropriate access rights. Volatile access supplies no synchronization. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
+
 
 ### Safe wrappers and unsafe declarations
 
-Missing input: `tools/stdlib-safety-audit/ledger.tsv` (#7463). No wrapper disposition or owner-bound family evidence is available.
+The [ledger](../tools/stdlib-safety-audit/ledger.tsv) covers the import closure of [its roots](../tools/stdlib-safety-audit/roots.tl). Other production roots remain unassessed. Its `decl` and `coverage` records identify individual owners, including generated specializations.
+
+Disposition coverage in this import closure is incomplete. Unreviewed owners: 198. Blocked proofs: 0. Submitted proofs: 0. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
+
+Distinct unresolved call sites (owner and site): 67. Owners with unresolved sites: 19. Owners with blocked call closures: 19. Counts combine identical records across graph profiles.
+
+Distinct observed operations without a matching surface ID: 0.
+
+| Configuration | Host | Configuration flags | Graph profile |
+|---|---|---|---|
+| linux-0 | linux | none | linux-0 |
+| linux-1 | linux | compiler-backtrace | linux-0 |
+| linux-2 | linux | compile-profile | linux-0 |
+| linux-3 | linux | compiler-backtrace compile-profile | linux-0 |
+| linux-4 | linux | stage0-seed-bootstrap | linux-0 |
+| linux-5 | linux | compiler-backtrace stage0-seed-bootstrap | linux-0 |
+| linux-6 | linux | compile-profile stage0-seed-bootstrap | linux-0 |
+| linux-7 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap | linux-0 |
+| linux-8 | linux | compiler-build-identity | linux-0 |
+| linux-9 | linux | compiler-backtrace compiler-build-identity | linux-0 |
+| linux-10 | linux | compile-profile compiler-build-identity | linux-0 |
+| linux-11 | linux | compiler-backtrace compile-profile compiler-build-identity | linux-0 |
+| linux-12 | linux | stage0-seed-bootstrap compiler-build-identity | linux-0 |
+| linux-13 | linux | compiler-backtrace stage0-seed-bootstrap compiler-build-identity | linux-0 |
+| linux-14 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity | linux-0 |
+| linux-15 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity | linux-0 |
+| linux-16 | linux | embedded-stdlib-tlci | linux-0 |
+| linux-17 | linux | compiler-backtrace embedded-stdlib-tlci | linux-0 |
+| linux-18 | linux | compile-profile embedded-stdlib-tlci | linux-0 |
+| linux-19 | linux | compiler-backtrace compile-profile embedded-stdlib-tlci | linux-0 |
+| linux-20 | linux | stage0-seed-bootstrap embedded-stdlib-tlci | linux-0 |
+| linux-21 | linux | compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci | linux-0 |
+| linux-22 | linux | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | linux-0 |
+| linux-23 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | linux-0 |
+| linux-24 | linux | compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| linux-25 | linux | compiler-backtrace compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| linux-26 | linux | compile-profile compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| linux-27 | linux | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| linux-28 | linux | stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| linux-29 | linux | compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| linux-30 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| linux-31 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| linux-32 | linux | compiler-arena-debug | linux-0 |
+| linux-33 | linux | compiler-backtrace compiler-arena-debug | linux-0 |
+| linux-34 | linux | compile-profile compiler-arena-debug | linux-0 |
+| linux-35 | linux | compiler-backtrace compile-profile compiler-arena-debug | linux-0 |
+| linux-36 | linux | stage0-seed-bootstrap compiler-arena-debug | linux-0 |
+| linux-37 | linux | compiler-backtrace stage0-seed-bootstrap compiler-arena-debug | linux-0 |
+| linux-38 | linux | compile-profile stage0-seed-bootstrap compiler-arena-debug | linux-0 |
+| linux-39 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug | linux-0 |
+| linux-40 | linux | compiler-build-identity compiler-arena-debug | linux-0 |
+| linux-41 | linux | compiler-backtrace compiler-build-identity compiler-arena-debug | linux-0 |
+| linux-42 | linux | compile-profile compiler-build-identity compiler-arena-debug | linux-0 |
+| linux-43 | linux | compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug | linux-0 |
+| linux-44 | linux | stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-0 |
+| linux-45 | linux | compiler-backtrace stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-0 |
+| linux-46 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-0 |
+| linux-47 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-0 |
+| linux-48 | linux | embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-49 | linux | compiler-backtrace embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-50 | linux | compile-profile embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-51 | linux | compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-52 | linux | stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-53 | linux | compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-54 | linux | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-55 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-56 | linux | compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-57 | linux | compiler-backtrace compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-58 | linux | compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-59 | linux | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-60 | linux | stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-61 | linux | compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-62 | linux | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| linux-63 | linux | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-0 | windows | none | linux-0 |
+| windows-1 | windows | compiler-backtrace | linux-0 |
+| windows-2 | windows | compile-profile | linux-0 |
+| windows-3 | windows | compiler-backtrace compile-profile | linux-0 |
+| windows-4 | windows | stage0-seed-bootstrap | linux-0 |
+| windows-5 | windows | compiler-backtrace stage0-seed-bootstrap | linux-0 |
+| windows-6 | windows | compile-profile stage0-seed-bootstrap | linux-0 |
+| windows-7 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap | linux-0 |
+| windows-8 | windows | compiler-build-identity | linux-0 |
+| windows-9 | windows | compiler-backtrace compiler-build-identity | linux-0 |
+| windows-10 | windows | compile-profile compiler-build-identity | linux-0 |
+| windows-11 | windows | compiler-backtrace compile-profile compiler-build-identity | linux-0 |
+| windows-12 | windows | stage0-seed-bootstrap compiler-build-identity | linux-0 |
+| windows-13 | windows | compiler-backtrace stage0-seed-bootstrap compiler-build-identity | linux-0 |
+| windows-14 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity | linux-0 |
+| windows-15 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity | linux-0 |
+| windows-16 | windows | embedded-stdlib-tlci | linux-0 |
+| windows-17 | windows | compiler-backtrace embedded-stdlib-tlci | linux-0 |
+| windows-18 | windows | compile-profile embedded-stdlib-tlci | linux-0 |
+| windows-19 | windows | compiler-backtrace compile-profile embedded-stdlib-tlci | linux-0 |
+| windows-20 | windows | stage0-seed-bootstrap embedded-stdlib-tlci | linux-0 |
+| windows-21 | windows | compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci | linux-0 |
+| windows-22 | windows | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | linux-0 |
+| windows-23 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci | linux-0 |
+| windows-24 | windows | compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| windows-25 | windows | compiler-backtrace compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| windows-26 | windows | compile-profile compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| windows-27 | windows | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| windows-28 | windows | stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| windows-29 | windows | compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| windows-30 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| windows-31 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci | linux-0 |
+| windows-32 | windows | compiler-arena-debug | linux-0 |
+| windows-33 | windows | compiler-backtrace compiler-arena-debug | linux-0 |
+| windows-34 | windows | compile-profile compiler-arena-debug | linux-0 |
+| windows-35 | windows | compiler-backtrace compile-profile compiler-arena-debug | linux-0 |
+| windows-36 | windows | stage0-seed-bootstrap compiler-arena-debug | linux-0 |
+| windows-37 | windows | compiler-backtrace stage0-seed-bootstrap compiler-arena-debug | linux-0 |
+| windows-38 | windows | compile-profile stage0-seed-bootstrap compiler-arena-debug | linux-0 |
+| windows-39 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug | linux-0 |
+| windows-40 | windows | compiler-build-identity compiler-arena-debug | linux-0 |
+| windows-41 | windows | compiler-backtrace compiler-build-identity compiler-arena-debug | linux-0 |
+| windows-42 | windows | compile-profile compiler-build-identity compiler-arena-debug | linux-0 |
+| windows-43 | windows | compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug | linux-0 |
+| windows-44 | windows | stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-0 |
+| windows-45 | windows | compiler-backtrace stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-0 |
+| windows-46 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-0 |
+| windows-47 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug | linux-0 |
+| windows-48 | windows | embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-49 | windows | compiler-backtrace embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-50 | windows | compile-profile embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-51 | windows | compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-52 | windows | stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-53 | windows | compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-54 | windows | compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-55 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-56 | windows | compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-57 | windows | compiler-backtrace compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-58 | windows | compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-59 | windows | compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-60 | windows | stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-61 | windows | compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-62 | windows | compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+| windows-63 | windows | compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug | linux-0 |
+
 
 ## Native compile-time images
 

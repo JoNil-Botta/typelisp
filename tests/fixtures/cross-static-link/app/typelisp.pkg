@@ -1,0 +1,5 @@
+(package
+  (name "cross_app")
+  (version "1")
+  (kind bin)
+  (dependencies (producer "../dep")))

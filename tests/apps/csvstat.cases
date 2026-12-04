@@ -185,35 +185,40 @@ stdout match ^Fresh .*csvstat
 exec "{{dir}}/csvstat/target/dev/csvstat{{exe}}" data/scores.csv
 same "{{stdout}}" "{{dir}}/csvstat/expected/scores.stdout"
 
-# Apply and save the editor's spelling fix, then check it in a fresh session.
+# One editor session: break a call, apply its quick fix, then check, outline
+# and prepare a rename of the repaired file before building the saved fix.
 case csvstat-editor-quickfix
 sh cp -R "{{root}}/tests/apps/csvstat" "{{dir}}/csvstat"
 sh rm -rf "{{dir}}/csvstat/target"
 cwd csvstat
 step edit
-sh sed 's/(column-line (\& column))/(colmun-line (\& column))/' "{{root}}/tests/apps/csvstat/src/main.tl" > "{{dir}}/csvstat/src/main.tl"
-sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" fix "{{dir}}" "{{native-dir}}"
-step diagnostic-and-quickfix
-run lsp < "{{dir}}/fix.in"
+sh sed 's/(column-line (\& column))/(colmun-line (\& column))/' "{{root}}/tests/apps/csvstat/src/main.tl" > "{{dir}}/main.tl.broken"
+sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" session "{{dir}}" "{{native-dir}}"
+step session
+run lsp < "{{dir}}/session.in"
 stderr empty
-stdout count = 1 "method":"textDocument/publishDiagnostics".*/csvstat/src/main\.tl","diagnostics":\[\{"range":\{"start":\{"line":174,"character":43\},"end":\{"line":174,"character":44\}\}.*"code":"E0201".*"data":\{"version":1,"kind":"compiler","index":0\}.*"message":"typecheck: unbound name colmun-line"
+stdout count = 3 "method":"textDocument/publishDiagnostics"
+stdout count = 1 "method":"textDocument/publishDiagnostics".*/csvstat/src/main\.tl","diagnostics":\[\{"range":\{"start":\{"line":174,"character":43\},"end":\{"line":174,"character":44\}\}.*"code":"E0201".*"data":\{"version":2,"kind":"compiler","index":0\}.*"message":"typecheck: unbound name colmun-line"
+stdout count = 2 "method":"textDocument/publishDiagnostics".*/csvstat/src/main\.tl","diagnostics":\[\]
 stdout match ^\{"jsonrpc":"2\.0","id":2,"result":\[\{"title":"Replace misspelled name","kind":"quickfix"
-sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" apply "{{dir}}" "{{native-dir}}" "{{stdout}}"
+stdout match ^\{"jsonrpc":"2\.0","id":3,"result":\{"success":true
+stdout match ^\{"jsonrpc":"2\.0","id":4,"result":\[\{"name":"Column","kind":23,.*\},\{"name":"usage","kind":12,.*\},\{"name":"read-stdin-all","kind":12,.*\},\{"name":"report-error","kind":12,.*\},\{"name":"new-columns","kind":12,.*\},\{"name":"add-cell","kind":12,.*\},\{"name":"column-line","kind":12,.*\},\{"name":"summarize","kind":12,.*\},\{"name":"run","kind":12,.*\},\{"name":"main","kind":12,.*\},\{"name":"column-equality","kind":12,.*\]\}\]\}
+stdout contains "id":4,"result":[{"name":"Column","kind":23,"range":{"start":{"line":20,"character":0},"end":{"line":26,"character":12}},"selectionRange":{"start":{"line":20,"character":11},"end":{"line":20,"character":17}},"children":[{"name":"name","kind":8,"range":{"start":{"line":21,"character":2},"end":{"line":21,"character":15}},"selectionRange":{"start":{"line":21,"character":3},"end":{"line":21,"character":7}}},{"name":"numeric","kind":8,"range":{"start":{"line":22,"character":2},"end":{"line":22,"character":16}},"selectionRange":{"start":{"line":22,"character":3},"end":{"line":22,"character":10}}},{"name":"filled","kind":8,"range":{"start":{"line":23,"character":2},"end":{"line":23,"character":14}},"selectionRange":{"start":{"line":23,"character":3},"end":{"line":23,"character":9}}},{"name":"sum","kind":8,"range":{"start":{"line":24,"character":2},"end":{"line":24,"character":11}},"selectionRange":{"start":{"line":24,"character":3},"end":{"line":24,"character":6}}},{"name":"min","kind":8,"range":{"start":{"line":25,"character":2},"end":{"line":25,"character":11}},"selectionRange":{"start":{"line":25,"character":3},"end":{"line":25,"character":6}}},{"name":"max","kind":8,"range":{"start":{"line":26,"character":2},"end":{"line":26,"character":11}},"selectionRange":{"start":{"line":26,"character":3},"end":{"line":26,"character":6}}}]},{"name":"usage","kind":12,
+stdout contains },{"name":"column-line","kind":12,"range":{"start":{"line":103,"character":0},"end":{"line":120,"character":13}},"selectionRange":{"start":{"line":103,"character":9},"end":{"line":103,"character":20}},"children":[{"name":"column","kind":13,"range":{"start":{"line":103,"character":21},"end":{"line":103,"character":49}},"selectionRange":{"start":{"line":103,"character":22},"end":{"line":103,"character":28}}}]},{"name":"summarize","kind":12,
+stdout match ^\{"jsonrpc":"2\.0","id":5,"result":\{"range":\{"start":\{"line":103,"character":9\},"end":\{"line":103,"character":20\}\},"placeholder":"column-line"\}\}
+sh cp "{{stdout}}" "{{dir}}/session.out"
+test "$(sh "{{root}}/scripts/csvstat-editor-transcript.sh" outline "{{dir}}" "{{native-dir}}" "{{dir}}/session.out")" = "Column usage read-stdin-all report-error new-columns add-cell column-line summarize run main column-equality"
+test "$(sh "{{root}}/scripts/csvstat-editor-transcript.sh" events "{{dir}}" "{{native-dir}}" "{{dir}}/session.out")" = "reply 1 publish none publish E0201 reply 2 publish none reply 3 reply 4 reply 5 reply 6"
+step quickfix-applied
+sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" apply "{{dir}}" "{{native-dir}}" "{{dir}}/session.out"
 same "{{dir}}/main.tl.fixed" "{{root}}/tests/apps/csvstat/src/main.tl"
 step explain
 run explain E0201
 stderr empty
 stdout contains E0201: unbound name
 stdout contains correct its spelling
-step save-and-reopen
+step save
 sh cp "{{dir}}/main.tl.fixed" "{{dir}}/csvstat/src/main.tl"
-sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" recheck "{{dir}}" "{{native-dir}}"
-run lsp < "{{dir}}/recheck.in"
-stderr empty
-stdout count = 1 "method":"textDocument/publishDiagnostics"
-stdout match "method":"textDocument/publishDiagnostics".*/csvstat/src/main\.tl","diagnostics":\[\]
-stdout match ^\{"jsonrpc":"2\.0","id":2,"result":\{"success":true
-step check-saved-source
 run check
 stderr empty
 stdout contains Type checking passed!
@@ -286,3 +291,63 @@ cwd my apps/csv stat
 exec "{{dir}}/my apps/csv stat/target/dev/csvstat{{exe}}" "data/no such file.csv"
 exit 2
 stderr match ^csvstat: cannot read data/no such file\.csv:
+
+# Interrupted build: the compiler pauses at its after-admission test point
+# (it writes <release>.ready and holds while the release file exists) and the
+# process-tree containment's timeout ends it there. The previous executable and
+# every other output stay byte-identical, and the next build and run recover.
+case csvstat-interrupted-build
+sh cp -R "{{root}}/tests/apps/csvstat" "{{dir}}/csvstat"
+sh rm -rf "{{dir}}/csvstat/target"
+cwd csvstat
+sh . "{{root}}/scripts/app-corpus-interrupt.sh"
+step leak-self-check
+sh app_tree_self_check "{{dir}}"
+step first-build
+run build
+stdout match ^Built .*csvstat
+sh cp "{{dir}}/csvstat/target/dev/csvstat{{exe}}" "{{dir}}/good{{exe}}"
+sh find "{{dir}}/csvstat/target" -type f -exec cksum {} + | LC_ALL=C sort > "{{dir}}/target.before"
+step edit
+sh sed 's/"rows\\t"/"records\\t"/' "{{dir}}/csvstat/src/main.tl" > "{{dir}}/main.tl.edited"
+sh cp "{{dir}}/main.tl.edited" "{{dir}}/csvstat/src/main.tl"
+sh sed 's/^rows	/records	/' "{{dir}}/csvstat/expected/scores.stdout" > "{{dir}}/edited.stdout"
+test -n "$(grep '^records	4$' "{{dir}}/edited.stdout")"
+step interrupt
+sh : > "{{dir}}/release" && CCV_release=$(cc_native_path "{{dir}}/release")
+sh app_interrupt_contained "{{root}}" "{{dir}}/csvstat" "{{dir}}/interrupted" 5 -- env TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-admission TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" "{{compiler}}" build
+test -f "{{dir}}/release.ready"
+sh rm "{{dir}}/release"
+sh find "{{dir}}/csvstat/target" -type f -exec cksum {} + | LC_ALL=C sort > "{{dir}}/target.after"
+same "{{dir}}/target.before" "{{dir}}/target.after"
+same "{{dir}}/good{{exe}}" "{{dir}}/csvstat/target/dev/csvstat{{exe}}"
+step recover
+run build
+stdout match ^Built .*csvstat
+not-match ^Fresh .*csvstat
+run run -- data/scores.csv
+stderr empty
+same "{{stdout}}" "{{dir}}/edited.stdout"
+
+# Leaked child: `run` starts the app as a child process. A feeder writes more
+# than any pipe buffer to its stdin, marks that the app consumed it, then keeps
+# stdin open, so the app is alive and blocked when the containment's timeout
+# ends the tree. No process of that tree may survive.
+case csvstat-leaked-child
+sh cp -R "{{root}}/tests/apps/csvstat" "{{dir}}/csvstat"
+sh rm -rf "{{dir}}/csvstat/target"
+cwd csvstat
+sh . "{{root}}/scripts/app-corpus-interrupt.sh"
+step leak-self-check
+sh app_tree_self_check "{{dir}}"
+step build
+run build
+stdout match ^Built .*csvstat
+step interrupt-run
+sh awk 'BEGIN { print "name,score"; for (i = 0; i < 6000; i++) printf "reading-%08d-%032d,%d\n", i, i, i }' > "{{dir}}/big.csv"
+sh app_interrupt_contained "{{root}}" "{{dir}}/csvstat" "{{dir}}/interrupted" 5 -- sh -c '{ cat "$1" && : > "$2"; exec sleep 60; } | "$3" run -- -' sh "{{dir}}/big.csv" "{{dir}}/consumed" "{{compiler}}"
+test -f "{{dir}}/consumed"
+step recover
+run run -- data/scores.csv
+stderr empty
+same "{{stdout}}" "{{dir}}/csvstat/expected/scores.stdout"

@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-cross-static-link.sh	stage2-cross-static-link	-	Shared no-toolchain cross-build and artifact verification.
+tests/fixtures/cross-static-link/*	stage2-cross-static-link	@corpus	Standalone source and archive dependency graph used by both cross-builds.

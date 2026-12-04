@@ -15,10 +15,12 @@ csvstat-bad-input	csvstat	all	malformed/truncated/missing input,usage exit codes
 csvstat-rebuild-clean	csvstat	all	no-op rebuild (Fresh),clean,rebuild from clean is byte-identical	stage2-public-tool-cli-transcripts-2
 csvstat-edit-rebuild	csvstat	all	source edit,rebuild,changed output	stage2-public-tool-cli-transcripts-2
 csvstat-type-error-recovery	csvstat	all	type error in check/build/run,no stale run,recovery	stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3
-csvstat-editor-quickfix	csvstat	all	edit,LSP diagnostic and applied quick fix,explain,recheck,save,build and run	stage2-public-tool-corpora,stage2-public-tool-cli-transcripts-3
+csvstat-editor-quickfix	csvstat	all	same-session LSP edit,E0201 publication,applied quick fix,empty republication,tl/check,hierarchical outline,prepareRename,explain,save,check,build and run	stage2-public-tool-corpora,stage2-public-tool-cli-transcripts-3
 csvstat-macro-diagnostic	csvstat	all	cond operand span and expansion frame,check recovery	stage2-public-tool-cli-transcripts-2
 csvstat-backtrace	csvstat	all	run --backtrace,fatal exit and app source frame,recovery	stage2-native-integration-corpus,stage2-cli-build-run-and-chooser-smoke
 csvstat-spaced-paths	csvstat	all	project and input paths with spaces,--manifest-path	stage2-cli-build-run-and-chooser-smoke
+csvstat-interrupted-build	csvstat	all	source edit,build interrupted while holding the package lock before compilation by process-tree containment,no survivor,previous executable and outputs unchanged,rebuild and run	stage2-cli-build-run-and-chooser-smoke,stage2-app-workflow-corpus
+csvstat-leaked-child	csvstat	all	run -- with the app child blocked on stdin,process-tree containment,no surviving descendant,run again	stage2-cli-build-run-and-chooser-smoke,stage2-app-workflow-corpus
 dimmer-public-tools	dimmer	all	check,fmt --check,lint --check,inline test,package doctest,doc site	stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-3
 dimmer-manifest-and-input	dimmer	all	staticlib and executable build,--manifest-path with spaces,run --,empty/boundary/invalid input and usage	stage2-cli-build-run-and-chooser-smoke,stage2-public-tool-cli-transcripts-2
 dimmer-dependency-recovery	dimmer	all	no-op build,missing dependency and dependency type error in check/build/run,no stale run,restore and repair,library edit and rebuild	stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3

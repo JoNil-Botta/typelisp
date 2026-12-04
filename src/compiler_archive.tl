@@ -1,6 +1,8 @@
 ;; The owned GNU and Microsoft archive profiles share one layout pass.
 (import compiler_backend_state as target)
 (import compiler_object_archive as object)
+(import stdlib.vector)
+(import (vector.vector String) as cli_svec)
 (import linker_archive_core as core)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_output as output)
@@ -1237,9 +1239,13 @@
       [(= (string.string-ref bytes at) '0') at]
       [else -1])))
 
-(define (decode-directory
-  [directory : (core.ArchiveDirectory input)]
-  [windows? : bool]) : (DecodeResult input)
+(defenum MemberResult
+  (Ok (__tl_dyn-array ar.ArMember) ar.ArCheck i64)
+  (Err ar.ArError))
+
+(define (read-directory-members
+  [directory : (& dir (core.ArchiveDirectory input))]
+  [windows? : bool]) : MemberResult
   (let
     [bytes : (& input str) directory.bytes]
     [count (array-length directory.members)]
@@ -1259,12 +1265,18 @@
     [check
       (ar.ArCheck
         true
-        (ar.ArError (SpecialOrder) directory.identity -1 -1 0 (cast 0 : u64))
+        (ar.ArError
+          (SpecialOrder)
+          (core.clone-archive-identity (& directory.identity))
+          -1
+          -1
+          0
+          (cast 0 : u64))
         directory.work-left
         (-
           directory.limits.max-retained-bytes
           (* count core.retained-member-bytes)))]
-    (when (< count indices) (return (DecodeFailed check.error)))
+    (when (< count indices) (return (Err check.error)))
     (when
       (and
         (> count indices)
@@ -1273,7 +1285,8 @@
           (& names-name)
           (array-ref directory.members indices).id.header-offset))
       (let
-        [table (& (array-ref directory.members indices))]
+        [table : (& dir core.ArchiveMember)
+          (& (array-ref directory.members indices))]
         (set! table-start table.payload-offset)
         (set! table-end (+ table-start table.payload-size))
         (+= prefix 1)
@@ -1285,24 +1298,24 @@
             (EmptyLongNameTable)
             table-start
             (cast 0 : u64))
-          (return (DecodeFailed check.error)))))
+          (return (Err check.error)))))
     (when
       (and (not windows?) (> count 0) (= count indices))
-      (return (DecodeFailed check.error)))
+      (return (Err check.error)))
     (when
       (< work-left 0)
       (ar.fail! (&mut check) (Container (WorkLimit)) 0 (cast 0 : u64))
-      (return (DecodeFailed check.error)))
+      (return (Err check.error)))
     (unless
       (and
         (<= (- count prefix) max-archive-members)
         (ar.charge! (&mut check) (* 64 count) 0)
         (ar.reserve! (&mut check) (- count prefix) decoded-member-bytes 0))
       (ar.fail! (&mut check) (Container (MemberLimit)) 0 (cast count : u64))
-      (return (DecodeFailed check.error)))
+      (return (Err check.error)))
     (for [i (iterator.range 0 count)]
       (let
-        [raw (& (array-ref directory.members i))]
+        [raw : (& dir core.ArchiveMember) (& (array-ref directory.members i))]
         [at raw.id.header-offset]
         [metadata
           (cond
@@ -1317,7 +1330,7 @@
               (>= i indices)
               (string.is-string-prefix-at bytes (& directory-name) at)))
           (ar.fail! (&mut check) (SpecialOrder) at (cast i : u64)))
-        (unless check.ok (return (DecodeFailed check.error)))
+        (unless check.ok (return (Err check.error)))
         (let
           [mismatch (strict-header-mismatch bytes raw metadata)]
           (when
@@ -1327,7 +1340,7 @@
               (Container (BadNumeric))
               mismatch
               (cast 0 : u64))
-            (return (DecodeFailed check.error))))))
+            (return (Err check.error))))))
     (let
       [members (__tl_make-array ar.ArMember (- count prefix))]
       [next-long table-start]
@@ -1335,7 +1348,7 @@
       (for [i (iterator.range prefix count)]
         (set! check.error.member i)
         (let
-          [raw (& (array-ref directory.members i))]
+          [raw : (& dir core.ArchiveMember) (& (array-ref directory.members i))]
           [member
             (strict-name!
               (&mut check)
@@ -1346,7 +1359,7 @@
               (&mut next-long)
               (&mut names)
               windows?)]
-          (unless check.ok (return (DecodeFailed check.error)))
+          (unless check.ok (return (Err check.error)))
           (-= work-left (name-work member.name-size))
           (when
             (< work-left 0)
@@ -1355,7 +1368,7 @@
               (Container (WorkLimit))
               member.name-offset
               (cast 0 : u64))
-            (return (DecodeFailed check.error)))
+            (return (Err check.error)))
           (unless
             (supported-payload?
               (string.substring-view
@@ -1368,7 +1381,7 @@
               (Container (InvalidMember))
               member.content-offset
               (cast 0 : u64))
-            (return (DecodeFailed check.error)))
+            (return (Err check.error)))
           (set! (array-ref members (- i prefix)) member)))
       (unless
         (= next-long table-end)
@@ -1378,44 +1391,85 @@
           (UnusedLongNameData)
           next-long
           (cast (- table-end next-long) : u64))
-        (return (DecodeFailed check.error)))
-      (match (core.new-session (& directory))
-        [(SessionFailed error) (DecodeFailed (ar.container-error error))]
-        [(SessionReady session)
-          (unless
-            (ar.charge! (&mut check) count 0)
-            (return (DecodeFailed check.error)))
-          (set! check.error.member 0)
-          (let
-            [first
-              (if (= indices 0)
-                (__tl_make-array ar.ArSymbolHint 0)
-                (strict-first!
-                  (&mut check)
-                  (& directory)
-                  (&mut session)
-                  (- count prefix)
-                  work-left
-                  windows?))]
-            (unless check.ok (return (DecodeFailed check.error)))
-            (set!
-              check.error.member
-              (if windows?
-                1
-                0))
+        (return (Err check.error)))
+      (Ok members check work-left))))
+
+(define (decode-directory
+  [directory : (core.ArchiveDirectory input)]
+  [windows? : bool]) : (DecodeResult input)
+  (match (read-directory-members (& directory) windows?)
+    [(Err error) (DecodeFailed error)]
+    [(Ok members check work-left)
+      (let
+        [count (array-length directory.members)]
+        [prefix (- count (array-length members))]
+        (match (core.new-session (& directory))
+          [(SessionFailed error) (DecodeFailed (ar.container-error error))]
+          [(SessionReady session)
+            (unless
+              (ar.charge! (&mut check) count 0)
+              (return (DecodeFailed check.error)))
+            (set! check.error.member 0)
             (let
-              [second
-                (strict-index!
-                  (&mut check)
-                  (& directory)
-                  (& first)
-                  prefix
-                  windows?
+              [first
+                (if (= count 0)
+                  (__tl_make-array ar.ArSymbolHint 0)
+                  (strict-first!
+                    (&mut check)
+                    (& directory)
+                    (&mut session)
+                    (- count prefix)
+                    work-left
+                    windows?))]
+              (unless check.ok (return (DecodeFailed check.error)))
+              (set!
+                check.error.member
+                (if windows?
                   1
-                  true)]
-              (if check.ok
-                (Decoded (DecodedArchive directory members first second))
-                (DecodeFailed check.error))))]))))
+                  0))
+              (let
+                [second
+                  (strict-index!
+                    (&mut check)
+                    (& directory)
+                    (& first)
+                    prefix
+                    windows?
+                    1
+                    true)]
+                (if check.ok
+                  (Decoded (DecodedArchive directory members first second))
+                  (DecodeFailed check.error))))]))]))
+
+;; Read the physical member order without decoding symbol indexes or objects.
+(define (inventory [contents : (& input bytes)] [windows? : bool]) : cli_svec.Vec
+  ;; The directory borrows the file storage during the scan. Each returned
+  ;; member name is copied by substring before that borrow ends.
+  (let
+    [storage : String
+      (unsafe
+        (string-from-bytes
+          (buf.bytes-data contents)
+          (buf.bytes-length contents)))]
+    (match (core.scan
+      (& storage)
+      (core.ArchiveIdentity 0 0)
+      (& (profile windows?))
+      (default-limits))
+      [(ScanFailed _) (cli_svec.new)]
+      [(Scanned directory)
+        (match (read-directory-members (& directory) windows?)
+          [(Err _) (cli_svec.new)]
+          [(Ok members _ _)
+            (let
+              [names (cli_svec.with-capacity (array-length members))]
+              (for [i (iterator.range 0 (array-length members))]
+                (let
+                  [row (& (array-ref members i))]
+                  (cli_svec.push-ref!
+                    (&mut names)
+                    (string.substring (& storage) row.name-offset row.name-size))))
+              names)])])))
 
 ;; Decode the owned profile using the archive bytes alone. Member and export
 ;; spans retain the input lifetime. Index mappings identify physical members.

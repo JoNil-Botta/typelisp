@@ -7,20 +7,30 @@ rows lives in [stdlib.format](../stdlib/format.tl), with stdout and stderr
 entry points in [stdlib.io](../stdlib/io.tl).
 
 The open tracker owns remaining grammar and example coverage, additional
-selectors and type categories, package and bootstrap coverage, and allocation
-measurements. The Debug rows exercise the owner builders from #6748 and byte
-lists from #6899. Structural Debug and the remaining collection integrations
-follow #6749, #6833, #6897 and #6898. Each allocation class below describes the
+selectors and type categories, bootstrap coverage, and allocation measurements.
+The Debug rows exercise the owner builders from #6748, byte lists from #6899
+and explicit structural derive from #6749. HashMap/Set, vector and deque Debug
+remain tracked by #6833, #6897 and #6898. Each allocation class describes the
 tested destination and path. The gate compares output and diagnostics.
 
 Run `TYPELISP_BIN=/path/to/produced/typelisp scripts/verify-format-conformance.sh`
-with a locally built compiler that embeds the current stdlib. Each portable
-row runs on the current host in isolated directories with prebuilt stdlib
-disabled. The source route provides the checked-in stdlib root. The embedded
-route supplies no disk stdlib root. Both compare to the same oracle.
+with a bootstrap compiler and its matching host stdlib sysroot. Each
+`source+embedded` row runs on the current host in isolated directories with
+prebuilt stdlib disabled. The source route provides the checked-in stdlib root.
+The embedded route supplies no disk stdlib root. Both compare to the same oracle.
 Runtime goldens are raw bytes, including high bytes and newline.
 Compile failures compare one semantic check diagnostic, preserving the
 primary location and source-local expansion spans.
+
+The package row stages the existing `format_debug_owner_alpha.tl` and
+`format_arguments_owner.tl` integration modules as library dependencies.
+The consumer imports their public modules and derives Debug for a wrapper
+containing a dependency type. It also derives Debug for a generated Option
+whose payload uses the second custom Debug hook. The fixture checks both
+`Some(2A)` and `None`. One variant typechecks the package with disk stdlib
+sources and prebuilt stdlib disabled. A fresh variant builds and runs the
+release package with the installed sysroot. Both host gates compare the release
+executable's output to the same Rust golden, including embedded and final LF bytes.
 
 Retained named integer literals, casts, and calls are evaluated once and can
 be replayed by value. The integration fixture `tests/integration/format_arguments.tl`
@@ -90,8 +100,8 @@ Rust's count types, pointer safety rules or Arguments borrowing rules.
 The documented example that returns a formatted String from two parameters
 uses an owned String parameter in TypeLisp. The direct translation with
 a borrowed `str` parameter currently raises E0205 when returning the
-formatted String. Examples that require structural Debug, Debug collections,
-or a user-defined Binary selector remain outside this reference slice.
+formatted String. The package case covers nested structural Debug. Examples that require the
+remaining collection integrations or a user-defined Binary selector remain open.
 
 ### Extend the corpus
 
@@ -99,7 +109,8 @@ Add rows in feature ID order to this table and
 [`manifest.tsv`](format_conformance/manifest.tsv). Update the manifest count,
 the registered [CLI cases](cli/format-conformance.cases) and the two
 canonical fixture files named for the feature ID. The schema supports paired
-source/embedded runtime-success, compile-fail and property cases.
+source/embedded runtime-success, compile-fail and property cases, plus the
+source-check/installed-release package case.
 A green row has `-` in the last column. An approved-difference row records
 the tested TypeLisp adaptation there.
 
@@ -134,6 +145,7 @@ the tested TypeLisp adaptation there.
 | escape-open | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#escaping) | Doubled opening brace emits one brace | #6643 | format-conformance-escape-open | String | source+embedded | portable | string-materialization | green | - |
 | option-duplicated | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#syntax) | A repeated alternate marker is rejected | #6646 | format-conformance-option-duplicated | none | source+embedded | portable | none | green | - |
 | option-order | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#syntax) | A sign after width is rejected | #6646 | format-conformance-option-order | none | source+embedded | portable | none | green | - |
+| package-owner | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Owner Display, direct Formatter, custom Debug and pretty derived Debug replay identical bytes across destinations | #6651 | format-conformance-package-owner | String+Arguments+writer+stdout+stderr | source-check+installed-release | portable | plan-and-string-and-writer | green | - |
 | precision-bytes | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Text precision can split a multibyte UTF-8 sequence | #6797 | format-conformance-precision-bytes | String | source+embedded | portable | string-materialization | approved-difference | TypeLisp counts bytes. Rust counts Unicode scalar values. |
 | precision-duplicate-dollar | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | A repeated precision count reference is rejected | #6647 | format-conformance-precision-duplicate-dollar | none | source+embedded | portable | none | green | - |
 | precision-duplicate-star | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | A repeated star is rejected | #6647 | format-conformance-precision-duplicate-star | none | source+embedded | portable | none | green | - |

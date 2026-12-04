@@ -53,6 +53,36 @@ Check a preserved `.gitignore` if creation stopped while writing it.
 If another file differs, inspect it and move it aside before retrying. This also
 covers an interruption while a single file is being written.
 
+## Cross-compilation
+
+From Linux, build a Win64 console executable with
+`typelisp build app.tl --target windows-x86_64 -o app.exe`.
+From Windows, build a Linux x86-64 executable with
+`typelisp build app.tl --target linux-x86_64 -o app`.
+Use `typelisp build --manifest-path typelisp.pkg --target <target>` for packages.
+Package libraries use the target's archive format (`.lib` for Win64 and
+`.a` for Linux). Run the resulting executable on its target OS. After
+copying an ELF executable from Windows to Linux, set its mode with
+`chmod +x app` if needed.
+
+Eligible closed non-debug builds use TypeLisp's assembler and static linker.
+They require no Clang, GNU `ld`, `lld-link`, MinGW, or Windows SDK. On
+Windows, the ELF route accepts at most one archive. A package executable
+can link one compiler-built dependency archive with source stdlib. A package
+archive plus a separate prebuilt stdlib archive, or multiple package
+archives, requires an external linker for Linux. Debug builds and builds
+with native link options also require a linker for the target.
+
+Set `--sysroot <dir>` to require a valid bundle for the target under
+`<dir>/lib/<triple>/`. Automatic discovery uses `TYPELISP_SYSROOT` if set,
+or looks beside the compiler and one directory above. An automatic install
+with only the host target falls back to stdlib source for a foreign target.
+The compiler supplies the embedded source outside a checkout, with the usual
+source import and stdlib root rules. A discovered target directory goes
+through bundle validation. Set `--no-prebuilt-stdlib` or
+`TYPELISP_SYSROOT=none` to select source explicitly. An explicit `--sysroot`
+takes precedence over the environment.
+
 ## Package manifests
 
 Local packages are described by a std-only S-expression manifest named
@@ -483,11 +513,12 @@ The package path in [#7395](https://github.com/JoNil-Botta/typelisp/issues/7395)
 was proposed for the interim IR-to-object backend, retired in
 [#10193](https://github.com/JoNil-Botta/typelisp/pull/10193).
 
-The owned archive route consumes resolved assembler inventories directly.
-The checked `CompilerObjectImage` adapter is tracked in
-[#7480](https://github.com/JoNil-Botta/typelisp/issues/7480). Ordered member
-names in the freshness record and archive events are tracked in
-[#7395](https://github.com/JoNil-Botta/typelisp/issues/7395).
+The in-process assemblers provide ordered export summaries to the archive
+writer. This handoff superseded the direct `CompilerObjectImage` adapter
+proposed in [#7480](https://github.com/JoNil-Botta/typelisp/issues/7480).
+On a fresh build the compiler checks the recorded member names and their
+order against the published archive. A missing or mismatched inventory
+triggers a rebuild.
 
 The stdlib sysroot builder checks the staged interface and archive before
 publishing the target directory. Publishers serialize per output target.
@@ -644,7 +675,7 @@ command. The relative release-file path is bound to the invocation directory.
 | Environment input | Use |
 | --- | --- |
 | `TYPELISP_STDLIB_ROOT` | Last configured stdlib search root, after invocation and manifest roots. File lookup still checks local sources first. |
-| `TYPELISP_SYSROOT` | Fallback for the prebuilt stdlib location. `none` disables it unless the invocation explicitly selects a sysroot. |
+| `TYPELISP_SYSROOT` | Automatic prebuilt stdlib location. A missing foreign target uses source. `none` disables discovery unless the invocation explicitly selects a sysroot. |
 | `TYPELISP_REMAP_PATH_PREFIX` | A `FROM=TO` mapping for emitted debug paths when debug information is enabled. |
 | `TYPELISP_LAZY_IMPORTS`, `TYPELISP_LAZY_DOTTED_IMPORTS` | Loader execution policy. `0`, `false`, or `off` disables lazy imports. |
 | `TYPELISP_BACKEND_CODE_MODEL` | Code model for emitted native artifacts. |

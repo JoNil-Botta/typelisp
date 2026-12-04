@@ -602,10 +602,15 @@ Inline stdlib coverage:
   checks move-only ownership and private state access.
 - `tests/fixtures/fs_rooted_windows_race.tl` pauses at each boundary between
   root open, child create, descendant create, write and close. Each time, the
-  verifier moves a live directory and puts a junction or directory symlink to
-  an outside sentinel at the old name. The fixture expects reparse refusal and
-  collisions at the old names, and continues through its retained handles. The
-  verifier confirms that the sentinel is unchanged.
+  verifier renames an object without open descendants (NTFS refuses to rename
+  a directory below an open handle) and puts a reparse point to an outside
+  sentinel at the old name: junctions at boundaries 1-4 and a file symlink at
+  boundary 5, which fails with setup detail without the symlink privilege.
+  Through retained parents the fixture expects `FILE_OPEN` refusal and
+  `FILE_CREATE` collision at each old name, and peer collisions in retained
+  directories. The verifier holds the sentinel unshared, then checks that the
+  outside directory is unchanged. Concurrent exclusive creates are covered by
+  the two-process election scenarios.
 - `fs_api.tl` owns standalone tests for dirname/basename/extension helpers,
   path normalization, safe relative paths, temp-dir creation, recoverable
   cleanup helpers, Linux file/directory rename behavior, directory iteration

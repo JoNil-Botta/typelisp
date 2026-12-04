@@ -8,17 +8,29 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (New-Item -ItemType Directory -Path $Directory).FullName
 if ($Scenario -eq 'race') {
-    # At boundary N, move the live directory, put a reparse point to the outside
-    # sentinel at its old name, then exclusively create peer-N in the moved directory.
+    # At boundary N, rename an object with no open descendants (NTFS refuses to
+    # rename a directory below which a handle is open), put a reparse point to the
+    # outside sentinel at its old name, then exclusively create peer-N in a
+    # retained directory. Boundaries 1-4 use unprivileged junctions; boundary 5
+    # uses a file symbolic link so that the fixture sees a non-directory reparse.
     $outside = (New-Item -ItemType Directory -Path (Join-Path $root 'outside')).FullName
-    [IO.File]::WriteAllText((Join-Path $outside 'sentinel'), 'outside')
+    $sentinel = Join-Path $outside 'sentinel'
+    [IO.File]::WriteAllText($sentinel, 'outside-sentinel')
+    $stamp = [IO.File]::GetLastWriteTimeUtc($sentinel)
     $null = New-Item -ItemType Directory -Path (Join-Path $root 'R')
-    $swaps = @(
-        @('R', 'R.1', 'Junction'),
-        @('R.1/C', 'R.1/C.2', 'Junction'),
-        @('R.1/C.2/D', 'R.1/C.2/D.3', 'SymbolicLink'),
-        @('R.1/C.2', 'R.1/C.4', 'Junction'),
-        @('R.1/C.4/D.3', 'R.1/C.4/D.5', 'Junction'))
+    $null = New-Item -ItemType Directory -Path (Join-Path $root 'R/S')
+    $file = [string][char]0xe9 + [char]::ConvertFromUtf32(0x1f600)
+    $swaps = @{
+        1 = @(@('R', 'R.1', 'Junction'), @('R.1/S', 'R.1/S.1', 'Junction'))
+        2 = @(, @('R.1/C', 'R.1/C.2', 'Junction'))
+        3 = @(, @('R.1/C.2/D', 'R.1/C.2/D.3', 'Junction'))
+        4 = @(, @("R.1/C.2/D.3/$file", 'R.1/C.2/D.3/F.4', 'Junction'))
+        5 = @(, @('R.1/C.2/D.3/F.4', 'R.1/C.2/D.3/F.5', 'SymbolicLink'))
+    }
+    $peers = @{ 1 = 'R.1'; 2 = 'R.1/C.2'; 3 = 'R.1/C.2/D.3'; 4 = 'R.1/C.2/D.3'; 5 = 'R.1/C.2/D.3' }
+    # Any open of the sentinel through a followed link fails with a sharing
+    # violation, which the fixture does not accept as a reparse refusal.
+    $hold = [IO.File]::Open($sentinel, 'Open', 'Read', 'None')
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $Executable
     $info.WorkingDirectory = $root
@@ -35,20 +47,33 @@ if ($Scenario -eq 'race') {
                 $null = $process.WaitForExit(60000)
                 throw "Rooted race fixture stopped before boundary $n with $($process.ExitCode): '$($read.Result)'"
             }
-            $from, $to, $kind = $swaps[$n - 1]
-            $old = Join-Path $root $from
-            $moved = Join-Path $root $to
-            try {
-                [IO.Directory]::Move($old, $moved)
-            } catch {
-                throw "Cannot move $from to $to while the fixture holds share-delete handles at boundary $n. $_"
+            foreach ($swap in $swaps[$n]) {
+                $from, $to, $kind = $swap
+                $old = Join-Path $root $from
+                $moved = Join-Path $root $to
+                try {
+                    if ([IO.Directory]::Exists($old)) { [IO.Directory]::Move($old, $moved) }
+                    else { [IO.File]::Move($old, $moved) }
+                } catch {
+                    throw "Cannot rename $from to $to at boundary $n while the fixture holds share-delete handles. $_"
+                }
+                try {
+                    if ($kind -eq 'Junction') {
+                        $null = New-Item -ItemType Junction -Path $old -Target $outside
+                    } else {
+                        $null = New-Item -ItemType SymbolicLink -Path $old -Target $sentinel
+                    }
+                } catch {
+                    if ($kind -eq 'Junction') {
+                        throw "Cannot create the unprivileged junction at $old (boundary $n). Use an NTFS temporary directory. $_"
+                    }
+                    throw "Cannot create the file symbolic link at $old (boundary $n). It needs SeCreateSymbolicLinkPrivilege: run the verifier elevated or enable Windows Developer Mode. $_"
+                }
+                if (-not ([IO.File]::GetAttributes($old) -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw "$from is not a reparse point after boundary $n"
+                }
             }
-            try {
-                $null = New-Item -ItemType $kind -Path $old -Target $outside
-            } catch {
-                throw "Cannot create the $kind at $old (boundary $n). Junctions need an NTFS temporary directory; directory symbolic links need an elevated runner or Developer Mode. $_"
-            }
-            [IO.File]::Open((Join-Path $moved "peer-$n"), 'CreateNew').Dispose()
+            [IO.File]::Open((Join-Path (Join-Path $root $peers[$n]) "peer-$n"), 'CreateNew').Dispose()
             $process.StandardInput.WriteLine('go')
         }
         if (-not $process.WaitForExit(60000)) { throw 'Rooted race fixture timed out' }
@@ -56,29 +81,32 @@ if ($Scenario -eq 'race') {
     } finally {
         if (-not $process.HasExited) { $process.Kill() }
         $process.Dispose()
+        $hold.Dispose()
     }
-    if (@(Get-ChildItem -LiteralPath $outside -Force).Count -ne 1 -or
-        [IO.File]::ReadAllText((Join-Path $outside 'sentinel')) -cne 'outside') {
+    # Nothing may be created, written or replaced through a link.
+    $entries = @(Get-ChildItem -LiteralPath $outside -Force | ForEach-Object Name)
+    if (($entries -join '|') -cne 'sentinel' -or
+        [IO.File]::ReadAllText($sentinel) -cne 'outside-sentinel' -or
+        [IO.File]::GetLastWriteTimeUtc($sentinel) -ne $stamp -or
+        ([IO.File]::GetAttributes($sentinel) -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'A rooted operation reached the outside sentinel directory'
     }
-    foreach ($link in @('R', 'R.1/C', 'R.1/C.2', 'R.1/C.4/D', 'R.1/C.4/D.3')) {
-        $item = Get-Item -LiteralPath (Join-Path $root $link) -Force
-        if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "$link is not a reparse point" }
-    }
     $expected = @{
-        'R.1' = @('C', 'C.2', 'C.4', 'peer-1')
-        'R.1/C.4' = @('D', 'D.3', 'D.5', 'peer-2', 'peer-4')
-        'R.1/C.4/D.5' = @('peer-3', 'peer-5', ([string][char]0xe9 + ([char]::ConvertFromUtf32(0x1f600) * 127)))
+        'R.1' = @('C', 'C.2', 'S', 'S.1', 'peer-1')
+        'R.1/S.1' = @()
+        'R.1/C.2' = @('D', 'D.3', 'peer-2')
+        'R.1/C.2/D.3' = @($file, 'F.4', 'F.5', 'peer-3', 'peer-4', 'peer-5')
     }
     foreach ($directory in $expected.Keys) {
         $names = @(Get-ChildItem -LiteralPath (Join-Path $root $directory) -Force | ForEach-Object Name | Sort-Object)
-        if (($names -join '|') -cne (($expected[$directory] | Sort-Object) -join '|')) {
-            throw "Unexpected entries in ${directory}: $($names -join ', ')"
+        if (($names -join '|') -cne ((@($expected[$directory]) | Sort-Object) -join '|')) {
+            throw "Unexpected entries in : $($names -join ', ')"
         }
     }
-    $file = Join-Path $root ('R.1/C.4/D.5/' + $expected['R.1/C.4/D.5'][2])
-    if ([IO.File]::ReadAllText($file) -cne 'payload') { throw 'Incorrect raced file bytes' }
-    Write-Output "Verified rooted creation across five junction and symbolic-link boundaries in $Executable"
+    if ([IO.File]::ReadAllText((Join-Path $root 'R.1/C.2/D.3/F.5')) -cne 'payload') {
+        throw 'Retained file handle did not write the renamed file'
+    }
+    Write-Output "Verified rooted creation across four junction boundaries and one file symbolic link boundary in $Executable"
     return
 }
 if ($Scenario -eq 'leaf') {

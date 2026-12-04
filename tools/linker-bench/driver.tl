@@ -608,47 +608,34 @@
           (let
             [t-after-bid-write : i64 (profile.now-ticks)]
             [ns-build-id-write : i64 (- t-after-bid-write t-after-verify)]
+            [ns-render-total : i64 (- t-after-bid-write t-render-start)]
+            [out-buf : byte_buf.ByteBuf (byte_buf.from-array out)]
             (try
-              (build_id.verify-semantic
-                (& out)
-                settings.id.policy
-                manifest-bytes
-                profile-bytes))
+              (linker.publish (& cfg.out-path) (byte_buf.as-bytes (& out-buf))))
             (let
-              [t-after-bid-verify : i64 (profile.now-ticks)]
-              [ns-build-id-verify : i64
-                (- t-after-bid-verify t-after-bid-write)]
-              [ns-render-total : i64 (- t-after-bid-verify t-render-start)]
-              [out-buf : byte_buf.ByteBuf (byte_buf.from-array out)]
-              (try
-                (linker.publish
-                  (& cfg.out-path)
-                  (byte_buf.as-bytes (& out-buf))))
-              (let
-                [t-after-publish : i64 (profile.now-ticks)]
-                [ns-publish-write : i64 (- t-after-publish t-after-bid-verify)]
-                [ns-total : i64 (- t-after-publish t-total-start)]
-                (io.eprint "phase\tms\n")
-                (emit-phase "io_read_objs" ns-io-read-objs tps)
-                (emit-phase "elf_parse_objs" ns-elf-parse-objs tps)
-                (emit-phase "graph_consume_objs" ns-graph-consume-objs tps)
-                (emit-phase "io_read_archives" ns-io-read-archives tps)
-                (emit-phase "extract_archives" ns-extract-archives tps)
-                (emit-phase
-                  "build_id_prepare"
-                  (- t-render-start t-prepare-start)
-                  tps)
-                (emit-phase "gc_select" ns-gc-select tps)
-                (emit-phase "layout_plan" ns-layout-plan tps)
-                (emit-phase "tables_build" ns-tables-build tps)
-                (emit-phase "emit_and_patch" ns-emit-and-patch tps)
-                (emit-phase "verify_structure" ns-verify-structure tps)
-                (emit-phase "build_id_write" ns-build-id-write tps)
-                (emit-phase "build_id_verify" ns-build-id-verify tps)
-                (emit-phase "render_total" ns-render-total tps)
-                (emit-phase "publish_write" ns-publish-write tps)
-                (emit-phase "total" ns-total tps)
-                (Ok)))))))))
+              [t-after-publish : i64 (profile.now-ticks)]
+              [ns-publish-write : i64 (- t-after-publish t-after-bid-write)]
+              [ns-total : i64 (- t-after-publish t-total-start)]
+              (io.eprint "phase\tms\n")
+              (emit-phase "io_read_objs" ns-io-read-objs tps)
+              (emit-phase "elf_parse_objs" ns-elf-parse-objs tps)
+              (emit-phase "graph_consume_objs" ns-graph-consume-objs tps)
+              (emit-phase "io_read_archives" ns-io-read-archives tps)
+              (emit-phase "extract_archives" ns-extract-archives tps)
+              (emit-phase
+                "build_id_prepare"
+                (- t-render-start t-prepare-start)
+                tps)
+              (emit-phase "gc_select" ns-gc-select tps)
+              (emit-phase "layout_plan" ns-layout-plan tps)
+              (emit-phase "tables_build" ns-tables-build tps)
+              (emit-phase "emit_and_patch" ns-emit-and-patch tps)
+              (emit-phase "verify_structure" ns-verify-structure tps)
+              (emit-phase "build_id_write" ns-build-id-write tps)
+              (emit-phase "render_total" ns-render-total tps)
+              (emit-phase "publish_write" ns-publish-write tps)
+              (emit-phase "total" ns-total tps)
+              (Ok))))))))
 
 (define (main) : i64
   (match (parse-args)

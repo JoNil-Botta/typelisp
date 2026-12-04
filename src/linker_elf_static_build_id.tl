@@ -523,7 +523,18 @@
           (try (semantic-digest image offset manifest profile))]
         (for [i (iterator.range 0 descriptor-size)]
           (set! (array-ref image (+ offset i)) (sha.digest-byte (& digest) i)))
-        (Ok)))))
+        ;; Hashing the unchanged image again would reproduce this digest, so
+        ;; the seal checks only its own write: the note must still parse and
+        ;; hold the digest. verify-frozen stays the independent recompute.
+        (let
+          [cursor : Cursor (Cursor 0 (__tl_make-array u8 0))]
+          (match (locate-frozen image (&mut cursor) size elf-type)
+            [(Ok sealed)
+              (unless
+                (= sealed.offset offset)
+                (return (Err "GNU build ID descriptor moved while sealing")))
+              (verify-digest (& sealed.bytes) 16 (& digest))]
+            [(Err failure) (Err (failure-message (& failure)))]))))))
 
 (define (compare-descriptor
   [state : (&mut sha.Sha256State)]

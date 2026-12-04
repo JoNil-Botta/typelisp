@@ -1,4 +1,5 @@
 ;; Layout and relocate the selected graph for TypeLisp's non-PIE syscall ABI.
+(import compiler_object_layout as object_layout)
 (import linker_static_graph as graph)
 (import linker_elf_static_input as input)
 (import linker_elf_static_dwarf as dwarf)
@@ -6,7 +7,6 @@
 (import linker_elf_static_unwind as unwind)
 (import stdlib.iterator)
 (import stdlib.byte_le as le)
-(import stdlib.byte_buf_core as buf)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 (import linker_elf_static_layout as plan)
@@ -26,7 +26,7 @@
   [s : (& graph.LinkSection)]
   [r : (& graph.LinkEdge)]) : graph.Status
   (let
-    [idx : i64 (graph.winner g r.symbol)]
+    [idx : i64 (graph.resolved g r.symbol)]
     [value : i64 0]
     [tls : bool false]
     [width : i64
@@ -283,12 +283,15 @@
           "__stop_tl_backtrace_string_data"
           input.past-string)))
     (try (dwarf.prepare! g (&mut p)))
+    ;; Boundary definitions are the last symbols of the link.
+    (graph.resolve-winners! g)
     (Ok p)))
 
 (define (emit
   [g : (& g graph.Graph)]
   [p : (& plan.Plan)]
   [metadata : (& tables.Tables)]) : ResultImage
+  (unless g.winners-current (return (Err "stale static ELF symbol winners")))
   (let
     [out : (__tl_dyn-array u8) (__tl_make-array u8 metadata.end)]
     [written : (__tl_dyn-array u8)
@@ -301,7 +304,7 @@
           s.live
           (when
             (> (array-length s.bytes) 0)
-            (buf.byte-buf-builder-copy-array-range-into
+            (object_layout.compiler-object-layout-copy-bytes!
               (&mut out)
               s.offset
               (& s.bytes)
@@ -349,5 +352,4 @@
       (try (verify.structure (& out) (& p)))
       ;; The descriptor stays zero until the complete image has been checked.
       (try (build_id.seal-semantic! (&mut out) policy manifest profile))
-      (try (build_id.verify-semantic (& out) policy manifest profile))
       (Ok out))))

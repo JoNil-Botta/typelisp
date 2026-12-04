@@ -51436,8 +51436,7 @@
         -1)]
     (match (tc-source-type-node-policy-ok-at ctx ty referent?)
       [(Ok) Ok]
-      [(Err message)
-        (Err (tc-source-type-policy-blame! ctx name ordinal message))])))
+      [(Err message) (tc-source-type-policy-failed ctx name ordinal message)])))
 
 ;; The number, counting from 0, of this visit of the recounted type: the
 ;; written name itself, or a resolved node naming the type it resolves to (the
@@ -51470,23 +51469,31 @@
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _)) name]
     [_ -1]))
 
-;; Remember the written name of a failing named type and, on a recount, the
-;; number of its visit. An enclosing named type (an alias whose expansion
-;; fails) overwrites its expansion's name, so the outermost name, the one
-;; written in the declaration, is kept.
-(define (tc-source-type-policy-blame!
+;; Remember the written name of a failing named type. An enclosing named type
+;; (an alias whose expansion fails) overwrites its expansion's name, so the
+;; outermost name, the one written in the declaration, is kept.
+(define (tc-source-type-policy-failed
   [ctx : TcContext]
   [name : i64]
   [ordinal : i64]
   [message : String])
-  (:cold) : String
-  (if (< name 0)
-    unit
-    (let
-      [state : TcJobState (tc-context-job-state ctx)]
-      (tc-job-state-set-policy-type-name! state name)
-      (tc-job-state-set-field! state policy-type-ordinal ordinal)))
-  message)
+  (:cold) : ResultTcUnit
+  (let
+    [state : TcJobState (tc-context-job-state ctx)]
+    (cond
+      ;; A recount keeps walking so it numbers every visit of the type; the
+      ;; first failing one is the reported occurrence.
+      [(>= (tc-job-state-policy-count-name state) 0)
+        (when
+          (and
+            (>= ordinal 0)
+            (< (tc-job-state-field state policy-type-ordinal i64) 0))
+          (tc-job-state-set-field! state policy-type-ordinal ordinal))
+        Ok]
+      [(< name 0) (Err message)]
+      [else
+        (tc-job-state-set-policy-type-name! state name)
+        (Err message)])))
 
 (define (tc-source-type-node-policy-ok-at
   [ctx : TcContext]
@@ -52753,14 +52760,17 @@
                   ""
                   (tc-env-key-name-text module-id))
                 module-id)]
+            [ordinal : i64
+              (tc-source-policy-type-name-ordinal
+                decl-ctx
+                (ast.clone-ast-decl (& decl))
+                name)]
             (tc-source-policy-type-name-span
               decl-ctx
               decls
               name
-              (tc-source-policy-type-name-ordinal
-                decl-ctx
-                (ast.clone-ast-decl (& decl))
-                name))))
+              ordinal
+              (tc-job-state-field (tc-context-job-state ctx) policy-count i64))))
           [(Some span)
             (cdiag.compiler-diagnostic-with-fallback-path
               (tc-canonical-diagnostic
@@ -52776,8 +52786,10 @@
 
 ;; Which visit of NAME's type, counting from 0, failed the policy for DECL:
 ;; the policy walks a declaration's written types in source order, so the
-;; number picks the type's written occurrence. -1 when the recount does not
-;; fail at NAME. CTX is the declaration's module context.
+;; number picks the type's written occurrence. The recount walks the whole
+;; declaration and leaves its number of visits of the type in the job's
+;; POLICY-COUNT. -1 when the recount stops early or does not fail at NAME.
+;; CTX is the declaration's module context.
 (define (tc-source-policy-type-name-ordinal
   [ctx : TcContext]
   [decl : ast.AstDecl]
@@ -52790,23 +52802,30 @@
     (tc-job-state-set-field! state policy-count 0)
     (tc-job-state-set-field! state policy-count-name name)
     (let
-      [_recount : ResultTcUnit (tc-source-decl-policy-ok ctx decl)]
+      [complete? : bool
+        (match (tc-source-decl-policy-ok ctx decl)
+          [(Ok) true]
+          [(Err _) false])]
       (tc-job-state-set-field! state policy-count-name -1)
-      (if (= (tc-job-state-policy-type-name state) name)
+      (tc-job-state-set-policy-type-name! state name)
+      (if complete?
         (tc-job-state-field state policy-type-ordinal i64)
         -1))))
 
 ;; The span of occurrence ORDINAL of NAME's type among the type names the
 ;; parser recorded for the head declaration of DECLS, widened over the module
 ;; path written right before it. A recorded name is an occurrence when it is
-;; spelled as NAME or resolves to the same struct or enum. With ORDINAL -1
-;; only a sole occurrence is taken; occurrences that cannot be told apart give
-;; none. CTX is the declaration's module context.
+;; spelled as NAME or resolves to the same struct or enum. The number is
+;; trusted only when the walk visited the type exactly as often as it is
+;; recorded (VISITS): a form the walk skips, such as a ptr-null type or a
+;; macro argument, still records its types. Otherwise there is no span.
+;; CTX is the declaration's module context.
 (define (tc-source-policy-type-name-span
   [ctx : TcContext]
   [decls : (& decls ast.AstDeclList)]
   [name : i64]
-  [ordinal : i64])
+  [ordinal : i64]
+  [visits : i64])
   (:cold) : TcMaybeAstSourceSpan
   (match (let
     [control : i64 (tc-job-state-parser-control (tc-context-job-state ctx))]
@@ -52881,7 +52900,7 @@
                           ctx
                           (ast.AstType.Var (ci.intern full-text))))))
                   (when
-                    (or (= ordinal matches) (and (< ordinal 0) (= matches 0)))
+                    (= ordinal matches)
                     (set!
                       found
                       (Some
@@ -52897,9 +52916,9 @@
               [_ (set! path-col -1)])
             (set! prev-line (ast.ast-source-span-end-line origin.span))
             (set! prev-end-col (ast.ast-source-span-end-col origin.span))))
-        (if (and (< ordinal 0) (> matches 1))
-          (No)
-          found))]))
+        (if (and (>= ordinal 0) (= matches visits))
+          found
+          (No)))]))
 
 ;; A type name as written: a loader-qualified `module/` prefix is not part of
 ;; the source text.

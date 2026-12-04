@@ -230,6 +230,11 @@
   "remove the unreachable arm or reorder the arms so it can run")
 
 (deflint-rule
+  covered-match-arm
+  "covered match arm: earlier arms together already match every value this arm matches"
+  "remove the covered arm or reorder the arms so it can run")
+
+(deflint-rule
   deprecated-string-concat
   "deprecated string concatenation primitive: use str-cat for fixed arity or text_buf for incremental building"
   "import stdlib/str_cat.tl and use str-cat, or use stdlib/text_buf.tl in accumulation loops")
@@ -533,8 +538,14 @@
         (lint-rule-manual-result-propagation-message)
         (lint-rule-manual-result-propagation-suggestion)
         Allow
-        lint-group-complexity-mask))
-    31))
+        lint-group-complexity-mask)
+      (LintRule
+        (lint-rule-covered-match-arm-id)
+        (lint-rule-covered-match-arm-message)
+        (lint-rule-covered-match-arm-suggestion)
+        Allow
+        lint-group-correctness-mask))
+    32))
 
 (define (lint-rule-find-at [rules : LintRuleList] [rule-id : String]) : LintMaybeRule
   (for [index (iterator.range 0 rules.len)]

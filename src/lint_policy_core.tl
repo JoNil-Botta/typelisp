@@ -1248,11 +1248,12 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [manual-result-propagation : bool]
+  [covered-match-arm : bool]
   [_prefer-dotted-field : bool]
   [name-case : bool]) : LintPolicyAssignments
   (let
     [slots : (__tl_dyn-array LintPolicyAssignment)
-      (__tl_make-array LintPolicyAssignment 8)]
+      (__tl_make-array LintPolicyAssignment 9)]
     [len : i64 0]
     (if deprecated-string-concat
       (set!
@@ -1291,6 +1292,15 @@
           (lint_core.lint-rule-manual-result-propagation-id)
           "--manual-result-propagation at-least-warn")))
     (when
+      covered-match-arm
+      (set!
+        len
+        (lint-policy-legacy-assignment-add
+          (&mut slots)
+          len
+          (lint_core.lint-rule-covered-match-arm-id)
+          "--covered-match-arm at-least-warn")))
+    (when
       name-case
       (set!
         len
@@ -1327,6 +1337,7 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [manual-result-propagation : bool]
+  [covered-match-arm : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]) : LintPolicyResolution
   (lint-policy-resolve
@@ -1336,6 +1347,7 @@
       redundant-function-name
       redundant-begin
       manual-result-propagation
+      covered-match-arm
       prefer-dotted-field
       name-case)))
 

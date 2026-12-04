@@ -236,6 +236,25 @@
 ;; Only owned text, scalar identities and immutable source spans cross the
 ;; callback boundary. No AstType node ids, TcContext, TcTypeEnv or parser
 ;; sidecars are stored in the consumer-facing value.
+;; One variant of an enum a coverage fact describes: its spelling and, per
+;; payload, the index of the payload's enum in the same fact, or -1 when the
+;; fact does not describe the payload's type.
+(defstruct CompilerSemanticCoverageVariant
+  (name String)
+  (payload (__tl_dyn-array i64)))
+
+(defstruct CompilerSemanticCoverageEnum
+  (name String)
+  (variants (__tl_dyn-array CompilerSemanticCoverageVariant)))
+
+;; The declared variants of the enums a match scrutinee's resolved type
+;; reaches; entry 0 is the scrutinee's own enum. Payload types are followed
+;; only for enums declared in the checked module, so their names resolve in
+;; the scope that declared them.
+(defstruct CompilerSemanticCoverageFact
+  (span ast.AstSourceSpan)
+  (enums (__tl_dyn-array CompilerSemanticCoverageEnum)))
+
 (defstruct CompilerSemanticFactStorage
   (expressions (__tl_dyn-array CompilerSemanticExpressionFact))
   (expression-count i64)
@@ -243,7 +262,8 @@
   (functions (__tl_dyn-array CompilerSemanticFactFunction))
   (function-count i64)
   (bindings (__tl_dyn-array CompilerSemanticFactIdentity))
-  (binding-count i64))
+  (binding-count i64)
+  (coverage (__tl_dyn-array CompilerSemanticCoverageFact)))
 
 (defstruct CompilerSemanticFactFrame
   (expression i64)
@@ -277,6 +297,9 @@
   ;; column). A must-use-only recorder also records every expression that
   ;; starts inside one of them.
   (propagation-ranges (__tl_dyn-array i64))
+  ;; Sorted packed start positions of the match scrutinees whose enum
+  ;; coverage the covered-match-arm lint reads; empty for every other caller.
+  (coverage-positions (__tl_dyn-array i64))
   (source-provenance CompilerSemanticFactProvenance)
   (recording bool)
   (initializer i64)
@@ -335,7 +358,8 @@
     (__tl_make-array CompilerSemanticFactFunction 4)
     0
     (__tl_make-array CompilerSemanticFactIdentity 16)
-    0))
+    0
+    (__tl_make-array CompilerSemanticCoverageFact 0)))
 
 (define (compiler-semantic-fact-recorder-new
   [path : String]
@@ -357,6 +381,7 @@
           must-use-only
           (> (array-length propagation-ranges) 0)
           ranges
+          (__tl_make-array i64 0)
           (if checked-generated-source
             CompilerSemanticFactProvenance.CheckedGenerated
             CompilerSemanticFactProvenance.Source)
@@ -495,6 +520,56 @@
         (clone-compiler-semantic-fact-identity
           (& (array-ref storage.bindings index))))
       CompilerSemanticBindingLookup.Missing)))
+
+;; Copy a coverage fact out of the snapshot into the active arena.
+(define (clone-compiler-semantic-coverage-fact
+  [fact : (& fact CompilerSemanticCoverageFact)]) : CompilerSemanticCoverageFact
+  (let
+    [enums : (__tl_dyn-array CompilerSemanticCoverageEnum)
+      (__tl_make-array CompilerSemanticCoverageEnum 0)]
+    (for [index (iterator.range 0 (array-length fact.enums))]
+      (let
+        [source (& (array-ref fact.enums index))]
+        [variants : (__tl_dyn-array CompilerSemanticCoverageVariant)
+          (__tl_make-array CompilerSemanticCoverageVariant 0)]
+        (for [variant (iterator.range 0 (array-length source.variants))]
+          (let
+            [from (& (array-ref source.variants variant))]
+            [payload : (__tl_dyn-array i64)
+              (__tl_make-array i64 (array-length from.payload))]
+            (for [slot (iterator.range 0 (array-length from.payload))]
+              (set! (array-ref payload slot) (array-ref from.payload slot)))
+            (__tl_array-push!
+              variants
+              (CompilerSemanticCoverageVariant
+                (string.copy (& from.name))
+                payload))))
+        (__tl_array-push!
+          enums
+          (CompilerSemanticCoverageEnum (string.copy (& source.name)) variants))))
+    (CompilerSemanticCoverageFact
+      (ast.AstSourceSpan
+        fact.span.start-line
+        fact.span.start-col
+        fact.span.end-line
+        fact.span.end-col)
+      enums)))
+
+(define (compiler-semantic-facts-coverage-count
+  [facts : (& facts CompilerSemanticFacts)]) : i64
+  (array-length
+    (unsafe
+      (compiler-semantic-facts-storage facts)).coverage))
+
+(define (compiler-semantic-facts-coverage-at
+  [facts : (& facts CompilerSemanticFacts)]
+  [index : i64]) : CompilerSemanticCoverageFact
+  (let
+    [storage : CompilerSemanticFactStorage
+      (unsafe
+        (compiler-semantic-facts-storage facts))]
+    (clone-compiler-semantic-coverage-fact
+      (& (array-ref storage.coverage index)))))
 
 (define (compiler-semantic-fact-editable?
   [fact : (& fact CompilerSemanticExpressionFact)]) : bool
@@ -1904,6 +1979,13 @@
                     expression)]
                 [else unit])]
             [(tc.TcSemanticEvent.Expression expression result dependent)
+              (when
+                (> (array-length data.coverage-positions) 0)
+                (compiler-semantic-fact-record-coverage!
+                  recorder
+                  ctx
+                  expression
+                  (& result)))
               (if (or
                 (not data.must-use-only)
                 (and
@@ -1980,6 +2062,183 @@
                 (set! high middle))))
           (and (> low 0) (<= position (array-ref ranges (- (* 2 low) 1)))))]
       [(tc.TcMaybeAstSourceSpan.No) false])))
+
+;; Give the recorder the sorted packed scrutinee start positions whose enum
+;; coverage it records. Never called when the covered-match-arm lint is off.
+(define (compiler-semantic-fact-recorder-coverage-positions!
+  [recorder : CompilerSemanticFactRecorder]
+  [positions : (& positions (__tl_dyn-array i64))]) : unit
+  (let
+    [data : CompilerSemanticFactRecorderData
+      (compiler-semantic-fact-recorder-data recorder)]
+    (in-arena
+      data.owner
+      (let
+        [copy : (__tl_dyn-array i64)
+          (__tl_make-array i64 (array-length positions))]
+        (for [index (iterator.range 0 (array-length positions))]
+          (set! (array-ref copy index) (array-ref positions index)))
+        (set! data.coverage-positions copy)
+        (compiler-semantic-fact-recorder-data-set! recorder data)))))
+
+(define (compiler-semantic-fact-position-listed?
+  [positions : (& positions (__tl_dyn-array i64))]
+  [position : i64]) : bool
+  (let
+    [low : i64 0]
+    [high : i64 (array-length positions)]
+    (while (< low high)
+      (let
+        [middle : i64 (/ (+ low high) 2)]
+        (if (< (array-ref positions middle) position)
+          (set! low (+ middle 1))
+          (set! high middle))))
+    (and
+      (< low (array-length positions))
+      (= (array-ref positions low) position))))
+
+;; The defenum handle behind references and regions of `ty`, or -1.
+(define (compiler-semantic-fact-enum-handle
+  [ctx : tc.TcContext]
+  [ty : (& ty ast.AstType)]) : i64
+  (match ty
+    [(or (ast.AstType.Ref _ inner) (ast.AstType.MutRef _ inner)
+         (ast.AstType.Region _ inner))
+      (compiler-semantic-fact-enum-handle
+        ctx
+        (& (tc.tc-context-type-get ctx inner)))]
+    [(or (ast.AstType.Enum name) (ast.AstType.EnumArgs name _)
+         (ast.AstType.Var name) (ast.AstType.VarArgs name _))
+      (let
+        [handle : i64
+          (tc.tc-resolve-type-name-symbol-lookup-id
+            (tc.tc-job-state-nominal-cache (tc.tc-context-job-state ctx))
+            (tc.tc-context-symbols ctx)
+            (ast.ast-nominal-name-id-key name))]
+        (if (and
+          (csym.compiler-symbols-handle-found? handle)
+          (=
+            (csym.compiler-symbol-handle-kind handle)
+            (csym.compiler-symbol-kind-defenum)))
+          handle
+          -1))]
+    [_ -1]))
+
+;; Enums one coverage fact may describe.
+(define compiler-semantic-coverage-enum-limit : i64
+  32)
+
+;; The index of `handle` in `handles`, appended when new; -1 past the limit.
+(define (compiler-semantic-fact-coverage-slot
+  [handles : (&mut (__tl_dyn-array i64))]
+  [handle : i64]) : i64
+  (for [index (iterator.range 0 (array-length handles))]
+    (when (= (array-ref handles index) handle) (return index)))
+  (if (>= (array-length handles) compiler-semantic-coverage-enum-limit)
+    -1
+    (begin
+      (__tl_array-push! handles handle)
+      (- (array-length handles) 1))))
+
+;; The declared variants of `root` and of the payload enums it reaches, or no
+;; enums when a declaration cannot be read.
+(define (compiler-semantic-fact-coverage-enums
+  [ctx : tc.TcContext]
+  [root : i64]) : (__tl_dyn-array CompilerSemanticCoverageEnum)
+  (let
+    [handles : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [enums : (__tl_dyn-array CompilerSemanticCoverageEnum)
+      (__tl_make-array CompilerSemanticCoverageEnum 0)]
+    [next : i64 0]
+    (__tl_array-push! handles root)
+    (while (< next (array-length handles))
+      (let
+        [handle : i64 (array-ref handles next)]
+        [declaration : i64 (csym.compiler-symbol-handle-index handle)]
+        [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
+        [local? : bool (tc.tc-current-module-handle? ctx handle)]
+        [name : String
+          (string.copy
+            (ci.intern-str
+              (csym.compiler-symbols-decl-name-id-at-index symbols declaration)))]
+        [variants : (__tl_dyn-array CompilerSemanticCoverageVariant)
+          (__tl_make-array CompilerSemanticCoverageVariant 0)]
+        (match (tc.tc-context-enum-variants-at-handle
+          ctx
+          handle
+          -1
+          (string.copy (& name)))
+          [(Ok defs)
+            (for [index (iterator.range 0 defs.len)]
+              (match (& (array-ref defs.slots index))
+                [(ast.AstVariantDef.Def variant types _)
+                  (let
+                    [payload : (__tl_dyn-array i64)
+                      (__tl_make-array i64 types.len)]
+                    (for [slot (iterator.range 0 types.len)]
+                      (set!
+                        (array-ref payload slot)
+                        (if local?
+                          (let
+                            [inner : i64
+                              (compiler-semantic-fact-enum-handle
+                                ctx
+                                (&
+                                  (tc.tc-context-type-get
+                                    ctx
+                                    (array-ref types.slots slot))))]
+                            (if (< inner 0)
+                              -1
+                              (compiler-semantic-fact-coverage-slot
+                                (&mut handles)
+                                inner)))
+                          -1)))
+                    (__tl_array-push!
+                      variants
+                      (CompilerSemanticCoverageVariant
+                        (string.copy (ci.intern-str variant))
+                        payload)))]))]
+          [(Err _) (return (__tl_make-array CompilerSemanticCoverageEnum 0))])
+        (__tl_array-push! enums (CompilerSemanticCoverageEnum name variants))
+        (+= next 1)))
+    enums))
+
+;; Record the enum coverage of an expression that starts at a listed scrutinee
+;; position and resolves to an enum.
+(define (compiler-semantic-fact-record-coverage!
+  [recorder : CompilerSemanticFactRecorder]
+  [ctx : tc.TcContext]
+  [expression : i64]
+  [result : (& result tc.ResultTcType)]) : unit
+  (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) expression)
+    [(tc.TcMaybeAstSourceSpan.Some span)
+      (let
+        [data : CompilerSemanticFactRecorderData
+          (compiler-semantic-fact-recorder-data recorder)]
+        (when
+          (and
+            (not data.sealed)
+            (compiler-semantic-fact-position-listed?
+              (& data.coverage-positions)
+              (+
+                (* (cast span.start-line : i64) 1048576)
+                (cast span.start-col : i64))))
+          (match result
+            [(tc.ResultTcType.Ok resolved)
+              (let
+                [handle : i64 (compiler-semantic-fact-enum-handle ctx resolved)]
+                (when
+                  (>= handle 0)
+                  (in-arena
+                    data.owner
+                    (__tl_array-push!
+                      data.facts.coverage
+                      (CompilerSemanticCoverageFact
+                        span
+                        (compiler-semantic-fact-coverage-enums ctx handle)))
+                    (compiler-semantic-fact-recorder-data-set! recorder data))))]
+            [(tc.ResultTcType.Err _) unit])))]
+    [(tc.TcMaybeAstSourceSpan.No) unit]))
 
 (define (compiler-semantic-fact-recorder-observer
   [recorder : CompilerSemanticFactRecorder]) : tc.TcSemanticObserver
@@ -2354,6 +2613,9 @@
   ;; Packed match ranges for the manual-result-propagation lint; empty for
   ;; every other caller, which keeps the recorder unchanged.
   (propagation-ranges (__tl_dyn-array i64))
+  ;; Sorted packed scrutinee start positions for the covered-match-arm lint;
+  ;; empty for every other caller, which keeps the recorder unchanged.
+  (coverage-positions (__tl_dyn-array i64))
   (consumer-context i64)
   (consumer (-> i64 (& facts CompilerSemanticFacts) unit)))
 
@@ -2401,6 +2663,12 @@
           request.checked-generated-source
           request.must-use-only
           (& request.propagation-ranges)))]
+    [_coverage : unit
+      (when
+        (> (array-length request.coverage-positions) 0)
+        (compiler-semantic-fact-recorder-coverage-positions!
+          recorder
+          (& request.coverage-positions)))]
     [observer : tc.TcSemanticObserver
       (in-arena
         request.facts-arena

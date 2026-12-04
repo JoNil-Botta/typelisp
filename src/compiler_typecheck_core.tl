@@ -131438,6 +131438,10 @@
   [module-id : i64]) : ResultTcEnv
   ;; The marker publishes an import alias (or the unaliased module surface).
   ;; The surface extends the top env, so it binds as an explicit top-env build.
+  ;; Like a source import, an unaliased surface binds under the importer's key
+  ;; (bare only for the entry module), and the target's macros, which existed
+  ;; before this import and so missed the generated-delta replay, are
+  ;; published to the importer too (#10604).
   (tc-top-env-resolution-inputs-changed!)
   (match (ast.ast-decl-list-step decls)
     [(Cons decl _)
@@ -131445,8 +131449,20 @@
         [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
           (if (= alias cbi.compiler-builtin-id-fix-empty)
             (let
+              [alias-key : i64
+                (csym.compiler-symbols-import-alias-key-id module-id alias)]
+              [state : TcMacroState (tc-context-macro-state ctx)]
               [scope : TcTopEnvExplicitBuild
                 (tc-topenv-explicit-build-begin! ctx top-env)]
+              (tc-macro-walk-set!
+                state
+                macro-live-symbols-value
+                (csym.compiler-symbols-replay-module-macro-import
+                  (tc-macro-walk-field state macro-live-symbols-value)
+                  0
+                  target-module
+                  module-id
+                  false))
               (tc-topenv-explicit-build-end!
                 scope
                 top-env
@@ -131455,7 +131471,7 @@
                     ctx
                     top-env
                     target-module
-                    cbi.compiler-builtin-id-fix-empty
+                    alias-key
                     module-id
                     true)
                   (tc-bind-import-alias-module
@@ -131463,7 +131479,7 @@
                     all-decls
                     top-env
                     target-module
-                    cbi.compiler-builtin-id-fix-empty
+                    alias-key
                     module-id
                     true))))
             (begin

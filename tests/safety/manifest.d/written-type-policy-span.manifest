@@ -1,0 +1,18 @@
+# Safety corpus cases: written-type policy errors (E0201 unknown type, E0221 by-value opaque) are located at the written type (#8739).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+written_type_unknown_param_reject|check-fail|tests/safety/written_type_unknown_param_reject.tl|tests/safety/written_type_unknown_param_reject.tl:2:17|typecheck: unknown type Nope
+written_type_unknown_result_reject|check-fail|tests/safety/written_type_unknown_result_reject.tl|tests/safety/written_type_unknown_result_reject.tl:2:25|typecheck: unknown type Nope
+written_type_unknown_field_reject|check-fail|tests/safety/written_type_unknown_field_reject.tl|tests/safety/written_type_unknown_field_reject.tl:4:10|typecheck: unknown type Nope
+written_type_unknown_payload_reject|check-fail|tests/safety/written_type_unknown_payload_reject.tl|tests/safety/written_type_unknown_payload_reject.tl:4:18|typecheck: unknown type Nope
+written_type_unknown_global_reject|check-fail|tests/safety/written_type_unknown_global_reject.tl|tests/safety/written_type_unknown_global_reject.tl:2:17|typecheck: unknown type Nope
+written_type_unknown_let_reject|check-fail|tests/safety/written_type_unknown_let_reject.tl|tests/safety/written_type_unknown_let_reject.tl:4:10|typecheck: unknown type Nope
+written_type_opaque_param_reject|check-fail|tests/safety/written_type_opaque_param_reject.tl|tests/safety/written_type_opaque_param_reject.tl:4:31|typecheck: cannot hold by value the opaque type opaque_dep/Connection outside its module family
+written_type_opaque_result_reject|check-fail|tests/safety/written_type_opaque_result_reject.tl|tests/safety/written_type_opaque_result_reject.tl:4:29|typecheck: cannot hold by value the opaque type opaque_dep/Connection outside its module family
+written_type_opaque_field_reject|check-fail|tests/safety/written_type_opaque_field_reject.tl|tests/safety/written_type_opaque_field_reject.tl:6:10|typecheck: cannot hold by value the opaque type opaque_dep/Connection outside its module family
+written_type_opaque_let_reject|check-fail|tests/safety/written_type_opaque_let_reject.tl|tests/safety/written_type_opaque_let_reject.tl:6:10|typecheck: cannot hold by value the opaque type opaque_dep/Connection outside its module family
+written_type_unknown_import_reject|check-fail|tests/safety/written_type_unknown_import_reject.tl|tests/safety/written_type_dep.tl:4:25|typecheck: unknown type Missing
+written_type_opaque_ptr_then_param_reject|check-fail|tests/safety/written_type_opaque_ptr_then_param_reject.tl|tests/safety/written_type_opaque_ptr_then_param_reject.tl:4:54|typecheck: cannot hold by value the opaque type opaque_dep/Connection outside its module family
+written_type_opaque_ptr_then_result_reject|check-fail|tests/safety/written_type_opaque_ptr_then_result_reject.tl|tests/safety/written_type_opaque_ptr_then_result_reject.tl:4:52|typecheck: cannot hold by value the opaque type opaque_dep/Connection outside its module family
+written_type_opaque_ptr_then_field_reject|check-fail|tests/safety/written_type_opaque_ptr_then_field_reject.tl|tests/safety/written_type_opaque_ptr_then_field_reject.tl:7:6|typecheck: cannot hold by value the opaque type opaque_dep/Connection outside its module family
+written_type_opaque_ptr_then_let_reject|check-fail|tests/safety/written_type_opaque_ptr_then_let_reject.tl|tests/safety/written_type_opaque_ptr_then_let_reject.tl:7:10|typecheck: cannot hold by value the opaque type opaque_dep/Connection outside its module family

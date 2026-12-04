@@ -4,4 +4,4 @@ decl_macro_hygiene_capture|check-fail|tests/safety/decl_macro_hygiene/capture.tl
 decl_macro_hygiene_unbound|check-fail|tests/safety/decl_macro_hygiene/unbound.tl|tests/safety/decl_macro_hygiene/genm.tl:4:6|error[E0201]: typecheck: unbound name limit
 decl_macro_hygiene_selected|check-fail|tests/safety/decl_macro_hygiene/selected.tl|tests/safety/decl_macro_hygiene/genm.tl:4:6|error[E0201]: typecheck: unbound name limit
 decl_macro_hygiene_flat|check-fail|tests/safety/decl_macro_hygiene/flat.tl|tests/safety/decl_macro_hygiene/genm.tl:4:6|error[E0201]: typecheck: unbound name limit
-decl_macro_hygiene_type|check-fail|tests/safety/decl_macro_hygiene/type.tl|-|error[E0201]: typecheck: unknown type Lim;
+decl_macro_hygiene_type|check-fail|tests/safety/decl_macro_hygiene/type.tl|tests/safety/decl_macro_hygiene/gt.tl:4:5|error[E0201]: typecheck: unknown type Lim;

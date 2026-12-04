@@ -1,0 +1,4 @@
+git_checkout_plan_usage_private|check-fail|tests/safety/git_checkout_plan_usage_private.tl|-|cannot access a private field of git_checkout_plan_core/Plan
+git_checkout_plan_builder_private|check-fail|tests/safety/git_checkout_plan_builder_private.tl|-|cannot access a field of the opaque type git_checkout_plan_core/Builder
+git_checkout_plan_freeze_private|check-fail|tests/safety/git_checkout_plan_freeze_private.tl|-|unbound name plan.freeze
+git_checkout_plan_scratch_private|check-fail|tests/safety/git_checkout_plan_scratch_private.tl|-|unbound name plan.build-in-scratch

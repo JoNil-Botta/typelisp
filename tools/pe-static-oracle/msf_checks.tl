@@ -5,6 +5,15 @@
 (import stdlib.iterator)
 (import stdlib.string)
 
+(defenum Packed
+  (Ok (__tl_dyn-array u8))
+  (Err String))
+
+(define (pack [streams : (& streams (__tl_dyn-array msf.Stream))]) : Packed
+  (match (msf.pack streams)
+    [(Ok raw) (Ok raw)]
+    [(Err failure) (Err failure.message)]))
+
 (define (reject-mutation!
   [raw : (&mut (__tl_dyn-array u8))]
   [at : i64]
@@ -34,7 +43,7 @@
     (set! (array-ref streams 2) (msf.Stream.Absent))
     (set! (array-ref streams 3) (msf.Stream.Present (__tl_make-array u8 1)))
     (let
-      [raw (try (msf.pack (& streams)))]
+      [raw (try (pack (& streams)))]
       [dir (try (msf.open (& raw)))]
       [size (array-length raw)]
       [map : i64 (* 3 4096)]
@@ -139,7 +148,7 @@
     (set! (array-ref payload (- (array-length payload) 1)) 251)
     (set! (array-ref streams 1024) (msf.Stream.Present payload))
     (let
-      [raw (try (msf.pack (& streams)))]
+      [raw (try (pack (& streams)))]
       [dir (try (msf.open (& raw)))]
       [entry (& (array-ref dir.entries 1024))]
       [hole (+ entry.blocks-at (* 4 (- 4097 10)))]
@@ -153,36 +162,32 @@
         (return (Err "MSF directory or reserved FPM interval differed")))
       (Ok))))
 
-(define (expect-capacity [result : msf.Blocks] [expected : (& str)]) : graph.Status
+(define (expect-capacity [failure : msf.Failure] [expected : (& str)]) : graph.Status
+  (if (and failure.capacity (string.eq (& failure.message) expected))
+    (Ok)
+    (Err failure.message)))
+
+(define (expect-blocks [result : msf.Blocks] [expected : (& str)]) : graph.Status
   (match result
     [(Ok _) (Err "oversize MSF extent accepted")]
-    [(Err actual)
-      (let
-        [wanted (msf.capacity expected)]
-        (if (string.eq (& actual) (& wanted))
-          (Ok)
-          (Err actual)))]))
+    [(Err failure) (expect-capacity failure expected)]))
 
 ;; Exercise each format limit on its arithmetic, without a 4 GiB image.
 (define (oversize) : graph.Status
   (match (msf.pack (& (__tl_make-array msf.Stream (+ msf.max-streams 1))))
     [(Ok _) (return (Err "oversize MSF stream count accepted"))]
-    [(Err actual)
-      (unless
-        (string.eq
-          (& actual)
-          "PDB format capacity: MSF stream count exceeds 65535")
-        (return (Err actual)))])
+    [(Err failure)
+      (try (expect-capacity failure "MSF stream count exceeds 65535"))])
   (try
-    (expect-capacity
+    (expect-blocks
       (msf.image-blocks 1 (+ msf.max-blocks 1))
       "MSF payload exceeds 4 GiB"))
   (try
-    (expect-capacity
+    (expect-blocks
       (msf.image-blocks msf.max-streams (- msf.max-blocks msf.max-streams))
       "MSF directory exceeds one block map"))
   (try
-    (expect-capacity
+    (expect-blocks
       (msf.image-blocks 10 (- msf.max-blocks 1100))
       "MSF image exceeds 4 GiB"))
   (match (msf.image-blocks 10 (- msf.max-blocks 2048))
@@ -190,7 +195,7 @@
       (if (<= blocks msf.max-blocks)
         (Ok)
         (Err "MSF extent past 4 GiB accepted"))]
-    [(Err actual) (Err actual)]))
+    [(Err failure) (Err failure.message)]))
 
 ;; Past 32768 blocks the bitmap continues in the next interval's FPM block.
 (define (spanning) : graph.Status
@@ -201,7 +206,7 @@
     (set! (array-ref streams 0) (msf.Stream.Present (__tl_make-array u8 0)))
     (set! (array-ref streams 1) (msf.Stream.Present payload))
     (let
-      [raw (try (msf.pack (& streams)))]
+      [raw (try (pack (& streams)))]
       [blocks (le.read-u32 (& raw) 40)]
       [tail (* 8 (/ (+ blocks 7) 8))]
       (try (msf.verify (& raw) (& streams)))

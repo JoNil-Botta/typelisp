@@ -4,14 +4,12 @@
 (import linker_pe_input as input)
 (import linker_pe_layout as layout)
 (import linker_pe_resolve as resolve)
-(import linker_pdb_msf as msf)
 (import linker_static_graph as graph)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
 (import stdlib.iterator)
 (import stdlib.format)
-(import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String core) as paths)
 (import (vector.vector Contribution core) as contributions)
@@ -46,8 +44,7 @@
 (defstruct Projection
   (files paths.Vec)
   (contributions contributions.Vec)
-  (lines lines.Vec)
-  (text-work-left i64))
+  (lines lines.Vec))
 
 (defenum ResultProjection
   (Ok Projection)
@@ -75,7 +72,8 @@
 (defstruct FileEntry
   (start i64)
   (size i64)
-  (file i64))
+  (file i64)
+  (canonical i64))
 
 (defenum ResultFiles
   (Ok (__tl_dyn-array FileEntry))
@@ -147,14 +145,15 @@
       (return (Err (error-at c c.start "missing C13 string table"))))
     (Ok out)))
 
-(define (file-entries!
-  [c : (& (Container obj))]
-  [t : (& Tables)]
-  [out : (&mut Projection)]) : ResultFiles
+(define (file-entries! [c : (& (Container obj))] [t : (& Tables)]) : ResultFiles
   (let
     [raw (& c.object.raw)]
     [count (/ (- t.checksums-end t.checksums) 8)]
     [files (__tl_make-array FileEntry count)]
+    ;; Entries may repeat a filename. Each string is scanned and later copied
+    ;; once, through the first entry that names it, so both stay linear in
+    ;; the string table.
+    [first (__tl_make-array i64 (- t.strings-end t.strings))]
     (for [i (iterator.range 0 count)]
       (let
         [at (+ t.checksums (* 8 i))]
@@ -171,16 +170,16 @@
             (= (le.byte-le-at raw (- start 1)) 0)
             (!= (le.byte-le-at raw start) 0))
           (return (Err (error-at c at "invalid C13 filename offset"))))
-        ;; The validated terminal NUL bounds the search. Charge even repeated
-        ;; checksum references to one string against the link-wide limit.
-        (while (!= (le.byte-le-at raw end) 0)
-          (when
-            (= out.text-work-left 0)
-            (return
-              (Err (msf.capacity "C13 filename work exceeds the input ceiling"))))
-          (-= out.text-work-left 1)
-          (+= end 1))
-        (set! (array-ref files i) (FileEntry start (- end start) -1))))
+        (if (> (array-ref first offset) 0)
+          (set!
+            (array-ref files i)
+            (FileEntry start 0 -1 (- (array-ref first offset) 1)))
+          (begin
+            ;; The validated terminal NUL bounds the search.
+            (while (!= (le.byte-le-at raw end) 0)
+              (+= end 1))
+            (set! (array-ref first offset) (+ i 1))
+            (set! (array-ref files i) (FileEntry start (- end start) -1 i))))))
     (Ok files)))
 
 (define (record-byte [c : (& (Container obj))] [edge : i64]) : i64
@@ -303,8 +302,9 @@
               (return
                 (Err (error-at c (+ block 8) "invalid C13 file block extent"))))
             (let
+              [canonical (array-ref (deref files) index).canonical]
               [file : (&mut files FileEntry)
-                (&mut (array-ref (deref files) index))]
+                (&mut (array-ref (deref files) canonical))]
               (when
                 (and owner.live (< file.file 0))
                 (let
@@ -375,8 +375,6 @@
             [offset (+ owner.offset value)]
             [origin (& c.object.origin)]
             [target (array-ref g.edges.slots off-edge).symbol]
-            [name-size
-              (string.string-length (& (array-ref g.symbols.slots target).name))]
             (unless
               (and
                 (> span.number 0)
@@ -384,13 +382,6 @@
               (return
                 (Err
                   (error-at c at "C13 contribution outside selected PE section"))))
-            (when
-              (> name-size out.text-work-left)
-              (return
-                (Err
-                  (msf.capacity
-                    "C13 linkage name work exceeds the input ceiling"))))
-            (-= out.text-work-left name-size)
             (contributions.push-ref!
               (&mut out.contributions)
               (Contribution
@@ -418,7 +409,7 @@
   (let
     [size (- c.end c.start)]
     [t (try (tables c))]
-    [files (try (file-entries! c (& t) out))]
+    [files (try (file-entries! c (& t)))]
     [fixups (__tl_make-array i32 (/ (+ size 3) 4))]
     [edge c.first-edge]
     [at (+ c.start 4)]
@@ -470,13 +461,10 @@
   [g : (& g graph.Graph)]
   [p : (& p layout.Plan)]) : ResultProjection
   (let
-    ;; Rows, checksum entries and scanned C13 bytes are linear in the admitted
-    ;; inputs, which `input.max-bytes` bounds. Repeated references to one
-    ;; filename or linkage name are not, so their copies and scans share a
-    ;; budget equal to that ceiling. The PDB's format limits are checked when
-    ;; its streams are sized.
-    [out
-      (Projection (paths.new) (contributions.new) (lines.new) input.max-bytes)]
+    ;; Rows, contributions, scanned C13 bytes and copied paths are linear in
+    ;; the admitted inputs, which `input.max-bytes` bounds. The PDB's format
+    ;; limits are checked when its streams are sized.
+    [out (Projection (paths.new) (contributions.new) (lines.new))]
     (for [i (iterator.range 0 inspect.objects.len)]
       (let
         [object : (& inspect resolve.Object)

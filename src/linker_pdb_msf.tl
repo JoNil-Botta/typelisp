@@ -3,7 +3,6 @@
 (import stdlib.byte_buf_core as bytes)
 (import stdlib.byte_le as le)
 (import stdlib.iterator)
-(import stdlib.str_cat)
 (import stdlib.string)
 
 (define magic-prefix
@@ -37,16 +36,17 @@
 (define fpm-span : i64
   (* 8 block-bytes))
 
-;; Capacity failures name a format limit, not malformed input. The public
-;; route can hand such a link to a host linker.
-(define capacity-prefix
-  "PDB format capacity: ")
+;; A failed PDB build. `capacity` marks a format limit rather than malformed
+;; input, so the public route can hand the link to a host linker.
+(defstruct Failure
+  (message String)
+  (capacity bool))
 
-(define (capacity [what : (& str)]) : String
-  (str_cat.str-cat capacity-prefix what))
+(define (failed [message : String]) : Failure
+  (Failure message false))
 
-(define (capacity? [message : (& str)]) : bool
-  (string.is-string-prefix-at message capacity-prefix 0))
+(define (capacity [what : (& str)]) : Failure
+  (Failure (string.copy what) true))
 
 ;; Byte of active FPM `fpm` (1 or 2) holding the bit for `block`.
 (define (fpm-byte [fpm : i64] [block : i64]) : i64
@@ -63,7 +63,7 @@
 
 (defenum Packed
   (Ok (__tl_dyn-array u8))
-  (Err String))
+  (Err Failure))
 
 (define (block-count [size : i64]) : i64
   (/ (+ size (- block-bytes 1)) block-bytes))
@@ -85,7 +85,7 @@
 
 (defenum Blocks
   (Ok i64)
-  (Err String))
+  (Err Failure))
 
 ;; Total blocks for `count` streams with `payload-blocks` data blocks: the
 ;; superblock, both FPM copies, the block map and directory, then payload

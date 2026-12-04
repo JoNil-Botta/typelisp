@@ -19,6 +19,12 @@
 (import stdlib.byte_le as le)
 (import stdlib.string)
 (import stdlib.iterator)
+(cfg test (import stdlib.test))
+(cfg test (import linker_archive_core as archive))
+(cfg test (import stdlib.vector))
+(cfg test (import (vector.vector String core) as paths))
+(cfg test (import (vector.vector cv.Contribution core) as contributions))
+(cfg test (import (vector.vector cv.Line core) as lines))
 
 (defstruct Tls
   (directory i64)
@@ -297,7 +303,7 @@
 
 (defenum ResultDebugInfo
   (Ok DebugInfo)
-  (Err String))
+  (Err msf.Failure))
 
 ;; Pack the selected image's C13 lines into a PDB. A reserved CodeView
 ;; directory receives the matching RSDS record in the image bytes.
@@ -309,11 +315,12 @@
     [(Selected selected)
       (let
         [lines
-          (try
-            (cv.project
-              inspect
-              (& (deref selected).graph)
-              (& (deref selected).plan)))]
+          (match (cv.project
+            inspect
+            (& (deref selected).graph)
+            (& (deref selected).plan))
+            [(Ok lines) lines]
+            [(Err message) (return (Err (msf.failed message)))])]
         [raw
           (buf.from-array
             (try
@@ -325,15 +332,16 @@
         (match request
           [(NoDirectory) unit]
           [(CodeView record)
-            (try
-              (rsds.bind!
-                (&mut image.bytes.slots)
-                (& (deref selected).graph)
-                (& (deref selected).plan)
-                record
-                (& raw.slots)))])
+            (match (rsds.bind!
+              (&mut image.bytes.slots)
+              (& (deref selected).graph)
+              (& (deref selected).plan)
+              record
+              (& raw.slots))
+              [(Ok) unit]
+              [(Err message) (return (Err (msf.failed message)))])])
         (Ok (DebugInfo lines raw)))]
-    [(Omitted) (Err "missing PE debug selection")]))
+    [(Omitted) (Err (msf.failed "missing PE debug selection"))]))
 
 (defstruct DebugImage
   (image VerifiedImage)
@@ -341,7 +349,7 @@
 
 (defenum ResultDebugImage
   (Ok DebugImage)
-  (Err String))
+  (Err msf.Failure))
 
 (define (resolve-debug-image
   [object : (& str)]
@@ -350,9 +358,18 @@
   [pdb-name : (& str)]) : ResultDebugImage
   (let
     [inspect (resolve.inspection true)]
-    [g (try (resolve-graph object libraries s (&mut inspect)))]
-    [request (CodeView (try (rsds.reserve! (&mut g) pdb-name)))]
-    [image (try (image! g s true))]
+    [g
+      (match (resolve-graph object libraries s (&mut inspect))
+        [(Ok g) g]
+        [(Err message) (return (Err (msf.failed message)))])]
+    [request
+      (match (rsds.reserve! (&mut g) pdb-name)
+        [(Ok record) (CodeView record)]
+        [(Err message) (return (Err (msf.failed message)))])]
+    [image
+      (match (image! g s true)
+        [(Ok image) image]
+        [(Err message) (return (Err (msf.failed message)))])]
     [info (try (debug-info! (&mut image) (& inspect) (& request)))]
     (Ok (DebugImage image info.pdb))))
 
@@ -361,9 +378,15 @@
   (NeedsHost String)
   (Failed String))
 
-;; The image's RSDS record names `pdb-name`, which the caller places beside
-;; the image. A PDB past a format limit goes to the host linker like an
+;; A host linker can still link past a PDB format limit, as it can resolve an
 ;; unsupported import.
+(define (debug-failure [s : (& imp.State)] [failure : msf.Failure]) : ResultDebugLink
+  (if (or s.needs-host failure.capacity)
+    (NeedsHost failure.message)
+    (Failed failure.message)))
+
+;; The image's RSDS record names `pdb-name`, which the caller places beside
+;; the image.
 (define (link-debug
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
@@ -372,7 +395,48 @@
     [s (imp.new)]
     (match (resolve-debug-image object libraries (&mut s) pdb-name)
       [(Ok pair) (Linked pair)]
-      [(Err message)
-        (if (or s.needs-host (msf.capacity? (& message)))
-          (NeedsHost message)
-          (Failed message))])))
+      [(Err failure) (debug-failure (& s) failure)])))
+
+(test
+  pdb-capacity-needs-host
+  ;; One compiland per archive member: one more module than u16 stream
+  ;; indices can name reaches the PDB builder's stream check.
+  (let
+    [modules (- msf.max-streams (- pdb.first-module-stream 1))]
+    [debug (cv.Projection (paths.new) (contributions.new) (lines.new))]
+    [state (imp.new)]
+    (for [i (iterator.range 0 modules)]
+      (contributions.push-ref!
+        (&mut debug.contributions)
+        (cv.Contribution
+          (input.ObjectOrigin
+            (archive.ArchiveMemberId (archive.ArchiveIdentity 0 0) i 0)
+            0)
+          0
+          0
+          0
+          0
+          0
+          0
+          1
+          0
+          1
+          0
+          0)))
+    (match (pdb.build
+      (& debug)
+      (& (__tl_make-array u8 0))
+      (& (graph.new))
+      (& (layout.Plan (make-array layout.Span 11) 0 0 4096 0 0)))
+      [(Ok _) (test.assert-true false "over-limit PDB accepted")]
+      [(Err failure)
+        (match (debug-failure (& state) failure)
+          [(NeedsHost message)
+            (test.assert-string-eq
+              (& message)
+              "PDB modules exceed u16 stream indices"
+              "capacity message")]
+          [_ (test.assert-true false "PDB capacity did not select the host")])])
+    (match (debug-failure (& state) (msf.failed "invalid C13"))
+      [(Failed _) unit]
+      [_ (test.assert-true false "malformed debug input selected the host")])))

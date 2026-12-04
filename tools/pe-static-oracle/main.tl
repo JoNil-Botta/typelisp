@@ -320,7 +320,10 @@
               (return (Ok)))]
           [(Omitted) (return (Err "missing PE oracle selection"))]))
       (let
-        [info (try (linker.debug-info! (&mut image) (& inspect) (& request)))]
+        [info
+          (match (linker.debug-info! (&mut image) (& inspect) (& request))
+            [(Ok info) info]
+            [(Err failure) (return (Err failure.message))])]
         (match (& request)
           [(NoDirectory)
             (match (io.try-write-file (io.arg 4) (buf.as-bytes (& info.pdb)))

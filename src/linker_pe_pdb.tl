@@ -78,7 +78,11 @@
 
 (defenum BuiltNames
   (Ok Names)
-  (Err String))
+  (Err msf.Failure))
+
+(defenum Status
+  (Ok)
+  (Err msf.Failure))
 
 (define (build-names [out : (& out cv.Projection)]) : BuiltNames
   (let
@@ -632,7 +636,7 @@
 (define (build-publics!
   [streams : (&mut (__tl_dyn-array msf.Stream))]
   [g : (& g graph.Graph)]
-  [plan : (& plan layout.Plan)]) : graph.Status
+  [plan : (& plan layout.Plan)]) : Status
   (let
     [out (bytes.byte-buf-builder-new)]
     [items (publics.new)]
@@ -699,10 +703,17 @@
     [(Sha256UpdateOk) (Ok)]
     [(Sha256UpdateErr _) (Err "PDB identity hash failed")]))
 
+(define (plain [status : graph.Status]) : Status
+  (match status
+    [(Ok) (Ok)]
+    [(Err message) (Err (msf.failed message))]))
+
 (define (pack-verified [streams : (& streams (__tl_dyn-array msf.Stream))]) : msf.Packed
   (let
     [out (try (msf.pack streams))]
-    (try (msf.verify (& out) streams))
+    (match (msf.verify (& out) streams)
+      [(Ok) unit]
+      [(Err message) (return (Err (msf.failed message)))])
     (Ok out)))
 
 (define (build
@@ -782,22 +793,26 @@
         [word (bytes.byte-buf-builder-with-capacity 4)]
         ;; Private identity domain. Length-frame all streams after the fixed
         ;; old-directory slot and Info, which carries the digest bytes.
-        (try (hash-bytes! (&mut hash) (buf.str-as-bytes (& identity-domain))))
+        (try
+          (plain
+            (hash-bytes! (&mut hash) (buf.str-as-bytes (& identity-domain)))))
         (le.push-u32! (&mut word) 0)
         (for [i (iterator.range 2 (array-length streams))]
           (let
             [item : (& streams msf.Stream) (& (array-ref streams i))]
             (le.set-u32! (&mut word.slots) 0 (msf.stream-size item))
-            (try (hash-bytes! (&mut hash) (__tl_bytes-view word.slots 0 4)))
+            (try
+              (plain (hash-bytes! (&mut hash) (__tl_bytes-view word.slots 0 4))))
             (match item
               [(Present raw)
                 (try
-                  (hash-bytes!
-                    (&mut hash)
-                    (__tl_bytes-view (deref raw) 0 (array-length raw))))]
+                  (plain
+                    (hash-bytes!
+                      (&mut hash)
+                      (__tl_bytes-view (deref raw) 0 (array-length raw)))))]
               [(Absent) unit])))
         (match (sha.finalize! (&mut hash))
           [(Sha256FinalizeOk digest)
             (set! (array-ref streams 1) (info-stream (& digest)))
             (pack-verified (& streams))]
-          [(Sha256FinalizeErr _) (Err "PDB identity hash failed")])))))
+          [(Sha256FinalizeErr _) (Err (msf.failed "PDB identity hash failed"))])))))

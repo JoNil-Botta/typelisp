@@ -26,9 +26,9 @@
 ;# `listen`; a listener can be inherited or passed on, and a PID can exit and be
 ;# reused. A server running as the same user passes a user-id policy.
 ;#
-;# A connected descriptor lives in a process-wide table of `slot-capacity`
-;# slots. The contract sees only a token encoding a slot and that slot's
-;# generation. Every operation validates the token and holds a lease on the
+;# A connected descriptor lives in this adapter's `stdlib.local_ipc_slots`
+;# table of `slots.slot-capacity` slots. The contract sees only a token
+;# encoding a slot and that slot's generation. Every operation validates the token and holds a lease on the
 ;# slot across its host call, so a stale or forged token never reaches a
 ;# descriptor, a closed descriptor is never used, and every descriptor is
 ;# closed exactly once even when a forged token races the owner's close.
@@ -46,6 +46,7 @@
 ;# `UnsupportedTarget`.
 (import stdlib.byte_buf)
 (import stdlib.local_ipc)
+(import stdlib.local_ipc_slots as slots)
 (import stdlib.time)
 
 ;: Linux x86-64 syscall numbers.
@@ -449,306 +450,89 @@
         (ptr-read (ptr-cast (ptr-offset base offset) : (Ptr u32))))
       : i64)))
 
-;: Slots in the descriptor table: the most connections a process holds at once.
-(define slot-capacity : i64
-  256)
+;: This adapter's descriptor table; each slot's one payload word is its
+;: descriptor.
+(define descriptor-table : slots.SlotTable
+  (slots.make-table 1))
 
-;: Words per slot: the state word, the descriptor, the lease count, the poison.
-(define slot-words : i64
-  4)
-
-;: Slot states, the low three bits of the state word; the other bits hold the
-;: slot's generation. Free and reserved slots have no descriptor; a live slot
-;: can be leased; a closing slot waits for its last lease; exactly one party
-;: claims the close; a retired slot exhausted its generations.
-(define state-free : i64
+;: Payload word of a slot's descriptor.
+(define word-fd : i64
   0)
 
-;: See `state-free`.
-(define state-reserved : i64
-  1)
-
-;: See `state-free`.
-(define state-live : i64
-  2)
-
-;: See `state-free`.
-(define state-closing : i64
-  3)
-
-;: See `state-free`.
-(define state-close-claimed : i64
-  4)
-
-;: See `state-free`.
-(define state-retired : i64
-  5)
-
-;: Largest generation, so a token stays below 2^63.
-(define generation-max : i64
-  18014398509481984)
-
-;: Poison: none; the descriptor is still ours but its results are corrupt; the
-;: descriptor is not open any more (POLLNVAL, EBADF) and must never be closed.
-(define poison-none : i64
-  0)
-
-;: See `poison-none`.
-(define poison-corrupt : i64
-  1)
-
-;: See `poison-none`.
-(define poison-lost : i64
-  2)
-
-;: Word storage of the descriptor table, allocated once for the process.
-(define slot-table : (__tl_dyn-array i64)
-  (__tl_make-array i64 (* slot-capacity slot-words)))
-
-;: One word of one slot: 0 state, 1 descriptor, 2 leases, 3 poison.
+;: Release a slot whose close claim this party won: close its descriptor
+;: unless it was lost, then free the slot.
 (unsafe
-  (define (slot-word [slot : i64] [field : i64]) : (MutPtr i64)
-    (unsafe
-      (ptr-offset (__tl_array-data slot-table) (+ (* slot slot-words) field)))))
-
-;: The state word for `generation` and `state`.
-(define (state-word [generation : i64] [state : i64]) : i64
-  (+ (* generation 8) state))
-
-;: Reserve a free slot for one construction attempt, or -1 when none is free.
-(unsafe
-  (define (slot-reserve!) : i64
+  (define (slot-close! [slot : i64]) : local_ipc.LocalIpcStatus
     (let
-      [slot : i64 0]
-      [found : i64 -1]
-      (while (and (< found 0) (< slot slot-capacity))
-        (let
-          [word : i64
-            (unsafe
-              (atomic-load (slot-word slot 0)))]
-          (if (and
-            (= (% word 8) state-free)
-            (=
-              (unsafe
-                (atomic-cas!
-                  (slot-word slot 0)
-                  word
-                  (+ (- word state-free) state-reserved)))
-              word))
-            (set! found slot)
-            unit)
-          (set! slot (+ slot 1))))
-      found)))
-
-;: Return a reserved slot that published nothing.
-(unsafe
-  (define (slot-unreserve! [slot : i64]) : unit
-    (let
-      [word : i64
+      [fd : i64
         (unsafe
-          (atomic-load (slot-word slot 0)))]
+          (slots.slot-get (& descriptor-table) slot word-fd))]
+      [lost : bool
+        (=
+          (unsafe
+            (slots.slot-poison (& descriptor-table) slot))
+          slots.poison-lost)]
+      [result : i64
+        (if lost
+          0
+          (unsafe
+            (host syscall-close fd 0 0 0 0 0)))]
       (unsafe
-        (atomic-store! (slot-word slot 0) (- word state-reserved))))))
+        (slots.slot-free! (& descriptor-table) slot))
+      (cond
+        [lost (Err (corrupt))]
+        ;; Linux releases the descriptor even when close reports EINTR, so it
+        ;; is never retried.
+        [(or (= result 0) (= (host-errno result) eintr)) (Ok)]
+        [(= (host-errno result) 0) (Err (corrupt))]
+        [else (Err (connection-error (host-errno result)))]))))
 
-;: Publish `fd` in a reserved slot under the slot's next generation and return
-;: its token, or -1 after retiring a slot whose generations are exhausted.
-(unsafe
-  (define (slot-publish! [slot : i64] [fd : i64]) : i64
-    (let
-      [generation : i64
-        (+
-          (/
-            (unsafe
-              (atomic-load (slot-word slot 0)))
-            8)
-          1)]
-      (if (> generation generation-max)
-        (begin
-          (unsafe
-            (atomic-store!
-              (slot-word slot 0)
-              (state-word (- generation 1) state-retired)))
-          -1)
-        (begin
-          (unsafe
-            (atomic-store! (slot-word slot 1) fd))
-          (unsafe
-            (atomic-store! (slot-word slot 3) poison-none))
-          (unsafe
-            (atomic-store!
-              (slot-word slot 0)
-              (state-word generation state-live)))
-          (+ (* generation slot-capacity) slot))))))
-
-;: Slot of a token.
-(define (token-slot [token : i64]) : i64
-  (% token slot-capacity))
-
-;: The live state word a token names, or -1 for a value no publish returns.
-(define (token-word [token : i64]) : i64
-  (if (or (< token slot-capacity) (> (/ token slot-capacity) generation-max))
-    -1
-    (state-word (/ token slot-capacity) state-live)))
-
-;: `lease-acquire` result for a stale, closed or forged token.
-(define lease-stale : i64
-  -1)
-
-;: `lease-acquire` result for a poisoned slot.
-(define lease-poisoned : i64
-  -2)
-
-;: Lease the descriptor a token names. A result of at least 0 is the
-;: descriptor, which stays open until `lease-release!`; otherwise no lease is
-;: held. The lease count is raised before the state word is read and a close
-;: moves the state before it reads the lease count, so either the close sees
-;: this lease or this lease sees the close.
+;: Lease the descriptor a token names, shared with other leases. A result of
+;: at least 0 is the descriptor, open until `lease-release!` of its slot;
+;: otherwise it is `slots.lease-stale` or `slots.lease-poisoned` and no lease
+;: is held.
 (unsafe
   (define (lease-acquire [token : i64]) : i64
     (let
-      [expected : i64 (token-word token)]
-      (if (< expected 0)
-        lease-stale
-        (let
-          [slot : i64 (token-slot token)]
-          [_lease : i64
-            (unsafe
-              (atomic-fetch-add! (slot-word slot 2) 1))]
-          (cond
-            [(not
-              (=
-                (unsafe
-                  (atomic-load (slot-word slot 0)))
-                expected))
-              (unsafe
-                (lease-release! slot))
-              lease-stale]
-            [(not
-              (=
-                (unsafe
-                  (atomic-load (slot-word slot 3)))
-                poison-none))
-              (unsafe
-                (lease-release! slot))
-              lease-poisoned]
-            [else
-              (unsafe
-                (atomic-load (slot-word slot 1)))]))))))
+      [slot : i64
+        (unsafe
+          (slots.lease-acquire (& descriptor-table) token false))]
+      (cond
+        [(= slot slots.lease-claimed)
+          (unsafe
+            (slot-close! (slots.token-slot token)))
+          slots.lease-stale]
+        [(< slot 0) slot]
+        [else
+          (unsafe
+            (slots.slot-get (& descriptor-table) slot word-fd))]))))
 
 ;: Drop one lease. The last lease on a closing slot performs its close; that
 ;: result has no caller left to receive it.
 (unsafe
   (define (lease-release! [slot : i64]) : unit
-    (if (=
-      (unsafe
-        (atomic-fetch-add! (slot-word slot 2) -1))
-      1)
-      (let
-        [word : i64
-          (unsafe
-            (atomic-load (slot-word slot 0)))]
-        (if (= (% word 8) state-closing)
-          (begin
-            (unsafe
-              (slot-claim-close! slot word))
-            unit)
-          unit))
+    (if (unsafe
+      (slots.lease-release! (& descriptor-table) slot))
+      (begin
+        (unsafe
+          (slot-close! slot))
+        unit)
       unit)))
 
-;: Mark the leased slot poisoned. Poison only rises, so a racing forged lease
-;: can never turn a lost descriptor back into one this adapter would close.
-(unsafe
-  (define (slot-poison! [slot : i64] [poison : i64]) : unit
-    (let
-      [current : i64
-        (unsafe
-          (atomic-load (slot-word slot 3)))]
-      (while (> poison current)
-        (let
-          [seen : i64
-            (unsafe
-              (atomic-cas! (slot-word slot 3) current poison))]
-          (set!
-            current
-            (if (= seen current)
-              poison
-              seen)))))))
-
-;: Claim the close of a closing slot observed at `word`. The one party whose
-;: claim succeeds closes the descriptor, unless it was lost, and frees the
-;: slot; any other party gets `Closed`, meaning the close is not its to report.
-(unsafe
-  (define (slot-claim-close! [slot : i64] [word : i64]) : local_ipc.LocalIpcStatus
-    (if (not
-      (=
-        (unsafe
-          (atomic-cas!
-            (slot-word slot 0)
-            word
-            (+ (- word state-closing) state-close-claimed)))
-        word))
-      (Err (local_ipc.make-error (Closed) 0))
-      (let
-        [fd : i64
-          (unsafe
-            (atomic-load (slot-word slot 1)))]
-        [lost : bool
-          (=
-            (unsafe
-              (atomic-load (slot-word slot 3)))
-            poison-lost)]
-        [result : i64
-          (if lost
-            0
-            (unsafe
-              (host syscall-close fd 0 0 0 0 0)))]
-        (unsafe
-          (atomic-store! (slot-word slot 1) -1))
-        (unsafe
-          (atomic-store! (slot-word slot 3) poison-none))
-        (unsafe
-          (atomic-store!
-            (slot-word slot 0)
-            (+ (- word state-closing) state-free)))
-        (cond
-          [lost (Err (corrupt))]
-          ;; Linux releases the descriptor even when close reports EINTR, so
-          ;; it is never retried.
-          [(or (= result 0) (= (host-errno result) eintr)) (Ok)]
-          [(= (host-errno result) 0) (Err (corrupt))]
-          [else (Err (connection-error (host-errno result)))])))))
-
-;: Close the connection a token names. The slot stops accepting leases first;
-;: the descriptor is closed now if no lease is held, else by the last lease,
-;: and in that case this reports `Ok`.
+;: Close the connection a token names. The descriptor is closed now if no
+;: lease is held, else by the last lease, and in that case this reports `Ok`.
 (unsafe
   (define (token-close! [token : i64]) : local_ipc.LocalIpcStatus
     (let
-      [live : i64 (token-word token)]
-      [slot : i64 (token-slot token)]
-      (if (or
-        (< live 0)
-        (not
-          (=
-            (unsafe
-              (atomic-cas!
-                (slot-word slot 0)
-                live
-                (+ (- live state-live) state-closing)))
-            live)))
-        (Err (local_ipc.make-error (Closed) 0))
-        (if (=
+      [claim : i64
+        (unsafe
+          (slots.token-close! (& descriptor-table) token))]
+      (cond
+        [(= claim slots.close-stale) (Err (local_ipc.make-error (Closed) 0))]
+        [(= claim slots.close-deferred) (Ok)]
+        [else
           (unsafe
-            (atomic-load (slot-word slot 2)))
-          0)
-          (match (unsafe
-            (slot-claim-close! slot (+ (- live state-live) state-closing)))
-            [(Err failure)
-              (match failure.kind
-                [(Closed) (Ok)]
-                [_ (Err failure)])]
-            [(Ok) (Ok)])
-          (Ok))))))
+            (slot-close! claim))]))))
 
 ;: Close a construction descriptor exactly once. Its result is not reported:
 ;: the attempt's own outcome is.
@@ -818,7 +602,7 @@
       (if (or (< fd 0) (> fd fd-max))
         (begin
           (unsafe
-            (slot-unreserve! slot))
+            (slots.slot-unreserve! (& descriptor-table) slot))
           (ConnectFailed
             (if (> (host-errno fd) 0)
               (construction-error (host-errno fd))
@@ -829,9 +613,12 @@
               (host syscall-connect fd (ptr-arg address) (+ length 3) 0 0 0))]
           (if (= result 0)
             (let
+              [_stored : unit
+                (unsafe
+                  (slots.slot-set! (& descriptor-table) slot word-fd fd))]
               [token : i64
                 (unsafe
-                  (slot-publish! slot fd))]
+                  (slots.slot-publish! (& descriptor-table) slot))]
               (if (< token 0)
                 (begin
                   (unsafe
@@ -843,7 +630,7 @@
               (unsafe
                 (close-construction fd))
               (unsafe
-                (slot-unreserve! slot))
+                (slots.slot-unreserve! (& descriptor-table) slot))
               (cond
                 [(or (= code eagain) (= code eintr)) (RetryConnect)]
                 [(= code 0) (ConnectFailed (corrupt))]
@@ -881,7 +668,7 @@
             (let
               [slot : i64
                 (unsafe
-                  (slot-reserve!))]
+                  (slots.slot-reserve! (& descriptor-table)))]
               (if (< slot 0)
                 (ConnectFailed (local_ipc.make-error (ResourceExhausted) 0))
                 (unsafe
@@ -929,8 +716,8 @@
       (unsafe
         (lease-acquire handle))]
     (cond
-      [(= fd lease-stale) (PeerFailed (local_ipc.make-error (Closed) 0))]
-      [(= fd lease-poisoned) (PeerFailed (corrupt))]
+      [(= fd slots.lease-stale) (PeerFailed (local_ipc.make-error (Closed) 0))]
+      [(= fd slots.lease-poisoned) (PeerFailed (corrupt))]
       [else
         (let
           [credentials : LinuxUcred
@@ -960,7 +747,7 @@
             (unsafe
               (ptr-read (ptr-cast length-ptr : (Ptr LinuxSockLen))))]
           (unsafe
-            (lease-release! (token-slot handle)))
+            (lease-release! (slots.token-slot handle)))
           (peer-step
             result
             (cast seen-length.value : i64)
@@ -981,18 +768,18 @@
     [code : i64 (host-errno result)]
     (cond
       [(and (>= result 1) (<= result requested))
-        (LinuxIoOutcome (Progress result) poison-none)]
+        (LinuxIoOutcome (Progress result) slots.poison-none)]
       [(and (= result 0) (not writing))
-        (LinuxIoOutcome (PeerClosed) poison-none)]
-      [(= code eagain) (LinuxIoOutcome (WouldBlock) poison-none)]
-      [(= code eintr) (LinuxIoOutcome (Interrupted) poison-none)]
-      [(= code 0) (LinuxIoOutcome (IoFailed (corrupt)) poison-corrupt)]
+        (LinuxIoOutcome (PeerClosed) slots.poison-none)]
+      [(= code eagain) (LinuxIoOutcome (WouldBlock) slots.poison-none)]
+      [(= code eintr) (LinuxIoOutcome (Interrupted) slots.poison-none)]
+      [(= code 0) (LinuxIoOutcome (IoFailed (corrupt)) slots.poison-corrupt)]
       [else
         (LinuxIoOutcome
           (IoFailed (connection-error code))
           (if (= code ebadf)
-            poison-lost
-            poison-none))])))
+            slots.poison-lost
+            slots.poison-none))])))
 
 ;: One nonblocking transfer between the leased descriptor and the live bytes
 ;: of `buffer`.
@@ -1009,8 +796,9 @@
           (unsafe
             (lease-acquire handle))]
         (cond
-          [(= fd lease-stale) (IoFailed (local_ipc.make-error (Closed) 0))]
-          [(= fd lease-poisoned) (IoFailed (corrupt))]
+          [(= fd slots.lease-stale)
+            (IoFailed (local_ipc.make-error (Closed) 0))]
+          [(= fd slots.lease-poisoned) (IoFailed (corrupt))]
           [else
             (let
               [data : i64
@@ -1025,9 +813,12 @@
               [outcome : LinuxIoOutcome
                 (transfer-outcome result requested writing)]
               (unsafe
-                (slot-poison! (token-slot handle) outcome.poison))
+                (slots.slot-poison!
+                  (& descriptor-table)
+                  (slots.token-slot handle)
+                  outcome.poison))
               (unsafe
-                (lease-release! (token-slot handle)))
+                (lease-release! (slots.token-slot handle)))
               outcome.step)])))))
 
 ;: Adapter `read-once`: `read` into the front of `buffer`.
@@ -1089,27 +880,27 @@
   (let
     [known : i64 (bit-or events (bit-or pollerr (bit-or pollhup pollnval)))]
     [broken : LinuxWaitOutcome
-      (LinuxWaitOutcome (WaitFailed (corrupt)) poison-corrupt)]
+      (LinuxWaitOutcome (WaitFailed (corrupt)) slots.poison-corrupt)]
     (cond
       [(or (not (= seen-fd fd)) (not (= seen-events events))) broken]
       [(= result 0)
         (if (= revents 0)
-          (LinuxWaitOutcome (NotReady) poison-none)
+          (LinuxWaitOutcome (NotReady) slots.poison-none)
           broken)]
       [(= result 1)
         (cond
           [(or (= revents 0) (not (= (bit-and revents (- 65535 known)) 0)))
             broken]
           [(not (= (bit-and revents pollnval) 0))
-            (LinuxWaitOutcome (WaitFailed (corrupt)) poison-lost)]
-          [else (LinuxWaitOutcome (Ready) poison-none)])]
+            (LinuxWaitOutcome (WaitFailed (corrupt)) slots.poison-lost)]
+          [else (LinuxWaitOutcome (Ready) slots.poison-none)])]
       [(= (host-errno result) eintr)
-        (LinuxWaitOutcome (WaitInterrupted) poison-none)]
+        (LinuxWaitOutcome (WaitInterrupted) slots.poison-none)]
       [(= (host-errno result) 0) broken]
       [else
         (LinuxWaitOutcome
           (WaitFailed (connection-error (host-errno result)))
-          poison-none)])))
+          slots.poison-none)])))
 
 ;: Adapter `wait-ready`: one `poll` of the leased descriptor for at most one
 ;: bounded slice. Readable includes hang-up, so the next read returns queued
@@ -1130,8 +921,9 @@
         (unsafe
           (lease-acquire handle))]
       (cond
-        [(= fd lease-stale) (WaitFailed (local_ipc.make-error (Closed) 0))]
-        [(= fd lease-poisoned) (WaitFailed (corrupt))]
+        [(= fd slots.lease-stale)
+          (WaitFailed (local_ipc.make-error (Closed) 0))]
+        [(= fd slots.lease-poisoned) (WaitFailed (corrupt))]
         [else
           (let
             [events : i64
@@ -1165,9 +957,12 @@
                 (bit-and (cast seen.events : i64) 65535)
                 (bit-and (cast seen.revents : i64) 65535))]
             (unsafe
-              (slot-poison! (token-slot handle) outcome.poison))
+              (slots.slot-poison!
+                (& descriptor-table)
+                (slots.token-slot handle)
+                outcome.poison))
             (unsafe
-              (lease-release! (token-slot handle)))
+              (lease-release! (slots.token-slot handle)))
             outcome.step)]))))
 
 ;: Adapter `delay`: `poll` with no descriptors for one bounded slice. It

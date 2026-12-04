@@ -98,6 +98,13 @@ Stack reclamation has the target-specific limits documented in
 frames, registers, caches, fatal exits and host memory copies have no
 language-level erasure guarantee.
 
+`with-public-field-wide!` serves public callers that need more than three
+operands. Its zeroed stack array holds the same 142-word layout followed by
+24 further tight operands at work words 130 through 369. The callback
+receives the workspace, a borrowed array of those 24 handles and the
+caller's borrowed `&mut bytes` context, but no codec ranges. On return
+the adapter wipes all 370 work words and runs the stack scrubber.
+
 ## Verification
 
 Module tests exercise all ordered basis products, exact maximum sums,

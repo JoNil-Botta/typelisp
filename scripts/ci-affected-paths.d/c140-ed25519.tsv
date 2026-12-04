@@ -1,0 +1,8 @@
+path	required	advisory	reason
+stdlib/crypto_ed25519.tl	stage2-native-integration-corpus-opt-levels,stage2-safety-corpus,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier,stage2-codegen-target-parity	@stdlib	Strict-v1 Ed25519 scalar core, Edwards group, key validation and verification.
+stdlib/tests/crypto_ed25519_api.tl	stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier,stage2-codegen-target-parity	@stdlib	RFC 8032 vectors, scalar boundaries, point classes, identity-R equation and malformed lengths.
+tests/integration/ed25519_corpus.tl	stage2-native-integration-corpus-opt-levels	@corpus	Wycheproof and speccheck verdicts and the zero-allocation profile at every optimization level.
+tests/integration/ed25519_vectors.bin	stage2-native-integration-corpus-opt-levels	@corpus	Checked-in Wycheproof and ed25519-speccheck records read by the corpus test.
+tests/integration/manifest.d/ed25519.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Ed25519 corpus integration at all three optimization levels.
+tests/safety/ed25519_*_reject.tl	stage2-safety-corpus	@corpus	Importer safety cases for the opaque validated public key.
+tests/safety/manifest.d/ed25519.manifest	stage2-safety-corpus	@corpus	Ed25519 importer safety inventory.

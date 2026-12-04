@@ -10905,7 +10905,7 @@
                 0)]
             (if (and
               (normalize-let-owner? kind)
-              (not (array-ref state.pattern-boxed index))
+              (< (array-ref state.pattern-boxes index) 0)
               (not
                 (normalize-copy-type?
                   (& state)

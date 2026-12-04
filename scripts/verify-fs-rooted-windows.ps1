@@ -39,17 +39,20 @@ if ($Scenario -eq 'race') {
     $info.UseShellExecute = $false
     $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
     $process = [Diagnostics.Process]::Start($info)
+    $stderr = $process.StandardError.ReadToEndAsync()
     try {
-        # Raw bytes: the StandardInput writer may emit a UTF-8 preamble before
-        # its first line, which the fixture's exact `go` check would reject.
+        # Raw bytes after any UTF-8 preamble the StandardInput writer flushed
+        # at start; the fixture skips that preamble and requires exactly `go`.
         $go = [byte[]](0x67, 0x6f, 0x0a)
         for ($n = 1; $n -le $swaps.Count; $n++) {
             $read = $process.StandardOutput.ReadLineAsync()
             if (-not $read.Wait(60000)) { throw "Rooted race fixture did not reach boundary $n" }
             if ($read.Result -ne "sync $n") {
                 $null = $process.WaitForExit(60000)
-                throw "Rooted race fixture stopped before boundary $n with $($process.ExitCode): '$($read.Result)'"
+                $null = $stderr.Wait(10000)
+                throw "Rooted race fixture stopped before boundary $n with $($process.ExitCode): '$($read.Result)' $($stderr.Result)"
             }
             foreach ($swap in $swaps[$n]) {
                 $from, $to, $kind = $swap
@@ -88,7 +91,10 @@ if ($Scenario -eq 'race') {
             $process.StandardInput.BaseStream.Flush()
         }
         if (-not $process.WaitForExit(60000)) { throw 'Rooted race fixture timed out' }
-        if ($process.ExitCode -ne 42) { throw "Rooted race fixture failed with $($process.ExitCode)" }
+        if ($process.ExitCode -ne 42) {
+            $null = $stderr.Wait(10000)
+            throw "Rooted race fixture failed with $($process.ExitCode) $($stderr.Result)"
+        }
     } finally {
         if (-not $process.HasExited) { $process.Kill() }
         $process.Dispose()

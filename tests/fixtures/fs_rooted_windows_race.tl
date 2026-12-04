@@ -32,9 +32,28 @@
   (io.println "sync {}" n)
   (io.stdout-flush)
   (let
-    [text : String
-      (byte_buf.to-string (io.stdin-read-buffer (io.stdin-read-line)))]
-    (string.string=? (& text) "go")))
+    [line : byte_buf.ByteBuf (io.stdin-read-buffer (io.stdin-read-line))]
+    [count : i64 (byte_buf.len (& line))]
+    [skip : i64
+      (if (and
+        (>= count 3)
+        (= (byte_buf.get (& line) 0 (cast 0 : u8)) (cast 0xEF : u8))
+        (= (byte_buf.get (& line) 1 (cast 0 : u8)) (cast 0xBB : u8))
+        (= (byte_buf.get (& line) 2 (cast 0 : u8)) (cast 0xBF : u8)))
+        3
+        0)]
+    (if (and
+      (= (- count skip) 2)
+      (= (byte_buf.get (& line) skip (cast 0 : u8)) (cast 103 : u8))
+      (= (byte_buf.get (& line) (+ skip 1) (cast 0 : u8)) (cast 111 : u8)))
+      true
+      (begin
+        (io.eprintln
+          "sync {}: expected go, read {} byte(s), first {}"
+          n
+          count
+          (cast (byte_buf.get (& line) 0 (cast 0 : u8)) : i64))
+        false))))
 
 ;; The caller-trusted path boundary opens the final reparse point itself and refuses it.
 (define (root-refused? [path : (& str)]) : bool

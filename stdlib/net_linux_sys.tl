@@ -4,7 +4,7 @@
 (import stdlib.net.ip)
 (import stdlib.local_ipc_linux as linux)
 (import stdlib.byte_buf)
-(import stdlib.crypto_random)
+(cfg (not windows) (import stdlib.crypto_random))
 
 ;: Linux x86-64 getrandom with GRND_NONBLOCK. An unseeded kernel reports
 ;: EAGAIN. Only EINTR can retry through the bounded checked fill driver.

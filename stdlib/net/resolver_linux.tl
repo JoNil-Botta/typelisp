@@ -6,7 +6,7 @@
 (cfg (not windows) (import stdlib.net_linux_sys))
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_config)
-(import stdlib.net.resolver_config_linux)
+(cfg (not windows) (import stdlib.net.resolver_config_linux))
 (import stdlib.net.resolver_query)
 
 ;: The snapshot/cache and native descriptor table share the creating arena.

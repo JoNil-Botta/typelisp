@@ -708,8 +708,35 @@
     2
     "unexpected message"))
 
+;; A lent session owner is copied for a rekey and released unchanged; a
+;; wrong-size owner is refused. Each owner is closed exactly once.
+(define (session-carry) : unit
+  (let
+    [lent (fixed (ed-h))]
+    (match (kex.carry-session-id (& lent))
+      [(SessionErr e) (test.assert-i64-eq (error-code e) 0 "carry session ID")]
+      [(SessionOk id)
+        (check-session (& id) (ed-h))
+        (let
+          [owner (kex.release-session-id id)]
+          (test.assert-true
+            (same-fixed? (& owner) (ed-h) (secret.Secret32) 32)
+            "released owner")
+          (secret.close-fixed owner))])
+    (secret.close-fixed lent))
+  (let
+    [short (secret.fixed-zero (secret.Secret16))]
+    (match (kex.carry-session-id (& short))
+      [(SessionErr e)
+        (test.assert-i64-eq (error-code e) 1 "wrong-size session owner")]
+      [(SessionOk id)
+        (kex.close-session-id id)
+        (test.assert-true false "wrong-size session owner")])
+    (secret.close-fixed short)))
+
 (define (main) : i64
   (fixtures)
+  (session-carry)
   (trust-rejection)
   (mutations)
   (composed-path)

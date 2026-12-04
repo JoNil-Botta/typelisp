@@ -459,6 +459,19 @@
         [(DerivedErr e) (SessionErr e)]
         [(DerivedOk value) (SessionOk (SessionId value))])]))
 
+;: Copy a transport's lent 32-byte session owner into a fresh secret owner
+;: for `(Rekey id)`. The source is only read; a wrong size is refused.
+(define (carry-session-id [first : (& secret.SecretFixed)]) : SessionResult
+  (if (!= (secret.fixed-length first) 32)
+    (SessionErr (InvalidInput))
+    (match (fixed-prefix first (secret.Secret32) 32)
+      [(DerivedErr e) (SessionErr e)]
+      [(DerivedOk value) (SessionOk (SessionId value))])))
+
+;: Move the session ID's secret owner out, for the transport's KexKeys.
+(define (release-session-id [id : SessionId]) : secret.SecretFixed
+  id.value)
+
 ;: The X25519-free leaf. It consumes the 32-byte shared secret and the mode,
 ;: hashes the transcript, Q_C and the reply fields (spans into the message-31
 ;: payload) and verifies the host signature for the negotiated algorithm.

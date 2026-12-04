@@ -114,15 +114,20 @@
 (defenum D (Ok))
 ;: Hidden result.
 (defenum Hidden (:opaque) (Invisible))
+(import stdlib.string as strings)
 ;: Written alias.
 (import stdlib.string as strings)
+;: Distinct alias.
+(import stdlib.io as files)
 ;: Duplicate alias note.
 (import stdlib.string as strings)
 (import stdlib.io as internal)
 ;: Macro import is separate.
 (import (vector.vector i64) as generated)
 ;: Value with the alias's name.
-(define strings : i64 42)"]
+(define strings : i64 42)
+;: Qualified fields.
+(defstruct T (pkg:alpha i64) (pkg:beta i64 (:opaque)))"]
     [page : String
       (bridge.bridge-doc-html-module-section-source-url
         "types.tl"
@@ -176,6 +181,20 @@
         search
         "tl-types_2etl.enum-variant.D.Ok"
         13)
+      (doc-html-exact-search-hit?
+        page
+        search
+        "tl-types_2etl.struct-field.T.pkg_3aalpha"
+        29)
+      (string.contains search "\"label\":\"T.pkg:alpha\"")
+      (string.contains markdown "(defstruct T (pkg:alpha i64))")
+      (not (string.contains markdown "pkg:beta"))
+      (not (string.contains search "T.pkg:beta"))
+      (not (string.contains search "struct-field.T.pkg_3abeta"))
+      (not (string.contains search "struct-field.T.pkg\""))
+      (not
+        (string.contains page "id=\"tl-types_2etl.struct-field.T.pkg_3abeta\""))
+      (not (string.contains page "id=\"tl-types_2etl.struct-field.T.pkg\""))
       (string.contains page "id=\"tl-types_2etl.defstruct.A\"")
       (string.contains page "href=\"https://example.test/types.tl#L3\"")
       (string.contains page "id=\"tl-types_2etl.import-alias.strings\"")
@@ -186,7 +205,11 @@
         "\"href\":\"types.html#tl-types_2etl.import-alias.strings\"")
       (string.contains
         search
-        "\"signature\":\"(import stdlib.string as strings)\",\"docs\":\"Written alias.\",\"sourceLine\":17")
+        "\"signature\":\"(import stdlib.string as strings)\",\"docs\":\"Written alias.\",\"sourceLine\":18")
+      (string.contains page "id=\"tl-types_2etl.import-alias.files\"")
+      (string.contains
+        search
+        "\"signature\":\"(import stdlib.io as files)\",\"docs\":\"Distinct alias.\",\"sourceLine\":20")
       (doc-html-exact-search-hit?
         second-page
         second

@@ -34,3 +34,4 @@ src/compiler_lower_tests.tl	compiler-lower-windows-error-ok?	test	test-only	Comp
 src/compiler_lower_tests.tl	lower-test-unit-field-return-count	test	test-only	CompilerLowerMode[.](Linux|Windows)Scalar	*	Following unit-field shape test checks zero-sized reads on both scalar ABIs.
 src/compiler_lower_tests.tl	compiler-lower-unified-sret-mode-ok?	test	test-only	CompilerLowerMode[.]LinuxScalar	*	Inline lowerer unified sret shape test pins the SysV scalar lower mode.
 src/compiler_lower_tests.tl	compiler-lower-unified-sret-mode-ok?	test	test-only	CompilerLowerMode[.]WindowsScalar	*	Inline lowerer unified sret shape test pins the Win64 scalar lower mode.
+src/compiler_lower_tests.tl	compiler-lower-lazy-hydrated-windows-ok?	test	test-only	CompilerLowerMode[.]WindowsScalar	*	Inline lowerer lazy hydrated extern test pins Win64 scalar sret materialization.

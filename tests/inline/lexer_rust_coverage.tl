@@ -136,18 +136,18 @@
       [(Ok toks)
         (lexer-assert-true
           (=
-            (comptime (size-of (type InternId)))
+            (comptime (size-of (type compiler_intern.InternId)))
             (comptime (size-of (type u32))))
           "typed intern ids should retain compact u32 storage")
         (lexer-assert-true
           (=
-            (comptime (size-of (type InternSyntaxId)))
+            (comptime (size-of (type compiler_intern.InternSyntaxId)))
             (comptime (size-of (type i64))))
           "mixed syntax ids should retain one-word storage")
         (match (& (array-ref toks 1))
           [(Sym id)
             (let
-              [syntax : InternSyntaxId
+              [syntax : compiler_intern.InternSyntaxId
                 (compiler_intern.intern-syntax-id-from-renderable id)]
               (lexer-assert-true
                 (compiler_intern.intern-id-eq?

@@ -70,7 +70,10 @@
         (loan-cross-place (loan-cross-cell cell))
         core.OwnershipAccess.Write)]
     [(model.Event.End id)
-      (core.OwnershipOperation.EndLoan (loan-cross-loan id))]))
+      (core.OwnershipOperation.EndLoan (loan-cross-loan id))]
+    ;; The cells are one reference's referent, rooted at place 0.
+    [(model.Event.Kill)
+      (core.OwnershipOperation.KillLoans (loan-cross-place 0))]))
 
 (define (loan-cross-instructions
   [trace : (& trace (__tl_dyn-array model.Event))]
@@ -203,6 +206,12 @@
           (set! index (+ index 1))))
       -1)))
 
+;; The production state code of an active concrete token: 8 when killed.
+(define (loan-cross-active-code [killed : i64]) : i64
+  (if (= killed 0)
+    2
+    8))
+
 ;; A single-block execution has exactly the same future uses as its concrete
 ;; trace, so its active masks can be compared exactly on every valid prefix.
 ;; CFG comparisons below only require inclusion: a different reachable branch
@@ -252,7 +261,10 @@
                     (=
                       abstract
                       (if (> concrete 0)
-                        2
+                        (loan-cross-active-code
+                          (array-ref
+                            execution.before-killed
+                            (+ (* index 3) loan)))
                         (if (array-ref issued loan)
                           4
                           1)))
@@ -274,7 +286,10 @@
                           (if (>
                             (array-ref execution.after (+ (* index 3) loan))
                             0)
-                            2
+                            (loan-cross-active-code
+                              (array-ref
+                                execution.after-killed
+                                (+ (* index 3) loan)))
                             (if (array-ref issued loan)
                               4
                               1)))
@@ -588,6 +603,7 @@
     [(core.OwnershipOperation.MayUseLoan loan _)
       (model.Event.MayKeep loan.index)]
     [(core.OwnershipOperation.EndLoan loan) (model.Event.End loan.index)]
+    [(core.OwnershipOperation.KillLoans _) model.Event.Kill]
     [(core.OwnershipOperation.AccessThrough loan place access)
       (match access
         [(core.OwnershipAccess.Read)
@@ -664,13 +680,28 @@
                 (begin
                   ;; A concrete retained generation must never disappear from
                   ;; the abstract possible-active set, even on a rejecting CFG.
+                  ;; A killed one must be possibly killed, a current one
+                  ;; possibly active in the conflict set.
                   (when
-                    (and (> token 0) (= (bit-and abstract 2) 0))
+                    (and
+                      (> token 0)
+                      (=
+                        (bit-and
+                          abstract
+                          (loan-cross-active-code
+                            (array-ref
+                              execution.before-killed
+                              (+ (* index 3) loan))))
+                        0))
                     (return false))
                   ;; Definite authority at an actual use must hold on EVERY
                   ;; concrete path reaching that point, including failing ones.
                   (when
-                    (and (= loan demanded) (= abstract 2) (= token 0))
+                    (and
+                      (= loan demanded)
+                      (!= abstract 0)
+                      (= (bit-and abstract 5) 0)
+                      (= token 0))
                     (return false))
                   (when
                     (< index execution.completed)
@@ -678,7 +709,12 @@
                       (and
                         (> (array-ref execution.after (+ (* index 3) loan)) 0)
                         (=
-                          (bit-and (array-ref observation.after (+ row loan)) 2)
+                          (bit-and
+                            (array-ref observation.after (+ row loan))
+                            (loan-cross-active-code
+                              (array-ref
+                                execution.after-killed
+                                (+ (* index 3) loan))))
                           0))
                       (return false)))
                   (set! loan (+ loan 1)))))
@@ -1101,15 +1137,44 @@
             (set! mode (+ mode 1)))))
       true)))
 
+;; Every three-loan configuration and retention with the referent's
+;; reference overwritten after the first, second or third issue, then one
+;; action (`cases.kill-trace`): killed loans keep their holders, leave the
+;; conflict set of direct issues and of accesses through loans they do not
+;; descend from, and their reborrows are killed too.
+(define (loan-cross-kill?) : bool
+  (let
+    [mode : i64 0]
+    (begin
+      (while (< mode 17280)
+        (let
+          [at : i64 (+ 1 (% mode 3))]
+          [action : i64 (% (/ mode 3) 12)]
+          [retained : i64 (% (/ mode 36) 8)]
+          [configuration : i64 (/ mode 288)]
+          [loans : (Array model.Loan 3) (cases.configuration configuration)]
+          [trace : (__tl_dyn-array model.Event)
+            (cases.kill-trace (& loans) retained action at)]
+          (unless
+            (with-arena scratch (loan-cross-linear? (& loans) 3 (& trace) 3))
+            (begin
+              (io.println
+                "ownership-loan-crosscheck kill mismatch: mode={}"
+                mode)
+              (return false))))
+        (set! mode (+ mode 1)))
+      true)))
+
 (define (main) : i64
   (if (and
     (loan-cross-direct?)
     (loan-cross-reborrow?)
     (loan-cross-reborrow-matrix?)
     (loan-cross-three?)
-    (loan-cross-graphs?))
+    (loan-cross-graphs?)
+    (loan-cross-kill?))
     (begin
       (io.println
-        "ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=17 paths=54 passed")
+        "ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=17 paths=54 kill=17280 passed")
       0)
     1))

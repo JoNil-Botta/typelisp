@@ -2,6 +2,12 @@
 ;; No production imports, CFG lattice, worklist or abstract transfer rules.
 ;; Each issued capability gets a fresh dynamic token. Finite traces represent
 ;; individual executions, including repeated visits to a static borrow site.
+;; The two cells are the referent of one reference. Overwriting that reference
+;; (`Kill`) makes them name new memory: each token records the referent
+;; generation it reaches, a direct borrow the current one and a reborrow its
+;; parent token's. A token of an earlier generation (killed) still serves its
+;; holders; it can conflict only with a plain access of the cells and with an
+;; access or issue through a token it actually depends on.
 (defenum Cell
   (Whole)
   (Left)
@@ -25,14 +31,26 @@
   (MayKeep i64)
   (ReadThrough i64 Cell)
   (WriteThrough i64 Cell)
-  (End i64))
+  (End i64)
+  (Kill))
 
 (defstruct Memory
   (left bool)
   (right bool)
   (tokens (Array i64 3))
   (parents (Array i64 3))
-  (next i64))
+  (next i64)
+  ;; Per slot, the referent generation its token reaches.
+  (generations (Array i64 3))
+  (generation i64))
+
+(define (memory [left : bool] [right : bool]) : Memory
+  (Memory left right (array 0 0 0) (array 0 0 0) 1 (array 0 0 0) 0))
+
+(define (killed? [memory : (& memory Memory)] [slot : i64]) : bool
+  (and
+    (> (array-ref memory.tokens slot) 0)
+    (< (array-ref memory.generations slot) memory.generation)))
 
 (defenum Outcome
   (Accepted bool bool)
@@ -48,6 +66,9 @@
   (after (__tl_dyn-array i64))
   (before-parents (__tl_dyn-array i64))
   (after-parents (__tl_dyn-array i64))
+  ;; 1 where the token at that row is killed, else 0.
+  (before-killed (__tl_dyn-array i64))
+  (after-killed (__tl_dyn-array i64))
   (completed i64)
   ;; -1 means the whole trace executed; -2 is invalid input.
   (failure i64))
@@ -230,7 +251,18 @@
                     loans
                     memory
                     grant
-                    (array-ref memory.tokens index)))))
+                    (array-ref memory.tokens index))))
+              ;; GRANT -3 is a plain access, -1 a direct borrow.
+              (or
+                (not (killed? memory index))
+                (= grant (- 0 3))
+                (and
+                  (>= grant 0)
+                  (depends-on?
+                    loans
+                    memory
+                    index
+                    (array-ref memory.tokens grant)))))
             (return false))
           (set! index (+ index 1))))
       true)))
@@ -287,6 +319,11 @@
           (if (< parent 0)
             0
             (array-ref memory.tokens parent)))
+        (set!
+          (array-ref memory.generations id)
+          (if (< parent 0)
+            memory.generation
+            (array-ref memory.generations parent)))
         (set! memory.next (+ memory.next 1)))
       true)))
 
@@ -337,6 +374,7 @@
                 [(Event.Write _) true]
                 [(Event.Consume _) true]
                 [(Event.Invalidate _) true]
+                [(Event.Kill) true]
                 [_ (and (>= id 0) (< id count))])
               (return false))
             (match event
@@ -358,9 +396,9 @@
     [(Event.Read cell)
       (and
         (ready? (& memory) cell)
-        (permitted? loans count (& memory) cell false (- 0 1)))]
+        (permitted? loans count (& memory) cell false (- 0 3)))]
     [(Event.Write cell)
-      (if (permitted? loans count (& memory) cell true (- 0 1))
+      (if (permitted? loans count (& memory) cell true (- 0 3))
         (begin
           (write! memory cell true)
           true)
@@ -368,13 +406,13 @@
     [(Event.Consume cell)
       (if (and
         (ready? (& memory) cell)
-        (permitted? loans count (& memory) cell true (- 0 1)))
+        (permitted? loans count (& memory) cell true (- 0 3)))
         (begin
           (write! memory cell false)
           true)
         false)]
     [(Event.Invalidate cell)
-      (if (permitted? loans count (& memory) cell true (- 0 1))
+      (if (permitted? loans count (& memory) cell true (- 0 3))
         (begin
           (write! memory cell false)
           true)
@@ -383,6 +421,10 @@
     [(Event.Reborrow id) (issue! loans count memory id)]
     [(Event.Keep id) (live? loans (& memory) id)]
     [(Event.MayKeep _) true]
+    [(Event.Kill)
+      (begin
+        (set! memory.generation (+ memory.generation 1))
+        true)]
     [(Event.ReadThrough id cell)
       (and
         (live? loans (& memory) id)
@@ -418,7 +460,7 @@
   (if (not (input-valid? loans count trace))
     Outcome.InvalidInput
     (let
-      [memory : Memory (Memory left right (array 0 0 0) (array 0 0 0) 1)]
+      [memory : Memory (memory left right)]
       [index : i64 0]
       (begin
         (while (< index (array-length trace))
@@ -442,6 +484,8 @@
       (__tl_make-array i64 0)
       (__tl_make-array i64 0)
       (__tl_make-array i64 0)
+      (__tl_make-array i64 0)
+      (__tl_make-array i64 0)
       0
       -2)
     (let
@@ -450,7 +494,9 @@
       [after : (__tl_dyn-array i64) (__tl_make-array i64 cells)]
       [before-parents : (__tl_dyn-array i64) (__tl_make-array i64 cells)]
       [after-parents : (__tl_dyn-array i64) (__tl_make-array i64 cells)]
-      [memory : Memory (Memory left right (array 0 0 0) (array 0 0 0) 1)]
+      [before-killed : (__tl_dyn-array i64) (__tl_make-array i64 cells)]
+      [after-killed : (__tl_dyn-array i64) (__tl_make-array i64 cells)]
+      [memory : Memory (memory left right)]
       [index : i64 0]
       (begin
         (while (< index (array-length trace))
@@ -465,6 +511,11 @@
                   (set!
                     (array-ref before-parents (+ (* 3 index) loan))
                     (array-ref memory.parents loan))
+                  (set!
+                    (array-ref before-killed (+ (* 3 index) loan))
+                    (if (killed? (& memory) loan)
+                      1
+                      0))
                   (set! loan (+ loan 1))))
               (unless
                 (step! loans count (&mut memory) trace index)
@@ -474,6 +525,8 @@
                     after
                     before-parents
                     after-parents
+                    before-killed
+                    after-killed
                     index
                     index)))
               (set! loan 0)
@@ -485,7 +538,20 @@
                   (set!
                     (array-ref after-parents (+ (* 3 index) loan))
                     (array-ref memory.parents loan))
+                  (set!
+                    (array-ref after-killed (+ (* 3 index) loan))
+                    (if (killed? (& memory) loan)
+                      1
+                      0))
                   (set! loan (+ loan 1))))
               (expire! loans count (&mut memory) trace (+ index 1))
               (set! index (+ index 1)))))
-        (Observation before after before-parents after-parents index -1)))))
+        (Observation
+          before
+          after
+          before-parents
+          after-parents
+          before-killed
+          after-killed
+          index
+          -1)))))

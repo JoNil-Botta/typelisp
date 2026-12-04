@@ -295,6 +295,11 @@
   (AccessThrough OwnershipLoanId OwnershipPlaceId OwnershipAccess)
   ;; A checked consuming use, not a trusted promise that future uses vanish.
   (EndLoan OwnershipLoanId)
+  ;; The reference whose referent is this place was overwritten (Rust NLL's
+  ;; kill at an assignment): the place now names the new referent. Its active
+  ;; loans stay active for their holders but leave the conflict set, except
+  ;; for an access through a loan they descend from (`ownership-loan-conflict`).
+  (KillLoans OwnershipPlaceId)
   (Unsupported String))
 
 (defstruct OwnershipInstruction
@@ -633,7 +638,8 @@
          (OwnershipOperation.Assign place)
          (OwnershipOperation.RequireEmpty place)
          (OwnershipOperation.Consume place)
-         (OwnershipOperation.Invalidate place))
+         (OwnershipOperation.Invalidate place)
+         (OwnershipOperation.KillLoans place))
       (if (ownership-place-id? body (& place))
         0
         3)]
@@ -1642,6 +1648,10 @@
 
 ;; Loan sets are bit rows, 64 loans to an i64 word, so a liveness row is
 ;; joined and copied a word at a time.
+;; Loan state planes: four joined state planes and the exclusive plane.
+(define ownership-loan-plane-count : i64
+  5)
+
 (define (ownership-loan-words [loans : i64]) : i64
   (/ (+ loans 63) 64))
 
@@ -1669,30 +1679,33 @@
 
 ;; The forward walk keeps loan states as bit planes of W =
 ;; `ownership-loan-words` words each: plane 0 holds state bit 1 (not issued on
-;; some path) of every loan, plane 1 bit 2 (active), plane 2 bit 4 (ended), and
-;; plane 3 marks the exclusive loans. A block's input row is planes 0-2, so a
-;; join, copy or expiry costs words, not loans.
+;; some path) of every loan, plane 1 bit 2 (active), plane 2 bit 4 (ended),
+;; plane 3 bit 8 (active but killed, `KillLoans`), and plane 4 marks the
+;; exclusive loans. A block's input row is planes 0-3, so a join, copy or
+;; expiry costs words, not loans.
 (define (ownership-loan-code
   [state : (& state (__tl_dyn-array i64))]
   [loan : i64]) : i64
   (let
-    [words : i64 (/ (array-length state) 4)]
+    [words : i64 (/ (array-length state) ownership-loan-plane-count)]
     [cell : i64 (/ loan 64)]
     [shift : i64 (bit-and loan 63)]
     (bit-or
-      (bit-and (shr (array-ref state cell) shift) 1)
       (bit-or
-        (shl (bit-and (shr (array-ref state (+ words cell)) shift) 1) 1)
-        (shl (bit-and (shr (array-ref state (+ (* 2 words) cell)) shift) 1) 2)))))
+        (bit-and (shr (array-ref state cell) shift) 1)
+        (shl (bit-and (shr (array-ref state (+ words cell)) shift) 1) 1))
+      (bit-or
+        (shl (bit-and (shr (array-ref state (+ (* 2 words) cell)) shift) 1) 2)
+        (shl (bit-and (shr (array-ref state (+ (* 3 words) cell)) shift) 1) 3)))))
 
 (define (ownership-loan-code-set!
   [state : (&mut state (__tl_dyn-array i64))]
   [loan : i64]
   [code : i64]) : unit
   (let
-    [words : i64 (/ (array-length state) 4)]
+    [words : i64 (/ (array-length state) ownership-loan-plane-count)]
     [plane : i64 0]
-    (while (< plane 3)
+    (while (< plane 4)
       (ownership-loan-bit-set!
         state
         (* plane words)
@@ -1700,7 +1713,7 @@
         (!= (bit-and code (shl 1 plane)) 0))
       (set! plane (+ plane 1)))))
 
-;; Planes for one state code per loan (1..7), with the exclusive loans of
+;; Planes for one state code per loan (1..15), with the exclusive loans of
 ;; `body` marked; `ownership-loan-codes!` reads them back.
 (define (ownership-loan-planes
   [body : (& body OwnershipBody)]
@@ -1708,7 +1721,8 @@
   (let
     [count : i64 (array-length codes)]
     [words : i64 (ownership-loan-words count)]
-    [planes : (__tl_dyn-array i64) (__tl_make-array i64 (* 4 words))]
+    [planes : (__tl_dyn-array i64)
+      (__tl_make-array i64 (* ownership-loan-plane-count words))]
     [i : i64 0]
     (ownership-i64-fill! (&mut planes) 0)
     (while (< i count)
@@ -1717,7 +1731,7 @@
         (and
           (< i (array-length body.loans))
           (ownership-loan-exclusive? (& (array-ref body.loans i))))
-        (ownership-loan-bit-set! (&mut planes) (* 3 words) i true))
+        (ownership-loan-bit-set! (&mut planes) (* 4 words) i true))
       (set! i (+ i 1)))
     planes))
 
@@ -2940,7 +2954,7 @@
   [liveness : (& liveness OwnershipLoanLiveness)]
   [point : i64]) : unit
   (let
-    [words : i64 (shr (array-length state) 2)]
+    [words : i64 (/ (array-length state) ownership-loan-plane-count)]
     [base : i64 (* point liveness.stride)]
     [w : i64 0]
     (while (< w words)
@@ -2949,14 +2963,22 @@
           (bit-and
             (array-ref state (+ words w))
             (bit-not (array-ref liveness.live (+ base w))))]
+        ;; A killed loan ends like an active one.
+        [killed : i64
+          (bit-and
+            (array-ref state (+ (* 3 words) w))
+            (bit-not (array-ref liveness.live (+ base w))))]
         (when
-          (!= gone 0)
+          (!= (bit-or gone killed) 0)
           (set!
             (array-ref state (+ words w))
             (bit-xor (array-ref state (+ words w)) gone))
           (set!
+            (array-ref state (+ (* 3 words) w))
+            (bit-xor (array-ref state (+ (* 3 words) w)) killed))
+          (set!
             (array-ref state (+ (* 2 words) w))
-            (bit-or (array-ref state (+ (* 2 words) w)) gone))))
+            (bit-or (array-ref state (+ (* 2 words) w)) (bit-or gone killed)))))
       (set! w (+ w 1)))))
 
 ;; The expiry on one state code per loan.
@@ -2966,7 +2988,11 @@
   [point : i64]) : unit
   (let
     [planes : (__tl_dyn-array i64)
-      (__tl_make-array i64 (* 4 (ownership-loan-words (array-length state))))]
+      (__tl_make-array
+        i64
+        (*
+          ownership-loan-plane-count
+          (ownership-loan-words (array-length state))))]
     [i : i64 0]
     (ownership-i64-fill! (&mut planes) 0)
     (while (< i (array-length state))
@@ -3017,6 +3043,9 @@
 ;; read) is examined, taken from the state's planes a word at a time; every
 ;; loan scanned counts one unit. Parent links and terminal comparisons add
 ;; to that prefix charge, which is applied once when the answer is known.
+;; A killed loan (`KillLoans`) is examined by an access through a loan it
+;; descends from (GRANT >= 0) and by a plain place access (GRANT -1), never
+;; by a direct loan's issue (GRANT -2), which reaches the new referent.
 (define (ownership-loan-conflict-slow
   [body : (& body OwnershipBody)]
   [state : (& state (__tl_dyn-array i64))]
@@ -3026,7 +3055,7 @@
   [work : (&mut work i64)]
   [limit : i64]) : i64
   (let
-    [words : i64 (shr (array-length state) 2)]
+    [words : i64 (/ (array-length state) ownership-loan-plane-count)]
     [sptr : (Ptr i64)
       (unsafe
         (ptr-cast (__tl_array-data (deref state)) : (Ptr i64)))]
@@ -3034,35 +3063,58 @@
     [relation-work : i64 0]
     (while (< w words)
       (let
-        [active : i64
+        [in-scope : i64
           (unsafe
             (ptr-read (ptr-offset sptr (+ words w))))]
+        [killed : i64
+          (if (= grant -2)
+            0
+            (bit-and
+              (unsafe
+                (ptr-read (ptr-offset sptr (+ (* 3 words) w))))
+              (bit-not in-scope)))]
+        [active : i64 (bit-or in-scope killed)]
         [rest : i64
           (if write?
             active
             (bit-and
               active
               (unsafe
-                (ptr-read (ptr-offset sptr (+ (* 3 words) w))))))]
+                (ptr-read (ptr-offset sptr (+ (* 4 words) w))))))]
         [base-i : i64 (shl w 6)]
         (while (!= rest 0)
           (let
             [bit : i64 (ownership-ctz64 rest)]
             [i : i64 (+ base-i bit)]
             [exempt? : bool
-              (if (< grant i)
-                ;; The granting loan is already below this candidate.
-                (begin
-                  (set! relation-work (+ relation-work 1))
-                  false)
-                (=
-                  1
-                  (ownership-loan-ancestor-charged
-                    body
-                    i
-                    grant
-                    (&mut relation-work)
-                    9223372036854775807)))]
+              (if (!= (bit-and (shr killed bit) 1) 0)
+                ;; A killed loan outside the granting loan's subtree is
+                ;; out of this access's conflict set.
+                (or
+                  (and (>= grant 0) (<= i grant))
+                  (and
+                    (>= grant 0)
+                    (!=
+                      1
+                      (ownership-loan-ancestor-charged
+                        body
+                        grant
+                        i
+                        (&mut relation-work)
+                        9223372036854775807))))
+                (if (< grant i)
+                  ;; The granting loan is already below this candidate.
+                  (begin
+                    (set! relation-work (+ relation-work 1))
+                    false)
+                  (=
+                    1
+                    (ownership-loan-ancestor-charged
+                      body
+                      i
+                      grant
+                      (&mut relation-work)
+                      9223372036854775807))))]
             (unless
               exempt?
               (let
@@ -3110,22 +3162,27 @@
   [work : (&mut work i64)]
   [limit : i64]) : i64
   (let
-    [words : i64 (shr (array-length state) 2)]
+    [words : i64 (/ (array-length state) ownership-loan-plane-count)]
     [sptr : (Ptr i64)
       (unsafe
         (ptr-cast (__tl_array-data (deref state)) : (Ptr i64)))]
     (if (= words 1)
       (let
         [active : i64
-          (unsafe
-            (ptr-read (ptr-offset sptr 1)))]
+          (bit-or
+            (unsafe
+              (ptr-read (ptr-offset sptr 1)))
+            (if (= grant -2)
+              0
+              (unsafe
+                (ptr-read (ptr-offset sptr 3)))))]
         [rest : i64
           (if write?
             active
             (bit-and
               active
               (unsafe
-                (ptr-read (ptr-offset sptr 3)))))]
+                (ptr-read (ptr-offset sptr 4)))))]
         (if (= rest 0)
           (let
             [n : i64 (array-length body.loans)]
@@ -3187,7 +3244,10 @@
   [block : i64]
   [instruction : i64]
   [source : (& source OwnershipSource)]) : OwnershipResult
-  (if (= (ownership-loan-code state loan) 2)
+  ;; Active, killed or not (`KillLoans` keeps a loan for its holders).
+  (if (let
+    [code : i64 (ownership-loan-code state loan)]
+    (and (!= code 0) (= (bit-and code 5) 0)))
     OwnershipResult.Ok
     (ownership-loan-failure
       block
@@ -3216,6 +3276,13 @@
       (let
         [loan : (& body OwnershipLoan) (& (array-ref body.loans definition))]
         [parent : i64 (ownership-loan-parent loan)]
+        ;; A direct issue is never checked against killed loans: its place
+        ;; names the referent the killing overwrite stored
+        ;; (`ownership-loan-conflict-slow`).
+        [grant : i64
+          (if (< parent 0)
+            -2
+            parent)]
         ;; A loan issued again on a cycle may still be held from its earlier
         ;; issue. A shared issue joins it, since both permit the same
         ;; accesses; an exclusive one would alias it.
@@ -3261,7 +3328,7 @@
           body
           state
           loan.place.index
-          parent
+          grant
           (ownership-loan-exclusive? loan)
           block
           index
@@ -3446,8 +3513,48 @@
               limit)))]
       [(or (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
            (OwnershipOperation.Borrow _) (OwnershipOperation.Reborrow _)
-           (OwnershipOperation.Unsupported _))
+           (OwnershipOperation.KillLoans _) (OwnershipOperation.Unsupported _))
         OwnershipResult.Ok])))
+
+;; `KillLoans`: every active loan of `place` or a place under it leaves the
+;; conflict set (state bit 2 becomes bit 8) and stays active for its holders.
+(define (ownership-loan-kill!
+  [body : (& body OwnershipBody)]
+  [state : (&mut state (__tl_dyn-array i64))]
+  [place : i64]
+  [work : (&mut work i64)]
+  [limit : i64]) : bool
+  (let
+    [words : i64 (/ (array-length state) ownership-loan-plane-count)]
+    [w : i64 0]
+    (while (< w words)
+      (let
+        [rest : i64 (array-ref state (+ words w))]
+        [moved : i64 0]
+        (while (!= rest 0)
+          (let
+            [bit : i64 (ownership-ctz64 rest)]
+            [i : i64 (+ (shl w 6) bit)]
+            [under : i64
+              (ownership-descendant-charged
+                body
+                (array-ref body.loans i).place.index
+                place
+                work
+                limit)]
+            (when (< under 0) (return false))
+            (when (= under 1) (set! moved (bit-or moved (shl 1 bit))))
+            (set! rest (bit-and rest (- rest 1)))))
+        (when
+          (!= moved 0)
+          (set!
+            (array-ref state (+ words w))
+            (bit-xor (array-ref state (+ words w)) moved))
+          (set!
+            (array-ref state (+ (* 3 words) w))
+            (bit-or (array-ref state (+ (* 3 words) w)) moved))))
+      (set! w (+ w 1)))
+    true))
 
 ;; This is the single loan effect implementation used by admission and
 ;; diagnostic fixed-point inspection. The result remains an error even though
@@ -3469,10 +3576,42 @@
     [checked : OwnershipResult
       (ownership-loan-check body state live after instr block index work limit)]
     [definition : i64 (ownership-loan-definition (& instr.operation))]
+    ;; A loan issued through a killed loan is killed too; an earlier killed
+    ;; issue still held stays (`KillLoans`).
+    [killed : i64
+      (if (< definition 0)
+        0
+        (let
+          [parent : i64
+            (ownership-loan-parent (& (array-ref body.loans definition)))]
+          (bit-or
+            (bit-and (ownership-loan-code state definition) 8)
+            (if (and (>= parent 0) (= (ownership-loan-code state parent) 8))
+              16
+              0))))]
     (when (>= definition 0) (ownership-loan-code-set! state definition 2))
+    (when
+      (!= killed 0)
+      (ownership-loan-code-set!
+        state
+        definition
+        (if (>= killed 16)
+          8
+          10)))
     (match (& instr.operation)
       [(OwnershipOperation.EndLoan loan)
         (ownership-loan-code-set! state loan.index 4)]
+      [(OwnershipOperation.KillLoans place)
+        (unless
+          (ownership-loan-kill! body state place.index work limit)
+          (return
+            (ownership-failure
+              OwnershipFailureKind.Resource
+              block
+              index
+              place.index
+              (& instr.source)
+              "ownership loan kill work exhausted")))]
       [_ unit])
     (if (ownership-result-ok? (& checked))
       OwnershipResult.Ok
@@ -3789,7 +3928,7 @@
       (ownership-unelaborated block index (& instr.source))]
     [(or (OwnershipOperation.Assign _) (OwnershipOperation.Invalidate _)
          (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
-         (OwnershipOperation.EndLoan _))
+         (OwnershipOperation.EndLoan _) (OwnershipOperation.KillLoans _))
       OwnershipResult.Ok]
     [(OwnershipOperation.Unsupported reason)
       (ownership-fail
@@ -3899,7 +4038,8 @@
     [(or (OwnershipOperation.Read _) (OwnershipOperation.RequireEmpty _)
          (OwnershipOperation.Borrow _) (OwnershipOperation.Reborrow _)
          (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
-         (OwnershipOperation.EndLoan _) (OwnershipOperation.BindFresh _)
+         (OwnershipOperation.EndLoan _) (OwnershipOperation.KillLoans _)
+         (OwnershipOperation.BindFresh _)
          (OwnershipOperation.BeginConstruction _)
          (OwnershipOperation.BindComplete _)
          (OwnershipOperation.CleanupPlace _ _)
@@ -4406,13 +4546,15 @@
                 "ownership observation budget exhausted")))]
         [inputs : (__tl_dyn-array i64) (__tl_make-array i64 (* blocks words))]
         ;; Loan states are planes (`ownership-loan-code`): a block's input
-        ;; row holds planes 0-2, and the walk's state adds the exclusive plane.
+        ;; row holds planes 0-3, and the walk's state adds the exclusive plane.
         [loan-words : i64 (ownership-loan-words loans)]
-        [loan-row : i64 (* 3 (ownership-loan-words loans))]
+        [loan-row : i64 (* 4 (ownership-loan-words loans))]
         [loan-inputs : (__tl_dyn-array i64)
-          (__tl_make-array i64 (* blocks (* 3 (ownership-loan-words loans))))]
+          (__tl_make-array i64 (* blocks (* 4 (ownership-loan-words loans))))]
         [loan-state : (__tl_dyn-array i64)
-          (__tl_make-array i64 (* 4 (ownership-loan-words loans)))]
+          (__tl_make-array
+            i64
+            (* ownership-loan-plane-count (ownership-loan-words loans)))]
         [reached : (__tl_dyn-array bool) (__tl_make-array bool blocks)]
         [queued : (__tl_dyn-array bool) (__tl_make-array bool blocks)]
         [order : (__tl_dyn-array i64)
@@ -4468,7 +4610,7 @@
             true)
           (when
             (ownership-loan-exclusive? (& (array-ref body.loans i)))
-            (ownership-loan-bit-set! (&mut loan-state) (* 3 loan-words) i true))
+            (ownership-loan-bit-set! (&mut loan-state) (* 4 loan-words) i true))
           (set! i (+ i 1)))
         (set! (array-ref queued body.entry.index) true)
         ;; Blocks are visited in reverse postorder, sweep after sweep, each
@@ -4545,7 +4687,10 @@
                               (ptr-read (ptr-offset lin-row 1)))
                             (ptr-write!
                               (ptr-offset loan-state-ptr 2)
-                              (ptr-read (ptr-offset lin-row 2))))
+                              (ptr-read (ptr-offset lin-row 2)))
+                            (ptr-write!
+                              (ptr-offset loan-state-ptr 3)
+                              (ptr-read (ptr-offset lin-row 3))))
                           (begin
                             (set! i 0)
                             (while (< i loan-row)
@@ -4616,30 +4761,36 @@
                                 [active : i64
                                   (unsafe
                                     (ptr-read (ptr-offset loan-state-ptr 1)))]
+                                [killed : i64
+                                  (unsafe
+                                    (ptr-read (ptr-offset loan-state-ptr 3)))]
                                 (when
-                                  (!= active 0)
+                                  (!= (bit-or active killed) 0)
                                   (let
-                                    [gone : i64
-                                      (bit-and
-                                        active
-                                        (bit-not
-                                          (unsafe
-                                            (ptr-read
-                                              (ptr-offset
-                                                live-ptr
-                                                (+ block-offset j))))))]
+                                    [dead : i64
+                                      (bit-not
+                                        (unsafe
+                                          (ptr-read
+                                            (ptr-offset
+                                              live-ptr
+                                              (+ block-offset j)))))]
+                                    [gone : i64 (bit-and active dead)]
+                                    [gone-killed : i64 (bit-and killed dead)]
                                     (when
-                                      (!= gone 0)
+                                      (!= (bit-or gone gone-killed) 0)
                                       (unsafe
                                         (ptr-write!
                                           (ptr-offset loan-state-ptr 1)
                                           (bit-xor active gone))
                                         (ptr-write!
+                                          (ptr-offset loan-state-ptr 3)
+                                          (bit-xor killed gone-killed))
+                                        (ptr-write!
                                           (ptr-offset loan-state-ptr 2)
                                           (bit-or
                                             (ptr-read
                                               (ptr-offset loan-state-ptr 2))
-                                            gone)))))))
+                                            (bit-or gone gone-killed))))))))
                               (ownership-loan-expire-row!
                                 (&mut loan-state)
                                 (& liveness)
@@ -6066,6 +6217,8 @@
           [(OwnershipAccess.Write) OwnershipAccess.Write]))]
     [(OwnershipOperation.EndLoan l)
       (OwnershipOperation.EndLoan (ownership-loan-id-copy l))]
+    [(OwnershipOperation.KillLoans p)
+      (OwnershipOperation.KillLoans (ownership-place-id-copy p))]
     [(OwnershipOperation.Unsupported reason)
       (OwnershipOperation.Unsupported (string.copy reason))]))
 

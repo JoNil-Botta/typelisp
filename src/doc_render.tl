@@ -143,6 +143,23 @@
     "."
     (doc-render-anchor-field name)))
 
+(define (doc-render-member-kind [parent-kind : doc_extract.DocItemKind])
+  (:cold) : String
+  (match parent-kind
+    [(DefStruct) "struct-field"]
+    [_ "enum-variant"]))
+
+(define (doc-render-member-anchor
+  [path : (& str)]
+  [kind : (& str)]
+  [owner : (& str)]
+  [name : (& str)])
+  (:cold) : String
+  (str_cat.str-cat
+    (doc-render-identity-anchor path kind owner)
+    "."
+    (doc-render-anchor-field name)))
+
 ;; Synthetic generated imports add their form as a fourth field, because a
 ;; generated module can expose more than one import record.
 (define (doc-render-item-anchor
@@ -208,7 +225,11 @@
     [(Item kind name doc-text _ _)
       (str_cat.str-cat
         "<a id=\""
-        (if module?
+        (if (or
+          module?
+          (match kind
+            [(ImportAlias) true]
+            [_ false]))
           (doc-render-item-anchor path item)
           (doc-render-anchor name))
         "\"></a>\n\n### "

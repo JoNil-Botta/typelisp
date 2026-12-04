@@ -35,6 +35,7 @@
 (import (vector.vector ast.AstSourceSpan core) as lint_spans)
 (import cli_option_core as cli_option)
 (import lint_core)
+(import lint_manual_result)
 (import lint_config_core as lint_config)
 (import config_cli_core as config_cli)
 (import lint_baseline_cli as baseline)
@@ -81,7 +82,13 @@
     false
     flat-output
     0
-    (lint_policy.lint-policy-legacy-resolution false false false false false)))
+    (lint_policy.lint-policy-legacy-resolution
+      false
+      false
+      false
+      false
+      false
+      false)))
 
 ;: Translate the staged lint switches into the shared typed policy without
 ;: changing the legacy `--check` enforcement or renderer behavior.
@@ -95,6 +102,7 @@
     deprecated-string-concat
     redundant-function-name
     redundant-begin
+    false
     prefer-dotted-field
     name-case))
 
@@ -109,7 +117,7 @@
   (:cold) : String
   (str_cat.str-cat
     "--generate-baseline <file> --baseline <file> --baseline-root <dir> --baseline-package <name> --baseline-generated <source> --baseline-ratchet <report|stale> --check --deprecated-string-concat --redundant-function-name
-     --redundant-begin
+     --redundant-begin --manual-result-propagation
      --prefer-dotted-field --name-case --format <rich|flat> --cfg <name>
      --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
     (cli_option.cli-package-profile-options)))
@@ -1451,7 +1459,8 @@
   (owner arena.Arena)
   (path String)
   (findings lint_core.LintFindings)
-  (baseline-file i64))
+  (baseline-file i64)
+  (propagation lint_manual_result.ManualResultScan))
 
 (define (selfhost-lint-collect-must-use!
   [address : i64]
@@ -1497,7 +1506,16 @@
                       (selfhost-lint-must-use-to-finding finding)
                       findings)))]
               [(Missing) unit])]
-          [(semantic.CompilerSemanticFactLookup.Missing) unit])))
+          [(semantic.CompilerSemanticFactLookup.Missing) unit]))
+      (when
+        state.propagation.enabled
+        (set!
+          findings
+          (lint_manual_result.manual-result-collect
+            facts
+            (& state.path)
+            (& state.propagation)
+            findings))))
     (unsafe
       (set! (deref batch).findings findings))))
 
@@ -1577,7 +1595,8 @@
     track-unsafe?
     track-must-use?
     (& (selfhost-lint-compatibility-policy false false false false false))
-    0))
+    0
+    (lint_manual_result.manual-result-scan-disabled)))
 
 (define (selfhost-lint-typed-findings-for-baseline
   [path : String]
@@ -1588,9 +1607,12 @@
   [track-unsafe? : bool]
   [track-must-use? : bool]
   [policy : (& lint_policy.LintPolicyResolution)]
-  [baseline-file : i64]) : lint_core.LintFindings
+  [baseline-file : i64]
+  [propagation : lint_manual_result.ManualResultScan]) : lint_core.LintFindings
   (let
     [job-state : tc.TcJobState (tc.tc-job-state-new)]
+    [propagation-ranges : (__tl_dyn-array i64)
+      (lint_manual_result.manual-result-ranges (& propagation))]
     [unused-unsafe : tc.TcUnusedUnsafeState
       (tc.tc-job-state-unused-unsafe job-state)]
     (set! selfhost-lint-typed-error "")
@@ -1607,7 +1629,8 @@
             (arena.current)
             (string.copy (& path))
             (lint_core.lint-findings-empty)
-            baseline-file))]
+            baseline-file
+            propagation))]
       (when lint-pool-active? (ast.ast-node-pool-compat-context-clear!))
       (let
         [checked : compiler_check_core.ResultCompilerCheck
@@ -1643,6 +1666,7 @@
                       (arena.from-raw-handle (arena.raw-handle owner)))
                     (baseline.generated? baseline-file)
                     (= baseline-file 0)
+                    propagation-ranges
                     (unsafe
                       (cast (ptr->int (__tl_array-data batch)) : i64))
                     selfhost-lint-collect-must-use!))]
@@ -1666,7 +1690,8 @@
                 (arena.current)
                 ""
                 (lint_core.lint-findings-empty)
-                0)).findings)]
+                0
+                (lint_manual_result.manual-result-scan-disabled))).findings)]
         [findings : lint_core.LintFindings
           (match checked
             [(Ok _ _)
@@ -1827,6 +1852,14 @@
       (selfhost-lint-typed-cfgs
         (sym_i64_env.sym-i64-shared-view (& cfgs))
         (& program))]
+    [manual-result-propagation? : bool
+      (lint_policy.lint-policy-rule-enabled? policy "manual-result-propagation")]
+    ;; Collected from this lint parse before its pools are cleared for the
+    ;; one checked typecheck; empty and allocation-free when the rule is off.
+    [propagation : lint_manual_result.ManualResultScan
+      (if manual-result-propagation?
+        (lint_manual_result.manual-result-scan-program (& program))
+        (lint_manual_result.manual-result-scan-disabled))]
     [ordinary : lint_core.LintFindings
       (selfhost-lint-program-findings-with-policy
         path
@@ -1846,7 +1879,11 @@
       : lint_core.LintFindings
       ;; Validate every baseline input before publication, including policies
       ;; which disable both semantic collectors.
-      (if (or must-use? (> unknown-count 0) (!= baseline-file 0))
+      (if (or
+        must-use?
+        manual-result-propagation?
+        (> unknown-count 0)
+        (!= baseline-file 0))
         (let
           [cfg-snapshot : cfg_core.CompilerCfgSnapshot
             (cfg_core.compiler-cfg-snapshot-from-env typed-cfgs)]
@@ -1869,9 +1906,10 @@
             context
             (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
             (> unknown-count 0)
-            must-use?
+            (or must-use? manual-result-propagation?)
             policy
-            baseline-file))
+            baseline-file
+            propagation))
         (lint_core.lint-findings-empty))]
     [base : lint_core.LintFindings
       (if (> unknown-count 0)
@@ -4615,7 +4653,16 @@
         status
         (baseline.finish (&mut (array-ref storage 0)) status)))))
 
+;; Run the `lint` command over arguments starting at `start`. The staged
+;; manual-result-propagation inventory summary goes to stderr only when that
+;; rule ran.
 (define (selfhost-lint-run-from [start : i64] [count : i64]) : i64
+  (let
+    [status : i64 (selfhost-lint-run-config-from start count)]
+    (lint_manual_result.manual-result-finish-summary!)
+    status))
+
+(define (selfhost-lint-run-config-from [start : i64] [count : i64]) : i64
   (match (selfhost-lint-config-from start count)
     [(Ok config baseline-options)
       (match config

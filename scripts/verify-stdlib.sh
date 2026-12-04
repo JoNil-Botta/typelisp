@@ -236,6 +236,7 @@ ssh_aes128_gcm.tl
 ssh_auth_policy.tl
 ssh_channel_bodies.tl
 ssh_codec.tl
+ssh_credentials.tl
 ssh_extensions.tl
 ssh_kex.tl
 ssh_kex_exchange.tl
@@ -384,6 +385,7 @@ stdlib/tests/ssh_aes128_gcm_profile.tl|42|-|-|-
 stdlib/tests/ssh_auth_policy_api.tl|42|-|-|-
 stdlib/tests/ssh_auth_policy_reference.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
+stdlib/tests/ssh_credentials_api.tl|42|-|-|-
 stdlib/tests/ssh_transport_policy_api.tl|42|-|-|-
 stdlib/tests/ssh_transport_api.tl|42|-|-|-
 stdlib/tests/ssh_kex_exchange_api.tl|42|-|-|-
@@ -422,6 +424,7 @@ stdlib_check_manifest() {
     cat <<'EOF'
 stdlib/tests/dns_wire.tl|pass|-
 stdlib/tests/net_conformance.tl|pass|-
+stdlib/tests/ssh_credentials_backend_fixture.tl|pass|-
 stdlib/tests/arena_policy_escape_string.tl|fail|cannot escape with-arena 'inner'
 stdlib/tests/arena_policy_escape_text_buf.tl|fail|cannot escape with-arena 'inner'
 stdlib/tests/comptime_api.tl|pass|-

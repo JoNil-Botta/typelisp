@@ -2,7 +2,7 @@
 (import stdlib.thread)
 (import stdlib.string)
 
-(define (thread-safe-string-join-ok? [worker : ThreadString]) : bool
+(define (thread-safe-string-join-ok? [worker : thread.ThreadString]) : bool
   (match (thread.join-string worker)
     [(ThreadStringJoinOk text)
       (let

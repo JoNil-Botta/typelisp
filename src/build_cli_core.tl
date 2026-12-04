@@ -54,6 +54,8 @@
 (import compiler_source_overlay as source_overlay)
 (import package_source_core)
 (import package_cache_core)
+(import package_cache_transaction as cache_tx)
+(import stdlib.fs_rooted as rooted)
 (import package_cache_inventory as cache_inventory)
 (import git_checkout_inventory_core as inventory_codec)
 (import package_lock_core)
@@ -1438,13 +1440,14 @@
         (string.copy path)))))
 
 (define (build-package-validate-fetched-manifest
+  [alias : (& str)]
   [root : (& str)]
   [inventory : (& inventory_codec.GitCheckoutInventory)])
   (:cold) : ResultBuildPackageString
   (match (build-package-read-fetched-manifest
     (& (fs.path-join root "typelisp.pkg"))
     (& (inventory_codec.git-inventory-file-id inventory "typelisp.pkg"))
-    "")
+    alias)
     [(Ok manifest)
       (when
         (string.eq
@@ -1462,8 +1465,6 @@
                 manifest.entry
                 "` does not name a committed file in the checkout inventory")))))
       (build-package-validate-fetched-native-link root (& manifest))]
-    ;; The graph loader reports rejected manifests with their dependency alias.
-    [(Err (FetchedManifestFailure _ _ _)) (Ok "")]
     [(Err failure) (Err failure)]))
 
 (define (build-package-validate-fetched-checkout
@@ -1802,12 +1803,12 @@
 
 (define (build-run-captured
   [context : String]
-  [command : process.ProcessCommand]
+  [captured : process.ResultProcessOutput]
   [git-operation : (& str)]
   [alias : (& str)]
   [report-invocation? : bool])
   (:cold) : ResultBuildString
-  (match (process.output command)
+  (match captured
     [(OkProcessOutput output)
       (let
         [status : i64 (process.output-status output)]
@@ -1877,7 +1878,16 @@
             "; unset it to keep dependency Git metadata local")))
       (match (build-run-captured
         context
-        command
+        ;; Cleanup requires every stage directory to be owner-controlled.
+        ;; Git mkdir honors the child umask for checkout and metadata paths.
+        (cfg
+          linux
+          (if (or
+            (string.eq operation "clone")
+            (string.eq operation "checkout"))
+            (process.output-mask-shared-writes command)
+            (process.output command))
+          (process.output command))
         operation
         alias
         report-invocation?)
@@ -1982,56 +1992,6 @@
     alias
     (str_cat.str-cat action ": " (io.error-message error))))
 
-(define (build-package-cache-conflict-backup-path
-  [entry-path : String]
-  [attempt : i64])
-  (:cold) : String
-  (str_cat.str-cat entry-path ".corrupt." (string.int->string attempt)))
-
-(define (build-package-cache-move-conflict-attempt
-  [alias : String]
-  [entry-path : String]
-  [attempt : i64])
-  (:cold) : ResultBuildPackageString
-  (if (> attempt 16)
-    (Err
-      (build-package-failure
-        CacheIntegrity
-        (string.copy (& entry-path))
-        (build-git-dep-error
-          alias
-          "package cache has no free corrupt backup path")))
-    (let
-      [backup : String
-        (build-package-cache-conflict-backup-path
-          (owned_view.compiler-owned-shared-view entry-path)
-          attempt)]
-      (if (io.file-exists? (owned_view.compiler-owned-shared-view backup))
-        (build-package-cache-move-conflict-attempt
-          alias
-          entry-path
-          (+ attempt 1))
-        (match (fs.try-rename (& entry-path) (& backup))
-          [(OkIoUnit) (Ok backup)]
-          [(ErrIoUnit error)
-            (Err
-              (build-package-failure
-                CacheIntegrity
-                (string.copy (& entry-path))
-                (build-package-cache-io-error
-                  alias
-                  "package cache move corrupt entry"
-                  error)))])))))
-
-(define (build-package-cache-move-conflict
-  [alias : String]
-  [entry-path : String])
-  (:cold) : ResultBuildPackageString
-  (match (fs.try-file-kind-no-follow (& entry-path))
-    [(OkFsFileKind _)
-      (build-package-cache-move-conflict-attempt alias entry-path 1)]
-    [(ErrFsFileKind _) (Ok entry-path)]))
-
 (define (build-git-cache-event!
   [alias : (& str)]
   [cache : (& str)]
@@ -2046,96 +2006,159 @@
         (events.string-field (&mut out) "outcome" outcome)
         (events.finish-record! out)))))
 
-(define (build-package-cache-new-stage [alias : (& str)] [root : (& str)])
-  (:cold) : ResultBuildPackageString
-  (let
-    [parent : String (package_cache_core.package-cache-staging-root root)]
-    (match (fs.try-mkdir-if-missing (& parent))
-      [(ErrIoUnit error)
-        (Err
-          (build-package-failure
-            CacheAdmission
-            (string.copy (& parent))
-            (build-package-cache-io-error
-              (string.copy alias)
-              "create cache staging root"
-              error)))]
-      [(OkIoUnit)
-        (match (fs.try-create-temp-dir-in (& parent) "dep")
-          [(OkIoString stage) (Ok stage)]
-          [(ErrIoString error)
-            (Err
-              (build-package-failure
-                CacheAdmission
-                (string.copy (& parent))
-                (build-package-cache-io-error
-                  (string.copy alias)
-                  "create cache stage"
-                  error)))])])))
+(defstruct BuildPackageCheckoutProof
+  (raw String)
+  (listing String))
+
+(defenum ResultBuildPackageCheckoutProof
+  (Ok BuildPackageCheckoutProof)
+  (Err BuildPackageFailure))
+
+(defstruct BuildPackageCacheFetch
+  (cancel (-> cache_tx.Checkpoint bool))
+  (populate
+    (->
+      String
+      (& dependency BuildGitDependency)
+      String
+      (-> cache_tx.Checkpoint bool)
+      ResultBuildPackageString))
+  (read-proof
+    (->
+      String
+      String
+      (& key package_cache_core.PackageCacheKey)
+      (-> cache_tx.Checkpoint bool)
+      ResultBuildPackageCheckoutProof)))
+
+(defenum ResultBuildPackageCheckpoint
+  (Ok unit)
+  (Err BuildPackageFailure))
+
+(define (build-package-cache-checkpoint
+  [cancel : (-> cache_tx.Checkpoint bool)]
+  [phase : cache_tx.Checkpoint]
+  [alias : (& str)]
+  [path : (& str)]) : ResultBuildPackageCheckpoint
+  (if (cancel phase)
+    (Err
+      (build-package-cache-problem alias path (cache_tx.cancel-message phase)))
+    (Ok unit)))
 
 (define (build-package-cache-checkout
-  [alias : (& str)]
-  [dep : (& BuildGitDependency)]
-  [stage : (& str)])
+  [alias : String]
+  [dep : (& dependency BuildGitDependency)]
+  [stage : String]
+  [cancel : (-> cache_tx.Checkpoint bool)])
   (:cold) : ResultBuildPackageString
   (let
     [_
       (try
         (build-run-git-dependency
-          alias
+          (& alias)
           "clone"
           true
           (build-git-clone-command
             (string.copy (& dep.remote))
-            (string.copy stage))))]
+            (string.copy (& stage)))))]
+    [_
+      (try
+        (build-package-cache-checkpoint
+          cancel
+          cache_tx.Checkout
+          (& alias)
+          (& stage)))]
     [_
       (try
         (build-run-git-dependency
-          alias
+          (& alias)
           "checkout"
           true
           (build-git-checkout-command
-            (string.copy stage)
+            (string.copy (& stage))
             (build-git-checkout-ref dep))))]
-    (build-resolve-git-head (string.copy alias) (string.copy stage))))
+    [_
+      (try
+        (build-package-cache-checkpoint
+          cancel
+          cache_tx.ReadRevision
+          (& alias)
+          (& stage)))]
+    (build-resolve-git-head alias stage)))
 
-(define (build-package-cache-create-proof
-  [sources : (&mut package_cache_core.PackageSourceInputs)]
-  [alias : (& str)]
-  [stage : (& str)]
-  [entry : (& str)]
-  [key : (& package_cache_core.PackageCacheKey)])
-  (:cold) : ResultBuildPackageString
+(define (build-package-cache-read-proof
+  [alias : String]
+  [stage : String]
+  [key : (& key package_cache_core.PackageCacheKey)]
+  [cancel : (-> cache_tx.Checkpoint bool)])
+  (:cold) : ResultBuildPackageCheckoutProof
   ;; Proof acquisition is part of cache admission. Keep its internal object
   ;; reads within the existing checkout event sequence.
   (let
     [raw
       (try
         (build-run-git-dependency
-          alias
+          (& alias)
           "cat-file commit"
           false
           (build_run_core.source-tool-git-object-command
-            stage
+            (& stage)
             (process.args-cons
               "cat-file"
               (process.args-cons
                 "commit"
                 (process.args-single (string.copy (& key.commit))))))))]
+    [_
+      (try
+        (build-package-cache-checkpoint
+          cancel
+          cache_tx.ReadProof
+          (& alias)
+          (& stage)))]
     [listing
       (try
         (build-run-git-dependency
-          alias
+          (& alias)
           "ls-tree"
           false
           (build_run_core.source-tool-git-inventory-command
-            stage
+            (& stage)
             (& key.commit))))]
+    (Ok (BuildPackageCheckoutProof raw listing))))
+
+(define (build-package-cache-fetch-git) : BuildPackageCacheFetch
+  (BuildPackageCacheFetch
+    cache_tx.never-cancelled
+    build-package-cache-checkout
+    build-package-cache-read-proof))
+
+(define (build-package-cache-create-proof
+  [alias : (& alias str)]
+  [stage : (& stage str)]
+  [_entry : (& str)]
+  [key : (& key package_cache_core.PackageCacheKey)]
+  [fetch : (& BuildPackageCacheFetch)])
+  (:cold) : ResultBuildPackageString
+  (let
+    [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
+    [_
+      (try
+        (build-package-cache-checkpoint cancel cache_tx.ReadProof alias stage))]
+    [read-proof fetch.read-proof]
+    [data : BuildPackageCheckoutProof
+      (try (read-proof (string.copy alias) (string.copy stage) key cancel))]
+    [_
+      (try
+        (build-package-cache-checkpoint
+          cancel
+          cache_tx.ValidateInventory
+          alias
+          stage))]
     [inventory
       (match (cache_inventory.package-inventory-from-git
         (& key.commit)
-        (& raw)
-        (& listing))
+        (& data.raw)
+        (& data.listing))
         [(Ok value) value]
         [(Err reason)
           (return
@@ -2157,22 +2180,24 @@
     (match (cache_inventory.package-inventory-verify
       stage
       (& key.commit)
-      (& raw)
+      (& data.raw)
       (& inventory))
-      [(Err reason)
+      [(Err failure)
         (return
           (Err
             (build-package-failure
-              CacheIntegrity
+              (if failure.unavailable
+                CacheAdmission
+                CacheIntegrity)
               (string.copy stage)
-              (build-git-dep-error alias reason))))]
+              (build-git-dep-error alias failure.reason))))]
       [(Ok _) unit])
     (cfg
       windows
       (let
         [path : String
           (cache_inventory.package-inventory-windows-destination-error
-            entry
+            _entry
             (& inventory))]
         (unless
           (string.eq (& path) "")
@@ -2198,19 +2223,19 @@
               alias
               "fetched package is missing typelisp.pkg")))))
     (let
-      [_ (try (build-package-validate-fetched-manifest stage (& inventory)))]
+      [_
+        (try
+          (build-package-validate-fetched-manifest alias stage (& inventory)))]
       (match (package_cache_core.package-cache-write-complete-marker
         stage
         key
-        (& raw)
-        (& encoded))
-        [(OkIoUnit)
-          (package_cache_core.package-source-inputs-add!
-            sources
-            (& (load.compiler-load-canonical-path entry))
-            (& (cache_inventory.package-inventory-digest (& encoded)))
-            (& inventory))
-          (Ok (string.copy stage))]
+        (& data.raw)
+        (& encoded)
+        (lambda ([phase : package_cache_core.CompletionWrite]) : bool
+          (match phase
+            [(Metadata) (cancel cache_tx.Metadata)]
+            [(Marker) (cancel cache_tx.Marker)])))
+        [(OkIoUnit) (Ok (string.copy stage))]
         [(ErrIoUnit error)
           (Err
             (build-package-failure
@@ -2221,248 +2246,491 @@
                 "write cache proof"
                 error)))]))))
 
-(define (build-package-cache-publish
-  [sources : (&mut package_cache_core.PackageSourceInputs)]
+(define (build-package-cache-problem
   [alias : (& str)]
-  [stage : (& str)]
-  [entry : (& str)]
-  [key : (& package_cache_core.PackageCacheKey)]
-  [observed : (& str)])
-  (:cold) : ResultBuildPackageString
-  (unless
-    (string.eq observed (& key.commit))
-    (return
-      (Err
-        (build-package-failure
-          CacheIntegrity
-          (string.copy stage)
-          (build-git-dep-error
-            alias
-            (if (events.machine?)
-              "checkout commit does not match the requested revision"
-              (string.concat5-borrowed
-                "checkout commit mismatch: expected `"
-                (& key.commit)
-                "`, observed `"
-                observed
-                "`")))))))
-  (let
-    [_ (try (build-package-cache-create-proof sources alias stage entry key))]
-    [_
-      (try
-        (build-package-cache-move-conflict
-          (string.copy alias)
-          (string.copy entry)))]
-    (match (package_cache_core.package-cache-finalize-staged
-      (string.copy stage)
-      entry)
-      [(OkIoUnit)
-        (build-git-cache-event! alias "versioned" "published")
-        (Ok (string.copy entry))]
-      [(ErrIoUnit error)
+  [path : (& str)]
+  [message : String]) : BuildPackageFailure
+  (build-package-failure
+    CacheAdmission
+    (string.copy path)
+    (build-git-dep-error alias message)))
+
+(define (build-package-cache-finish
+  [path : (& str)]
+  [result : ResultBuildPackageString]
+  [cleanup : String]) : ResultBuildPackageString
+  (if (string.eq (& cleanup) "")
+    result
+    (match result
+      [(Err (PackageFailure diag))
+        (Err
+          (PackageFailure
+            (box
+              (compiler_diagnostic.compiler-diagnostic-with-message
+                (& (deref diag))
+                (cache_tx.join-errors
+                  (compiler_diagnostic.compiler-diagnostic-message-ref
+                    (& (deref diag)))
+                  (& cleanup))))))]
+      [(Err failure)
+        (Err
+          (OperationalFailure
+            (cache_tx.join-errors
+              (& (build-package-render-failure failure))
+              (& cleanup))))]
+      [(Ok _)
         (Err
           (build-package-failure
             CacheAdmission
-            (string.copy entry)
-            (build-package-cache-io-error
-              (string.copy alias)
-              "package cache finalize"
-              error)))])))
+            (string.copy path)
+            (str_cat.str-cat-scoped "build: " cleanup)))])))
 
-(define (build-package-cache-finish-stage
-  [stage : (& str)]
-  [result : ResultBuildPackageString])
-  (:cold) : ResultBuildPackageString
-  (match (package_cache_core.package-cache-remove-stage stage)
-    [(OkIoUnit) result]
-    [(ErrIoUnit error)
+(define (build-package-cache-close-parent
+  [dir : (&mut rooted.Directory)]
+  [path : (& str)]
+  [result : ResultBuildPackageString]) : ResultBuildPackageString
+  (build-package-cache-finish
+    path
+    result
+    (cache_tx.status-error
+      "cache parent"
+      (rooted.Status rooted.Ok (rooted.close-directory! dir)))))
+
+(define (build-package-cache-parent-error [dir : (& rooted.Directory)]) : String
+  (let
+    [status : rooted.Status (rooted.directory-status dir)]
+    (if (rooted.ok? status.operation)
+      (cache_tx.status-error
+        "check cache parent ownership"
+        (rooted.Status (rooted.directory-control dir) rooted.Closed))
+      (cache_tx.status-error "open cache parent" status))))
+
+(define (build-package-cache-record-proof
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [entry : (& str)]
+  [proof : (& package_cache_core.PackageVerifiedInventory)]) : unit
+  (package_cache_core.package-source-inputs-add!
+    sources
+    (& (load.compiler-load-canonical-path entry))
+    (& proof.digest)
+    (& proof.records)))
+
+(define (build-package-cache-inventory-admission
+  [entry : (& str)]
+  [key : (& package_cache_core.PackageCacheKey)]) : cache_tx.Admission
+  (match (package_cache_core.package-cache-verify-entry entry key)
+    [(Err failure)
+      (if failure.unavailable
+        (Unavailable failure.reason)
+        (Invalid failure.reason))]
+    [(Ok proof) (Admitted proof)]))
+
+(define (build-package-cache-admission-error
+  [entry : (& str)]
+  [key : (& package_cache_core.PackageCacheKey)]) : cache_tx.Admission
+  (match (build-package-cache-inventory-admission entry key)
+    [(Invalid reason) (Invalid reason)]
+    [(Unavailable reason) (Unavailable reason)]
+    [(Admitted proof)
+      (match (build-package-validate-fetched-manifest
+        ""
+        entry
+        (& proof.records))
+        [(Err failure) (Unavailable (build-package-render-failure failure))]
+        [(Ok _) (Admitted proof)])]))
+
+(define (build-package-cache-complete-stage
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [alias : (& alias str)]
+  [dep : (& dependency BuildGitDependency)]
+  [expected : (& str)]
+  [fetch : (& BuildPackageCacheFetch)]
+  [destination-path : (& str)]
+  [destination : (& rooted.Directory)]
+  [staging : (& rooted.Directory)]
+  [stage : (&mut cache_tx.Stage)]) : ResultBuildPackageString
+  (let
+    [path : String (string.copy (cache_tx.stage-path stage))]
+    [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
+    [populate fetch.populate]
+    [_
+      (try
+        (build-package-cache-checkpoint cancel cache_tx.Populate alias (& path)))]
+    [commit : String
+      (try (populate (string.copy alias) dep (string.copy (& path)) cancel))]
+    [_
+      (try
+        (build-package-cache-checkpoint
+          cancel
+          cache_tx.ValidateCheckout
+          alias
+          (& path)))]
+    (unless
+      (or (string.eq expected "") (string.eq expected (& commit)))
+      (return
+        (Err
+          (build-package-failure
+            CacheIntegrity
+            (string.copy (& path))
+            (build-git-dep-error
+              alias
+              (if (events.machine?)
+                "checkout commit does not match the requested revision"
+                (string.concat5-borrowed
+                  "checkout commit mismatch: expected `"
+                  expected
+                  "`, observed `"
+                  (& commit)
+                  "`")))))))
+    (let
+      [key : package_cache_core.PackageCacheKey
+        (package_cache_core.PackageCacheKey
+          (string.copy (& dep.remote))
+          (string.copy (& commit)))]
+      [component : String
+        (package_cache_core.package-cache-entry-component (& key))]
+      [entry : String (fs.path-join destination-path (& component))]
+      (when
+        (string.eq expected "")
+        (try
+          (build-package-cache-checkpoint
+            cancel
+            cache_tx.ValidateWinner
+            alias
+            (& entry)))
+        (match (cache_tx.lookup
+          destination
+          (& component)
+          (& entry)
+          (& key)
+          build-package-cache-inventory-admission)
+          [(CompleteHit proof)
+            (let
+              [_
+                (try
+                  (build-package-validate-fetched-manifest
+                    alias
+                    (& entry)
+                    (& proof.records)))]
+              (try
+                (build-package-cache-checkpoint
+                  cancel
+                  cache_tx.ReuseWinner
+                  alias
+                  (& entry)))
+              (build-package-cache-record-proof sources (& entry) (& proof))
+              (build-git-cache-event! alias "versioned" "hit")
+              (return (Ok commit)))]
+          [(Miss _) (build-git-cache-event! alias "versioned" "miss")]
+          [(PartialOrCorrupt _ _)
+            (build-git-cache-event! alias "versioned" "corrupt")]
+          [(Unavailable message)
+            (return (Err (build-package-cache-problem alias (& entry) message)))]))
       (let
-        [cleanup
-          (str_cat.str-cat "cache stage cleanup: " (io.error-message error))]
-        (match result
-          [(Err (PackageFailure diag))
-            (Err
-              (PackageFailure
-                (box
-                  (compiler_diagnostic.compiler-diagnostic-with-message
-                    (& (deref diag))
-                    (string.concat3-borrowed
-                      (compiler_diagnostic.compiler-diagnostic-message-ref
-                        (& (deref diag)))
-                      "; "
-                      (& cleanup))))))]
-          [(Err failure)
-            (Err
-              (OperationalFailure
-                (str_cat.str-cat
-                  (build-package-render-failure failure)
-                  "; "
-                  cleanup)))]
-          [(Ok _)
-            (Err
-              (build-package-failure
-                CacheAdmission
-                (string.copy stage)
-                (str_cat.str-cat "build: " cleanup)))]))]))
+        [_
+          (try
+            (build-package-cache-create-proof
+              alias
+              (& path)
+              (& entry)
+              (& key)
+              fetch))]
+        (match (cache_tx.publish!
+          stage
+          staging
+          destination
+          destination-path
+          (& component)
+          (& key)
+          cancel
+          build-package-cache-admission-error)
+          [(Ok published)
+            (match published.outcome
+              [(Published)
+                (build-git-cache-event! alias "versioned" "published")]
+              [(ReusedWinner) (build-git-cache-event! alias "versioned" "hit")])
+            (build-package-cache-record-proof
+              sources
+              (& entry)
+              (& published.proof))
+            (Ok commit)]
+          [(Err message)
+            (Err (build-package-cache-problem alias (& entry) message))])))))
+
+(define (build-package-cache-run-stage
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [alias : (& str)]
+  [dep : (& BuildGitDependency)]
+  [expected : (& str)]
+  [fetch : (& BuildPackageCacheFetch)]
+  [destination-path : (& str)]
+  [destination : (& rooted.Directory)]
+  [staging-path : (& str)]
+  [staging : (& rooted.Directory)]) : ResultBuildPackageString
+  (match (cache_tx.begin staging staging-path fetch.cancel)
+    [(Err message)
+      (Err (build-package-cache-problem alias staging-path message))]
+    [(Ok attempt)
+      (with
+        ([stage attempt cache_tx.drop-stage])
+        (let
+          [result : ResultBuildPackageString
+            (build-package-cache-complete-stage
+              sources
+              alias
+              dep
+              expected
+              fetch
+              destination-path
+              destination
+              staging
+              (&mut stage))]
+          [cleanup : String (cache_tx.finish! (&mut stage) staging)]
+          (build-package-cache-finish
+            (cache_tx.stage-path (& stage))
+            result
+            cleanup)))]))
 
 (define (build-package-cache-populate
   [sources : (&mut package_cache_core.PackageSourceInputs)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
-  [root : (& str)]
-  [entry : (& str)]
-  [key : (& package_cache_core.PackageCacheKey)]
-  [prepared : (& str)])
-  (:cold) : ResultBuildPackageString
-  (if (string.eq prepared "")
-    (let
-      [stage (try (build-package-cache-new-stage alias root))]
-      [result : ResultBuildPackageString
-        (match (build-package-cache-checkout alias dep (& stage))
-          [(Ok commit)
-            (build-package-cache-publish
+  [expected : (& str)]
+  [fetch : (& BuildPackageCacheFetch)]
+  [root-path : (& str)]
+  [root : (& rooted.Directory)]
+  [destination-path : (& str)]
+  [destination : (& rooted.Directory)]) : ResultBuildPackageString
+  (let
+    [path : String (package_cache_core.package-cache-staging-root root-path)]
+    [_
+      (try
+        (build-package-cache-checkpoint
+          fetch.cancel
+          cache_tx.StagingParent
+          alias
+          (& path)))]
+    (with
+      ([staging
+          (cache_tx.open-parent
+            root
+            (& package_cache_core.package-cache-staging-component))
+          rooted.drop-directory])
+      (let
+        [error : String (build-package-cache-parent-error (& staging))]
+        [result : ResultBuildPackageString
+          (if (string.eq (& error) "")
+            (build-package-cache-run-stage
               sources
               alias
-              (& stage)
-              entry
-              key
-              (& commit))]
-          [(Err reason) (Err reason)])]
-      (build-package-cache-finish-stage (& stage) result))
-    ;; The caller resolved this detached stage's canonical HEAD.
-    (build-package-cache-publish
-      sources
-      alias
-      prepared
-      entry
-      key
-      (& key.commit))))
+              dep
+              expected
+              fetch
+              destination-path
+              destination
+              (& path)
+              (& staging))
+            (Err (build-package-cache-problem alias (& path) error)))]
+        (build-package-cache-close-parent (&mut staging) (& path) result)))))
 
-(define (build-package-cache-admit
+(define (build-package-cache-resolve
   [sources : (&mut package_cache_core.PackageSourceInputs)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
-  [root : (& str)]
-  [entry : (& str)]
-  [key : (& package_cache_core.PackageCacheKey)]
-  [prepared : (& str)])
-  (:cold) : ResultBuildPackageString
-  (match (package_cache_core.package-cache-entry-state entry key)
-    [(CompleteHit proof)
+  [expected : (& str)]
+  [fetch : (& BuildPackageCacheFetch)]
+  [root-path : (& str)]
+  [root : (& rooted.Directory)]
+  [destination-path : (& str)]
+  [destination : (& rooted.Directory)]) : ResultBuildPackageString
+  (if (string.eq expected "")
+    (build-package-cache-populate
+      sources
+      alias
+      dep
+      expected
+      fetch
+      root-path
+      root
+      destination-path
+      destination)
+    (let
+      [key : package_cache_core.PackageCacheKey
+        (package_cache_core.PackageCacheKey
+          (string.copy (& dep.remote))
+          (string.copy expected))]
+      [component : String
+        (package_cache_core.package-cache-entry-component (& key))]
+      [entry : String (fs.path-join destination-path (& component))]
+      [_
+        (try
+          (build-package-cache-checkpoint
+            fetch.cancel
+            cache_tx.ValidateWinner
+            alias
+            (& entry)))]
+      (match (cache_tx.lookup
+        destination
+        (& component)
+        (& entry)
+        (& key)
+        build-package-cache-inventory-admission)
+        [(CompleteHit proof)
+          (let
+            [_
+              (try
+                (build-package-validate-fetched-manifest
+                  alias
+                  (& entry)
+                  (& proof.records)))]
+            (try
+              (build-package-cache-checkpoint
+                fetch.cancel
+                cache_tx.ReuseWinner
+                alias
+                (& entry)))
+            (build-package-cache-record-proof sources (& entry) (& proof))
+            (build-git-cache-event! alias "versioned" "hit")
+            (Ok (string.copy expected)))]
+        [(Miss _)
+          (build-git-cache-event! alias "versioned" "miss")
+          (build-package-cache-populate
+            sources
+            alias
+            dep
+            expected
+            fetch
+            root-path
+            root
+            destination-path
+            destination)]
+        [(Unavailable message)
+          (Err (build-package-cache-problem alias (& entry) message))]
+        [(PartialOrCorrupt _ reason)
+          (build-git-cache-event! alias "versioned" "corrupt")
+          (match (build-package-cache-populate
+            sources
+            alias
+            dep
+            expected
+            fetch
+            root-path
+            root
+            destination-path
+            destination)
+            [(Ok commit) (Ok commit)]
+            [(Err failure)
+              (Err
+                (build-package-failure
+                  CacheIntegrity
+                  entry
+                  (str_cat.str-cat-scoped
+                    "build: corrupt package cache entry: "
+                    reason
+                    "\n"
+                    (build-package-render-failure failure))))])]))))
+
+(define (build-package-cache-under-root
+  [sources : (&mut package_cache_core.PackageSourceInputs)]
+  [alias : (& str)]
+  [dep : (& BuildGitDependency)]
+  [expected : (& str)]
+  [fetch : (& BuildPackageCacheFetch)]
+  [root-path : (& str)]
+  [root : (& rooted.Directory)]) : ResultBuildPackageString
+  (let
+    [path : String (package_cache_core.package-cache-git-dir root-path)]
+    [_
+      (try
+        (build-package-cache-checkpoint
+          fetch.cancel
+          cache_tx.DestinationParent
+          alias
+          (& path)))]
+    (with
+      ([destination
+          (cache_tx.open-parent
+            root
+            (& package_cache_core.package-cache-git-component))
+          rooted.drop-directory])
       (let
-        [_
-          (try
-            (build-package-validate-fetched-manifest entry (& proof.records)))]
-        (package_cache_core.package-source-inputs-add!
-          sources
-          (& (load.compiler-load-canonical-path entry))
-          (& proof.digest)
-          (& proof.records))
-        (build-git-cache-event! alias "versioned" "hit")
-        (Ok (string.copy entry)))]
-    [(Miss _)
-      (build-git-cache-event! alias "versioned" "miss")
-      (build-package-cache-populate sources alias dep root entry key prepared)]
-    [(PartialOrCorrupt _ reason)
-      (build-git-cache-event! alias "versioned" "corrupt")
-      (match (build-package-cache-populate
-        sources
-        alias
-        dep
-        root
-        entry
-        key
-        prepared)
-        [(Ok path) (Ok path)]
-        [(Err failure)
-          (Err
-            (build-package-failure
-              CacheIntegrity
-              (string.copy entry)
-              (str_cat.str-cat
-                "build: corrupt package cache entry: "
-                reason
-                "\n"
-                (build-package-render-failure failure))))])]))
+        [error : String (build-package-cache-parent-error (& destination))]
+        [result : ResultBuildPackageString
+          (if (string.eq (& error) "")
+            (build-package-cache-resolve
+              sources
+              alias
+              dep
+              expected
+              fetch
+              root-path
+              root
+              (& path)
+              (& destination))
+            (Err (build-package-cache-problem alias (& path) error)))]
+        (build-package-cache-close-parent (&mut destination) (& path) result)))))
+
+(defstruct BuildCachedGitCheckout
+  (path String)
+  (commit String))
+
+(defenum ResultBuildCachedGitCheckout
+  (Ok BuildCachedGitCheckout)
+  (Err BuildPackageFailure))
 
 (define (build-fetch-github-dependency-cached
   [sources : (&mut package_cache_core.PackageSourceInputs)]
   [manifest-dir : (& str)]
   [alias : (& str)]
   [dep : (& BuildGitDependency)]
-  [commit : (& str)]
-  [prepared : (& str)])
-  (:cold) : ResultBuildPackageString
+  [expected : (& str)]
+  [fetch : (& BuildPackageCacheFetch)])
+  (:cold) : ResultBuildCachedGitCheckout
   (let
-    [key : package_cache_core.PackageCacheKey
-      (package_cache_core.PackageCacheKey
-        (string.copy (& dep.remote))
-        (string.copy commit))]
     [configured : String (build-configured-package-cache-root manifest-dir)]
-    [root : String
+    [path : String
       (build-effective-package-cache-root manifest-dir (& configured))]
-    [_ (try (build-ensure-package-cache-root (& root) alias))]
-    (match (package_cache_core.package-cache-prepare-entry-parents (& root))
-      [(ErrIoUnit error)
-        (return
-          (Err
-            (build-package-failure
-              CacheAdmission
-              (string.copy (& root))
-              (build-package-cache-io-error
-                (string.copy alias)
-                "prepare cache entry"
-                error))))]
-      [(OkIoUnit) unit])
-    (let
-      [entry : String
-        (package_cache_core.package-cache-entry-path (& root) (& key))]
-      [guard : String (str_cat.str-cat-scoped entry ".lock")]
-      [lock : fs.FsFileLock
-        (match (fs.file-lock-acquire (& guard))
-          [(OkFsFileLock lock) lock]
-          [(ErrFsFileLock error)
-            (return
-              (Err
-                (build-package-failure
-                  CacheAdmission
-                  (string.copy (& entry))
-                  (build-package-cache-io-error
-                    (string.copy alias)
-                    "lock cache entry"
-                    error))))])]
-      [result : ResultBuildPackageString
-        (build-package-cache-admit
-          sources
-          alias
-          dep
-          (& root)
-          (& entry)
-          (& key)
-          prepared)]
-      (match (fs.file-lock-release lock)
-        [(ErrIoUnit error)
-          (return
-            (Err
-              (build-package-failure
-                CacheAdmission
-                (string.copy (& entry))
-                (build-package-cache-io-error
-                  (string.copy alias)
-                  "unlock cache entry"
-                  error))))]
-        [(OkIoUnit) unit])
+    [cancel : (-> cache_tx.Checkpoint bool) fetch.cancel]
+    [_
+      (try (build-package-cache-checkpoint cancel cache_tx.Root alias (& path)))]
+    [_ (try (build-ensure-package-cache-root (& path) alias))]
+    (with
+      ([root
+          (rooted.open-root
+            (& path)
+            (lambda () : bool
+              (cancel cache_tx.Root)))
+          rooted.drop-directory])
       (let
-        [_ (try result)]
+        [error : String (build-package-cache-parent-error (& root))]
+        [result : ResultBuildPackageString
+          (if (string.eq (& error) "")
+            (build-package-cache-under-root
+              sources
+              alias
+              dep
+              expected
+              fetch
+              (& path)
+              (& root))
+            (Err (build-package-cache-problem alias (& path) error)))]
+        [commit : String
+          (try (build-package-cache-close-parent (&mut root) (& path) result))]
         [relative-root : String
           (if (string.eq (& configured) "")
             (build-package-cache-relative-root)
             configured)]
+        [key : package_cache_core.PackageCacheKey
+          (package_cache_core.PackageCacheKey
+            (string.copy (& dep.remote))
+            (string.copy (& commit)))]
         (Ok
-          (load.compiler-load-normalize-path
-            (package_cache_core.package-cache-entry-path
-              (& relative-root)
-              (& key))))))))
+          (BuildCachedGitCheckout
+            (load.compiler-load-normalize-path
+              (package_cache_core.package-cache-entry-path
+                (& relative-root)
+                (& key)))
+            commit))))))
 
 (define (build-resolve-github-dependency-from-lock
   [sources : (&mut package_cache_core.PackageSourceInputs)]
@@ -2474,7 +2742,7 @@
   (let
     [locked-dep : BuildGitDependency
       (build-git-dependency-at-commit (& dep) (string.copy (& entry.commit)))]
-    [dep-root
+    [checkout : BuildCachedGitCheckout
       (try
         (build-fetch-github-dependency-cached
           sources
@@ -2482,12 +2750,12 @@
           (& alias)
           (& locked-dep)
           (& entry.commit)
-          ""))]
+          (& (build-package-cache-fetch-git))))]
     (package_lock_core.package-lock-event!
       (& (build-package-lock-path manifest-dir))
       alias
       "replayed")
-    (Ok (BuildResolvedGitDependency dep-root entry))))
+    (Ok (BuildResolvedGitDependency checkout.path entry))))
 
 (define (build-resolve-github-dependency-without-lock
   [sources : (&mut package_cache_core.PackageSourceInputs)]
@@ -2495,57 +2763,28 @@
   [alias : String]
   [dep : BuildGitDependency])
   (:cold) : ResultBuildResolvedGitDependency
-  (if (build-git-dep-rev? (& dep))
-    (let
-      [dep-root
-        (try
-          (build-fetch-github-dependency-cached
-            sources
-            (& manifest-dir)
-            (& alias)
-            (& dep)
-            (& dep.pin-value)
-            ""))]
-      [entry
-        (try
-          (build-package-lock-entry
-            (& manifest-dir)
-            alias
-            (& dep)
-            (string.copy (& dep.pin-value))))]
-      (Ok (BuildResolvedGitDependency dep-root entry)))
-    (let
-      [configured : String
-        (build-configured-package-cache-root (& manifest-dir))]
-      [root : String
-        (build-effective-package-cache-root (& manifest-dir) (& configured))]
-      [_ (try (build-ensure-package-cache-root (& root) (& alias)))]
-      [stage (try (build-package-cache-new-stage (& alias) (& root)))]
-      [commit
-        (match (build-package-cache-checkout (& alias) (& dep) (& stage))
-          [(Ok commit) commit]
-          [(Err reason)
-            (match (build-package-cache-finish-stage (& stage) (Err reason))
-              [(Err message) (return (Err message))]
-              [(Ok _)
-                (return
-                  (Err
-                    (build-package-failure
-                      CacheAdmission
-                      (string.copy (& stage))
-                      "build: failed to resolve pinned Git checkout")))])])]
-      [result : ResultBuildPackageString
+  (let
+    [expected : String
+      (if (build-git-dep-rev? (& dep))
+        (string.copy (& dep.pin-value))
+        "")]
+    [checkout : BuildCachedGitCheckout
+      (try
         (build-fetch-github-dependency-cached
           sources
           (& manifest-dir)
           (& alias)
           (& dep)
-          (& commit)
-          (& stage))]
-      [dep-root (try (build-package-cache-finish-stage (& stage) result))]
-      [entry
-        (try (build-package-lock-entry (& manifest-dir) alias (& dep) commit))]
-      (Ok (BuildResolvedGitDependency dep-root entry)))))
+          (& expected)
+          (& (build-package-cache-fetch-git))))]
+    [entry
+      (try
+        (build-package-lock-entry
+          (& manifest-dir)
+          alias
+          (& dep)
+          checkout.commit))]
+    (Ok (BuildResolvedGitDependency checkout.path entry))))
 
 (define (build-resolve-github-dependency
   [sources : (&mut package_cache_core.PackageSourceInputs)]
@@ -3120,9 +3359,10 @@
       (try
         (build-run-captured
           "build: cannot resolve root compiler source identity"
-          (build_run_core.source-tool-git-rev-parse-command
-            (string.copy repo-root)
-            "HEAD")
+          (process.output
+            (build_run_core.source-tool-git-rev-parse-command
+              (string.copy repo-root)
+              "HEAD"))
           "rev-parse"
           ""
           true))]
@@ -3131,9 +3371,10 @@
       (try
         (build-run-captured
           "build: cannot resolve root compiler source tree"
-          (build_run_core.source-tool-git-rev-parse-command
-            repo-root
-            "HEAD^{tree}")
+          (process.output
+            (build_run_core.source-tool-git-rev-parse-command
+              repo-root
+              "HEAD^{tree}"))
           "rev-parse"
           ""
           true))]

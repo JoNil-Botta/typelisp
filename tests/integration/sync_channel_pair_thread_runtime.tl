@@ -89,7 +89,7 @@
             sum
             -1)))]))
 
-(define (sync-pair-integration-join-code [result : ThreadJoinResult]) : i64
+(define (sync-pair-integration-join-code [result : thread.ThreadJoinResult]) : i64
   (match result
     [(ThreadJoinOk code) code]
     [(ThreadJoinErr _) -1]))
@@ -129,8 +129,8 @@
 
 (define (sync-pair-integration-finish
   [channel : (& pairs.Channel)]
-  [a : Thread]
-  [b : Thread]) : i64
+  [a : thread.Thread]
+  [b : thread.Thread]) : i64
   (let
     [received : i64
       (sync-pair-integration-receive-sum

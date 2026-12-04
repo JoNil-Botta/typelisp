@@ -9651,6 +9651,26 @@ The accepted safe spawn shape is closure based:
   poll. Every result leaves the handle available for another wait and for
   exactly one later join. Readiness alone does not establish the joined
   lifetime/cleanup proof below.
+- Typed task handles (the generated `(thread.handle T)` `Handle`,
+  `ThreadString`, `ThreadI64Vec`, and `ThreadBoxI64`) are move-only values
+  that carry only a plain registry token for their task. The native handle,
+  completion cell, and result cell live only in the task's row of the shared
+  concurrency registry. Because safe code can copy or invent a token, every
+  wait and join validates it by table lookup (slot, generation, family, and
+  task kind) under the registry lock before any native state is used; a
+  forged, stale, other-kind, or already-joined token fails with
+  `thread: invalid task handle`. A wait leases the row while it observes
+  completion. Join leases the row while it waits, then marks it closing so no
+  new lease starts, and detaches it once the earlier leases have drained, so
+  exactly one join of a task succeeds, no wait observes released state, and
+  waits on a copy cannot starve the join.
+- Spawn reserves the task's registry row before the native thread starts and
+  publishes it only after the thread and result cell exist. When all 1024
+  registry resource rows are in use, spawn fails with
+  `thread: task registry full` before any task code runs. Dropping a typed
+  handle without joining detaches its task: the worker runs to completion,
+  and its native state, result cell, and registry row stay reserved for the
+  life of the process.
 - Joining a worker is also the proof that the worker no longer allocates
   into, mutates through, or holds values from any atomic arena whose
   lifetime depended on that worker. Resetting or destroying such an arena

@@ -264,6 +264,7 @@ scripts/lib-bounded-pool.sh
 scripts/run-memory-bounded.sh
 scripts/lib-linux-memory-limit.sh
 scripts/run-bounded-process.ps1
+scripts/lib-windows-native-argument.ps1
 scripts/ci-compiler-artifact.sh
 scripts/lib-ci-compiler-artifact.sh
 scripts/ci-lane.sh

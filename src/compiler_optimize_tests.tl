@@ -46837,6 +46837,216 @@ exit:
     42
     "a gate whose exit arm carries phis and a second predecessor converts, the redirected edge carries the value the skipped run would have delivered, a Branch clear edge moves only its own arm, a spacer holding only dead pure code still collapses, and a value the run cannot name still refuses"))
 
+;; --- a done flag behind the counter test: dead `and` answers on both exits ---
+;; `while (and (< p n) (not done))` lowers with the counter test in the header
+;; and the flag gate below it; the `and`'s answer is still materialised as a
+;; dead `mov false` on BOTH exit arms (`gexit`, `cexit`) when flag_exit runs, a
+;; round before DCE. `stop` clears the flag. The redirect makes `stop` leave
+;; straight for the exit, and `cexit`, the counter's alternate exit, still
+;; lands on the same merge `out` with nothing to reconcile.
+;;   0  converts.
+;;   1  `out` reads the flag. The read gets a phi: `false` on the counter's
+;;      exit, `true` on the redirected edge.
+;;   2  the latch loads: the skipped run is not pure, so the loop is refused.
+;;   3  `out` has a phi whose gate and counter arrivals differ: a cleared run
+;;      may leave through either, so no single value names it. Refused.
+;;   4  the clear sits in the latch itself (via a copy, so the latch is the
+;;      clearing predecessor): redirecting the back edge would dissolve the
+;;      loop under the loop analyses, so P = latch is refused outright.
+;; Every fixture and every result passes the IR verifier.
+(define (opt-flag-exit-and-out-text [variant : i64]) : String
+  (cond
+    [(= variant 1)
+      "out:
+         %13 = cast %4 : bool to i64
+         return %13"]
+    [(= variant 3)
+      "out:
+         %16 = phi [1, gexit], [2, cexit] : i64
+         return %16"]
+    [else "out:
+         return %3"]))
+
+(define (opt-flag-exit-and-blocks [variant : i64]) : ir.CompilerIrBlockList
+  (cond
+    [(= variant 2)
+      (irt.blocks
+        "entry:
+           jump head
+         head:
+           %3 = phi [%0, entry], [%9, latch] : i64
+           %4 = phi [false, entry], [%10, latch] : bool
+           %5 = lt %3, %1 : i64
+           branch %5, gate, cexit
+         gate:
+           %6 = not %4 : bool
+           branch %6, body, gexit
+         gexit:
+           %7 = mov false : bool
+           jump out
+         cexit:
+           %8 = mov false : bool
+           jump out
+         body:
+           %11 = eq %3, 32 : i64
+           branch %11, adv, stop
+         adv:
+           %12 = add %3, 1 : i64
+           jump latch
+         stop:
+           jump latch
+         latch:
+           %9 = phi [%12, adv], [%3, stop] : i64
+           %10 = phi [%4, adv], [true, stop] : bool
+           %14 = load %2 : i64
+           jump head
+         out:
+           return %3")]
+    [(= variant 4)
+      (irt.blocks
+        "entry:
+           jump head
+         head:
+           %3 = phi [%0, entry], [%9, latch] : i64
+           %4 = phi [false, entry], [%10, latch] : bool
+           %5 = lt %3, %1 : i64
+           branch %5, gate, cexit
+         gate:
+           %6 = not %4 : bool
+           branch %6, body, gexit
+         gexit:
+           %7 = mov false : bool
+           jump out
+         cexit:
+           %8 = mov false : bool
+           jump out
+         body:
+           %11 = eq %3, 32 : i64
+           branch %11, adv, latch
+         adv:
+           %12 = add %3, 1 : i64
+           jump latch
+         latch:
+           %9 = phi [%12, adv], [%3, body] : i64
+           %15 = mov true : bool
+           %10 = mov %15 : bool
+           jump head
+         out:
+           return %3")]
+    [else
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             jump head
+           head:
+             %3 = phi [%0, entry], [%9, latch] : i64
+             %4 = phi [false, entry], [%10, latch] : bool
+             %5 = lt %3, %1 : i64
+             branch %5, gate, cexit
+           gate:
+             %6 = not %4 : bool
+             branch %6, body, gexit
+           gexit:
+             %7 = mov false : bool
+             jump out
+           cexit:
+             %8 = mov false : bool
+             jump out
+           body:
+             %11 = eq %3, 32 : i64
+             branch %11, adv, stop
+           adv:
+             %12 = add %3, 1 : i64
+             jump latch
+           stop:
+             jump latch
+           latch:
+             %9 = phi [%12, adv], [%3, stop] : i64
+             %10 = phi [%4, adv], [true, stop] : bool
+             jump head
+           "
+          (opt-flag-exit-and-out-text variant)))]))
+
+(define (opt-flag-exit-and-function [variant : i64]) : ir.CompilerIrFunction
+  (Function
+    (opt-test-symbol "flag_exit_and")
+    (irt.params "p=%0:i64, n=%1:i64, src=%2:u64")
+    (I64)
+    17
+    (opt-flag-exit-and-blocks variant)
+    Ordinary
+    false))
+
+(define (opt-flag-exit-and-run [variant : i64]) : ir.CompilerIrFunction
+  (opt.opt-flag-exit-function (& (opt-flag-exit-and-function variant))))
+
+(define (opt-flag-exit-and-verified? [func : (& ir.CompilerIrFunction)]) : bool
+  (opt.opt-verify-ok? (& (opt.opt-verify-function func))))
+
+;; The fixture verifies, the pass returns it unchanged, and the result verifies.
+(define (opt-flag-exit-and-rejects? [variant : i64]) : bool
+  (let
+    [input : ir.CompilerIrFunction (opt-flag-exit-and-function variant)]
+    [output : ir.CompilerIrFunction (opt-flag-exit-and-run variant)]
+    [a : ir.CompilerIrBlockList (opt.opt-function-blocks output)]
+    [b : ir.CompilerIrBlockList (opt-flag-exit-and-blocks variant)]
+    (and
+      (opt-flag-exit-and-verified? (& input))
+      (opt-flag-exit-and-verified? (& output))
+      (opt.opt-block-list-eq (ast.ast-node-pool-reader-type-segment-bases) a b))))
+
+;; Variant 1: `out`'s cast reads a phi of `out` that carries `true` from `stop`
+;; (the redirected run cleared the flag) and the flag itself from `cexit`.
+(define (opt-flag-exit-and-read-ok?
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "out"))
+    [(No) false]
+    [(Some block)
+      (match block
+        [(Block _ instrs)
+          (for [pos (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (match (ir.compiler-ir-instr-seq-ref instrs pos)
+              [(Cast 13 (Var read) _ _)
+                (return
+                  (and
+                    (= (opt-flag-exit-test-phi-bool blocks "out" read "stop") 1)
+                    (= (opt-flag-exit-test-phi-var blocks "out" read "cexit") 4)))]
+              [_ unit]))
+          false])]))
+
+(define (compiler-optimize-flag-exit-and-self-test) : i64
+  (let
+    [converted : ir.CompilerIrFunction (opt-flag-exit-and-run 0)]
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks converted)]
+    [read : ir.CompilerIrFunction (opt-flag-exit-and-run 1)]
+    [read-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks read)]
+    (cond
+      [(not (opt-flag-exit-and-verified? (& (opt-flag-exit-and-function 0)))) 1]
+      [(not (opt-flag-exit-and-verified? (& converted))) 2]
+      ;; the clear site leaves directly, the gate no longer tests the flag
+      [(not (opt-flag-exit-test-jumps-to? blocks "stop" "out")) 3]
+      [(not (opt-flag-exit-test-jumps-to? blocks "gate" "body")) 4]
+      ;; the clear edge is gone from the latch phis, and the flag is pinned
+      [(not (= (opt-flag-exit-test-phi-input-count blocks "latch" 9) 1)) 5]
+      [(not (= (opt-flag-exit-test-phi-bool blocks "head" 4 "latch") 0)) 6]
+      ;; the counter's exit is untouched
+      [(not (opt-flag-exit-test-jumps-to? blocks "cexit" "out")) 7]
+      ;; 1: converts, and the read after the loop sees the flag each path left
+      [(not (opt-flag-exit-and-verified? (& read))) 8]
+      [(not (opt-flag-exit-test-jumps-to? read-blocks "stop" "out")) 9]
+      [(not (opt-flag-exit-and-read-ok? (& read-blocks))) 10]
+      [(not (opt-flag-exit-and-rejects? 2)) 11]
+      [(not (opt-flag-exit-and-rejects? 3)) 12]
+      [(not (opt-flag-exit-and-rejects? 4)) 13]
+      [else 42])))
+
+(test
+  flag-exit-and-gate-dead-exit-answers
+  (test.assert-i64-eq
+    (compiler-optimize-flag-exit-and-self-test)
+    42
+    "a done flag tested after the counter converts although both exit arms still hold the lowered `and`'s dead answer, a read of the flag after the loop sees the value each path left, and an impure skipped run, disagreeing exit arrivals and a clear in the latch are refused"))
+
 ;; --- dead phi elimination self-tests ------------------------------------------
 ;; The fixture is the shape SSA construction produces for a mutable local whose
 ;; last assignment sits in a conditional arm inside a loop, which is the shape
@@ -85518,6 +85728,10 @@ done:
     (compiler-optimize-flag-exit-general-self-test)
     42
     "compiler-optimize-flag-exit-general-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-flag-exit-and-self-test)
+    42
+    "compiler-optimize-flag-exit-and-self-test")
   (test.assert-i64-eq
     (compiler-optimize-dead-phi-self-test)
     42

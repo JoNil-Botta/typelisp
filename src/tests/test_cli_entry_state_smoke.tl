@@ -2,6 +2,8 @@
 ;; loader cache payloads survive caller scratch but not their own reset.
 (import test_cli_core as tltest)
 (import check_cli_core as check_cli)
+(import build_run_core as build)
+(import compiler_backend_state as be_state)
 (import compiler_check_core as check_core)
 (import compiler_diagnostic as cdiag)
 (import doc_test)
@@ -12,34 +14,59 @@
 (import compiler_typecheck_core as tc)
 (import stdlib.arena)
 (import stdlib.io)
+(import stdlib.process)
 (import stdlib.string)
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 
-(define (entry-selectors-restored? [result : i64]) : bool
+(define (entry-compile-and-run) : i64
+  (build.source-tool-run-source
+    "tests/integration/function_pointer_values.tl"
+    (cfg
+      windows
+      be_state.CompilerBackendTarget.Windows
+      be_state.CompilerBackendTarget.Linux)
+    (svec.new)
+    (svec.new)
+    (process.args-empty)
+    1
+    (Scalar)
+    (build.source-tool-link-inputs-empty)
+    false))
+
+(define (entry-selectors-restored? [result : i64] [compile? : bool]) : bool
   (let
-    [parent : load.CompilerLoadSessionState
-      (load.compiler-load-serial-test-session-state)]
-    [parent-default : load.CompilerLoadSessionState
-      (load.compiler-load-global-array-element-shared-view
-        load.compiler-load-default-session-state
-        0)]
+    [parent : u64 load.compiler-load-active-session-state.shared-address]
+    [parent-default : u64
+      (array-ref load.compiler-load-default-session-state 0).shared-address]
     [parent-job : tc.TcJobState (tc.tc-serial-job-state)]
     [entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
-    [actual : i64 (tltest.tltest-entry-finish entry result)]
-    [restored : load.CompilerLoadSessionState
-      (load.compiler-load-serial-test-session-state)]
-    [restored-default : load.CompilerLoadSessionState
-      (load.compiler-load-global-array-element-shared-view
-        load.compiler-load-default-session-state
-        0)]
+    [during : u64 load.compiler-load-active-session-state.shared-address]
+    [during-default : u64
+      (array-ref load.compiler-load-default-session-state 0).shared-address]
+    [status : i64
+      (if compile?
+        (in-arena entry.owner (entry-compile-and-run))
+        result)]
+    [actual : i64 (tltest.tltest-entry-finish entry status)]
+    [restored : u64 load.compiler-load-active-session-state.shared-address]
+    [restored-default : u64
+      (array-ref load.compiler-load-default-session-state 0).shared-address]
     [restored-job : tc.TcJobState (tc.tc-serial-job-state)]
+    (unless
+      (and (!= during parent) (= restored parent))
+      (io.panic
+        "test CLI entry state: active session was not swapped and restored"))
+    (unless
+      (and
+        (!= during-default parent-default)
+        (= restored-default parent-default))
+      (io.panic
+        "test CLI entry state: default session was not swapped and restored"))
     (and
       (= actual result)
       (= tc.tc-entry-hidden-arena 0)
-      (= parent.shared-address restored.shared-address)
-      (= parent-default.shared-address restored-default.shared-address)
       (= parent-job.address restored-job.address))))
 
 (define (entry-bound-load-restored?) : bool
@@ -52,7 +79,7 @@
     [table-id : i64 (ci.intern-compat-state-table-id (& interns))]
     [_bind : unit
       (load.compiler-load-session-state-use-with-intern-state! parent interns)]
-    [selectors-ok : bool (entry-selectors-restored? -7)]
+    [selectors-ok : bool (entry-selectors-restored? -7 false)]
     [restored : load.CompilerLoadSessionState
       (load.compiler-load-serial-test-session-state)]
     [restored-interns : ci.InternCompatState
@@ -156,8 +183,11 @@
 
 (define (main) : i64
   (unless
-    (entry-selectors-restored? 42)
+    (entry-selectors-restored? 42 false)
     (io.panic "test CLI entry state: entry-selectors-restored failed"))
+  (unless
+    (entry-selectors-restored? 42 true)
+    (io.panic "test CLI entry state: compile/run inside the entry failed"))
   (unless
     (entry-bound-load-restored?)
     (io.panic "test CLI entry state: entry-bound-load-restored failed"))

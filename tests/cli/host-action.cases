@@ -904,7 +904,7 @@ case lint
 run lint --help
 stdout empty
 stderr contains Usage:
-stderr contains typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case] [--noncanonical-boolean-expression] [--identical-if-branches] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
+stderr contains typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--noncanonical-boolean-expression] [--identical-if-branches] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
 stderr contains Summary:
 step lint-missing
 sh CCV_nopkg=$(mktemp -d "${TMPDIR:-/tmp}/typelisp-lint-nopkg.XXXXXX")

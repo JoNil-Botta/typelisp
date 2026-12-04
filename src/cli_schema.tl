@@ -191,6 +191,7 @@ Summary:
     --noncanonical-boolean-expression\t  Enable noncanonical-boolean-expression warnings with --lint
     --identical-if-branches\t         Enable identical-if-branches warnings with --lint
     --redundant-begin\t               Enable redundant-begin warnings with --lint
+    --manual-result-propagation\t     Enable manual-result-propagation warnings with --lint
     --redundant-function-name\t       Enable redundant-function-name warnings with --lint
     --deprecated-string-concat\t      Enable string-concat warnings with --lint
     --format <human|json>\t          Output format (default human)
@@ -408,7 +409,7 @@ Summary:
     "Lint source files or a package"
     ""
     "Usage:
-    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case] [--noncanonical-boolean-expression] [--identical-if-branches] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--noncanonical-boolean-expression] [--identical-if-branches] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
 
 Summary:
     Lint source files or every source in a package.
@@ -425,6 +426,7 @@ Summary:
     --deprecated-string-concat\t     Enable staged string concat deprecation lint
     --redundant-function-name\t      Enable staged redundant module-prefix lint
     --redundant-begin\t              Enable staged redundant begin lint
+    --manual-result-propagation\t    Enable staged manual Result propagation lint (inventory summary on stderr)
     --prefer-dotted-field\t          Deprecated compatibility flag; dotted fields are required
     --name-case\t                    Enable staged declaration/binder casing lints
     --noncanonical-boolean-expression\t  Enable staged canonical boolean expression lint

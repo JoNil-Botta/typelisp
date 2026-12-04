@@ -1457,6 +1457,39 @@
                 (set! offset (+ offset reclen)))))
           true)))))
 
+;: List a retained readable directory descriptor. The caller owns its close.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-read-dir-fd [fd : i64] [separator : u8] [byte-limit : i64]) : FsDirectoryPayload
+      (let
+        [buf : (__tl_dyn-array u8) (__tl_make-array u8 fs-read-dir-buffer-size)]
+        [out : byte_buf_core.ByteBufBuilder
+          (byte_buf_core.ByteBufBuilder (__tl_make-array u8 0) 0)]
+        (while true
+          (let
+            [count : i64
+              (unsafe
+                (linux-syscall-getdents64
+                  fd
+                  (io.array-ptr buf)
+                  fs-read-dir-buffer-size))]
+            (cond
+              [(< count 0) (return (DirectoryError (io.last-error-code)))]
+              [(= count 0)
+                (return (DirectoryPayload (read-dir-bytes-string (&mut out))))]
+              [(not
+                  (linux-read-dir-append-page!
+                    (clone.deep buf)
+                    count
+                    (&mut out)
+                    separator))
+                (return (DirectoryError io.io-status-io-error))]
+              [(> (array-length out.slots) byte-limit)
+                (return (DirectoryError io.io-status-io-error))]
+              [else unit])))
+        (DirectoryError io.io-status-io-error)))))
+
 ;: Return the Linux directory listing payload.
 (cfg
   (not windows)
@@ -1465,47 +1498,21 @@
       [fd : i64
         (unsafe
           (linux-open-dir-owned path))]
-      (if (< fd 0)
-        (DirectoryError (io.last-error-code))
-        (let
-          [buf : (__tl_dyn-array u8)
-            (__tl_make-array u8 fs-read-dir-buffer-size)]
-          [out : byte_buf_core.ByteBufBuilder
-            (byte_buf_core.ByteBufBuilder (__tl_make-array u8 0) 0)]
-          [status : i64 io.io-status-ok]
-          [done : bool false]
-          (while (not done)
-            (let
-              [read-count : i64
-                (unsafe
-                  (linux-syscall-getdents64
-                    fd
-                    (io.array-ptr buf)
-                    fs-read-dir-buffer-size))]
-              (if (< read-count 0)
-                (begin
-                  (set! status (io.last-error-code))
-                  (set! done true))
-                (if (= read-count 0)
-                  (set! done true)
-                  (when
-                    (not
-                      (linux-read-dir-append-page!
-                        (clone.deep buf)
-                        read-count
-                        (&mut out)
-                        separator))
-                    (set! status io.io-status-io-error)
-                    (set! done true))))))
-          (let
-            [close-status : i64
-              (status-from-result
-                (unsafe
-                  (io.linux-syscall-close fd)))]
-            (cond
-              [(!= status io.io-status-ok) (DirectoryError status)]
-              [(!= close-status io.io-status-ok) (DirectoryError close-status)]
-              [else (DirectoryPayload (read-dir-bytes-string (&mut out)))])))))))
+      (when (< fd 0) (return (DirectoryError (io.last-error-code))))
+      (let
+        [payload : FsDirectoryPayload
+          (unsafe
+            (linux-read-dir-fd fd separator 9223372036854775807))]
+        [close-status : i64
+          (status-from-result
+            (unsafe
+              (io.linux-syscall-close fd)))]
+        (match payload
+          [(DirectoryError status) (DirectoryError status)]
+          [(DirectoryPayload entries)
+            (if (= close-status io.io-status-ok)
+              (DirectoryPayload entries)
+              (DirectoryError close-status))])))))
 
 ;: Map a Windows `GetLastError` value to an errno-style stdlib status.
 (cfg
@@ -2205,6 +2212,10 @@
 (define fs-status-already-exists : i64
   17)
 
+;: Maximum supported nesting beneath the stage root, measured in directory edges.
+(define owned-tree-max-depth : i64
+  256)
+
 ;: Maximum collision retries for `try-create-temp-dir`.
 (define fs-temp-attempt-limit : i64
   100)
@@ -2817,23 +2828,33 @@
       (ErrIoUnit (io.error-from-label "file-lock-release" status)))))
 
 ;: Check a regular file's size and, where representable, its Git executable bit.
-;: Symlinks and reparse points fail this check.
+;: Missing paths, symlinks and reparse points return false. Other probe errors propagate.
+(define (try-regular-file-matches?
+  [path : (& str)]
+  [size : i64]
+  [_executable : bool]) : io.ResultIoBool
+  (let
+    [probe : FsFileMetadataProbe (file-metadata-probe-with-links path true)]
+    (cond
+      [(io.status-expected-absence? probe.status) (OkIoBool false)]
+      [(!= probe.status io.io-status-ok)
+        (ErrIoBool (io.error-from-status path probe.status))]
+      [else
+        (OkIoBool
+          (and
+            (= probe.kind fs-file-kind-regular-code)
+            (= probe.size size)
+            (cfg windows true (= (!= (bit-and probe.mode 64) 0) _executable))))])))
+
+;: Return true when a regular file matches the requested size and executable bit.
+;: An unavailable file returns false. Windows ignores the executable bit.
 (define (regular-file-matches?
   [path : (& str)]
   [size : i64]
-  [_executable : bool]) : bool
-  (let
-    [probe : FsFileMetadataProbe (file-metadata-probe-with-links path true)]
-    (and
-      (= probe.status io.io-status-ok)
-      (= probe.kind fs-file-kind-regular-code)
-      (= probe.size size)
-      (cfg
-        windows
-        true
-        (if _executable
-          (!= (bit-and probe.mode 64) 0)
-          (= (bit-and probe.mode 64) 0))))))
+  [executable : bool]) : bool
+  (match (try-regular-file-matches? path size executable)
+    [(OkIoBool matches) matches]
+    [(ErrIoBool _) false]))
 
 ;: Probe the coarse filesystem kind of `path`.
 ;:

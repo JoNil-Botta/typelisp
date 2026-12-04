@@ -1,0 +1,14 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_checks": [
+    {"jsonpath_id": 2, "json_contains": "\"result\":[{\"uri\":\"${{TMP_URI}}/root/main.tl\",\"range\":{\"start\":{\"line\":1,\"character\":9},\"end\":{\"line\":1,\"character\":15}}},{\"uri\":\"${{TMP_URI}}/root/main.tl\",\"range\":{\"start\":{\"line\":3,\"character\":3},\"end\":{\"line\":3,\"character\":9}}}]"},
+    {"jsonpath_id": 3, "json_contains": "\"result\":{\"range\":{\"start\":{\"line\":1,\"character\":9},\"end\":{\"line\":1,\"character\":15}},\"placeholder\":\"number\"}"},
+    {"jsonpath_id": 4, "json_contains": "\"result\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"${{TMP_URI}}/root/main.tl\",\"version\":2},\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":9},\"end\":{\"line\":1,\"character\":15}},\"newText\":\"amount\"},{\"range\":{\"start\":{\"line\":3,\"character\":3},\"end\":{\"line\":3,\"character\":9}},\"newText\":\"amount\"}]}]}"},
+    {"jsonpath_id": 5, "json_contains": "\"result\":[{\"uri\":\"${{TMP_URI}}/root/main.tl\",\"range\":{\"start\":{\"line\":1,\"character\":9},\"end\":{\"line\":1,\"character\":15}}},{\"uri\":\"${{TMP_URI}}/root/main.tl\",\"range\":{\"start\":{\"line\":3,\"character\":3},\"end\":{\"line\":3,\"character\":9}}}]"},
+    {"jsonpath_id": 6, "json_contains": "\"result\":{\"range\":{\"start\":{\"line\":3,\"character\":3},\"end\":{\"line\":3,\"character\":9}},\"placeholder\":\"number\"}"},
+    {"jsonpath_id": 7, "json_contains": "\"result\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"${{TMP_URI}}/root/main.tl\",\"version\":2},\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":9},\"end\":{\"line\":1,\"character\":15}},\"newText\":\"amount\"},{\"range\":{\"start\":{\"line\":3,\"character\":3},\"end\":{\"line\":3,\"character\":9}},\"newText\":\"amount\"}]}]}"},
+    {"jsonpath_id": 8, "json_contains": "\"result\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"${{TMP_URI}}/root/closed.tl\",\"version\":null},\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":31},\"end\":{\"line\":1,\"character\":36}},\"newText\":\"extra\"}]},{\"textDocument\":{\"uri\":\"${{TMP_URI}}/root/main.tl\",\"version\":2},\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":31},\"end\":{\"line\":1,\"character\":36}},\"newText\":\"extra\"}]},{\"textDocument\":{\"uri\":\"${{TMP_URI}}/root/support/shared.tl\",\"version\":null},\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":9},\"end\":{\"line\":1,\"character\":14}},\"newText\":\"extra\"}]}]}"},
+    {"jsonpath_id": 9, "json_contains": "\"result\":null", "jsonpath_result": null}
+  ]
+}

@@ -12,6 +12,15 @@ for exact expected output bytes. Check-only rows map a fixture path to `pass` or
 
 Coverage notes:
 
+`stdlib.soa` coverage lives in the shared corpora under the `c147_soa_*`
+names. Integration rows run record round trips, field views, empty, single
+and odd-tail bulk conversions, a `foreach` over field views, cross-module
+generated identity, and an AoS/manual/generated particle comparison at O0-O2.
+Safety rows reject non-Copy, cleanup-owning and nested records and live views
+across `push!`/`set!`, and trap out-of-range `get`/`set!` and a mismatched
+`copy-to-slice!` destination. `tests/spmd/simd.d/c147-soa.cases` checks that a
+generated view kernel emits the same AVX2 loop as hand-written Slice views.
+
 `tests/fixtures/fs_rooted.tl` exercises the portable rooted creation API on
 both hosts through direct objects and forced assembly. It checks same-name
 directory and file creation, owner use after a rename, Unicode and name

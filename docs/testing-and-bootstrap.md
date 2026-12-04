@@ -88,7 +88,11 @@ rules.
 
 `typelisp lint` includes staged migration rules such as
 `--deprecated-string-concat`, `--redundant-function-name` and
-`--redundant-begin`;
+`--redundant-begin`. `--manual-result-propagation` reports a `match` that only
+passes a Result residual through to the enclosing function, using the checked
+typecheck's semantic facts and the shared `try` compatibility query, and
+prints one inventory summary line (candidates and rejection categories) on
+stderr;
 `--prefer-dotted-field` is a deprecated no-op because dotted projection is now
 the only public field syntax. `--name-case` enforces those naming conventions.
 `--noncanonical-boolean-expression` reports exactly `(not (= a b))`,

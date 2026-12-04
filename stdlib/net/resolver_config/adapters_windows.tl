@@ -280,10 +280,13 @@
                         [_ unit])
                       (set! suffix (edge img s)))))))))
         (set! link (edge img (+ pos 8)))))
-    (if (= builder.server-len 0)
-      (ConfigInvalid
-        (config.ConfigError (ConfigAdapters) 0 0 (ConfigAdapterNoData) 0))
-      img.output-status)))
+    (match img.output-status
+      [(ConfigInvalid _) img.output-status]
+      [(ConfigValid)
+        (if (= builder.server-len 0)
+          (ConfigInvalid
+            (config.ConfigError (ConfigAdapters) 0 0 (ConfigAdapterNoData) 0))
+          (ConfigValid))])))
 
 ;: Ownership of the returned image is separate from the snapshot. No caller
 ;: can observe a valid prefix through this factory when later validation fails.

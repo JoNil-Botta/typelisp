@@ -16,7 +16,7 @@ LSP_DIR=$work
 export LC_ALL=C
 
 # Keep a prefix of framed requests in a regular file. Extend and replay it as
-# replies supply the diagnostic and then the edit for the next request.
+# replies supply the diagnostic and edits for the next request.
 open_clean() {
     exec 3> "$work/prefix"
     lsp_send_text "$(jq -bcn --arg root "$root_uri" \
@@ -105,11 +105,43 @@ finish
 
 open_clean
 check_request
+# Request rename from the call in the freshly opened document.
+jq -bRs --argjson doc "$document" '
+    split("\n") | to_entries[]
+    | (.value | index("(column-line (& column)")) as $call | select($call != null)
+    | {jsonrpc:"2.0",id:5,method:"textDocument/rename",
+       params:{textDocument:$doc,position:{line:.key,character:($call + 1)},newName:"render-column"}}
+' "$work/repaired" > "$work/rename"
+lsp_send_file "$work/rename"
 replay
 fresh_diags=$(diagnostics)
 fresh_check=$(check_reply)
+lsp_read_message "$work/rename.json"
 finish
 [ "$fresh_diags" = '[]' ] && [ "$warm_diags" = "$fresh_diags" ] ||
     fail "warm diagnostics $warm_diags, fresh diagnostics $fresh_diags"
 [ "$fresh_check" = '{"success":true}' ] && [ "$warm_check" = "$fresh_check" ] ||
     fail "warm tl/check $warm_check, fresh tl/check $fresh_check"
+
+renamed_app=$work/renamed-app
+mkdir -p "$renamed_app/src"
+cp "$app/typelisp.pkg" "$renamed_app/typelisp.pkg"
+cp "$app/src/csv.tl" "$renamed_app/src/csv.tl"
+jq -bej --rawfile repaired "$work/repaired" --arg uri "$uri" '
+    select(.id == 5) | .result.documentChanges | select(length == 1)
+    | .[0] | select(.textDocument == {$uri,version:1}) | .edits | select(length == 2)
+    | reduce (sort_by(.range.start.line, .range.start.character) | reverse[]) as $edit
+        ($repaired | split("\n");
+         $edit.range.start as $a | $edit.range.end as $b
+         | select($a.line == $b.line and $edit.newText == "render-column")
+         | select(.[$a.line][$a.character:$b.character] == "column-line")
+         | .[$a.line] |= (.[:$a.character] + $edit.newText + .[$b.character:]))
+    | join("\n")
+' "$work/rename.json" > "$renamed_app/src/main.tl" ||
+    fail "invalid rename: $(cat "$work/rename.json")"
+sed 's/(define (column-line /(define (render-column /; s/(column-line (\& column)/(render-column (\& column)/' \
+    "$clean" > "$work/expected-rename"
+cmp "$work/expected-rename" "$renamed_app/src/main.tl" ||
+    fail "rename did not change exactly the definition and call"
+"$compiler" build --manifest-path "$renamed_app/typelisp.pkg" > "$work/build.log" 2>&1 ||
+    fail "renamed app failed to build: $(cat "$work/build.log")"

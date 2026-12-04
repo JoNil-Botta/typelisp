@@ -31,6 +31,7 @@
   (deprecated-string-concat bool)
   (redundant-function-name bool)
   (redundant-begin bool)
+  (manual-result-propagation bool)
   (name-case bool)
   (noncanonical-boolean-expression bool)
   (identical-if-branches bool)
@@ -39,6 +40,7 @@
 
 (define (lint-compatibility) : LintCompatibility
   (LintCompatibility
+    false
     false
     false
     false
@@ -58,6 +60,8 @@
     [(string.eq name "--redundant-function-name")
       (set! flags.redundant-function-name true)]
     [(string.eq name "--redundant-begin") (set! flags.redundant-begin true)]
+    [(string.eq name "--manual-result-propagation")
+      (set! flags.manual-result-propagation true)]
     [(string.eq name "--name-case") (set! flags.name-case true)]
     [(string.eq name "--noncanonical-boolean-expression")
       (set! flags.noncanonical-boolean-expression true)]
@@ -219,6 +223,7 @@
         (and root flags.deprecated-string-concat)
         (and root flags.redundant-function-name)
         (and root flags.redundant-begin)
+        (and root flags.manual-result-propagation)
         false
         (and root flags.name-case)
         (and root flags.noncanonical-boolean-expression)
@@ -444,6 +449,7 @@
         false
         false
         false
+        false
         true
         (CliBaseline (Select Generate "root.jsonl") Unspecified))]
     [settings : load.CompilerPkgSettings (load.compiler-pkg-settings-empty)]
@@ -495,6 +501,7 @@
       (let
         [flags : LintCompatibility
           (LintCompatibility
+            false
             false
             false
             false

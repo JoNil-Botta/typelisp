@@ -29,6 +29,8 @@
 (import stdlib.env)
 (import stdlib.io)
 (import stdlib.fs)
+(import stdlib.hashmap)
+(import (hashmap.hashmap String i64) as batch_paths)
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
 (import cli_option_core as cli_option)
@@ -82,9 +84,9 @@
   (import compiler_startup_profile as startup_profile))
 
 (defenum ResultCompileCliBatchEntryList
-  ;; Batch entries are adjacent input/output string pairs in this generated
-  ;; vector. Reusing the CLI string vector keeps this hot root within the
-  ;; stage-0 compiler's allocation budget.
+  ;; Batch entries occupy adjacent input/assembly/object slots in this
+  ;; generated vector. An empty object slot denotes a two-field row.
+  ;; Reuse the CLI string vector to stay within the stage-0 allocation budget.
   (Ok cli_svec.Vec)
   (Err i64))
 
@@ -255,6 +257,24 @@
       "compile: --no-entry was provided more than once")
     (set! request.no-entry true)))
 
+(define (compile-cli-dump-ir-option!
+  [args : (&mut cli_option.CliArgs)]
+  [request : (&mut CompileCliRequest)])
+  (:cold) : unit
+  (set! request.dump-ir true)
+  (set! request.dump-ir-pass "")
+  ;; An optional `after-<pass>` value selects the dump point.
+  (when
+    (and
+      (< args.next args.count)
+      (compile-cli-after-pass? (cli_option.cli-args-at args args.next)))
+    (let
+      [value : String (cli_option.cli-args-at args args.next)]
+      (set!
+        request.dump-ir-pass
+        (string.substring value 6 (- (string.string-length value) 6)))
+      (+= args.next 1))))
+
 (define (compile-cli-file-options)
   (:cold) : String
   (str_cat.str-cat
@@ -269,7 +289,7 @@
   (str_cat.str-cat
     "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
    --debug|-g|--backtrace --backend-mode <mode> --profile-allocations
-   --extra-tli <file> -o --emit-ir --emit-tli --pic --no-entry --verify-ir
+   --extra-tli <file> -o --emit-ir --dump-ir --emit-tli --pic --no-entry --verify-ir
    --prefix-cache-stats --windows-coff-plan "
     (tli_cli.tli-sysroot-cli-options)))
 
@@ -343,23 +363,7 @@
                     "compile: --emit-tli was provided more than once")
                   (set! emit-tli true))]
               [(string.eq args.name "--dump-ir")
-                (set! request.dump-ir true)
-                (set! request.dump-ir-pass "")
-                ;; An optional `after-<pass>` value selects the dump point.
-                (when
-                  (and
-                    (< args.next args.count)
-                    (compile-cli-after-pass?
-                      (cli_option.cli-args-at (& args) args.next)))
-                  (let
-                    [value : String (cli_option.cli-args-at (& args) args.next)]
-                    (set!
-                      request.dump-ir-pass
-                      (string.substring
-                        value
-                        6
-                        (- (string.string-length value) 6)))
-                    (+= args.next 1)))
+                (compile-cli-dump-ir-option! (&mut args) request)
                 (set! emit-ir true)]
               [(string.eq args.name "--trace-passes")
                 (if request.trace-passes
@@ -449,12 +453,18 @@
               (cli_option.cli-args-fail!
                 (&mut args)
                 "compile: --batch reads output paths from the batch file")]
-            [(string.eq args.name "--emit-ir")
+            [(or
+                (string.eq args.name "--emit-ir")
+                (string.eq args.name "--dump-ir"))
               (if emit-ir
                 (cli_option.cli-args-fail!
                   (&mut args)
                   "compile: IR output was requested more than once")
-                (set! emit-ir true))]
+                (begin
+                  (when
+                    (string.eq args.name "--dump-ir")
+                    (compile-cli-dump-ir-option! (&mut args) request))
+                  (set! emit-ir true)))]
             [(string.eq args.name "--emit-tli")
               (cli_option.cli-args-fail!
                 (&mut args)
@@ -1124,6 +1134,16 @@
         (begin
           (events.report-error
             (str_cat.str-cat "\ncompile: batch source failed: " input-path "\n"))
+          (when
+            (= stride 3)
+            (let
+              [object-path : String (cli_svec.get entries (+ index 2) "")]
+              (unless
+                (string.eq object-path "")
+                (let
+                  [_remove-status : i64
+                    (compile-cli-batch-remove-object (& object-path))]
+                  unit))))
           status)))))
 
 (define (compile-cli-run-batch-inline-tests
@@ -1135,7 +1155,7 @@
   (compile-cli-run-batch-inline-tests-from
     (& entries)
     0
-    2
+    3
     target
     stdlib-roots
     cfgs
@@ -1182,7 +1202,7 @@
   1)
 
 (define (compile-cli-batch-parse-entries-into!
-  [text : String]
+  [text : (& text str)]
   [start : i64]
   [line : i64]
   [n : i64]
@@ -1193,42 +1213,70 @@
     (let
       [line-end : i64 (source_text.line-end text start)]
       [next-start : i64 (source_text.next-line-start text line-end)]
-      (if (= start line-end)
-        (compile-cli-batch-parse-entries-into!
-          text
-          next-start
-          (+ line 1)
-          n
-          entries)
+      (unless
+        (= start line-end)
         (let
           [sep : i64 (compile-cli-batch-find-separator text start line-end)]
-          (if (< sep 0)
-            (compile-cli-batch-line-error line "expected input|output")
-            (let
-              [output-start : i64 (+ sep 1)]
-              (if (= start sep)
-                (compile-cli-batch-line-error line "missing input path")
-                (if (= output-start line-end)
-                  (compile-cli-batch-line-error line "missing output path")
-                  (let
-                    [input-path : String
-                      (string.substring text start (- sep start))]
-                    [output-path : String
-                      (string.substring
-                        text
-                        output-start
-                        (- line-end output-start))]
-                    (cli_svec.push-ref! entries input-path)
-                    (cli_svec.push-ref! entries output-path)
-                    (compile-cli-batch-parse-entries-into!
-                      text
-                      next-start
-                      (+ line 1)
-                      n
-                      entries)))))))))))
+          ;; Host I/O treats a NUL as the end of a path. Reject it before
+          ;; validation can give two spellings of that path different keys.
+          (when
+            (>=
+              (string.index-of-byte
+                (string.substring-view text start (- line-end start))
+                0
+                (cast 0 : u8))
+              0)
+            (return (compile-cli-batch-line-error line "NUL in path")))
+          (when
+            (< sep 0)
+            (return
+              (compile-cli-batch-line-error
+                line
+                "expected input|output or input|object|assembly")))
+          (let
+            [field-start : i64 (+ sep 1)]
+            [object-end : i64
+              (compile-cli-batch-find-separator text field-start line-end)]
+            [has-object : bool (>= object-end 0)]
+            [output-start : i64
+              (if has-object
+                (+ object-end 1)
+                field-start)]
+            (cond
+              [(= start sep)
+                (return
+                  (compile-cli-batch-line-error line "missing input path"))]
+              [(= field-start object-end)
+                (return
+                  (compile-cli-batch-line-error line "missing object path"))]
+              [(= output-start line-end)
+                (return
+                  (compile-cli-batch-line-error line "missing output path"))]
+              [(>=
+                  (compile-cli-batch-find-separator text output-start line-end)
+                  0)
+                (return (compile-cli-batch-line-error line "too many fields"))]
+              [else unit])
+            (cli_svec.push-ref!
+              entries
+              (string.substring text start (- sep start)))
+            (cli_svec.push-ref!
+              entries
+              (string.substring text output-start (- line-end output-start)))
+            (cli_svec.push-ref!
+              entries
+              (if has-object
+                (string.substring text field-start (- object-end field-start))
+                "")))))
+      (compile-cli-batch-parse-entries-into!
+        text
+        next-start
+        (+ line 1)
+        n
+        entries))))
 
 (define (compile-cli-batch-parse-entries-from
-  [text : String]
+  [text : (& text str)]
   [start : i64]
   [line : i64]
   [n : i64])
@@ -1240,6 +1288,124 @@
     (if (= status 0)
       (Ok entries)
       (Err status))))
+
+;; Existing files may have several names. For a destination that has yet to
+;; be created, identify its directory so symlinked parents also share a key.
+(define (compile-cli-batch-path-key [path : (& str)] [cwd : (& str)])
+  (:cold) : String
+  (match (fs.file-identity path)
+    [(OkFsFileIdentity identity)
+      (str_cat.str-cat
+        "file:"
+        (string.int->string (cast identity.device : i64))
+        ":"
+        (string.int->string (cast identity.file : i64)))]
+    [_
+      ;; An unresolved symlink could alias another output that has yet to be
+      ;; written. An empty key marks paths whose ownership cannot be checked.
+      (match (fs.try-file-kind-no-follow path)
+        [(OkFsFileKind (FsFileOther)) (return "")]
+        [_ unit])
+      (match (fs.file-identity (& (fs.dirname path)))
+        [(OkFsFileIdentity parent)
+          (str_cat.str-cat
+            "dir:"
+            (string.int->string (cast parent.device : i64))
+            ":"
+            (string.int->string (cast parent.file : i64))
+            ":"
+            (fs.basename path))]
+        [_ (cli_option.compiler-invocation-path path cwd)])]))
+
+(define (compile-cli-batch-validate-object-path [path : (& str)])
+  (:cold) : i64
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind (FsFileRegular)) 0]
+    [(OkFsFileKind _)
+      (events.report-error
+        (str_cat.str-cat
+          "compile: batch object path is not a regular file: "
+          (string.copy path)
+          "\n"))
+      1]
+    [_ 0]))
+
+(define (compile-cli-batch-validate-entries
+  [entries : (& cli_svec.Vec)]
+  [manifest : (& str)]
+  [cwd : (& str)]
+  [emit-ir : bool]
+  [target : be_state.CompilerBackendTarget])
+  (:cold) : i64
+  (with-scratch
+    (let
+      [paths : batch_paths.Map
+        (batch_paths.with-capacity (cli_svec.len entries))]
+      [index : i64 0]
+      (batch_paths.insert-ref!
+        (&mut paths)
+        (compile-cli-batch-path-key manifest cwd)
+        1)
+      (while (< index (cli_svec.len entries))
+        (let
+          [input : String (cli_svec.get entries index "")]
+          (batch_paths.insert-ref!
+            (&mut paths)
+            (compile-cli-batch-path-key (& input) cwd)
+            1))
+        (+= index 3))
+      (set! index 0)
+      (while (< index (cli_svec.len entries))
+        (let
+          [input : String (cli_svec.get entries index "")]
+          [object : String (cli_svec.get entries (+ index 2) "")]
+          (when
+            (not (string.eq object ""))
+            (cond
+              [emit-ir
+                (events.report-error
+                  (str_cat.str-cat
+                    "compile: batch object row cannot use --emit-ir or --dump-ir: "
+                    input
+                    "\n"))
+                (return 1)]
+              [(not (be_facts.compiler-backend-target-linux? target))
+                (events.report-error
+                  (str_cat.str-cat
+                    "compile: batch object row requires a Linux target: "
+                    input
+                    "\n"))
+                (return 1)]
+              [else unit])
+            (let
+              [status : i64 (compile-cli-batch-validate-object-path (& object))]
+              (when (not (= status 0)) (return status))))
+          (for [slot (iterator.range (+ index 1) (+ index 3))]
+            (let
+              [output : String (cli_svec.get entries slot "")]
+              (unless
+                (string.eq output "")
+                (let
+                  [key : String (compile-cli-batch-path-key (& output) cwd)]
+                  (when
+                    (string.eq key "")
+                    (events.report-error
+                      (str_cat.str-cat
+                        "compile: cannot resolve batch output path: "
+                        output
+                        "\n"))
+                    (return 1))
+                  (when
+                    (batch_paths.contains-borrowed? (& paths) (& key))
+                    (events.report-error
+                      (str_cat.str-cat
+                        "compile: batch output path collision: "
+                        output
+                        "\n"))
+                    (return 1))
+                  (batch_paths.insert-ref! (&mut paths) key 1))))))
+        (+= index 3))
+      0)))
 
 (define (compile-cli-windows-batch-parse-entries-into!
   [text : (& text str)]
@@ -1367,6 +1533,47 @@
       (Ok entries)
       (Err status))))
 
+(define (compile-cli-batch-remove-object [path : (& str)])
+  (:cold) : i64
+  (let
+    [status : i64 (compile-cli-batch-validate-object-path path)]
+    (when (not (= status 0)) (return status)))
+  (match (fs.try-remove-file-if-exists path)
+    [(OkIoUnit) 0]
+    [(ErrIoUnit error)
+      (events.report-error
+        (str_cat.str-cat
+          "compile: cannot remove batch object "
+          (string.copy path)
+          ": "
+          (io.error-message error)
+          "\n"))
+      1]))
+
+(define (compile-cli-batch-assemble-object
+  [target : be_state.CompilerBackendTarget]
+  [assembly-path : (& str)]
+  [object-path : (& str)])
+  (:cold) : i64
+  ;; Keep the verified assembly on failure, but remove a partial object write.
+  (match (events.compiler-phase
+    "assemble"
+    assembly-path
+    (build_run_core.source-tool-assemble
+      target
+      (string.copy assembly-path)
+      (string.copy object-path)))
+    [(Ok)
+      (compiler_driver_core.compiler-driver-report-compile-written
+        target
+        "object"
+        object-path)
+      0]
+    [(Err message)
+      (events.report-error (str_cat.str-cat message "\n"))
+      (compile-cli-batch-remove-object object-path)
+      1]))
+
 (define (compile-cli-run-batch-entries-from
   [state : compiler_driver_core.CompilerDriverState]
   [entries : (& entries cli_svec.Vec)]
@@ -1385,7 +1592,7 @@
     0
     (let
       ;; lint-allow: unused-variable
-      [ordinal : i64 (/ index 2)]
+      [ordinal : i64 (/ index 3)]
       [_profile-start : unit
         (cfg
           compile-profile
@@ -1395,6 +1602,8 @@
           unit)]
       [input-path : String (cli_svec.get entries index "")]
       [output-path : String (cli_svec.get entries (+ index 1) "")]
+      [object-path : String (cli_svec.get entries (+ index 2) "")]
+      [has-object : bool (not (string.eq object-path ""))]
       ;; Each batch entry gets a destroyable scratch arena, not just a lexical
       ;; rewind region. Keep the exact scratch handle so cleanup does not
       ;; depend on which arena compiler driver internals leave active.
@@ -1405,24 +1614,31 @@
       ;; aggregates in the process entry arena.
       [compat : arena.Arena (arena.make)]
       [scratch : arena.Arena (arena.make)]
-      [status : i64
+      [compile-status : i64
         (begin
           (unsafe
             (arena.set! scratch))
-          (compile-cli-run-compile-file
-            (owned_view.compiler-owned-shared-view state)
-            (owned_view.compiler-owned-shared-view input-path)
-            output-path
-            emit-ir
-            false
-            has-target
-            target
-            (owned_view.compiler-owned-shared-view stdlib-roots)
-            cfgs
-            backend-mode
-            opt-level
-            false
-            request))]
+          (let
+            [remove-status : i64
+              (if has-object
+                (compile-cli-batch-remove-object (& object-path))
+                0)]
+            (if (= remove-status 0)
+              (compile-cli-run-compile-file
+                (owned_view.compiler-owned-shared-view state)
+                (owned_view.compiler-owned-shared-view input-path)
+                output-path
+                emit-ir
+                false
+                has-target
+                target
+                (owned_view.compiler-owned-shared-view stdlib-roots)
+                cfgs
+                backend-mode
+                opt-level
+                false
+                request)
+              remove-status)))]
       [_profile-emit : unit
         (cfg
           compile-profile
@@ -1431,6 +1647,13 @@
             ordinal
             "emit-complete")
           unit)]
+      [status : i64
+        (if (and (= compile-status 0) has-object)
+          (compile-cli-batch-assemble-object
+            target
+            (& (cli_svec.get entries (+ index 1) ""))
+            (& object-path))
+          compile-status)]
       ;; The compile grew `scratch` past its first 64 MiB segment; the arena's
       ;; live chain is reachable only from its newest segment (the active arena
       ;; right after the balanced compile), not the make() root handle.
@@ -1498,7 +1721,7 @@
           (compile-cli-run-batch-entries-from
             state
             entries
-            (+ index 2)
+            (+ index 3)
             emit-ir
             has-target
             target
@@ -1582,7 +1805,7 @@
   (:cold) : i64
   (compile-cli-batch-persistent-table-storage-ensure!
     (owned_view.compiler-owned-shared-view state)
-    (/ (cli_svec.len (& entries)) 2))
+    (/ (cli_svec.len (& entries)) 3))
   (when
     (and (not emit-ir) (not request.shared-object))
     (with-scratch
@@ -1876,6 +2099,7 @@
 (define (compile-cli-run-batch-from
   [state : compiler_driver_core.CompilerDriverState]
   [text : String]
+  [manifest : (& str)]
   [start : i64]
   [line : i64]
   [emit-ir : bool]
@@ -1888,11 +2112,20 @@
   [request : (& CompileCliRequest)])
   (:cold) : i64
   (match (compile-cli-batch-parse-entries-from
-    (owned_view.compiler-owned-shared-view text)
+    (& text)
     start
     line
     (string.string-length text))
     [(Ok entries)
+      (let
+        [validation-status : i64
+          (compile-cli-batch-validate-entries
+            (& entries)
+            manifest
+            (& request.paths.cwd)
+            emit-ir
+            target)]
+        (when (not (= validation-status 0)) (return validation-status)))
       (let
         [_install-preflight-state : unit
           (begin
@@ -2032,7 +2265,7 @@
                   remove-status
                   (match (if (events.machine?)
                     (io.try-read-file (& batch-path))
-                    (io.OkIoBytes (io.read-file batch-path)))
+                    (io.OkIoBytes (io.read-file (string.copy (& batch-path)))))
                     [(ErrIoBytes _)
                       (events.report-error "tl: read-file failed\n")
                       134]
@@ -2053,6 +2286,7 @@
                         (compile-cli-run-batch-from
                           (owned_view.compiler-owned-shared-view state)
                           (byte_buf.to-string contents)
+                          (& batch-path)
                           0
                           1
                           emit-ir

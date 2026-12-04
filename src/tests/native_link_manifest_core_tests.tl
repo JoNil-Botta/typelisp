@@ -98,6 +98,44 @@
     "native-link-reserved-builtin-rejects-policy-tampering"))
 
 (test
+  native-link-closed-elf-dwarf-policy
+  (let
+    [input
+      (support.sample-with-profile
+        (profiles.freestanding-elf-dwarf-profile)
+        false)]
+    [limits (core.default-limits)]
+    [decision (core.classify (& input) (core.InternalBackend) (& limits))]
+    [dwarf? : bool false]
+    (for [i (iterator.range 0 (array-length input.manifest.events))]
+      (match (& (array-ref input.manifest.events i).payload)
+        [(n.Control (n.DebugControl policy))
+          (set!
+            dwarf?
+            (and
+              (match policy.form
+                [(n.DwarfDebug) true]
+                [_ false])
+              (match policy.build-id
+                [(n.ContentBuildId) true]
+                [_ false])
+              (match policy.pdb
+                [(n.NoPdb) true]
+                [_ false])
+              policy.deterministic))]
+        [_ unit]))
+    (test.assert-true
+      (and dwarf? decision.validation.ok)
+      "closed ELF debug event admitted")
+    (set! input.profile.debug.form (n.NoDebug))
+    (support.rebind-profile! (&mut input))
+    (let
+      [check (core.validate (& input) (& limits))]
+      (test.assert-true
+        (support.has-reason? (& check) (core.ProfileMismatch))
+        "rebound digest cannot change the reserved debug profile"))))
+
+(test
   native-link-profile-digest-is-required
   (test.assert-true
     (let

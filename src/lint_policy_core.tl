@@ -1247,13 +1247,14 @@
   [deprecated-string-concat : bool]
   [redundant-function-name : bool]
   [redundant-begin : bool]
+  [manual-result-propagation : bool]
   [_prefer-dotted-field : bool]
   [name-case : bool]
   [noncanonical-boolean-expression : bool]
   [identical-if-branches : bool]) : LintPolicyAssignments
   (let
     [slots : (__tl_dyn-array LintPolicyAssignment)
-      (__tl_make-array LintPolicyAssignment 9)]
+      (__tl_make-array LintPolicyAssignment 10)]
     [len : i64 0]
     (if deprecated-string-concat
       (set!
@@ -1282,6 +1283,15 @@
           (lint_core.lint-rule-redundant-begin-id)
           "--redundant-begin at-least-warn"))
       unit)
+    (when
+      manual-result-propagation
+      (set!
+        len
+        (lint-policy-legacy-assignment-add
+          (&mut slots)
+          len
+          (lint_core.lint-rule-manual-result-propagation-id)
+          "--manual-result-propagation at-least-warn")))
     (when
       name-case
       (set!
@@ -1336,6 +1346,7 @@
   [deprecated-string-concat : bool]
   [redundant-function-name : bool]
   [redundant-begin : bool]
+  [manual-result-propagation : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
   [noncanonical-boolean-expression : bool]
@@ -1346,6 +1357,7 @@
       deprecated-string-concat
       redundant-function-name
       redundant-begin
+      manual-result-propagation
       prefer-dotted-field
       name-case
       noncanonical-boolean-expression

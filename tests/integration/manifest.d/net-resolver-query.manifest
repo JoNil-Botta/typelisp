@@ -1,0 +1,2 @@
+# Deterministic DNS query and connected transport transitions on both native targets.
+net_resolver_query|all|0,2|tests/integration/net_resolver_query.tl|42|-|-|stdlib/net/resolver_query.tl|stage-stdlib

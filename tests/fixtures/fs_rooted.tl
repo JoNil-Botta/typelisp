@@ -258,6 +258,113 @@
     (unless (= component-code 0) (return component-code)))
   (finish-tests dir))
 
+(cfg
+  windows
+  (unsafe
+    (extern (set-cwd [path : (Ptr u8)]) : i32 (:symbol "SetCurrentDirectoryA"))))
+
+(cfg
+  windows
+  (define (population-tests [root : (& rooted.Directory)]) : i64
+    (let
+      [rollback : rooted.Outcome rooted.Closed]
+      (with
+        ([stage
+            (rooted.create-population-directory
+              root
+              "stage"
+              (&mut rollback)
+              rooted.never-cancelled)
+            rooted.drop-directory])
+        (unless
+          (rooted.ok? (rooted.directory-status (& stage)).operation)
+          (return 50))
+        (unsafe
+          (when
+            (= (set-cwd (io.array-const-ptr (io.c-string "stage"))) 0)
+            (return 51))
+          (when
+            (= (set-cwd (io.array-const-ptr (io.c-string ".."))) 0)
+            (return 52)))
+        (with
+          ([nested
+              (rooted.create-directory
+                (& stage)
+                "nested"
+                rooted.never-cancelled)
+              rooted.drop-directory])
+          (unless
+            (and
+              (rooted.ok? (rooted.directory-status (& nested)).operation)
+              (no-write (& nested)))
+            (return 53)))
+        ;; Leave a different physical directory at the original name. Both
+        ;; mutations must operate on the retained object after the move.
+        (when (!= (fs.rename-status "stage" "relocated") 0) (return 54))
+        (with
+          ([peer
+              (rooted.create-directory root "stage" rooted.never-cancelled)
+              rooted.drop-directory])
+          (unless
+            (and
+              (rooted.ok? (rooted.directory-status (& peer)).operation)
+              (no-write (& peer)))
+            (return 55)))
+        (let
+          [published : rooted.Mutation
+            (rooted.publish-directory!
+              root
+              "stage"
+              (&mut stage)
+              root
+              "published"
+              rooted.never-cancelled)]
+          (unless
+            (and (rooted.ok? published.operation) (rooted.ok? published.close))
+            (return 56)))
+        (unless (io.file-exists? "published/nested/early") (return 57))
+        (let
+          [cleared : rooted.Status
+            (rooted.remove-owned-tree! root "stage" (&mut stage))]
+          (unless
+            (and (rooted.ok? cleared.operation) (rooted.ok? cleared.close))
+            (return 58)))
+        (unless (rooted.ok? (rooted.close-directory! (&mut stage))) (return 59))
+        (if (and
+          (io.file-exists? "stage/early")
+          (match (fs.try-file-kind-no-follow "published")
+            [(ErrFsFileKind (IoNotFound _)) true]
+            [_ false]))
+          0
+          60)))))
+
+(cfg
+  linux
+  (define (population-tests [root : (& rooted.Directory)]) : i64
+    (let
+      [rollback : rooted.Outcome rooted.Closed]
+      (native.linux-rooted-test-reset!)
+      (native.linux-rooted-test-fail-on!
+        native.fs-linux-rooted-syscall-kind-fchmod
+        1
+        5)
+      (with
+        ([stage
+            (rooted.create-population-directory
+              root
+              "stage"
+              (&mut rollback)
+              rooted.never-cancelled)
+            rooted.drop-directory])
+        (if (and
+          (not (rooted.ok? (rooted.directory-status (& stage)).operation))
+          (rooted.ok? rollback)
+          (match (fs.try-file-kind-no-follow "stage")
+            [(ErrFsFileKind (IoNotFound _)) true]
+            [_ false]))
+          0
+          61)))))
+
 (define (main) : i64
   (with
     ([root (rooted.open-root "." rooted.never-cancelled) rooted.drop-directory])
@@ -300,6 +407,9 @@
                     (return 9))
                   (materialize (& child) (& nested)))]
               (unless (= code 0) (return code))
+              (let
+                [population-code : i64 (population-tests (& root))]
+                (unless (= population-code 0) (return population-code)))
               (if (and
                 (rooted.ok? (rooted.close-directory! (&mut child)))
                 (closed? (rooted.close-directory! (&mut child))))

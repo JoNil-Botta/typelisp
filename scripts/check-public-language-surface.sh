@@ -52,12 +52,13 @@ tr -d '\r' < "$work/admissions.tsv" > "$work/admissions-lf.tsv"
 cut -f1 "$work/admissions-lf.tsv" > "$work/private-ids"
 cut -f1 "$work/calls.tsv" > "$work/probe-ids"
 diff -u "$work/private-ids" "$work/probe-ids"
-cut -f2 "$work/calls.tsv" | paste "$work/admissions-lf.tsv" - > "$work/probes.tsv"
-while IFS="$tab" read -r id ordinary foreach expr; do
+cut -f2- "$work/calls.tsv" | paste "$work/admissions-lf.tsv" - > "$work/probes.tsv"
+while IFS="$tab" read -r id ordinary foreach provider expr; do
     name=${id#surface:}
     case "$expr" in "($name "*) ;; *) echo "malformed private call witness for $id" >&2; exit 1 ;; esac
-    for route in ordinary forged foreach; do
+    for route in ordinary forged foreach qualified selective lexical; do
         expected=$ordinary
+        diagnostic="error[E0201]: typecheck: unbound name $name"
         header=
         body="(begin $expr 0)"
         case "$route" in
@@ -66,12 +67,30 @@ while IFS="$tab" read -r id ordinary foreach expr; do
                 body="(foreach ([lane : i64 0 1]) (begin $expr unit)) 0"
                 expected=$foreach
                 ;;
+            qualified)
+                header="(import $provider as probe-provider)"
+                body="(begin (probe-provider.${expr#(} 0)"
+                expected=unavailable
+                diagnostic="error[E0201]: typecheck: unbound name probe-provider.$name"
+                ;;
+            selective)
+                header="(import $provider.$name)"
+                expected=unavailable
+                diagnostic="error[E0304]: compiler-load: module '$provider' has no selected item '$name'"
+                ;;
+            lexical)
+                body="(let [$name : (-> i64 i64) (lambda ([value : i64]) : i64 value)] ($name 0))"
+                expected=reachable
+                ;;
         esac
         printf '%s\n(define (main) : i64 %s)\n' "$header" "$body" > "$work/probe.tl"
         for platform in linux windows; do
-            if "$COMPILER" check "$work/probe.tl" --stdlib-root stdlib --target "$platform-x86_64" > "$work/probe.log" 2>&1; then
+            status=0
+            "$COMPILER" check "$work/probe.tl" --stdlib-root stdlib --target "$platform-x86_64" > "$work/probe.log" 2>&1 || status=$?
+            if [ "$status" -eq 0 ]; then
                 actual=reachable
-            elif grep -F "error[E0201]: typecheck: unbound name $name" "$work/probe.log" >/dev/null; then
+            elif [ "$status" -eq 1 ] && tr -d '\r' < "$work/probe.log" |
+                grep -Fx "$diagnostic" >/dev/null; then
                 actual=unavailable
             else
                 cat "$work/probe.log" >&2

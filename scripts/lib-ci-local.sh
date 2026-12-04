@@ -154,8 +154,12 @@ ci_local_cache_store() {
     mkdir -p "$_clcs_tmp/bootstrap-fixpoint" "$_clcs_tmp/build-stage0" "$_clcs_tmp/embedded-stdlib-tlci" || return 1
     for _clcs_file in "$3"/stage1 "$3"/stage2 "$3"/stage3 "$3"/stage4 \
         "$3"/stage1.exe "$3"/stage2.exe "$3"/stage3.exe "$3"/stage4.exe \
-        "$3"/stage2.s "$3"/stage3.s "$3"/stage4.s; do
+        "$3"/stage2.s "$3"/stage3.s "$3"/stage4.s "$3"/stage3-route \
+        "$3"/stage2.obj "$3"/stage3.obj; do
         [ ! -f "$_clcs_file" ] || cp -p "$_clcs_file" "$_clcs_tmp/bootstrap-fixpoint/" || return 1
+    done
+    for _clcs_dir in "$3"/stage2-object "$3"/stage3-object; do
+        [ ! -d "$_clcs_dir" ] || cp -Rp "$_clcs_dir" "$_clcs_tmp/bootstrap-fixpoint/" || return 1
     done
     cp -R "$3/lib" "$_clcs_tmp/bootstrap-fixpoint/lib" || return 1
     cp "$2/target/build-stage0/git-hash.txt" "$2/target/build-stage0/tree-hash.txt" \

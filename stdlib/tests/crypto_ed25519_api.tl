@@ -1,8 +1,12 @@
 ;; strict-v1 Ed25519: RFC 8032 vectors, scalar boundaries, point classes,
-;; malformed lengths and the policy edge cases from "Taming the many EdDSAs".
+;; malformed lengths and the policy edge cases from "Taming the many EdDSAs";
+;; then seed signing: RFC 8032 signatures, repeat determinism and OpenSSH
+;; `seed || public` admission.
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_ed25519 as ed)
+(import stdlib.crypto_secret as secret)
 (import stdlib.iterator)
+(import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.test)
 
@@ -146,21 +150,28 @@
 (define (rfc1024-sig) : String
   "0aab4c900501b3e24d7cdf4663326a3a87df5e4843b2cbdb67cbf6e460fec350aa5371b1508f9f4528ecea23c436d94b5e8fcd4f681e30a6ac00a9704a188a03")
 
+;; RFC 8032 TEST 3 and TEST SHA(abc).
+(define (rfc3-key) : String
+  "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025")
+
+(define (rfc3-sig) : String
+  "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a")
+
+(define (abc-key) : String
+  "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf")
+
+(define (abc-message) : String
+  "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")
+
+(define (abc-sig) : String
+  "dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b58909351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704")
+
 (define (rfc8032-vectors) : unit
   (test.assert-i64-eq (verify-hex (rfc1-key) "" (rfc1-sig)) 0 "TEST 1")
   (test.assert-i64-eq (verify-hex (rfc2-key) "72" (rfc2-sig)) 0 "TEST 2")
+  (test.assert-i64-eq (verify-hex (rfc3-key) "af82" (rfc3-sig)) 0 "TEST 3")
   (test.assert-i64-eq
-    (verify-hex
-      "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
-      "af82"
-      "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a")
-    0
-    "TEST 3")
-  (test.assert-i64-eq
-    (verify-hex
-      "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf"
-      "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
-      "dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b58909351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704")
+    (verify-hex (abc-key) (abc-message) (abc-sig))
     0
     "TEST SHA(abc)")
   (test.assert-i64-eq
@@ -447,9 +458,207 @@
     12
     "nonsquare key"))
 
+;; Signer construction errors are 31..34 and signing errors 41..44.
+(define (signer-code [error : ed.Ed25519SignerError]) : i64
+  (match error
+    [(Ed25519PrivateWrongLength _) 31]
+    [(Ed25519SignerStorage _) 32]
+    [(Ed25519SignerHash _) 33]
+    [(Ed25519InvalidKeyPair) 34]))
+
+(define (sign-code [error : ed.Ed25519SignError]) : i64
+  (match error
+    [(Ed25519SignerUnusable) 41]
+    [(Ed25519SignStorage _) 42]
+    [(Ed25519SignHash _) 43]
+    [(Ed25519SignFault) 44]))
+
+(define (same-64? [a : (Array u8 64)] [b : (Array u8 64)]) : bool
+  (all? [i (iterator.range 0 64)]
+    (= (array-ref a i) (array-ref b i))))
+
+;: Check the signer's key, then sign `message` twice: both signatures must
+;: equal `signature` byte for byte. Returns 0, or the first error code.
+(define (check-signer
+  [signer : (&mut ed.Ed25519Signer)]
+  [key : String]
+  [message : String]
+  [signature : String]) : i64
+  (let
+    [m : buf.ByteBuf (hex-bytes message)]
+    [want : (Array u8 64) (hex-64 signature)]
+    [code : i64 0]
+    (test.assert-true
+      (same-32?
+        (ed.public-key-bytes (& (ed.signer-public-key signer)))
+        (hex-32 key))
+      "derived public key")
+    (for [_ (iterator.range 0 2)]
+      (match (ed.sign signer (buf.as-bytes (& m)))
+        [(Ed25519SignErr error) (set! code (sign-code error))]
+        [(Ed25519Signed got)
+          (test.assert-true (same-64? got want) "deterministic signature")]))
+    code))
+
+;: Sign with a signer built from the 32-byte `seed`.
+(define (sign-hex
+  [seed : String]
+  [key : String]
+  [message : String]
+  [signature : String]) : i64
+  (let
+    [s : buf.ByteBuf (hex-bytes seed)]
+    (match (secret.fixed-from-bytes (secret.Secret32) (buf.as-bytes (& s)))
+      [(SecretFixedErr _) 32]
+      [(SecretFixedOk owned)
+        (match (ed.signer-from-seed owned)
+          [(Ed25519SignerErr error) (signer-code error)]
+          [(Ed25519SignerOk signer)
+            (with
+              ([live signer ed.close-signer])
+              (check-signer (&mut live) key message signature))])])))
+
+;: Admit OpenSSH's `seed || suffix` private value with inner and outer
+;: public copies, then sign TEST 1's empty message.
+(define (openssh-hex [private : String] [inner : String] [outer : String]) : i64
+  (let
+    [p : buf.ByteBuf (hex-bytes private)]
+    [i : buf.ByteBuf (hex-bytes inner)]
+    [o : buf.ByteBuf (hex-bytes outer)]
+    [size
+      (if (= (buf.bytes-length (buf.as-bytes (& p))) 64)
+        (secret.Secret64)
+        (secret.Secret32))]
+    (match (secret.fixed-from-bytes size (buf.as-bytes (& p)))
+      [(SecretFixedErr _) 32]
+      [(SecretFixedOk owned)
+        (match (ed.signer-from-openssh
+          owned
+          (buf.as-bytes (& i))
+          (buf.as-bytes (& o)))
+          [(Ed25519SignerErr error) (signer-code error)]
+          [(Ed25519SignerOk signer)
+            (with
+              ([live signer ed.close-signer])
+              (check-signer (&mut live) (rfc1-key) "" (rfc1-sig)))])])))
+
+(define (rfc1-seed) : String
+  "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+
+;: TEST 1's key with the low bit of its first byte flipped when `flip` is set.
+(define (maybe-flip [flip : bool]) : String
+  (if flip
+    (str_cat.str-cat "d6" (string.substring (rfc1-key) 2 62))
+    (rfc1-key)))
+
+(define (signing) : unit
+  (test.assert-i64-eq
+    (sign-hex (rfc1-seed) (rfc1-key) "" (rfc1-sig))
+    0
+    "sign TEST 1")
+  (test.assert-i64-eq
+    (sign-hex
+      "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+      (rfc2-key)
+      "72"
+      (rfc2-sig))
+    0
+    "sign TEST 2")
+  (test.assert-i64-eq
+    (sign-hex
+      "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
+      (rfc3-key)
+      "af82"
+      (rfc3-sig))
+    0
+    "sign TEST 3")
+  (test.assert-i64-eq
+    (sign-hex
+      "f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5"
+      (rfc1024-key)
+      (rfc1024-message)
+      (rfc1024-sig))
+    0
+    "sign TEST 1024")
+  (test.assert-i64-eq
+    (sign-hex
+      "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42"
+      (abc-key)
+      (abc-message)
+      (abc-sig))
+    0
+    "sign TEST SHA(abc)")
+  ; The same seed over another message gives another valid signature.
+  (let
+    [s : buf.ByteBuf (hex-bytes (rfc1-seed))]
+    [m : buf.ByteBuf (hex-bytes "72")]
+    [k : buf.ByteBuf (hex-bytes (rfc1-key))]
+    (match (secret.fixed-from-bytes (secret.Secret32) (buf.as-bytes (& s)))
+      [(SecretFixedErr _) (test.assert-true false "seed owner")]
+      [(SecretFixedOk owned)
+        (match (ed.signer-from-seed owned)
+          [(Ed25519SignerErr _) (test.assert-true false "seed signer")]
+          [(Ed25519SignerOk signer)
+            (with
+              ([live signer ed.close-signer])
+              (match (ed.sign (&mut live) (buf.as-bytes (& m)))
+                [(Ed25519SignErr _) (test.assert-true false "second message")]
+                [(Ed25519Signed got)
+                  (test.assert-false
+                    (same-64? got (hex-64 (rfc1-sig)))
+                    "message changes the signature")
+                  (test.assert-i64-eq
+                    (verify-bytes
+                      (buf.as-bytes (& k))
+                      (buf.as-bytes (& m))
+                      (__tl_bytes-view got 0 64))
+                    0
+                    "second message verifies")]))])]))
+  ; OpenSSH: every combination of a corrupted suffix, inner and outer copy
+  ; is one invalid-key error; only all four agreeing admits the key.
+  (for [mask (iterator.range 0 8)]
+    (test.assert-i64-eq
+      (openssh-hex
+        (str_cat.str-cat (rfc1-seed) (maybe-flip (!= (bit-and mask 1) 0)))
+        (maybe-flip (!= (bit-and mask 2) 0))
+        (maybe-flip (!= (bit-and mask 4) 0)))
+      (if (= mask 0)
+        0
+        34)
+      "openssh copies"))
+  ; Consistent copies of another valid key still disagree with the seed.
+  (test.assert-i64-eq
+    (openssh-hex (str_cat.str-cat (rfc1-seed) (rfc2-key)) (rfc2-key) (rfc2-key))
+    34
+    "openssh foreign key")
+  (test.assert-i64-eq
+    (openssh-hex (rfc1-seed) (rfc1-key) (rfc1-key))
+    31
+    "openssh private length")
+  (test.assert-i64-eq
+    (openssh-hex
+      (str_cat.str-cat (rfc1-seed) (rfc1-key))
+      (string.substring (rfc1-key) 0 62)
+      (rfc1-key))
+    34
+    "openssh inner length")
+  ; A fixed owner of the wrong size is refused before any secret read.
+  (let
+    [s : buf.ByteBuf (hex-bytes (str_cat.str-cat (rfc1-seed) (rfc1-key)))]
+    (match (secret.fixed-from-bytes (secret.Secret64) (buf.as-bytes (& s)))
+      [(SecretFixedErr _) (test.assert-true false "64-byte owner")]
+      [(SecretFixedOk owned)
+        (match (ed.signer-from-seed owned)
+          [(Ed25519SignerErr error)
+            (test.assert-i64-eq (signer-code error) 31 "seed length")]
+          [(Ed25519SignerOk signer)
+            (ed.close-signer signer)
+            (test.assert-true false "64-byte seed admitted")])])))
+
 (define (main) : i64
   (rfc8032-vectors)
   (mutations-and-lengths)
   (scalar-boundaries)
   (equation-and-point-classes)
+  (signing)
   42)

@@ -1108,10 +1108,10 @@
 (define (ctfe-compact-caller-origin-name) : i64
   -2)
 
-;; A binding clause's initializer as caller syntax: a -1 caller-origin marker
-;; over the initializer's Spanned row's inner node. An initializer whose inner
-;; node is a compact marker keeps that Spanned row below the new marker: the row
-;; is the compact marker's view.
+;; A binding clause's initializer as caller syntax. Keep the original view
+;; below the origin marker where it carries a macro frame or where an
+;; initializer that did not produce a type needs name or operator diagnostics.
+;; Other forms still locate errors through their children under the marker.
 (define (ctfe-caller-origin-expr-node-with-pools
   [pools : ast.AstNodePoolContext]
   [node : i64]
@@ -1137,8 +1137,13 @@
                 pools
                 (MacroExpansion
                   (match (ast.ast-node-pool-context-expr-get pools inner)
-                    [(MacroExpansion _ _ name)
-                      (if (= name (ctfe-compact-caller-origin-name))
+                    [(or (Call _ _) (Spanned _ _) (MacroExpansion _ _ _)) node]
+                    [(or (Var _) (Binary _ _ _))
+                      (if (ctfe-untyped-expr-type?
+                        (&
+                          (ctfe-caller-origin-expr-type-inner-with-pools
+                            pools
+                            (ast.clone-ast-type ty))))
                         node
                         inner)]
                     [_ inner])

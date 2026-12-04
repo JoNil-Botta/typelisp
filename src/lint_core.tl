@@ -6493,7 +6493,9 @@
         last-start)]
     [found : i64 (- 0 1)]
     (while (and (< found 0) (>= cursor 0))
-      (if (lint-source-prefix-at? source cursor needle)
+      (if (and
+        (lint-source-prefix-at? source cursor needle)
+        (not (lint-source-index-in-trivia? source cursor)))
         (set! found cursor)
         (-= cursor 1)))
     found))
@@ -6535,6 +6537,22 @@
           [(No) idx]
           [(Err _) idx])]
       [else idx])))
+
+;; Whether `idx` lies inside a comment or a literal that starts on its line.
+(define (lint-source-index-in-trivia? [source : (& source str)] [idx : i64]) : bool
+  (let
+    [n : i64 (string.string-length source)]
+    [i : i64
+      (array-ref lint-source-line-starts (lint-source-index-line-index idx))]
+    [inside : bool false]
+    (while (and (not inside) (< i idx))
+      (let
+        [skipped : i64 (lint-source-trivia-end source i n)]
+        (cond
+          [(> skipped idx) (set! inside true)]
+          [(> skipped i) (set! i skipped)]
+          [else (+= i 1)])))
+    inside))
 
 ;; Find `name` as a whole symbol in code, skipping comments and literals.
 (define (lint-source-find-name-from

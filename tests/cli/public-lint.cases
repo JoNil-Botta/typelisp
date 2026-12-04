@@ -1075,3 +1075,22 @@ stdout contains local name case
 stdout contains binder_string.tl:4:6
 stdout not-contains binder_string.tl:3:
 stdout contains lint: 1 finding(s)
+
+case lint-param-span-skips-signature-comment
+file signature_comment.tl
+(define (scale
+  ;; was (define (scale unused x) before the rewrite
+  [unused : i64]
+  [x : i64]) : i64
+  x)
+
+(define (main) : i64
+  (scale 1 2))
+end-file
+step lint
+run lint "{{dir}}/signature_comment.tl"
+stderr empty
+stdout contains unused variable: unused is never used
+stdout contains signature_comment.tl:3:4
+stdout not-contains signature_comment.tl:2:
+stdout contains lint: 1 finding(s)

@@ -272,6 +272,16 @@ exec "{{compiler}}" config show --baseline a --baseline b --format json --lint >
 exit 1
 stderr empty
 sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("baseline")) and .[1].command == "config" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step missing-profile-before-format
+exec "{{compiler}}" config show --lint --profile --format json > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("--profile requires a value")) and .[1].command == "config" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step missing-profile-after-format
+exec "{{compiler}}" config show --lint --format json --profile > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("--profile requires a value")) and .[1].command == "config" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
 step format-as-operand
 exec "{{compiler}}" config show --lint --baseline --format json --baseline b
 exit 1

@@ -1129,7 +1129,14 @@
                 (string.eq (& format) "")
                 (< (+ index 1) args.count))
               (set! format (cli.cli-args-at args (+ index 1))))
-            (+= index (+ arity 1))]
+            ;; The parser never takes a flag as a --profile value, so the
+            ;; scan must not consume one either.
+            (if (and
+              (cli.cli-option-rejects-flag-value? (& name))
+              (< (+ index 1) args.count)
+              (cli.cli-flag? (& (cli.cli-args-at args (+ index 1)))))
+              (+= index 1)
+              (+= index (+ arity 1)))]
           [(None) (+= index 1)])))
     (and lint (string.eq (& format) "json"))))
 

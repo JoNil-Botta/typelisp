@@ -5,7 +5,14 @@
 ;#
 ;# Wrap a connected transport with exchange-adapter and move it to exchange-open.
 ;# Pass the connection to exchange-start for a bodyless origin-form request, or
-;# exchange-start-upload with a fixed or explicitly authorized chunked body.
+;# exchange-start-upload with caller-pushed bytes, or exchange-start-source
+;# to transfer a bounded body source. A source-driven exchange owns its
+;# attempt through rejection, failure, the final response head or abandonment.
+;# Advance it with exchange-source-step. The terminal report carries source
+;# counts and its close outcome independently of the connection's disposition.
+;# EOF yields HttpExchangeAdvance before trailers are finalized. Recheck
+;# cancellation and the deadline on that step as on any other step. To poll
+;# live cancellation around producer callbacks, use exchange-source-step-with-cancellation.
 ;# Expect (including 100-continue), CONNECT, and switching protocols are unsupported.
 ;#
 ;# Drive uploads with exchange-upload-step, presenting borrowed payload bytes
@@ -43,6 +50,7 @@
 (import stdlib.net.http_head_codec as head)
 (import stdlib.net.http_body_decode as body)
 (import stdlib.net.http_body_encode as encode)
+(import stdlib.net.http_body_source as source)
 (import stdlib.net.http_trailer as trailer)
 (import stdlib.net.http_trailer_policy as policy)
 
@@ -166,6 +174,7 @@
   (HttpExchangeInvalidIoCount i64 i64)
   (HttpExchangeHeadError http.HttpHeadError)
   (HttpExchangeRequestBodyError encode.HttpRequestBodyError)
+  (HttpExchangeSourceError source.HttpBodySourceError)
   (HttpExchangeBodyError body.HttpBodyDecodeError)
   (HttpExchangeTrailerError trailer.HttpResponseTrailerError)
   (HttpExchangeTooManyInformational)
@@ -188,6 +197,7 @@
   (HttpExchangeInvalidLimits)
   (HttpExchangeInvalidRequest http.HttpHeadError)
   (HttpExchangeInvalidUpload encode.HttpRequestBodyError)
+  (HttpExchangeInvalidSource)
   (HttpExchangeDedicatedAuthorization)
   (HttpExchangeUnsupportedExpect)
   (HttpExchangeUnsupportedUpgrade)
@@ -225,6 +235,10 @@
   (HttpExchangeUploadPush (& input bytes))
   (HttpExchangeUploadFinish (& input http.HttpHeaders)))
 
+;: Clear staging before releasing its backing storage.
+(define (wipe-upload-buffer [buffer : byte_buf.ByteBuf]) : unit
+  (source.body-wipe! (byte_buf.as-mut-bytes (&mut buffer))))
+
 ;: Reuse the same backing storage for each frame. The payload interval excludes framing.
 (defstruct HttpExchangeUpload
   (encoder encode.HttpRequestBodyEncoder)
@@ -239,6 +253,17 @@
   (ExchangeUploading HttpExchangeUpload)
   (ExchangeUploadComplete))
 
+;: Clear any frame still held by the upload state.
+(define (wipe-upload-state [upload : HttpExchangeUploadState]) : unit
+  (match upload
+    [(ExchangeUploading live) (wipe-upload-buffer live.frame)]
+    [_ unit]))
+
+;: Clear any live frame on abandonment or failure of an active exchange.
+(defstruct HttpExchangeActiveUpload
+  (:cleanup close-active-upload)
+  (state HttpExchangeUploadState (:cleanup wipe-upload-state)))
+
 ;: Own the connection, receive storage, and framing state until a final head arrives.
 (defstruct HttpExchangeHeadCursor
   (:cleanup close-head-cursor)
@@ -246,7 +271,7 @@
   (request-framing HttpExchangeRequestFraming (:opaque))
   (connection HttpExchangeConnection (:opaque) (:owned))
   (state HttpExchangeHeadState (:opaque))
-  (upload HttpExchangeUploadState (:opaque))
+  (upload HttpExchangeActiveUpload (:opaque) (:owned))
   (probe-upload bool (:opaque))
   (receive HttpExchangeReceive (:opaque))
   (limits HttpExchangeLimits (:opaque))
@@ -329,6 +354,63 @@
     HttpExchangeDisposition
     (:owned))
   (HttpExchangeBodyFailed HttpExchangeError))
+
+;: Record producer work and the outcome of retiring the attempt independently
+;: of the exchange error or connection disposition.
+(defstruct HttpExchangeSourceReport
+  (counts source.HttpBodySourceCounts)
+  (close source.HttpBodyClose))
+
+;: Carry the source close result even while the last encoded frame is pending.
+(defenum HttpExchangeSourceClose
+  (ExchangeSourceLive)
+  (ExchangeSourceRetired source.HttpBodyClose))
+
+;: Own one attempt and its bounded producer staging area.
+(defstruct HttpExchangeSourceDriver
+  (:lifetimes input)
+  (:cleanup close-source-driver)
+  (attempt (source.HttpBodySource input) (:opaque) (:owned))
+  (staging byte_buf.ByteBuf (:opaque) (:cleanup wipe-upload-buffer))
+  (size i64 (:opaque))
+  (close HttpExchangeSourceClose (:opaque)))
+
+;: One exchange owns one source attempt. Dropping it aborts the upload.
+(defstruct HttpExchangeSourcePending
+  (:lifetimes input)
+  (:cleanup exchange-abandon-source)
+  (pending HttpExchangePending (:opaque) (:owned))
+  (driver (HttpExchangeSourceDriver input) (:opaque) (:owned)))
+
+;: On preflight rejection the source is closed and the idle connection is returned.
+(defenum HttpExchangeSourceStart
+  (:lifetimes input)
+  (:cleanup exchange-drop-source-start)
+  (HttpExchangeSourceStarted (HttpExchangeSourcePending input) (:owned))
+  (HttpExchangeSourceRejected
+    HttpExchangeRejection
+    HttpExchangeSourceReport
+    HttpExchangeConnection
+    (:owned)))
+
+;: Final responses transfer the unread body and its connection owner. A failed
+;: head step closes the connection. In both cases the source is already retired.
+(defenum HttpExchangeSourceStep
+  (:lifetimes input)
+  (:cleanup exchange-drop-source-step)
+  (HttpExchangeSourcePendingStep
+    HttpExchangeInterest
+    (HttpExchangeSourcePending input)
+    (:owned))
+  (HttpExchangeSourceInformational
+    http.HttpResponseHead
+    (HttpExchangeSourcePending input)
+    (:owned))
+  (HttpExchangeSourceResponse
+    HttpExchangeBody
+    (:owned)
+    HttpExchangeSourceReport)
+  (HttpExchangeSourceFailed HttpExchangeError HttpExchangeSourceReport))
 
 ;: Pair decoder construction with its exchange-level framing or trailer error.
 (defenum HttpExchangeDecoderResult
@@ -587,7 +669,7 @@
       request.request-framing
       connection
       (HttpExchangeSending request.wire)
-      request.upload
+      (HttpExchangeActiveUpload request.upload)
       true
       (HttpExchangeReceive
         (byte_buf.from-array (__tl_make-array u8 request.limits.io-bytes))
@@ -750,13 +832,124 @@
     trailer-policy
     (ExchangeUpload intent upload-limits)))
 
+;: Retire a live attempt or report its earlier close after EOF or producer failure.
+(define (retire-source [driver : (HttpExchangeSourceDriver input)]) : HttpExchangeSourceReport
+  (let
+    [close : source.HttpBodyClose
+      (match driver.close
+        [(ExchangeSourceLive)
+          (source.poison-body-source! (&mut driver.attempt))]
+        [(ExchangeSourceRetired result) result])]
+    [counts (source.source-counts (& driver.attempt))]
+    (close-source-driver driver)
+    (HttpExchangeSourceReport counts close)))
+
+;: Retire the source on preflight failure and give the caller its idle connection.
+(define (reject-source
+  [connection : HttpExchangeConnection]
+  [attempt : (source.HttpBodySource input)]
+  [reason : HttpExchangeRejection]) : (HttpExchangeSourceStart input)
+  (let
+    [close (source.poison-body-source! (&mut attempt))]
+    [counts (source.source-counts (& attempt))]
+    (source.cleanup-body-source attempt)
+    (HttpExchangeSourceRejected
+      reason
+      (HttpExchangeSourceReport counts close)
+      connection)))
+
+;: Match the initial encoder built from the serialized wire plan. A chunked
+;: encoder can only come from a plan with explicit HTTP/1.1 authorization.
+(define (source-matches-upload?
+  [descriptor : (& (source.HttpBodyDescriptor input))]
+  [encoder : (& encode.HttpRequestBodyEncoder)]) : bool
+  (match (& descriptor.framing)
+    [(HttpBodyNone)
+      (match (& encoder.mode)
+        [(HttpRequestBodyNoBody) true]
+        [_ false])]
+    [(HttpBodyExact expected)
+      (match (& encoder.mode)
+        [(HttpRequestBodyFixedRemaining actual) (= expected actual)]
+        [_ false])]
+    [(HttpBodyChunked _ names)
+      (match (& encoder.mode)
+        [(HttpRequestBodyChunkedOpen)
+          (source.body-name-sets-eq? names (& encoder.declared))]
+        [_ false])]))
+
+;: Adopt a fresh source for a checked upload before the transport is touched.
+(define (begin-prepared-source
+  [connection : HttpExchangeConnection]
+  [request : HttpPreparedExchange]
+  [attempt : (source.HttpBodySource input)]) : (HttpExchangeSourceStart input)
+  (let
+    [descriptor (source.source-descriptor (& attempt))]
+    [capacity : i64
+      (match (& request.upload)
+        [(ExchangeUploading upload)
+          (if (and
+            (source.source-fresh? (& attempt))
+            (source.body-descriptor-valid? (& descriptor))
+            (source-matches-upload? (& descriptor) (& upload.encoder)))
+            (math.i64-min
+              descriptor.limits.max-fill-bytes
+              (math.i64-max
+                1
+                (math.i64-min 65536 upload.encoder.limits.max-input-bytes)))
+            0)]
+        [_ 0])]
+    (if (> capacity 0)
+      (HttpExchangeSourceStarted
+        (HttpExchangeSourcePending
+          (begin-prepared connection request)
+          (HttpExchangeSourceDriver
+            attempt
+            (byte_buf.from-array (__tl_make-array u8 capacity))
+            0
+            (ExchangeSourceLive))))
+      (reject-source connection attempt (HttpExchangeInvalidSource)))))
+
+;: Start a source-driven upload over an idle connection. Request framing still
+;: comes from the explicit intent and checked headers.
+(define (exchange-start-source
+  [connection : HttpExchangeConnection]
+  [method : http.HttpMethod]
+  [target : http.HttpRequestTarget]
+  [headers : http.HttpHeaders]
+  [limits : HttpExchangeLimits]
+  [trailer-policy : policy.HttpTrailerPolicy]
+  [intent : http.HttpRequestBodyIntent]
+  [upload-limits : encode.HttpRequestBodyLimits]
+  [attempt : (source.HttpBodySource input)]) : (HttpExchangeSourceStart input)
+  (match (prepare-request
+    method
+    target
+    headers
+    limits
+    trailer-policy
+    (ExchangeUpload intent upload-limits))
+    [(HttpPrepared prepared)
+      (begin-prepared-source connection prepared attempt)]
+    [(HttpPreparationRejected reason) (reject-source connection attempt reason)]))
+
+;: Inspect producer work and wire progress independently between steps.
+(define (exchange-source-counts
+  [pending : (& (HttpExchangeSourcePending input))]) : source.HttpBodySourceCounts
+  (source.source-counts (& pending.driver.attempt)))
+
+;: Inspect encoder and transport progress without touching the source or transport.
+(define (exchange-source-wire-counts
+  [pending : (& (HttpExchangeSourcePending input))]) : HttpExchangeCounts
+  (exchange-head-counts (& pending.pending)))
+
 ;: Inspect all progress recorded before the next head or upload step.
 (define (exchange-head-counts [pending : (& HttpExchangePending)]) : HttpExchangeCounts
   (copy-exchange-counts (& pending.cursor.counts)))
 
 ;: True once explicit finish was accepted; its terminal frame may still be pending.
 (define (exchange-upload-finish-accepted? [pending : (& HttpExchangePending)]) : bool
-  (match (& pending.cursor.upload)
+  (match (& pending.cursor.upload.state)
     [(ExchangeUploading upload)
       (match (& upload.encoder.state)
         [(HttpRequestBodyComplete) true]
@@ -884,6 +1077,12 @@
             (set! pending.state (HttpExchangeReceiving parser))
             (HttpExchangeInformational response (HttpExchangePending pending))]))]
     [else
+      (when
+        (match (& pending.upload.state)
+          [(ExchangeUploading _) true]
+          [_ false])
+        (set! pending.close-requested true))
+      (close-active-upload pending.upload)
       (match (new-exchange-decoder
         pending.limits
         pending.connection.adapter.transport
@@ -903,9 +1102,6 @@
             [close-requested : bool
               (or
                 pending.close-requested
-                (match (& pending.upload)
-                  [(ExchangeUploading _) true]
-                  [_ false])
                 (connection-header-option?
                   (& response.headers)
                   "close"
@@ -998,7 +1194,7 @@
 (define (head-read-interest!
   [pending : (&mut HttpExchangeHeadCursor)]
   [has-input : bool]) : HttpExchangeInterest
-  (match (& pending.upload)
+  (match (& pending.upload.state)
     [(ExchangeUploading upload)
       (if (upload-work? upload has-input)
         (begin
@@ -1010,7 +1206,9 @@
 ;: Report whether encoding input or finish failed before any write.
 (defenum HttpExchangeStageResult
   (ExchangeStageOk)
-  (ExchangeStageErr encode.HttpRequestBodyError))
+  (ExchangeStageSourceEnd)
+  (ExchangeStageEncoderErr encode.HttpRequestBodyError)
+  (ExchangeStageSourceErr source.HttpBodySourceError))
 
 ;: Copy the encoder's temporary frame into the connection's reusable buffer.
 ;: The scoped arena is reclaimed after each encoder call.
@@ -1028,7 +1226,7 @@
             (encode.request-body-finish (&mut upload.encoder) trailers rules)]
           [(HttpExchangeUploadPoll) (encode.HttpRequestBodyNoFrame)])]
       (match step
-        [(HttpRequestBodyErr error) (ExchangeStageErr error)]
+        [(HttpRequestBodyErr error) (ExchangeStageEncoderErr error)]
         [(HttpRequestBodyNoFrame) (ExchangeStageOk)]
         [(HttpRequestBodyFrame consumed frame)
           (set! upload.offset 0)
@@ -1044,13 +1242,90 @@
               (array-ref upload.frame.slots index)
               (byte_buf.ref (& frame) index)))
           (set! upload.frame.len frame.len)
+          (source.body-wipe! (byte_buf.as-mut-bytes (&mut frame)))
           (ExchangeStageOk)]))))
+
+;: Select caller-pushed input or borrow the source driver for one exchange step.
+(defenum HttpExchangeDriveInput
+  (:lifetimes step input)
+  (ExchangePushed (HttpExchangeUploadInput step))
+  (ExchangeDriven
+    (&mut step (HttpExchangeSourceDriver input))
+    source.HttpBodyCancellation))
+
+;: Determine whether a blocked response probe can yield to upload staging.
+(define (drive-has-input? [input : (& (HttpExchangeDriveInput step input))]) : bool
+  (match input
+    [(ExchangePushed pushed) (upload-has-input? pushed)]
+    [(ExchangeDriven _ _) true]))
+
+;: Finalize only when the encoder can accept finish in this step. The
+;: validated ordered fields stay alive through encoding into the terminal frame.
+(define (finish-source!
+  [upload : (&mut HttpExchangeUpload)]
+  [driver : (&mut (HttpExchangeSourceDriver input))]
+  [rules : (& policy.HttpTrailerPolicy)]
+  [cancel : source.HttpBodyCancellation]) : HttpExchangeStageResult
+  (match (source.body-finish! (&mut driver.attempt) rules cancel)
+    [(HttpBodyFinishErr error close)
+      (set! driver.close (ExchangeSourceRetired close))
+      (ExchangeStageSourceErr error)]
+    [(HttpBodyFinished trailers close)
+      (set! driver.close (ExchangeSourceRetired close))
+      (let
+        [staged
+          (stage-upload!
+            upload
+            (HttpExchangeUploadFinish (source.body-trailer-fields (& trailers)))
+            rules)]
+        (source.wipe-body-trailers! (&mut trailers))
+        staged)]))
+
+;: Called only on an empty frame, following a response probe. Retain the
+;: unconsumed suffix across partial encoder pushes and writes.
+(define (stage-source!
+  [upload : (&mut HttpExchangeUpload)]
+  [driver : (&mut (HttpExchangeSourceDriver input))]
+  [rules : (& policy.HttpTrailerPolicy)]
+  [cancel : source.HttpBodyCancellation]) : HttpExchangeStageResult
+  (when
+    (source.source-awaits-finish? (& driver.attempt))
+    (return (finish-source! upload driver rules cancel)))
+  (let
+    [counts (source.source-counts (& driver.attempt))]
+    [remaining : i64 (- counts.produced upload.encoder.progress.payload-bytes)]
+    (when
+      (= remaining 0)
+      (source.body-wipe!
+        (byte_buf.bytes-mut-slice-view
+          (byte_buf.as-mut-bytes (&mut driver.staging))
+          0
+          driver.size))
+      (match (source.body-fill!
+        (&mut driver.attempt)
+        (byte_buf.as-mut-bytes (&mut driver.staging))
+        cancel)
+        [(HttpBodyFillOk size)
+          (set! driver.size size)
+          (set! remaining size)]
+        [(HttpBodyFillErr error close)
+          (set! driver.close (ExchangeSourceRetired close))
+          (return (ExchangeStageSourceErr error))]
+        [(HttpBodyFillEnd) (return (ExchangeStageSourceEnd))]))
+    (stage-upload!
+      upload
+      (HttpExchangeUploadPush
+        (byte_buf.bytes-slice-view
+          (byte_buf.as-bytes (& driver.staging))
+          (- driver.size remaining)
+          remaining))
+      rules)))
 
 ;: Offer one bounded segment and count its intersection with the payload interval.
 (define (send-upload-step
   [pending : HttpExchangeHeadCursor]
   [upload : HttpExchangeUpload]
-  [input : (HttpExchangeUploadInput input)]) : HttpExchangeHeadStep
+  [input : (HttpExchangeDriveInput step input)]) : HttpExchangeHeadStep
   (let
     [phase : HttpExchangePhase (HttpExchangeRequestBody)]
     [interest : HttpExchangeInterest (HttpExchangeAdvance)]
@@ -1070,12 +1345,14 @@
             upload.offset
             offered))
           [(HttpExchangeTerminal signal)
+            (wipe-upload-buffer upload.frame)
             (return
               (fail-head pending phase (HttpExchangeTransport signal) false))]
           [(HttpExchangeWouldBlock) (set! interest (HttpExchangeDuplex))]
           [(HttpExchangeProgress count)
             (unless
               (valid-progress? count offered)
+              (wipe-upload-buffer upload.frame)
               (return
                 (fail-head
                   pending
@@ -1098,18 +1375,36 @@
               (set!
                 pending.counts.request-payload-accepted
                 (+ pending.counts.request-payload-accepted accepted)))]))
-      (match (stage-upload! (&mut upload) input (& pending.trailer-policy))
-        [(ExchangeStageErr error)
+      (match (match input
+        [(ExchangePushed pushed)
+          (stage-upload! (&mut upload) pushed (& pending.trailer-policy))]
+        [(ExchangeDriven driver cancel)
+          (stage-source! (&mut upload) driver (& pending.trailer-policy) cancel)])
+        [(ExchangeStageEncoderErr error)
+          (wipe-upload-buffer upload.frame)
           (return
             (fail-head pending phase (HttpExchangeRequestBodyError error) false))]
+        [(ExchangeStageSourceErr error)
+          (wipe-upload-buffer upload.frame)
+          (return
+            (fail-head pending phase (HttpExchangeSourceError error) false))]
+        [(ExchangeStageSourceEnd)
+          ;; The response probe already allowed staging. Finalize on the
+          ;; next step under fresh control, with no intervening I/O.
+          (set! pending.probe-upload false)]
         [(ExchangeStageOk)
           (set!
             pending.counts.request-payload-consumed
             upload.encoder.progress.payload-bytes)]))
+    (when
+      (= upload.offset upload.frame.len)
+      (source.body-wipe! (byte_buf.as-mut-bytes (&mut upload.frame)))
+      (set! upload.offset 0)
+      (set! upload.frame.len 0))
     (set!
-      pending.upload
+      pending.upload.state
       (if (and
-        (= upload.offset upload.frame.len)
+        (= upload.frame.len 0)
         (match (& upload.encoder.state)
           [(HttpRequestBodyComplete) true]
           [_ false]))
@@ -1192,7 +1487,7 @@
 (define (drive-head
   [pending : HttpExchangeHeadCursor]
   [control : HttpExchangeControl]
-  [input : (HttpExchangeUploadInput input)]) : HttpExchangeHeadStep
+  [input : (HttpExchangeDriveInput step input)]) : HttpExchangeHeadStep
   (match (replace! pending.state (ExchangeDispatchingHead))
     [(HttpExchangeSending request)
       (match control
@@ -1205,18 +1500,18 @@
             false)])]
     [(HttpExchangeReceiving parser)
       (let
-        [has-input : bool (upload-has-input? input)]
+        [has-input : bool (drive-has-input? (& input))]
         (match control
           [(HttpExchangeContinue)
             (when
               (and
                 (not pending.probe-upload)
                 (= pending.receive.start pending.receive.end))
-              (match (& pending.upload)
+              (match (& pending.upload.state)
                 [(ExchangeUploading upload)
                   (when
                     (upload-work? upload has-input)
-                    (match (replace! pending.upload (ExchangeNoUpload))
+                    (match (replace! pending.upload.state (ExchangeNoUpload))
                       [(ExchangeUploading live)
                         (set! pending.state (HttpExchangeReceiving parser))
                         (return (send-upload-step pending live input))]
@@ -1227,7 +1522,7 @@
           [_
             (let
               [phase : HttpExchangePhase
-                (match (& pending.upload)
+                (match (& pending.upload.state)
                   [(ExchangeUploading _) (HttpExchangeRequestBody)]
                   [_ (HttpExchangeResponseHead)])]
               (fail-head
@@ -1247,7 +1542,7 @@
 (define (exchange-head-step
   [pending : HttpExchangePending]
   [control : HttpExchangeControl]) : HttpExchangeHeadStep
-  (drive-head pending.cursor control (HttpExchangeUploadPoll)))
+  (drive-head pending.cursor control (ExchangePushed (HttpExchangeUploadPoll))))
 
 ;: Advance an upload and its response head. Input may be deferred while a
 ;: frame is staged or a response is readable. Compare the counts after each
@@ -1261,7 +1556,7 @@
       (upload-has-input? input)
       (or
         (exchange-upload-finish-accepted? (& pending))
-        (match (& pending.cursor.upload)
+        (match (& pending.cursor.upload.state)
           [(ExchangeNoUpload) true]
           [_ false])))
     (return
@@ -1270,7 +1565,63 @@
         (HttpExchangeRequestBody)
         (HttpExchangeUnexpectedUploadInput)
         false)))
-  (drive-head pending.cursor control input))
+  (drive-head pending.cursor control (ExchangePushed input)))
+
+;: Return the live owner for another step or retire its source before returning a terminal result.
+(define (continue-source
+  [step : HttpExchangeHeadStep]
+  [driver : (HttpExchangeSourceDriver input)]) : (HttpExchangeSourceStep input)
+  (match step
+    [(HttpExchangeHeadPending interest next)
+      (HttpExchangeSourcePendingStep
+        interest
+        (HttpExchangeSourcePending next driver))]
+    [(HttpExchangeInformational head next)
+      (HttpExchangeSourceInformational
+        head
+        (HttpExchangeSourcePending next driver))]
+    [(HttpExchangeResponse stream)
+      (HttpExchangeSourceResponse stream (retire-source driver))]
+    [(HttpExchangeHeadFailed error)
+      (HttpExchangeSourceFailed error (retire-source driver))]))
+
+;: Drive one step under the caller's control decision, polling live cancellation
+;: before and after fill or finalization. Live cancellation reports HttpBodyCanceled
+;: as a source error. The probe must stay valid and must not reenter this exchange.
+(define (exchange-source-step-with-cancellation
+  [pending : (HttpExchangeSourcePending input)]
+  [control : HttpExchangeControl]
+  [cancel : source.HttpBodyCancellation]) : (HttpExchangeSourceStep input)
+  (let
+    [driver pending.driver]
+    [step
+      (drive-head
+        pending.pending.cursor
+        control
+        (ExchangeDriven (&mut driver) cancel))]
+    (continue-source step driver)))
+
+;: Drive at most one bounded transport call or producer staging operation.
+;: A producer's EOF and finalization consume separate steps under caller control.
+(define (exchange-source-step
+  [pending : (HttpExchangeSourcePending input)]
+  [control : HttpExchangeControl]) : (HttpExchangeSourceStep input)
+  (exchange-source-step-with-cancellation
+    pending
+    control
+    (source.body-cancellation false)))
+
+;: Same transport attestation as receive-after-send. The caller must attest
+;: that the exact pending request head, including any checked sensitive field,
+;: was fully accepted on this connection before the first source step.
+(unsafe
+  (define (receive-after-source-send
+    [pending : (HttpExchangeSourcePending input)]
+    [accepted : i64]) : (HttpExchangeSourceStep input)
+    (continue-source
+      (unsafe
+        (receive-after-send pending.pending accepted))
+      pending.driver)))
 
 ;: Close the connection and return the body failure with its wire progress.
 (define (fail-body

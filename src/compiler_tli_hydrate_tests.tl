@@ -1,6 +1,8 @@
 (import cli_option_core as cli_option)
 (import compiler_tli_hydrate as hydrate)
 (import compiler_tli_codec as codec)
+(cfg test (import build_cli_core as build))
+(cfg test (import stdlib.crypto_sha256 as sha256))
 (import compiler_tli_types as tli)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -733,7 +735,10 @@
 (define (tli-test-selected [selected : sysroot.TliSysroot] [expected : (& str)]) : unit
   (match selected
     [(Found path)
-      (test.assert-string-eq (& path) expected "selected sysroot directory")]
+      (test.assert-string-eq
+        (& (fs.path-normalize (& path)))
+        (& (fs.path-normalize expected))
+        "selected sysroot directory")]
     [_ (io.panic "expected a selected sysroot")]))
 
 (define (tli-test-mkdir [path : (& str)]) : unit
@@ -782,7 +787,7 @@
         (tli-test-mkdir (& bin))
         (tli-test-touch-bundle (& parent))
         (tli-test-selected
-          (sysroot.tli-sysroot-resolve (& automatic) "" (& exe) "target")
+          (sysroot.tli-sysroot-resolve (& automatic) "" (& exe) "target" true)
           (& parent))
         (let
           [nearby : String (tli-test-make-layout (& bin))]
@@ -794,33 +799,96 @@
             (sysroot.tli-sysroot-target-dir "explicit" "target")]
           (tli-test-touch-bundle (& nearby))
           (tli-test-selected
-            (sysroot.tli-sysroot-resolve (& automatic) "" (& exe) "target")
+            (sysroot.tli-sysroot-resolve (& automatic) "" (& exe) "target" true)
             (& nearby))
           (tli-test-selected
             (sysroot.tli-sysroot-resolve
               (& automatic)
               (& root)
               (& exe)
-              "target")
+              "target"
+              true)
             (& parent))
           (tli-test-selected
-            (sysroot.tli-sysroot-resolve (& explicit) "none" (& exe) "target")
+            (sysroot.tli-sysroot-resolve
+              (& explicit)
+              "none"
+              (& exe)
+              "target"
+              true)
             (& expected))
           (match (sysroot.tli-sysroot-resolve
             (& automatic)
             "none"
             (& exe)
-            "target")
+            "target"
+            true)
             [(Disabled) unit]
             [_ (io.panic "environment opt-out ignored")])
           (match (sysroot.tli-sysroot-resolve
             (& disabled)
             (& root)
             (& exe)
-            "target")
+            "target"
+            true)
             [(Disabled) unit]
             [_ (io.panic "flag opt-out ignored")])
           (tli-test-clean-layout (& bin) (& nearby)))
+        (let
+          [absent : String (sysroot.tli-sysroot-target-dir (& root) "foreign")]
+          [explicit : cli_option.TliSysrootOptions
+            (cli_option.TliSysrootOptions
+              (string.copy (& root))
+              false
+              ""
+              ""
+              ""
+              "")]
+          (match (sysroot.tli-sysroot-resolve
+            (& automatic)
+            ""
+            (& exe)
+            "foreign"
+            true)
+            [(Missing) unit]
+            [_ (io.panic "adjacent host-only install did not fall back")])
+          (match (sysroot.tli-sysroot-resolve
+            (& automatic)
+            (& root)
+            (& exe)
+            "foreign"
+            true)
+            [(Missing) unit]
+            [_ (io.panic "environment host-only install did not fall back")])
+          (tli-test-selected
+            (sysroot.tli-sysroot-resolve
+              (& automatic)
+              (& root)
+              (& exe)
+              "foreign"
+              false)
+            (& absent))
+          (tli-test-selected
+            (sysroot.tli-sysroot-resolve (& explicit) "" (& exe) "foreign" true)
+            (& absent))
+          (tli-test-mkdir (& absent))
+          (tli-test-selected
+            (sysroot.tli-sysroot-resolve
+              (& automatic)
+              (& root)
+              (& exe)
+              "foreign"
+              true)
+            (& absent))
+          (tli-test-selected
+            (sysroot.tli-sysroot-resolve
+              (& automatic)
+              ""
+              (& exe)
+              "foreign"
+              true)
+            (& absent))
+          (fs.try-remove-dir-if-exists (& absent)))
         (tli-test-clean-layout (& root) (& parent))
         (fs.try-remove-dir-if-exists (& bin))
         (fs.try-remove-dir-if-exists (& root))
@@ -1178,7 +1246,27 @@
                 (string.copy (& (array-ref inits 0)))
                 "_tl___tl_mod_init_stdlib_format_writer_core"
                 "attached writer registry startup symbol"))])))
-    (load.compiler-load-session-state-tli-release! (& state))))
+    ;; The fixture has no backing stdlib.tli pathname. The transcript must
+    ;; identify exactly the bytes attached above, even on a second lookup.
+    (let
+      [expected
+        (str_cat.str-cat
+          "stdlib-mode 8:prebuilt\nstdlib-tli-sha256 64:"
+          (sha256.to-hex
+            (&
+              (sha256.Sha256Digest
+                (codec.tli-module-digest (& wire) 0 (array-length wire)))))
+          "\n")]
+      (for [_ (iterator.range 0 2)]
+        (test.assert-owned-string-eq
+          (build.build-package-stdlib-transcript (& state))
+          (string.copy (& expected))
+          "package identity uses the hydrated catalog snapshot")))
+    (load.compiler-load-session-state-tli-release! (& state))
+    (test.assert-owned-string-eq
+      (build.build-package-stdlib-transcript (& state))
+      "stdlib-mode 6:source\nstdlib-tli-sha256 4:none\n"
+      "released stdlib snapshot no longer contributes to package identity")))
 
 ;; Find where `text` starts in the encoded string pool (count, then u32 length
 ;; and bytes per entry).

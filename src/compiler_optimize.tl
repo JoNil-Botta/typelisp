@@ -83490,8 +83490,10 @@
 ;;
 ;; ORDER. This runs after both versioners, so the guard-fact fold
 ;; (opt-bce-fold-collect) has already read the separate conjuncts the guard was
-;; built from; the readers after it that match guard compares by operand
-;; (bounds_dom) already see through a scalar min `select`.
+;; built from. No later reader recovers the separate facts from the merged
+;; conjunct: bounds_dom (opt-bounds-dom-select-arms) splits a scalar select
+;; only where the select is itself the bound being proven, so it does not read
+;; `X <op> m` as `X <op> A` or `X <op> B`.
 (define (opt-bce-guard-min-leaf-cap) : i64
   16)
 

@@ -81709,8 +81709,7 @@ exit:
   (irt.func (opt-bce-tighten-offset-source variant)))
 
 (define (opt-bce-tighten-offset-rewrite [variant : i64]) : ir.CompilerIrFunction
-  (opt.opt-bce-hoist-only-function
-    (& (opt-bce-tighten-offset-function variant))))
+  (opt.opt-bce-hoist-only-function (opt-bce-tighten-offset-function variant)))
 
 ;; The `nth` check of `label` as "<ok-label> <index>", the index spelled `lit`
 ;; for a literal, `%v` for a var, or `<base>+k` when the block defines it ahead

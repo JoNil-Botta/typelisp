@@ -82790,7 +82790,7 @@
             [at : ir.CompilerIrValue
               (if (> k 0)
                 (Var (opt-bce-tighten-offset-var base count next slot))
-                (owned_view.compiler-owned-reference-shared-view index))]
+                (ir.compiler-ir-clone-value index))]
             (when
               (> k 0)
               (ir.compiler-ir-instr-builder-push!
@@ -82798,7 +82798,7 @@
                 (ir.CompilerIrInstr.BinOp
                   (opt-bce-tighten-offset-var base count next slot)
                   (Add)
-                  (owned_view.compiler-owned-reference-shared-view index)
+                  (ir.compiler-ir-clone-value index)
                   (I64 k)
                   (ast.ty-node-persist ty))))
             (ir.compiler-ir-instr-builder-push!
@@ -83958,17 +83958,17 @@
 ;; versioners ahead of it, so a fixture small enough for the multi-block
 ;; versioner to clone still reaches the predication it is written for. Each
 ;; application is verified exactly as in the production pipeline.
-(define (opt-bce-hoist-only-function [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
-  (match func
+(define (opt-bce-hoist-only-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (match (& func)
     [(Function _ _ _ frame blocks _ _)
       (opt-function-addr-taken-install! frame (& blocks))
-      (opt-loop-taint-install! frame blocks)
-      (match (opt-bce-hoist-function-budget-result
-        (opt-cfg-context-build (opt-function-blocks func))
-        (owned_view.compiler-owned-reference-shared-view func)
-        (opt-loop-apply-budget)
-        (Nil))
-        [(Result next _) next])]))
+      (opt-loop-taint-install! frame blocks)])
+  (match (opt-bce-hoist-function-budget-result
+    (opt-cfg-context-build (opt-function-blocks (& func)))
+    func
+    (opt-loop-apply-budget)
+    (Nil))
+    [(Result next _) next]))
 
 ;; --- x2 unrolling for versioned conditional diamonds ---------------------------
 ;;

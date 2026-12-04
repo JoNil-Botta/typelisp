@@ -61,6 +61,7 @@
 (import compiler_diagnostic)
 (import compiler_parse_core)
 (import compiler_driver_core)
+(import native_link_manifest_profiles as native_profiles)
 (import compiler_dependency_tlci)
 (import tlci_core as tlci)
 (import compiler_tlci_native_producer)
@@ -4901,13 +4902,16 @@
               (build-package-transcript-field
                 "runtime artifact tool"
                 "typelisp-static-pe-v1")]
-            [(build_run_core.source-tool-static-elf?
-                target
-                (& link-inputs)
-                debug?)
-              (build-package-transcript-field
-                "runtime artifact tool"
-                "typelisp-static-elf-v1")]
+            [(build_run_core.source-tool-static-elf? target (& link-inputs))
+              (str_cat.str-cat
+                (build-package-transcript-field
+                  "runtime artifact tool"
+                  "typelisp-static-elf-v1")
+                (if debug?
+                  (build-package-transcript-field
+                    "runtime debug profile"
+                    (string.copy (& native_profiles.elf-dwarf-profile-id)))
+                  ""))]
             [else
               (let
                 [command-inputs

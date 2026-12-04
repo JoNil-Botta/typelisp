@@ -149,8 +149,12 @@ cmp "$D/0.elf" "$D/reordered.elf"
 cp "$D/0.elf" "$D/changed.elf"
 abbrev=$(section_offset .debug_abbrev "$D/changed.elf")
 printf '\002' | dd of="$D/changed.elf" bs=1 seek="$((abbrev))" conv=notrunc status=none
-if "$4" --verify-id "$D/changed.elf" 2>"$D/verify-id.err"; then exit 1; fi
-grep -Fq 'digest mismatch' "$D/verify-id.err"
+"$4" --benchmark-dwarf-frames "$D/manifest" "$D/profile" "$D/0.o"
+for verify in --verify-semantic --verify-replay; do
+    "$4" "$verify" "$D/0.elf" "$D/manifest" "$D/profile"
+    if "$4" "$verify" "$D/changed.elf" "$D/manifest" "$D/profile" 2>"$D/verify-id.err"; then exit 1; fi
+    grep -Fq 'digest mismatch' "$D/verify-id.err"
+done
 
 fixture=tests/fixtures/dwarf-parameters/structs.tl
 "$TL" compile "$fixture" --debug --opt-level 0 --no-prebuilt-stdlib --stdlib-root stdlib -o "$D/structs.s"
@@ -214,7 +218,10 @@ awk '
 "$TL" assemble "$D/string.s" -o "$D/string.o"
 "$LINK" "$D/string.o" -o "$D/string"
 ld -static -e _tl_start --gc-sections -z start-stop-gc "$D/string.o" -o "$D/string.gnu"
-for exe in "$D/string" "$D/string.gnu"; do
+TYPELISP_SYSROOT=none TYPELISP_LINUX_CC="$3/deny/configured-cc" PATH="$3/deny:$PATH" \
+    "$TL" build tests/fixtures/dwarf-parameters/string-layout.tl -g --opt-level 0 --no-prebuilt-stdlib --stdlib-root stdlib -o "$D/string.public"
+test ! -e "$ELF_DENIED"
+for exe in "$D/string" "$D/string.gnu" "$D/string.public"; do
     "$exe"
     llvm-dwarfdump --verify "$exe"
     gdb -nx -q -batch -ex "break 'string-layout.tl::probe'" -ex run \

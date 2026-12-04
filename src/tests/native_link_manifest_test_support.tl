@@ -8,13 +8,10 @@
 (import stdlib.iterator)
 (import stdlib.string)
 
-(define (sample-with-imports [windows : bool] [requests? : bool]) : n.NativeLinkSemanticInput
+(define (sample-with-profile
+  [profile : n.NativeToolchainProfile]
+  [requests? : bool]) : n.NativeLinkSemanticInput
   (let
-    [profile : n.NativeToolchainProfile
-      (profiles.freestanding-profile
-        (if windows
-          (n.WindowsX86_64)
-          (n.LinuxX86_64)))]
     [output : n.NativeOutputKind (n.FreestandingStaticExecutable)]
     [events : builder.NativeEventBuilder (builder.event-builder 32)]
     [limits : core.NativeLinkLimits (core.default-limits)]
@@ -45,6 +42,14 @@
       [(builder.BuiltManifest manifest)
         (n.NativeLinkSemanticInput manifest profile)]
       [_ (stdlib.string.tl_oob_abort)])))
+
+(define (sample-with-imports [windows : bool] [requests? : bool]) : n.NativeLinkSemanticInput
+  (sample-with-profile
+    (profiles.freestanding-profile
+      (if windows
+        (n.WindowsX86_64)
+        (n.LinuxX86_64)))
+    requests?))
 
 (define (sample [windows : bool]) : n.NativeLinkSemanticInput
   (sample-with-imports windows false))

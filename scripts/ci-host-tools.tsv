@@ -9,6 +9,7 @@
 # when the tool is usable. install: how to get the tool.
 tool	hosts	gates	check	install
 awk and sha256sum	all	stage2-crypto-stack-residue	command -v awk && command -v sha256sum	install awk and GNU coreutils (included with Git Bash on Windows)
+ELF note oracles	linux	stage2-static-elf-link	command -v readelf && command -v sha256sum && command -v awk	install GNU binutils, coreutils and awk
 GCM section reader	all	stage2-crypto-gcm-native-report	command -v llvm-readobj || command -v objdump	install LLVM (llvm-readobj) or GNU binutils (objdump)
 systemd user memory limits	linux	stage2-ownership-model,stage2-inline-aggregate-scaling,stage2-linux-stack-protection	. "$ROOT/scripts/lib-linux-memory-limit.sh" && linux_memory_limit_systemd_available	run with a user systemd manager supporting MemoryMax and MemorySwapMax
 PowerShell job memory limits	windows	stage2-ownership-model,stage2-inline-aggregate-scaling	command -v powershell.exe	install Windows PowerShell for the bounded Job Object runner

@@ -58,6 +58,9 @@
   (edges edges.Vec)
   (associated associations.Vec)
   (globals names.Map)
+  ;; Dense winner per symbol, valid while `winners-current` holds.
+  (winners (__tl_dyn-array i32))
+  (winners-current bool)
   (capacity-exceeded bool))
 
 (defenum Status
@@ -80,6 +83,8 @@
     (edges.new)
     (associations.new)
     (names.with-capacity 256)
+    (__tl_make-array i32 0)
+    false
     false))
 
 (define (capacity! [g : (&mut Graph)] [reason : String]) : String
@@ -119,6 +124,8 @@
   (edges.push-ref! (&mut g.edges) edge))
 
 (define (add-symbol! [g : (&mut Graph)] [s : LinkSymbol]) : Status
+  ;; Any new symbol invalidates the dense winners until they are rebuilt.
+  (set! (deref g).winners-current false)
   (when
     s.global
     (let
@@ -176,6 +183,22 @@
       (global g (& s.name))
       index)))
 
+(define (resolved [g : (& local Graph)] [index : i64]) : i64
+  (cast (array-ref g.winners index) : i64))
+
+;; Rebuild the dense winners. A reader phase checks `winners-current`, which
+;; every later `add-symbol!` clears.
+(define (resolve-winners! [g : (&mut Graph)]) : unit
+  (let
+    [n : i64 g.symbols.len]
+    [table : (__tl_dyn-array i32) (__tl_make-array i32 n)]
+    [i : i64 0]
+    (while (< i n)
+      (set! (array-ref table i) (cast (winner g i) : i32))
+      (+= i 1))
+    (set! (deref g).winners table)
+    (set! (deref g).winners-current true)))
+
 (define (enqueue! [g : (&mut Graph)] [work : (&mut queue.Vec)] [section : i64]) : unit
   (unless
     (array-ref g.sections.slots section).live
@@ -183,6 +206,7 @@
     (queue.push-ref! work section)))
 
 (define (select! [g : (&mut Graph)] [entry : i64]) : unit
+  (resolve-winners! g)
   (let
     [work : queue.Vec (queue.new)]
     [index : i64 0]
@@ -200,7 +224,7 @@
         (while (>= edge 0)
           (let
             [ref : i64 (array-ref g.edges.slots edge).symbol]
-            [id : i64 (winner g ref)]
+            [id : i64 (resolved g ref)]
             ;; Linker-provided boundaries have values only after liveness.
             ;; Unresolved targets have no graph edge and are checked at fixup.
             (when

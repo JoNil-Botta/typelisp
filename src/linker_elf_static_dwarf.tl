@@ -1,5 +1,6 @@
 ;; TypeLisp emits one DWARF32 CU. Decode the emitted records and consume each
 ;; physical RELA exactly once. Compact complete owner records after selection.
+(import compiler_object_layout as object_layout)
 (import linker_dwarf_scan_core as scan)
 (import linker_elf_static_dwarf_profile as profile)
 (import linker_static_graph as graph)
@@ -762,7 +763,7 @@
           (let
             [s : (& g graph.LinkSection) (& (array-ref g.sections.slots id))]
             [raw : (__tl_dyn-array u8) (__tl_make-array u8 s.size)]
-            (buf.byte-buf-builder-copy-array-range-into
+            (object_layout.compiler-object-layout-copy-bytes!
               (&mut raw)
               0
               (& s.bytes)

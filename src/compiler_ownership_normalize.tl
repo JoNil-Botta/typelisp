@@ -3418,7 +3418,8 @@
       (set! cursor (+ cursor 1)))
     (NormalizeUnit.Ok unit)))
 
-;; Moving part `place` of owned box contents out consumes box `box`. The move
+;; Moving part `place` of owned box contents kept whole (reached as the whole
+;; box, #9292) out consumes box `box`. The move
 ;; takes the references the part holds, as `normalize-transfer!` does, so it
 ;; writes the referents behind them first (#10433); a sibling part left in the
 ;; box is dropped with it, not moved, so a reborrow through a reference it
@@ -7131,8 +7132,8 @@
                 (normalize-arena-box-referent! state (& route) type use-source))]
             ;; Owned box contents are the box's one field when the body
             ;; dereferences it (`normalize-box-contents!`), else a part
-            ;; reached as the whole box. Moving a part of them out consumes
-            ;; the outermost box entered (`walk-box`).
+            ;; reached as the whole box. Moving a part reached so out
+            ;; consumes the outermost box entered (`walk-box`).
             [box-step?
               (let
                 [contents : i64
@@ -7509,11 +7510,16 @@
     [box : i64 state.formed-box]
     [fixed : bool state.formed-fixed]
     (unless (= formed.type node.type) (return (normalize-value-type-error)))
-    ;; Moving owned box contents out consumes the box.
+    ;; A part of owned box contents with a place of its own moves out as a
+    ;; tuple's part does, leaving the box partly moved: its siblings stay
+    ;; usable and only a use of the whole box is rejected (#9292). Contents
+    ;; kept whole (a payload, or a recursive type's) are reached as the whole
+    ;; box, so moving out of them consumes it.
     (when
       (and
         (>= box 0)
         (< loan 0)
+        indexed
         (not (normalize-copy-type? (& state) node.type)))
       ;; An owner-consuming part (one carrying a cleanup obligation) moves
       ;; out of the contents only by destructuring the whole box (a
@@ -10576,9 +10582,10 @@
                   "ownership normalization: pattern without a position")))
             (try
               (normalize-walk-child! state store lease (& node) 0 block depth)))]
-        ;; Owned box contents are reached through the whole box (a
-        ;; boxed route): a binding there reads the box for a Copy
-        ;; value and consumes it for a move-only one.
+        ;; Owned box contents kept whole are reached through the whole box
+        ;; (a boxed route): a binding there reads the box for a Copy value
+        ;; and consumes it for a move-only one. A part with a place of its
+        ;; own is bound as a tuple's part is (#9292).
         (when
           (or
             (>= state.formed-loan 0)
@@ -10586,7 +10593,7 @@
           (return
             (normalize-int-unsupported
               "ownership normalization: match on a place behind a reference or at an array element")))
-        (set! box state.formed-box)
+        (when state.formed-indexed (set! box state.formed-box))
         (set! position formed.place)))
     (match (& node.operation)
       [(NormalizeOperation.Pattern kind)

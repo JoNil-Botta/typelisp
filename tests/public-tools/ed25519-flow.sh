@@ -109,6 +109,9 @@ END {
     # The adapter calls the secret callback through its trampoline, then
     # scrubs from the same frame.
     bound("fixed-base callback", 8+depth(callback))
+    # The verify public adapter holds a faulted candidate S (wiped as secret)
+    # in its callback frame and scrubs it from the same frame.
+    bound("equation callback", 8+depth(".L_tl_fn_entry_crypto_ed25519_u2etl_colon_colonequation_callback"))
     # The SHA-512 trees over the prefix and the seed, the reductions of r and
     # the fixed-base adapter retire inside their owners.
     bound("hash-scalar tree", owned(m "hash_scalar_bang"))

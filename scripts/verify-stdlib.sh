@@ -220,6 +220,8 @@ net/resolver_hosts_windows.tl
 net/resolver_iphelper_windows.tl
 net/resolver_policy.tl
 net/resolver_query.tl
+net/resolver_socket.tl
+net/resolver_windows.tl
 net/tls_transcript.tl
 net/tls_wire.tl
 tls_record.tl

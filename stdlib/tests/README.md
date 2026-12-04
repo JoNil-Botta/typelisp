@@ -214,6 +214,25 @@ or external runtime orchestration. Pure stdlib API coverage that can run through
   lost descriptor that is never closed. Every case checks each adapter
   descriptor closes exactly once. A warmed adapter readiness loop allocates
   nothing. On Windows the adapter reports `UnsupportedTarget`.
+- `local_ipc_windows_api.tl` holds inline `typelisp test` cases for
+  `stdlib.local_ipc_windows` (a `check` row here; `verify-inline-tests.sh` runs
+  them on both hosts). Everywhere: the Win32 constants and `OVERLAPPED`
+  layout, the pipe-name grammar and strict UTF-8 to UTF-16 conversion, remote,
+  device, malformed and overlong names rejected with no host call, every
+  completion/error/pause classification, forged tokens and unsound buffers.
+  Off Windows the slot machinery runs on scripted host calls with fake
+  handles: a busy attempt and one `WaitNamedPipeW` pause, peer ids, a pending
+  read completing over two slices, count corruption and a completion larger
+  than the polling buffer poisoning a slot, the busy name crossing to a pause
+  only under ownership of its cell, a failed or corrupt pause, close canceling a pending operation and keeping storage
+  that never completes, a lost handle never closed, and construction failures
+  releasing each handle once. On Windows the server is a test-only
+  `CreateNamedPipeW` instance in this process: real peer ids, every read/write
+  split point, transfers across `transfer-max`, tail bytes before EOF, a write
+  after peer close, a timeout that cancels and drains with the pipe still
+  usable, a busy single instance waited to its deadline, a missing pipe, a
+  scripted busy attempt then connect, count corruption on a real completion,
+  and stale tokens across slot reuse.
 - `net_ip_api.tl` covers network-order constructors, exact borrowed byte
   lengths, family-sensitive equality/order/hash behavior, strict IPv4 and IPv6
   positive and negative text tables with byte offsets, RFC 5952 formatting,

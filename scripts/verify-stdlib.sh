@@ -241,6 +241,8 @@ json.tl
 local_ipc.tl
 local_ipc_fake.tl
 local_ipc_linux.tl
+local_ipc_slots.tl
+local_ipc_windows.tl
 net.tl
 net_fake.tl
 net_linux.tl
@@ -478,6 +480,7 @@ stdlib/tests/net_owner_copy_reject.tl|fail|cleanup-required resource already has
 stdlib/tests/net_owner_forge_reject.tl|fail|construction of sealed handle type stdlib.net/TcpStream
 stdlib/tests/net_raw_helper_reject.tl|fail|net/publish requires unsafe context
 stdlib/tests/local_ipc_linux_api.tl|pass|-
+stdlib/tests/local_ipc_windows_api.tl|pass|-
 stdlib/tests/format_nonliteral_template_reject.tl|fail|format: template must be a string literal
 stdlib/tests/format_println_nonliteral_template_reject.tl|fail|format: template must be a string literal
 stdlib/tests/format_eprintln_nonliteral_template_reject.tl|fail|format: template must be a string literal

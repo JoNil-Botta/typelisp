@@ -13,6 +13,7 @@
 (import stdlib.string)
 (import stdlib.hashmap)
 (import stdlib.clone)
+(import stdlib.vector)
 (import stdlib.str_cat_runtime as str_cat)
 (import (hashmap.hashmap (Tuple i64 i64) i64) as span_index)
 (import compiler_ast_types as ast)
@@ -68,21 +69,64 @@
 
 (clone.gen-clone CoverageScan)
 
-(define (coverage-scan-new [enabled : bool]) : CoverageScan
-  (let
-    [nodes : (__tl_dyn-array CoverageNode) (__tl_make-array CoverageNode 0)]
-    (when
-      enabled
-      (__tl_array-push! nodes (CoverageNode coverage-wild "" "" 0 0)))
-    (CoverageScan
-      enabled
-      nodes
-      (__tl_make-array i64 0)
-      (__tl_make-array CoverageArm 0)
-      (__tl_make-array CoverageCandidate 0))))
-
 (define (coverage-scan-disabled) : CoverageScan
-  (coverage-scan-new false))
+  (CoverageScan
+    false
+    (__tl_make-array CoverageNode 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array CoverageArm 0)
+    (__tl_make-array CoverageCandidate 0)))
+
+(import (vector.vector CoverageNode core) as node_vec)
+(import (vector.vector i64 core) as id_vec)
+(import (vector.vector CoverageArm core) as arm_vec)
+(import (vector.vector CoverageCandidate core) as candidate_vec)
+
+;; A scan while its file is walked. `__tl_array-push!` copies its whole array,
+;; so the columns grow as vectors and are copied to exact arrays once.
+(defstruct CoverageBuild
+  (nodes node_vec.Vec)
+  (children id_vec.Vec)
+  (arms arm_vec.Vec)
+  (candidates candidate_vec.Vec))
+
+(define (coverage-build-new) : CoverageBuild
+  (let
+    [build : CoverageBuild
+      (CoverageBuild
+        (node_vec.new)
+        (id_vec.new)
+        (arm_vec.new)
+        (candidate_vec.new))]
+    (node_vec.push-ref!
+      (&mut build.nodes)
+      (CoverageNode coverage-wild "" "" 0 0))
+    build))
+
+(define (coverage-build-finish [build : (& build CoverageBuild)]) : CoverageScan
+  (let
+    [nodes : (__tl_dyn-array CoverageNode)
+      (__tl_make-array CoverageNode build.nodes.len)]
+    [children : (__tl_dyn-array i64) (__tl_make-array i64 build.children.len)]
+    [arms : (__tl_dyn-array CoverageArm)
+      (__tl_make-array CoverageArm build.arms.len)]
+    [candidates : (__tl_dyn-array CoverageCandidate)
+      (__tl_make-array CoverageCandidate build.candidates.len)]
+    (for [index (iterator.range 0 build.nodes.len)]
+      (set!
+        (array-ref nodes index)
+        (clone-coverage-node (& (array-ref build.nodes.slots index)))))
+    (for [index (iterator.range 0 build.children.len)]
+      (set! (array-ref children index) (array-ref build.children.slots index)))
+    (for [index (iterator.range 0 build.arms.len)]
+      (set!
+        (array-ref arms index)
+        (clone-coverage-arm (& (array-ref build.arms.slots index)))))
+    (for [index (iterator.range 0 build.candidates.len)]
+      (set!
+        (array-ref candidates index)
+        (clone-coverage-candidate (& (array-ref build.candidates.slots index)))))
+    (CoverageScan true nodes children arms candidates)))
 
 ;; The segment before the variant spelling, or "" when it is unqualified.
 (define (coverage-qualifier [text : (& text str)]) : String
@@ -99,16 +143,16 @@
       (string.substring text (+ previous 1) (- last (+ previous 1))))))
 
 (define (coverage-push-node!
-  [scan : (&mut scan CoverageScan)]
+  [build : (&mut build CoverageBuild)]
   [kind : i64]
   [name : i64]
   [items : (__tl_dyn-array i64)]) : i64
   (let
-    [first : i64 (array-length scan.children)]
+    [first : i64 build.children.len]
     (for [index (iterator.range 0 (array-length items))]
-      (__tl_array-push! scan.children (array-ref items index)))
-    (__tl_array-push!
-      scan.nodes
+      (id_vec.push-ref! (&mut build.children) (array-ref items index)))
+    (node_vec.push-ref!
+      (&mut build.nodes)
       (if (< name 0)
         (CoverageNode kind "" "" first (array-length items))
         (CoverageNode
@@ -117,11 +161,11 @@
           (coverage-qualifier (ci.intern-str name))
           first
           (array-length items))))
-    (- (array-length scan.nodes) 1)))
+    (- build.nodes.len 1)))
 
 ;; At the top of an arm a bare name is a nullary variant; below it, a binding.
 (define (coverage-pattern!
-  [scan : (&mut scan CoverageScan)]
+  [build : (&mut build CoverageBuild)]
   [pattern : (& pattern ast.AstPattern)]
   [top? : bool]) : i64
   (match pattern
@@ -129,7 +173,7 @@
     [(Var _ (ast.AstMaybeType.No)) coverage-wild]
     [(Binding name)
       (if top?
-        (coverage-push-node! scan coverage-ctor name (__tl_make-array i64 0))
+        (coverage-push-node! build coverage-ctor name (__tl_make-array i64 0))
         coverage-wild)]
     [(Variant name items)
       (let
@@ -137,8 +181,8 @@
         (for [index (iterator.range 0 items.len)]
           (set!
             (array-ref ids index)
-            (coverage-pattern! scan (& (array-ref items.slots index)) false)))
-        (coverage-push-node! scan coverage-ctor name ids))]
+            (coverage-pattern! build (& (array-ref items.slots index)) false)))
+        (coverage-push-node! build coverage-ctor name ids))]
     [(Or alternatives)
       (let
         [ids : (__tl_dyn-array i64) (__tl_make-array i64 alternatives.len)]
@@ -146,11 +190,11 @@
           (set!
             (array-ref ids index)
             (coverage-pattern!
-              scan
+              build
               (& (array-ref alternatives.slots index))
               top?)))
-        (coverage-push-node! scan coverage-or -1 ids))]
-    [_ (coverage-push-node! scan coverage-opaque -1 (__tl_make-array i64 0))]))
+        (coverage-push-node! build coverage-or -1 ids))]
+    [_ (coverage-push-node! build coverage-opaque -1 (__tl_make-array i64 0))]))
 
 (define (coverage-node [scan : (& scan CoverageScan)] [id : i64]) : (&
     scan
@@ -254,7 +298,7 @@
     mask))
 
 (define (coverage-scan-match!
-  [scan : (&mut scan CoverageScan)]
+  [build : (&mut build CoverageBuild)]
   [scrutinee : i64]
   [arms : (& arms ast.AstMatchArmList)]) : unit
   (when
@@ -264,16 +308,16 @@
       (when
         (!= mask 0)
         (let
-          [first-arm : i64 (array-length scan.arms)]
+          [first-arm : i64 build.arms.len]
           (for [index (iterator.range 0 arms.len)]
             (match (& (array-ref arms.slots index))
               [(Arm pattern body)
                 (let
                   [span : ast.AstSourceSpan
                     (lint_core.lint-no-effect-span-id body)]
-                  [root : i64 (coverage-pattern! scan pattern true)]
-                  (__tl_array-push!
-                    scan.arms
+                  [root : i64 (coverage-pattern! build pattern true)]
+                  (arm_vec.push-ref!
+                    (&mut build.arms)
                     (CoverageArm
                       root
                       span
@@ -281,56 +325,58 @@
                         (< index coverage-arm-limit)
                         (!= (bit-and mask (shl 1 index)) 0)
                         (> (ast.ast-source-span-start-line span) 0)))))]))
-          (__tl_array-push!
-            scan.candidates
+          (candidate_vec.push-ref!
+            (&mut build.candidates)
             (CoverageCandidate
               (lint_manual_result.manual-result-span scrutinee)
               first-arm
               arms.len)))))))
 
-(define (coverage-scan-expr! [scan : (&mut scan CoverageScan)] [node-id : i64]) : unit
+(define (coverage-scan-expr!
+  [build : (&mut build CoverageBuild)]
+  [node-id : i64]) : unit
   (match (ast.ast-node-get node-id)
     [(or (Quote _) (Quasiquote _)) unit]
     [(Match match-box)
       (match (__tl-box-place match-box)
-        [(Match scrutinee arms) (coverage-scan-match! scan scrutinee (& arms))])
-      (coverage-scan-children! scan node-id)]
-    [_ (coverage-scan-children! scan node-id)]))
+        [(Match scrutinee arms) (coverage-scan-match! build scrutinee (& arms))])
+      (coverage-scan-children! build node-id)]
+    [_ (coverage-scan-children! build node-id)]))
 
 (define (coverage-scan-children!
-  [scan : (&mut scan CoverageScan)]
+  [build : (&mut build CoverageBuild)]
   [node-id : i64]) : unit
   (let
     [children : ast.AstExprList
       (ast.ast-expr-child-ids (ast.ast-node-get node-id))]
     (for [index (iterator.range 0 children.len)]
-      (coverage-scan-expr! scan (ast.ast-expr-list-get (& children) index 0)))))
+      (coverage-scan-expr! build (ast.ast-expr-list-get (& children) index 0)))))
 
 (define (coverage-scan-decl!
-  [scan : (&mut scan CoverageScan)]
+  [build : (&mut build CoverageBuild)]
   [decl : (& decl ast.AstDecl)]) : unit
   (match decl
     [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body)
          (Test _ body _ _))
-      (coverage-scan-expr! scan body)]
-    [(Unsafe inner) (coverage-scan-decl! scan (& (deref inner)))]
-    [(ModuleBody _ items) (coverage-scan-decls! scan (& (deref items)))]
+      (coverage-scan-expr! build body)]
+    [(Unsafe inner) (coverage-scan-decl! build (& (deref inner)))]
+    [(ModuleBody _ items) (coverage-scan-decls! build (& (deref items)))]
     [_ unit]))
 
 (define (coverage-scan-decls!
-  [scan : (&mut scan CoverageScan)]
+  [build : (&mut build CoverageBuild)]
   [decls : (& decls ast.AstDeclList)]) : unit
   (for [index (iterator.range decls.offset (+ decls.offset decls.len))]
-    (coverage-scan-decl! scan (& (array-ref decls.slots index)))))
+    (coverage-scan-decl! build (& (array-ref decls.slots index)))))
 
 ;; Walk one parsed file for its candidate matches.
 (define (coverage-scan-build [program : (& program ast.AstProgram)]) : CoverageScan
   (let
-    [scan : CoverageScan (coverage-scan-new true)]
+    [build : CoverageBuild (coverage-build-new)]
     (match program
       [(Program decls-box)
-        (coverage-scan-decls! (&mut scan) (& (deref decls-box)))])
-    scan))
+        (coverage-scan-decls! (&mut build) (& (deref decls-box)))])
+    (coverage-build-finish (& build))))
 
 ;; Collect the candidate matches of one parsed file. Called only when the rule
 ;; is enabled, before the lint parse's pools are cleared for the check. The

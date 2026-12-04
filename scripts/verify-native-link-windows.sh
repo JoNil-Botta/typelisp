@@ -929,11 +929,13 @@ run_windows_msvc_debug_smoke() (
 
     rm -rf "$DEBUG_WORKDIR"
     mkdir -p "$DEBUG_PKG/src"
+    # The declared native library selects link.exe; --debug alone links internally.
     cat > "$DEBUG_PKG/typelisp.pkg" <<'EOF'
 (package
   (name "debug_app")
   (version "0.1.0")
-  (kind bin))
+  (kind bin)
+  (link (windows-libraries "kernel32")))
 EOF
     cat > "$DEBUG_PKG/src/main.tl" <<'EOF'
 ;; debug line 1

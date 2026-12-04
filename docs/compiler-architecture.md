@@ -143,10 +143,10 @@ track broader producers and adapters. Operational bindings remain separate.
 | ELF shared-object metadata | [DSO reader](../src/linker_elf_dso_reader.tl) | Translate dynamic addresses through unique file-backed load extents, preserve input ownership and version identities under the [DSO contract](compiler-invariants.md#elf-shared-object-metadata); #8293/#7101 own provider selection and resolution. |
 | AMD64 short import syntax | [COFF import reader](../src/linker_coff_import_reader.tl) | Preserve physical archive member IDs, original spellings and literal IAT symbols under the [import contract](compiler-invariants.md#coff-short-import-input); #7102 owns selection and #7175 owns PE import layout. |
 
-Closed non-debug Win64 executables use `typelisp-static-pe-v1` on either host
+Closed Win64 executables, debug or not, use `typelisp-static-pe-v1` on either host
 through the ordinary build/run driver. The [PE linker's](../src/linker_pe_static.tl) process ABI uses the compiler's
 `_tl_start` entry, console subsystem, 256 MiB stack reserve and fixed image base.
-The driver selects a target linker for debug or declared native controls.
+The driver selects a target linker for declared native controls.
 A live external outside the built-in Win32 providers and supplied archives
 also requires the host linker. Package freshness records that tool on fallback.
 
@@ -159,11 +159,11 @@ provider list produce named or ordinal IAT slots. Direct calls use RIP-relative
 thunks. The built-in providers are available without an SDK.
 
 The [ELF linker](../src/linker_elf_static.tl) uses `typelisp-static-elf-v1`
-for closed non-debug Linux executables on either host. It admits an object
+for closed Linux executables, debug or not, on either host. It admits an object
 and at most one indexed GNU archive. The driver admits a hydrated stdlib
 archive on both hosts and one package graph archive when cross-building
-from Windows. Linux debug builds, declared native controls, and other
-archive combinations use the external linker route. Both static routes
+from Windows. Declared native controls and other archive combinations use
+the external linker route. Both static routes
 assemble the target object in-process and publish through the normal build
 artifact transaction.
 

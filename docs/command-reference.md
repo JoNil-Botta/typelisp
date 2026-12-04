@@ -81,7 +81,8 @@ Usage:
 Summary:
     Build a source file or package artifact.
     A cross build uses stdlib source when automatic discovery finds no target
-    install. Closed non-debug builds can use the built-in PE and ELF linkers.
+    install. Closed builds, including --debug builds, can use the built-in PE
+    and ELF linkers.
 
 Options:
     --message-format <human|json|json-telemetry>  Write NDJSON events to stdout in JSON modes

@@ -58,8 +58,10 @@ if [ "$#" -eq 4 ]; then
 fi
 
 mkdir -p "$work/main/src" "$work/other/src"
+# A declared native library selects the host linker; --debug alone links internally.
 cat > "$work/main/typelisp.pkg" <<'EOF'
-(package (name "debug_app") (version "0.1.0") (kind bin))
+(package (name "debug_app") (version "0.1.0") (kind bin)
+  (link (windows-libraries "kernel32")))
 EOF
 cat > "$work/main/src/main.tl" <<'EOF'
 ;; Source line checked through the PE's own debug locator.

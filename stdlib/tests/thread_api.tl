@@ -1,8 +1,11 @@
 ;; Raw test contexts are live parent-owned i64 arrays through both joins;
 ;; semaphore handles come from create and close only after their waiters exit.
 (import stdlib.thread)
+(import stdlib.concurrency_registry as registry)
 (import stdlib.vector)
 (import (thread.handle i64) as thread_i64)
+(import (thread.handle bool) as thread_bool)
+(import (thread.handle (type unit)) as thread_unit)
 (import (vector.vector i64) as i64-vec)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -74,9 +77,6 @@
     [(ThreadWaitErr message)
       (string.eq message "thread: wait timeout must be nonnegative")]))
 
-(define (thread-api-safe-string-run) : i64
-  42)
-
 (define (thread-api-i64-vec-build [base : i64]) : i64-vec.Vec
   (let
     [items : i64-vec.Vec (i64-vec.with-capacity 4)]
@@ -86,14 +86,373 @@
     (i64-vec.push-ref! (&mut items) (+ base 30))
     items))
 
-(define (thread-api-safe-i64-vec-run) : i64
-  42)
+;; Typed task handles carry only a registry token. Each family must spawn,
+;; wait and join, and forged, other-kind, stale and copied tokens must fail
+;; with the stable invalid-handle error before touching native state.
+(define (thread-api-invalid-wait? [result : thread.ThreadWaitResult]) : bool
+  (match result
+    [(ThreadWaitErr message) (string.eq message "thread: invalid task handle")]
+    [_ false]))
 
-(define (thread-api-safe-box-i64-run) : i64
-  42)
+(define (thread-api-invalid-message? [message : String]) : bool
+  (string.eq message "thread: invalid task handle"))
 
 (define (thread-api-safe-i64-run) : i64
-  42)
+  (let
+    [base : i64 40]
+    (match (thread_i64.spawn
+      (lambda () : i64
+        (+ base 2)))
+      [(thread_i64.I64SpawnErr _) 30]
+      [(thread_i64.I64SpawnOk worker)
+        (let
+          [copy : thread_i64.Handle (thread_i64.Handle worker.token "")]
+          (cond
+            [(not
+                (thread-api-wait-ready? (thread_i64.wait-for (& worker) 5000)))
+              31]
+            [(not (thread-api-wait-ready? (thread_i64.wait-for (& copy) 0))) 32]
+            [(not (= (thread-api-join-i64-code (thread_i64.join worker)) 42))
+              33]
+            [(not (thread-api-invalid-wait? (thread_i64.wait-for (& copy) 0)))
+              34]
+            [else
+              (match (thread_i64.join copy)
+                [(thread_i64.I64JoinOk _) 35]
+                [(thread_i64.I64JoinErr message)
+                  (if (thread-api-invalid-message? message)
+                    42
+                    36)])]))])))
+
+(define (thread-api-safe-bool-unit-run) : i64
+  (match (thread_bool.spawn
+    (lambda () : bool
+      true))
+    [(thread_bool.BoolSpawnErr _) 37]
+    [(thread_bool.BoolSpawnOk flag)
+      (match (thread_unit.spawn
+        (lambda () : unit
+          unit))
+        [(thread_unit.UnitSpawnErr _) 38]
+        [(thread_unit.UnitSpawnOk done)
+          (let
+            ;; A bool token used as a unit handle names the wrong kind.
+            [wrong : thread_unit.Handle (thread_unit.Handle flag.token "")]
+            (cond
+              [(not
+                  (thread-api-invalid-wait? (thread_unit.wait-for (& wrong) 0)))
+                39]
+              [(not
+                  (thread-api-wait-ready? (thread_bool.wait-for (& flag) 5000)))
+                40]
+              [(not
+                  (thread-api-wait-ready? (thread_unit.wait-for (& done) 5000)))
+                41]
+              [(match (thread_unit.join wrong)
+                  [(thread_unit.UnitJoinOk) true]
+                  [(thread_unit.UnitJoinErr message)
+                    (not (thread-api-invalid-message? message))])
+                43]
+              [(match (thread_bool.join flag)
+                  [(thread_bool.BoolJoinOk value) (not value)]
+                  [(thread_bool.BoolJoinErr _) true])
+                44]
+              [(match (thread_unit.join done)
+                  [(thread_unit.UnitJoinOk) false]
+                  [(thread_unit.UnitJoinErr _) true])
+                45]
+              [else 42]))])]))
+
+(define (thread-api-safe-string-run) : i64
+  (let
+    [base : i64 40]
+    (match (thread.spawn-string
+      (lambda () : String
+        (str_cat.str-cat "thread:" (string.int->string (+ base 2)))))
+      [(ThreadStringSpawnErr _) 46]
+      [(ThreadStringSpawnOk worker)
+        (let
+          ;; The same token used as an i64 Vec handle names the wrong kind.
+          [wrong : thread.ThreadI64Vec (thread.ThreadI64Vec worker.token "")]
+          [copy : thread.ThreadString (thread.ThreadString worker.token "")]
+          (cond
+            [(not
+                (thread-api-invalid-wait? (thread.wait-for-i64-vec (& wrong) 0)))
+              47]
+            [(match (thread.join-i64-vec wrong)
+                [(ThreadI64VecJoinOk _) true]
+                [(ThreadI64VecJoinErr message)
+                  (not (thread-api-invalid-message? message))])
+              48]
+            [(not
+                (thread-api-wait-ready?
+                  (thread.wait-for-string (& worker) 5000)))
+              49]
+            [(match (thread.join-string worker)
+                [(ThreadStringJoinOk text) (not (string.eq text "thread:42"))]
+                [(ThreadStringJoinErr _) true])
+              50]
+            [(not
+                (thread-api-invalid-wait? (thread.wait-for-string (& copy) 0)))
+              51]
+            [else
+              (match (thread.join-string copy)
+                [(ThreadStringJoinOk _) 52]
+                [(ThreadStringJoinErr message)
+                  (if (thread-api-invalid-message? message)
+                    42
+                    53)])]))])))
+
+(define (thread-api-safe-i64-vec-run) : i64
+  (match (thread.spawn-i64-vec
+    (lambda () : i64-vec.Vec
+      (thread-api-i64-vec-build 10)))
+    [(ThreadI64VecSpawnErr _) 54]
+    [(ThreadI64VecSpawnOk worker)
+      (cond
+        [(not
+            (thread-api-wait-ready? (thread.wait-for-i64-vec (& worker) 5000)))
+          55]
+        [else
+          (match (thread.join-i64-vec worker)
+            [(ThreadI64VecJoinErr _) 56]
+            [(ThreadI64VecJoinOk items)
+              (if (and
+                (= (i64-vec.len (& items)) 4)
+                (= (i64-vec.get (& items) 3 -1) 40))
+                42
+                57)])])]))
+
+(define (thread-api-safe-box-i64-run) : i64
+  (let
+    ;; Never issued: generation zero, then a generation far in the future.
+    [forged : thread.ThreadBoxI64 (thread.ThreadBoxI64 7 "")]
+    [future : thread.ThreadBoxI64 (thread.ThreadBoxI64 4611686018427387904 "")]
+    [negative : thread.ThreadBoxI64 (thread.ThreadBoxI64 -1024 "")]
+    (cond
+      [(not (thread-api-invalid-wait? (thread.wait-for-box-i64 (& forged) 0)))
+        58]
+      [(not (thread-api-invalid-wait? (thread.wait-for-box-i64 (& future) 0)))
+        59]
+      [(not (thread-api-invalid-wait? (thread.wait-for-box-i64 (& negative) 0)))
+        60]
+      [(match (thread.join-box-i64 forged)
+          [(ThreadBoxI64JoinOk _) true]
+          [(ThreadBoxI64JoinErr message)
+            (not (thread-api-invalid-message? message))])
+        61]
+      [else
+        (match (thread.spawn-box-i64
+          (lambda () : (Box i64)
+            (box 42)))
+          [(ThreadBoxI64SpawnErr _) 62]
+          [(ThreadBoxI64SpawnOk worker)
+            (cond
+              [(not
+                  (thread-api-wait-ready?
+                    (thread.wait-for-box-i64 (& worker) 5000)))
+                63]
+              [else
+                (match (thread.join-box-i64 worker)
+                  [(ThreadBoxI64JoinOk cell)
+                    (if (= (deref cell) 42)
+                      42
+                      64)]
+                  [(ThreadBoxI64JoinErr _) 65])])])])))
+
+;; A second task waits on a copy of a live handle while this thread joins the
+;; original: exactly the join succeeds, and the racing wait either observes
+;; completion under its lease or finds the task already joined.
+(define (thread-api-wait-join-race-run) : i64
+  (match (thread_i64.spawn
+    (lambda () : i64
+      42))
+    [(thread_i64.I64SpawnErr _) 66]
+    [(thread_i64.I64SpawnOk target)
+      (let
+        [token : i64 target.token]
+        (match (thread_i64.spawn
+          (lambda () : i64
+            (let
+              [copy : thread_i64.Handle (thread_i64.Handle token "")]
+              [count : i64 0]
+              [ok : i64 1]
+              (while (< count 200)
+                (match (thread_i64.wait-for (& copy) 5000)
+                  [(ThreadWaitReady) unit]
+                  [(ThreadWaitTimedOut) (set! ok 0)]
+                  [(ThreadWaitErr message)
+                    (unless
+                      (string.eq message "thread: invalid task handle")
+                      (set! ok 0))])
+                (set! count (+ count 1)))
+              ok)))
+          [(thread_i64.I64SpawnErr _)
+            (thread-api-join-i64-code (thread_i64.join target))
+            67]
+          [(thread_i64.I64SpawnOk waiter)
+            (let
+              [joined : i64 (thread-api-join-i64-code (thread_i64.join target))]
+              [waited : i64 (thread-api-join-i64-code (thread_i64.join waiter))]
+              (cond [(not (= joined 42)) 68] [(not (= waited 1)) 69] [else 42]))]))]))
+
+;; Set by the full-registry task if it ever runs.
+(define thread-api-full-task-ran : i64
+  0)
+
+;; Waits the starvation waiter has issued on its copy of a joined handle.
+(define thread-api-copy-waits : i64
+  0)
+
+(define (thread-api-atomic-read [cell : (MutPtr i64)]) : i64
+  (unsafe
+    (atomic-load cell)))
+
+(define (thread-api-full-task-ran?) : bool
+  (=
+    (thread-api-atomic-read
+      (unsafe
+        (ptr-addr-of thread-api-full-task-ran)))
+    1))
+
+(define (thread-api-mark-full-task-ran!) : unit
+  (unsafe
+    (atomic-store! (ptr-addr-of thread-api-full-task-ran) 1)))
+
+(define (thread-api-copy-wait-count) : i64
+  (thread-api-atomic-read
+    (unsafe
+      (ptr-addr-of thread-api-copy-waits))))
+
+(define (thread-api-count-copy-wait!) : unit
+  (unsafe
+    (atomic-fetch-add! (ptr-addr-of thread-api-copy-waits) 1))
+  unit)
+
+;; Reserve every free registry row as an unpublished task row, spawn into the
+;; full registry, then free the rows. Spawn must fail before the task runs,
+;; reserved rows must not validate as task handles, and spawn works again
+;; once rows are free.
+(define (thread-api-full-registry-run) : i64
+  (let
+    [reserved : i64-vec.Vec (i64-vec.with-capacity 16)]
+    [full : bool false]
+    (while (not full)
+      (let
+        [token : i64
+          (unsafe
+            (registry.concurrency-reserve-resource
+              registry.concurrency-family-thread
+              thread.task-field-count))]
+        (if (<= token 0)
+          (set! full true)
+          (i64-vec.push-ref! (&mut reserved) token))))
+    (let
+      [spawned : i64
+        (match (thread_i64.spawn
+          (lambda () : i64
+            (thread-api-mark-full-task-ran!)
+            1))
+          [(thread_i64.I64SpawnOk worker)
+            (thread-api-join-i64-code (thread_i64.join worker))
+            1]
+          [(thread_i64.I64SpawnErr message)
+            (if (string.eq message "thread: task registry full")
+              0
+              2)])]
+      [unpublished : thread_i64.Handle
+        (thread_i64.Handle (i64-vec.get (& reserved) 0 0) "")]
+      [unpublished-wait : bool
+        (thread-api-invalid-wait? (thread_i64.wait-for (& unpublished) 0))]
+      [unpublished-join : bool
+        (match (thread_i64.join unpublished)
+          [(thread_i64.I64JoinOk _) false]
+          [(thread_i64.I64JoinErr message)
+            (thread-api-invalid-message? message)])]
+      [count : i64 (i64-vec.len (& reserved))]
+      [index : i64 0]
+      (while (< index count)
+        (unsafe
+          (registry.concurrency-unreserve-resource
+            (i64-vec.get (& reserved) index 0)
+            registry.concurrency-family-thread
+            thread.task-field-count))
+        (set! index (+ index 1)))
+      (cond
+        [(= count 0) 70]
+        [(= spawned 1) 71]
+        [(= spawned 2) 72]
+        [(thread-api-full-task-ran?) 73]
+        [(not unpublished-wait) 74]
+        [(not unpublished-join) 75]
+        [else
+          (match (thread_i64.spawn
+            (lambda () : i64
+              (thread-api-mark-full-task-ran!)
+              42))
+            [(thread_i64.I64SpawnErr _) 76]
+            [(thread_i64.I64SpawnOk worker)
+              (cond
+                [(not
+                    (= (thread-api-join-i64-code (thread_i64.join worker)) 42))
+                  77]
+                [(not (thread-api-full-task-ran?)) 78]
+                [else 42])])]))))
+
+;; A waiter loops non-blocking waits on a copy of a completed task's handle
+;; while this thread joins the original. Once join marks the row closing,
+;; every new wait fails, so the join finishes and the waiter sees the
+;; invalid-handle error.
+(define (thread-api-copy-wait-starvation-run) : i64
+  (match (thread_i64.spawn
+    (lambda () : i64
+      42))
+    [(thread_i64.I64SpawnErr _) 79]
+    [(thread_i64.I64SpawnOk target)
+      (let
+        [token : i64 target.token]
+        [ready : bool
+          (thread-api-wait-ready? (thread_i64.wait-for (& target) 5000))]
+        (match (thread_i64.spawn
+          (lambda () : i64
+            (let
+              [copy : thread_i64.Handle (thread_i64.Handle token "")]
+              [result : i64 -1]
+              [spins : i64 0]
+              (while (and (< result 0) (< spins 100000000))
+                (thread-api-count-copy-wait!)
+                (match (thread_i64.wait-for (& copy) 0)
+                  [(ThreadWaitReady) unit]
+                  [(ThreadWaitTimedOut) (set! result 0)]
+                  [(ThreadWaitErr message)
+                    (set!
+                      result
+                      (if (thread-api-invalid-message? message)
+                        1
+                        0))])
+                (set! spins (+ spins 1)))
+              result)))
+          [(thread_i64.I64SpawnErr _)
+            (thread-api-join-i64-code (thread_i64.join target))
+            80]
+          [(thread_i64.I64SpawnOk waiter)
+            (let
+              [spins : i64 0]
+              ;; Join only while the waiter is already looping on its copy.
+              (while (and
+                (< (thread-api-copy-wait-count) 1000)
+                (< spins 100000000))
+                (set! spins (+ spins 1)))
+              (let
+                [joined : i64
+                  (thread-api-join-i64-code (thread_i64.join target))]
+                [waited : i64
+                  (thread-api-join-i64-code (thread_i64.join waiter))]
+                (cond
+                  [(not ready) 81]
+                  [(not (= joined 42)) 82]
+                  [(not (= waited 1)) 83]
+                  [else 42])))]))]))
 
 (define (thread-api-safe-wrapper-shapes) : unit
   (let
@@ -302,12 +661,20 @@
 (define (main) : i64
   (let
     [safe-code : i64 (thread-api-safe-i64-run)]
+    [safe-bool-unit-code : i64 (thread-api-safe-bool-unit-run)]
+    [race-code : i64 (thread-api-wait-join-race-run)]
+    [full-code : i64 (thread-api-full-registry-run)]
+    [starve-code : i64 (thread-api-copy-wait-starvation-run)]
     [safe-string-code : i64 (thread-api-safe-string-run)]
     [safe-vec-code : i64 (thread-api-safe-i64-vec-run)]
     [safe-box-code : i64 (thread-api-safe-box-i64-run)]
     (cond
       [(< (thread.default-worker-count) 1) 1]
       [(not (= safe-code 42)) safe-code]
+      [(not (= safe-bool-unit-code 42)) safe-bool-unit-code]
+      [(not (= race-code 42)) race-code]
+      [(not (= full-code 42)) full-code]
+      [(not (= starve-code 42)) starve-code]
       [(not (= safe-string-code 42)) safe-string-code]
       [(not (= safe-vec-code 42)) safe-vec-code]
       [(not (= safe-box-code 42)) safe-box-code]

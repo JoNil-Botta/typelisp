@@ -55,6 +55,42 @@ impl fmt::Debug for Report {
 fn runtime(output: &Path) -> io::Result<()> {
     let save = |id, rendered: String| fs::write(output.join(id), rendered);
 
+    struct Item {
+        name: &'static str,
+        value: i64,
+    }
+    impl fmt::Display for Item {
+        fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            out.write_str("item-display")
+        }
+    }
+    impl fmt::Debug for Item {
+        fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            out.debug_struct("Item")
+                .field("name", &self.name)
+                .field("value", &self.value)
+                .finish()
+        }
+    }
+    #[derive(Debug)]
+    struct Envelope {
+        item: Item,
+    }
+    struct Direct;
+    impl fmt::Display for Direct {
+        fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            out.write_str("direct")
+        }
+    }
+    let item = Item { name: "parcel", value: 42 };
+    let envelope = Envelope { item: Item { name: "nested", value: 15 } };
+    let tag = Some(42);
+    let empty: Option<i32> = None;
+    save(
+        "package-owner",
+        format!("{}|{Direct}|{item:?}|{envelope:#X?}\n{tag:X?}/{empty:?}\n", envelope.item),
+    )?;
+
     save("align-center", format!("[{:^4}]", "x"))?;
     save("align-default", format!("[{0:4}][{1:4}]", "x", 7))?;
     save("align-fill", format!("[{:_^5}]", "xy"))?;

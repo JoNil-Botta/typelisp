@@ -1,0 +1,3 @@
+ed25519_forge_key_reject|check-fail|tests/safety/ed25519_forge_key_reject.tl|-|cannot construct stdlib.crypto_ed25519/Ed25519PublicKey with an opaque field
+ed25519_key_field_reject|check-fail|tests/safety/ed25519_key_field_reject.tl|-|cannot access a private field of stdlib.crypto_ed25519/Ed25519PublicKey
+ed25519_raw_key_reject|check-fail|tests/safety/ed25519_raw_key_reject.tl|-|expected stdlib.crypto_ed25519/Ed25519PublicKey, found (& key bytes)

@@ -242,10 +242,10 @@
 (define (unix-path-valid? [path : (& path str)]) : bool
   (unix-path-bytes-valid? (byte_buf.str-as-bytes path)))
 
-;: True when byte `index` of `text` equals `lower` ignoring ASCII case.
-(define (text-byte-is-letter? [text : (& text str)] [index : i64] [lower : i64]) : bool
+;: True when byte `index` of `name` equals `lower` ignoring ASCII case.
+(define (byte-is-letter? [name : (& name bytes)] [index : i64] [lower : i64]) : bool
   (let
-    [value : i64 (cast (string.string-ref text index) : i64)]
+    [value : i64 (cast (byte_buf.bytes-ref name index) : i64)]
     (or (= value lower) (= value (- lower 32)))))
 
 ;: A Windows endpoint is `\\.\pipe\<name>`: the server is the local machine
@@ -255,35 +255,40 @@
 ;: separator, `.` and `..` segments are resolved, and trailing dots and spaces
 ;: are dropped. Those names would open a different pipe than the text a policy
 ;: saw, so they are rejected here. Remote server names are rejected too.
-(define (windows-pipe-valid? [name : (& name str)]) : bool
+;: Adapters receive names as plain bytes and re-check them with this.
+(define (windows-pipe-bytes-valid? [name : (& name bytes)]) : bool
   (let
-    [length : i64 (string.string-length name)]
+    [length : i64 (byte_buf.bytes-length name)]
     (if (or (< length 10) (> length windows-pipe-name-max))
       false
       (let
         [index : i64 9]
-        [last : i64 (cast (string.string-ref name (- length 1)) : i64)]
+        [last : i64 (cast (byte_buf.bytes-ref name (- length 1)) : i64)]
         [ok : bool
           (and
-            (= (cast (string.string-ref name 0) : i64) 92)
-            (= (cast (string.string-ref name 1) : i64) 92)
-            (= (cast (string.string-ref name 2) : i64) 46)
-            (= (cast (string.string-ref name 3) : i64) 92)
-            (text-byte-is-letter? name 4 112)
-            (text-byte-is-letter? name 5 105)
-            (text-byte-is-letter? name 6 112)
-            (text-byte-is-letter? name 7 101)
-            (= (cast (string.string-ref name 8) : i64) 92)
+            (= (cast (byte_buf.bytes-ref name 0) : i64) 92)
+            (= (cast (byte_buf.bytes-ref name 1) : i64) 92)
+            (= (cast (byte_buf.bytes-ref name 2) : i64) 46)
+            (= (cast (byte_buf.bytes-ref name 3) : i64) 92)
+            (byte-is-letter? name 4 112)
+            (byte-is-letter? name 5 105)
+            (byte-is-letter? name 6 112)
+            (byte-is-letter? name 7 101)
+            (= (cast (byte_buf.bytes-ref name 8) : i64) 92)
             (not (= last 46))
             (not (= last 32)))]
         (while (and ok (< index length))
           (let
-            [value : i64 (cast (string.string-ref name index) : i64)]
+            [value : i64 (cast (byte_buf.bytes-ref name index) : i64)]
             (set!
               ok
               (and (not (= value 92)) (not (= value 47)) (not (= value 0))))
             (set! index (+ index 1))))
         ok))))
+
+;: `windows-pipe-bytes-valid?` for endpoint text.
+(define (windows-pipe-valid? [name : (& name str)]) : bool
+  (windows-pipe-bytes-valid? (byte_buf.str-as-bytes name)))
 
 ;: Validate an endpoint however it was constructed. `connect` always calls this
 ;: before the adapter is reached.

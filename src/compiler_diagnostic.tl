@@ -1851,7 +1851,7 @@
     (CompilerDiagnosticSomeString "driver")
     (CompilerDiagnosticSpan "" 0 0 0 0)
     (CompilerDiagnosticSomeString
-      "fix the errors above, or raise the limit with --max-errors <N> (1 to 1000000)")
+      "fix the reported errors and check this file again")
     (compiler-diagnostic-label-list-empty)
     (compiler-diagnostic-note-list-empty)))
 

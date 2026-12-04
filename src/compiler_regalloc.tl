@@ -4678,40 +4678,55 @@
   [seed-live-in? : bool]) : (__tl_dyn-array CompilerRegIntervalSeq)
   (match func
     [(Function _ _ _ vars blocks _ _)
-      (let
-        [mask-words : (__tl_dyn-array i64)
-          (compiler-reg-ep-mask-words mask vars)]
-        [mask-count : i64 (compiler-reg-ep-mask-word-limit (& mask-words))]
-        [build : CompilerRegSegmentBuild
-          (CompilerRegSegmentBuild
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (__tl_make-array CompilerRegIntervalSeq vars)
-            (__tl_make-array i64 vars)
-            (__tl_make-array i64 vars)
-            true
-            mask-words
-            mask-count)]
+      (compiler-reg-live-interval-selection-ep-segments-blocks
+        (& blocks)
+        vars
+        liveness
+        mask
+        seed-live-in?)]))
+
+;; Edge-precise live segments of the `mask`-selected vars over `blocks`, in the
+;; same point coordinates every interval walk here uses (block-major, two points
+;; per instruction, starting at 0).
+(define (compiler-reg-live-interval-selection-ep-segments-blocks
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [vars : i64]
+  [liveness : (& live.CompilerFunctionLiveness)]
+  [mask : (& mask (__tl_dyn-array i64))]
+  [seed-live-in? : bool]) : (__tl_dyn-array CompilerRegIntervalSeq)
+  (let
+    [mask-words : (__tl_dyn-array i64) (compiler-reg-ep-mask-words mask vars)]
+    [mask-count : i64 (compiler-reg-ep-mask-word-limit (& mask-words))]
+    [build : CompilerRegSegmentBuild
+      (CompilerRegSegmentBuild
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        (__tl_make-array CompilerRegIntervalSeq vars)
+        (__tl_make-array i64 vars)
+        (__tl_make-array i64 vars)
+        true
+        mask-words
+        mask-count)]
+    (when
+      (> mask-count 0)
+      (compiler-reg-fill-i64-array (&mut build.segment-starts) -1)
+      (compiler-reg-fill-i64-array (&mut build.segment-ends) -1)
+      (compiler-reg-live-interval-selection-blocks
+        blocks
+        liveness
+        0
+        (&mut build)
+        seed-live-in?)
+      (for [index (iterator.range 0 vars)]
         (when
-          (> mask-count 0)
-          (compiler-reg-fill-i64-array (&mut build.segment-starts) -1)
-          (compiler-reg-fill-i64-array (&mut build.segment-ends) -1)
-          (compiler-reg-live-interval-selection-blocks
-            (& blocks)
-            liveness
-            0
-            (&mut build)
-            seed-live-in?)
-          (for [index (iterator.range 0 vars)]
-            (when
-              (compiler-reg-ep-selected? mask index)
-              (compiler-reg-segment-flush-var!
-                (&mut build.segments)
-                (&mut build.segment-starts)
-                (&mut build.segment-ends)
-                index)
-              (compiler-reg-segment-reverse-seq! (&mut build.segments) index))))
-        build.segments)]))
+          (compiler-reg-ep-selected? mask index)
+          (compiler-reg-segment-flush-var!
+            (&mut build.segments)
+            (&mut build.segment-starts)
+            (&mut build.segment-ends)
+            index)
+          (compiler-reg-segment-reverse-seq! (&mut build.segments) index))))
+    build.segments))
 
 ;; ---------------------------------------------------------------------------
 ;; Hybrid coalescing interference index (SOUND containment of edge-precise).
@@ -32889,8 +32904,10 @@
 ;; therefore reserves the UNION of the members' hulls.
 ;;
 ;; WEB RULE (conservative; when in doubt, no alias). Membership is decided by
-;; PAIRWISE EP-hull disjointness: a web may absorb another web only when EVERY
-;; cross pair of members has non-overlapping hulls, so every pair of members in
+;; PAIRWISE EP disjointness: a web may absorb another web only when EVERY
+;; cross pair of members has non-overlapping hulls -- or, where the hulls
+;; overlap, strictly non-overlapping edge-precise SEGMENTS (see
+;; compiler-reg-color-scalar-segments-disjoint?) -- so every pair of members in
 ;; the result is provably never live at once. The single exception is a Mov
 ;; witness: `hull(src).end == hull(dst).start` is admitted for THAT pair --
 ;; exactly the group-Mov rule above. Interval points are unique per instruction
@@ -33163,10 +33180,13 @@
       (and (array-ref slot-eligible i) (>= (array-ref hull-starts i) 0)))))
 
 ;; Largest web the all-pairs admission test will build. Bounds every member walk
-;; below and keeps a link attempt's worst case at a few hundred array reads; real
-;; webs are far smaller.
+;; below and keeps a link attempt's worst case at about a thousand pair tests.
+;; Segment-precise admission lets one web span an outer loop's carry chain AND
+;; an inner loop's values that its hull used to cover: lex_source's tokenizer
+;; fills 16 members and then refuses a hot latch phi that interferes with none
+;; of them, so the cap sits above that.
 (define compiler-reg-color-scalar-web-cap : i64
-  16)
+  32)
 
 ;; EP hulls are convex intervals, so non-overlap is exactly one endpoint compare.
 (define (compiler-reg-color-scalar-hulls-disjoint?
@@ -33238,6 +33258,67 @@
         (= (array-ref ep-ends y) (array-ref ep-starts x))
         (or (= (array-ref wit-a x) y) (= (array-ref wit-b x) y))))))
 
+;; SEGMENT PRECISION. A hull is the convex span of a member's liveness in LAYOUT
+;; order, so a member read in a block laid out late (an else-arm, a cold block
+;; parked after the exit) gets a hull spanning everything laid out in between
+;; and refuses members that are never live at the same time. When the hulls
+;; overlap (and no witness applies) the pair is judged on the members'
+;; edge-precise live segments instead: the allocator's own segment rows built
+;; over the same final blocks, liveness and point coordinates as the hulls.
+;; The test is STRICT: two segments sharing even one point (`end == start`)
+;; overlap, so the phi-edge and dst-before-src hazards the hull rule refuses
+;; with its strict `<` are refused here too. A member without segments is
+;; refused.
+(define (compiler-reg-color-scalar-segments-disjoint?
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
+  [a : i64]
+  [b : i64]) : bool
+  (if (or
+    (< a 0)
+    (>= a (array-length ep-segs))
+    (< b 0)
+    (>= b (array-length ep-segs)))
+    false
+    (let
+      [left : (& ep-segs CompilerRegIntervalSeq) (& (array-ref ep-segs a))]
+      [right : (& ep-segs CompilerRegIntervalSeq) (& (array-ref ep-segs b))]
+      [left-count : i64 left.len]
+      [right-count : i64 right.len]
+      [i : i64 0]
+      [j : i64 0]
+      (if (or (= left-count 0) (= right-count 0))
+        false
+        (begin
+          ;; Both rows ascend by start and their segments are disjoint, so the
+          ;; segment that ends first can be retired without missing an overlap.
+          (while (and (< i left-count) (< j right-count))
+            (let
+              [l : CompilerRegInterval (array-ref left.slots i)]
+              [r : CompilerRegInterval (array-ref right.slots j)]
+              (cond
+                [(< l.end r.start) (+= i 1)]
+                [(< r.end l.start) (+= j 1)]
+                [else (return false)])))
+          true)))))
+
+;; The segment rows the test above reads: one per web-eligible variable.
+(define (compiler-reg-color-scalar-ep-segments
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [vars : i64]
+  [liveness : (& liveness live.CompilerFunctionLiveness)]
+  [eligible : (& eligible (__tl_dyn-array bool))]) : (__tl_dyn-array
+    CompilerRegIntervalSeq)
+  (let
+    [mask : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    (for [i (iterator.range 0 vars)]
+      (when (array-ref eligible i) (set! (array-ref mask i) 1)))
+    (compiler-reg-live-interval-selection-ep-segments-blocks
+      blocks
+      vars
+      liveness
+      (& mask)
+      false)))
+
 ;; Disjointness of `x` against every member of the web whose circular member list
 ;; starts at `root-b`. A pair may TOUCH at `end(src) == start(dst)` when the
 ;; witness relation records that instruction; every other pair must be strictly
@@ -33248,6 +33329,7 @@
   [ep-ends : (& ep-ends (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
   [x : i64]
   [root-b : i64]) : bool
   (let
@@ -33264,7 +33346,9 @@
             ep-ends
             x
             y)
-          (return false)))
+          (unless
+            (compiler-reg-color-scalar-segments-disjoint? ep-segs x y)
+            (return false))))
       (set! y (array-ref web-next y))
       (+= steps 1)
       (when (= y root-b) (return true)))
@@ -33277,6 +33361,7 @@
   [ep-ends : (& ep-ends (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
   [root-a : i64]
   [root-b : i64]) : bool
   (let
@@ -33290,6 +33375,7 @@
           ep-ends
           wit-a
           wit-b
+          ep-segs
           x
           root-b)
         (return false))
@@ -33409,6 +33495,7 @@
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
   [earlier : i64]
   [later : i64]
   [mov-witness : bool]) : unit
@@ -33472,6 +33559,7 @@
               ep-ends
               wit-a
               wit-b
+              ep-segs
               root
               other)))]
       (if merge
@@ -33513,6 +33601,7 @@
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
   [phi-def : (& phi-def (__tl_dyn-array bool))]
   [phi-pass : bool]
   [dst : i64]
@@ -33555,6 +33644,7 @@
                   ep-ends
                   wit-a
                   wit-b
+                  ep-segs
                   src
                   dst
                   false)
@@ -33571,6 +33661,7 @@
                   ep-ends
                   wit-a
                   wit-b
+                  ep-segs
                   dst
                   src
                   false)))]
@@ -33588,6 +33679,7 @@
           ep-ends
           wit-a
           wit-b
+          ep-segs
           phi-def
           phi-pass
           dst
@@ -33652,6 +33744,7 @@
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
   [operand : (& ir.CompilerIrValue)]
   [dst : i64]) : unit
   (match operand
@@ -33669,6 +33762,7 @@
         ep-ends
         wit-a
         wit-b
+        ep-segs
         src-var
         dst
         true)]
@@ -33692,6 +33786,7 @@
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
   [phi-def : (& phi-def (__tl_dyn-array bool))]
   [phi-pass : bool]) : unit
   (match (owned_view.compiler-owned-reference-shared-view instr)
@@ -33713,6 +33808,7 @@
               ep-ends
               wit-a
               wit-b
+              ep-segs
               src-var
               dst
               true))]
@@ -33735,6 +33831,7 @@
           ep-ends
           wit-a
           wit-b
+          ep-segs
           (& lhs)
           dst)
         (compiler-reg-color-scalar-alias-step-operand!
@@ -33750,6 +33847,7 @@
           ep-ends
           wit-a
           wit-b
+          ep-segs
           (& rhs)
           dst))]
     [(Phi dst inputs _)
@@ -33766,6 +33864,7 @@
         ep-ends
         wit-a
         wit-b
+        ep-segs
         phi-def
         phi-pass
         dst
@@ -33786,6 +33885,7 @@
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& wit-a (__tl_dyn-array i64))]
   [wit-b : (& wit-b (__tl_dyn-array i64))]
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
   [phi-def : (& phi-def (__tl_dyn-array bool))]) : unit
   (let
     [slots (& instrs.slots)]
@@ -33807,6 +33907,7 @@
         ep-ends
         wit-a
         wit-b
+        ep-segs
         phi-def
         true)
       ;; Only a Phi has anything left for the second pass, and re-reading the
@@ -33827,6 +33928,7 @@
             ep-ends
             wit-a
             wit-b
+            ep-segs
             phi-def
             false)]
         [_ unit]))))
@@ -33845,6 +33947,7 @@
   [ep-ends : (& (__tl_dyn-array i64))]
   [wit-a : (& (__tl_dyn-array i64))]
   [wit-b : (& (__tl_dyn-array i64))]
+  [ep-segs : (& ep-segs (__tl_dyn-array CompilerRegIntervalSeq))]
   [phi-def : (& (__tl_dyn-array bool))]) : unit
   (match blocks
     [(Array seq)
@@ -33865,6 +33968,7 @@
               ep-ends
               wit-a
               wit-b
+              ep-segs
               phi-def)]))]))
 
 ;; Mark every variable defined by a Phi, for the loop-carry priority pass.
@@ -34023,6 +34127,12 @@
         [wit-b : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
         [liveness : live.CompilerFunctionLiveness
           (live.compiler-live-analyze-blocks-edge-precise blocks vars)]
+        [ep-segs : (__tl_dyn-array CompilerRegIntervalSeq)
+          (compiler-reg-color-scalar-ep-segments
+            blocks
+            vars
+            (& liveness)
+            (& eligible))]
         (compiler-reg-fill-i64-array (&mut ep-starts) (- 0 1))
         (compiler-reg-fill-i64-array (&mut ep-ends) (- 0 1))
         (compiler-reg-fill-i64-array (&mut wit-a) (- 0 1))
@@ -34057,6 +34167,7 @@
           (& ep-ends)
           (& wit-a)
           (& wit-b)
+          (& ep-segs)
           (& phi-def)))
       unit)
     alias))

@@ -8423,6 +8423,14 @@
 (cfg
   test
   (test
+    regalloc-scalar-web-segment-precise
+    (test.assert-true
+      (compiler-reg-color-web-segments-ok?)
+      "members whose hulls overlap only through a late-laid-out block share one slot; real overlap and a one-point segment touch are refused")))
+
+(cfg
+  test
+  (test
     regalloc-scalar-web-witness-chain
     (test.assert-true
       (compiler-reg-color-witness-chain-ok?)
@@ -8603,6 +8611,131 @@
               (not (= (array-ref overlap-remap 1) (array-ref overlap-remap 2))))]
           [(None) false])]
       [(None) false])))
+
+;; Segment-precise web interference. The web-merge loop again, with the mid phi
+;; (%1) feeding the latch phi (%2) through two arms, one of which (`late`) is laid
+;; out LAST, after `exit`. %1 is never live in `latch` -- it dies at the end of
+;; `mid` and of `late` -- but its layout hull runs from `merge` to `late` and so
+;; spans %2's whole lifetime: hull disjointness refuses the pair and %2 keeps a
+;; second slot plus a slot-to-slot copy per iteration. The edge-precise
+;; segments (%1 in [merge, mid] and [late], %2 in [latch]) are disjoint, so the
+;; whole carry shares one slot.
+;;
+;; `overlap` makes `latch` branch on %1 after defining %2, so the two really are
+;; live at once and must keep separate slots.
+(cfg
+  test
+  (define (compiler-reg-color-web-segments-blocks [overlap : bool]) : ir.CompilerIrBlockList
+    (ir.compiler-ir-blocks
+      (irt.block "entry:
+           %3 = mov 7 : i64
+           jump header")
+      (irt.block
+        "header:
+             %0 = phi [%2, latch], [%3, entry] : i64
+             branch %0, body, exit")
+      (irt.block "body:
+               jump merge")
+      (irt.block
+        "merge:
+                 %1 = phi [%0, body] : i64
+                 branch %1, mid, late")
+      (irt.block "mid:
+                   jump latch")
+      (if overlap
+        (irt.block
+          "latch:
+                     %2 = phi [%1, mid], [%1, late] : i64
+                     branch %1, header, exit")
+        (irt.block
+          "latch:
+                     %2 = phi [%1, mid], [%1, late] : i64
+                     jump header"))
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "exit")
+        (compiler-reg-test-instr-seq-prepend
+          (Return (Some (I64 0)))
+          (ir.compiler-ir-instr-seq-empty)))
+      (irt.block "late:
+                       jump latch"))))
+
+(cfg
+  test
+  (define (compiler-reg-color-web-segments-coloring [overlap : bool]) : reg.CompilerRegColoring
+    (compiler-reg-color-stack-slots
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (Plan
+        (compiler-reg-color-spill-sharing-assignments 4)
+        (live.compiler-live-set-empty)
+        (compiler-reg-color-web-merge-intervals)
+        (compiler-reg-color-spill-sharing-types 4)
+        (reg.compiler-reg-call-split-empty))
+      (live.compiler-live-set-empty)
+      (ir.compiler-ir-param-seq-empty)
+      (compiler-reg-color-web-segments-blocks overlap)
+      4
+      4
+      (live.compiler-live-set-empty))))
+
+;; One variable's segment row from ascending [start, end] pairs.
+(cfg
+  test
+  (define (compiler-reg-color-web-segments-row
+    [first-start : i64]
+    [first-end : i64]
+    [second-start : i64]
+    [second-end : i64]) : reg.CompilerRegIntervalSeq
+    (reg.compiler-reg-interval-seq-prepend
+      (reg.CompilerRegInterval 0 first-start first-end)
+      (&
+        (reg.compiler-reg-interval-seq-prepend
+          (reg.CompilerRegInterval 0 second-start second-end)
+          (& (reg.compiler-reg-interval-seq-empty)))))))
+
+;; Strictness of the segment test itself: rows that share a single point (one
+;; segment's end is the other's start) overlap; a one-point gap does not.
+(cfg
+  test
+  (define (compiler-reg-color-web-segments-strict-ok?) : bool
+    (let
+      [rows : (__tl_dyn-array reg.CompilerRegIntervalSeq)
+        (__tl_make-array reg.CompilerRegIntervalSeq 4)]
+      (set! (array-ref rows 0) (compiler-reg-color-web-segments-row 0 5 20 23))
+      ;; touches var 0's first segment at its end
+      (set! (array-ref rows 1) (compiler-reg-color-web-segments-row 5 9 30 31))
+      ;; touches var 0's second segment at its start
+      (set! (array-ref rows 2) (compiler-reg-color-web-segments-row 6 9 12 20))
+      ;; fits in var 0's gaps
+      (set! (array-ref rows 3) (compiler-reg-color-web-segments-row 6 19 24 25))
+      (and
+        (not (reg.compiler-reg-color-scalar-segments-disjoint? (& rows) 0 1))
+        (not (reg.compiler-reg-color-scalar-segments-disjoint? (& rows) 1 0))
+        (not (reg.compiler-reg-color-scalar-segments-disjoint? (& rows) 0 2))
+        (not (reg.compiler-reg-color-scalar-segments-disjoint? (& rows) 2 0))
+        (reg.compiler-reg-color-scalar-segments-disjoint? (& rows) 0 3)
+        (reg.compiler-reg-color-scalar-segments-disjoint? (& rows) 3 0)))))
+
+(cfg
+  test
+  (define (compiler-reg-color-web-segments-ok?) : bool
+    (and
+      (compiler-reg-color-web-segments-strict-ok?)
+      (match (compiler-reg-color-web-segments-coloring false)
+        [(Remap merged-remap merged-slots _ _)
+          (match (compiler-reg-color-web-segments-coloring true)
+            [(Remap overlap-remap overlap-slots _ _)
+              (and
+                ;; %1's late arm no longer splits the carry: one slot for all.
+                (= merged-slots 1)
+                (= (array-ref merged-remap 0) (array-ref merged-remap 1))
+                (= (array-ref merged-remap 0) (array-ref merged-remap 2))
+                (= (array-ref merged-remap 0) (array-ref merged-remap 3))
+                ;; %1 read after %2's definition: still two slots.
+                (> overlap-slots 1)
+                (not
+                  (= (array-ref overlap-remap 1) (array-ref overlap-remap 2))))]
+            [(None) false])]
+        [(None) false]))))
 
 ;; The induction-step witness. Same fixture idea as the web-merge case above, cut
 ;; down to the counter itself: `%0 = phi(%2 entry, %1 latch)` with the back-edge
@@ -8805,9 +8938,11 @@
 ;; M-B3 loop-carry priority. `merge`'s phi (%2) sits in the MIDDLE of the carry
 ;; chain -- `header`'s phi (%0) is fed by the latch phi (%3), not by %2 -- so when
 ;; `merge` is visited %2 is still a fresh singleton and both of its sources are
-;; live candidates. It can join the web of either, but not both: the carry %0 is
-;; live through `right` to feed %2 while the computed %1 is defined in `left`, so
-;; %0 and %1 overlap. The input list names the COMPUTED source first, so a single
+;; live candidates. It can join the web of either, but not both: `left` defines
+;; the computed %1 and then still branches on the carry %0, so %0 and %1 are live
+;; at once (on their edge-precise segments, not just their layout hulls -- `left`
+;; reading %0 is what makes the overlap real). The input list names the COMPUTED
+;; source first, so a single
 ;; in-order pass takes %1 -- and the carry then pays a slot-to-slot copy on the
 ;; `right` edge, on the latch edge and on the back edge. Offering phi-defined
 ;; sources first puts %2 in the CARRY's web instead, collapsing the whole chain.
@@ -8825,7 +8960,7 @@
          branch %0, left, right
        left:
          %1 = mov 9 : i64
-         jump merge
+         branch %0, merge, right
        right:
          jump merge
        merge:

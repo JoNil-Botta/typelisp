@@ -275,7 +275,7 @@
     (extern (query-tag
       [handle : i64]
       [kind : i32]
-      [tag : (MutPtr AttributeTag)]
+      [buffer : (MutPtr u8)]
       [size : u32]) : i32 (:symbol "GetFileInformationByHandleEx"))))
 
 (cfg
@@ -290,6 +290,18 @@
 ;: Retained child directories additionally need SYNCHRONIZE for synchronous NT I/O.
 (define directory-access : u32
   (bit-or root-access fs.fs-windows-synchronize))
+
+;: DELETE for a source handle used by rename or disposition.
+(define directory-mutation-access : u32
+  (bit-or directory-access (cast 0x10000 : u32)))
+
+;: FILE_LIST_DIRECTORY is needed only for a handle used to walk a tree.
+(define directory-tree-access : u32
+  (bit-or directory-mutation-access (cast 1 : u32)))
+
+;: Let the producer and exact-object mutation open share the retained claim.
+(define child-share : u32
+  (cast 7 : u32))
 
 (cfg
   windows
@@ -311,7 +323,7 @@
               (query-tag
                 handle
                 (cast 9 : i32)
-                (ptr-addr-of info)
+                (ptr-cast (ptr-addr-of info) : (MutPtr u8))
                 (cast (comptime (size-of (type AttributeTag))) : u32)))
             (cast 0 : i32))
           (return (win32-outcome (io.io-win-get-last-error) IoFailure)))
@@ -380,6 +392,7 @@
       [budget : i64]
       [directory : bool]
       [create : bool]
+      [access : u32]
       [cancel : (-> bool)]) : (MutPtr HandleState)
       (unsafe
         (let
@@ -389,50 +402,86 @@
             [(Rejected reason) (new-state -1 reason)]
             [(Encoded name)
               (when (cancel) (return (new-state -1 Cancelled)))
-              (match (fs.windows-nt-create-file-relative
-                handle
-                (__tl_array-data name)
-                (cast (* 2 (array-length name)) : u16)
-                (if create
-                  (bit-or
-                    (cast 0x10000 : u32)
-                    (if directory
+              (let
+                [result : fs.FsWindowsNtCreateResult
+                  (fs.windows-nt-create-file-relative
+                    handle
+                    (__tl_array-data name)
+                    (cast (* 2 (array-length name)) : u16)
+                    access
+                    child-share
+                    (if create
+                      fs.fs-windows-file-create
+                      fs.fs-windows-file-open)
+                    (bit-or
+                      fs.fs-windows-file-synchronous-io-nonalert
+                      (if directory
+                        fs.fs-windows-file-directory-file
+                        fs.fs-windows-file-non-directory-file)))]
+                (match result
+                  [(OkWindowsNtCreate child)
+                    (let
+                      [state : (MutPtr HandleState)
+                        (admit
+                          child
+                          (if create
+                            (if (cancel)
+                              Cancelled
+                              Ok)
+                            (verify-kind child false cancel)))]
+                      (set! (deref state).owned-child create)
+                      state)]
+                  [_ (new-state -1 (relative-open-error result))]))]))))))
+
+;: Open an existing physical directory relative to the retained parent.
+(cfg
+  windows
+  (define (reopen-directory
+    [parent : (& Directory)]
+    [name : (& str)]
+    [budget : i64]
+    [cancel : (-> bool)]) : Directory
+    (Directory
+      (unsafe
+        (let
+          [handle : i64 (deref parent.state).handle]
+          (when (= handle -1) (return (Directory (new-state -1 Closed))))
+          (match (wide-name name true budget)
+            [(Rejected reason) (new-state -1 reason)]
+            [(Encoded units)
+              (if (cancel)
+                (new-state -1 Cancelled)
+                (let
+                  [result : fs.FsWindowsNtCreateResult
+                    (fs.windows-nt-create-file-relative
+                      handle
+                      (__tl_array-data units)
+                      (cast (* 2 (array-length units)) : u16)
                       directory-access
-                      (bit-or fs.fs-windows-synchronize (cast 0x82 : u32))))
-                  (bit-or fs.fs-windows-synchronize (cast 0x81 : u32)))
-                (cast 7 : u32)
-                (if create
-                  fs.fs-windows-file-create
-                  fs.fs-windows-file-open)
-                (bit-or
-                  fs.fs-windows-file-synchronous-io-nonalert
-                  (if directory
-                    fs.fs-windows-file-directory-file
-                    fs.fs-windows-file-non-directory-file)))
-                [(OkWindowsNtCreate child)
-                  (let
-                    [state : (MutPtr HandleState)
-                      (admit
-                        child
-                        (if create
-                          (if (cancel)
-                            Cancelled
-                            Ok)
-                          (verify-kind child false cancel)))]
-                    (set! (deref state).owned-child create)
-                    state)]
-                [(WindowsNtCreateAlreadyExists) (new-state -1 AlreadyExists)]
-                [(WindowsNtCreateReparsePoint) (new-state -1 UnsafeResolution)]
-                [(WindowsNtCreateNotFound) (new-state -1 NotFound)]
-                [(WindowsNtCreateSharingViolation)
-                  (new-state -1 SharingViolation)]
-                [(WindowsNtCreateAccessDenied) (new-state -1 PermissionDenied)]
-                [(WindowsNtCreateWrongKind) (new-state -1 WrongKind)]
-                [(WindowsNtCreateInvalidName) (new-state -1 InvalidComponent)]
-                [(WindowsNtCreateNameTooLong) (new-state -1 NameTooLong)]
-                [(WindowsNtCreateUnsupported) (new-state -1 Unsupported)]
-                [(WindowsNtCreateCancelled) (new-state -1 Cancelled)]
-                [(WindowsNtCreateFailed) (new-state -1 IoFailure)])]))))))
+                      (cast 7 : u32)
+                      fs.fs-windows-file-open
+                      (bit-or
+                        fs.fs-windows-file-synchronous-io-nonalert
+                        fs.fs-windows-file-directory-file))]
+                  (match result
+                    [(OkWindowsNtCreate child)
+                      (admit child (verify-kind child true cancel))]
+                    [_ (new-state -1 (relative-open-error result))])))]))))))
+
+;: Map a failed relative NT open to a rooted filesystem outcome.
+(define (relative-open-error [error : fs.FsWindowsNtCreateResult]) : Outcome
+  (match error
+    [(WindowsNtCreateAlreadyExists) AlreadyExists]
+    [(WindowsNtCreateReparsePoint) UnsafeResolution]
+    [(WindowsNtCreateNotFound) NotFound]
+    [(WindowsNtCreateSharingViolation) SharingViolation]
+    [(WindowsNtCreateAccessDenied) PermissionDenied]
+    [(WindowsNtCreateWrongKind) WrongKind]
+    [(WindowsNtCreateInvalidName) InvalidComponent]
+    [(WindowsNtCreateNameTooLong) NameTooLong]
+    [(WindowsNtCreateUnsupported) Unsupported]
+    [(WindowsNtCreateCancelled) Cancelled]
+    [_ IoFailure]))
 
 ;: Create one directory and retain its live handle for descendant operations.
 (cfg
@@ -444,7 +493,27 @@
     [cancel : (-> bool)]) : Directory
     (Directory
       (unsafe
-        (acquire-child parent name budget true true cancel)))))
+        (acquire-child
+          parent
+          name
+          budget
+          true
+          true
+          directory-mutation-access
+          cancel)))))
+
+;: Exclusively claim a directory that an external producer may use as its cwd.
+;: Windows cwd opens share read and write. Acquire DELETE after the producer exits.
+(cfg
+  windows
+  (define (create-population-directory
+    [parent : (& Directory)]
+    [name : (& str)]
+    [budget : i64]
+    [cancel : (-> bool)]) : Directory
+    (Directory
+      (unsafe
+        (acquire-child parent name budget true true directory-access cancel)))))
 
 ;: Create one ordinary file exclusively relative to the borrowed directory.
 (cfg
@@ -456,7 +525,14 @@
     [cancel : (-> bool)]) : File
     (File
       (unsafe
-        (acquire-child parent name budget false true cancel)))))
+        (acquire-child
+          parent
+          name
+          budget
+          false
+          true
+          (bit-or fs.fs-windows-synchronize (cast 0x10082 : u32))
+          cancel)))))
 
 (cfg
   windows
@@ -590,7 +666,14 @@
     [cancel : (-> bool)]) : Reader
     (Reader
       (unsafe
-        (acquire-child parent name budget false false cancel)))))
+        (acquire-child
+          parent
+          name
+          budget
+          false
+          false
+          (bit-or fs.fs-windows-synchronize (cast 0x81 : u32))
+          cancel)))))
 
 ;: Return acquisition and close results for a retained reader.
 (define (reader-status [reader : (& Reader)]) : Status
@@ -974,6 +1057,350 @@
     (unsafe
       (dispose-child! dir.state cancel))))
 
+;: Acquire mutation rights on the retained exclusive claim. An empty NT name
+;: reopens the object identified by the root handle without resolving a path.
+(cfg
+  windows
+  (unsafe
+    (define (open-owned-mutation [dir : (& Directory)] [access : u32]) : Directory
+      (unsafe
+        (let
+          [handle : i64 (deref dir.state).handle]
+          (when (= handle -1) (return (Directory (new-state -1 Closed))))
+          (unless
+            (deref dir.state).owned-child
+            (return (Directory (new-state -1 Unsupported))))
+          (let
+            [result : fs.FsWindowsNtCreateResult
+              (fs.windows-nt-create-file-relative
+                handle
+                (int->ptr (cast 0 : u64) : (MutPtr u16))
+                (cast 0 : u16)
+                access
+                child-share
+                fs.fs-windows-file-open
+                (bit-or
+                  fs.fs-windows-file-synchronous-io-nonalert
+                  fs.fs-windows-file-directory-file))]
+            (match result
+              [(OkWindowsNtCreate child)
+                (let
+                  [state : (MutPtr HandleState) (new-state child Ok)]
+                  (set! (deref state).owned-child true)
+                  (Directory state))]
+              [_ (Directory (new-state -1 (relative-open-error result)))])))))))
+
+;: Publish the retained exclusive claim after the external producer exits.
+(cfg
+  windows
+  (define (publish-owned-directory!
+    [dir : (& Directory)]
+    [destination : (& Directory)]
+    [target : (& str)]
+    [cancel : (-> bool)]) : (Tuple Publication Outcome)
+    (when (cancel) (return (tuple (Publication Cancelled NotAttempted) Closed)))
+    (with
+      ([entry
+          (unsafe
+            (open-owned-mutation dir directory-mutation-access))
+          drop-directory])
+      (let
+        [status : Status (directory-status (& entry))]
+        (unless
+          (ok-outcome? status.operation)
+          (return
+            (tuple (Publication status.operation NotAttempted) status.close)))
+        (let
+          [published : Publication
+            (rename-directory!
+              (&mut entry)
+              destination
+              target
+              255
+              NoReplace
+              Visible
+              cancel)]
+          (tuple published (close-directory! (&mut entry))))))))
+
+;: Open one existing entry for an explicit name mutation. Holding DELETE
+;: without sharing it pins the name while this handle is being used. The
+;: relative opener opens the final reparse entry itself.
+(cfg
+  windows
+  (unsafe
+    (define (open-mutation-entry
+      [parent : (& Directory)]
+      [name : (MutPtr u16)]
+      [length : u16]
+      [access : u32]) : Directory
+      (unsafe
+        (let
+          [handle : i64 (deref parent.state).handle]
+          (when (= handle -1) (return (Directory (new-state -1 Closed))))
+          (let
+            [result : fs.FsWindowsNtCreateResult
+              (fs.windows-nt-create-file-relative
+                handle
+                name
+                length
+                access
+                (cast 3 : u32)
+                fs.fs-windows-file-open
+                fs.fs-windows-file-synchronous-io-nonalert)]
+            (match result
+              [(OkWindowsNtCreate child)
+                (let
+                  [state : (MutPtr HandleState) (new-state child Ok)]
+                  (set! (deref state).owned-child true)
+                  (Directory state))]
+              [_ (Directory (new-state -1 (relative-open-error result)))])))))))
+
+;: Quarantine the entry at this name via an exact handle. The caller must
+;: serialize admission and quarantine within its cache namespace.
+(cfg
+  windows
+  (define (rename-entry-no-replace
+    [parent : (& Directory)]
+    [name : (& str)]
+    [destination : (& Directory)]
+    [target : (& str)]) : (Tuple Publication Outcome)
+    (match (wide-name name true 255)
+      [(Rejected reason) (tuple (Publication reason NotAttempted) Closed)]
+      [(Encoded units)
+        (with
+          ([entry
+              (unsafe
+                (open-mutation-entry
+                  parent
+                  (__tl_array-data units)
+                  (cast (* 2 (array-length units)) : u16)
+                  directory-mutation-access))
+              drop-directory])
+          (let
+            [status : Status (directory-status (& entry))]
+            (unless
+              (ok-outcome? status.operation)
+              (return
+                (tuple (Publication status.operation NotAttempted) status.close)))
+            (let
+              [renamed : Publication
+                (rename-directory!
+                  (&mut entry)
+                  destination
+                  target
+                  255
+                  NoReplace
+                  Visible
+                  never-cancel)]
+              (tuple renamed (close-directory! (&mut entry))))))])))
+
+(cfg
+  windows
+  (unsafe
+    (define (remove-open-entry! [entry : (&mut Directory)]) : Status
+      (unsafe
+        (let
+          [state : (MutPtr HandleState) entry.state]
+          [flags : u32 (cast 0x13 : u32)]
+          [operation : Outcome
+            (if (=
+              (fs.fs-win-set-file-information
+                (deref state).handle
+                (cast 21 : i32)
+                (ptr-cast (ptr-addr-of flags) : (Ptr u8))
+                (cast 4 : u32))
+              0)
+              (win32-outcome (io.io-win-get-last-error) IoFailure)
+              Ok)]
+          (Status operation (close-directory! entry)))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (remove-tree-entry!
+      [parent : (& Directory)]
+      [name : (MutPtr u16)]
+      [length : u16]
+      [depth : i64]
+      [budget : (&mut i64)]) : Status
+      (with
+        ([entry
+            (unsafe
+              (open-mutation-entry parent name length directory-tree-access))
+            drop-directory])
+        (let
+          [opened : Status (directory-status (& entry))]
+          (unless (ok-outcome? opened.operation) (return opened))
+          (unsafe
+            (let
+              [handle : i64 (deref entry.state).handle]
+              [info : AttributeTag (AttributeTag (cast 0 : u32) (cast 0 : u32))]
+              (when
+                (=
+                  (query-tag
+                    handle
+                    (cast 9 : i32)
+                    (ptr-cast (ptr-addr-of info) : (MutPtr u8))
+                    (cast 8 : u32))
+                  0)
+                (let
+                  [result : Outcome
+                    (win32-outcome (io.io-win-get-last-error) IoFailure)]
+                  (return (Status result (close-directory! (&mut entry))))))
+              ;; A reparse point, including a volume mount, is a leaf.
+              (when
+                (=
+                  (bit-and info.attributes (cast 0x410 : u32))
+                  (cast 0x10 : u32))
+                (let
+                  [cleared : Status
+                    (clear-owned-directory (& entry) depth budget)]
+                  (unless
+                    (status-success? cleared)
+                    (let
+                      [closed : Outcome (close-directory! (&mut entry))]
+                      (return
+                        (if (ok-outcome? closed)
+                          cleared
+                          (Status cleared.operation closed)))))))
+              (remove-open-entry! (&mut entry)))))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (clear-owned-directory
+      [dir : (& Directory)]
+      [depth : i64]
+      [budget : (&mut i64)]) : Status
+      (when (<= depth 0) (return (Status LengthMismatch Closed)))
+      (unsafe
+        (let
+          [handle : i64 (deref dir.state).handle]
+          [storage : (__tl_dyn-array u64) (__tl_make-array u64 4096)]
+          [base : (MutPtr u8)
+            (ptr-cast (__tl_array-data storage) : (MutPtr u8))]
+          [class : i32 (cast 15 : i32)]
+          (when (= handle -1) (return (Status Closed Closed)))
+          (while true
+            (when
+              (= (query-tag handle class base (cast 32768 : u32)) 0)
+              (let
+                [error : i32 (io.io-win-get-last-error)]
+                (return
+                  (Status
+                    (if (= error 18)
+                      Ok
+                      (win32-outcome error IoFailure))
+                    Closed))))
+            (let
+              [offset : i64 0]
+              [removed-any : bool false]
+              (while true
+                ;; FILE_FULL_DIR_INFO has a 68-byte fixed header.
+                (when
+                  (> offset (- 32768 68))
+                  (return (Status IoFailure Closed)))
+                (let
+                  [record : (MutPtr u8) (ptr-offset base offset)]
+                  [next : i64
+                    (cast (ptr-read (ptr-cast record : (Ptr u32))) : i64)]
+                  [length : i64
+                    (cast
+                      (ptr-read (ptr-cast (ptr-offset record 60) : (Ptr u32)))
+                      : i64)]
+                  [extent : i64
+                    (if (= next 0)
+                      (- 32768 offset)
+                      next)]
+                  (when
+                    (or
+                      (> (+ offset extent) 32768)
+                      (< length 2)
+                      (> length 510)
+                      (!= (% length 2) 0)
+                      (> (+ 68 length) extent)
+                      (!= (% next 8) 0))
+                    (return (Status IoFailure Closed)))
+                  (let
+                    [name : (MutPtr u16)
+                      (ptr-cast (ptr-offset record 68) : (MutPtr u16))]
+                    (unless
+                      (and
+                        (<= length 4)
+                        (= (ptr-read name) (cast 46 : u16))
+                        (or
+                          (= length 2)
+                          (= (ptr-read (ptr-offset name 1)) (cast 46 : u16))))
+                      (when
+                        (<= (deref budget) 0)
+                        (return (Status LengthMismatch Closed)))
+                      (set! (deref budget) (- (deref budget) 1))
+                      (let
+                        [removed : Status
+                          (with-scratch
+                            (remove-tree-entry!
+                              dir
+                              name
+                              (cast length : u16)
+                              (- depth 1)
+                              budget))]
+                        (unless (status-success? removed) (return removed))
+                        (set! removed-any true))))
+                  (when (= next 0) (break))
+                  (+= offset next)))
+              ;; After deleting a page, restart enumeration so directory
+              ;; cursor changes cannot skip an entry.
+              (set!
+                class
+                (if removed-any
+                  (cast 15 : i32)
+                  (cast 14 : i32)))))
+          (Status IoFailure Closed))))))
+
+;: Supply a cancellation callback for operations that must run to completion.
+(define (never-cancel) : bool
+  false)
+
+;: Report whether the operation returned Ok.
+(define (ok-outcome? [value : Outcome]) : bool
+  (match value
+    [(Ok) true]
+    [_ false]))
+
+;: Accept a successful operation with a successful close or an already closed handle.
+(define (status-success? [status : Status]) : bool
+  (and
+    (ok-outcome? status.operation)
+    (match status.close
+      [(Closed) true]
+      [_ (ok-outcome? status.close)])))
+
+;: Delete a bounded tree through the stage handle and relative child handles.
+(cfg
+  windows
+  (define (remove-owned-tree! [dir : (& Directory)] [depth : i64]) : Status
+    (with
+      ([entry
+          (unsafe
+            (open-owned-mutation dir directory-tree-access))
+          drop-directory])
+      (let
+        [opened : Status (directory-status (& entry))]
+        (unless (ok-outcome? opened.operation) (return opened))
+        (let
+          [budget : i64 262144]
+          [cleared : Status
+            (unsafe
+              (clear-owned-directory (& entry) depth (&mut budget)))]
+          (if (status-success? cleared)
+            (unsafe
+              (remove-open-entry! (&mut entry)))
+            (let
+              [closed : Outcome (close-directory! (&mut entry))]
+              (if (ok-outcome? closed)
+                cleared
+                (Status cleared.operation closed)))))))))
+
 (cfg test (import stdlib.test))
 
 (test
@@ -1048,7 +1475,19 @@
   (test.assert-i64-eq
     (cast directory-access : i64)
     0x1000a0
-    "synchronous directory with traverse"))
+    "synchronous directory with traverse")
+  (test.assert-i64-eq
+    (cast directory-mutation-access : i64)
+    0x1100a0
+    "directory mutation adds DELETE")
+  (test.assert-i64-eq
+    (cast directory-tree-access : i64)
+    0x1100a1
+    "tree walk adds FILE_LIST_DIRECTORY")
+  (test.assert-i64-eq
+    (cast child-share : i64)
+    7
+    "child claim shares read, write and delete"))
 
 (test
   windows-native-create-status

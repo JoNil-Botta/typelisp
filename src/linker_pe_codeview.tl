@@ -14,6 +14,8 @@
 (import (vector.vector String core) as paths)
 (import (vector.vector Contribution core) as contributions)
 (import (vector.vector Line core) as lines)
+(cfg test (import stdlib.string))
+(cfg test (import stdlib.test))
 
 (defstruct Contribution
   (origin input.ObjectOrigin)
@@ -163,12 +165,13 @@
         (unless
           (= (le.read-u32 raw (+ at 4)) 0)
           (return (Err (error-at c (+ at 4) "expected C13 checksum kind none"))))
+        ;; A name may be empty: the compiler emits `.cv_file N ""` for code
+        ;; with no source path. The table's leading NUL is the empty name at
+        ;; offset 0.
         (unless
           (and
-            (> offset 0)
             (< start t.strings-end)
-            (= (le.byte-le-at raw (- start 1)) 0)
-            (!= (le.byte-le-at raw start) 0))
+            (or (= offset 0) (= (le.byte-le-at raw (- start 1)) 0)))
           (return (Err (error-at c at "invalid C13 filename offset"))))
         (if (> (array-ref first offset) 0)
           (set!
@@ -512,3 +515,57 @@
                     p
                     (&mut out)))))))))
     (Ok out)))
+
+;; A C13 table as the compiler writes it for files "a.tl" and "", plus a third
+;; entry naming the table's leading empty string. `second` replaces the
+;; offset of the compiler's empty name.
+(cfg
+  test
+  (define (filename-fixture [second : i64]) : (__tl_dyn-array u8)
+    (let
+      [out (buf.byte-buf-builder-new)]
+      (le.push-u32! (&mut out) 4)
+      (le.push-u32! (&mut out) 0xf3)
+      (le.push-u32! (&mut out) 8)
+      ;; "\0a.tl\0" then the empty name's NUL at offset 6, then padding.
+      (le.push-u32! (&mut out) 0x742e6100)
+      (le.push-u32! (&mut out) 0x6c)
+      (le.push-u32! (&mut out) 0xf4)
+      (le.push-u32! (&mut out) 24)
+      (for [offset (iterator.range 0 3)]
+        (le.push-u32!
+          (&mut out)
+          (cond [(= offset 0) 1] [(= offset 1) second] [else 0]))
+        (le.push-u32! (&mut out) 0))
+      (buf.byte-buf-builder-to-array (& out)))))
+
+(cfg
+  test
+  (define (filename-entries [second : i64]) : ResultFiles
+    (let
+      [object (resolve.Object (input.primary) 1 (filename-fixture second))]
+      [c (Container (& object) 1 0 (array-length object.raw) 0 -1)]
+      (match (tables (& c))
+        [(Ok t) (file-entries! (& c) (& t))]
+        [(Err message) (Err message)]))))
+
+(test
+  empty-c13-filenames
+  (match (filename-entries 6)
+    [(Ok files)
+      (test.assert-i64-eq (array-length files) 3 "checksum entries")
+      (test.assert-i64-eq (array-ref files 0).size 4 "named file")
+      (test.assert-i64-eq (array-ref files 1).size 0 "compiler empty name")
+      (test.assert-i64-eq (array-ref files 2).size 0 "leading empty name")]
+    [(Err message) (test.assert-true false message)])
+  ;; Offset 2 starts inside "a.tl"; offset 8 is past the table.
+  (for [bad (iterator.range 0 2)]
+    (match (filename-entries
+      (if (= bad 0)
+        2
+        8))
+      [(Ok _) (test.assert-true false "C13 filename offset accepted")]
+      [(Err message)
+        (test.assert-true
+          (string.contains (& message) "invalid C13 filename offset")
+          message)])))

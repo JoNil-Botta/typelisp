@@ -113,13 +113,19 @@
                 (msf.capacity "PDB name table work exceeds the input ceiling"))))
           (set! slot (% (+ slot 1) capacity))
           (set! key (array-ref names.buckets slot)))
-        (if (> key 0)
-          (set! (array-ref names.offsets i) (array-ref names.offsets (- key 1)))
-          (begin
+        (cond
+          ;; The table's leading NUL is the empty name, outside the hash.
+          [(= (string.string-length name) 0)
+            (set! (array-ref names.offsets i) 0)]
+          [(> key 0)
+            (set!
+              (array-ref names.offsets i)
+              (array-ref names.offsets (- key 1)))]
+          [else
             (set! (array-ref names.buckets slot) (+ i 1))
             (set! (array-ref names.offsets i) names.strings.len)
             (+= names.count 1)
-            (cstring! (&mut names.strings) name)))))
+            (cstring! (&mut names.strings) name)])))
     (Ok names)))
 
 (define (names-stream [names : (& Names)]) : msf.Stream

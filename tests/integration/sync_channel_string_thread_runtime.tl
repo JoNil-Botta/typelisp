@@ -88,7 +88,7 @@
             sum
             -1)))]))
 
-(define (sync-string-integration-join-code [result : ThreadJoinResult]) : i64
+(define (sync-string-integration-join-code [result : thread.ThreadJoinResult]) : i64
   (match result
     [(ThreadJoinOk code) code]
     [(ThreadJoinErr _) -1]))

@@ -13,20 +13,22 @@
     [(thread-i64.I64JoinOk value) value]
     [(thread-i64.I64JoinErr _) failure]))
 
-(define (safe-threading-join-box-value [worker : ThreadBoxI64] [failure : i64]) : i64
+(define (safe-threading-join-box-value
+  [worker : thread.ThreadBoxI64]
+  [failure : i64]) : i64
   (match (thread.join-box-i64 worker)
     [(ThreadBoxI64JoinOk cell) (__tl-box-place cell)]
     [(ThreadBoxI64JoinErr _) failure]))
 
-(define (safe-threading-join-string-ok? [worker : ThreadString]) : bool
+(define (safe-threading-join-string-ok? [worker : thread.ThreadString]) : bool
   (match (thread.join-string worker)
     [(ThreadStringJoinOk text) (string.eq text "safe-thread")]
     [(ThreadStringJoinErr _) false]))
 
 (define (safe-threading-finish
   [number : thread-i64.Handle]
-  [cell : ThreadBoxI64]
-  [text : ThreadString]) : i64
+  [cell : thread.ThreadBoxI64]
+  [text : thread.ThreadString]) : i64
   (let
     [number-value : i64 (safe-threading-join-i64 number -1)]
     [cell-value : i64 (safe-threading-join-box-value cell -2)]

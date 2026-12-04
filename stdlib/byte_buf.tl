@@ -165,7 +165,8 @@
 
 ;: Convert a borrowed `str` view into an immutable borrowed byte view.
 (define (str-as-bytes [text : (& source str)]) : (& source bytes)
-  (__tl_bytes-view text 0 (string-length text)))
+  (unsafe
+    (tl_bytes_view_from_str_parts (string-data text) (string-length text) text)))
 
 ;: Borrow a checked immutable sub-slice without copying.
 (define (bytes-slice-view [view : (& source bytes)] [start : i64] [count : i64]) : (&

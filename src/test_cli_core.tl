@@ -4184,35 +4184,65 @@
     (<= size (- limits.bytes used))))
 
 (define (tltest-stage-remove-file [path : (& str)]) : bool
-  (match (fs.try-remove-file-if-exists path)
-    [(OkIoUnit) true]
-    [(ErrIoUnit error)
-      (io.print-error
-        (str_cat.str-cat
-          "test: cleanup failed: "
-          (string.copy path)
-          ": "
-          (io.error-message error)
-          "\n"))
-      false]))
+  (let
+    [attempt : i64 0]
+    [removed? : bool false]
+    (while (and (not removed?) (< attempt 5))
+      (match (fs.try-remove-file-if-exists path)
+        [(OkIoUnit) (set! removed? true)]
+        [(ErrIoUnit error)
+          (+= attempt 1)
+          (if (< attempt 5)
+            (begin
+              (time.sleep-ms 15)
+              unit)
+            (io.print-error
+              (str_cat.str-cat
+                "test: cleanup failed: "
+                (string.copy path)
+                ": "
+                (io.error-message error)
+                "\n")))]))
+    removed?))
+
+(define (tltest-stage-remove-dir [path : (& str)]) : bool
+  (let
+    [attempt : i64 0]
+    [removed? : bool false]
+    (while (and (not removed?) (< attempt 5))
+      (match (fs.try-remove-dir-if-exists path)
+        [(OkIoUnit) (set! removed? true)]
+        [(ErrIoUnit error)
+          (+= attempt 1)
+          (if (< attempt 5)
+            (begin
+              (time.sleep-ms 15)
+              unit)
+            (io.print-error
+              (str_cat.str-cat
+                "test: cleanup failed: "
+                (string.copy path)
+                ": "
+                (io.error-message error)
+                "\n")))]))
+    removed?))
 
 (define (tltest-stage-clean-files
   [files : (& build_run_core.SourceToolTempFiles)]) : bool
   (let
-    [asm-removed? : bool (tltest-stage-remove-file (& files.asm))]
-    [obj-removed? : bool (tltest-stage-remove-file (& files.obj))]
-    [bin-removed? : bool (tltest-stage-remove-file (& files.bin))]
-    (match (fs.try-remove-dir-if-exists (& files.dir))
-      [(OkIoUnit) (and asm-removed? obj-removed? bin-removed?)]
-      [(ErrIoUnit error)
-        (io.print-error
-          (str_cat.str-cat
-            "test: cleanup failed: "
-            (string.copy (& files.dir))
-            ": "
-            (io.error-message error)
-            "\n"))
-        false])))
+    [clean? : bool (tltest-stage-remove-file (& files.asm))]
+    (unless (tltest-stage-remove-file (& files.obj)) (set! clean? false))
+    (unless (tltest-stage-remove-file (& files.bin)) (set! clean? false))
+    ;; Remove linker/debug sidecars (e.g. Windows .pdb/.ilk) inside the owned temp dir.
+    (match (fs.try-read-dir (& files.dir))
+      [(OkIoStringVector entries)
+        (for [index (iterator.range 0 (fs.string-vector-len (& entries)))]
+          (let
+            [name : String (fs.string-vector-get (& entries) index "")]
+            [full : String (fs.path-join (& files.dir) (& name))]
+            (unless (tltest-stage-remove-file (& full)) (set! clean? false))))]
+      [(ErrIoStringVector _) unit])
+    (and (tltest-stage-remove-dir (& files.dir)) clean?)))
 
 (define (tltest-stage-clean! [stage : (& stage TlTestStaging)]) : bool
   (let

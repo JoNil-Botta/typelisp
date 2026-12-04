@@ -629,14 +629,17 @@
         count))
     out))
 
-;; Copy a whole-file read once into the text an archive reader borrows.
-(define (file-text [contents : (& byte_buf.ByteBuf)]) : String
-  (if (= contents.len 0)
-    ""
-    (unsafe
-      (string-from-bytes
-        (ptr-cast (__tl_array-data contents.slots) : (Ptr u8))
-        contents.len))))
+;; View a whole-file read as text without copying it. The String aliases
+;; `contents.slots`, so the caller must keep `contents` alive and unchanged
+;; for as long as the String is used.
+(unsafe
+  (define (file-text [contents : (& byte_buf.ByteBuf)]) : String
+    (if (= contents.len 0)
+      ""
+      (unsafe
+        (string-from-bytes
+          (ptr-cast (__tl_array-data contents.slots) : (Ptr u8))
+          contents.len)))))
 
 ;; The parsed object lives in a scratch arena that ends here: the graph keeps
 ;; only what `consume!` copies out of it.

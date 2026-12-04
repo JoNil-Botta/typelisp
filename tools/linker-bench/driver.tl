@@ -437,7 +437,12 @@
                 [(bytes-is-archive? (byte_buf.as-bytes (& contents)))
                   (record-input! (&mut events) i true)
                   (let
-                    [text (in-arena scratch (input.file-text (& contents)))]
+                    ;; `text` aliases `contents`; both die with `scratch`.
+                    [text
+                      (in-arena
+                        scratch
+                        (unsafe
+                          (input.file-text (& contents))))]
                     (try
                       (input.extract!
                         (&mut g)
@@ -524,7 +529,7 @@
           (with
             ([scratch (arena.make) arena.destroy-safe!])
             (match (in-arena scratch (io.try-read-file path))
-              [(ErrIoBytes e) (return (Err (input.read-failure path)))]
+              [(ErrIoBytes _) (return (Err (input.read-failure path)))]
               [(OkIoBytes contents)
                 (let
                   [t1 : i64 (profile.now-ticks)]
@@ -536,7 +541,11 @@
                         [t2 : i64 (profile.now-ticks)]
                         (let
                           [text
-                            (in-arena scratch (input.file-text (& contents)))]
+                            ;; `text` aliases `contents`; both die with `scratch`.
+                            (in-arena
+                              scratch
+                              (unsafe
+                                (input.file-text (& contents))))]
                           (try
                             (input.extract!
                               (&mut g)

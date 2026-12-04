@@ -164,10 +164,15 @@
     (with
       ([scratch (arena.make) arena.destroy-safe!])
       (match (in-arena scratch (io.try-read-file archive))
-        [(ErrIoBytes e) (Err (input.read-failure archive))]
+        [(ErrIoBytes _) (Err (input.read-failure archive))]
         [(OkIoBytes contents)
           (let
-            [text (in-arena scratch (input.file-text (& contents)))]
+            ;; `text` aliases `contents`; both die with `scratch`.
+            [text
+              (in-arena
+                scratch
+                (unsafe
+                  (input.file-text (& contents))))]
             (input.extract! g (&mut groups) archive (& text) strip-debug))]))))
 
 (define (closed-profile [dwarf? : bool]) : native.NativeToolchainProfile

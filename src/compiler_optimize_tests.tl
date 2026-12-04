@@ -44993,6 +44993,240 @@ exit:
     42
     "invariant-offset Gep splitting hoists one derived base per (base, type), gates on all-uses and register pressure, synthesizes a missing preheader, and is idempotent"))
 
+;; --- invariant-offset Gep splitting: constant-offset neighbours --------------
+;; `a[start + i - 1]`, `a[start + i]`, `a[start + i + 1]` in one counted loop:
+;; the neighbour indices are constant offsets `X = A -/+ 1` of the split Add
+;; `A = start + i`. The variant selector:
+;;   0  every use of both neighbours is a Gep on the same base: all three
+;;      accesses adopt one derived base, and each neighbour's Gep indexes a
+;;      fresh `i -/+ 1` emitted next to it (the neighbour itself is unchanged
+;;      and left for DCE)
+;;   1  the `+ 1` neighbour is also STORED (a non-Gep use): rewriting it would
+;;      change the stored value, so it stays; the Add then keeps a non-address
+;;      use and the base's other accesses stay too
+;;   2  the `+ 1` neighbour also indexes a base the loop defines, which no plan
+;;      can claim: that neighbour and both of its Geps stay as they are, while
+;;      the `- 1` neighbour and the plain access still split
+;;   3  the `+ 1` neighbour feeds a DEAD Gep and a live store: the census
+;;      discounts the dead use, so a dead Gep can stand in for the store and
+;;      the neighbour is admitted; its Gep moves, but the store must still
+;;      write `start + i + 1`
+(define (opt-gep-offset-nb-test-blocks [variant : i64]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:\njump loop\n"
+      "loop:\n%10 = phi [0, entry], [%15, body] : i64\n%11 = lt %10, %2 : bool\nbranch %11, body, exit\n"
+      "body:\n%12 = add %3, %10 : i64\n%13 = gep %0, %12 : i64\n%14 = load %13 : i64\n"
+      "%16 = sub %12, 1 : i64\n%17 = gep %0, %16 : i64\n%18 = load %17 : i64\n"
+      "%19 = add %12, 1 : i64\n"
+      (cond
+        [(= variant 2)
+          "%20 = gep %1, %19 : i64\n%21 = load %20 : i64\n%22 = mul %1, %10 : i64\n%23 = gep %22, %19 : i64\n%24 = load %23 : i64\n"]
+        [(= variant 3) "%20 = gep %0, %19 : i64\n"]
+        [else "%20 = gep %0, %19 : i64\n%21 = load %20 : i64\n"])
+      (if (or (= variant 1) (= variant 3))
+        "store_ptr %13, %19 : i64\n"
+        "")
+      "%15 = add %10, 1 : i64\njump loop\n"
+      "exit:\nreturn 0")))
+
+(define (opt-gep-offset-nb-test-run [variant : i64]) : ir.CompilerIrFunction
+  (opt-gep-offset-function
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (Function
+      (opt-test-symbol "gep_offset_neighbour")
+      (opt-gep-offset-test-params)
+      (I64)
+      25
+      (opt-gep-offset-nb-test-blocks variant)
+      Ordinary
+      false)))
+
+;; The body holds an instruction equal to `expected`.
+(define (opt-gep-offset-nb-test-has?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [expected : String]) : bool
+  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "body"))
+    [(No) false]
+    [(Some block)
+      (match block
+        [(Block _ instrs)
+          (let
+            [want : ir.CompilerIrInstr (irt.instr expected)]
+            (for [index
+              (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+              (when
+                (opt.opt-instr-eq
+                  (ast.ast-node-pool-reader-type-segment-bases)
+                  (ir.compiler-ir-instr-seq-borrow instrs index)
+                  (& want))
+                (return true)))
+            false)])]))
+
+;; The body instruction defining `dst` equals `expected`.
+(define (opt-gep-offset-nb-test-def-is?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [dst : i64]
+  [expected : String]) : bool
+  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "body"))
+    [(No) false]
+    [(Some block)
+      (match block
+        [(Block _ instrs)
+          (let
+            [want : ir.CompilerIrInstr (irt.instr expected)]
+            (for [index
+              (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+              (let
+                [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+                (match (opt.opt-instr-def-var instr)
+                  [(Some d)
+                    (when
+                      (= d dst)
+                      (return
+                        (opt.opt-instr-eq
+                          (ast.ast-node-pool-reader-type-segment-bases)
+                          instr
+                          (& want))))]
+                  [(None) unit])))
+            false)])]))
+
+(define (opt-gep-offset-nb-test-unchanged? [variant : i64]) : bool
+  (let
+    [func (opt-gep-offset-nb-test-run variant)]
+    [a (opt.opt-function-blocks func)]
+    [b (opt-gep-offset-nb-test-blocks variant)]
+    (opt.opt-block-list-eq (ast.ast-node-pool-reader-type-segment-bases) a b)))
+
+(define (compiler-optimize-gep-offset-neighbour-self-test) : i64
+  (let
+    [split : ir.CompilerIrFunction (opt-gep-offset-nb-test-run 0)]
+    [split-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks split)]
+    [kept : ir.CompilerIrFunction (opt-gep-offset-nb-test-run 2)]
+    [kept-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks kept)]
+    [stored : ir.CompilerIrFunction (opt-gep-offset-nb-test-run 3)]
+    [stored-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks stored)]
+    (cond
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& split))))) 1]
+      ;; one derived base for the one (base, addend) family
+      [(not
+          (=
+            (opt-gep-offset-test-geps-in
+              split-blocks
+              (ir.compiler-ir-label "entry"))
+            1))
+        2]
+      ;; the derived base %25 and the two fresh offsets %26 / %27
+      [(not (= (opt.opt-function-frame split) 28)) 3]
+      ;; the neighbours keep their definitions; fresh offsets of the counter
+      ;; follow them, and all three Geps use the derived base
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            26
+            "%26 = sub %10, 1 : i64"))
+        4]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            27
+            "%27 = add %10, 1 : i64"))
+        5]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            13
+            "%13 = gep %25, %10 : i64"))
+        6]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            17
+            "%17 = gep %25, %26 : i64"))
+        7]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            20
+            "%20 = gep %25, %27 : i64"))
+        8]
+      ;; a stored neighbour is not an address: nothing moves
+      [(not (opt-gep-offset-nb-test-unchanged? 1)) 9]
+      ;; a neighbour with a Gep no plan can claim keeps its definition and
+      ;; both Geps; its sibling still splits
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& kept))))) 10]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& kept-blocks)
+            19
+            "%19 = add %12, 1 : i64"))
+        11]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& kept-blocks)
+            20
+            "%20 = gep %1, %19 : i64"))
+        12]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& kept-blocks)
+            23
+            "%23 = gep %22, %19 : i64"))
+        13]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& kept-blocks)
+            26
+            "%26 = sub %10, 1 : i64"))
+        14]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& kept-blocks)
+            17
+            "%17 = gep %25, %26 : i64"))
+        15]
+      ;; the neighbours themselves are untouched
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            16
+            "%16 = sub %12, 1 : i64"))
+        16]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            19
+            "%19 = add %12, 1 : i64"))
+        17]
+      ;; a dead Gep standing in for a live store: the Gep moves, the store
+      ;; still writes the unchanged `start + i + 1`
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& stored))))) 18]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& stored-blocks)
+            19
+            "%19 = add %12, 1 : i64"))
+        19]
+      [(not
+          (opt-gep-offset-nb-test-has?
+            (& stored-blocks)
+            "store_ptr %13, %19 : i64"))
+        20]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& stored-blocks)
+            20
+            "%20 = gep %25, %27 : i64"))
+        21]
+      [else 42])))
+
+(test
+  gep-offset-constant-offset-neighbours
+  (test.assert-i64-eq
+    (compiler-optimize-gep-offset-neighbour-self-test)
+    42
+    "constant-offset neighbours of a split Add join its derived base only when every use is a Gep this plan claims"))
+
 ;; --- invariant-offset Gep splitting: the nested / unrolled shapes ------------
 ;; `liveness_storage/recompute!`'s inner scan, which is how every 2-D walk in
 ;; the corpus indexes: an OUTER loop derives the row base in its landing block
@@ -85264,6 +85498,10 @@ done:
     (compiler-optimize-gep-offset-nested-self-test)
     42
     "compiler-optimize-gep-offset-nested-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-gep-offset-neighbour-self-test)
+    42
+    "compiler-optimize-gep-offset-neighbour-self-test")
   (test.assert-i64-eq
     (compiler-optimize-gep-offset-starved-self-test)
     42

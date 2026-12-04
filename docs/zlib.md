@@ -82,7 +82,9 @@ Both wrappers loop over the incremental engine. They grow output exactly as `def
 - Callers holding several candidates can compare `adler32.checksum` with the identifier first.
 - No dictionary is ever found through I/O or global state.
 
-Output is tentative until `Done`. A checksum or length failure never reports `Done` or one-shot success. A caller that streamed output earlier must discard or roll it back. Repeated terminal calls return their terminal status with zero counts. No next-member decoding occurs: call `decoder-new` again on the unconsumed suffix.
+Output is tentative until `Done`. A checksum or length failure never reports `Done` or one-shot success. A caller that streamed output earlier must discard or roll it back. Repeated terminal calls return their terminal status with zero counts. No next-member decoding occurs: call `decoder-new` again on the unconsumed suffix, or reuse the decoder.
+
+`decoder-reset! (&mut decoder) (& limits) (& policy)` prepares a `Done` decoder for the next member and returns `ZlibResetOk` or `ZlibResetErr error`. Validation, the initial work charge and every later outcome match `decoder-new` with the same limits and policy. Framing, the Adler-32 checksum and history start afresh, and the raw decoder's history allocation is reused, so `limits.window-bytes` must equal the current window (`InvalidLimits` otherwise). A reader of many members therefore allocates one history in total. An unfinished or failed decoder is rejected with `InvalidState`. Every rejection leaves the decoder unchanged.
 
 `input-total`, `output-total` and `work-total` report the cumulative member counts.
 

@@ -20,6 +20,7 @@
 (import compiler_semantic_lint_facts as facts)
 (import lint_core)
 (import cli_option_core as cli)
+(import lint_policy_core as lint_policy)
 (import lint_result_core as lint_result)
 (import lint_baseline_core as baseline)
 (import lint_baseline_identity as identity)
@@ -513,7 +514,7 @@
 (define (collect!
   [address : i64]
   [file : (& File)]
-  [item : (&mut lint_result.LintResultFinding)]) : unit
+  [item : (& lint_policy.LintPolicyResolvedFinding)]) : unit
   (let
     [run
       (unsafe
@@ -521,12 +522,12 @@
     [state
       (unsafe
         (ptr-read (ptr-cast run : (Ptr Run))))]
-    [slot (finding-site (& item.resolved.finding))]
+    [slot (finding-site (& item.finding))]
     [rank (lint_result.lint-result-level-rank item)]
     [position
       (+
-        (* (cast item.resolved.finding.span.start-line : i64) 2147483648)
-        (cast item.resolved.finding.span.start-col : i64))]
+        (* (cast item.finding.span.start-line : i64) 2147483648)
+        (cast item.finding.span.start-col : i64))]
     [candidate
       (match (hints.get-borrowed (& file.sites) (& slot))
         [(LookupFound value) value]
@@ -538,19 +539,10 @@
             ""
             candidate)]
         [_ candidate])]
-    (if (string.eq (& key) "")
-      (begin
-        (cli.cli-tool-write-report
-          (cat.str-cat
-            "ambiguous-or-unbaselineable "
-            (string.copy (& slot))
-            "\n"))
-        (set!
-          item.baseline
-          (lint_result.LintResultBaseline.Unbaselineable slot)))
-      (set!
-        item.baseline
-        (lint_result.LintResultBaseline.Identity (string.copy (& key)))))
+    (when
+      (string.eq (& key) "")
+      (cli.cli-tool-write-report
+        (cat.str-cat "ambiguous-or-unbaselineable " slot "\n")))
     (unsafe
       (in-arena
         (arena.from-raw-handle state.owner)
@@ -713,13 +705,13 @@
     (unsafe
       (set! (deref ptr).semantic state.semantic))))
 
-;: Attach the canonical baseline identity to every enabled finding of one
-;: composed file result and record it in the run census. Site witnesses span
-;: the whole file, so every site is noted before any identity is chosen.
+;: Record every enabled finding of one composed file result in the run census
+;: under its canonical baseline identity. Site witnesses span the whole file,
+;: so every site is noted before any identity is chosen.
 (define (attach!
   [address : i64]
   [file : (&mut File)]
-  [items : (&mut lint_result.LintResult)]) : unit
+  [items : (& lint_result.LintResult)]) : unit
   (when
     (> items.len baseline.max-rows)
     (let
@@ -730,6 +722,6 @@
         (set! (deref run).current.overflow true)))
     (return unit))
   (for [i (iterator.range 0 items.len)]
-    (note-site! file (& (array-ref items.items i).resolved.finding)))
+    (note-site! file (& (array-ref items.items i).finding)))
   (for [i (iterator.range 0 items.len)]
-    (collect! address file (&mut (array-ref items.items i)))))
+    (collect! address file (& (array-ref items.items i)))))

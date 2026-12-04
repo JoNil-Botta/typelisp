@@ -71,18 +71,11 @@
   [rank : i64]
   [origin : (& str)]) : bool
   (and
-    (string.eq
-      (& (array-ref result.items index).resolved.finding.rule-id)
-      rule-id)
+    (string.eq (& (array-ref result.items index).finding.rule-id) rule-id)
     (=
       (lint_result.lint-result-level-rank (& (array-ref result.items index)))
       rank)
-    (string.eq
-      (& (array-ref result.items index).resolved.decision.origin.source)
-      origin)
-    (match (& (array-ref result.items index).baseline)
-      [(Untracked) true]
-      [_ false])))
+    (string.eq (& (array-ref result.items index).decision.origin.source) origin)))
 
 (define (lint-result-test-compose) : unit
   (let

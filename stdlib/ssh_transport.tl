@@ -535,6 +535,33 @@
 (define (session-id [t : (& Transport)]) : (& secret.SecretFixed)
   (& t.session))
 
+;: The caller's buffer with SSH string(session ID) appended, or the buffer
+;: unchanged before the first exchange or when the owner cannot be read.
+(defenum SessionString
+  (SessionAppended buf.ByteBuf)
+  (NoSessionId buf.ByteBuf))
+
+;: Append SSH string(session ID) to out, reading the owner once, for the
+;: userauth signing preimage. Size out's capacity to avoid a reallocation copy.
+(define (append-session-id-string [t : (& Transport)] [out : buf.ByteBuf]) : SessionString
+  (unless t.has-session (return (NoSessionId out)))
+  (let
+    [n (secret.fixed-length (& t.session))]
+    (match (unsafe
+      (secret.fixed-read-pointer (& t.session) 0 n))
+      [(SecretReadErr _) (NoSessionId out)]
+      [(SecretReadOk data)
+        (let
+          [result (wire.push-uint32 out n)]
+          (for [i (iterator.range 0 n)]
+            (set!
+              result
+              (buf.push
+                result
+                (unsafe
+                  (ptr-read (ptr-offset data i))))))
+          (SessionAppended result))])))
+
 ;: The trusted host key blob of the latest exchange.
 (define (host-blob [t : (& Transport)]) : (& bytes)
   (buf.as-bytes (& t.host-blob)))

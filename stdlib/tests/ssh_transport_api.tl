@@ -167,7 +167,7 @@
 
 (define (hash-hex [gen : i64]) : String
   (if (= gen 0)
-    "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
     "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"))
 
 (define (stub-init) : buf.ByteBuf
@@ -905,6 +905,32 @@
     (tr.close t)
     (close-peer p)))
 
+; string(session ID) is appended only once the first exchange supplied it.
+(define (check-session-string) : unit
+  (reset! 4096 4096)
+  (let
+    [t (open-transport (limits (tr.key-policy 1024 4) 64))]
+    (match (tr.append-session-id-string (& t) (fx.hex "aa"))
+      [(NoSessionId b)
+        (fx.assert-bytes
+          (buf.as-bytes (& b))
+          "aa"
+          "unchanged before the first exchange")]
+      [(SessionAppended _) (test.assert-true false "no session ID yet")])
+    (tr.close t))
+  (reset! 4096 4096)
+  (let
+    [t (establish 64 (tr.key-policy 1024 4))]
+    (match (tr.append-session-id-string (& t) (fx.hex "aa"))
+      [(SessionAppended b)
+        (fx.assert-bytes
+          (buf.as-bytes (& b))
+          "aa 00000020 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+          "string(session ID) appended in order")]
+      [(NoSessionId _)
+        (test.assert-true false "session ID after establishment")])
+    (tr.close t)))
+
 ; Peer DISCONNECT, an unknown message, and cancellation.
 (define (check-control) : unit
   (reset! 4096 4096)
@@ -1146,6 +1172,7 @@
   (check-hard-limit)
   (check-first-unknown)
   (check-pk-ok-context)
+  (check-session-string)
   (check-control)
   (check-session-mismatch)
   (check-streaming)

@@ -57,26 +57,29 @@
 (define (sync-integration-producer [ctx : i64]) : i64
   (match (sync-integration-share-from-ctx ctx)
     [(ShareErr) -1]
-    [(Shared channel)
-      (let
-        [base : i64
-          (sync-integration-read-i64 ctx (channel_i64.raw-field-count))]
-        [count : i64
-          (sync-integration-read-i64 ctx (+ (channel_i64.raw-field-count) 1))]
-        [i : i64 0]
-        [sum : i64 0]
-        [ok : bool true]
-        (while (and ok (< i count))
-          (let
-            [value : i64 (+ base i)]
-            (if (sync-integration-send-ok? (channel_i64.send (& channel) value))
-              (begin
-                (set! sum (+ sum value))
-                (set! i (+ i 1)))
-              (set! ok false))))
-        (if ok
-          sum
-          -1))]))
+    [(Shared channel-owned)
+      (with
+        ([channel channel-owned channel_i64.release])
+        (let
+          [base : i64
+            (sync-integration-read-i64 ctx (channel_i64.raw-field-count))]
+          [count : i64
+            (sync-integration-read-i64 ctx (+ (channel_i64.raw-field-count) 1))]
+          [i : i64 0]
+          [sum : i64 0]
+          [ok : bool true]
+          (while (and ok (< i count))
+            (let
+              [value : i64 (+ base i)]
+              (if (sync-integration-send-ok?
+                (channel_i64.send (& channel) value))
+                (begin
+                  (set! sum (+ sum value))
+                  (set! i (+ i 1)))
+                (set! ok false))))
+          (if ok
+            sum
+            -1)))]))
 
 (define (sync-integration-join-code [result : ThreadJoinResult]) : i64
   (match result
@@ -189,11 +192,16 @@
     (match (unsafe
       (channel_i64.load-raw (& raw) 0))
       [(ShareErr) true]
-      [(Shared _) false])))
+      [(Shared unexpected)
+        (channel_i64.release unexpected)
+        false])))
 
 (define (main) : i64
   (if (sync-integration-zero-snapshot-rejected?)
     (match (channel_i64.create 8)
       [(CreateErr _) 1]
-      [(CreateOk channel) (sync-integration-run (& channel))])
+      [(CreateOk channel-owned)
+        (with
+          ([channel channel-owned channel_i64.release])
+          (sync-integration-run (& channel)))])
     8))

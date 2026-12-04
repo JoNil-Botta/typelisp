@@ -1,0 +1,83 @@
+# Cross-target sysroot selection and package runtime freshness.
+do none
+target -
+opt -
+
+case prebuilt-stdlib-cross-environment
+cwd .
+file main.tl
+(import stdlib.io)
+(define (main) : i64
+  (io.print "from embedded source\n")
+  0)
+end-file
+if-host linux
+sh mkdir -p "{{dir}}/sysroot/lib/x86_64-unknown-linux-gnu"
+sh cp "$(dirname "{{compiler}}")/lib/x86_64-unknown-linux-gnu/stdlib.tli" "{{dir}}/sysroot/lib/x86_64-unknown-linux-gnu/"
+step host-only-env
+exec env TYPELISP_SYSROOT=sysroot TYPELISP_STDLIB_ROOT= "{{compiler}}" build main.tl --target windows-x86_64 -o main.exe --message-format json-telemetry
+exit 0
+stdout contains "cache":"prebuilt-stdlib","path":"main.tl","result":"miss"
+stdout contains "tool":"typelisp-static-pe-v1"
+step explicit-host-only
+exec env TYPELISP_SYSROOT=none "{{compiler}}" build main.tl --target windows-x86_64 --sysroot sysroot -o invalid.exe
+exit nonzero
+stderr contains x86_64-pc-windows-msvc/stdlib.tli
+test ! -e "{{dir}}/invalid.exe"
+sh mkdir -p "{{dir}}/sysroot/lib/x86_64-pc-windows-msvc"
+step incomplete-target-env
+exec env TYPELISP_SYSROOT=sysroot "{{compiler}}" build main.tl --target windows-x86_64 -o invalid.exe
+exit nonzero
+stderr contains x86_64-pc-windows-msvc/stdlib.tli
+sh cp "{{dir}}/sysroot/lib/x86_64-unknown-linux-gnu/stdlib.tli" "{{dir}}/sysroot/lib/x86_64-pc-windows-msvc/"
+step wrong-target-explicit
+exec env TYPELISP_SYSROOT=none "{{compiler}}" build main.tl --target windows-x86_64 --sysroot sysroot -o invalid.exe
+exit nonzero
+stderr contains target
+stderr contains mismatch
+sh printf malformed > "{{dir}}/sysroot/lib/x86_64-pc-windows-msvc/stdlib.tli"
+step corrupt-target-env
+exec env TYPELISP_SYSROOT=sysroot "{{compiler}}" build main.tl --target windows-x86_64 -o invalid.exe
+exit nonzero
+stderr contains x86_64-pc-windows-msvc/stdlib.tli
+step corrupt-target-explicit
+exec env TYPELISP_SYSROOT=none "{{compiler}}" build main.tl --target windows-x86_64 --sysroot sysroot -o invalid.exe
+exit nonzero
+stderr contains x86_64-pc-windows-msvc/stdlib.tli
+test ! -e "{{dir}}/invalid.exe"
+end-if
+
+case prebuilt-stdlib-package-freshness
+cwd .
+file typelisp.pkg
+(package (name "stdlib_witness") (version "0.1.0") (kind "bin") (entry "main.tl"))
+end-file
+file main.tl
+(import stdlib.io)
+(define (main) : i64
+  (io.print "stdlib witness\n")
+  0)
+end-file
+step prebuilt
+exec env TYPELISP_SYSROOT= TYPELISP_STDLIB_ROOT= "{{compiler}}" build --message-format json-telemetry
+stdout contains "cache":"prebuilt-stdlib"
+stdout contains "artifact_kind":"executable"
+stdout contains "state":"rebuilt"
+in file {{dir}}/target/dev/stdlib_witness{{exe}}.runtime-inputs
+contains stdlib-mode 8:prebuilt
+contains stdlib-tli-sha256 64:
+step source
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" build --message-format json-telemetry
+stdout contains "state":"rebuilt"
+in file {{dir}}/target/dev/stdlib_witness{{exe}}.runtime-inputs
+contains stdlib-mode 6:source
+contains stdlib-tli-sha256 4:none
+step source-fresh
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" build --message-format json-telemetry
+stdout contains "state":"fresh"
+stdout not-contains "state":"rebuilt"
+step prebuilt-again
+exec env TYPELISP_SYSROOT= TYPELISP_STDLIB_ROOT= "{{compiler}}" build --message-format json-telemetry
+stdout contains "state":"rebuilt"
+in file {{dir}}/target/dev/stdlib_witness{{exe}}.runtime-inputs
+contains stdlib-mode 8:prebuilt

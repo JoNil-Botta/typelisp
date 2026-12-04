@@ -7655,99 +7655,87 @@
 ;; clone, so the escaped function owns valid type nodes after the rewind.
 ;; Variants without i64 children (nullary, and the String/lifetime-carrying named
 ;; types) have no ty-pool ids, so the builtin clone is correct for them.
-(define (compiler-ir-clone-type
+(define (compiler-ir-clone-type-memo
   [pools : ast.AstNodePoolContext]
+  [memo : (&mut memo ir_i64_i64_map.Map)]
   [ty : ast.AstType]) : ast.AstType
   (match (ast.ast-global-shared-view ty)
     [(Func args ret)
       (Func
-        (box (compiler-ir-clone-type-list pools (& (deref args))))
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) ret))))]
+        (box (compiler-ir-clone-type-list-memo pools memo (& (deref args))))
+        (compiler-ir-clone-type-id pools memo ret))]
     [(Tuple elems)
-      (Tuple (box (compiler-ir-clone-type-list pools (& (deref elems)))))]
-    [(Array elem len)
-      (Array
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem)))
-        len)]
-    [(DynArray elem)
-      (DynArray
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem))))]
-    [(Slice elem)
-      (Slice
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem))))]
-    [(Box elem)
-      (Box
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem))))]
+      (Tuple
+        (box (compiler-ir-clone-type-list-memo pools memo (& (deref elems)))))]
+    [(Array elem len) (Array (compiler-ir-clone-type-id pools memo elem) len)]
+    [(DynArray elem) (DynArray (compiler-ir-clone-type-id pools memo elem))]
+    [(Slice elem) (Slice (compiler-ir-clone-type-id pools memo elem))]
+    [(Box elem) (Box (compiler-ir-clone-type-id pools memo elem))]
     [(Region region inner)
-      (Region
-        region
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) inner))))]
+      (Region region (compiler-ir-clone-type-id pools memo inner))]
     [(Invalidate lifetime inner)
-      (Invalidate
-        lifetime
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) inner))))]
+      (Invalidate lifetime (compiler-ir-clone-type-id pools memo inner))]
     [(Ref region inner)
-      (Ref
-        region
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) inner))))]
+      (Ref region (compiler-ir-clone-type-id pools memo inner))]
     [(MutRef region inner)
-      (MutRef
-        region
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) inner))))]
-    [(Ptr elem)
-      (Ptr
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem))))]
-    [(MutPtr elem)
-      (MutPtr
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem))))]
+      (MutRef region (compiler-ir-clone-type-id pools memo inner))]
+    [(Ptr elem) (Ptr (compiler-ir-clone-type-id pools memo elem))]
+    [(MutPtr elem) (MutPtr (compiler-ir-clone-type-id pools memo elem))]
+    [_ (ast.clone-ast-type (& ty))]))
+
+;; An unallocated memo: most types reach no compound node twice, so the first
+;; insert pays for the table.
+(define (compiler-ir-type-memo-empty) : ir_i64_i64_map.Map
+  (ir_i64_i64_map.Map
+    (__tl_make-array ir_i64_i64_map.GeneratedHashmapSlot 0)
+    0
+    0))
+
+;; Only a node with several children multiplies the paths through a type DAG
+;; (`(Tuple t t)` reaches `t` twice), so memos key just those nodes.
+(define (compiler-ir-type-branches? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Func _ _) (Tuple _)) true]
+    [_ false]))
+
+;; The memo maps each branching source id to its clone, so one clone visits
+;; each distinct branching node once instead of once per path.
+(define (compiler-ir-clone-type-id
+  [pools : ast.AstNodePoolContext]
+  [memo : (&mut memo ir_i64_i64_map.Map)]
+  [id : i64]) : i64
+  (let
+    [source : ast.AstType (ast.ast-node-pool-context-type-get (& pools) id)]
+    (if (not (compiler-ir-type-branches? (& source)))
+      (ast.ast-node-pool-context-type-push
+        pools
+        (compiler-ir-clone-type-memo pools memo source))
+      (match (ir_i64_i64_map.get (& memo) id)
+        [(LookupFound cloned) cloned]
+        [(LookupMissing)
+          (let
+            [cloned : i64
+              (ast.ast-node-pool-context-type-push
+                pools
+                (compiler-ir-clone-type-memo pools memo source))]
+            (ir_i64_i64_map.insert-ref! memo id cloned)
+            cloned)]))))
+
+(define (compiler-ir-clone-type
+  [pools : ast.AstNodePoolContext]
+  [ty : ast.AstType]) : ast.AstType
+  (match (& ty)
+    [(or (Func _ _) (Tuple _) (Array _ _) (DynArray _) (Slice _) (Box _)
+         (Region _ _) (Invalidate _ _) (Ref _ _) (MutRef _ _) (Ptr _)
+         (MutPtr _))
+      (let
+        [memo : ir_i64_i64_map.Map (compiler-ir-type-memo-empty)]
+        (compiler-ir-clone-type-memo pools (&mut memo) ty))]
     [_ (ast.clone-ast-type (& ty))]))
 
 (define (compiler-ir-clone-type-list-into
   [pools : ast.AstNodePoolContext]
+  [memo : (&mut memo ir_i64_i64_map.Map)]
   [tys : (& tys ast.AstTypeList)]
   [out : (&mut out ast.AstTypeList)]
   [index : i64]) : unit
@@ -7755,23 +7743,28 @@
     (>= index (ast.ast-type-list-len tys))
     (ast.ast-type-list-push
       out
-      (ast.ast-node-pool-context-type-push
+      (compiler-ir-clone-type-id
         pools
-        (compiler-ir-clone-type
-          pools
-          (ast.ast-node-pool-context-type-get
-            (& pools)
-            (ast.ast-type-list-get tys index (ast.ast-type-id-fallback))))))
-    (compiler-ir-clone-type-list-into pools tys out (+ index 1))))
+        memo
+        (ast.ast-type-list-get tys index (ast.ast-type-id-fallback))))
+    (compiler-ir-clone-type-list-into pools memo tys out (+ index 1))))
+
+(define (compiler-ir-clone-type-list-memo
+  [pools : ast.AstNodePoolContext]
+  [memo : (&mut memo ir_i64_i64_map.Map)]
+  [tys : (& ast.AstTypeList)]) : ast.AstTypeList
+  (let
+    [out : ast.AstTypeList
+      (ast.ast-type-list-with-capacity (ast.ast-type-list-len tys))]
+    (compiler-ir-clone-type-list-into pools memo tys (&mut out) 0)
+    out))
 
 (define (compiler-ir-clone-type-list
   [pools : ast.AstNodePoolContext]
   [tys : (& ast.AstTypeList)]) : ast.AstTypeList
   (let
-    [out : ast.AstTypeList
-      (ast.ast-type-list-with-capacity (ast.ast-type-list-len tys))]
-    (compiler-ir-clone-type-list-into pools tys (&mut out) 0)
-    out))
+    [memo : ir_i64_i64_map.Map (compiler-ir-type-memo-empty)]
+    (compiler-ir-clone-type-list-memo pools (&mut memo) tys)))
 
 (define (compiler-ir-clone-operand
   [_pools : ast.AstNodePoolContext]
@@ -12789,6 +12782,62 @@
     types
     0))
 
+;; Collecting is idempotent: a second walk of the same type under the same
+;; require-layout merges nothing new, and a tuple's own walk is its items'
+;; walks. An item equal to its previous sibling is skipped (`(Tuple t t)`
+;; reaches `t` twice). Past `compiler-ir-representation-tuple-walk-budget`
+;; tuple visits, `walked` records each visited tuple id, so any tuple DAG costs
+;; its distinct tuples, not its paths, and a small tuple allocates nothing.
+(define compiler-ir-representation-tuple-walk-budget : i64
+  64)
+
+(define (compiler-ir-representation-collect-one-tuple-items
+  [type-segment-bases : i64]
+  [walked : (&mut walked ir_i64_i64_map.Map)]
+  [visits : (&mut visits i64)]
+  [require-layout : bool]
+  [index : CompilerIrRepresentationIndex]
+  [types : (& ast.AstTypeList)]
+  [position : i64]) : CompilerIrRepresentationIndex
+  (if (>= position types.len)
+    index
+    (let
+      [id : i64 (array-ref types.slots position)]
+      [next : CompilerIrRepresentationIndex
+        (if (or
+          (and (> position 0) (= id (array-ref types.slots (- position 1))))
+          (ir_i64_i64_map.contains? (& walked) id))
+          index
+          (match (ast.ast-type-segment-bases-get type-segment-bases id)
+            [(Tuple items)
+              (if (<
+                (deref visits)
+                compiler-ir-representation-tuple-walk-budget)
+                (set! (deref visits) (+ (deref visits) 1))
+                (ir_i64_i64_map.insert-ref! walked id 1))
+              (compiler-ir-representation-collect-one-tuple-items
+                type-segment-bases
+                walked
+                visits
+                require-layout
+                index
+                (& (deref items))
+                0)]
+            [_
+              (compiler-ir-representation-collect-one-type
+                type-segment-bases
+                require-layout
+                (& index)
+                (& (ast.ast-type-segment-bases-get type-segment-bases id)))]))]
+      (compiler-ir-representation-collect-one-tuple-items
+        type-segment-bases
+        walked
+        visits
+        require-layout
+        next
+        types
+        (+ position 1)))))
+
 (define (compiler-ir-representation-collect-one-type
   [type-segment-bases : i64]
   [require-layout : bool]
@@ -12826,11 +12875,17 @@
               (& (deref args))))
           (& (ast.ast-type-segment-bases-get type-segment-bases ret)))]
       [(Tuple items)
-        (compiler-ir-representation-collect-one-type-list
-          type-segment-bases
-          require-layout
-          (& with-nominal)
-          (& (deref items)))]
+        (let
+          [walked : ir_i64_i64_map.Map (compiler-ir-type-memo-empty)]
+          [visits : i64 0]
+          (compiler-ir-representation-collect-one-tuple-items
+            type-segment-bases
+            (&mut walked)
+            (&mut visits)
+            require-layout
+            with-nominal
+            (& (deref items))
+            0))]
       [(or (Region _ elem) (Invalidate _ elem))
         (compiler-ir-representation-collect-one-type
           type-segment-bases
@@ -13309,12 +13364,10 @@
 ;;   a variant's tag value is its declaration index.
 ;; - array: `count` inline elements of `target`.
 ;; - pointer: 8 bytes addressing a `target` value (Box, Ptr, and references
-;;   other than the views and handles below).
+;;   other than the views below). A borrow of str points to a String descriptor.
 ;; - view: 16 bytes {data@0, len@8} over `target` elements: `(& (Slice T))`
-;;   and `(& bytes)`.
-;; - handle: 8 bytes addressing a {data@0, len@8} header over `target`
-;;   elements: String, str, DynArray, and borrows of str or DynArray, which
-;;   reuse the referent's handle.
+;;   and `(& bytes)`, DynArray, and String. String records both typed fields
+;;   and travels as a register pair.
 ;; - function: an 8-byte code pointer; forward: the nominal `target`;
 ;;   opaque: a type with no runtime layout.
 (define compiler-debug-type-scalar : i64
@@ -13331,14 +13384,12 @@
   5)
 (define compiler-debug-type-view : i64
   6)
-(define compiler-debug-type-handle : i64
-  7)
 (define compiler-debug-type-function : i64
-  8)
+  7)
 (define compiler-debug-type-forward : i64
-  9)
+  8)
 (define compiler-debug-type-opaque : i64
-  10)
+  9)
 
 ;; A function's physical parameter order, recorded before ABI lowering
 ;; erases source types. Nonnegative entries identify nodes in the debug type
@@ -13718,7 +13769,6 @@
     [(= kind compiler-debug-type-array) "array"]
     [(= kind compiler-debug-type-pointer) "pointer"]
     [(= kind compiler-debug-type-view) "view"]
-    [(= kind compiler-debug-type-handle) "handle"]
     [(= kind compiler-debug-type-function) "function"]
     [(= kind compiler-debug-type-forward) "forward"]
     [else "opaque"]))

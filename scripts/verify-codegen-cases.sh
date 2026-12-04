@@ -5,6 +5,7 @@ set -eu
 # transcript runner.
 #
 # usage: scripts/verify-codegen-cases.sh [--list | --list-fixtures] [--only CASE-GLOB] FILE_OR_DIR...
+#        scripts/verify-codegen-cases.sh --print-runner-bin
 #        scripts/verify-codegen-cases.sh --self-test
 #
 # Execution is performed by the native zero-dependency TypeLisp runner under
@@ -22,6 +23,7 @@ set -f
 
 usage() {
     echo "usage: scripts/verify-codegen-cases.sh [--list | --list-fixtures] [--only CASE-GLOB] FILE_OR_DIR..." >&2
+    echo "       scripts/verify-codegen-cases.sh --print-runner-bin" >&2
     echo "       scripts/verify-codegen-cases.sh --self-test" >&2
     exit 2
 }
@@ -29,11 +31,13 @@ usage() {
 CC_LIST=0
 CC_FIXTURES=0
 CC_SELF_TEST=0
+CC_PRINT_RUNNER_BIN=0
 CC_ONLY='*'
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --list) CC_LIST=1; shift ;;
         --list-fixtures) CC_LIST=1; CC_FIXTURES=1; shift ;;
+        --print-runner-bin) CC_PRINT_RUNNER_BIN=1; shift ;;
         --self-test) CC_SELF_TEST=1; shift ;;
         --only) [ "$#" -ge 2 ] || usage; CC_ONLY=$2; shift 2 ;;
         --) shift; break ;;
@@ -41,7 +45,11 @@ while [ "$#" -gt 0 ]; do
         *) break ;;
     esac
 done
-if [ "$CC_SELF_TEST" -eq 1 ]; then
+if [ "$CC_PRINT_RUNNER_BIN" -eq 1 ]; then
+    if [ "$CC_LIST" -ne 0 ] || [ "$CC_SELF_TEST" -ne 0 ] || [ "$CC_ONLY" != '*' ] || [ "$#" -ne 0 ]; then
+        usage
+    fi
+elif [ "$CC_SELF_TEST" -eq 1 ]; then
     if [ "$CC_LIST" -ne 0 ] || [ "$CC_ONLY" != '*' ] || [ "$#" -ne 0 ]; then
         usage
     fi
@@ -476,6 +484,14 @@ fi
 # ---------------------------------------------------------------- native runner build helper
 
 cc_ensure_runner_bin() {
+    if [ -n "${CODEGEN_CASES_RUNNER_BIN:-}" ]; then
+        if [ ! -f "$CODEGEN_CASES_RUNNER_BIN" ] || [ ! -x "$CODEGEN_CASES_RUNNER_BIN" ]; then
+            echo "codegen-cases-runner: CODEGEN_CASES_RUNNER_BIN is not executable: $CODEGEN_CASES_RUNNER_BIN" >&2
+            exit 1
+        fi
+        RUNNER_BIN=$CODEGEN_CASES_RUNNER_BIN
+        return 0
+    fi
     RUNNER_SOURCE_DIR="tools/codegen-cases-runner"
     RUNNER_STDLIB_ROOT="stdlib"
     RUNNER_SOURCE_HASHES=$(
@@ -513,6 +529,15 @@ cc_ensure_runner_bin() {
         )
     fi
 }
+
+if [ "$CC_PRINT_RUNNER_BIN" -eq 1 ]; then
+    gate_compiler
+    gate_compiler_absolute
+    gate_require_compiler
+    cc_ensure_runner_bin
+    printf '%s\n' "$RUNNER_BIN"
+    exit 0
+fi
 
 if [ "$CC_SELF_TEST" -eq 1 ]; then
     gate_compiler

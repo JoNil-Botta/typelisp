@@ -717,12 +717,38 @@
                             (begin
                               (set! step result)
                               (set! done true)))]
+                        [(Failed failure)
+                          (let
+                            [checked (checked-error failure)]
+                            ;; Only the initial accept call can request a retry.
+                            ;; A failure while preparing its child is terminal.
+                            [retry-accept?
+                              (and
+                                wait?
+                                (not waiting)
+                                (= calls 1)
+                                (match req.operation
+                                  [(Accept) true]
+                                  [_ false]))]
+                            (cond
+                              [(and
+                                  retry-accept?
+                                  (match checked.kind
+                                    [(WouldBlock) true]
+                                    [_ false]))
+                                (set! waiting true)]
+                              [(and
+                                  retry-accept?
+                                  (match (transfer-retry-step (Failed checked))
+                                    [(Interrupt) true]
+                                    [_ false]))
+                                unit]
+                              [else
+                                (set! step (Failed checked))
+                                (set! done true)]))]
                         [_
                           (if waiting
-                            (match result
-                              [(Failed failure)
-                                (set! step (Failed (checked-error failure)))]
-                              [_ (set! step (Failed (error (AdapterCorrupt))))])
+                            (set! step (Failed (error (AdapterCorrupt))))
                             (set! step result))
                           (set! done true)]))))))]))
       (NetAttempt step left))))
@@ -1101,9 +1127,9 @@
                     (Ok)
                     peer)])]))))))
 
-;: A datagram adapter can report the raw host code for an uncommitted
+;: A socket adapter can report the raw host code for an uncommitted
 ;: transfer. Only a wait-capable caller turns that error into retry control.
-(define (datagram-retry-step [step : NetStep]) : NetStep
+(define (transfer-retry-step [step : NetStep]) : NetStep
   (match step
     [(Failed e)
       (match (checked-error e).domain
@@ -1231,8 +1257,8 @@
                           (unsafe
                             (attempt state req limits false left))]
                         (set! left reply.work-left)
-                        (match (if (and udp? wait?)
-                          (datagram-retry-step reply.step)
+                        (match (if wait?
+                          (transfer-retry-step reply.step)
                           reply.step)
                           [(Interrupt)
                             (if wait?

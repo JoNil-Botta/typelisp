@@ -4352,6 +4352,12 @@ contain one or more expressions; multiple expressions are sequenced like
 - `(:ignore "reason")` marks a test ignored. The reason must be a non-empty
   string.
 - `(:slow)` marks a slow test.
+- `(:timeout-ms N)` overrides the process-mode case deadline. `N` is a positive
+  signed 64-bit decimal integer.
+- `(:should-fail "reason")` requires a non-empty rationale and a completed
+  assertion failure. The runner reports the rationale and assertion diagnostics.
+  An unexpected pass, timeout, abnormal exit, or output-limit failure still
+  fails the test.
 
 Each key may appear at most once. Unknown keys, malformed values, and metadata
 after the first body expression are errors. Ignored and slow may be combined;
@@ -4370,21 +4376,30 @@ dropped before production lowering and codegen, so valid inline tests cannot
 change emitted assembly. For a single-file command, imports provide runtime
 declarations and inline-test preflight stays scoped to the named source.
 
-`typelisp test <file.tl>` loads the import graph, lowers inline tests owned by
-the requested source into private unit-returning functions, skips any
-production `main`, generates a test-owned `main`, and runs the resulting
-executable. `typelisp test --check <file.tl>` type-checks the generated harness
-without assembling or linking. Before invoking each selected test, the runner
-prints its name and declaration location. It runs all selected tests after
-ordinary assertion failures, prints `ok` or `FAILED` per test, lists every
-recorded assertion message, and prints final passed, failed, ignored,
-slow-skipped, and total counts in declaration order. Ignored and slow tests are
-parsed and type-checked but do not execute by default; `--include-ignored` and
-`--include-slow` opt into their execution. Assertion helpers in `stdlib.test`
-record failures while a generated test harness is active; outside that harness
-they retain aborting behavior. A run exits `1` when assertions failed. A hard
-panic, trap, or other unexpected harness termination stops the process and is
-reported by the test command with exit `2`.
+`typelisp test <file.tl>` loads the import graph and compiles a reusable
+executable containing the source-owned test wrappers. The default
+`--isolation process` runs each selected case in an owned child process tree.
+The runner reports abnormal exits and timeouts against the selected case and
+continues. `--fail-fast` stops after the first unexpected failure. The summary
+includes passed, failed, expected-failed, ignored, slow-skipped, timed-out,
+not-run, and total counts. `--check` type-checks selected wrappers and metadata
+without starting a test process.
+
+`--timeout-ms N` sets the default case deadline (60000 ms). A declaration
+override takes precedence. When `--suite-timeout-ms N` is supplied, the
+remaining invocation budget also bounds each case. Both options accept
+positive signed 64-bit decimal integers. Each child's stdout and stderr
+have independent 1 MiB capture limits, and assertion messages have a bounded
+private result channel. `--show-output failures|all|none` controls captured
+stdout and stderr. Assertion and runner diagnostics have their own reporting
+path.
+
+`--isolation in-process` runs all selected tests from a source in a single
+child. A hard failure ends that source's run. This mode uses the suite
+deadline and reports captured streams for the source together. Per-case
+deadlines require process isolation. Both modes use an empty argument tail
+and inherit the caller's environment, stdin, and working directory. Assertion
+helpers abort outside a generated test harness.
 
 `typelisp test --filter <substring>` selects inline-test names containing the
 case-sensitive substring. In package mode the same filter selects integration
@@ -4848,8 +4863,10 @@ type:
 Field-level cleanup metadata is accepted only inside a cleanup-owning struct,
 which may also contain ordinary fields with no cleanup marker. Every
 cleanup-required field must have `(:cleanup ...)`; every cleanup-owning
-aggregate field must have `(:owned)`; a field may not specify both. Field
-metadata is part of the owning contract, not layout, and is incompatible with
+aggregate field must have `(:owned)`; a field may not specify both. A field
+with no cleanup marker is not cleaned, so it may not hold an obligation
+through a box, an array or a tuple either; the same holds for enum payloads.
+Field metadata is part of the owning contract, not layout, and is incompatible with
 `(:repr c)` in v1: a C ABI struct cannot own cleanup-required resources.
 
 Cleanup for a struct value is deterministic. When the owner scope cleans a
@@ -4958,11 +4975,16 @@ these edges:
 
 - a call to the type's declared cleanup function, which discharges it;
 - the initializer of another `let`, which takes over the obligation;
+- a by-value argument of a function parameter whose type carries an
+  obligation, which the parameter then owns (below);
 - the initializer of a `with` binding, which cleans it;
 - an argument of a cleanup-owning struct or enum constructor, or an element of
   a `box`, `array` or `tuple` literal, whose value then carries the obligation;
 - the source of a `for` over an owned fixed array, whose hidden state cleans
   each element it has not yet yielded on every exit of the loop;
+- a push or element store into storage that a cleanup-owning aggregate's own
+  cleanup releases, such as a generated vector's slots, which then carries it;
+  a raw pointer write elsewhere loses it, and is rejected;
 - a `return`;
 - the `let`'s own value, which hands the obligation to that value.
 
@@ -4974,8 +4996,39 @@ slot, may stay. A pattern binder that takes such a part out of a box, array or
 tuple binding, or out of a matched temporary box, array or tuple, owns it as a
 `let` binding does, and a wildcard leaves its part undischarged. A part moved
 out by `tuple-ref`, `array-ref` or `deref` leaves only through the edges
-above, so passing it by value to any other function is rejected as for the
-whole binding. A sequence may not discard a value that carries an obligation:
+above, so moving it anywhere else is rejected as for the whole binding.
+
+A cleanup-owning struct whose fields with cleanup metadata are all `(:owned)`
+is treated the same way: its binding is discharged once every such field has
+moved out, each moved field taking its own obligation with it. A
+`(:cleanup f)` hook must still run, so a struct with one is discharged only
+whole, whatever the field's type, unless the hook only forwards: `f` is a
+function of one parameter whose body is exactly one call `(cleanup-T p)` or,
+for a `(Box T)` field, `(cleanup-T (deref p))`, where `cleanup-T` is the
+declared cleanup of `T`, spelled as a bare name that no import of the module
+may bind. `f`, the owner type, `T` and `T`'s declared cleanup must all be
+declared in one module. Such a hook counts as `(:owned)`, here and for enum
+payloads below, so a recursive list whose tail is a hooked box can still be
+taken apart. Any other hook, including one whose declaration is not visible,
+never counts.
+
+A `match` that takes an owned enum binding (or such a part of a box, array,
+tuple or struct binding as above) by value can take its shell over. In an arm
+whose variant's cleanup plan is known to do nothing, nothing is owed. In an
+arm whose pattern binds every `(:owned)` payload of its variant, whose other
+payloads have no cleanup metadata, the binders own those payloads and the
+binding is discharged. A `_` arm owes nothing when every variant it receives
+(those no earlier arm matches whole) has an empty plan. Any other `(:cleanup f)`
+payload hook must still run, so its variant keeps the binding obligated; so
+does a `_` that receives a variant with a non-empty plan, or an arm that
+leaves an `(:owned)` payload unbound, which leaves the binding only partly
+discharged. A `match` or `try` whose scrutinee is a temporary that carries an
+obligation, such as a call's result, holds it in a hidden binding that owns it
+as a `let` binding does, so each arm must take its shell over, move its parts
+out or discharge it; a named or `_` arm cannot drop an owned payload. Nothing
+can use that binding after the match, so an arm whose variant has an empty
+plan discharges it even when no arm moves a payload out. Each arm of `try`
+binds its variant's one payload. A sequence may not discard a value that carries an obligation:
 a non-final form of `begin` (or of a body) with such a value is rejected,
 because nothing would discharge it.
 
@@ -4984,13 +5037,18 @@ propagation, and a `break` or `continue` that leaves the loop the binding is in.
 The declared cleanup function is identified by its declaration, so a
 module-qualified or import-aliased call counts, while a same-named or
 same-typed function does not. The following are rejected with a diagnostic
-naming the binding: passing the value by value to any other function, leaving
+naming the binding: moving the value anywhere else, leaving
 it only partly discharged at a normal exit, leaving it on one exit edge, and
 discharging it on only some of the paths that meet at an `if`, `match`,
 `and`/`or` or loop exit. A path
 that ends in a call of a `never` function, such as a panic, needs no discharge.
-Function parameters do not yet carry a cleanup obligation (#6947); an
-`(:invalidate r)` parameter carries the destroy obligation of section 5.16.
+A by-value function parameter whose type carries an obligation owns it as a
+`let` binding does, from the function's entry to each of its normal exits,
+under the same edges and diagnostics: a function that neither cleans,
+transfers nor returns such a parameter is rejected with E0211 (#6947). The
+caller's argument is discharged at the call, since the callee now owns it.
+A reference parameter owns nothing. An `(:invalidate r)` parameter carries the
+destroy obligation of section 5.16 instead.
 
 A partial move does not discharge the whole binding. As with other
 cleanup-owning structs, a moved field may be definitely reinitialized before
@@ -8776,6 +8834,19 @@ an add; the two expressions round differently:
       1)))
 ```
 
+`stdlib.math.f64-floor`, `f64-ceil`, `f64-trunc` and `f64-round`, and the
+binary32 `f32-floor`, `f32-ceil`, `f32-trunc` and `f32-round`, round to an
+integral value of the same type: down, up, toward zero, and to nearest with
+halfway cases away from zero (C `round`, not ties to even). A result of zero
+keeps the sign of the input, so `(f64-ceil -0.5)`, `(f64-trunc -0.7)` and
+`(f64-round -0.4)` are negative zero. NaN inputs are returned with their sign
+and payload, infinities are unchanged, and values of magnitude at least 2^52
+(binary64) or 2^23 (binary32) are already integral and are returned as they
+are. The functions are defined on the IEEE bits by integer arithmetic, so
+every target, backend mode and optimization level returns the same bits; they
+need only scalar SSE2, never convert through an integer type, and raise no
+floating exception.
+
 **Array and borrowed-Slice element operations.** The public `Array` type is the
 fixed `(Array T N)` form. Core element operations also accept the immediate
 borrowed Slice reference forms described in section 3.2:
@@ -9593,6 +9664,26 @@ The accepted safe spawn shape is closure based:
   poll. Every result leaves the handle available for another wait and for
   exactly one later join. Readiness alone does not establish the joined
   lifetime/cleanup proof below.
+- Typed task handles (the generated `(thread.handle T)` `Handle`,
+  `ThreadString`, `ThreadI64Vec`, and `ThreadBoxI64`) are move-only values
+  that carry only a plain registry token for their task. The native handle,
+  completion cell, and result cell live only in the task's row of the shared
+  concurrency registry. Because safe code can copy or invent a token, every
+  wait and join validates it by table lookup (slot, generation, family, and
+  task kind) under the registry lock before any native state is used; a
+  forged, stale, other-kind, or already-joined token fails with
+  `thread: invalid task handle`. A wait leases the row while it observes
+  completion. Join leases the row while it waits, then marks it closing so no
+  new lease starts, and detaches it once the earlier leases have drained, so
+  exactly one join of a task succeeds, no wait observes released state, and
+  waits on a copy cannot starve the join.
+- Spawn reserves the task's registry row before the native thread starts and
+  publishes it only after the thread and result cell exist. When all 1024
+  registry resource rows are in use, spawn fails with
+  `thread: task registry full` before any task code runs. Dropping a typed
+  handle without joining detaches its task: the worker runs to completion,
+  and its native state, result cell, and registry row stay reserved for the
+  life of the process.
 - Joining a worker is also the proof that the worker no longer allocates
   into, mutates through, or holds values from any atomic arena whose
   lifetime depended on that worker. Resetting or destroying such an arena
@@ -10580,7 +10671,7 @@ scalarized extensions.
 | Qualified short stdlib names | Migration in progress: module-name-prefixed helpers remain during the rename. |
 | Compiled comptime execution from embedded/package `tlci` images | Implemented for trusted local/source-built images on Linux and Windows. Published compilers use trusted embedded-stdlib and dependency-package catalogs; exact embedded or byte-identical source provenance admits stdlib entries, while dependency catalogs require exact package/source and host admission plus physical defining-provenance selection. Generation/key-bound capabilities are revalidated immediately before mapped dispatch. Compiled entries commit `Expr`, `Module`, and `Decls` results transactionally; dependency expressions reuse direct checked operands with zero rebinding, and declaration/module results reuse the exact bound environment. Registration shells and uncataloged, metadata-only, unavailable, or untrusted identities retain counted deterministic CTFE fallback. Required two-host differential, sustained reset/remap stress, bootstrap fixpoint, focused stale-source/rebuild, and package native/source gates require route activity plus byte-identical assembly and equivalent diagnostics. The embedded tier additionally derives an inventory-exact declaration census and requires reviewed native/forced-source fixture evidence for every identity and result kind with byte-identical assembly. The package differential uses three directly declared dependency-free libraries to prove package-qualified catalog selection, one canonical mapping per package, native `Expr`/`Module`/`Decls` results, shell reuse, ordered/repeated generated output, zero-map forced-source parity, and authored/fuel diagnostic attribution. The isolated same-commit mutation gate additionally proves an interpreted producer consumes a changed transformer body, its successor executes that package-qualified identity from the newly embedded image, and later compiler/image/envelope/source-hash/provenance outputs converge. Metadata-only catalogs remain zero-entry/no-map and cross-host portable; stale source stands down before mapping, invalidates old capabilities, and resumes changed native execution only after rebuild. Content and exact-source hashes are deterministic integrity/rebuild identities, not publisher signatures; distributed/prebuilt authenticity remains a separate future trust layer. |
 | Package registry, semantic-version solving, workspaces | Deferred by design: deterministic git-pinned dependencies with lockfile replay. |
-| Richer LSP/IDE features | The immutable workspace source/declaration index, overlay/event plumbing, standard semantic workspace references, safe workspace-wide `prepareRename`/`rename`, and full-document semantic tokens are implemented. Binding-aware read/write document highlights and hierarchical document symbols (members, variants, locals, and macro-generated declarations) remain pending. Range-scoped and incremental semantic-token requests are optional follow-ups. |
+| Richer LSP/IDE features | Implemented: the immutable workspace source/declaration index, overlay/event plumbing, standard semantic workspace references, safe workspace-wide `prepareRename`/`rename`, full-document semantic tokens, binding-aware read/write document highlights, and negotiated hierarchical document symbols (members, variants, locals, and macro-generated declarations; clients without `hierarchicalDocumentSymbolSupport` receive flat `SymbolInformation`). Under a package root, `references` and `rename` of a top-level definition currently return only the declaration, so a rename leaves its uses unchanged (#10565). Range-scoped and incremental semantic-token requests are not implemented; they are optional follow-ups. |
 
 ---
 

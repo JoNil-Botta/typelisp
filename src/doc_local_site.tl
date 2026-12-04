@@ -2,7 +2,8 @@
 ;;
 ;; This composes the generic HTML renderer and search artifact without pulling
 ;; in the TypeLisp language-guide/bookshelf layer from tools/doc-site.
-(import compiler_owned_view as owned_view)
+(import stdlib.text_buf)
+(import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.vector)
@@ -12,10 +13,10 @@
 (import (vector.vector doc_render.DocModule core) as doc_module_vec)
 
 (define (doc-local-site-package-identity
-  [package-name : String]
-  [package-version : String])
+  [package-name : (& str)]
+  [package-version : (& str)])
   (:cold) : String
-  (str_cat.str-cat package-name "@" package-version))
+  (string.concat3-borrowed package-name "@" package-version))
 
 (define (doc-local-site-source-identity [source-digest : i64])
   (:cold) : String
@@ -29,34 +30,26 @@
   (:cold) : String
   (search_asset.doc-site-search-client))
 
-(define (doc-local-site-search-records-from
-  [modules : (& modules doc_module_vec.Vec)]
-  [index : i64]
-  [count : i64])
+(define (doc-local-site-search-records
+  [modules : (& modules doc_module_vec.Vec)])
   (:cold) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      (if (= index 0)
-        ""
-        ",")
-      (doc_html.doc-html-search-records-for-module
-        "index.html"
-        (doc_render.doc-module-list-ref modules index))
-      (doc-local-site-search-records-from modules (+ index 1) count))))
-
-(define (doc-local-site-search-records [modules : doc_module_vec.Vec])
-  (:cold) : String
-  (doc-local-site-search-records-from
-    (& modules)
-    0
-    (doc_module_vec.len (& modules))))
+  (let
+    [count : i64 (doc_module_vec.len modules)]
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (for [index (iterator.range 0 count)]
+      (when (> index 0) (text_buf.append! out ","))
+      (text_buf.append!
+        out
+        (doc_html.doc-html-search-records-for-module
+          "index.html"
+          (doc_render.doc-module-list-ref modules index))))
+    (text_buf.render out)))
 
 (define (doc-local-site-search-index
   [compiler-identity : (& compiler-identity str)]
   [source-identity : (& source-identity str)]
   [package-identity : (& package-identity str)]
-  [modules : doc_module_vec.Vec])
+  [modules : (& modules doc_module_vec.Vec)])
   (:cold) : String
   (str_cat.str-cat
     "globalThis.TYPELISP_DOC_SEARCH=Object.freeze({\"schema\":1,\"compilerIdentity\":"
@@ -70,14 +63,14 @@
     "])});\n"))
 
 (define (doc-local-site-render-index
-  [package-name : String]
+  [package-name : (& str)]
   [compiler-identity : String]
   [source-identity : String]
   [package-identity : String]
-  [modules : doc_module_vec.Vec])
+  [modules : (& modules doc_module_vec.Vec)])
   (:cold) : String
   (let
-    [title : String (str_cat.str-cat package-name " API")]
+    [title : String (string.concat3-borrowed package-name " API" "")]
     (str_cat.str-cat
       (doc_html.doc-html-page-open-with-metadata
         (string.copy (& title))
@@ -93,8 +86,7 @@
       (doc_html.doc-html-escape source-identity)
       "</code></p>\n"
       "<div class=\"tl-doc-search\" role=\"search\">\n<label for=\"tl-doc-search-input\">Search documentation <small>(press /)</small></label>\n<input id=\"tl-doc-search-input\" data-doc-search-input type=\"search\" autocomplete=\"off\" aria-controls=\"tl-doc-search-results\" aria-describedby=\"tl-doc-search-status\">\n<p id=\"tl-doc-search-status\" class=\"tl-doc-search-status\" data-doc-search-status aria-live=\"polite\"></p>\n<ul id=\"tl-doc-search-results\" class=\"tl-doc-search-results\" data-doc-search-results hidden></ul>\n</div>\n"
-      (doc_html.doc-html-module-nav
-        (owned_view.compiler-owned-shared-view modules))
+      (doc_html.doc-html-module-nav modules)
       "<main>\n"
       (doc_html.doc-html-module-sections modules)
       "</main>\n"

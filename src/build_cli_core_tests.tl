@@ -522,12 +522,17 @@
           (Default))
           [(Err _) false]
           [(Ok pass)
-            (and
-              (build.build-package-graph-worker-list-empty? (& pass.workers))
-              (not
-                (build.build-package-node-scheduled?
-                  pass.scheduled
-                  "root/app/typelisp.pkg")))]))
+            (let
+              [ok : bool
+                (and
+                  (build.build-package-graph-worker-list-empty?
+                    (& pass.workers))
+                  (not
+                    (build.build-package-node-scheduled?
+                      pass.scheduled
+                      "root/app/typelisp.pkg")))]
+              (build.cleanup-build-package-schedule-pass pass)
+              ok)]))
       (let
         [dep : load.CompilerPkgDep (load.CompilerPkgDep "runtime" "../runtime")]
         [deps : load.CompilerPkgDepList
@@ -1175,6 +1180,169 @@
 
 (cfg
   test
+  (define (build-package-archive-test-rename-interrupted
+    [from : (& str)]
+    [to : (& str)]) : io.ResultIoUnit
+    (let
+      [name : String (fs.basename from)]
+      (if (string.eq (& name) "f")
+        (let
+          [root : String (fs.dirname to)]
+          [archive : String (fs.path-join (& root) "libsample.a")]
+          [tlci : String (fs.path-join (& root) "sample.tlci")]
+          (unless
+            (and
+              (build.build-package-file-text-eq? archive "replacement")
+              (not (build-package-rollback-test-path-exists? (& tlci))))
+            (io.panic
+              "archive or TLCI retirement did not precede the fingerprint"))
+          (ErrIoUnit (IoInterrupted (string.copy to))))
+        (fs.try-rename from to)))))
+
+(cfg
+  test
+  (define (build-package-archive-commit-interrupted-test!) : unit
+    (let
+      [root : String
+        (build-package-rollback-test-temp
+          "typelisp archive commit interruption")]
+      [stage : build.BuildPackageStagePaths
+        (build-package-rollback-test-stage (& root))]
+      [archive : String (fs.path-join (& root) "libsample.a")]
+      [assembly : String (fs.path-join (& root) "sample.s")]
+      [tli : String (fs.path-join (& root) "sample.tli")]
+      [tlci : String (fs.path-join (& root) "sample.tlci")]
+      [fingerprint : String
+        (fs.path-join (& root) "libsample.a.runtime-inputs")]
+      [finals : (Array String 5)
+        (array
+          (string.copy (& assembly))
+          (string.copy (& tli))
+          (string.copy (& archive))
+          (string.copy (& tlci))
+          (string.copy (& fingerprint)))]
+      [staged : (Array String 5)
+        (array
+          (string.copy (& stage.asm))
+          (string.copy (& stage.tli))
+          (string.copy (& stage.artifact))
+          (string.copy (& stage.tlci))
+          (string.copy (& stage.fingerprint)))]
+      [plan : build.BuildPackageCommitPlan
+        (build.build-package-commit-plan-new)]
+      (for [i (iterator.range 0 5)]
+        (let
+          [final-path (& (array-ref finals i))]
+          [staged-path (& (array-ref staged i))]
+          (build-package-rollback-test-write final-path "previous")
+          (if (= i 3)
+            (set!
+              plan
+              (build.build-package-commit-plan-add-tlci
+                plan
+                final-path
+                staged-path
+                false
+                false))
+            (begin
+              (build-package-rollback-test-write staged-path "replacement")
+              (set!
+                plan
+                (build.build-package-commit-plan-add
+                  plan
+                  (string.copy final-path)
+                  (string.copy staged-path)))))))
+      (match (build.build-package-commit-plan-run-with-rename
+        plan
+        build-package-archive-test-rename-interrupted)
+        [(Ok) (io.panic "interrupted archive commit succeeded")]
+        [(Err message rollback)
+          (unless
+            (and
+              (string.contains (& message) "io: interrupted")
+              (= rollback.len 5)
+              (string.eq (& rollback.errors) ""))
+            (io.panic message))
+          (build.build-package-clean-stage-after-rollback (& stage) rollback)])
+      (when
+        (build-package-rollback-test-path-exists? (& stage.dir))
+        (io.panic "archive rollback left a private stage"))
+      (for [path (& finals)]
+        (unless
+          (build.build-package-file-text-eq? (string.copy path) "previous")
+          (io.panic "archive rollback did not restore the previous generation"))
+        (build-package-rollback-test-expect-ok
+          (fs.try-remove-file path)
+          "remove restored file"))
+      (build-package-rollback-test-expect-ok
+        (fs.try-remove-dir (& root))
+        "remove archive test directory"))))
+
+(cfg
+  test
+  (define (build-package-debug-test-rename-interrupted
+    [from : (& str)]
+    [to : (& str)]) : io.ResultIoUnit
+    (if (string.eq (fs.basename from) "r.exe")
+      (ErrIoUnit (IoInterrupted (string.copy to)))
+      (fs.try-rename from to))))
+
+(cfg
+  test
+  (test
+    build-package-debug-pair-rollback
+    (let
+      [root : String (build-package-rollback-test-temp "typelisp debug pair")]
+      [exe : String (fs.path-join (& root) "sample.exe")]
+      [pdb : String (build.build-package-pdb-path (& exe))]
+      [stage : build.BuildPackageStagePaths
+        (match (build.build-package-stage-paths
+          (string.copy (& root))
+          ""
+          ""
+          (& exe)
+          ""
+          "")
+          [(Ok paths) paths]
+          [(Err message) (io.panic message)])]
+      [staged-pdb : String
+        (build.build-package-staged-pdb-path (& stage.artifact))]
+      [plan : build.BuildPackageCommitPlan
+        (build.build-package-commit-plan-add
+          (build.build-package-commit-plan-add
+            (build.build-package-commit-plan-new)
+            (string.copy (& pdb))
+            (string.copy (& staged-pdb)))
+          (string.copy (& exe))
+          (string.copy (& stage.artifact)))]
+      (build-package-rollback-test-write (& exe) "old image")
+      (build-package-rollback-test-write (& pdb) "old symbols")
+      (build-package-rollback-test-write (& stage.artifact) "new image")
+      (build-package-rollback-test-write (& staged-pdb) "new symbols")
+      (match (build.build-package-commit-plan-run-with-rename
+        plan
+        build-package-debug-test-rename-interrupted)
+        [(Ok) (io.panic "interrupted debug pair commit succeeded")]
+        [(Err message rollback)
+          (unless
+            (and
+              (string.contains (& message) "io: interrupted")
+              (= rollback.len 2)
+              (string.eq (& rollback.errors) ""))
+            (io.panic message))
+          (build.build-package-clean-stage-after-rollback (& stage) rollback)])
+      (unless
+        (and
+          (build.build-package-file-text-eq? (string.copy (& exe)) "old image")
+          (build.build-package-file-text-eq?
+            (string.copy (& pdb))
+            "old symbols")
+          (not (build-package-rollback-test-path-exists? (& stage.dir))))
+        (io.panic "debug pair rollback did not restore the previous generation"))
+      (build-package-rollback-test-clean root stage exe pdb))))
+
+(cfg
+  test
   (test
     build-package-commit-rollback-recovery
     (unless
@@ -1191,7 +1359,8 @@
       (io.panic "build package commit preflight test failed"))
     (unless
       (build-package-commit-success-cleanup-test-ok?)
-      (io.panic "build package commit success cleanup test failed"))))
+      (io.panic "build package commit success cleanup test failed"))
+    (build-package-archive-commit-interrupted-test!)))
 
 (test
   build-package-worker-resolved-deps-args-smoke

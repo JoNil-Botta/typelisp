@@ -117,6 +117,12 @@ including a lone splice in a body stored as one AST expression. The
 [body representation contract](compiler-invariants.md#architecture) records
 the singleton `Begin` rule alongside the `While` body-list contract.
 
+The pure [native-link v1 contract](native-link-v1.md) owns ordered native input
+events, provenance and resolved profiles. Its admission, canonical codec and
+closed capability rows govern the closed Linux executable route and provide
+the built-in Windows providers to the PE resolver. #7421–#7424 and #7368
+track broader producers and adapters. Operational bindings remain separate.
+
 | Shared fact | Canonical implementation | Consumer obligation |
 | --- | --- | --- |
 | Syntax and pooled AST nodes | [parser](../src/compiler_parse_core.tl), [AST model](../src/compiler_ast_types.tl) | Reuse parsing and `ast-expr-child-ids`/`ast-expr-children`; carry the node's owner. |
@@ -124,6 +130,7 @@ the singleton `Begin` rule alongside the `While` body-list contract.
 | Checked expressions and ownership | [typechecker](../src/compiler_typecheck_core.tl), [public entry points](../src/compiler_typecheck_api.tl) | Use context-owned facts; invalidate them when their semantic inputs or owners change. |
 | Lowering storage exposure | [lowering](../src/compiler_lower.tl) | Census the expanded function before emitting its body; seed the existing address map by lexical binding, including addresses later in source order. Each lambda owns its census. Reuse the required loop traversal for the exact quick summary, with the standalone fallback on incomplete analysis. Missing or invalidated facts remain conservative. |
 | Tail-call argument storage | [lowering](../src/compiler_lower.tl) | Inspect effective arguments against formal types and prove storage survives frame release; preserve the [lowering invariants](compiler-invariants.md). |
+| Native Git checkout collisions | [index](../src/git_checkout_collision_core.tl) and [fixture](../src/git_checkout_collision_tests.tl) | Pass admitted components with their portable key lengths and use the returned parent handles to descend. Freeze the builder after the complete walk succeeds. |
 | Git checkout inventory v1 | [codec](../src/git_checkout_inventory_core.tl) and [shared goldens](../src/git_checkout_inventory_tests.tl) | Use the single Git-tree preorder encoding for both host Git and native checkout. Keep materialization authority and planner metadata in the native plan. |
 | Shared IR and operands | [IR model](../src/compiler_ir_types.tl) | Extend `compiler-ir-instr-visit-uses`, `compiler-ir-instr-map` and related operand helpers instead of copying full-variant walkers. |
 | SSA rename state | [optimizer](../src/compiler_optimize.tl) | Index block/phi lookup, restore per-variable definitions along the dominator path, and capture only requested predecessor-edge values under the [SSA contract](compiler-invariants.md#ssa-renaming). |
@@ -136,10 +143,10 @@ the singleton `Begin` rule alongside the `While` body-list contract.
 | ELF shared-object metadata | [DSO reader](../src/linker_elf_dso_reader.tl) | Translate dynamic addresses through unique file-backed load extents, preserve input ownership and version identities under the [DSO contract](compiler-invariants.md#elf-shared-object-metadata); #8293/#7101 own provider selection and resolution. |
 | AMD64 short import syntax | [COFF import reader](../src/linker_coff_import_reader.tl) | Preserve physical archive member IDs, original spellings and literal IAT symbols under the [import contract](compiler-invariants.md#coff-short-import-input); #7102 owns selection and #7175 owns PE import layout. |
 
-Closed non-debug Win64 executables use the [PE linker](../src/linker_pe_static.tl)
-through the ordinary build/run driver. The process ABI uses the compiler's
+Closed non-debug Win64 executables use `typelisp-static-pe-v1` on either host
+through the ordinary build/run driver. The [PE linker's](../src/linker_pe_static.tl) process ABI uses the compiler's
 `_tl_start` entry, console subsystem, 256 MiB stack reserve and fixed image base.
-The driver selects the host linker for debug or declared native controls.
+The driver selects a target linker for debug or declared native controls.
 A live external outside the built-in Win32 providers and supplied archives
 also requires the host linker. Package freshness records that tool on fallback.
 
@@ -149,7 +156,26 @@ entries identify physical members. Live edges trigger extraction, COMDAT
 associations retain the owner's metadata, and stable subsection order preserves
 the compiler's table boundaries. Selected SDK short imports and the freestanding
 provider list produce named or ordinal IAT slots. Direct calls use RIP-relative
-thunks. No SDK discovery is required for the built-in providers.
+thunks. The built-in providers are available without an SDK.
+
+The [ELF linker](../src/linker_elf_static.tl) uses `typelisp-static-elf-v1`
+for closed non-debug Linux executables on either host. It admits an object
+and at most one indexed GNU archive. The driver admits a hydrated stdlib
+archive on both hosts and one package graph archive when cross-building
+from Windows. Linux debug builds, declared native controls, and other
+archive combinations use the external linker route. Both static routes
+assemble the target object in-process and publish through the normal build
+artifact transaction.
+
+The [sysroot resolver](../src/tli_cli_core.tl) resolves the requested target
+before opening a TLI catalog. In automatic mode an absent foreign target
+directory leaves the source loader active. A present target directory still
+goes through bundle validation. Build workers receive the invocation's
+sysroot options and compiler image path. Package runtime fingerprints record
+whether hydration supplied prebuilt stdlib and include the selected TLI
+digest when it did. The producer identity binds the embedded source in the
+compiler, and source input records cover package build inputs.
+See [cross-compilation commands](packages.md#cross-compilation).
 
 The PE linker accepts section-number references to `.pdata` and rejects incoming
 address and section-offset relocations because sorting can move their target row.
@@ -166,6 +192,45 @@ supporting import closure must not depend back on them. AST, intern/identity
 and explicit standard-library support remain legitimate dependencies. The
 [core IR dependency decision](../docs/compiler-core-ir-dependencies.md)
 defines this first enforced boundary and its exact configuration scope.
+
+### Native Git checkout collision index
+
+Start an owned builder with `git-collision-new` and its limits.
+`git-collision-root` and successful directory insertions issue opaque
+`GitCollisionParent` handles for that builder. Callers can copy and store
+them, and they stay valid as the builder's storage grows. A file insertion
+returns the payload-free `FileAdded`.
+
+The linked collision module reserves a distinct builder ID with atomic
+compare-exchange, including when threads create builders concurrently.
+The counter lives outside the builder arenas and never reuses IDs, so a
+handle from a frozen builder or a rewound arena yields `InvalidParent` on
+another builder even if the same slot is live there. Creation returns
+`Overflow` if the counter is exhausted.
+
+`git-collision-insert!` takes original component bytes and the explicit
+length of the comparison key. The key can be empty or contain any byte. Two
+per-directory compressed radix indexes check exact spelling and key
+equality. The exact spelling takes precedence if the two checks find
+different entries. Each lookup follows increasing distinguishing-bit
+positions and stops at the query's terminator. This bounds lookup and
+insertion work by the input component lengths, with amortized geometric
+growth of the dense storage.
+
+Conflicts return a class and the two original-component prefixes in
+canonical order. Each prefix displays up to 16 bytes as ASCII `\xHH`
+escapes and uses `...` to mark truncation. The planner supplies the portable
+keys and uses the original spellings for materialization.
+
+Node usage includes the root. Edge usage counts one edge per inserted
+component. Original and key bytes have separate limits. Allocation usage
+counts aligned array storage across all growth generations. Run insertions in
+the builder's arena and keep the arena live through use of the frozen index.
+Work charges a conservative bound for successful insertions,
+including probes, splices, copying, and growth. A failed operation
+preserves the indexes and counters. Tightening is atomic and cannot raise a
+limit or lower it below current usage. `git-collision-freeze` consumes the
+builder and returns an immutable index.
 
 ## Ownership and existing contracts
 

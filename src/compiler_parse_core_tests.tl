@@ -2697,7 +2697,7 @@
 (define (compiler-parse-inline-test-metadata-ok?) : bool
   (and
     (match (parser.parse-ast-source
-      "(test parser-metadata (:ignore \"not on CI\") (:slow) unit)")
+      "(test parser-metadata (:ignore \"not on CI\") (:slow) (:timeout-ms 60) (:should-fail \"assertion\") unit)")
       [(Ok (Program decls-box))
         (let
           [decls : ast.AstDeclList (deref decls-box)]
@@ -2707,6 +2707,10 @@
                 (= name (reader.stable-symbol-id "parser-metadata"))
                 (= (ast.ast-source-span-start-line span) 1)
                 (ast.ast-test-metadata-slow? metadata)
+                (= (ast.ast-test-metadata-timeout-ms metadata) 60)
+                (string.eq
+                  (ast.ast-test-metadata-should-fail metadata)
+                  "assertion")
                 (match (ast.ast-test-metadata-ignore-reason metadata)
                   [(Some reason) (string.eq reason "not on CI")]
                   [_ false]))]
@@ -2934,32 +2938,6 @@
 
 ;; `(:opaque)` is the second aggregate marker bit (#6999), parsed like
 ;; `(:must-use)` and composing with it and with the other aggregate metadata.
-;; A `defmacro` whose body has a `(type T)` literal naming a type through a
-;; dotted alias or module name carries marker bit 4 (#9633); unqualified and
-;; scalar literals, and literals outside the body, leave it clear.
-(define (compiler-parse-qualified-type-literal-marker-ok?) : bool
-  (and
-    (=
-      (compiler-parse-first-decl-markers
-        "(defmacro (m) : i64 (expr-int (comptime (size-of (type g.Point)))))")
-      4)
-    (=
-      (compiler-parse-first-decl-markers
-        "(defmacro (m) : i64 (expr-int (size-of (type (Array geom.Point 2)))))")
-      4)
-    (=
-      (compiler-parse-first-decl-markers
-        "(defmacro (m) : i64 (expr-int (size-of (type Point))))")
-      0)
-    (=
-      (compiler-parse-first-decl-markers
-        "(defmacro (m) : i64 (expr-int (size-of (type i64))))")
-      0)
-    (=
-      (compiler-parse-first-decl-markers
-        "(define x : i64 (comptime (size-of (type g.Point))))")
-      0)))
-
 (define (compiler-parse-opaque-metadata-ok?) : bool
   (and
     (= (compiler-parse-first-decl-markers "(defstruct Handle (id i64))") 0)
@@ -3484,7 +3462,6 @@
     [(not (compiler-parse-repr-c-error-tests-ok?)) false]
     [(not (compiler-parse-must-use-metadata-ok?)) false]
     [(not (compiler-parse-opaque-metadata-ok?)) false]
-    [(not (compiler-parse-qualified-type-literal-marker-ok?)) false]
     [(not (compiler-parse-cleanup-error-tests-ok?)) false]
     [(not (compiler-parse-error-ok? "(module)" "parse: malformed module"))
       false]

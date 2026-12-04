@@ -37,20 +37,37 @@ require a schema version increment.
   edits. Each edit has its own span and replacement. An empty secondary or
   edit path inherits the primary path before serialization. The phase can
   be null when the producer has no separate phase value.
+- **`diagnostic-summary`** follows the last reported error when parsing a
+  compiled root stops at the error limit with forms left to read. It carries
+  `code` (`E0900`), `phase` (`parse`), `reported_errors`, `budget`,
+  `truncated` (true), and `suppressed_declarations` (zero during parsing).
+  Parsing stops before counting the remaining forms, so this record omits
+  `unchecked_declarations`.
 - **`command-error`** carries a message for a CLI or tool failure without a
   source diagnostic.
 - **`artifact`** identifies a published output by `package`, `target`,
   `profile`, `artifact_kind`, `path` and `state` (`rebuilt` or `fresh`).
   Source builds have null package and profile. Kinds include `executable`,
   `static-library`, `assembly`, `object`, `runtime-inputs`, `tli`, `tlci` and
-  `debug-symbols` where produced. Private staging files are excluded. Earlier
-  successful jobs can publish artifacts before a later job fails. Compile
+  `debug-symbols` where produced. Static libraries also report `archive_route`,
+  the versioned `archive_profile`, `archive_digest` from the sidecar's
+  `runtime-output` field, and `archive_members` in archive order. Member names
+  include the placeholder for a library with no emitted modules. The digest
+  covers the complete archive, including
+  member names, object bytes, and the export index. Private staging files are
+  excluded. A rolled-back archive publication emits no artifact records.
+  A foreground build terminated by a signal can end before `command-status`.
+  A live dependency scheduler reports a terminated worker's status.
+  Earlier successful jobs can publish artifacts before a later job fails. Compile
   publishes `assembly`, `ir`, `pic-fixups` and `tli`. Windows COFF batch compile
   publishes each selected `object` or `assembly` as it is written and the
   `result-plan` after all entries succeed.
-  Scaffolding publishes `package-manifest`, `package-source` and
-  `scaffold-ignore` as each file is written. These records have null target
-  and profile.
+  Scaffolding publishes `package-source`, `scaffold-ignore`, optional
+  `scaffold-readme`, `scaffold-license` and `scaffold-ci` files, then
+  `package-manifest`. These records have null target and profile.
+- **`scaffold-plan`** carries `package`, `artifact_kind` and `path` for
+  each file a successful `new --dry-run` or `init --dry-run` would create,
+  in publication order. Existing files preserved by init are omitted.
 - **`artifact-removed`** carries the removed file or directory's `path`.
   Experiment cleanup reports successful removals in lexical traversal order,
   with each directory following its contents. In a dry run, the removal list
@@ -84,7 +101,9 @@ require a schema version increment.
   can follow publication if releasing the lock fails.
 - **`link-plan`** carries `target` and the ordered native declaration
   `inputs` with `kind`, `value` and `declared_by`. Repeated declarations are
-  preserved. When a Windows link selects an external linker, `external_reason`
+  preserved. For source builds and runs, entries from `extern` metadata name
+  the external symbol and its declaring source path. They precede command-line
+  entries, whose `declared_by` is the option spelling. When a Windows link selects an external linker, `external_reason`
   identifies the requested debug or native feature, or the unresolved symbol.
   `native-tool` carries `role`, `tool`, `target` and `exit_code`.
   The current roles are `linker` and `archiver`. An exit code of null means
@@ -104,7 +123,9 @@ require a schema version increment.
   `result` of `hit` or `miss` for the archive freshness decision when it is
   evaluated. `package-runtime-assembly` reports the freshness decision for
   assembly and runtime artifacts after assembly emission. For these two caches,
-  `path` is the runtime artifact path. `typecheck-prefix` reports `hits`,
+  `path` is the runtime artifact path. `prebuilt-stdlib` reports `hit` when
+  the build hydrated prebuilt stdlib and `miss` when it used source stdlib.
+  Its `path` is the build entry source. `typecheck-prefix` reports `hits`,
   `misses`, and `stores` from the prefix snapshot cache at the end of a compile
   batch, including a batch that stopped at a failed entry. Its `path` is the
   batch list. The counters have the same scope as `--prefix-cache-stats`.
@@ -140,6 +161,11 @@ require a schema version increment.
   once, as the last record of a completed stream. Worker subprocesses
   contribute records in scheduler order and have no command-level status
   record of their own.
+
+Schema 1 reserves `diagnostic-summary` for the per-root error budget. The
+planned record follows the root's diagnostics and carries `reported_errors`,
+`budget`, `truncated`, `suppressed_declarations`, and `phase`. The `typecheck`
+phase also supplies `unchecked_declarations`. See [#7896](https://github.com/JoNil-Botta/typelisp/issues/7896).
 
 The ordinary source-to-assembly route reports `load`, `lower` (including
 expansion and checking), `optimize`, and `backend` as each operation runs.

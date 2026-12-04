@@ -1,0 +1,38 @@
+do none
+target -
+opt 0
+each trusted source
+
+case package-macro-imported-layout
+
+file producer/typelisp.pkg
+(package (name "producer") (version "1.0.0") (kind "lib"))
+end-file
+file producer/src/wide.tl
+(defstruct Point (x i64) (y i64))
+end-file
+file producer/src/lib.tl
+(import stdlib.comptime)
+(import wide as g)
+(defmacro (width) : i64
+  (comptime.expr-int (comptime (size-of (type g.Point)))))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (producer "../producer")))
+end-file
+file app/src/narrow.tl
+(defstruct Point (x i8))
+end-file
+file app/src/main.tl
+(import producer.src.lib as producer)
+(import narrow as g)
+(define (main) : i64
+  (if (= (comptime (size-of (type g.Point))) 1) (producer.width) 0))
+end-file
+
+sh if [ "{{each}}" = source ]; then CCV_force=1; CCV_hits=0; else CCV_force=0; CCV_hits=1; fi
+exec env TYPELISP_DEPENDENCY_TLCI_VERIFY=1 TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE={{force}} "{{compiler}}" build --manifest-path "{{dir}}/app/typelisp.pkg" --target {{host-target}} --opt-level {{opt}}
+stderr match dependency-tlci-verification[|]phase=runtime-finished[|]requests=-1[|]entries=1[|].*[|]tli-hydrated-package-bundles={{hits}}[|].*[|]tli-package-hits={{hits}}[|]tli-force-source={{force}}
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 16

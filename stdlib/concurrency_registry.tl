@@ -100,7 +100,10 @@
       (unsafe
         (__tl_array-data items)))))
 
-;: Resource state: 0 free, 1 live, 2 permanently exhausted.
+;: Resource state: 0 free, 1 live, 2 permanently exhausted, 3 reserved by an
+;: adapter that has not published its fields yet, 4 closing: its single closer
+;: waits for existing leases to drain. Only live rows validate, so no token can
+;: lease, share or close a reserved or closing row.
 (define concurrency-resource-state : (MutPtr i64)
   (unsafe
     (concurrency-make-table concurrency-resource-capacity)))
@@ -511,14 +514,110 @@
                 (% (+ slot 1) concurrency-authority-capacity))
               (ConcurrencyToken identity.box))))))))
 
-;: `concurrency-issue-token` wrapped as a move-only authority.
+;: Reserve and fill one resource row in `state` (1 live or 3 reserved) while
+;: holding the lock, returning its slot or -1. The row has no issued authority
+;: yet.
 (unsafe
-  (define (concurrency-issue [resource-slot : i64]) : ConcurrencyShareResult
-    (match (unsafe
-      (concurrency-issue-token resource-slot))
-      [(ConcurrencyTokenErr) (ConcurrencyShareErr)]
-      [(ConcurrencyToken token)
-        (ConcurrencyShared (ConcurrencyAuthority token))])))
+  (define (concurrency-locked-register-row
+    [state : i64]
+    [family : i64]
+    [field-count : i64]
+    [field0 : i64]
+    [field1 : i64]
+    [field2 : i64]
+    [field3 : i64]
+    [field4 : i64]
+    [field5 : i64]
+    [field6 : i64]) : i64
+    (let
+      [slot : i64
+        (unsafe
+          (concurrency-find-free
+            concurrency-resource-state
+            concurrency-resource-capacity
+            concurrency-next-resource))]
+      (if (< slot 0)
+        -1
+        (let
+          [generation : i64
+            (+
+              1
+              (unsafe
+                (concurrency-ref concurrency-resource-generation slot)))]
+          (if (> generation concurrency-max-resource-generation)
+            (begin
+              (unsafe
+                (concurrency-set! concurrency-resource-state slot 2))
+              (unsafe
+                (concurrency-locked-register-row
+                  state
+                  family
+                  field-count
+                  field0
+                  field1
+                  field2
+                  field3
+                  field4
+                  field5
+                  field6)))
+            (begin
+              (unsafe
+                (concurrency-set!
+                  concurrency-resource-generation
+                  slot
+                  generation))
+              (unsafe
+                (concurrency-set! concurrency-resource-family slot family))
+              (unsafe
+                (concurrency-set!
+                  concurrency-resource-field-count
+                  slot
+                  field-count))
+              (unsafe
+                (concurrency-set! concurrency-resource-leases slot 0))
+              (unsafe
+                (concurrency-set! concurrency-resource-authority-head slot -1))
+              (unsafe
+                (concurrency-set!
+                  concurrency-resource-fields
+                  (+ (* slot 7) 0)
+                  field0))
+              (unsafe
+                (concurrency-set!
+                  concurrency-resource-fields
+                  (+ (* slot 7) 1)
+                  field1))
+              (unsafe
+                (concurrency-set!
+                  concurrency-resource-fields
+                  (+ (* slot 7) 2)
+                  field2))
+              (unsafe
+                (concurrency-set!
+                  concurrency-resource-fields
+                  (+ (* slot 7) 3)
+                  field3))
+              (unsafe
+                (concurrency-set!
+                  concurrency-resource-fields
+                  (+ (* slot 7) 4)
+                  field4))
+              (unsafe
+                (concurrency-set!
+                  concurrency-resource-fields
+                  (+ (* slot 7) 5)
+                  field5))
+              (unsafe
+                (concurrency-set!
+                  concurrency-resource-fields
+                  (+ (* slot 7) 6)
+                  field6))
+              (unsafe
+                (concurrency-set! concurrency-resource-state slot state))
+              (set!
+                concurrency-next-resource
+                (% (+ slot 1) concurrency-resource-capacity))
+              slot)))))))
 
 ;: Register seven or fewer raw fields. Only an unsafe constructor that owns
 ;: those fields may call this function. On failure it still owns all fields.
@@ -535,116 +634,158 @@
     [field6 : i64]) : ConcurrencyShareResult
     (if (or (<= family 0) (< field-count 0) (> field-count 7))
       (ConcurrencyShareErr)
-      (begin
-        (unsafe
-          (concurrency-lock!))
+      (unsafe
+        (concurrency-lock!)
         (let
           [slot : i64
-            (unsafe
-              (concurrency-find-free
-                concurrency-resource-state
-                concurrency-resource-capacity
-                concurrency-next-resource))]
-          (if (< slot 0)
-            (begin
-              (unsafe
-                (concurrency-unlock!))
-              (ConcurrencyShareErr))
-            (let
-              [generation : i64
-                (+
-                  1
-                  (unsafe
-                    (concurrency-ref concurrency-resource-generation slot)))]
-              (if (> generation concurrency-max-resource-generation)
-                (begin
-                  (unsafe
-                    (concurrency-set! concurrency-resource-state slot 2))
-                  (unsafe
-                    (concurrency-unlock!))
-                  (unsafe
-                    (concurrency-register
-                      family
-                      field-count
-                      field0
-                      field1
-                      field2
-                      field3
-                      field4
-                      field5
-                      field6)))
-                (begin
-                  (unsafe
-                    (concurrency-set!
-                      concurrency-resource-generation
-                      slot
-                      generation))
-                  (unsafe
-                    (concurrency-set! concurrency-resource-family slot family))
-                  (unsafe
-                    (concurrency-set!
-                      concurrency-resource-field-count
-                      slot
-                      field-count))
-                  (unsafe
-                    (concurrency-set! concurrency-resource-leases slot 0))
-                  (unsafe
-                    (concurrency-set!
-                      concurrency-resource-authority-head
-                      slot
-                      -1))
-                  (unsafe
-                    (concurrency-set!
-                      concurrency-resource-fields
-                      (* slot 7)
-                      field0))
-                  (unsafe
-                    (concurrency-set!
-                      concurrency-resource-fields
-                      (+ (* slot 7) 1)
-                      field1))
-                  (unsafe
-                    (concurrency-set!
-                      concurrency-resource-fields
-                      (+ (* slot 7) 2)
-                      field2))
-                  (unsafe
-                    (concurrency-set!
-                      concurrency-resource-fields
-                      (+ (* slot 7) 3)
-                      field3))
-                  (unsafe
-                    (concurrency-set!
-                      concurrency-resource-fields
-                      (+ (* slot 7) 4)
-                      field4))
-                  (unsafe
-                    (concurrency-set!
-                      concurrency-resource-fields
-                      (+ (* slot 7) 5)
-                      field5))
-                  (unsafe
-                    (concurrency-set!
-                      concurrency-resource-fields
-                      (+ (* slot 7) 6)
-                      field6))
-                  (unsafe
-                    (concurrency-set! concurrency-resource-state slot 1))
-                  (match (unsafe
-                    (concurrency-issue slot))
-                    [(ConcurrencyShareErr)
-                      (unsafe
-                        (concurrency-set! concurrency-resource-state slot 0))
-                      (unsafe
-                        (concurrency-unlock!))
-                      (ConcurrencyShareErr)]
-                    [(ConcurrencyShared authority)
-                      (set!
-                        concurrency-next-resource
-                        (% (+ slot 1) concurrency-resource-capacity))
-                      (unsafe
-                        (concurrency-unlock!))
-                      (ConcurrencyShared authority)]))))))))))
+            (concurrency-locked-register-row
+              1
+              family
+              field-count
+              field0
+              field1
+              field2
+              field3
+              field4
+              field5
+              field6)]
+          [issued : ConcurrencyTokenResult
+            (if (< slot 0)
+              (ConcurrencyTokenErr)
+              (concurrency-issue-token slot))]
+          (match issued
+            [(ConcurrencyTokenErr)
+              (when
+                (>= slot 0)
+                (concurrency-set! concurrency-resource-state slot 0))
+              (concurrency-unlock!)
+              (ConcurrencyShareErr)]
+            [(ConcurrencyToken token)
+              (concurrency-unlock!)
+              (ConcurrencyShared (ConcurrencyAuthority token))]))))))
+
+;: The plain resource token (generation times the resource capacity plus
+;: slot) of row `slot`, read while the caller holds the lock.
+(unsafe
+  (define (concurrency-locked-row-token [slot : i64]) : i64
+    (+
+      (*
+        (unsafe
+          (concurrency-ref concurrency-resource-generation slot))
+        concurrency-resource-capacity)
+      slot)))
+
+;: The row of a plain resource token when its slot is in `state` at the token's
+;: generation with `family` and `field-count`, or -1, checked by table lookup
+;: only while the caller holds the lock. Nothing derived from the token is
+;: ever dereferenced.
+(unsafe
+  (define (concurrency-locked-row-in-state
+    [token : i64]
+    [state : i64]
+    [family : i64]
+    [field-count : i64]) : i64
+    (let
+      [slot : i64 (% token concurrency-resource-capacity)]
+      [generation : i64 (/ token concurrency-resource-capacity)]
+      (if (and
+        (> token 0)
+        (> generation 0)
+        (=
+          (unsafe
+            (concurrency-ref concurrency-resource-state slot))
+          state)
+        (=
+          (unsafe
+            (concurrency-ref concurrency-resource-generation slot))
+          generation)
+        (=
+          (unsafe
+            (concurrency-ref concurrency-resource-family slot))
+          family)
+        (=
+          (unsafe
+            (concurrency-ref concurrency-resource-field-count slot))
+          field-count))
+        slot
+        -1))))
+
+;: Reserve one row with no issued authority and no fields for an adapter that
+;: has not created its native resource yet, returning the row's plain resource
+;: token, or 0 when the registry is full. No token path validates a reserved
+;: row. The adapter then either publishes its fields exactly once with
+;: `concurrency-publish-resource` or frees the row with
+;: `concurrency-unreserve-resource`; an adapter whose handles carry the
+;: published token (a thread task) checks it with
+;: `concurrency-locked-resource-token`.
+(unsafe
+  (define (concurrency-reserve-resource [family : i64] [field-count : i64]) : i64
+    (if (or (<= family 0) (< field-count 0) (> field-count 7))
+      0
+      (unsafe
+        (concurrency-lock!)
+        (let
+          [slot : i64
+            (concurrency-locked-register-row 3 family field-count 0 0 0 0 0 0 0)]
+          [token : i64
+            (if (< slot 0)
+              0
+              (concurrency-locked-row-token slot))]
+          (concurrency-unlock!)
+          token)))))
+
+;: Fill the reserved row `token` from `concurrency-reserve-resource` with the
+;: adapter's fields and make it live. Only the unsafe adapter that reserved the
+;: row and owns those fully constructed fields may call this, once; a token
+;: that names no such reserved row changes nothing.
+(unsafe
+  (define (concurrency-publish-resource
+    [token : i64]
+    [family : i64]
+    [field-count : i64]
+    [field0 : i64]
+    [field1 : i64]
+    [field2 : i64]
+    [field3 : i64]
+    [field4 : i64]
+    [field5 : i64]
+    [field6 : i64]) : unit
+    (unsafe
+      (concurrency-lock!)
+      (let
+        [slot : i64
+          (concurrency-locked-row-in-state token 3 family field-count)]
+        (when
+          (>= slot 0)
+          (concurrency-set! concurrency-resource-fields (* slot 7) field0)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 1) field1)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 2) field2)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 3) field3)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 4) field4)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 5) field5)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 6) field6)
+          (concurrency-set! concurrency-resource-state slot 1)))
+      (concurrency-unlock!))))
+
+;: Free the reserved row `token` from `concurrency-reserve-resource` after the
+;: adapter failed to create its native resource. Only that adapter may call
+;: this; a token that names no reserved row changes nothing.
+(unsafe
+  (define (concurrency-unreserve-resource
+    [token : i64]
+    [family : i64]
+    [field-count : i64]) : unit
+    (unsafe
+      (concurrency-lock!)
+      (let
+        [slot : i64
+          (concurrency-locked-row-in-state token 3 family field-count)]
+        (when
+          (>= slot 0)
+          (concurrency-set! concurrency-resource-family slot 0)
+          (concurrency-set! concurrency-resource-field-count slot 0)
+          (concurrency-set! concurrency-resource-state slot 0)))
+      (concurrency-unlock!))))
 
 ;: Issue from an unsafe snapshot under the same lock as generation validation.
 ;: The serialized address is compared only, never dereferenced. A negative
@@ -706,37 +847,47 @@
           (concurrency-locked-resource token box-address family field-count))]
       (if (< slot 0)
         (ConcurrencyLease false -1 0 0 0 0 0 0 0 0 0 0 "")
-        (begin
-          (unsafe
-            (concurrency-set!
-              concurrency-resource-leases
-              slot
-              (+
-                1
-                (unsafe
-                  (concurrency-ref concurrency-resource-leases slot)))))
-          (ConcurrencyLease
-            true
-            slot
+        (unsafe
+          (concurrency-locked-lease slot family field-count))))))
+
+;: Lease the live resource row `slot`, already validated for `family` and
+;: `field-count`, while holding the lock, returning the lease with its fields.
+(unsafe
+  (define (concurrency-locked-lease
+    [slot : i64]
+    [family : i64]
+    [field-count : i64]) : ConcurrencyLease
+    (begin
+      (unsafe
+        (concurrency-set!
+          concurrency-resource-leases
+          slot
+          (+
+            1
             (unsafe
-              (concurrency-locked-generation slot))
-            family
-            field-count
-            (unsafe
-              (concurrency-locked-field slot 0))
-            (unsafe
-              (concurrency-locked-field slot 1))
-            (unsafe
-              (concurrency-locked-field slot 2))
-            (unsafe
-              (concurrency-locked-field slot 3))
-            (unsafe
-              (concurrency-locked-field slot 4))
-            (unsafe
-              (concurrency-locked-field slot 5))
-            (unsafe
-              (concurrency-locked-field slot 6))
-            ""))))))
+              (concurrency-ref concurrency-resource-leases slot)))))
+      (ConcurrencyLease
+        true
+        slot
+        (unsafe
+          (concurrency-locked-generation slot))
+        family
+        field-count
+        (unsafe
+          (concurrency-locked-field slot 0))
+        (unsafe
+          (concurrency-locked-field slot 1))
+        (unsafe
+          (concurrency-locked-field slot 2))
+        (unsafe
+          (concurrency-locked-field slot 3))
+        (unsafe
+          (concurrency-locked-field slot 4))
+        (unsafe
+          (concurrency-locked-field slot 5))
+        (unsafe
+          (concurrency-locked-field slot 6))
+        ""))))
 
 ;: Lease one resource, returning raw fields only to an unsafe adapter.
 (unsafe
@@ -783,6 +934,18 @@
         -1
         slot))))
 
+;: The live resource row a published plain resource token from
+;: `concurrency-reserve-resource` names, or -1, checked by table lookup only:
+;: slot bounds, live state, generation, family and field count. The caller
+;: holds the registry lock and keeps holding it while it uses the row.
+(unsafe
+  (define (concurrency-locked-resource-token
+    [token : i64]
+    [family : i64]
+    [field-count : i64]) : i64
+    (unsafe
+      (concurrency-locked-row-in-state token 1 family field-count))))
+
 ;: Raw field `index` of a row returned by `concurrency-locked-resource`, read
 ;: while the caller still holds the registry lock.
 (unsafe
@@ -797,7 +960,24 @@
     (unsafe
       (concurrency-ref concurrency-resource-generation slot))))
 
-;: Release exactly one acquired lease. Invalid snapshots cannot alter counters.
+;: Mark the live row `slot`, already validated under the held lock, closing.
+;: No token validates it from then on, so no new lease starts; existing
+;: leases still release. The caller becomes its only closer: it waits until
+;: `concurrency-locked-leases` reaches 0, then detaches it with
+;: `concurrency-locked-detach`.
+(unsafe
+  (define (concurrency-locked-begin-close [slot : i64]) : unit
+    (unsafe
+      (concurrency-set! concurrency-resource-state slot 4))))
+
+;: Outstanding leases on row `slot`, read while the caller holds the lock.
+(unsafe
+  (define (concurrency-locked-leases [slot : i64]) : i64
+    (unsafe
+      (concurrency-ref concurrency-resource-leases slot))))
+
+;: Release exactly one acquired lease of a live or closing row. Invalid
+;: snapshots cannot alter counters.
 (unsafe
   (define (concurrency-release [lease : ConcurrencyLease]) : bool
     (unsafe
@@ -808,10 +988,11 @@
           lease.ok
           (>= lease.resource-slot 0)
           (< lease.resource-slot concurrency-resource-capacity)
-          (=
-            (unsafe
-              (concurrency-ref concurrency-resource-state lease.resource-slot))
-            1)
+          (let
+            [state : i64
+              (unsafe
+                (concurrency-ref concurrency-resource-state lease.resource-slot))]
+            (or (= state 1) (= state 4)))
           (=
             (unsafe
               (concurrency-ref
@@ -838,6 +1019,103 @@
         (concurrency-unlock!))
       valid)))
 
+;: Detach the live or closing row `slot`, already validated for `family`, once
+;: while holding the lock. The claim is not ok, and nothing changes, unless the
+;: row has `field-count` fields and no outstanding lease. Any retained aliases
+;: fail closed before the slot can be reused, even if the native handle recycles.
+(unsafe
+  (define (concurrency-locked-detach
+    [slot : i64]
+    [family : i64]
+    [field-count : i64]) : ConcurrencyClaim
+    (let
+      [empty : ConcurrencyClaim (ConcurrencyClaim false 0 0 0 0 0 0 0 0 0 "")]
+      (if (or
+        (< slot 0)
+        (!=
+          (unsafe
+            (concurrency-ref concurrency-resource-field-count slot))
+          field-count)
+        (!=
+          (unsafe
+            (concurrency-ref concurrency-resource-leases slot))
+          0))
+        empty
+        (let
+          [detached : ConcurrencyClaim
+            (ConcurrencyClaim
+              true
+              family
+              field-count
+              (unsafe
+                (concurrency-ref concurrency-resource-fields (* slot 7)))
+              (unsafe
+                (concurrency-ref concurrency-resource-fields (+ (* slot 7) 1)))
+              (unsafe
+                (concurrency-ref concurrency-resource-fields (+ (* slot 7) 2)))
+              (unsafe
+                (concurrency-ref concurrency-resource-fields (+ (* slot 7) 3)))
+              (unsafe
+                (concurrency-ref concurrency-resource-fields (+ (* slot 7) 4)))
+              (unsafe
+                (concurrency-ref concurrency-resource-fields (+ (* slot 7) 5)))
+              (unsafe
+                (concurrency-ref concurrency-resource-fields (+ (* slot 7) 6)))
+              "")]
+          (let
+            [authority-slot : i64
+              (unsafe
+                (concurrency-ref concurrency-resource-authority-head slot))]
+            (while (>= authority-slot 0)
+              (let
+                [next-slot : i64
+                  (unsafe
+                    (concurrency-ref concurrency-authority-next authority-slot))]
+                (unsafe
+                  (concurrency-set!
+                    concurrency-authority-state
+                    authority-slot
+                    0))
+                (unsafe
+                  (concurrency-set!
+                    concurrency-authority-box-address
+                    authority-slot
+                    0))
+                (unsafe
+                  (concurrency-set!
+                    concurrency-authority-resource-slot
+                    authority-slot
+                    -1))
+                (unsafe
+                  (concurrency-set!
+                    concurrency-authority-resource-generation
+                    authority-slot
+                    0))
+                (unsafe
+                  (concurrency-set!
+                    concurrency-authority-next
+                    authority-slot
+                    -1))
+                (set! authority-slot next-slot))))
+          (unsafe
+            (concurrency-set! concurrency-resource-authority-head slot -1))
+          (unsafe
+            (concurrency-set! concurrency-resource-state slot 0))
+          (unsafe
+            (concurrency-set! concurrency-resource-family slot 0))
+          (unsafe
+            (concurrency-set! concurrency-resource-field-count slot 0))
+          (let
+            [i : i64 0]
+            (while (< i 7)
+              (unsafe
+                (concurrency-set!
+                  concurrency-resource-fields
+                  (+ (* slot 7) i)
+                  0))
+              (set! i (+ i 1))))
+          detached)))))
+
 ;: Detach one quiescent resource exactly once. Any retained aliases fail closed
 ;: before their resource slot can be reused, even if the native handle recycles.
 (unsafe
@@ -848,7 +1126,6 @@
     (let
       [token : i64 (concurrency-authority-token authority)]
       [box-address : i64 (concurrency-authority-address authority)]
-      [empty : ConcurrencyClaim (ConcurrencyClaim false 0 0 0 0 0 0 0 0 0 "")]
       (unsafe
         (concurrency-lock!))
       (let
@@ -856,105 +1133,10 @@
           (unsafe
             (concurrency-validated-resource token box-address family))]
         [claim : ConcurrencyClaim
-          (if (or
-            (< slot 0)
-            (!=
-              (unsafe
-                (concurrency-ref concurrency-resource-field-count slot))
-              field-count)
-            (!=
-              (unsafe
-                (concurrency-ref concurrency-resource-leases slot))
-              0))
-            empty
-            (let
-              [detached : ConcurrencyClaim
-                (ConcurrencyClaim
-                  true
-                  family
-                  field-count
-                  (unsafe
-                    (concurrency-ref concurrency-resource-fields (* slot 7)))
-                  (unsafe
-                    (concurrency-ref
-                      concurrency-resource-fields
-                      (+ (* slot 7) 1)))
-                  (unsafe
-                    (concurrency-ref
-                      concurrency-resource-fields
-                      (+ (* slot 7) 2)))
-                  (unsafe
-                    (concurrency-ref
-                      concurrency-resource-fields
-                      (+ (* slot 7) 3)))
-                  (unsafe
-                    (concurrency-ref
-                      concurrency-resource-fields
-                      (+ (* slot 7) 4)))
-                  (unsafe
-                    (concurrency-ref
-                      concurrency-resource-fields
-                      (+ (* slot 7) 5)))
-                  (unsafe
-                    (concurrency-ref
-                      concurrency-resource-fields
-                      (+ (* slot 7) 6)))
-                  "")]
-              (let
-                [authority-slot : i64
-                  (unsafe
-                    (concurrency-ref concurrency-resource-authority-head slot))]
-                (while (>= authority-slot 0)
-                  (let
-                    [next-slot : i64
-                      (unsafe
-                        (concurrency-ref
-                          concurrency-authority-next
-                          authority-slot))]
-                    (unsafe
-                      (concurrency-set!
-                        concurrency-authority-state
-                        authority-slot
-                        0))
-                    (unsafe
-                      (concurrency-set!
-                        concurrency-authority-box-address
-                        authority-slot
-                        0))
-                    (unsafe
-                      (concurrency-set!
-                        concurrency-authority-resource-slot
-                        authority-slot
-                        -1))
-                    (unsafe
-                      (concurrency-set!
-                        concurrency-authority-resource-generation
-                        authority-slot
-                        0))
-                    (unsafe
-                      (concurrency-set!
-                        concurrency-authority-next
-                        authority-slot
-                        -1))
-                    (set! authority-slot next-slot))))
-              (unsafe
-                (concurrency-set! concurrency-resource-authority-head slot -1))
-              (unsafe
-                (concurrency-set! concurrency-resource-state slot 0))
-              (unsafe
-                (concurrency-set! concurrency-resource-family slot 0))
-              (unsafe
-                (concurrency-set! concurrency-resource-field-count slot 0))
-              (let
-                [i : i64 0]
-                (while (< i 7)
-                  (unsafe
-                    (concurrency-set!
-                      concurrency-resource-fields
-                      (+ (* slot 7) i)
-                      0))
-                  (set! i (+ i 1))))
-              detached))]
+          (if (< slot 0)
+            (ConcurrencyClaim false 0 0 0 0 0 0 0 0 0 "")
+            (unsafe
+              (concurrency-locked-detach slot family field-count)))]
         (unsafe
           (concurrency-unlock!))
         claim))))
@@ -976,7 +1158,7 @@
           (unsafe
             (concurrency-ref concurrency-resource-state slot))]
         (when
-          (= state 1)
+          (or (= state 1) (= state 4))
           (set! live-resources (+ live-resources 1))
           (set!
             active-leases
@@ -1079,106 +1261,117 @@
   (match (unsafe
     (concurrency-register concurrency-test-family 2 71 73 0 0 0 0 0))
     [(ConcurrencyShareErr) (concurrency-test-assert false 60)]
-    [(ConcurrencyShared owner)
-      (let
-        [before : ConcurrencyStats (concurrency-stats)]
-        [variant : i64 0]
-        (while (< variant 5)
-          (match (concurrency-share (& owner) concurrency-test-family)
-            [(ConcurrencyShareErr) (concurrency-test-assert false 61)]
-            [(ConcurrencyShared alias)
-              (with
-                ([held alias cleanup-concurrency-authority])
-                (set!
-                  (deref held.token)
-                  (cond
-                    [(= variant 0) 0]
-                    [(= variant 1) 1]
-                    [(= variant 2) -1]
-                    [(= variant 3) (concurrency-authority-token (& owner))]
-                    [else
-                      (+
-                        (concurrency-authority-token (& held))
-                        concurrency-authority-capacity)])))])
-          (let
-            [after : ConcurrencyStats (concurrency-stats)]
-            (concurrency-test-assert
-              (= after.live-authorities before.live-authorities)
-              62)
-            (concurrency-test-assert
-              (= after.live-resources before.live-resources)
-              63))
-          (concurrency-test-assert (concurrency-test-acquire-ok (& owner)) 64)
-          ;; A forged Box carrying the owner's token must not revoke it.
-          (with
-            ([forged
-                (ConcurrencyAuthority
-                  (box (concurrency-authority-token (& owner))))
-                cleanup-concurrency-authority])
-            unit)
-          (concurrency-test-assert (concurrency-test-acquire-ok (& owner)) 65)
-          (set! variant (+ variant 1)))
-        (concurrency-test-assert (concurrency-test-close-ok (& owner)) 66))]))
+    [(ConcurrencyShared owner-owned)
+      (with
+        ([owner owner-owned cleanup-concurrency-authority])
+        (let
+          [before : ConcurrencyStats (concurrency-stats)]
+          [variant : i64 0]
+          (while (< variant 5)
+            (match (concurrency-share (& owner) concurrency-test-family)
+              [(ConcurrencyShareErr) (concurrency-test-assert false 61)]
+              [(ConcurrencyShared alias)
+                (with
+                  ([held alias cleanup-concurrency-authority])
+                  (set!
+                    (deref held.token)
+                    (cond
+                      [(= variant 0) 0]
+                      [(= variant 1) 1]
+                      [(= variant 2) -1]
+                      [(= variant 3) (concurrency-authority-token (& owner))]
+                      [else
+                        (+
+                          (concurrency-authority-token (& held))
+                          concurrency-authority-capacity)])))])
+            (let
+              [after : ConcurrencyStats (concurrency-stats)]
+              (concurrency-test-assert
+                (= after.live-authorities before.live-authorities)
+                62)
+              (concurrency-test-assert
+                (= after.live-resources before.live-resources)
+                63))
+            (concurrency-test-assert (concurrency-test-acquire-ok (& owner)) 64)
+            ;; A forged Box carrying the owner's token must not revoke it.
+            (with
+              ([forged
+                  (ConcurrencyAuthority
+                    (box (concurrency-authority-token (& owner))))
+                  cleanup-concurrency-authority])
+              unit)
+            (concurrency-test-assert (concurrency-test-acquire-ok (& owner)) 65)
+            (set! variant (+ variant 1)))
+          (concurrency-test-assert (concurrency-test-close-ok (& owner)) 66)))]))
 
 (test
   concurrency-registry-identity-and-lease
   (match (unsafe
     (concurrency-register concurrency-test-family 2 17 29 0 0 0 0 0))
     [(ConcurrencyShareErr) (concurrency-test-assert false 1)]
-    [(ConcurrencyShared authority)
-      (let
-        [wrong-family : ConcurrencyLease
-          (unsafe
-            (concurrency-acquire (& authority) concurrency-test-wrong-family 2))]
-        [wrong-count : ConcurrencyLease
-          (unsafe
-            (concurrency-acquire (& authority) concurrency-test-family 3))]
-        [lease : ConcurrencyLease
-          (unsafe
-            (concurrency-acquire (& authority) concurrency-test-family 2))]
-        (concurrency-test-assert (not wrong-family.ok) 2)
-        (concurrency-test-assert
-          (not
-            (concurrency-test-forged-acquire-ok
-              (concurrency-authority-token (& authority))))
-          3)
-        (concurrency-test-assert
-          (not (concurrency-test-forged-acquire-ok 0))
-          13)
-        (concurrency-test-assert
-          (not (concurrency-test-forged-acquire-ok 1))
-          14)
-        (concurrency-test-assert (not wrong-count.ok) 15)
-        (concurrency-test-assert lease.ok 4)
-        (concurrency-test-assert (= lease.field0 17) 5)
-        (concurrency-test-assert (= lease.field1 29) 6)
+    [(ConcurrencyShared authority-owned)
+      (with
+        ([authority authority-owned cleanup-concurrency-authority])
         (let
-          [before : ConcurrencyStats (concurrency-stats)]
+          [wrong-family : ConcurrencyLease
+            (unsafe
+              (concurrency-acquire
+                (& authority)
+                concurrency-test-wrong-family
+                2))]
+          [wrong-count : ConcurrencyLease
+            (unsafe
+              (concurrency-acquire (& authority) concurrency-test-family 3))]
+          [lease : ConcurrencyLease
+            (unsafe
+              (concurrency-acquire (& authority) concurrency-test-family 2))]
+          (concurrency-test-assert (not wrong-family.ok) 2)
           (concurrency-test-assert
-            (concurrency-test-share-and-drop (& authority))
-            16)
+            (not
+              (concurrency-test-forged-acquire-ok
+                (concurrency-authority-token (& authority))))
+            3)
+          (concurrency-test-assert
+            (not (concurrency-test-forged-acquire-ok 0))
+            13)
+          (concurrency-test-assert
+            (not (concurrency-test-forged-acquire-ok 1))
+            14)
+          (concurrency-test-assert (not wrong-count.ok) 15)
+          (concurrency-test-assert lease.ok 4)
+          (concurrency-test-assert (= lease.field0 17) 5)
+          (concurrency-test-assert (= lease.field1 29) 6)
           (let
-            [after : ConcurrencyStats (concurrency-stats)]
+            [before : ConcurrencyStats (concurrency-stats)]
             (concurrency-test-assert
-              (= after.live-authorities before.live-authorities)
-              17)))
-        (match (concurrency-share (& authority) concurrency-test-family)
-          [(ConcurrencyShareErr) (concurrency-test-assert false 7)]
-          [(ConcurrencyShared alias)
-            (concurrency-test-assert
-              (not (concurrency-test-close-ok (& alias)))
-              8)
-            (concurrency-test-assert
-              (unsafe
-                (concurrency-release lease))
-              9)
-            (concurrency-test-assert (concurrency-test-close-ok (& alias)) 10)
-            (concurrency-test-assert
-              (not (concurrency-test-close-ok (& authority)))
-              11)
-            (concurrency-test-assert
-              (not (concurrency-test-acquire-ok (& authority)))
-              12)]))]))
+              (concurrency-test-share-and-drop (& authority))
+              16)
+            (let
+              [after : ConcurrencyStats (concurrency-stats)]
+              (concurrency-test-assert
+                (= after.live-authorities before.live-authorities)
+                17)))
+          (match (concurrency-share (& authority) concurrency-test-family)
+            [(ConcurrencyShareErr) (concurrency-test-assert false 7)]
+            [(ConcurrencyShared alias-owned)
+              (with
+                ([alias alias-owned cleanup-concurrency-authority])
+                (concurrency-test-assert
+                  (not (concurrency-test-close-ok (& alias)))
+                  8)
+                (concurrency-test-assert
+                  (unsafe
+                    (concurrency-release lease))
+                  9)
+                (concurrency-test-assert
+                  (concurrency-test-close-ok (& alias))
+                  10)
+                (concurrency-test-assert
+                  (not (concurrency-test-close-ok (& authority)))
+                  11)
+                (concurrency-test-assert
+                  (not (concurrency-test-acquire-ok (& authority)))
+                  12))])))]))
 
 (test
   concurrency-registry-drop-original-authority
@@ -1187,7 +1380,9 @@
     [(ConcurrencyShareErr) (concurrency-test-assert false 40)]
     [(ConcurrencyShared original)
       (match (concurrency-share (& original) concurrency-test-family)
-        [(ConcurrencyShareErr) (concurrency-test-assert false 41)]
+        [(ConcurrencyShareErr)
+          (cleanup-concurrency-authority original)
+          (concurrency-test-assert false 41)]
         [(ConcurrencyShared successor)
           (let
             [lease : ConcurrencyLease
@@ -1211,31 +1406,36 @@
               42)
             (concurrency-test-assert
               (concurrency-test-close-ok (& successor))
-              44))])]))
+              44)
+            (cleanup-concurrency-authority successor))])]))
 
 (test
   concurrency-registry-thread-owner-cannot-share
   (match (unsafe
     (concurrency-register concurrency-family-thread 1 73 0 0 0 0 0 0))
     [(ConcurrencyShareErr) (concurrency-test-assert false 50)]
-    [(ConcurrencyShared owner)
-      (match (concurrency-share (& owner) concurrency-family-thread)
-        [(ConcurrencyShared _) (concurrency-test-assert false 51)]
-        [(ConcurrencyShareErr) unit])
-      (let
-        [lease : ConcurrencyLease
-          (unsafe
-            (concurrency-acquire (& owner) concurrency-family-thread 1))]
-        (concurrency-test-assert lease.ok 52)
-        (concurrency-test-assert (= lease.field0 73) 53)
-        (concurrency-test-assert
-          (unsafe
-            (concurrency-release lease))
-          54)
-        (concurrency-test-assert
-          (unsafe
-            (concurrency-close (& owner) concurrency-family-thread 1)).ok
-          55))]))
+    [(ConcurrencyShared owner-owned)
+      (with
+        ([owner owner-owned cleanup-concurrency-authority])
+        (match (concurrency-share (& owner) concurrency-family-thread)
+          [(ConcurrencyShared unexpected)
+            (cleanup-concurrency-authority unexpected)
+            (concurrency-test-assert false 51)]
+          [(ConcurrencyShareErr) unit])
+        (let
+          [lease : ConcurrencyLease
+            (unsafe
+              (concurrency-acquire (& owner) concurrency-family-thread 1))]
+          (concurrency-test-assert lease.ok 52)
+          (concurrency-test-assert (= lease.field0 73) 53)
+          (concurrency-test-assert
+            (unsafe
+              (concurrency-release lease))
+            54)
+          (concurrency-test-assert
+            (unsafe
+              (concurrency-close (& owner) concurrency-family-thread 1)).ok
+            55)))]))
 
 (test
   concurrency-registry-slot-reuse
@@ -1254,6 +1454,7 @@
               (concurrency-test-assert
                 (concurrency-test-close-ok (& current))
                 23)
+              (cleanup-concurrency-authority current)
               (concurrency-test-assert
                 (not (concurrency-test-acquire-ok (& stale)))
                 24)])
@@ -1262,7 +1463,8 @@
         [stats : ConcurrencyStats (concurrency-stats)]
         (concurrency-test-assert (= stats.live-resources 0) 25)
         (concurrency-test-assert (= stats.live-authorities 0) 26)
-        (concurrency-test-assert (= stats.active-leases 0) 27))]))
+        (concurrency-test-assert (= stats.active-leases 0) 27))
+      (cleanup-concurrency-authority stale)]))
 
 (test
   concurrency-registry-generation-exhaustion
@@ -1300,8 +1502,10 @@
     (match (unsafe
       (concurrency-register concurrency-test-family 2 41 43 0 0 0 0 0))
       [(ConcurrencyShareErr) (concurrency-test-assert false 32)]
-      [(ConcurrencyShared authority)
-        (concurrency-test-assert (concurrency-test-close-ok (& authority)) 33)])
+      [(ConcurrencyShared authority-owned)
+        (with
+          ([authority authority-owned cleanup-concurrency-authority])
+          (concurrency-test-assert (concurrency-test-close-ok (& authority)) 33))])
     (let
       [after : ConcurrencyStats (concurrency-stats)]
       (concurrency-test-assert

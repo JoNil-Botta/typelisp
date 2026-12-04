@@ -10,6 +10,7 @@
 (import linker_elf_static_tables as tables)
 (import linker_elf_static_verify as verify)
 (import linker_static_graph as graph)
+(import native_link_manifest_types as native)
 (import stdlib.byte_buf)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.fs)
@@ -27,6 +28,7 @@
   (out-path String)
   (has-out bool)
   (phase-profile bool)
+  (strip-debug bool)
   (inputs strings.Vec))
 
 (defenum ResultConfig
@@ -192,7 +194,7 @@
   (let
     [argc : i64 (io.arg-count)]
     [expanded : strings.Vec (strings.new)]
-    [cfg : LinkConfig (LinkConfig "" false false (strings.new))]
+    [cfg : LinkConfig (LinkConfig "" false false false (strings.new))]
     [i : i64 1]
     (while (< i argc)
       (match (expand-token! (io.arg i) (&mut expanded) 0)
@@ -207,9 +209,10 @@
           [(or
               (string.eq (& tok) "-static")
               (string.eq (& tok) "--gc-sections")
-              (string.eq (& tok) "-S")
-              (string.eq (& tok) "--strip-debug")
               (string.eq (& tok) "--build-id=sha256"))
+            (+= i 1)]
+          [(or (string.eq (& tok) "-S") (string.eq (& tok) "--strip-debug"))
+            (set! cfg.strip-debug true)
             (+= i 1)]
           [(string.eq (& tok) "--phase-profile")
             (set! cfg.phase-profile true)
@@ -303,6 +306,11 @@
     (= (cast (byte_buf.bytes-ref raw 2) : i64) 76)
     (= (cast (byte_buf.bytes-ref raw 3) : i64) 70)))
 
+(define (benchmark-input-origins) : linker.LinkInputOrigins
+  (linker.LinkInputOrigins
+    (native.ArtifactOrigin "linker-bench" "object-input" (cast 0 : u64))
+    (native.ArtifactOrigin "linker-bench" "archive-input" (cast 1 : u64))))
+
 (define (link-normal [cfg : (& c LinkConfig)]) : graph.Status
   ;; Fast path for the canonical single-object (+ optional archive) row.
   (when
@@ -313,7 +321,9 @@
       (match (linker.link
         (& (array-ref cfg.inputs.slots 0))
         ""
-        (& cfg.out-path))
+        (& cfg.out-path)
+        (benchmark-input-origins)
+        cfg.strip-debug)
         [(Linked) (Ok)]
         [(or (Capacity reason) (Failed reason)) (Err reason)])))
   (when
@@ -325,7 +335,9 @@
       (match (linker.link
         (& (array-ref cfg.inputs.slots 0))
         (& (array-ref cfg.inputs.slots 1))
-        (& cfg.out-path))
+        (& cfg.out-path)
+        (benchmark-input-origins)
+        cfg.strip-debug)
         [(Linked) (Ok)]
         [(or (Capacity reason) (Failed reason)) (Err reason)])))
   (let
@@ -350,13 +362,16 @@
                   (input.extract!
                     (&mut g)
                     (&mut groups)
-                    (& (byte_buf.to-string contents))))]
+                    path
+                    (& (byte_buf.to-string contents))
+                    cfg.strip-debug))]
               [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
                 (try
                   (input.add-object!
                     (&mut g)
                     (&mut groups)
-                    (& (byte_buf.to-array contents))))]
+                    (& (byte_buf.to-array contents))
+                    cfg.strip-debug))]
               [else
                 (return
                   (Err
@@ -365,7 +380,7 @@
                       (string.copy path))))])])))
     (let
       [out : byte_buf.ByteBuf
-        (byte_buf.from-array (try (image.render! (&mut g))))]
+        (byte_buf.from-array (try (image.render! (&mut g) "_tl_start")))]
       (linker.publish (& cfg.out-path) (byte_buf.as-bytes (& out))))))
 
 (define (ticks->ms-text [ticks : i64] [tps : i64]) : String
@@ -424,7 +439,9 @@
                         (input.extract!
                           (&mut g)
                           (&mut groups)
-                          (& (byte_buf.to-string contents))))
+                          path
+                          (& (byte_buf.to-string contents))
+                          cfg.strip-debug))
                       (+= ns-extract-archives (- (profile.now-ticks) t2)))]
                   [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
                     (+= ns-io-read-objs (- t1 t0))
@@ -439,12 +456,17 @@
                       (+= ns-elf-parse-objs (- t3 t2))
                       (match parsed
                         [(ReadFailed error)
-                          (return (input.read-error (&mut g) (& error)))]
+                          (return
+                            (input.read-error (&mut g) (& error) path -1 0))]
                         [(ReadObject obj)
                           (let
                             [t4 : i64 (profile.now-ticks)]
                             (try
-                              (input.consume! (&mut g) (&mut groups) (& obj)))
+                              (input.consume!
+                                (&mut g)
+                                (&mut groups)
+                                (& obj)
+                                cfg.strip-debug))
                             (+=
                               ns-graph-consume-objs
                               (- (profile.now-ticks) t4)))]))]
@@ -465,99 +487,55 @@
       (let
         [t-after-gc : i64 (profile.now-ticks)]
         [ns-gc-select : i64 (- t-after-gc t-render-start)]
-        [p : layout.Plan (try (layout.plan! (&mut g) entry))]
-        [_ : unit
-          (when
-            (> (array-ref p.ranges input.abort-rows).alignment 0)
-            (try
-              (image.provide-boundary!
-                (&mut g)
-                "__start_tl_abort_sites"
-                input.first-row))
-            (try
-              (image.provide-boundary!
-                (&mut g)
-                "__stop_tl_abort_sites"
-                input.past-rows)))]
+        [p : layout.Plan (try (image.plan-selected! (&mut g) entry))]
         [t-after-plan : i64 (profile.now-ticks)]
         [ns-layout-plan : i64 (- t-after-plan t-after-gc)]
         [metadata : tables.Tables (try (tables.build (&mut g) (& p)))]
         [t-after-tables : i64 (profile.now-ticks)]
         [ns-tables-build : i64 (- t-after-tables t-after-plan)]
-        [out : (__tl_dyn-array u8) (__tl_make-array u8 metadata.end)]
-        [written : (__tl_dyn-array u8)
-          (__tl_make-array u8 (/ (+ (array-ref p.ranges input.data).end 7) 8))]
-        (image.headers! (&mut out) (& p))
-        (for [i (iterator.range 0 g.sections.len)]
-          (let
-            [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
-            (when
-              s.live
-              (when
-                (> (array-length s.bytes) 0)
-                (buf.byte-buf-builder-copy-array-range-into
-                  (&mut out)
-                  s.offset
-                  (& s.bytes)
-                  0
-                  s.size))
-              (let
-                [e : i64 s.first-edge]
-                (while (>= e 0)
-                  (try
-                    (image.patch!
-                      (&mut written)
-                      (&mut out)
-                      (& g)
-                      (& p)
-                      s
-                      (& (array-ref g.edges.slots e))))
-                  (set! e (array-ref g.edges.slots e).next))))))
-        (tables.install! (&mut out) (& metadata))
+        [out : (__tl_dyn-array u8) (try (image.emit (& g) (& p) (& metadata)))]
+        [t-after-emit : i64 (profile.now-ticks)]
+        [ns-emit-and-patch : i64 (- t-after-emit t-after-tables)]
+        (try (verify.structure (& out) (& p)))
         (let
-          [t-after-emit : i64 (profile.now-ticks)]
-          [ns-emit-and-patch : i64 (- t-after-emit t-after-tables)]
-          (try (verify.structure (& out) (& p)))
+          [t-after-verify : i64 (profile.now-ticks)]
+          [ns-verify-structure : i64 (- t-after-verify t-after-emit)]
+          (try (image.write-build-id! (&mut out) (& p)))
           (let
-            [t-after-verify : i64 (profile.now-ticks)]
-            [ns-verify-structure : i64 (- t-after-verify t-after-emit)]
-            (try (image.write-build-id! (&mut out) (& p)))
+            [t-after-bid-write : i64 (profile.now-ticks)]
+            [ns-build-id-write : i64 (- t-after-bid-write t-after-verify)]
+            (try (build_id.verify-content (& out)))
             (let
-              [t-after-bid-write : i64 (profile.now-ticks)]
-              [ns-build-id-write : i64 (- t-after-bid-write t-after-verify)]
-              (try (build_id.verify-content (& out)))
+              [t-after-bid-verify : i64 (profile.now-ticks)]
+              [ns-build-id-verify : i64
+                (- t-after-bid-verify t-after-bid-write)]
+              [ns-render-total : i64 (- t-after-bid-verify t-render-start)]
+              [out-buf : byte_buf.ByteBuf (byte_buf.from-array out)]
+              (try
+                (linker.publish
+                  (& cfg.out-path)
+                  (byte_buf.as-bytes (& out-buf))))
               (let
-                [t-after-bid-verify : i64 (profile.now-ticks)]
-                [ns-build-id-verify : i64
-                  (- t-after-bid-verify t-after-bid-write)]
-                [ns-render-total : i64 (- t-after-bid-verify t-render-start)]
-                [out-buf : byte_buf.ByteBuf (byte_buf.from-array out)]
-                (try
-                  (linker.publish
-                    (& cfg.out-path)
-                    (byte_buf.as-bytes (& out-buf))))
-                (let
-                  [t-after-publish : i64 (profile.now-ticks)]
-                  [ns-publish-write : i64
-                    (- t-after-publish t-after-bid-verify)]
-                  [ns-total : i64 (- t-after-publish t-total-start)]
-                  (io.eprint "phase\tms\n")
-                  (emit-phase "io_read_objs" ns-io-read-objs tps)
-                  (emit-phase "elf_parse_objs" ns-elf-parse-objs tps)
-                  (emit-phase "graph_consume_objs" ns-graph-consume-objs tps)
-                  (emit-phase "io_read_archives" ns-io-read-archives tps)
-                  (emit-phase "extract_archives" ns-extract-archives tps)
-                  (emit-phase "gc_select" ns-gc-select tps)
-                  (emit-phase "layout_plan" ns-layout-plan tps)
-                  (emit-phase "tables_build" ns-tables-build tps)
-                  (emit-phase "emit_and_patch" ns-emit-and-patch tps)
-                  (emit-phase "verify_structure" ns-verify-structure tps)
-                  (emit-phase "build_id_write" ns-build-id-write tps)
-                  (emit-phase "build_id_verify" ns-build-id-verify tps)
-                  (emit-phase "render_total" ns-render-total tps)
-                  (emit-phase "publish_write" ns-publish-write tps)
-                  (emit-phase "total" ns-total tps)
-                  (Ok))))))))))
+                [t-after-publish : i64 (profile.now-ticks)]
+                [ns-publish-write : i64 (- t-after-publish t-after-bid-verify)]
+                [ns-total : i64 (- t-after-publish t-total-start)]
+                (io.eprint "phase\tms\n")
+                (emit-phase "io_read_objs" ns-io-read-objs tps)
+                (emit-phase "elf_parse_objs" ns-elf-parse-objs tps)
+                (emit-phase "graph_consume_objs" ns-graph-consume-objs tps)
+                (emit-phase "io_read_archives" ns-io-read-archives tps)
+                (emit-phase "extract_archives" ns-extract-archives tps)
+                (emit-phase "gc_select" ns-gc-select tps)
+                (emit-phase "layout_plan" ns-layout-plan tps)
+                (emit-phase "tables_build" ns-tables-build tps)
+                (emit-phase "emit_and_patch" ns-emit-and-patch tps)
+                (emit-phase "verify_structure" ns-verify-structure tps)
+                (emit-phase "build_id_write" ns-build-id-write tps)
+                (emit-phase "build_id_verify" ns-build-id-verify tps)
+                (emit-phase "render_total" ns-render-total tps)
+                (emit-phase "publish_write" ns-publish-write tps)
+                (emit-phase "total" ns-total tps)
+                (Ok)))))))))
 
 (define (main) : i64
   (match (parse-args)

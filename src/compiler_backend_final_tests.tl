@@ -289,7 +289,9 @@
         "tl_tlci_call_macro_entry")]
     (unless (and (>= code 0) (>= pdata 0) (>= xdata 0)) (return false))
     ;; Mark the byte after each fixture's terminal instruction independently of
-    ;; the emitted unwind directives. Labels consume no bytes.
+    ;; the emitted unwind directives. Labels consume no bytes. A body that ends
+    ;; in a noreturn call is closed by a `ud2`, so the call's return address
+    ;; stays inside the range.
     (let
       [marked (string.copy text)]
       (for [i (iterator.range 0 5)]
@@ -298,7 +300,7 @@
             (str_cat.str-cat "\n" (string.copy (& (array-ref names i))) ":\n")]
           [terminal : String
             (if (< i 2)
-              "    call ExitProcess\n"
+              "    call ExitProcess\n    ud2\n"
               "    ret\n")]
           [start
             (backend.compiler-backend-string-find-from (& marked) (& label) 0)]
@@ -384,25 +386,23 @@
                           (+ reloc 20)
                           xdata)]
                       [at (+ xdata-raw record)]
-                      [prologue : i64
-                        (if (= i 3)
-                          13
-                          4)]
                       [action : i64
-                        (cond [(= i 3) 0x420d] [(= i 4) 0x6204] [else 0x4204])]
+                        (if (= i 4)
+                          0x6204
+                          0x4204)]
                       (unless
                         (and
                           (= end expected-end)
                           (>= record 0)
                           (=
                             (layout.compiler-object-layout-u32-at obj at)
-                            (+ 0x10001 (* prologue 256)))
+                            (+ 0x10001 (* 4 256)))
                           (=
                             (layout.compiler-object-layout-u32-at obj (+ at 4))
                             action))
                         (return false))
                       (when
-                        (< i 3)
+                        (< i 4)
                         (if (= i 0)
                           (set! shared-record record)
                           (unless (= record shared-record) (return false))))

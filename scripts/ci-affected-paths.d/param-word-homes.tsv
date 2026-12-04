@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/param_word_homes.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The param-word-homes assembly case checks word-only slice parameters keep their incoming registers.
+tests/integration/tail_param_phi_swap.tl	stage2-native-integration-corpus	@corpus	The tail-param-phi-swap case checks swapped phi tail-call arguments of pinned parameters at every opt level.

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/verify-archive-cancellation.sh	stage2-archive-cancellation	@compiler	Foreground and worker archive publication cancellation.

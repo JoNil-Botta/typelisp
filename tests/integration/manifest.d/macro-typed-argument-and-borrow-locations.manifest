@@ -1,0 +1,6 @@
+macro_location_typed_tail|all|0,2|tests/integration/macro_instruction_locations/typed_argument.tl|135|-|0|leaf.tl foreign.tl|expected-stderr:tl: $CASEDIR/leaf.tl:9:22: integer division or remainder error: dividend=83 divisor=0\n
+macro_location_typed_non_tail|all|0,2|tests/integration/macro_instruction_locations/typed_argument.tl|135|-|0 non-tail|leaf.tl foreign.tl|expected-stderr:tl: $CASEDIR/leaf.tl:9:22: integer division or remainder error: dividend=83 divisor=0\n
+macro_location_typed_tail_ok|all|0,2|tests/integration/macro_instruction_locations/typed_argument.tl|42|-|2|leaf.tl foreign.tl|-
+macro_location_typed_non_tail_ok|all|0,2|tests/integration/macro_instruction_locations/typed_argument.tl|43|-|2 non-tail|leaf.tl foreign.tl|-
+macro_location_borrow_bounds|all|0,2|tests/integration/macro_instruction_locations/borrow_array_bounds.tl|134|-|-|leaf.tl outer.tl|expected-stderr:tl: $CASEDIR/outer.tl:8:14: array index out of bounds: index=43 length=2\n
+macro_location_borrow_bounds_ok|all|0,2|tests/integration/macro_instruction_locations/borrow_array_bounds.tl|11|-|valid|leaf.tl outer.tl|-

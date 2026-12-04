@@ -167,12 +167,9 @@
   (module-index i64)
   (sequence i64))
 
-(define (compiler-semantic-scope-event-kind-end)
-  (:cold) : i64
+(define compiler-semantic-scope-event-kind-end : i64
   0)
-
-(define (compiler-semantic-scope-event-kind-start)
-  (:cold) : i64
+(define compiler-semantic-scope-event-kind-start : i64
   1)
 
 ;; Scope events form a persistent-snapshot boundary stream. At a start byte the
@@ -191,18 +188,16 @@
   (live (__tl_dyn-array bool))
   (len i64))
 
-;; Keep cold construction arrays behind one pointer. CompilerSemanticWalkState
-;; is passed through every recursive AST visit, so embedding these fields there
-;; would make every visit copy a much wider memory aggregate.
+;; Mutable path, module and scope tables owned by the semantic walk.
 (defstruct CompilerSemanticVisibilityBuildStorage
   (paths (__tl_dyn-array CompilerSemanticSourcePathInfo))
-  (path-len (Box i64))
+  (path-len i64)
   (modules (__tl_dyn-array CompilerSemanticModuleInfo))
-  (module-len (Box i64))
+  (module-len i64)
   (module-events (__tl_dyn-array CompilerSemanticModuleEvent))
-  (module-event-len (Box i64))
-  (scope-events (Box CompilerSemanticScopeEventVec))
-  (scope-region-count (Box i64)))
+  (module-event-len i64)
+  (scope-events CompilerSemanticScopeEventVec)
+  (scope-region-count i64))
 
 (defstruct CompilerSemanticVisibleBindingQuery
   (path-index i64)
@@ -314,10 +309,6 @@
 (defstruct CompilerSemanticBindingSnapshot
   (head i64))
 
-(defenum CompilerSemanticMaybeBinding
-  (Some CompilerSemanticBinding)
-  (None))
-
 (defstruct CompilerSemanticBindResult
   (scope CompilerSemanticBindingSnapshot)
   (env tc.TcTypeEnv)
@@ -339,18 +330,17 @@
   (declaration-retains-let-facts bool)
   (generated bool)
   (provenance CompilerSemanticProvenance)
-  (records (Box CompilerSemanticRecordVec))
-  (bindings (Box CompilerSemanticBindingVec))
-  (visibility-enabled bool)
+  (records CompilerSemanticRecordVec)
+  (bindings CompilerSemanticBindingVec)
   (path-index i64)
   (module-index i64)
-  (visibility-storage (Box CompilerSemanticVisibilityBuildStorage))
+  (visibility-storage CompilerSemanticVisibilityBuildStorage)
   (visited-expr-ids (__tl_dyn-array i64))
-  (next-local-ordinal (Box i64))
+  (next-local-ordinal i64)
   ;; A complete checked walk must find an exact retained fact for every let.
   ;; Partial indexes deliberately omit locals after the first missing fact;
   ;; complete callers turn this flag into an owned diagnostic and no index.
-  (checked-let-fact-mismatch (Box bool))
+  (checked-let-fact-mismatch bool)
   ;; Exact parser occurrences are a contiguous run per flattened declaration.
   ;; One cursor per origin kind makes claiming an occurrence amortized O(1)
   ;; while allowing the semantic AST walk to interleave type, member, and
@@ -358,71 +348,38 @@
   (semantic-origin-run parse_core.CompilerParseMaybeSemanticOriginRun)
   (semantic-origin-cursors (__tl_dyn-array i64)))
 
-(define (compiler-semantic-origin-kind-tag
-  [kind : parse_core.CompilerParseSemanticOriginKind])
-  (:cold) : i64
-  (match kind
-    [(TypeDefinition) 0]
-    [(TypeName) 1]
-    [(StructFieldDefinition) 2]
-    [(EnumVariantDefinition) 3]
-    [(StructFieldUse) 4]
-    [(EnumVariantPattern) 5]
-    [(DispatchFunction) 6]
-    [(ModuleDefinition) 7]
-    [(ModulePath) 8]
-    [(ImportAlias) 9]
-    [(ValueQualifier) 10]
-    [(ValueName) 11]
-    [(BindingDefinition) 12]))
+;; The checker context and environment are immutable capability records.
+(define (walk-context [state : (& CompilerSemanticWalkState)])
+  (:cold) : tc.TcContext
+  (tc.TcContext
+    state.ctx.shared
+    (tc.TcJobState state.ctx.job-state.address)
+    state.ctx.module-id
+    state.ctx.type-module-id
+    state.ctx.module-data
+    state.ctx.module-len
+    state.ctx.program-decls))
 
-(define (compiler-semantic-origin-cursors-reset!
-  [state : (& state CompilerSemanticWalkState)])
+(define (walk-env [state : (& CompilerSemanticWalkState)])
+  (:cold) : tc.TcTypeEnv
+  (tc.TcTypeEnv state.top-env.store state.top-env.head state.top-env.abi-pad))
+
+(define (origin-cursors-reset! [state : (&mut state CompilerSemanticWalkState)])
   (:cold) : unit
   (let
     [index : i64 0]
     (while (< index (array-length state.semantic-origin-cursors))
-      (owned_view.compiler-owned-cell-set!
-        state.semantic-origin-cursors
-        index
-        0)
+      (set! (array-ref state.semantic-origin-cursors index) 0)
       (+= index 1))))
 
-(define (compiler-semantic-origin-take!
-  [state : (& state CompilerSemanticWalkState)]
+(define (origin-take!
+  [state : (&mut CompilerSemanticWalkState)]
   [kind : parse_core.CompilerParseSemanticOriginKind])
   (:cold) : CompilerSemanticMaybeOrigin
-  (match state.semantic-origin-run
-    [(None) None]
-    [(Some run)
-      (let
-        [tag : i64 (compiler-semantic-origin-kind-tag kind)]
-        [cursor : i64 (array-ref state.semantic-origin-cursors tag)]
-        [count : i64
-          (parse_core.compiler-parse-semantic-origin-run-len (& run))]
-        (while (< cursor count)
-          (let
-            [origin : parse_core.CompilerParseSemanticOrigin
-              (parse_core.compiler-parse-semantic-origin-run-get
-                (& run)
-                cursor
-                (parse_core.compiler-parse-semantic-origin-fallback))]
-            (+= cursor 1)
-            (when
-              (= (compiler-semantic-origin-kind-tag origin.kind) tag)
-              (owned_view.compiler-owned-cell-set!
-                state.semantic-origin-cursors
-                tag
-                cursor)
-              (return (Some origin)))))
-        (owned_view.compiler-owned-cell-set!
-          state.semantic-origin-cursors
-          tag
-          cursor)
-        None)]))
+  (origin-take-before! state kind 9223372036854775807))
 
-(define (compiler-semantic-origin-take-before!
-  [state : CompilerSemanticWalkState]
+(define (origin-take-before!
+  [state : (&mut state CompilerSemanticWalkState)]
   [kind : parse_core.CompilerParseSemanticOriginKind]
   [ordinal-limit : i64])
   (:cold) : CompilerSemanticMaybeOrigin
@@ -430,7 +387,7 @@
     [(None) None]
     [(Some run)
       (let
-        [tag : i64 (compiler-semantic-origin-kind-tag kind)]
+        [tag : i64 (parse_core.compiler-parse-semantic-origin-kind-tag kind)]
         [cursor : i64 (array-ref state.semantic-origin-cursors tag)]
         [count : i64
           (parse_core.compiler-parse-semantic-origin-run-len (& run))]
@@ -441,16 +398,22 @@
                 (& run)
                 cursor
                 (parse_core.compiler-parse-semantic-origin-fallback))]
-            (if (= (compiler-semantic-origin-kind-tag origin.kind) tag)
-              (if (< origin.ordinal ordinal-limit)
-                (begin
-                  (+= cursor 1)
-                  (set! (array-ref state.semantic-origin-cursors tag) cursor)
-                  (return (Some origin)))
-                (begin
-                  (set! (array-ref state.semantic-origin-cursors tag) cursor)
-                  (return None)))
-              (+= cursor 1))))
+            (when
+              (=
+                (parse_core.compiler-parse-semantic-origin-kind-tag origin.kind)
+                tag)
+              (let
+                [accepted : bool (< origin.ordinal ordinal-limit)]
+                (set!
+                  (array-ref state.semantic-origin-cursors tag)
+                  (if accepted
+                    (+ cursor 1)
+                    cursor))
+                (return
+                  (if accepted
+                    (Some origin)
+                    None))))
+            (+= cursor 1)))
         (set! (array-ref state.semantic-origin-cursors tag) cursor)
         None)]))
 
@@ -482,15 +445,15 @@
   (:cold) : i64
   4)
 
-(define (compiler-semantic-binding-namespace-from-tag [tag : i64])
+(define (binding-namespace-from-tag [tag : i64])
   (:cold) : CompilerSemanticBindingNamespace
   (cond [(= tag 2) Type] [(= tag 4) Macro] [else Value]))
 
-(define (compiler-semantic-binding-namespace-selected? [mask : i64] [tag : i64])
+(define (binding-namespace-selected? [mask : i64] [tag : i64])
   (:cold) : bool
   (not (= (bit-and mask tag) 0)))
 
-(define (compiler-semantic-visible-binding-fallback)
+(define (visible-binding-fallback)
   (:cold) : CompilerSemanticVisibleBinding
   (let
     [record : CompilerSemanticRecord (compiler-semantic-record-fallback)]
@@ -509,10 +472,10 @@
 (define compiler-semantic-source-index-live-owners : i64
   0)
 
-(define (compiler-semantic-source-index-empty)
+(define (empty-index [owner : i64])
   (:cold) : CompilerSemanticSourceIndex
   (CompilerSemanticSourceIndex
-    0
+    owner
     (__tl_make-array CompilerSemanticRecord 0)
     0
     (__tl_make-array String 0)
@@ -535,6 +498,10 @@
     (__tl_make-array CompilerSemanticVisibleBinding 0)
     0))
 
+(define (compiler-semantic-source-index-empty)
+  (:cold) : CompilerSemanticSourceIndex
+  (empty-index 0))
+
 (define (compiler-semantic-source-index-empty-owned)
   (:cold) : CompilerSemanticSourceIndex
   (let
@@ -543,82 +510,60 @@
     (in-arena
       (unsafe
         (arena.from-raw-handle owner))
-      (CompilerSemanticSourceIndex
-        owner
-        (__tl_make-array CompilerSemanticRecord 0)
-        0
-        (__tl_make-array String 0)
-        0
-        (__tl_make-array CompilerSemanticRepresentation 0)
-        false
-        (__tl_make-array CompilerSemanticSourcePathInfo 0)
-        0
-        (__tl_make-array CompilerSemanticModuleInfo 0)
-        0
-        (__tl_make-array CompilerSemanticModuleEvent 0)
-        0
-        (__tl_make-array CompilerSemanticScopeEvent 0)
-        0
-        0
-        (__tl_make-array CompilerSemanticBinding 0)
-        0
-        (__tl_make-array CompilerSemanticTopCandidateRef 0)
-        (__tl_make-array String 0)
-        (__tl_make-array CompilerSemanticVisibleBinding 0)
-        0))))
+      (empty-index owner))))
 
-(define (compiler-semantic-binding-snapshot-empty)
-  (:cold) : CompilerSemanticBindingSnapshot
-  (CompilerSemanticBindingSnapshot -1))
-
-(define (compiler-semantic-binding-vec-new [capacity : i64])
-  (:cold) : CompilerSemanticBindingVec
-  (CompilerSemanticBindingVec
-    (__tl_make-array
-      CompilerSemanticBinding
-      (if (< capacity 1)
+(defmacro (compiler-semantic-vec-new
+  [item-type : type]
+  [constructor : Expr]
+  [capacity : Expr]) : Expr
+  `(let
+    [cap : i64
+      (if (< ,capacity 1)
         1
-        capacity))
-    (__tl_make-array
-      bool
-      (if (< capacity 1)
-        1
-        capacity))
-    0))
+        ,capacity)]
+    (,constructor (__tl_make-array ,item-type cap) (__tl_make-array bool cap) 0)))
 
-(define (compiler-semantic-binding-vec-grow!
-  [bindings : (&mut bindings CompilerSemanticBindingVec)])
-  (:cold) : unit
-  (let
-    [old-items : (__tl_dyn-array CompilerSemanticBinding)
-      (replace! bindings.items (__tl_make-array CompilerSemanticBinding 0))]
-    [old-live : (__tl_dyn-array bool)
-      (replace! bindings.live (__tl_make-array bool 0))]
-    [old-capacity : i64 (array-length old-items)]
+(defmacro (compiler-semantic-vec-grow!
+  [item-type : type]
+  [items : Expr]
+  [live : Expr]
+  [len : Expr]) : Expr
+  `(let
+    [old-capacity : i64 (array-length ,items)]
     [new-capacity : i64
       (if (< old-capacity 1)
         1
         (* old-capacity 2))]
-    [new-items : (__tl_dyn-array CompilerSemanticBinding)
-      (__tl_make-array CompilerSemanticBinding new-capacity)]
+    [new-items : (__tl_dyn-array ,item-type)
+      (__tl_make-array ,item-type new-capacity)]
     [new-live : (__tl_dyn-array bool) (__tl_make-array bool new-capacity)]
-    (for [index (iterator.range 0 bindings.len)]
+    (for [index (iterator.range 0 ,len)]
       (let
-        [taken : (Tuple bool CompilerSemanticBinding)
-          (__tl_array-take! old-items old-live index)]
+        [taken : (Tuple bool ,item-type) (__tl_array-take! ,items ,live index)]
         (when
           (tuple-ref taken 0)
           (set! (array-ref new-items index) (tuple-ref taken 1))
           (set! (array-ref new-live index) true))))
-    (set! bindings.items new-items)
-    (set! bindings.live new-live)))
+    (set! ,items new-items)
+    (set! ,live new-live)))
 
-(define (compiler-semantic-binding-vec-push!
+(define (binding-vec-new [capacity : i64])
+  (:cold) : CompilerSemanticBindingVec
+  (compiler-semantic-vec-new
+    CompilerSemanticBinding
+    CompilerSemanticBindingVec
+    capacity))
+
+(define (binding-vec-push!
   [bindings : (&mut bindings CompilerSemanticBindingVec)]
   [binding : CompilerSemanticBinding])
   (:cold) : i64
   (if (>= bindings.len (array-length bindings.items))
-    (compiler-semantic-binding-vec-grow! bindings)
+    (compiler-semantic-vec-grow!
+      CompilerSemanticBinding
+      bindings.items
+      bindings.live
+      bindings.len)
     unit)
   (let
     [index : i64 bindings.len]
@@ -627,54 +572,23 @@
     (set! bindings.len (+ index 1))
     index))
 
-(define (compiler-semantic-scope-event-vec-new [capacity : i64])
+(define (scope-event-vec-new [capacity : i64])
   (:cold) : CompilerSemanticScopeEventVec
-  (CompilerSemanticScopeEventVec
-    (__tl_make-array
-      CompilerSemanticScopeEvent
-      (if (< capacity 1)
-        1
-        capacity))
-    (__tl_make-array
-      bool
-      (if (< capacity 1)
-        1
-        capacity))
-    0))
+  (compiler-semantic-vec-new
+    CompilerSemanticScopeEvent
+    CompilerSemanticScopeEventVec
+    capacity))
 
-(define (compiler-semantic-scope-event-vec-grow!
-  [events : (&mut events CompilerSemanticScopeEventVec)])
-  (:cold) : unit
-  (let
-    [old-items : (__tl_dyn-array CompilerSemanticScopeEvent)
-      (replace! events.items (__tl_make-array CompilerSemanticScopeEvent 0))]
-    [old-live : (__tl_dyn-array bool)
-      (replace! events.live (__tl_make-array bool 0))]
-    [old-capacity : i64 (array-length old-items)]
-    [new-capacity : i64
-      (if (< old-capacity 1)
-        1
-        (* old-capacity 2))]
-    [new-items : (__tl_dyn-array CompilerSemanticScopeEvent)
-      (__tl_make-array CompilerSemanticScopeEvent new-capacity)]
-    [new-live : (__tl_dyn-array bool) (__tl_make-array bool new-capacity)]
-    (for [index (iterator.range 0 events.len)]
-      (let
-        [taken : (Tuple bool CompilerSemanticScopeEvent)
-          (__tl_array-take! old-items old-live index)]
-        (when
-          (tuple-ref taken 0)
-          (set! (array-ref new-items index) (tuple-ref taken 1))
-          (set! (array-ref new-live index) true))))
-    (set! events.items new-items)
-    (set! events.live new-live)))
-
-(define (compiler-semantic-scope-event-vec-push!
+(define (scope-event-vec-push!
   [events : (&mut events CompilerSemanticScopeEventVec)]
   [event : CompilerSemanticScopeEvent])
   (:cold) : unit
   (if (>= events.len (array-length events.items))
-    (compiler-semantic-scope-event-vec-grow! events)
+    (compiler-semantic-vec-grow!
+      CompilerSemanticScopeEvent
+      events.items
+      events.live
+      events.len)
     unit)
   (set! (array-ref events.items events.len) event)
   (set! (array-ref events.live events.len) true)
@@ -696,35 +610,24 @@
       (return index)))
   -1)
 
-(define (compiler-semantic-module-index-ensure!
-  [state : (& state CompilerSemanticWalkState)]
+(define (module-index-ensure!
+  [state : (&mut state CompilerSemanticWalkState)]
   [module-id : i64])
   (:cold) : i64
   (let
-    [module-len : i64
-      (__tl-box-place
-        (__tl-project-field
-          (__tl-box-place state.visibility-storage)
-          module-len))]
+    [module-len : i64 state.visibility-storage.module-len]
     [found : i64
       (compiler-semantic-module-index-find
-        (&
-          (__tl-project-field (__tl-box-place state.visibility-storage) modules))
+        (& state.visibility-storage.modules)
         module-len
         module-id)]
     (if (>= found 0)
       found
-      (if (>=
-        module-len
-        (array-length
-          (__tl-project-field (__tl-box-place state.visibility-storage) modules)))
+      (if (>= module-len (array-length state.visibility-storage.modules))
         -1
         (begin
-          (owned_view.compiler-owned-cell-set!
-            (__tl-project-field
-              (__tl-box-place state.visibility-storage)
-              modules)
-            module-len
+          (set!
+            (array-ref state.visibility-storage.modules module-len)
             (CompilerSemanticModuleInfo
               module-id
               (if (csym.compiler-symbol-root-module-id? module-id)
@@ -732,282 +635,157 @@
                 (string.copy (ci.intern-syntax-name-text-or module-id "")))
               0
               0))
-          (owned_view.compiler-owned-box-cell-set!
-            (__tl-project-field
-              (__tl-box-place state.visibility-storage)
-              module-len)
-            (+ module-len 1))
+          (set! state.visibility-storage.module-len (+ module-len 1))
           module-len)))))
 
-(define (compiler-semantic-path-index-find
+(define (path-index-find
   [paths : (& paths (__tl_dyn-array CompilerSemanticSourcePathInfo))]
   [path-len : i64]
-  [path : String])
+  [path : (& path str)])
   (:cold) : i64
   (for [index (iterator.range 0 path-len)]
     (when (string.eq (array-ref paths index).path path) (return index)))
   -1)
 
-(define (compiler-semantic-module-event-push!
-  [state : (& state CompilerSemanticWalkState)]
+(define (module-event-push!
+  [state : (&mut state CompilerSemanticWalkState)]
   [path-index : i64]
   [byte-offset : i64]
   [module-index : i64])
   (:cold) : unit
-  (if (or
-    (not state.visibility-enabled)
-    (< path-index 0)
-    (< module-index 0)
-    (< byte-offset 0))
+  (if (or (< path-index 0) (< module-index 0) (< byte-offset 0))
     unit
     (let
-      [event-index : i64
-        (__tl-box-place
-          (__tl-project-field
-            (__tl-box-place state.visibility-storage)
-            module-event-len))]
-      (if (>=
-        event-index
-        (array-length
-          (__tl-project-field
-            (__tl-box-place state.visibility-storage)
-            module-events)))
+      [event-index : i64 state.visibility-storage.module-event-len]
+      (if (>= event-index (array-length state.visibility-storage.module-events))
         unit
         (unless
           (and
             (> event-index 0)
             (=
               (array-ref
-                (__tl-project-field
-                  (__tl-box-place state.visibility-storage)
-                  module-events)
+                state.visibility-storage.module-events
                 (- event-index 1)).path-index
               path-index)
             (=
               (array-ref
-                (__tl-project-field
-                  (__tl-box-place state.visibility-storage)
-                  module-events)
+                state.visibility-storage.module-events
                 (- event-index 1)).module-index
               module-index))
-          (owned_view.compiler-owned-cell-set!
-            (__tl-project-field
-              (__tl-box-place state.visibility-storage)
-              module-events)
-            event-index
+          (set!
+            (array-ref state.visibility-storage.module-events event-index)
             (CompilerSemanticModuleEvent
               path-index
               byte-offset
               module-index
               event-index))
-          (owned_view.compiler-owned-box-cell-set!
-            (__tl-project-field
-              (__tl-box-place state.visibility-storage)
-              module-event-len)
-            (+ event-index 1)))))))
+          (set! state.visibility-storage.module-event-len (+ event-index 1)))))))
 
-(define (compiler-semantic-path-index-ensure!
-  [state : (& state CompilerSemanticWalkState)]
-  [path : (& path str)]
+(define (path-index-ensure!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [path : (& str)]
   [source-len : i64]
   [module-index : i64])
   (:cold) : i64
-  (if (or (not state.visibility-enabled) (string.eq path ""))
-    -1
-    (let
-      [normalized : String (cload.compiler-load-normalize-path path)]
-      [path-len : i64
-        (__tl-box-place
-          (__tl-project-field
-            (__tl-box-place state.visibility-storage)
-            path-len))]
-      [found : i64
-        (compiler-semantic-path-index-find
-          (&
-            (__tl-project-field (__tl-box-place state.visibility-storage) paths))
-          path-len
-          (owned_view.compiler-owned-shared-view normalized))]
-      (if (>= found 0)
+  (when (string.eq path "") (return -1))
+  (let
+    [storage : (&mut state CompilerSemanticVisibilityBuildStorage)
+      (&mut state.visibility-storage)]
+    [normalized : String (cload.compiler-load-normalize-path path)]
+    [slot : i64 storage.path-len]
+    [found : i64 (path-index-find (& storage.paths) slot normalized)]
+    (cond
+      [(>= found 0)
         (let
-          [info : CompilerSemanticSourcePathInfo
-            (owned_view.compiler-owned-array-element-shared-view
-              (__tl-project-field
-                (__tl-box-place state.visibility-storage)
-                paths)
-              found)]
+          [info : (&mut state CompilerSemanticSourcePathInfo)
+            (&mut (array-ref storage.paths found))]
           (when
             (> source-len info.source-len)
-            (set! info.source-len source-len)
-            (owned_view.compiler-owned-cell-set!
-              (__tl-project-field
-                (__tl-box-place state.visibility-storage)
-                paths)
-              found
-              info))
-          found)
-        (if (>=
-          path-len
-          (array-length
-            (__tl-project-field (__tl-box-place state.visibility-storage) paths)))
-          -1
-          (begin
-            (owned_view.compiler-owned-cell-set!
-              (__tl-project-field
-                (__tl-box-place state.visibility-storage)
-                paths)
-              path-len
-              (CompilerSemanticSourcePathInfo
-                (string.copy (& normalized))
-                (cload.compiler-load-provider-id-for-path path)
-                source-len
-                module-index
-                0
-                0
-                0
-                0))
-            (owned_view.compiler-owned-box-cell-set!
-              (__tl-project-field
-                (__tl-box-place state.visibility-storage)
-                path-len)
-              (+ path-len 1))
-            (compiler-semantic-module-event-push! state path-len 0 module-index)
-            path-len))))))
+            (set! info.source-len source-len)))
+        found]
+      [(>= slot (array-length storage.paths)) -1]
+      [else
+        (set!
+          (array-ref storage.paths slot)
+          (CompilerSemanticSourcePathInfo
+            normalized
+            (cload.compiler-load-provider-id-for-path path)
+            source-len
+            module-index
+            0
+            0
+            0
+            0))
+        (+= storage.path-len 1)
+        (module-event-push! state slot 0 module-index)
+        slot])))
 
-(define (compiler-semantic-scope-region-add!
+(define (scope-region-add!
   [state : (&mut state CompilerSemanticWalkState)]
   [parent : CompilerSemanticBindingSnapshot]
   [child : CompilerSemanticBindingSnapshot]
   [start-byte : i64]
   [end-byte : i64])
   (:cold) : unit
-  (if (or
-    (not state.visibility-enabled)
-    (< state.path-index 0)
-    (= parent.head child.head)
-    (< start-byte 0)
-    (<= end-byte start-byte)
-    (> end-byte (string.string-length state.source)))
-    unit
+  (unless
+    (or
+      (< state.path-index 0)
+      (= parent.head child.head)
+      (< start-byte 0)
+      (<= end-byte start-byte)
+      (> end-byte (string.string-length state.source)))
     (let
-      [start-sequence : i64
-        (__tl-project-field
-          (__tl-box-place
-            (__tl-project-field
-              (__tl-box-place state.visibility-storage)
-              scope-events))
-          len)]
-      (let
-        ;; The boxed vector's by-value view shares its contents.
-        [events : (Box CompilerSemanticScopeEventVec)
-          (owned_view.compiler-owned-reference-shared-view
-            (&
-              (__tl-project-field
-                (__tl-box-place state.visibility-storage)
-                scope-events)))]
-        (compiler-semantic-scope-event-vec-push!
-          (&mut (deref events))
-          (CompilerSemanticScopeEvent
-            state.path-index
-            start-byte
-            child.head
-            (compiler-semantic-scope-event-kind-start)
-            child.head
-            start-sequence)))
-      (let
-        [events : (Box CompilerSemanticScopeEventVec)
-          (owned_view.compiler-owned-reference-shared-view
-            (&
-              (__tl-project-field
-                (__tl-box-place state.visibility-storage)
-                scope-events)))]
-        (compiler-semantic-scope-event-vec-push!
-          (&mut (deref events))
-          (CompilerSemanticScopeEvent
-            state.path-index
-            end-byte
-            parent.head
-            (compiler-semantic-scope-event-kind-end)
-            child.head
-            (+ start-sequence 1))))
-      (owned_view.compiler-owned-box-cell-set!
-        (__tl-project-field
-          (__tl-box-place state.visibility-storage)
-          scope-region-count)
-        (+
-          (__tl-box-place
-            (__tl-project-field
-              (__tl-box-place state.visibility-storage)
-              scope-region-count))
-          1)))))
+      [events : (&mut state CompilerSemanticScopeEventVec)
+        (&mut state.visibility-storage.scope-events)]
+      [start-sequence : i64 events.len]
+      (scope-event-vec-push!
+        events
+        (CompilerSemanticScopeEvent
+          state.path-index
+          start-byte
+          child.head
+          compiler-semantic-scope-event-kind-start
+          child.head
+          start-sequence))
+      (scope-event-vec-push!
+        events
+        (CompilerSemanticScopeEvent
+          state.path-index
+          end-byte
+          parent.head
+          compiler-semantic-scope-event-kind-end
+          child.head
+          (+ start-sequence 1)))
+      (+= state.visibility-storage.scope-region-count 1))))
 
-(define (compiler-semantic-scope-node-region-add!
-  [state : CompilerSemanticWalkState]
+(define (scope-node-region-add!
+  [state : (&mut state CompilerSemanticWalkState)]
   [parent : CompilerSemanticBindingSnapshot]
   [child : CompilerSemanticBindingSnapshot]
   [node-id : i64])
   (:cold) : unit
   (let
-    [start-byte : i64 (compiler-semantic-expr-start-offset state node-id -1)]
-    [raw-end : i64
-      (compiler-semantic-expr-visibility-end-offset
-        (owned_view.compiler-owned-shared-view state)
-        node-id
-        -1)]
-    (compiler-semantic-scope-region-add!
-      (&mut state)
-      parent
-      child
-      start-byte
-      raw-end)))
+    [start-byte : i64 (expr-offset state node-id -1 false)]
+    [raw-end : i64 (expr-visibility-end-offset state node-id -1)]
+    (scope-region-add! state parent child start-byte raw-end)))
 
 (define (compiler-semantic-record-vec-new [capacity : i64])
   (:cold) : CompilerSemanticRecordVec
-  (CompilerSemanticRecordVec
-    (__tl_make-array
-      CompilerSemanticRecord
-      (if (< capacity 1)
-        1
-        capacity))
-    (__tl_make-array
-      bool
-      (if (< capacity 1)
-        1
-        capacity))
-    0))
+  (compiler-semantic-vec-new
+    CompilerSemanticRecord
+    CompilerSemanticRecordVec
+    capacity))
 
-(define (compiler-semantic-record-vec-grow!
-  [records : (&mut records CompilerSemanticRecordVec)])
-  (:cold) : unit
-  (let
-    [old-items : (__tl_dyn-array CompilerSemanticRecord)
-      (replace! records.items (__tl_make-array CompilerSemanticRecord 0))]
-    [old-live : (__tl_dyn-array bool)
-      (replace! records.live (__tl_make-array bool 0))]
-    [old-capacity : i64 (array-length old-items)]
-    [new-capacity : i64
-      (if (< old-capacity 1)
-        1
-        (* old-capacity 2))]
-    [new-items : (__tl_dyn-array CompilerSemanticRecord)
-      (__tl_make-array CompilerSemanticRecord new-capacity)]
-    [new-live : (__tl_dyn-array bool) (__tl_make-array bool new-capacity)]
-    (for [index (iterator.range 0 records.len)]
-      (let
-        [taken : (Tuple bool CompilerSemanticRecord)
-          (__tl_array-take! old-items old-live index)]
-        (when
-          (tuple-ref taken 0)
-          (set! (array-ref new-items index) (tuple-ref taken 1))
-          (set! (array-ref new-live index) true))))
-    (set! records.items new-items)
-    (set! records.live new-live)))
-
-(define (compiler-semantic-record-vec-push-index!
+(define (record-vec-push-index!
   [records : (&mut records CompilerSemanticRecordVec)]
   [record : CompilerSemanticRecord])
   (:cold) : i64
   (if (>= records.len (array-length records.items))
-    (compiler-semantic-record-vec-grow! records)
+    (compiler-semantic-vec-grow!
+      CompilerSemanticRecord
+      records.items
+      records.live
+      records.len)
     unit)
   (let
     [index : i64 records.len]
@@ -1020,7 +798,7 @@
   [records : (&mut records CompilerSemanticRecordVec)]
   [record : CompilerSemanticRecord])
   (:cold) : unit
-  (compiler-semantic-record-vec-push-index! records record)
+  (record-vec-push-index! records record)
   unit)
 
 (define (compiler-semantic-source-index-len
@@ -1092,22 +870,32 @@
   (:cold) : bool
   (let
     [normalized : String (cload.compiler-load-canonical-path (& path))]
-    [path-index : i64 0]
-    [found : bool false]
-    (while (and (< path-index index.path-len) (not found))
-      (let
-        [info : CompilerSemanticSourcePathInfo
-          (owned_view.compiler-owned-array-element-shared-view
-            index.paths
-            path-index)]
-        [owned-path : String (string.copy (& info.path))]
-        (if (string.eq
-          (cload.compiler-load-canonical-path (& owned-path))
+    (for [slot (iterator.range 0 index.path-len)]
+      (when
+        (string.eq
+          (cload.compiler-load-canonical-path
+            (& (array-ref index.paths slot).path))
           normalized)
-          (set! found true)
-          unit)
-        (+= path-index 1)))
-    found))
+        (return true)))
+    false))
+
+(defmacro (last-event-at
+  [items : Expr]
+  [offset : Expr]
+  [len : Expr]
+  [at : Expr]) : Expr
+  `(let
+    [low : i64 0]
+    [high : i64 ,len]
+    (while (< low high)
+      (let
+        [mid : i64 (/ (+ low high) 2)]
+        (if (<= (array-ref ,items (+ ,offset mid)).byte-offset ,at)
+          (set! low (+ mid 1))
+          (set! high mid))))
+    (if (> low 0)
+      (+ ,offset (- low 1))
+      -1)))
 
 (define (compiler-semantic-source-index-query
   [index : (& index CompilerSemanticSourceIndex)]
@@ -1123,59 +911,82 @@
     (let
       [normalized : String (cload.compiler-load-normalize-path path)]
       [path-index : i64
-        (compiler-semantic-path-index-find
-          (& index.paths)
-          index.path-len
-          normalized)]
+        (path-index-find (& index.paths) index.path-len normalized)]
       (if (< path-index 0)
         None
         (let
-          [info : CompilerSemanticSourcePathInfo
-            (owned_view.compiler-owned-array-element-shared-view
-              index.paths
-              path-index)]
+          [info : (& index CompilerSemanticSourcePathInfo)
+            (& (array-ref index.paths path-index))]
           (if (> byte-offset info.source-len)
             None
             (let
-              [scope-low : i64 0]
-              [scope-high : i64 info.scope-event-len]
-              [module-low : i64 0]
-              [module-high : i64 info.module-event-len]
-              (while (< scope-low scope-high)
-                (let
-                  [mid : i64 (/ (+ scope-low scope-high) 2)]
-                  [event : CompilerSemanticScopeEvent
-                    (array-ref
-                      index.scope-events
-                      (+ info.scope-event-offset mid))]
-                  (if (<= event.byte-offset byte-offset)
-                    (set! scope-low (+ mid 1))
-                    (set! scope-high mid))))
-              (while (< module-low module-high)
-                (let
-                  [mid : i64 (/ (+ module-low module-high) 2)]
-                  [event : CompilerSemanticModuleEvent
-                    (array-ref
-                      index.module-events
-                      (+ info.module-event-offset mid))]
-                  (if (<= event.byte-offset byte-offset)
-                    (set! module-low (+ mid 1))
-                    (set! module-high mid))))
+              [scope : i64
+                (last-event-at
+                  index.scope-events
+                  info.scope-event-offset
+                  info.scope-event-len
+                  byte-offset)]
+              [module : i64
+                (last-event-at
+                  index.module-events
+                  info.module-event-offset
+                  info.module-event-len
+                  byte-offset)]
               (Some
                 (CompilerSemanticVisibleBindingQuery
                   path-index
-                  (if (> module-low 0)
-                    (array-ref
-                      index.module-events
-                      (+ info.module-event-offset (- module-low 1))).module-index
-                    info.default-module-index)
-                  (if (> scope-low 0)
-                    (array-ref
-                      index.scope-events
-                      (+ info.scope-event-offset (- scope-low 1))).head
-                    -1))))))))))
+                  (if (< module 0)
+                    info.default-module-index
+                    (array-ref index.module-events module).module-index)
+                  (if (< scope 0)
+                    -1
+                    (array-ref index.scope-events scope).head))))))))))
 
-(define (compiler-semantic-visible-binding-owned-copy
+(define (provenance-copy [value : (& CompilerSemanticProvenance)])
+  (:cold) : CompilerSemanticProvenance
+  (match value
+    [(EditableSource) EditableSource]
+    [(Generated generator item key)
+      (Generated (string.copy generator) (string.copy item) (string.copy key))]))
+
+(define (span-copy [span : (& CompilerSemanticSpan)])
+  (:cold) : CompilerSemanticSpan
+  (CompilerSemanticSpan
+    (string.copy (& span.path))
+    span.start-byte
+    span.end-byte
+    (ast.ast-source-span
+      (cast span.source.start-line : i64)
+      (cast span.source.start-col : i64)
+      (cast span.source.end-line : i64)
+      (cast span.source.end-col : i64))
+    span.utf16-start-col
+    span.utf16-end-col))
+
+(define (kind-copy [kind : (& CompilerSemanticSymbolKind)])
+  (:cold) : CompilerSemanticSymbolKind
+  (match kind
+    [(Value) Value]
+    [(Function) Function]
+    [(Macro) Macro]
+    [(ExternValue) ExternValue]
+    [(ExternFunction) ExternFunction]
+    [(Struct) Struct]
+    [(Enum) Enum]
+    [(Module) Module]
+    [(Field) Field]
+    [(EnumMember) EnumMember]
+    [(Parameter) Parameter]
+    [(Local) Local]))
+
+(define (symbol-copy [symbol : (& CompilerSemanticSymbolId)])
+  (:cold) : CompilerSemanticSymbolId
+  (CompilerSemanticSymbolId
+    symbol.module-id
+    symbol.declaration-ordinal
+    symbol.local-ordinal))
+
+(define (visible-binding-owned-copy
   [record : (& record CompilerSemanticRecord)]
   [namespace-tag : i64]
   [display-name : (& display-name str)])
@@ -1185,45 +996,17 @@
       record.symbol.module-id
       record.symbol.declaration-ordinal
       record.symbol.local-ordinal)
-    (compiler-semantic-binding-namespace-from-tag namespace-tag)
-    (match record.kind
-      [(Value) Value]
-      [(Function) Function]
-      [(Macro) Macro]
-      [(ExternValue) ExternValue]
-      [(ExternFunction) ExternFunction]
-      [(Struct) Struct]
-      [(Enum) Enum]
-      [(Module) Module]
-      [(Field) Field]
-      [(EnumMember) EnumMember]
-      [(Parameter) Parameter]
-      [(Local) Local])
+    (binding-namespace-from-tag namespace-tag)
+    (kind-copy record.kind)
     (string.copy display-name)
     (string.copy (& record.resolved-type))
     (string.copy (& record.documentation))
     record.module-id
-    (CompilerSemanticSpan
-      (string.copy (& record.span.path))
-      record.span.start-byte
-      record.span.end-byte
-      (ast.ast-source-span
-        (cast record.span.source.start-line : i64)
-        (cast record.span.source.start-col : i64)
-        (cast record.span.source.end-line : i64)
-        (cast record.span.source.end-col : i64))
-      record.span.utf16-start-col
-      record.span.utf16-end-col)
+    (span-copy record.span)
     record.editable
-    (match record.provenance
-      [(EditableSource) EditableSource]
-      [(Generated generator item key)
-        (Generated
-          (string.copy (& generator))
-          (string.copy (& item))
-          (string.copy (& key)))])))
+    (provenance-copy record.provenance)))
 
-(define (compiler-semantic-top-visible-bindings-fill!
+(define (top-visible-bindings-fill!
   [records : (& records (__tl_dyn-array CompilerSemanticRecord))]
   [candidates : (& candidates (__tl_dyn-array CompilerSemanticTopCandidateRef))]
   [labels : (& labels (__tl_dyn-array String))]
@@ -1235,29 +1018,18 @@
       [candidate : CompilerSemanticTopCandidateRef (array-ref candidates index)]
       (set!
         (array-ref out index)
-        (compiler-semantic-visible-binding-owned-copy
+        (visible-binding-owned-copy
           (& (array-ref records candidate.record-index))
           candidate.namespace-tag
           (& (array-ref labels candidate.label-index)))))))
 
-(define (compiler-semantic-binding-shadowed-before?
+(define (binding-shadowed-before?
   [index : (& index CompilerSemanticSourceIndex)]
   [scope-head : i64]
   [binding-index : i64]
   [name-id : i64])
   (:cold) : bool
-  (let
-    [cursor : i64 scope-head]
-    (while (and (>= cursor 0) (!= cursor binding-index))
-      (let
-        [binding : CompilerSemanticBinding
-          (owned_view.compiler-owned-array-element-shared-view
-            index.bindings
-            cursor)]
-        (if (= binding.name-id name-id)
-          (return true)
-          (set! cursor binding.parent))))
-    false))
+  (>= (binding-lookup (& index.bindings) scope-head binding-index name-id) 0))
 
 (define (compiler-semantic-source-index-local-visible-binding-get
   [index : (& index CompilerSemanticSourceIndex)]
@@ -1267,7 +1039,7 @@
     (__tl-project-field
       (owned_view.compiler-owned-element-view (& index.bindings) binding-index)
       visible)
-    (compiler-semantic-visible-binding-fallback)))
+    (visible-binding-fallback)))
 
 (define (compiler-semantic-source-index-top-visible-binding-get
   [index : (& index CompilerSemanticSourceIndex)]
@@ -1277,27 +1049,16 @@
     (owned_view.compiler-owned-element-view
       (& index.top-visible-bindings)
       candidate-index)
-    (compiler-semantic-visible-binding-fallback)))
+    (visible-binding-fallback)))
 
-(define (compiler-semantic-scope-has-name?
+(define (scope-has-name?
   [index : (& index CompilerSemanticSourceIndex)]
   [scope-head : i64]
   [name-id : i64])
   (:cold) : bool
-  (let
-    [cursor : i64 scope-head]
-    (while (>= cursor 0)
-      (let
-        [binding : CompilerSemanticBinding
-          (owned_view.compiler-owned-array-element-shared-view
-            index.bindings
-            cursor)]
-        (if (= binding.name-id name-id)
-          (return true)
-          (set! cursor binding.parent))))
-    false))
+  (>= (binding-lookup (& index.bindings) scope-head -1 name-id) 0))
 
-(define (compiler-semantic-visible-binding-query-valid?
+(define (visible-binding-query-valid?
   [index : (& index CompilerSemanticSourceIndex)]
   [query : CompilerSemanticVisibleBindingQuery])
   (:cold) : bool
@@ -1313,14 +1074,14 @@
 (define compiler-semantic-public-representation : i64
   -4)
 
-(define (compiler-semantic-family-visible?
+(define (family-visible?
   [index : (& index CompilerSemanticSourceIndex)]
   [query : CompilerSemanticVisibleBindingQuery]
   [owner-module : i64]
   [provider : i64])
   (:cold) : bool
   (and
-    (compiler-semantic-visible-binding-query-valid? index query)
+    (visible-binding-query-valid? index query)
     (>= owner-module 0)
     (< owner-module index.module-len)
     (tc.tc-provider-same?
@@ -1339,13 +1100,13 @@
   (:cold) : bool
   (let
     [path : i64
-      (compiler-semantic-path-index-find
+      (path-index-find
         (& index.paths)
         index.path-len
         (cload.compiler-load-normalize-path owner-path))]
     (and
       (>= path 0)
-      (compiler-semantic-family-visible?
+      (family-visible?
         index
         query
         (array-ref index.paths path).default-module-index
@@ -1372,7 +1133,7 @@
                 (& index.modules)
                 index.module-len
                 record.module-id)]
-            (compiler-semantic-family-visible? index query owner provider)))))))
+            (family-visible? index query owner provider)))))))
 
 (define (compiler-semantic-representation-signature
   [index : (& index CompilerSemanticSourceIndex)]
@@ -1389,7 +1150,7 @@
   [query : CompilerSemanticVisibleBindingQuery]
   [namespace-mask : i64])
   (:cold) : CompilerSemanticVisibleBindingCursor
-  (if (not (compiler-semantic-visible-binding-query-valid? index query))
+  (if (not (visible-binding-query-valid? index query))
     (CompilerSemanticVisibleBindingCursor query namespace-mask -1 -1 0 2)
     (CompilerSemanticVisibleBindingCursor
       query
@@ -1403,7 +1164,7 @@
   [index : (& index CompilerSemanticSourceIndex)]
   [cursor : CompilerSemanticVisibleBindingCursor])
   (:cold) : CompilerSemanticVisibleBindingStep
-  (if (not (compiler-semantic-visible-binding-query-valid? index cursor.query))
+  (if (not (visible-binding-query-valid? index cursor.query))
     Done
     (let
       [next : CompilerSemanticVisibleBindingCursor
@@ -1440,18 +1201,16 @@
             (set! next.top-cursor module-info.candidate-offset))
           (let
             [binding-index : i64 next.binding-cursor]
-            [binding : CompilerSemanticBinding
-              (owned_view.compiler-owned-array-element-shared-view
-                index.bindings
-                binding-index)]
+            [binding : (& index CompilerSemanticBinding)
+              (& (array-ref index.bindings binding-index))]
             (set! next.binding-cursor binding.parent)
             (cond
               [(and
-                  (compiler-semantic-binding-namespace-selected?
+                  (binding-namespace-selected?
                     next.namespace-mask
                     (compiler-semantic-binding-namespace-value-mask))
                   (not
-                    (compiler-semantic-binding-shadowed-before?
+                    (binding-shadowed-before?
                       index
                       next.scope-head
                       binding-index
@@ -1470,7 +1229,7 @@
           (+= next.top-cursor 1)
           (cond
             [(and
-                (compiler-semantic-binding-namespace-selected?
+                (binding-namespace-selected?
                   next.namespace-mask
                   candidate.namespace-tag)
                 (or
@@ -1486,10 +1245,7 @@
                     (=
                       candidate.namespace-tag
                       (compiler-semantic-binding-namespace-value-mask))
-                    (compiler-semantic-scope-has-name?
-                      index
-                      next.scope-head
-                      candidate.name-id))))
+                    (scope-has-name? index next.scope-head candidate.name-id))))
               (return
                 (Some
                   (compiler-semantic-source-index-top-visible-binding-get
@@ -1500,7 +1256,7 @@
       (set! next.stage 2)
       Done)))
 
-(define (compiler-semantic-decl-symbol [decl : ast.AstDecl])
+(define (decl-symbol [decl : (& decl ast.AstDecl)])
   (:cold) : CompilerSemanticMaybeDecl
   (match decl
     [(Def _ name _ _) (Some name Value)]
@@ -1515,7 +1271,7 @@
     [(or (DefEnum _ name _ _) (DefEnumLifetimes _ name _ _ _)) (Some name Enum)]
     [(or (DefStruct _ name _ _ _) (DefStructLifetimes _ name _ _ _ _))
       (Some name Struct)]
-    [(Unsafe inner) (compiler-semantic-decl-symbol (deref inner))]
+    [(Unsafe inner) (decl-symbol (deref inner))]
     [_ None]))
 
 (define (compiler-semantic-source-offset
@@ -1538,7 +1294,7 @@
             source-len)]
         (if (<= target-col 1)
           start
-          (+ start (compiler-semantic-i64-min (- target-col 1) (- limit start)))))]))
+          (+ start (i64-min (- target-col 1) (- limit start)))))]))
 
 ;; Omitted ranges retain their newlines. Within each line, advance over the
 ;; removed bytes that precede the projected position. At a collapsed boundary
@@ -1570,7 +1326,7 @@
               (if (< at first)
                 first
                 at)]
-            (while (< byte (compiler-semantic-i64-min end limit))
+            (while (< byte (i64-min end limit))
               (when
                 (or (> byte offset) (and (= byte offset) (not start?)))
                 (return (+ (- offset first) 1)))
@@ -1581,7 +1337,7 @@
               (+= byte 1))))
         (+ (- offset first) 1))]))
 
-(define (compiler-semantic-canonical-origin
+(define (canonical-origin
   [ranges : (& ces.CompilerEmbeddedStdlibTestRanges)]
   [state : (& state CompilerSemanticWalkState)]
   [origin : ast.AstSourceSpan])
@@ -1610,7 +1366,7 @@
             (ast.ast-source-span-end-col origin)
             false)))]))
 
-(define (compiler-semantic-state-source-offset
+(define (state-source-offset
   [state : (& state CompilerSemanticWalkState)]
   [target-line : i64]
   [target-col : i64])
@@ -1630,24 +1386,21 @@
     [offset : i64
       (if (< target 0)
         0
-        (compiler-semantic-i64-min target source-len))]
+        (i64-min target source-len))]
     [index : i64 (source_text.source-text-line-index starts offset)]
     [line : i64 (+ index 1)]
     [col : i64 (+ (- offset (array-ref starts index)) 1)]
     (ast.ast-source-span line col line col)))
 
-(define (compiler-semantic-utf8-continuation-byte? [c : char])
+(define (utf8-continuation-byte? [c : char])
   (:cold) : bool
   (= (bit-and (cast c : i64) 192) 128))
 
-(define (compiler-semantic-utf16-units-for-byte [c : char])
+(define (utf16-units-for-byte [c : char])
   (:cold) : i64
   (let
     [byte : i64 (cast c : i64)]
-    (cond
-      [(compiler-semantic-utf8-continuation-byte? c) 0]
-      [(>= byte 240) 2]
-      [else 1])))
+    (cond [(utf8-continuation-byte? c) 0] [(>= byte 240) 2] [else 1])))
 
 ;; One-based UTF-16 column at a byte offset. Scanning only the containing line
 ;; keeps this metadata construction bounded by line length rather than source
@@ -1655,6 +1408,10 @@
 (define (compiler-semantic-source-utf16-col-at-offset
   [source : String]
   [target : i64])
+  (:cold) : i64
+  (utf16-col-at-offset (& source) target))
+
+(define (utf16-col-at-offset [source : (& str)] [target : i64])
   (:cold) : i64
   (let
     [source-len : i64 (string.string-length source)]
@@ -1667,15 +1424,16 @@
       (not (= (string.string-ref source (- line-start 1)) '\n')))
       (-= line-start 1))
     (for [cursor (iterator.range line-start limit)]
-      (+=
-        col
-        (compiler-semantic-utf16-units-for-byte
-          (string.string-ref source cursor))))
+      (+= col (utf16-units-for-byte (string.string-ref source cursor))))
     col))
 
-(define (compiler-semantic-span-from-byte-range
+(define (unlocated-span [path : (& str)] [source : ast.AstSourceSpan])
+  (:cold) : CompilerSemanticSpan
+  (CompilerSemanticSpan (string.copy path) -1 -1 source -1 -1))
+
+(define (span-from-byte-range
   [path : (& path str)]
-  [source : String]
+  [source : (& source str)]
   [start : i64]
   [end : i64]
   [source-span : ast.AstSourceSpan])
@@ -1685,12 +1443,10 @@
     start
     end
     source-span
-    (compiler-semantic-source-utf16-col-at-offset
-      (owned_view.compiler-owned-shared-view source)
-      start)
-    (compiler-semantic-source-utf16-col-at-offset source end)))
+    (utf16-col-at-offset source start)
+    (utf16-col-at-offset source end)))
 
-(define (compiler-semantic-delimiter? [c : char])
+(define (delimiter? [c : char])
   (:cold) : bool
   (or
     (= c ' ')
@@ -1704,7 +1460,7 @@
     (= c '{')
     (= c '}')))
 
-(define (compiler-semantic-source-name-at?
+(define (source-name-at?
   [source : (& source str)]
   [name : (& name str)]
   [start : i64]
@@ -1718,14 +1474,11 @@
       (> (+ start name-len) limit)
       (and
         (> start 0)
-        (not
-          (compiler-semantic-delimiter? (string.string-ref source (- start 1)))))
+        (not (delimiter? (string.string-ref source (- start 1)))))
       (and
         (< (+ start name-len) (string.string-length source))
         (< (+ start name-len) limit)
-        (not
-          (compiler-semantic-delimiter?
-            (string.string-ref source (+ start name-len))))))
+        (not (delimiter? (string.string-ref source (+ start name-len))))))
       (set! matches false)
       unit)
     (while (and matches (< offset name-len))
@@ -1736,10 +1489,7 @@
         (set! matches false)))
     matches))
 
-(define (compiler-semantic-single-quote-end
-  [source : (& source str)]
-  [start : i64]
-  [limit : i64])
+(define (single-quote-end [source : (& source str)] [start : i64] [limit : i64])
   (:cold) : i64
   (cond
     [(and
@@ -1754,10 +1504,7 @@
       (+ start 3)]
     [else -1]))
 
-(define (compiler-semantic-double-quote-end
-  [source : (& source str)]
-  [start : i64]
-  [limit : i64])
+(define (double-quote-end [source : (& source str)] [start : i64] [limit : i64])
   (:cold) : i64
   (let
     [cursor : i64 (+ start 1)]
@@ -1772,7 +1519,7 @@
           (set! escaped (and (not escaped) (= current '\\'))))))
     cursor))
 
-(define (compiler-semantic-name-offset-in-range
+(define (name-offset-in-range
   [source : (& source str)]
   [name : (& name str)]
   [start : i64]
@@ -1799,25 +1546,20 @@
               (+= cursor 1))
             (+= cursor 1)]
           [(= current '"')
-            (set!
-              cursor
-              (compiler-semantic-double-quote-end source cursor bounded-limit))]
+            (set! cursor (double-quote-end source cursor bounded-limit))]
           [(= current '\'')
             (let
               [char-end : i64
-                (compiler-semantic-single-quote-end
-                  source
-                  cursor
-                  (- bounded-limit 1))]
+                (single-quote-end source cursor (- bounded-limit 1))]
               (if (>= char-end 0)
                 (set! cursor (+ char-end 1))
                 (+= cursor 1)))]
-          [(compiler-semantic-source-name-at? source name cursor bounded-limit)
+          [(source-name-at? source name cursor bounded-limit)
             (set! found cursor)]
           [else (+= cursor 1)])))
     found))
 
-(define (compiler-semantic-top-level-form-start
+(define (top-level-form-start
   [source : (& source str)]
   [before : i64]
   [search-start : i64])
@@ -1847,13 +1589,10 @@
               (+= cursor 1))
             (+= cursor 1)]
           [(= current '"')
-            (set!
-              cursor
-              (compiler-semantic-double-quote-end source cursor (+ limit 1)))]
+            (set! cursor (double-quote-end source cursor (+ limit 1)))]
           [(= current '\'')
             (let
-              [char-end : i64
-                (compiler-semantic-single-quote-end source cursor limit)]
+              [char-end : i64 (single-quote-end source cursor limit)]
               (if (>= char-end 0)
                 (set! cursor (+ char-end 1))
                 (+= cursor 1)))]
@@ -1871,9 +1610,9 @@
           [else (+= cursor 1)])))
     found))
 
-(define (compiler-semantic-definition-span
-  [path : String]
-  [source : String]
+(define (definition-span
+  [path : (& path str)]
+  [source : (& source str)]
   [starts : (& starts (__tl_dyn-array i64))]
   [name : (& name str)]
   [origin : ast.AstSourceSpan]
@@ -1890,7 +1629,7 @@
         (string.string-length (& source))
         (ast.ast-source-span-end-line origin)
         (ast.ast-source-span-end-col origin))]
-    [found : i64 (compiler-semantic-name-offset-in-range source name start end)]
+    [found : i64 (name-offset-in-range source name start end)]
     (if (< found 0)
       ;; Keep the owning form for diagnostics, but mark the name coordinates as
       ;; inexact so navigation never returns a plausible-looking whole form.
@@ -1904,17 +1643,17 @@
             found)]
         [line : i64 (ast.ast-source-span-start-line position)]
         [col : i64 (ast.ast-source-span-start-col position)]
-        (compiler-semantic-span-from-byte-range
+        (span-from-byte-range
           path
           source
           found
           (+ found name-len)
           (ast.ast-source-span line col line (+ col name-len)))))))
 
-(define (compiler-semantic-decl-origin
+(define (decl-origin
   [decls : (& decls ast.AstDeclList)]
   [index : i64]
-  [decl : ast.AstDecl])
+  [decl : (& decl ast.AstDecl)])
   (:cold) : parse_core.CompilerParseMaybeDeclSpan
   (match (parse_core.compiler-parse-decl-origin-span decls index)
     [(Some span) (Some span)]
@@ -1926,7 +1665,7 @@
                  (DefMacro _ _ _ _ expr))
               (tc.tc-expr-id-maybe-span-installed expr)]
             [(Unsafe inner)
-              (match (compiler-semantic-decl-origin decls index (deref inner))
+              (match (decl-origin decls index inner)
                 [(Some span) (Some span)]
                 [(None) No])]
             [_ No])]
@@ -1934,17 +1673,17 @@
           [(Some span) (Some span)]
           [(No) None]))]))
 
-(define (compiler-semantic-decl-type
+(define (decl-type
   [ctx : tc.TcContext]
   [env : tc.TcTypeEnv]
   [decl : ast.AstDecl]
   [kind : CompilerSemanticSymbolKind]
   [name-id : i64]
-  [name : String])
+  [name : (& name str)])
   (:cold) : String
   (match kind
-    [(Struct) (str_cat.str-cat "struct " name)]
-    [(Enum) (str_cat.str-cat "enum " name)]
+    [(Struct) (string.concat3-borrowed "struct " name "")]
+    [(Enum) (string.concat3-borrowed "enum " name "")]
     [(Macro)
       (match decl
         [(DefMacro _ _ params ret _)
@@ -1952,8 +1691,7 @@
             (ast.ast-ty-func
               (tc.tc-macro-param-type-list ctx params)
               (& (tc.tc-resolve-type ctx ret))))]
-        [(Unsafe inner)
-          (compiler-semantic-decl-type ctx env (deref inner) kind name-id name)]
+        [(Unsafe inner) (decl-type ctx env (deref inner) kind name-id name)]
         [_ "macro"])]
     [_
       ;; Render the resolved declaration's own type. A visibility lookup can
@@ -1971,7 +1709,7 @@
             [(Ok ty) (tc.tc-type-render ty)]
             [(Err _) ""])])]))
 
-(define (compiler-semantic-decl-provenance [decl : ast.AstDecl])
+(define (decl-provenance [decl : (& decl ast.AstDecl)])
   (:cold) : CompilerSemanticProvenance
   (match (ast.ast-decl-generated-meta decl)
     [(No) EditableSource]
@@ -1981,9 +1719,7 @@
         (string.copy (& item))
         (string.copy (& key)))]))
 
-(define (compiler-semantic-decl-retains-checked-let-facts?
-  [path : String]
-  [decl : ast.AstDecl])
+(define (decl-retains-checked-let-facts? [decl : (& decl ast.AstDecl)])
   (:cold) : bool
   (match decl
     ;; DefMacro templates are checked by CTFE/macro expansion rather than the
@@ -1991,13 +1727,12 @@
     ;; Test bodies stay in the parsed program for tooling but ordinary source
     ;; checking deliberately does not execute/typecheck them.
     [(or (DefMacro _ _ _ _ _) (Test _ _ _ _)) false]
-    [(Unsafe inner)
-      (compiler-semantic-decl-retains-checked-let-facts? path (deref inner))]
+    [(Unsafe inner) (decl-retains-checked-let-facts? inner)]
     [_ true]))
 
 (define (compiler-semantic-use-span-from-origin
-  [path : String]
-  [source : String]
+  [path : (& path str)]
+  [source : (& source str)]
   [starts : (& starts (__tl_dyn-array i64))]
   [origin : ast.AstSourceSpan])
   (:cold) : CompilerSemanticSpan
@@ -2012,7 +1747,7 @@
     [source-len : i64 (string.string-length source)]
     (while (and
       (< end source-len)
-      (not (compiler-semantic-delimiter? (string.string-ref source end))))
+      (not (delimiter? (string.string-ref source end))))
       (+= end 1))
     (let
       [start-position : ast.AstSourceSpan
@@ -2025,7 +1760,7 @@
           starts
           (string.string-length (& source))
           end)]
-      (compiler-semantic-span-from-byte-range
+      (span-from-byte-range
         path
         source
         start
@@ -2036,46 +1771,32 @@
           (ast.ast-source-span-start-line end-position)
           (ast.ast-source-span-start-col end-position))))))
 
-(define (compiler-semantic-exact-span-from-origin
+(define (exact-span-from-origin
   [state : (& state CompilerSemanticWalkState)]
   [origin : parse_core.CompilerParseSemanticOrigin])
   (:cold) : CompilerSemanticSpan
-  (let
-    [state : CompilerSemanticWalkState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (if (string.eq state.source "")
-      (CompilerSemanticSpan
-        (string.copy (& state.path))
-        -1
-        -1
-        origin.span
-        -1
-        -1)
-      (let
-        [start : i64
-          (compiler-semantic-source-offset
-            (& state.line-starts)
-            (string.string-length (& state.source))
-            (ast.ast-source-span-start-line origin.span)
-            (ast.ast-source-span-start-col origin.span))]
-        [end : i64
-          (compiler-semantic-source-offset
-            (& state.line-starts)
-            (string.string-length (& state.source))
-            (ast.ast-source-span-end-line origin.span)
-            (ast.ast-source-span-end-col origin.span))]
-        (compiler-semantic-span-from-byte-range
-          state.path
-          state.source
-          start
-          end
-          origin.span)))))
+  (if (string.eq state.source "")
+    (unlocated-span (& state.path) origin.span)
+    (let
+      [start : i64
+        (compiler-semantic-source-offset
+          (& state.line-starts)
+          (string.string-length (& state.source))
+          (ast.ast-source-span-start-line origin.span)
+          (ast.ast-source-span-start-col origin.span))]
+      [end : i64
+        (compiler-semantic-source-offset
+          (& state.line-starts)
+          (string.string-length (& state.source))
+          (ast.ast-source-span-end-line origin.span)
+          (ast.ast-source-span-end-col origin.span))]
+      (span-from-byte-range state.path state.source start end origin.span))))
 
-(define (compiler-semantic-name-span-in-range
+(define (name-span-in-range
   [path : (& path str)]
-  [source : String]
+  [source : (& source str)]
   [starts : (& starts (__tl_dyn-array i64))]
-  [name : String]
+  [name : (& str)]
   [start : i64]
   [limit : i64])
   (:cold) : CompilerSemanticSpan
@@ -2084,16 +1805,9 @@
       (if (> limit (string.string-length source))
         (string.string-length source)
         limit)]
-    [found : i64
-      (compiler-semantic-name-offset-in-range source name start bounded-limit)]
+    [found : i64 (name-offset-in-range source name start bounded-limit)]
     (if (< found 0)
-      (CompilerSemanticSpan
-        (string.copy path)
-        -1
-        -1
-        (ast.ast-source-span 1 1 1 1)
-        -1
-        -1)
+      (unlocated-span path (ast.ast-source-span 1 1 1 1))
       (let
         [name-len : i64 (string.string-length name)]
         [position : ast.AstSourceSpan
@@ -2103,16 +1817,14 @@
             found)]
         [line : i64 (ast.ast-source-span-start-line position)]
         [col : i64 (ast.ast-source-span-start-col position)]
-        (compiler-semantic-span-from-byte-range
+        (span-from-byte-range
           path
           source
           found
           (+ found name-len)
           (ast.ast-source-span line col line (+ col name-len)))))))
 
-(define (compiler-semantic-form-head-end
-  [source : (& source str)]
-  [start : i64])
+(define (form-head-end [source : (& source str)] [start : i64])
   (:cold) : i64
   (let
     [cursor : i64
@@ -2131,14 +1843,11 @@
       (+= cursor 1))
     (while (and
       (< cursor len)
-      (not (compiler-semantic-delimiter? (string.string-ref source cursor))))
+      (not (delimiter? (string.string-ref source cursor))))
       (+= cursor 1))
     cursor))
 
-(define (compiler-semantic-binding-clause-end
-  [source : String]
-  [start : i64]
-  [limit : i64])
+(define (binding-clause-end [source : (& str)] [start : i64] [limit : i64])
   (:cold) : i64
   (let
     [cursor : i64 start]
@@ -2155,9 +1864,7 @@
       (+= cursor 1))
     cursor))
 
-(define (compiler-semantic-line-start-before
-  [source : (& source str)]
-  [position : i64])
+(define (line-start-before [source : (& source str)] [position : i64])
   (:cold) : i64
   (let
     [cursor : i64 position]
@@ -2167,9 +1874,7 @@
       (-= cursor 1))
     cursor))
 
-(define (compiler-semantic-doc-comment-line?
-  [source : (& source str)]
-  [line-start : i64])
+(define (doc-comment-line? [source : (& source str)] [line-start : i64])
   (:cold) : bool
   (let
     [cursor : i64 line-start]
@@ -2187,9 +1892,7 @@
         (= (string.string-ref source (+ cursor 1)) ':')
         (= (string.string-ref source (+ cursor 1)) '#')))))
 
-(define (compiler-semantic-doc-comment-text
-  [source : (& source str)]
-  [line-start : i64])
+(define (doc-comment-text [source : (& source str)] [line-start : i64])
   (:cold) : String
   (let
     [cursor : i64 line-start]
@@ -2210,33 +1913,30 @@
         (+= end 1))
       (string.substring source cursor (- end cursor)))))
 
-(define (compiler-semantic-documentation-above
-  [source : (& source str)]
-  [form-start : i64])
+(define (documentation-above [source : (& source str)] [form-start : i64])
   (:cold) : String
   (let
-    [line-start : i64 (compiler-semantic-line-start-before source form-start)]
+    [line-start : i64 (line-start-before source form-start)]
     [documentation : String ""]
     [done : bool false]
     (while (and (> line-start 0) (not done))
       (let
-        [previous : i64
-          (compiler-semantic-line-start-before source (- line-start 1))]
-        (if (compiler-semantic-doc-comment-line? source previous)
+        [previous : i64 (line-start-before source (- line-start 1))]
+        (if (doc-comment-line? source previous)
           (begin
             (set!
               documentation
               (if (string.eq documentation "")
-                (compiler-semantic-doc-comment-text source previous)
+                (doc-comment-text source previous)
                 (str_cat.str-cat
-                  (compiler-semantic-doc-comment-text source previous)
+                  (doc-comment-text source previous)
                   "\n"
                   documentation)))
             (set! line-start previous))
           (set! done true))))
     documentation))
 
-(define (compiler-semantic-decl-handle
+(define (decl-handle
   [ctx : tc.TcContext]
   [module-id : i64]
   [name-id : i64]
@@ -2247,7 +1947,7 @@
     (match kind
       [(or (Struct) (Enum))
         (let
-          [handle : i64 (compiler-semantic-type-name-handle ctx name-id)]
+          [handle : i64 (type-name-handle ctx name-id)]
           (if (csym.compiler-symbols-handle-found? handle)
             (Some handle)
             None))]
@@ -2266,7 +1966,7 @@
           [(Some handle) (Some handle)]
           [(None) None])])))
 
-(define (compiler-semantic-use-handle [ctx : tc.TcContext] [lookup-id : i64])
+(define (use-handle [ctx : tc.TcContext] [lookup-id : i64])
   (:cold) : CompilerSemanticMaybeHandle
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
@@ -2285,7 +1985,7 @@
                   [(Some handle) (Some handle)]
                   [(None) None])])])])))
 
-(define (compiler-semantic-handle-module-id [ctx : tc.TcContext] [handle : i64])
+(define (handle-module-id [ctx : tc.TcContext] [handle : i64])
   (:cold) : i64
   (let
     [index : i64 (csym.compiler-symbol-handle-index handle)]
@@ -2295,7 +1995,7 @@
       (array-ref owners index)
       cbi.compiler-builtin-id-fix-empty)))
 
-(define (compiler-semantic-handle-decl [ctx : tc.TcContext] [handle : i64])
+(define (handle-decl [ctx : tc.TcContext] [handle : i64])
   (:cold) : ast.AstDecl
   (let
     [index : i64 (csym.compiler-symbol-handle-index handle)]
@@ -2305,40 +2005,40 @@
       (owned_view.compiler-owned-element-view decls index)
       (ast.ast-decl-fallback))))
 
-(define (compiler-semantic-symbol-for-decl
+(define (symbol-for-decl
   [ctx : tc.TcContext]
   [module-id : i64]
   [fallback-ordinal : i64]
   [name-id : i64]
   [kind : CompilerSemanticSymbolKind])
   (:cold) : CompilerSemanticSymbolId
-  (match (compiler-semantic-decl-handle ctx module-id name-id kind)
+  (match (decl-handle ctx module-id name-id kind)
     [(Some handle)
       (CompilerSemanticSymbolId
-        (compiler-semantic-handle-module-id ctx handle)
+        (handle-module-id ctx handle)
         (csym.compiler-symbol-handle-index handle)
         -1)]
     [(None) (CompilerSemanticSymbolId module-id fallback-ordinal -1)]))
 
 ;; Registry handles include both the owning nominal declaration and the child
 ;; index, so same-spelled fields or variants in different types cannot collide.
-(define (compiler-semantic-member-symbol
+(define (member-symbol
   [ctx : tc.TcContext]
   [owner-handle : i64]
   [member-handle : i64])
   (:cold) : CompilerSemanticSymbolId
   (CompilerSemanticSymbolId
-    (compiler-semantic-handle-module-id ctx owner-handle)
+    (handle-module-id ctx owner-handle)
     member-handle
     -1))
 
-(define (compiler-semantic-field-owner-handle [handle : i64])
+(define (field-owner-handle [handle : i64])
   (:cold) : i64
   (csym.compiler-symbol-make-handle
     (csym.compiler-symbol-kind-defstruct)
     (csym.compiler-registry-handle-owner-index handle)))
 
-(define (compiler-semantic-representation-restricted?
+(define (representation-restricted?
   [decl : (& decl ast.AstDecl)]
   [child-index : i64])
   (:cold) : bool
@@ -2348,22 +2048,22 @@
       (ast.ast-decl-has-opaque-field? decl)
       (ast.ast-decl-opaque-field? (& (ast.ast-decl-unwrapped decl)) child-index))))
 
-(define (compiler-semantic-member-visible?
+(define (member-visible?
   [ctx : tc.TcContext]
   [owner-handle : i64]
   [child-index : i64])
   (:cold) : bool
   (or
     (not
-      (compiler-semantic-representation-restricted?
-        (& (compiler-semantic-handle-decl ctx owner-handle))
+      (representation-restricted?
+        (& (handle-decl ctx owner-handle))
         child-index))
     (not
       (tc.tc-opaque-foreign-index?
         ctx
         (csym.compiler-symbol-handle-index owner-handle)))))
 
-(define (compiler-semantic-representations
+(define (representations
   [ctx : tc.TcContext]
   [records : (& records (__tl_dyn-array CompilerSemanticRecord))]
   [record-count : i64]
@@ -2402,7 +2102,7 @@
           (match (csym.compiler-symbols-decl-at-index symbols owner-index)
             [(Ok decl)
               (when
-                (compiler-semantic-representation-restricted?
+                (representation-restricted?
                   (& decl)
                   (match record.kind
                     [(Field)
@@ -2430,8 +2130,7 @@
             [(Err _) unit]))))
     representations))
 
-(define (compiler-semantic-canonical-kind-tag
-  [kind : CompilerSemanticSymbolKind])
+(define (canonical-kind-tag [kind : (& CompilerSemanticSymbolKind)])
   (:cold) : i64
   (match kind
     [(Value) 1]
@@ -2441,14 +2140,13 @@
     [(ExternFunction) 5]
     [(Struct) 6]
     [(Enum) 7]
-    [(Parameter) 8]
-    [(Local) 9]
     [(Module) 10]
     [(Field) 11]
-    [(EnumMember) 12]))
+    [(EnumMember) 12]
+    [(Parameter) 8]
+    [(Local) 9]))
 
-(define (compiler-semantic-canonical-namespace-tag
-  [kind : CompilerSemanticSymbolKind])
+(define (canonical-namespace-tag [kind : (& CompilerSemanticSymbolKind)])
   (:cold) : i64
   (match kind
     [(Macro) 3]
@@ -2460,11 +2158,14 @@
 
 ;; Length framing makes the opaque key injective even when source identifiers,
 ;; paths, or generator keys contain punctuation used by this representation.
-(define (compiler-semantic-canonical-key-field [value : String])
+(define (canonical-key-field [value : (& value str)])
   (:cold) : String
-  (str_cat.str-cat (string.int->string (string.string-length value)) ":" value))
+  (string.concat3-borrowed
+    (string.int->string (string.string-length value))
+    ":"
+    value))
 
-(define (compiler-semantic-canonical-top-key [record : CompilerSemanticRecord])
+(define (canonical-top-key [record : (& record CompilerSemanticRecord)])
   (:cold) : String
   (let
     [module-identity : String
@@ -2474,14 +2175,12 @@
         (cload.compiler-load-normalize-path record.span.path)
         "")]
     [namespace-tag : String
-      (string.int->string
-        (compiler-semantic-canonical-namespace-tag record.kind))]
-    [kind-tag : String
-      (string.int->string (compiler-semantic-canonical-kind-tag record.kind))]
+      (string.int->string (canonical-namespace-tag record.kind))]
+    [kind-tag : String (string.int->string (canonical-kind-tag record.kind))]
     [scoped-name : String
       (match record.kind
         [(or (Field) (EnumMember))
-          (str_cat.str-cat
+          (string.concat3-borrowed
             (string.int->string
               (csym.compiler-registry-handle-owner-index
                 record.symbol.declaration-ordinal))
@@ -2492,37 +2191,35 @@
       [(EditableSource)
         (str_cat.str-cat
           "tl-semantic-v1|d|"
-          (compiler-semantic-canonical-key-field module-identity)
-          (compiler-semantic-canonical-key-field source-owner)
-          (compiler-semantic-canonical-key-field namespace-tag)
-          (compiler-semantic-canonical-key-field kind-tag)
-          (compiler-semantic-canonical-key-field scoped-name)
+          (canonical-key-field module-identity)
+          (canonical-key-field source-owner)
+          (canonical-key-field namespace-tag)
+          (canonical-key-field kind-tag)
+          (canonical-key-field scoped-name)
           "0:0:0:")]
       [(Generated generator item key)
         (str_cat.str-cat
           "tl-semantic-v1|d|"
-          (compiler-semantic-canonical-key-field module-identity)
-          (compiler-semantic-canonical-key-field source-owner)
-          (compiler-semantic-canonical-key-field namespace-tag)
-          (compiler-semantic-canonical-key-field kind-tag)
-          (compiler-semantic-canonical-key-field scoped-name)
-          (compiler-semantic-canonical-key-field generator)
-          (compiler-semantic-canonical-key-field item)
-          (compiler-semantic-canonical-key-field key))])))
+          (canonical-key-field module-identity)
+          (canonical-key-field source-owner)
+          (canonical-key-field namespace-tag)
+          (canonical-key-field kind-tag)
+          (canonical-key-field scoped-name)
+          (canonical-key-field generator)
+          (canonical-key-field item)
+          (canonical-key-field key))])))
 
-(define (compiler-semantic-canonical-local-key
-  [parent-key : String]
-  [record : CompilerSemanticRecord])
+(define (canonical-local-key
+  [parent-key : (& parent-key str)]
+  [record : (& record CompilerSemanticRecord)])
   (:cold) : String
   (str_cat.str-cat
     "tl-semantic-v1|l|"
-    (compiler-semantic-canonical-key-field parent-key)
-    (compiler-semantic-canonical-key-field
-      (string.int->string record.symbol.local-ordinal))
-    (compiler-semantic-canonical-key-field
-      (string.int->string (compiler-semantic-canonical-kind-tag record.kind)))))
+    (canonical-key-field parent-key)
+    (canonical-key-field (string.int->string record.symbol.local-ordinal))
+    (canonical-key-field (string.int->string (canonical-kind-tag record.kind)))))
 
-(define (compiler-semantic-canonical-map-capacity [record-len : i64])
+(define (canonical-map-capacity [record-len : i64])
   (:cold) : i64
   (let
     [target : i64
@@ -2534,8 +2231,7 @@
       (set! capacity (* capacity 2)))
     capacity))
 
-(define (compiler-semantic-canonical-symbol-hash
-  [symbol : CompilerSemanticSymbolId])
+(define (canonical-symbol-hash [symbol : (& CompilerSemanticSymbolId)])
   (:cold) : i64
   (bit-xor
     (* symbol.module-id 6364136223846793005)
@@ -2543,12 +2239,12 @@
       (* symbol.declaration-ordinal -7046029254386353131)
       (* (+ symbol.local-ordinal 2) 2654435761))))
 
-(define (compiler-semantic-canonical-build
-  [records : (__tl_dyn-array CompilerSemanticRecord)]
+(define (canonical-build
+  [records : (&mut records (__tl_dyn-array CompilerSemanticRecord))]
   [record-len : i64])
   (:cold) : CompilerSemanticCanonicalBuildResult
   (let
-    [capacity : i64 (compiler-semantic-canonical-map-capacity record-len)]
+    [capacity : i64 (canonical-map-capacity record-len)]
     ;; Hash slots and framed-key construction are scratch-only. with-escape
     ;; clones each completed key into the source-index owner before rewinding.
     [scratch : arena.Arena (arena.make)]
@@ -2566,10 +2262,8 @@
     (for [pass (iterator.range 0 2)]
       (for [record-index (iterator.range 0 record-len)]
         (let
-          [record : CompilerSemanticRecord
-            (owned_view.compiler-owned-array-element-shared-view
-              records
-              record-index)]
+          [record : (& records CompilerSemanticRecord)
+            (& (array-ref records record-index))]
           [definition? : bool
             (match record.role
               [(Definition) true]
@@ -2577,9 +2271,7 @@
           (if (or (= pass 1) definition?)
             (let
               [slot-index : i64
-                (bit-and
-                  (compiler-semantic-canonical-symbol-hash record.symbol)
-                  (- capacity 1))]
+                (bit-and (canonical-symbol-hash record.symbol) (- capacity 1))]
               [slot-found : bool false]
               [assigned : i64 -1]
               (while (not slot-found)
@@ -2609,7 +2301,7 @@
                       -1)]
                   [parent-slot-index : i64
                     (bit-and
-                      (compiler-semantic-canonical-symbol-hash parent-symbol)
+                      (canonical-symbol-hash parent-symbol)
                       (- capacity 1))]
                   [parent-slot-found : bool false]
                   (while (not parent-slot-found)
@@ -2645,20 +2337,17 @@
                         (if (and
                           (>= record.symbol.local-ordinal 0)
                           parent-occupied)
-                          (compiler-semantic-canonical-local-key
-                            (owned_view.compiler-owned-array-element-shared-view
-                              symbols
-                              parent-canonical-index)
-                            (owned_view.compiler-owned-shared-view record))
-                          (compiler-semantic-canonical-top-key
-                            (owned_view.compiler-owned-shared-view record))))]
+                          (canonical-local-key
+                            (array-ref symbols parent-canonical-index)
+                            record)
+                          (canonical-top-key record)))]
                     (set! assigned canonical-len)
                     (set! (array-ref symbols canonical-len) owned-key)
                     (set!
                       (array-ref slots slot-index)
                       (CompilerSemanticCanonicalBuildSlot
                         true
-                        record.symbol
+                        (symbol-copy record.symbol)
                         canonical-len))
                     (+= canonical-len 1))))
               (if (= pass 1)
@@ -2671,57 +2360,76 @@
       (arena.destroy-safe! scratch)
       result)))
 
-(define (compiler-semantic-binding-lookup
-  [state : CompilerSemanticWalkState]
-  [scope : CompilerSemanticBindingSnapshot]
+(define (binding-lookup
+  [bindings : (& (__tl_dyn-array CompilerSemanticBinding))]
+  [head : i64]
+  [stop : i64]
   [name-id : i64])
-  (:cold) : CompilerSemanticMaybeBinding
+  (:cold) : i64
   (let
-    [cursor : i64 scope.head]
-    [bindings : CompilerSemanticBindingVec
-      (owned_view.compiler-owned-box-shared-view state.bindings)]
-    [items : (__tl_dyn-array CompilerSemanticBinding) bindings.items]
-    (while (>= cursor 0)
-      (let
-        [binding : CompilerSemanticBinding
-          (owned_view.compiler-owned-array-element-shared-view items cursor)]
-        (if (= binding.name-id name-id)
-          (return (Some binding))
-          (set! cursor binding.parent))))
-    None))
+    [cursor : i64 head]
+    (while (and (>= cursor 0) (!= cursor stop))
+      (when (= (array-ref bindings cursor).name-id name-id) (return cursor))
+      (set! cursor (array-ref bindings cursor).parent))
+    -1))
 
-(define (compiler-semantic-record-use-with-binding!
-  [state : CompilerSemanticWalkState]
-  [binding : CompilerSemanticBinding]
+(define (walk-record
+  [state : (& CompilerSemanticWalkState)]
+  [symbol : CompilerSemanticSymbolId]
+  [role : CompilerSemanticRecordRole]
+  [access : CompilerSemanticAccess]
+  [kind : CompilerSemanticSymbolKind]
+  [name : String]
+  [resolved-type : String]
+  [span : CompilerSemanticSpan])
+  (:cold) : CompilerSemanticRecord
+  (let
+    [editable : bool (and (not state.generated) (>= span.start-byte 0))]
+    (CompilerSemanticRecord
+      symbol
+      -1
+      role
+      access
+      kind
+      name
+      resolved-type
+      ""
+      symbol.module-id
+      span
+      editable
+      (provenance-copy state.provenance))))
+
+(define (record-use-with-binding!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [binding-index : i64]
   [span : CompilerSemanticSpan]
   [access : CompilerSemanticAccess])
   (:cold) : unit
-  (compiler-semantic-record-vec-push!
-    (&mut (__tl-box-place state.records))
-    (CompilerSemanticRecord
-      binding.symbol
-      -1
-      Use
-      (if state.generated
-        None
-        access)
-      binding.kind
-      (string.copy (& binding.display-name))
-      (string.copy (& binding.resolved-type))
-      ""
-      binding.symbol.module-id
-      (owned_view.compiler-owned-shared-view span)
-      (and (not state.generated) (>= span.start-byte 0))
-      (owned_view.compiler-owned-shared-view state.provenance))))
+  (let
+    [binding : (& state CompilerSemanticBinding)
+      (& (array-ref state.bindings.items binding-index))]
+    (compiler-semantic-record-vec-push!
+      (&mut state.records)
+      (walk-record
+        state
+        (symbol-copy binding.symbol)
+        Use
+        (if state.generated
+          None
+          access)
+        (kind-copy binding.kind)
+        (string.copy (& binding.display-name))
+        (string.copy (& binding.resolved-type))
+        span))))
 
-(define (compiler-semantic-variant-display-name
+(define (variant-display-name
   [ctx : tc.TcContext]
   [lookup-id : i64]
   [handle : i64])
   (:cold) : String
   (let
     [owner-handle : i64 (csym.compiler-registry-variant-owner-handle handle)]
-    [owner-decl : ast.AstDecl (compiler-semantic-handle-decl ctx owner-handle)]
+    [owner-decl : ast.AstDecl (handle-decl ctx owner-handle)]
     [child-index : i64 (csym.compiler-registry-handle-child-index handle)]
     (match owner-decl
       [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
@@ -2741,32 +2449,28 @@
           [_ (tc.tc-env-key-name-text lookup-id)])]
       [_ (tc.tc-env-key-name-text lookup-id)])))
 
-(define (compiler-semantic-record-variant-use!
-  [state : CompilerSemanticWalkState]
+(define (record-variant-use!
+  [state : (&mut state CompilerSemanticWalkState)]
   [lookup-id : i64]
   [handle : i64]
   [span : CompilerSemanticSpan]
   [access : CompilerSemanticAccess])
   (:cold) : unit
   (let
-    [ctx : tc.TcContext state.ctx]
+    [ctx : tc.TcContext (walk-context state)]
     [owner-handle : i64 (csym.compiler-registry-variant-owner-handle handle)]
-    [display-name : String
-      (compiler-semantic-variant-display-name ctx lookup-id handle)]
+    [display-name : String (variant-display-name ctx lookup-id handle)]
     [type-text : String
-      (match (tc.tc-lookup-visible-id ctx state.top-env lookup-id)
+      (match (tc.tc-lookup-visible-id ctx (walk-env state) lookup-id)
         [(Ok ty) (tc.tc-type-render ty)]
         [(Err _) ""])]
-    [symbol : CompilerSemanticSymbolId
-      (compiler-semantic-member-symbol ctx owner-handle handle)]
-    (when
-      (not (compiler-semantic-member-visible? ctx owner-handle -1))
-      (return unit))
+    [symbol : CompilerSemanticSymbolId (member-symbol ctx owner-handle handle)]
+    (when (not (member-visible? ctx owner-handle -1)) (return unit))
     (compiler-semantic-record-vec-push!
-      (&mut (__tl-box-place state.records))
-      (CompilerSemanticRecord
+      (&mut state.records)
+      (walk-record
+        state
         symbol
-        -1
         Use
         (if state.generated
           None
@@ -2774,21 +2478,17 @@
         EnumMember
         (string.copy (& display-name))
         (string.copy (& type-text))
-        ""
-        symbol.module-id
-        (owned_view.compiler-owned-shared-view span)
-        (and (not state.generated) (>= span.start-byte 0))
-        (owned_view.compiler-owned-shared-view state.provenance)))))
+        span))))
 
-(define (compiler-semantic-record-top-use!
-  [state : CompilerSemanticWalkState]
+(define (record-top-use!
+  [state : (&mut state CompilerSemanticWalkState)]
   [name-id : i64]
   [span : CompilerSemanticSpan]
   [access : CompilerSemanticAccess])
   (:cold) : unit
   (let
-    [ctx : tc.TcContext state.ctx]
-    [env : tc.TcTypeEnv state.top-env]
+    [ctx : tc.TcContext (walk-context state)]
+    [env : tc.TcTypeEnv (walk-env state)]
     [name : String (tc.tc-hygiene-name-text-id name-id)]
     (match (tc.tc-source-name-lookup-key-with-field-check-lookup
       ctx
@@ -2797,14 +2497,14 @@
       name-id
       true)
       [(Ok _ lookup-id)
-        (match (compiler-semantic-use-handle ctx lookup-id)
+        (match (use-handle ctx lookup-id)
           [(Some handle)
             (let
-              [module-id : i64 (compiler-semantic-handle-module-id ctx handle)]
+              [module-id : i64 (handle-module-id ctx handle)]
               [handle-kind : i64 (csym.compiler-symbol-handle-kind handle)]
               [use-span : CompilerSemanticSpan
-                (compiler-semantic-value-use-span!
-                  (owned_view.compiler-owned-shared-view state)
+                (value-use-span!
+                  state
                   name-id
                   span
                   module-id
@@ -2815,20 +2515,13 @@
               (when
                 (and
                   (= handle-kind (csym.compiler-symbol-kind-defstruct))
-                  (not (compiler-semantic-member-visible? ctx handle -1)))
+                  (not (member-visible? ctx handle -1)))
                 (return unit))
               (if (= handle-kind (csym.compiler-symbol-kind-enum-variant))
-                (compiler-semantic-record-variant-use!
-                  (owned_view.compiler-owned-shared-view state)
-                  lookup-id
-                  handle
-                  use-span
-                  access)
+                (record-variant-use! state lookup-id handle use-span access)
                 (let
-                  [decl : ast.AstDecl
-                    (compiler-semantic-handle-decl ctx handle)]
-                  (match (compiler-semantic-decl-symbol
-                    (owned_view.compiler-owned-shared-view decl))
+                  [decl : ast.AstDecl (handle-decl ctx handle)]
+                  (match (decl-symbol decl)
                     [(Some decl-name-id kind)
                       (let
                         [decl-ctx : tc.TcContext
@@ -2849,22 +2542,21 @@
                           (match (tc.tc-lookup-visible-id ctx env lookup-id)
                             [(Ok ty) (tc.tc-type-render ty)]
                             [(Err _)
-                              (compiler-semantic-decl-type
+                              (decl-type
                                 decl-ctx
                                 env
                                 decl
                                 kind
                                 decl-name-id
-                                (owned_view.compiler-owned-shared-view
-                                  display-name))])]
+                                display-name)])]
                         (compiler-semantic-record-vec-push!
-                          (&mut (__tl-box-place state.records))
-                          (CompilerSemanticRecord
+                          (&mut state.records)
+                          (walk-record
+                            state
                             (CompilerSemanticSymbolId
                               module-id
                               (csym.compiler-symbol-handle-index handle)
                               -1)
-                            -1
                             Use
                             (if state.generated
                               None
@@ -2872,20 +2564,13 @@
                             kind
                             (string.copy (& display-name))
                             (string.copy (& type-text))
-                            ""
-                            module-id
-                            (owned_view.compiler-owned-shared-view use-span)
-                            (and
-                              (not state.generated)
-                              (>= use-span.start-byte 0))
-                            (owned_view.compiler-owned-shared-view
-                              state.provenance))))]
+                            use-span)))]
                     [(None) unit]))))]
           [(None) unit])]
       [(Err _) unit])))
 
-(define (compiler-semantic-record-name-use!
-  [state : CompilerSemanticWalkState]
+(define (record-name-use!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [name-id : i64]
   [maybe-span : CompilerSemanticMaybeSpan])
@@ -2895,76 +2580,42 @@
       (match maybe-span
         [(Some origin)
           (if (string.eq state.source "")
-            (CompilerSemanticSpan
-              (string.copy (& state.path))
-              -1
-              -1
-              origin
-              -1
-              -1)
+            (unlocated-span (& state.path) origin)
             (compiler-semantic-use-span-from-origin
-              (owned_view.compiler-owned-shared-view state.path)
-              (owned_view.compiler-owned-shared-view state.source)
+              state.path
+              state.source
               (& state.line-starts)
               origin))]
-        [(None)
-          (CompilerSemanticSpan
-            (string.copy (& state.path))
-            -1
-            -1
-            (ast.ast-source-span 1 1 1 1)
-            -1
-            -1)])]
-    (match (compiler-semantic-binding-lookup
-      (owned_view.compiler-owned-shared-view state)
-      scope
-      name-id)
-      [(Some binding)
-        (let
-          [use-span : CompilerSemanticSpan
-            (if (>= span.start-byte 0)
-              span
-              (match (compiler-semantic-origin-take! state ValueQualifier)
-                [(Some origin)
-                  (compiler-semantic-exact-span-from-origin state origin)]
-                [(None) span]))]
-          (compiler-semantic-record-use-with-binding!
-            state
-            binding
-            use-span
-            Read))]
-      [(None) (compiler-semantic-record-top-use! state name-id span Read)])))
+        [(None) (unlocated-span (& state.path) (ast.ast-source-span 1 1 1 1))])]
+    [binding-index : i64
+      (binding-lookup (& state.bindings.items) scope.head -1 name-id)]
+    (if (>= binding-index 0)
+      (let
+        [use-span : CompilerSemanticSpan
+          (if (>= span.start-byte 0)
+            span
+            (match (origin-take! state ValueQualifier)
+              [(Some origin) (exact-span-from-origin state origin)]
+              [(None) span]))]
+        (record-use-with-binding! state binding-index use-span Read))
+      (record-top-use! state name-id span Read))))
 
-(define (compiler-semantic-record-name-write-span!
-  [state : CompilerSemanticWalkState]
+(define (record-name-use-span!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [name-id : i64]
-  [span : CompilerSemanticSpan])
+  [span : CompilerSemanticSpan]
+  [access : CompilerSemanticAccess])
   (:cold) : unit
-  (match (compiler-semantic-binding-lookup
-    (owned_view.compiler-owned-shared-view state)
-    scope
-    name-id)
-    [(Some binding)
-      (compiler-semantic-record-use-with-binding! state binding span Write)]
-    [(None) (compiler-semantic-record-top-use! state name-id span Write)]))
+  (let
+    [binding-index : i64
+      (binding-lookup (& state.bindings.items) scope.head -1 name-id)]
+    (if (>= binding-index 0)
+      (record-use-with-binding! state binding-index span access)
+      (record-top-use! state name-id span access))))
 
-(define (compiler-semantic-record-name-use-span!
-  [state : CompilerSemanticWalkState]
-  [scope : CompilerSemanticBindingSnapshot]
-  [name-id : i64]
-  [span : CompilerSemanticSpan])
-  (:cold) : unit
-  (match (compiler-semantic-binding-lookup
-    (owned_view.compiler-owned-shared-view state)
-    scope
-    name-id)
-    [(Some binding)
-      (compiler-semantic-record-use-with-binding! state binding span Read)]
-    [(None) (compiler-semantic-record-top-use! state name-id span Read)]))
-
-(define (compiler-semantic-record-module-origin!
-  [state : CompilerSemanticWalkState]
+(define (record-module-origin!
+  [state : (&mut state CompilerSemanticWalkState)]
   [origin : parse_core.CompilerParseSemanticOrigin]
   [target-module-id : i64]
   [role : CompilerSemanticRecordRole])
@@ -2972,15 +2623,14 @@
   (let
     [display-name : String
       (tc.tc-env-key-name-text-for-session
-        (tc.tc-context-structural-session state.ctx)
+        (tc.tc-context-structural-session (walk-context state))
         origin.written-name)]
-    [span : CompilerSemanticSpan
-      (compiler-semantic-exact-span-from-origin state origin)]
+    [span : CompilerSemanticSpan (exact-span-from-origin state origin)]
     (compiler-semantic-record-vec-push!
-      (&mut (__tl-box-place state.records))
-      (CompilerSemanticRecord
+      (&mut state.records)
+      (walk-record
+        state
         (CompilerSemanticSymbolId target-module-id -1 -1)
-        -1
         role
         (match role
           [(Definition) None]
@@ -2988,34 +2638,23 @@
         Module
         (string.copy (& display-name))
         (tc.macro-decl-module-display target-module-id)
-        ""
-        target-module-id
-        (owned_view.compiler-owned-shared-view span)
-        (and (not state.generated) (>= span.start-byte 0))
-        (owned_view.compiler-owned-shared-view state.provenance)))))
+        span))))
 
-(define (compiler-semantic-record-module-origins-before!
-  [state : CompilerSemanticWalkState]
+(define (record-module-origins-before!
+  [state : (&mut state CompilerSemanticWalkState)]
   [ordinal-limit : i64]
   [target-module-id : i64])
   (:cold) : unit
   (let
     [done : bool false]
     (while (not done)
-      (match (compiler-semantic-origin-take-before!
-        (owned_view.compiler-owned-shared-view state)
-        ModulePath
-        ordinal-limit)
+      (match (origin-take-before! state ModulePath ordinal-limit)
         [(Some origin)
-          (compiler-semantic-record-module-origin!
-            (owned_view.compiler-owned-shared-view state)
-            origin
-            target-module-id
-            Use)]
+          (record-module-origin! state origin target-module-id Use)]
         [(None) (set! done true)]))))
 
-(define (compiler-semantic-record-value-qualifiers-before!
-  [state : CompilerSemanticWalkState]
+(define (record-value-qualifiers-before!
+  [state : (&mut state CompilerSemanticWalkState)]
   [ordinal-limit : i64]
   [target-module-id : i64])
   (:cold) : CompilerSemanticMaybeOrigin
@@ -3023,23 +2662,16 @@
     [done : bool false]
     [first : CompilerSemanticMaybeOrigin None]
     (while (not done)
-      (match (compiler-semantic-origin-take-before!
-        (owned_view.compiler-owned-shared-view state)
-        ValueQualifier
-        ordinal-limit)
+      (match (origin-take-before! state ValueQualifier ordinal-limit)
         [(Some origin)
           (match first
             [(None) (set! first (Some origin))]
             [(Some _) unit])
-          (compiler-semantic-record-module-origin!
-            (owned_view.compiler-owned-shared-view state)
-            origin
-            target-module-id
-            Use)]
+          (record-module-origin! state origin target-module-id Use)]
         [(None) (set! done true)]))
     first))
 
-(define (compiler-semantic-span-through
+(define (span-through
   [start : CompilerSemanticSpan]
   [end : CompilerSemanticSpan])
   (:cold) : CompilerSemanticSpan
@@ -3055,8 +2687,8 @@
     start.utf16-start-col
     end.utf16-end-col))
 
-(define (compiler-semantic-value-use-span!
-  [state : CompilerSemanticWalkState]
+(define (value-use-span!
+  [state : (&mut state CompilerSemanticWalkState)]
   [source-name-id : i64]
   [fallback : CompilerSemanticSpan]
   [target-module-id : i64]
@@ -3064,7 +2696,7 @@
   (:cold) : CompilerSemanticSpan
   (let
     [session : cis.InternStructuralSessionHandle
-      (tc.tc-context-structural-session state.ctx)]
+      (tc.tc-context-structural-session (walk-context state))]
     [written-id : i64 (tc.tc-dotted-name-source-id session source-name-id)]
     ;; Value/function consumers historically select the whole qualified token.
     ;; Preserve that public range from the first exact qualifier through the
@@ -3081,29 +2713,27 @@
       (< (ci.intern-first-dot written-id) 0)
       (tc.macro-hygiene-global-id? session source-name-id))
       fallback
-      (match (compiler-semantic-origin-take! state ValueName)
+      (match (origin-take! state ValueName)
         [(None) fallback]
         [(Some origin)
           (let
             [final-span : CompilerSemanticSpan
-              (compiler-semantic-exact-span-from-origin state origin)]
+              (exact-span-from-origin state origin)]
             [first-qualifier : CompilerSemanticMaybeOrigin
-              (compiler-semantic-record-value-qualifiers-before!
-                (owned_view.compiler-owned-shared-view state)
+              (record-value-qualifiers-before!
+                state
                 origin.ordinal
                 target-module-id)]
             (if component-only
               final-span
               (match first-qualifier
                 [(Some qualifier)
-                  (compiler-semantic-span-through
-                    (compiler-semantic-exact-span-from-origin state qualifier)
+                  (span-through
+                    (exact-span-from-origin state qualifier)
                     final-span)]
                 [(None) final-span])))]))))
 
-(define (compiler-semantic-type-name-handle
-  [ctx : tc.TcContext]
-  [name-id : i64])
+(define (type-name-handle [ctx : tc.TcContext] [name-id : i64])
   (:cold) : i64
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
@@ -3136,29 +2766,28 @@
               (csym.compiler-symbols-missing-handle))]
           [(Err _) (csym.compiler-symbols-missing-handle)])])))
 
-(define (compiler-semantic-record-type-name-use!
-  [state : CompilerSemanticWalkState]
+(define (record-type-name-use!
+  [state : (&mut state CompilerSemanticWalkState)]
   [name-id : i64])
   (:cold) : unit
-  (match (compiler-semantic-origin-take! state TypeName)
+  (match (origin-take! state TypeName)
     [(None) unit]
     [(Some origin)
       (let
-        [ctx : tc.TcContext state.ctx]
-        [handle : i64 (compiler-semantic-type-name-handle ctx name-id)]
+        [ctx : tc.TcContext (walk-context state)]
+        [handle : i64 (type-name-handle ctx name-id)]
         (if (not (csym.compiler-symbols-handle-found? handle))
           unit
           (let
-            [decl : ast.AstDecl (compiler-semantic-handle-decl ctx handle)]
-            [module-id : i64 (compiler-semantic-handle-module-id ctx handle)]
-            (match (compiler-semantic-decl-symbol
-              (owned_view.compiler-owned-shared-view decl))
+            [decl : ast.AstDecl (handle-decl ctx handle)]
+            [module-id : i64 (handle-module-id ctx handle)]
+            (match (decl-symbol decl)
               [(None) unit]
               [(Some decl-name-id kind)
                 (match kind
                   [(or (Struct) (Enum))
-                    (compiler-semantic-record-type-name-use-with-kind!
-                      (owned_view.compiler-owned-shared-view state)
+                    (record-type-name-use-with-kind!
+                      state
                       origin
                       decl
                       handle
@@ -3167,8 +2796,8 @@
                       kind)]
                   [_ unit])]))))]))
 
-(define (compiler-semantic-record-type-name-use-with-kind!
-  [state : CompilerSemanticWalkState]
+(define (record-type-name-use-with-kind!
+  [state : (&mut state CompilerSemanticWalkState)]
   [origin : parse_core.CompilerParseSemanticOrigin]
   [decl : ast.AstDecl]
   [handle : i64]
@@ -3177,7 +2806,7 @@
   [kind : CompilerSemanticSymbolKind])
   (:cold) : unit
   (let
-    [ctx : tc.TcContext state.ctx]
+    [ctx : tc.TcContext (walk-context state)]
     [decl-ctx : tc.TcContext
       (if (= module-id cbi.compiler-builtin-id-fix-empty)
         (tc.tc-context-with-module-id ctx "" cbi.compiler-builtin-id-fix-empty)
@@ -3189,90 +2818,78 @@
       (tc.tc-env-key-name-text-for-session
         (tc.tc-context-structural-session ctx)
         decl-name-id)]
-    [span : CompilerSemanticSpan
-      (compiler-semantic-exact-span-from-origin state origin)]
-    (compiler-semantic-record-module-origins-before!
-      (owned_view.compiler-owned-shared-view state)
-      origin.ordinal
-      module-id)
+    [span : CompilerSemanticSpan (exact-span-from-origin state origin)]
+    (record-module-origins-before! state origin.ordinal module-id)
     (compiler-semantic-record-vec-push!
-      (&mut (__tl-box-place state.records))
-      (CompilerSemanticRecord
+      (&mut state.records)
+      (walk-record
+        state
         (CompilerSemanticSymbolId
           module-id
           (csym.compiler-symbol-handle-index handle)
           -1)
-        -1
         Use
         Read
         kind
         (string.copy (& display-name))
-        (compiler-semantic-decl-type
+        (decl-type
           decl-ctx
-          state.top-env
+          (walk-env state)
           decl
           kind
           decl-name-id
           display-name)
-        ""
-        module-id
-        (owned_view.compiler-owned-shared-view span)
-        (and (not state.generated) (>= span.start-byte 0))
-        (owned_view.compiler-owned-shared-view state.provenance)))))
+        span))))
 
-(define (compiler-semantic-walk-type!
-  [state : (& state CompilerSemanticWalkState)]
-  [ty : ast.AstType])
+(define (walk-type!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [ty : (& ty ast.AstType)])
   (:cold) : unit
-  (let
-    [state : CompilerSemanticWalkState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (match (owned_view.compiler-owned-shared-view ty)
-      [(or (Struct name-id) (StructArgs name-id _) (Enum name-id)
-           (EnumArgs name-id _))
-        (compiler-semantic-record-type-name-use! state name-id)]
-      [(Var name-id)
-        (match (tc.tc-resolve-type state.ctx ty)
-          [(Struct resolved-name-id)
-            (compiler-semantic-record-type-name-use! state resolved-name-id)]
-          [(Enum resolved-name-id)
-            (compiler-semantic-record-type-name-use! state resolved-name-id)]
-          [_ (compiler-semantic-record-type-name-use! state name-id)])]
-      [(VarArgs name-id _)
-        (match (tc.tc-resolve-type state.ctx ty)
-          [(or (StructArgs resolved-name-id _) (EnumArgs resolved-name-id _))
-            (compiler-semantic-record-type-name-use! state resolved-name-id)]
-          [_ (compiler-semantic-record-type-name-use! state name-id)])]
-      [_
-        (ast.ast-type-for-each-child
-          (owned_view.compiler-owned-shared-view ty)
-          compiler-semantic-walk-type-child!
-          state)])))
+  (match ty
+    [(Func args ret)
+      (walk-type-list! state args (ast.ast-type-id-fallback))
+      (walk-type-id! state ret)]
+    [(Tuple elems) (walk-type-list! state elems (ast.ast-type-id-fallback))]
+    [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem) (Ref _ elem)
+         (MutRef _ elem))
+      (walk-type-id! state elem)]
+    [(or (Enum name-id) (EnumArgs name-id _) (Struct name-id)
+         (StructArgs name-id _))
+      (record-type-name-use! state name-id)]
+    [(Var name-id)
+      (match (tc.tc-resolve-type (walk-context state) (ast.clone-ast-type ty))
+        [(or (Enum resolved-name-id) (Struct resolved-name-id))
+          (record-type-name-use! state resolved-name-id)]
+        [_ (record-type-name-use! state name-id)])]
+    [(VarArgs name-id _)
+      (match (tc.tc-resolve-type (walk-context state) (ast.clone-ast-type ty))
+        [(or (EnumArgs resolved-name-id _) (StructArgs resolved-name-id _))
+          (record-type-name-use! state resolved-name-id)]
+        [_ (record-type-name-use! state name-id)])]
+    [(or (Ptr elem) (MutPtr elem) (Slice elem) (CFunc elem _)
+         (Invalidate _ elem))
+      (walk-type-id! state elem)]
+    [_ unit]))
 
-(define (compiler-semantic-walk-type-child!
-  [state : (& state CompilerSemanticWalkState)]
-  [ty-id : i64])
+(define (walk-type-id! [state : (&mut CompilerSemanticWalkState)] [ty-id : i64])
   (:cold) : unit
-  (let
-    [state : CompilerSemanticWalkState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (compiler-semantic-walk-type!
+  (walk-type! state (& (tc.tc-context-type-get (walk-context state) ty-id))))
+
+(define (walk-type-list!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [types : (& ast.AstTypeList)]
+  [fallback : i64])
+  (:cold) : unit
+  (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+    (walk-type!
       state
-      (tc.tc-context-type-get state.ctx ty-id))))
+      (&
+        (tc.tc-context-type-get
+          (walk-context state)
+          (ast.ast-type-list-get types index fallback))))))
 
-(define (compiler-semantic-walk-type-list!
-  [state : CompilerSemanticWalkState]
-  [types : ast.AstTypeList])
-  (:cold) : unit
-  (for [index (iterator.range 0 (ast.ast-type-list-len (& types)))]
-    (compiler-semantic-walk-type!
-      state
-      (tc.tc-context-type-get
-        state.ctx
-        (ast.ast-type-list-get (& types) index -1)))))
-
-(define (compiler-semantic-bind-local!
-  [state : (& state CompilerSemanticWalkState)]
+(define (bind-local!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [name-id : i64]
@@ -3282,21 +2899,19 @@
   [search-limit : i64])
   (:cold) : CompilerSemanticBindResult
   (let
-    [state : CompilerSemanticWalkState
-      (owned_view.compiler-owned-reference-shared-view state)]
     [name : String
       (tc.tc-env-key-name-text-for-session
         (tc.tc-type-env-structural-session env)
         name-id)]
+    [type-text : String
+      (match (& maybe-ty)
+        [(Some ty) (tc.tc-type-render (ast.clone-ast-type ty))]
+        [(No) ""])]
     [binding-ty : ast.AstType
-      (match (owned_view.compiler-owned-shared-view maybe-ty)
+      (match maybe-ty
         [(Some ty) ty]
         [(No) (Unit)])]
-    [type-text : String
-      (match maybe-ty
-        [(Some ty) (tc.tc-type-render ty)]
-        [(No) ""])]
-    [local-ordinal : i64 (__tl-box-place state.next-local-ordinal)]
+    [local-ordinal : i64 state.next-local-ordinal]
     [symbol : CompilerSemanticSymbolId
       (CompilerSemanticSymbolId
         state.module-id
@@ -3304,38 +2919,28 @@
         local-ordinal)]
     [span : CompilerSemanticSpan
       (if (or state.generated (string.eq state.source ""))
-        (CompilerSemanticSpan
-          (string.copy (& state.path))
-          -1
-          -1
-          (ast.ast-source-span 1 1 1 1)
-          -1
-          -1)
-        (compiler-semantic-name-span-in-range
+        (unlocated-span (& state.path) (ast.ast-source-span 1 1 1 1))
+        (name-span-in-range
           state.path
           state.source
           (& state.line-starts)
-          (owned_view.compiler-owned-shared-view name)
+          name
           search-start
           search-limit))]
-    (set! (deref state.next-local-ordinal) (+ local-ordinal 1))
+    (set! state.next-local-ordinal (+ local-ordinal 1))
     (let
       [record-index : i64
-        (compiler-semantic-record-vec-push-index!
-          (&mut (__tl-box-place state.records))
-          (CompilerSemanticRecord
+        (record-vec-push-index!
+          (&mut state.records)
+          (walk-record
+            state
             symbol
-            -1
             Definition
             None
             kind
             (string.copy (& name))
             (string.copy (& type-text))
-            ""
-            state.module-id
-            (owned_view.compiler-owned-shared-view span)
-            (and (not state.generated) (>= span.start-byte 0))
-            (owned_view.compiler-owned-shared-view state.provenance)))]
+            (span-copy span)))]
       [binding : CompilerSemanticBinding
         (CompilerSemanticBinding
           name-id
@@ -3344,18 +2949,12 @@
           (string.copy (& name))
           (string.copy (& type-text))
           record-index
-          (compiler-semantic-visible-binding-owned-copy
-            (&
-              (array-ref
-                (__tl-project-field (__tl-box-place state.records) items)
-                record-index))
+          (visible-binding-owned-copy
+            (& (array-ref state.records.items record-index))
             (compiler-semantic-binding-namespace-value-mask)
             (& name))
           scope.head)]
-      [head : i64
-        (compiler-semantic-binding-vec-push!
-          (&mut (__tl-box-place state.bindings))
-          binding)]
+      [head : i64 (binding-vec-push! (&mut state.bindings) binding)]
       (CompilerSemanticBindResult
         (CompilerSemanticBindingSnapshot head)
         (tc.tc-bind-id env name-id binding-ty)
@@ -3363,8 +2962,8 @@
           span.end-byte
           search-start)))))
 
-(define (compiler-semantic-bind-checked-let!
-  [state : CompilerSemanticWalkState]
+(define (bind-checked-let!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [bindings : (& bindings ast.AstLetBindingList)]
@@ -3377,7 +2976,7 @@
   [search-limit : i64])
   (:cold) : CompilerSemanticBindResult
   (let
-    [ctx : tc.TcContext state.ctx]
+    [ctx : tc.TcContext (walk-context state)]
     [facts : tc.TcCheckedLetBindingFactState
       (tc.tc-job-state-checked-let-binding-facts (tc.tc-context-job-state ctx))]
     (match (tc.tc-checked-let-binding-fact-lookup
@@ -3390,12 +2989,9 @@
       [(Hit binding-ty transition)
         (let
           [recorded-maybe-ty : ast.AstMaybeType
-            (Some
-              (tc.tc-resolve-type
-                ctx
-                (owned_view.compiler-owned-shared-view binding-ty)))]
+            (Some (tc.tc-resolve-type ctx (ast.clone-ast-type binding-ty)))]
           [bound : CompilerSemanticBindResult
-            (compiler-semantic-bind-local!
+            (bind-local!
               state
               scope
               env
@@ -3405,7 +3001,7 @@
               search-start
               search-limit)]
           (match maybe-ty
-            [(Some ty) (compiler-semantic-walk-type! state ty)]
+            [(Some ty) (walk-type! state ty)]
             [(No) unit])
           (CompilerSemanticBindResult
             bound.scope
@@ -3424,51 +3020,46 @@
         ;; Do not fabricate an annotation-only binding: retain syntax records,
         ;; leave the environment unchanged, and make complete callers fail.
         (if state.declaration-retains-let-facts
-          (set! (deref state.checked-let-fact-mismatch) true)
+          (set! state.checked-let-fact-mismatch true)
           unit)
         (match maybe-ty
-          [(Some ty) (compiler-semantic-walk-type! state ty)]
+          [(Some ty) (walk-type! state ty)]
           [(No) unit])
         (CompilerSemanticBindResult scope env search-start)])))
 
-(define (compiler-semantic-expr-start-offset
+(define (span-boundary
+  [state : (& CompilerSemanticWalkState)]
+  [span : ast.AstSourceSpan]
+  [end? : bool])
+  (:cold) : i64
+  (if end?
+    (state-source-offset
+      state
+      (ast.ast-source-span-end-line span)
+      (ast.ast-source-span-end-col span))
+    (state-source-offset
+      state
+      (ast.ast-source-span-start-line span)
+      (ast.ast-source-span-start-col span))))
+
+(define (expr-offset
+  [state : (& CompilerSemanticWalkState)]
+  [expr-id : i64]
+  [fallback : i64]
+  [end? : bool])
+  (:cold) : i64
+  (match (tc.tc-expr-id-maybe-span-installed expr-id)
+    [(No) fallback]
+    [(Some span) (span-boundary state span end?)]))
+
+(define (expr-visibility-end-offset
   [state : (& state CompilerSemanticWalkState)]
   [expr-id : i64]
   [fallback : i64])
   (:cold) : i64
-  (match (tc.tc-expr-id-maybe-span-installed expr-id)
-    [(Some span)
-      (compiler-semantic-state-source-offset
-        state
-        (ast.ast-source-span-start-line span)
-        (ast.ast-source-span-start-col span))]
-    [(No) fallback]))
-
-(define (compiler-semantic-expr-end-offset
-  [state : CompilerSemanticWalkState]
-  [expr-id : i64]
-  [fallback : i64])
-  (:cold) : i64
-  (match (tc.tc-expr-id-maybe-span-installed expr-id)
-    [(Some span)
-      (compiler-semantic-state-source-offset
-        (& state)
-        (ast.ast-source-span-end-line span)
-        (ast.ast-source-span-end-col span))]
-    [(No) fallback]))
-
-(define (compiler-semantic-expr-visibility-end-offset
-  [state : CompilerSemanticWalkState]
-  [expr-id : i64]
-  [fallback : i64])
-  (:cold) : i64
   (let
-    [start : i64 (compiler-semantic-expr-start-offset state expr-id fallback)]
-    [raw-end : i64
-      (compiler-semantic-expr-end-offset
-        (owned_view.compiler-owned-shared-view state)
-        expr-id
-        fallback)]
+    [start : i64 (expr-offset state expr-id fallback false)]
+    [raw-end : i64 (expr-offset state expr-id fallback true)]
     [source-len : i64 (string.string-length state.source)]
     [cursor : i64
       (cond
@@ -3483,39 +3074,22 @@
     (while (and
       (>= cursor 0)
       (< cursor source-len)
-      (not
-        (compiler-semantic-delimiter? (string.string-ref state.source cursor))))
+      (not (delimiter? (string.string-ref state.source cursor))))
       (+= cursor 1))
     cursor))
 
-(define (compiler-semantic-maybe-span-start
-  [state : CompilerSemanticWalkState]
-  [maybe-span : CompilerSemanticMaybeSpan]
-  [fallback : i64])
+(define (maybe-span-offset
+  [state : (& CompilerSemanticWalkState)]
+  [span : CompilerSemanticMaybeSpan]
+  [fallback : i64]
+  [end? : bool])
   (:cold) : i64
-  (match maybe-span
-    [(Some span)
-      (compiler-semantic-state-source-offset
-        (& state)
-        (ast.ast-source-span-start-line span)
-        (ast.ast-source-span-start-col span))]
-    [(None) fallback]))
+  (match span
+    [(None) fallback]
+    [(Some source) (span-boundary state source end?)]))
 
-(define (compiler-semantic-maybe-span-end
-  [state : CompilerSemanticWalkState]
-  [maybe-span : CompilerSemanticMaybeSpan]
-  [fallback : i64])
-  (:cold) : i64
-  (match maybe-span
-    [(Some span)
-      (compiler-semantic-state-source-offset
-        (& state)
-        (ast.ast-source-span-end-line span)
-        (ast.ast-source-span-end-col span))]
-    [(None) fallback]))
-
-(define (compiler-semantic-bind-params!
-  [state : CompilerSemanticWalkState]
+(define (bind-params!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [params : ast.AstParamList]
@@ -3531,7 +3105,7 @@
         [(Param name ty _)
           (let
             [bound : CompilerSemanticBindResult
-              (compiler-semantic-bind-local!
+              (bind-local!
                 state
                 next-scope
                 next-env
@@ -3539,23 +3113,20 @@
                 Parameter
                 (Some
                   (tc.tc-resolve-type
-                    state.ctx
-                    (owned_view.compiler-owned-shared-view ty)))
+                    (walk-context state)
+                    (ast.clone-ast-type ty)))
                 cursor
                 search-limit)]
-            (compiler-semantic-walk-type! state ty)
+            (walk-type! state ty)
             (set! next-scope bound.scope)
             (set! next-env bound.env)
             (set!
               cursor
-              (compiler-semantic-binding-clause-end
-                (owned_view.compiler-owned-shared-view state.source)
-                bound.next-search
-                search-limit)))]))
+              (binding-clause-end state.source bound.next-search search-limit)))]))
     (CompilerSemanticBindResult next-scope next-env cursor)))
 
-(define (compiler-semantic-bind-macro-params!
-  [state : CompilerSemanticWalkState]
+(define (bind-macro-params!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [params : ast.AstMacroParamList]
@@ -3574,7 +3145,7 @@
         [(Param name ty _ _)
           (let
             [bound : CompilerSemanticBindResult
-              (compiler-semantic-bind-local!
+              (bind-local!
                 state
                 next-scope
                 next-env
@@ -3582,43 +3153,36 @@
                 Parameter
                 (Some
                   (tc.tc-resolve-type
-                    state.ctx
-                    (owned_view.compiler-owned-shared-view ty)))
+                    (walk-context state)
+                    (ast.clone-ast-type ty)))
                 cursor
                 search-limit)]
-            (compiler-semantic-walk-type! state ty)
+            (walk-type! state ty)
             (set! next-scope bound.scope)
             (set! next-env bound.env)
             (set!
               cursor
-              (compiler-semantic-binding-clause-end
-                (owned_view.compiler-owned-shared-view state.source)
-                bound.next-search
-                search-limit)))]))
+              (binding-clause-end state.source bound.next-search search-limit)))]))
     (CompilerSemanticBindResult next-scope next-env cursor)))
 
-(define (compiler-semantic-walk-expr-list!
-  [state : CompilerSemanticWalkState]
+(define (walk-expr-list!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [items : ast.AstExprList])
   (:cold) : unit
   (for [index (iterator.range 0 (ast.ast-expr-list-len (& items)))]
-    (compiler-semantic-walk-node!
-      state
-      scope
-      env
-      (ast.ast-expr-list-get (& items) index 0))))
+    (walk-node! state scope env (ast.ast-expr-list-get (& items) index 0))))
 
-(define (compiler-semantic-walk-quasiquote-node!
-  [state : (& state CompilerSemanticWalkState)]
+(define (walk-quasiquote-node!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [node-id : i64])
   (:cold) : unit
   (match (ast.ast-node-get node-id)
     [(or (Unquote inner) (UnquoteSplicing inner))
-      (compiler-semantic-walk-node! state scope env inner)]
+      (walk-node! state scope env inner)]
     ;; CTFE preserves a nested quasiquote wholesale. Its unquotes belong to
     ;; the future quasiquote evaluation rather than the surrounding macro.
     [(or (Quote _) (Quasiquote _) (Replace _ _) (ForOwnedState _)
@@ -3628,7 +3192,7 @@
     [_
       (ast.ast-expr-for-each-child
         (ast.ast-node-get node-id)
-        compiler-semantic-walk-quasiquote-node!
+        walk-quasiquote-node!
         ast.ast-child-unit
         ast.ast-child-unit
         ast.ast-child-unit
@@ -3636,8 +3200,8 @@
         scope
         env)]))
 
-(define (compiler-semantic-walk-let!
-  [state : CompilerSemanticWalkState]
+(define (walk-let!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [bindings : ast.AstLetBindingList]
@@ -3647,25 +3211,16 @@
   (let
     [next-scope : CompilerSemanticBindingSnapshot scope]
     [next-env : tc.TcTypeEnv env]
-    [form-start : i64
-      (compiler-semantic-maybe-span-start
-        (owned_view.compiler-owned-shared-view state)
-        maybe-span
-        0)]
-    [cursor : i64 (compiler-semantic-form-head-end state.source form-start)]
+    [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
+    [cursor : i64 (form-head-end state.source form-start)]
     [body-start : i64
-      (compiler-semantic-expr-start-offset
-        state
-        body-id
-        (string.string-length state.source))]
+      (expr-offset state body-id (string.string-length state.source) false)]
     [form-end : i64
-      (compiler-semantic-maybe-span-end
-        (owned_view.compiler-owned-shared-view state)
+      (maybe-span-offset
+        state
         maybe-span
-        (compiler-semantic-expr-end-offset
-          (owned_view.compiler-owned-shared-view state)
-          body-id
-          body-start))]
+        (expr-offset state body-id body-start true)
+        true)]
     [index : i64 0]
     (while (< index (ast.ast-let-binding-list-len (& bindings)))
       (match (ast.ast-let-binding-list-get
@@ -3674,13 +3229,12 @@
         (ast.ast-let-binding-fallback))
         [(Binding name maybe-ty init-id)
           (let
-            [init-start : i64
-              (compiler-semantic-expr-start-offset state init-id body-start)]
-            (compiler-semantic-walk-node! state next-scope next-env init-id)
+            [init-start : i64 (expr-offset state init-id body-start false)]
+            (walk-node! state next-scope next-env init-id)
             (let
               [bound : CompilerSemanticBindResult
-                (compiler-semantic-bind-checked-let!
-                  (owned_view.compiler-owned-shared-view state)
+                (bind-checked-let!
+                  state
                   next-scope
                   next-env
                   (& bindings)
@@ -3691,28 +3245,22 @@
                   init-id
                   cursor
                   init-start)]
-              (compiler-semantic-scope-region-add!
-                (&mut state)
+              (scope-region-add!
+                state
                 next-scope
                 bound.scope
-                (compiler-semantic-expr-visibility-end-offset
-                  (owned_view.compiler-owned-shared-view state)
-                  init-id
-                  bound.next-search)
+                (expr-visibility-end-offset state init-id bound.next-search)
                 form-end)
               (set! next-scope bound.scope)
               (set! next-env bound.env)
               (set!
                 cursor
-                (compiler-semantic-expr-visibility-end-offset
-                  (owned_view.compiler-owned-shared-view state)
-                  init-id
-                  bound.next-search))))])
+                (expr-visibility-end-offset state init-id bound.next-search))))])
       (+= index 1))
-    (compiler-semantic-walk-node! state next-scope next-env body-id)))
+    (walk-node! state next-scope next-env body-id)))
 
-(define (compiler-semantic-walk-lambda!
-  [state : CompilerSemanticWalkState]
+(define (walk-lambda!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [params : ast.AstParamList]
@@ -3721,36 +3269,25 @@
   [maybe-span : CompilerSemanticMaybeSpan])
   (:cold) : unit
   (let
-    [form-start : i64
-      (compiler-semantic-maybe-span-start
-        (owned_view.compiler-owned-shared-view state)
-        maybe-span
-        0)]
+    [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
     [body-start : i64
-      (compiler-semantic-expr-start-offset
-        state
-        body-id
-        (string.string-length state.source))]
+      (expr-offset state body-id (string.string-length state.source) false)]
     [bound : CompilerSemanticBindResult
-      (compiler-semantic-bind-params!
-        (owned_view.compiler-owned-shared-view state)
+      (bind-params!
+        state
         scope
         env
         params
-        (compiler-semantic-form-head-end state.source form-start)
+        (form-head-end state.source form-start)
         body-start)]
     (match maybe-ret
-      [(Some ret) (compiler-semantic-walk-type! state ret)]
+      [(Some ret) (walk-type! state ret)]
       [(No) unit])
-    (compiler-semantic-scope-node-region-add!
-      (owned_view.compiler-owned-shared-view state)
-      scope
-      bound.scope
-      body-id)
-    (compiler-semantic-walk-node! state bound.scope bound.env body-id)))
+    (scope-node-region-add! state scope bound.scope body-id)
+    (walk-node! state bound.scope bound.env body-id)))
 
-(define (compiler-semantic-walk-foreach!
-  [state : CompilerSemanticWalkState]
+(define (walk-foreach!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [name : i64]
@@ -3760,46 +3297,34 @@
   [body-id : i64]
   [maybe-span : CompilerSemanticMaybeSpan])
   (:cold) : unit
-  (compiler-semantic-walk-type!
-    state
-    (owned_view.compiler-owned-shared-view index-ty))
-  (compiler-semantic-walk-node! state scope env start-id)
-  (compiler-semantic-walk-node! state scope env end-id)
+  (walk-type! state index-ty)
+  (walk-node! state scope env start-id)
+  (walk-node! state scope env end-id)
   (let
-    [form-start : i64
-      (compiler-semantic-maybe-span-start
-        (owned_view.compiler-owned-shared-view state)
-        maybe-span
-        0)]
+    [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
     [first-expr-start : i64
-      (compiler-semantic-expr-start-offset
+      (expr-offset
         state
         start-id
-        (compiler-semantic-expr-start-offset
-          state
-          body-id
-          (string.string-length state.source)))]
+        (expr-offset state body-id (string.string-length state.source) false)
+        false)]
     [bound : CompilerSemanticBindResult
-      (compiler-semantic-bind-local!
+      (bind-local!
         state
         scope
         env
         name
         Local
-        (Some (tc.tc-resolve-type state.ctx index-ty))
-        (compiler-semantic-form-head-end state.source form-start)
+        (Some (tc.tc-resolve-type (walk-context state) index-ty))
+        (form-head-end state.source form-start)
         first-expr-start)]
-    (compiler-semantic-scope-node-region-add!
-      (owned_view.compiler-owned-shared-view state)
-      scope
-      bound.scope
-      body-id)
-    (compiler-semantic-walk-node! state bound.scope bound.env body-id)))
+    (scope-node-region-add! state scope bound.scope body-id)
+    (walk-node! state bound.scope bound.env body-id)))
 
 ;; A rank-2 foreach binds the outer coordinate, then the inner one, over the
 ;; body only; all four bounds resolve in the enclosing scope.
-(define (compiler-semantic-walk-foreach2!
-  [state : CompilerSemanticWalkState]
+(define (walk-foreach2!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [outer : i64]
@@ -3814,14 +3339,10 @@
   [maybe-span : CompilerSemanticMaybeSpan])
   (:cold) : unit
   (let
-    [form-start : i64
-      (compiler-semantic-maybe-span-start
-        (owned_view.compiler-owned-shared-view state)
-        maybe-span
-        0)]
+    [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
     [source-end : i64 (string.string-length state.source)]
     [outer-bound : CompilerSemanticBindResult
-      (compiler-semantic-bind-local!
+      (bind-local!
         state
         scope
         env
@@ -3829,12 +3350,12 @@
         Local
         (Some
           (tc.tc-resolve-type
-            state.ctx
-            (owned_view.compiler-owned-shared-view outer-ty)))
-        (compiler-semantic-form-head-end state.source form-start)
-        (compiler-semantic-expr-start-offset state outer-start-id source-end))]
+            (walk-context state)
+            (ast.clone-ast-type outer-ty)))
+        (form-head-end state.source form-start)
+        (expr-offset state outer-start-id source-end false))]
     [inner-bound : CompilerSemanticBindResult
-      (compiler-semantic-bind-local!
+      (bind-local!
         state
         outer-bound.scope
         outer-bound.env
@@ -3842,33 +3363,22 @@
         Local
         (Some
           (tc.tc-resolve-type
-            state.ctx
-            (owned_view.compiler-owned-shared-view inner-ty)))
-        (compiler-semantic-expr-end-offset
-          (owned_view.compiler-owned-shared-view state)
-          outer-end-id
-          outer-bound.next-search)
-        (compiler-semantic-expr-start-offset state inner-start-id source-end))]
-    (compiler-semantic-walk-type! state outer-ty)
-    (compiler-semantic-walk-node! state scope env outer-start-id)
-    (compiler-semantic-walk-node! state scope env outer-end-id)
-    (compiler-semantic-walk-type! state inner-ty)
-    (compiler-semantic-walk-node! state scope env inner-start-id)
-    (compiler-semantic-walk-node! state scope env inner-end-id)
-    (compiler-semantic-scope-node-region-add!
-      (owned_view.compiler-owned-shared-view state)
-      scope
-      inner-bound.scope
-      body-id)
-    (compiler-semantic-walk-node!
-      state
-      inner-bound.scope
-      inner-bound.env
-      body-id)))
+            (walk-context state)
+            (ast.clone-ast-type inner-ty)))
+        (expr-offset state outer-end-id outer-bound.next-search true)
+        (expr-offset state inner-start-id source-end false))]
+    (walk-type! state outer-ty)
+    (walk-node! state scope env outer-start-id)
+    (walk-node! state scope env outer-end-id)
+    (walk-type! state inner-ty)
+    (walk-node! state scope env inner-start-id)
+    (walk-node! state scope env inner-end-id)
+    (scope-node-region-add! state scope inner-bound.scope body-id)
+    (walk-node! state inner-bound.scope inner-bound.env body-id)))
 
 ;; `(foreach-active [lane : i64] body...)` binds LANE, an i64, over the body.
-(define (compiler-semantic-walk-foreach-active!
-  [state : CompilerSemanticWalkState]
+(define (walk-foreach-active!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [lane : i64]
@@ -3876,33 +3386,22 @@
   [maybe-span : CompilerSemanticMaybeSpan])
   (:cold) : unit
   (let
-    [form-start : i64
-      (compiler-semantic-maybe-span-start
-        (owned_view.compiler-owned-shared-view state)
-        maybe-span
-        0)]
+    [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
     [bound : CompilerSemanticBindResult
-      (compiler-semantic-bind-local!
+      (bind-local!
         state
         scope
         env
         lane
         Local
         (Some (I64))
-        (compiler-semantic-form-head-end state.source form-start)
-        (compiler-semantic-expr-start-offset
-          state
-          body-id
-          (string.string-length state.source)))]
-    (compiler-semantic-scope-node-region-add!
-      (owned_view.compiler-owned-shared-view state)
-      scope
-      bound.scope
-      body-id)
-    (compiler-semantic-walk-node! state bound.scope bound.env body-id)))
+        (form-head-end state.source form-start)
+        (expr-offset state body-id (string.string-length state.source) false))]
+    (scope-node-region-add! state scope bound.scope body-id)
+    (walk-node! state bound.scope bound.env body-id)))
 
-(define (compiler-semantic-walk-spmd-reduce!
-  [state : CompilerSemanticWalkState]
+(define (walk-spmd-reduce!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [index-name : i64]
@@ -3914,18 +3413,11 @@
   [maybe-span : CompilerSemanticMaybeSpan])
   (:cold) : unit
   (let
-    [form-start : i64
-      (compiler-semantic-maybe-span-start
-        (owned_view.compiler-owned-shared-view state)
-        maybe-span
-        0)]
+    [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
     [first-expr-start : i64
-      (compiler-semantic-expr-start-offset
-        state
-        start-id
-        (string.string-length state.source))]
+      (expr-offset state start-id (string.string-length state.source) false)]
     [bound : CompilerSemanticBindResult
-      (compiler-semantic-bind-local!
+      (bind-local!
         state
         scope
         env
@@ -3933,23 +3425,19 @@
         Local
         (Some
           (tc.tc-resolve-type
-            state.ctx
-            (owned_view.compiler-owned-shared-view index-ty)))
-        (compiler-semantic-form-head-end state.source form-start)
+            (walk-context state)
+            (ast.clone-ast-type index-ty)))
+        (form-head-end state.source form-start)
         first-expr-start)]
-    (compiler-semantic-walk-type! state index-ty)
-    (compiler-semantic-walk-node! state scope env start-id)
-    (compiler-semantic-walk-node! state scope env end-id)
-    (compiler-semantic-walk-node! state scope env init-id)
-    (compiler-semantic-scope-node-region-add!
-      (owned_view.compiler-owned-shared-view state)
-      scope
-      bound.scope
-      value-id)
-    (compiler-semantic-walk-node! state bound.scope bound.env value-id)))
+    (walk-type! state index-ty)
+    (walk-node! state scope env start-id)
+    (walk-node! state scope env end-id)
+    (walk-node! state scope env init-id)
+    (scope-node-region-add! state scope bound.scope value-id)
+    (walk-node! state bound.scope bound.env value-id)))
 
-(define (compiler-semantic-walk-spmd-state!
-  [state : CompilerSemanticWalkState]
+(define (walk-spmd-state!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [index-name : i64]
@@ -3964,18 +3452,11 @@
   [maybe-span : CompilerSemanticMaybeSpan])
   (:cold) : unit
   (let
-    [form-start : i64
-      (compiler-semantic-maybe-span-start
-        (owned_view.compiler-owned-shared-view state)
-        maybe-span
-        0)]
+    [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
     [start-offset : i64
-      (compiler-semantic-expr-start-offset
-        state
-        start-id
-        (string.string-length state.source))]
+      (expr-offset state start-id (string.string-length state.source) false)]
     [index-bound : CompilerSemanticBindResult
-      (compiler-semantic-bind-local!
+      (bind-local!
         state
         scope
         env
@@ -3983,17 +3464,14 @@
         Local
         (Some
           (tc.tc-resolve-type
-            state.ctx
-            (owned_view.compiler-owned-shared-view index-ty)))
-        (compiler-semantic-form-head-end state.source form-start)
+            (walk-context state)
+            (ast.clone-ast-type index-ty)))
+        (form-head-end state.source form-start)
         start-offset)]
     [init-offset : i64
-      (compiler-semantic-expr-start-offset
-        state
-        init-id
-        (string.string-length state.source))]
+      (expr-offset state init-id (string.string-length state.source) false)]
     [state-bound : CompilerSemanticBindResult
-      (compiler-semantic-bind-local!
+      (bind-local!
         state
         index-bound.scope
         index-bound.env
@@ -4001,108 +3479,30 @@
         Local
         (Some
           (tc.tc-resolve-type
-            state.ctx
-            (owned_view.compiler-owned-shared-view state-ty)))
-        (compiler-semantic-expr-end-offset
-          (owned_view.compiler-owned-shared-view state)
-          end-id
-          index-bound.next-search)
+            (walk-context state)
+            (ast.clone-ast-type state-ty)))
+        (expr-offset state end-id index-bound.next-search true)
         init-offset)]
-    (compiler-semantic-walk-type! state index-ty)
-    (compiler-semantic-walk-type! state state-ty)
-    (compiler-semantic-walk-node! state scope env start-id)
-    (compiler-semantic-walk-node! state scope env end-id)
-    (compiler-semantic-walk-node! state scope env init-id)
+    (walk-type! state index-ty)
+    (walk-type! state state-ty)
+    (walk-node! state scope env start-id)
+    (walk-node! state scope env end-id)
+    (walk-node! state scope env init-id)
     ;; The index remains active through both the element and body. The
     ;; state is a nested body-only extension, so its exit restores the
     ;; index before the enclosing index region restores the outer scope.
-    (compiler-semantic-scope-region-add!
-      (&mut state)
+    (scope-region-add!
+      state
       scope
       index-bound.scope
-      (compiler-semantic-expr-start-offset state element-id -1)
-      (compiler-semantic-expr-end-offset
-        (owned_view.compiler-owned-shared-view state)
-        body-id
-        (string.string-length state.source)))
-    (compiler-semantic-walk-node!
-      state
-      index-bound.scope
-      index-bound.env
-      element-id)
-    (compiler-semantic-scope-node-region-add!
-      (owned_view.compiler-owned-shared-view state)
-      index-bound.scope
-      state-bound.scope
-      body-id)
-    (compiler-semantic-walk-node!
-      state
-      state-bound.scope
-      state-bound.env
-      body-id)))
+      (expr-offset state element-id -1 false)
+      (expr-offset state body-id (string.string-length state.source) true))
+    (walk-node! state index-bound.scope index-bound.env element-id)
+    (scope-node-region-add! state index-bound.scope state-bound.scope body-id)
+    (walk-node! state state-bound.scope state-bound.env body-id)))
 
-(define (compiler-semantic-walk-spmd-scan!
-  [state : CompilerSemanticWalkState]
-  [scope : CompilerSemanticBindingSnapshot]
-  [env : tc.TcTypeEnv]
-  [index-name : i64]
-  [index-ty : ast.AstType]
-  [start-id : i64]
-  [end-id : i64]
-  [prefix-name : i64]
-  [prefix-ty : ast.AstType]
-  [init-id : i64]
-  [value-id : i64]
-  [body-id : i64]
-  [maybe-span : CompilerSemanticMaybeSpan])
-  (:cold) : unit
-  (compiler-semantic-walk-spmd-state!
-    state
-    scope
-    env
-    index-name
-    index-ty
-    start-id
-    end-id
-    prefix-name
-    prefix-ty
-    init-id
-    value-id
-    body-id
-    maybe-span))
-
-(define (compiler-semantic-walk-spmd-compact!
-  [state : CompilerSemanticWalkState]
-  [scope : CompilerSemanticBindingSnapshot]
-  [env : tc.TcTypeEnv]
-  [index-name : i64]
-  [index-ty : ast.AstType]
-  [start-id : i64]
-  [end-id : i64]
-  [slot-name : i64]
-  [slot-ty : ast.AstType]
-  [init-id : i64]
-  [keep-id : i64]
-  [body-id : i64]
-  [maybe-span : CompilerSemanticMaybeSpan])
-  (:cold) : unit
-  (compiler-semantic-walk-spmd-state!
-    state
-    scope
-    env
-    index-name
-    index-ty
-    start-id
-    end-id
-    slot-name
-    slot-ty
-    init-id
-    keep-id
-    body-id
-    maybe-span))
-
-(define (compiler-semantic-walk-set!
-  [state : CompilerSemanticWalkState]
+(define (walk-set!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [name-id : i64]
@@ -4110,27 +3510,20 @@
   [maybe-span : CompilerSemanticMaybeSpan])
   (:cold) : unit
   (let
-    [form-start : i64
-      (compiler-semantic-maybe-span-start
-        (owned_view.compiler-owned-shared-view state)
-        maybe-span
-        0)]
+    [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
     [value-start : i64
-      (compiler-semantic-expr-start-offset
-        state
-        value-id
-        (string.string-length state.source))]
+      (expr-offset state value-id (string.string-length state.source) false)]
     [name : String
       (tc.tc-env-key-name-text-for-session
-        (tc.tc-context-structural-session state.ctx)
+        (tc.tc-context-structural-session (walk-context state))
         name-id)]
     [preferred-span : CompilerSemanticSpan
-      (compiler-semantic-name-span-in-range
+      (name-span-in-range
         state.path
-        (owned_view.compiler-owned-shared-view state.source)
+        state.source
         (& state.line-starts)
-        (owned_view.compiler-owned-shared-view name)
-        (compiler-semantic-form-head-end state.source form-start)
+        name
+        (form-head-end state.source form-start)
         value-start)]
     ;; Parser spans for `set!` may begin either at the form or directly at the
     ;; target binding. The ordinary form-head search handles the former; when
@@ -4139,22 +3532,18 @@
     [span : CompilerSemanticSpan
       (if (>= preferred-span.start-byte 0)
         preferred-span
-        (compiler-semantic-name-span-in-range
+        (name-span-in-range
           state.path
-          (owned_view.compiler-owned-shared-view state.source)
+          state.source
           (& state.line-starts)
           name
           form-start
           value-start))]
-    (compiler-semantic-record-name-write-span!
-      (owned_view.compiler-owned-shared-view state)
-      scope
-      name-id
-      span)
-    (compiler-semantic-walk-node! state scope env value-id)))
+    (record-name-use-span! state scope name-id span Write)
+    (walk-node! state scope env value-id)))
 
-(define (compiler-semantic-record-field-use-for-type!
-  [state : CompilerSemanticWalkState]
+(define (record-field-use-for-type!
+  [state : (&mut state CompilerSemanticWalkState)]
   [receiver-ty : ast.AstType]
   [field-name-id : i64]
   [origin : parse_core.CompilerParseSemanticOrigin]
@@ -4162,85 +3551,31 @@
   (:cold) : unit
   (match receiver-ty
     [(or (Struct struct-name-id) (StructArgs struct-name-id _))
-      (compiler-semantic-record-field-use-for-struct!
+      (record-field-use!
         state
         struct-name-id
         field-name-id
-        origin
-        access)]
+        (FieldOrigin origin)
+        access)
+      unit]
     [(or (Ref _ inner) (MutRef _ inner))
-      (compiler-semantic-record-field-use-for-type!
-        (owned_view.compiler-owned-shared-view state)
-        (tc.tc-context-type-get state.ctx inner)
+      (record-field-use-for-type!
+        state
+        (tc.tc-context-type-get (walk-context state) inner)
         field-name-id
         origin
         access)]
     [_ unit]))
 
-(define (compiler-semantic-record-field-use-for-struct!
-  [state : CompilerSemanticWalkState]
-  [struct-name-id : i64]
-  [field-name-id : i64]
-  [origin : parse_core.CompilerParseSemanticOrigin]
-  [access : CompilerSemanticAccess])
-  (:cold) : unit
-  (match (csym.compiler-registries-lookup-struct-field-id
-    (tc.tc-context-registries state.ctx)
-    struct-name-id
-    field-name-id)
-    [(None) unit]
-    [(Some handle)
-      (when
-        (not
-          (compiler-semantic-member-visible?
-            state.ctx
-            (compiler-semantic-field-owner-handle handle)
-            (csym.compiler-registry-handle-child-index handle)))
-        (return unit))
-      (let
-        [owner-handle : i64 (compiler-semantic-field-owner-handle handle)]
-        [symbol : CompilerSemanticSymbolId
-          (compiler-semantic-member-symbol state.ctx owner-handle handle)]
-        [display-name : String
-          (tc.tc-env-key-name-text-for-session
-            (tc.tc-context-structural-session state.ctx)
-            field-name-id)]
-        [type-text : String
-          (match (tc.tc-struct-field-type-id
-            state.ctx
-            struct-name-id
-            field-name-id)
-            [(Ok ty) (tc.tc-type-render ty)]
-            [(Err _) ""])]
-        [span : CompilerSemanticSpan
-          (compiler-semantic-exact-span-from-origin state origin)]
-        (compiler-semantic-record-module-origins-before!
-          (owned_view.compiler-owned-shared-view state)
-          origin.ordinal
-          symbol.module-id)
-        (compiler-semantic-record-vec-push!
-          (&mut (__tl-box-place state.records))
-          (CompilerSemanticRecord
-            symbol
-            -1
-            Use
-            (if state.generated
-              None
-              access)
-            Field
-            (string.copy (& display-name))
-            (string.copy (& type-text))
-            ""
-            symbol.module-id
-            (owned_view.compiler-owned-shared-view span)
-            (and (not state.generated) (>= span.start-byte 0))
-            (owned_view.compiler-owned-shared-view state.provenance))))]))
+(defenum CompilerSemanticFieldUseSite
+  (FieldOrigin parse_core.CompilerParseSemanticOrigin)
+  (FieldSpan CompilerSemanticSpan))
 
-(define (compiler-semantic-record-field-use-with-span!
-  [state : CompilerSemanticWalkState]
+(define (record-field-use!
+  [state : (&mut state CompilerSemanticWalkState)]
   [struct-name-id : i64]
   [field-name-id : i64]
-  [span : CompilerSemanticSpan]
+  [site : CompilerSemanticFieldUseSite]
   [access : CompilerSemanticAccess])
   (:cold) : bool
   (match (csym.compiler-registries-lookup-struct-field-id
@@ -4251,31 +3586,43 @@
     [(Some handle)
       (when
         (not
-          (compiler-semantic-member-visible?
-            state.ctx
-            (compiler-semantic-field-owner-handle handle)
+          (member-visible?
+            (walk-context state)
+            (field-owner-handle handle)
             (csym.compiler-registry-handle-child-index handle)))
         (return false))
       (let
-        [owner-handle : i64 (compiler-semantic-field-owner-handle handle)]
+        [owner-handle : i64 (field-owner-handle handle)]
         [symbol : CompilerSemanticSymbolId
-          (compiler-semantic-member-symbol state.ctx owner-handle handle)]
+          (member-symbol (walk-context state) owner-handle handle)]
         [display-name : String
           (tc.tc-env-key-name-text-for-session
-            (tc.tc-context-structural-session state.ctx)
+            (tc.tc-context-structural-session (walk-context state))
             field-name-id)]
         [type-text : String
           (match (tc.tc-struct-field-type-id
-            state.ctx
+            (walk-context state)
             struct-name-id
             field-name-id)
             [(Ok ty) (tc.tc-type-render ty)]
             [(Err _) ""])]
+        [span : CompilerSemanticSpan
+          (match site
+            [(FieldOrigin origin)
+              (let
+                [span : CompilerSemanticSpan
+                  (exact-span-from-origin state origin)]
+                (record-module-origins-before!
+                  state
+                  origin.ordinal
+                  symbol.module-id)
+                span)]
+            [(FieldSpan span) span])]
         (compiler-semantic-record-vec-push!
-          (&mut (__tl-box-place state.records))
-          (CompilerSemanticRecord
+          (&mut state.records)
+          (walk-record
+            state
             symbol
-            -1
             Use
             (if state.generated
               None
@@ -4283,15 +3630,11 @@
             Field
             (string.copy (& display-name))
             (string.copy (& type-text))
-            ""
-            symbol.module-id
-            (owned_view.compiler-owned-shared-view span)
-            (and (not state.generated) (>= span.start-byte 0))
-            (owned_view.compiler-owned-shared-view state.provenance)))
+            span))
         true)]))
 
-(define (compiler-semantic-record-struct-field-use!
-  [state : CompilerSemanticWalkState]
+(define (record-struct-field-use!
+  [state : (&mut state CompilerSemanticWalkState)]
   [env : tc.TcTypeEnv]
   [target-id : i64]
   [field-name-id : i64]
@@ -4299,32 +3642,35 @@
   (:cold) : unit
   (if (ast.ast-tuple-set-field-id? field-name-id)
     unit
-    (match (compiler-semantic-origin-take! state StructFieldUse)
+    (match (origin-take! state StructFieldUse)
       [(None) unit]
       [(Some origin)
-        (match (tc.tc-expr-id state.ctx env target-id)
+        (match (tc.tc-expr-id (walk-context state) env target-id)
           [(Ok receiver-ty)
-            (compiler-semantic-record-field-use-for-type!
-              (owned_view.compiler-owned-shared-view state)
-              (tc.tc-resolve-type state.ctx receiver-ty)
+            (record-field-use-for-type!
+              state
+              (tc.tc-resolve-type (walk-context state) receiver-ty)
               field-name-id
               origin
               access)]
           [(Err _) unit])])))
 
-(define (compiler-semantic-record-variant-pattern-use!
-  [state : CompilerSemanticWalkState]
-  [scrutinee-maybe-ty : ast.AstMaybeType]
+(define (record-variant-pattern-use!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [scrutinee-maybe-ty : (& ast.AstMaybeType)]
   [variant-name-id : i64])
   (:cold) : unit
-  (match (compiler-semantic-origin-take! state EnumVariantPattern)
+  (match (origin-take! state EnumVariantPattern)
     [(None) unit]
     [(Some origin)
       (match scrutinee-maybe-ty
         [(No) unit]
         [(Some scrutinee-ty)
           (let
-            [resolved : ast.AstType (tc.tc-resolve-type state.ctx scrutinee-ty)]
+            [resolved : ast.AstType
+              (tc.tc-resolve-type
+                (walk-context state)
+                (ast.clone-ast-type scrutinee-ty))]
             [enum-name-id : i64
               (match resolved
                 [(or (Enum name) (EnumArgs name _)) name]
@@ -4334,15 +3680,15 @@
               (let
                 [handle : i64
                   (tc.tc-source-variant-handle-for-enum-id-or
-                    state.ctx
+                    (walk-context state)
                     enum-name-id
                     variant-name-id
                     (csym.compiler-symbols-missing-handle))]
                 (if (or
                   (not (csym.compiler-symbols-handle-found? handle))
                   (not
-                    (compiler-semantic-member-visible?
-                      state.ctx
+                    (member-visible?
+                      (walk-context state)
                       (csym.compiler-registry-variant-owner-handle handle)
                       -1)))
                   unit
@@ -4350,56 +3696,49 @@
                     [owner-handle : i64
                       (csym.compiler-registry-variant-owner-handle handle)]
                     [symbol : CompilerSemanticSymbolId
-                      (compiler-semantic-member-symbol
-                        state.ctx
-                        owner-handle
-                        handle)]
+                      (member-symbol (walk-context state) owner-handle handle)]
                     [display-name : String
-                      (compiler-semantic-variant-display-name
-                        state.ctx
+                      (variant-display-name
+                        (walk-context state)
                         variant-name-id
                         handle)]
                     [enum-text : String
                       (tc.tc-env-key-name-text-for-session
-                        (tc.tc-context-structural-session state.ctx)
+                        (tc.tc-context-structural-session (walk-context state))
                         enum-name-id)]
                     [span : CompilerSemanticSpan
-                      (compiler-semantic-exact-span-from-origin state origin)]
-                    (compiler-semantic-record-module-origins-before!
-                      (owned_view.compiler-owned-shared-view state)
+                      (exact-span-from-origin state origin)]
+                    (record-module-origins-before!
+                      state
                       origin.ordinal
                       symbol.module-id)
                     (compiler-semantic-record-vec-push!
-                      (&mut (__tl-box-place state.records))
-                      (CompilerSemanticRecord
+                      (&mut state.records)
+                      (walk-record
+                        state
                         symbol
-                        -1
                         Use
                         Read
                         EnumMember
                         (string.copy (& display-name))
                         (string.copy (& enum-text))
-                        ""
-                        symbol.module-id
-                        (owned_view.compiler-owned-shared-view span)
-                        (and (not state.generated) (>= span.start-byte 0))
-                        (owned_view.compiler-owned-shared-view state.provenance))))))))])]))
+                        span)))))))])]))
 
-(define (compiler-semantic-discard-variant-pattern-origin!
-  [state : CompilerSemanticWalkState])
+(define (discard-variant-pattern-origin!
+  [state : (&mut state CompilerSemanticWalkState)])
   (:cold) : unit
-  (match (compiler-semantic-origin-take! state EnumVariantPattern)
+  (match (origin-take! state EnumVariantPattern)
     [(or (None) (Some _)) unit]))
 
-(define (compiler-semantic-bind-pattern!
-  [state : CompilerSemanticWalkState]
+(define (bind-pattern!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [fact-env : tc.TcTypeEnv]
   [facts-available : bool]
   [bound-names : tc.TcNameIdList]
   [pattern : ast.AstPattern]
-  [scrutinee-maybe-ty : ast.AstMaybeType]
+  [scrutinee-maybe-ty : (& scrutinee-maybe-ty ast.AstMaybeType)]
   [search-start : i64]
   [search-limit : i64])
   (:cold) : CompilerSemanticBindResult
@@ -4407,9 +3746,8 @@
     [(Var name maybe-ty)
       (if (tc.tc-name-id-list-contains bound-names name)
         (begin
-          (compiler-semantic-discard-variant-pattern-origin!
-            (owned_view.compiler-owned-shared-view state))
-          (compiler-semantic-bind-local!
+          (discard-variant-pattern-origin! state)
+          (bind-local!
             state
             scope
             env
@@ -4419,48 +3757,48 @@
               [(Some ty)
                 ;; Preserve the existing public annotation text while the arm
                 ;; body uses the checker's exact fact environment.
-                (Some (tc.tc-resolve-type state.ctx ty))]
+                (Some (tc.tc-resolve-type (walk-context state) ty))]
               [(No)
                 (if facts-available
-                  (match (tc.tc-lookup-visible-id state.ctx fact-env name)
-                    [(Ok ty) (Some (tc.tc-resolve-type state.ctx ty))]
+                  (match (tc.tc-lookup-visible-id
+                    (walk-context state)
+                    fact-env
+                    name)
+                    [(Ok ty)
+                      (Some (tc.tc-resolve-type (walk-context state) ty))]
                     [(Err _) No])
                   No)])
             search-start
             search-limit))
         (begin
-          (compiler-semantic-record-variant-pattern-use!
-            state
-            scrutinee-maybe-ty
-            name)
+          (record-variant-pattern-use! state scrutinee-maybe-ty name)
           (CompilerSemanticBindResult scope env search-start)))]
     [(Binding name)
       (if (tc.tc-name-id-list-contains bound-names name)
         (begin
-          (compiler-semantic-discard-variant-pattern-origin!
-            (owned_view.compiler-owned-shared-view state))
-          (compiler-semantic-bind-local!
+          (discard-variant-pattern-origin! state)
+          (bind-local!
             state
             scope
             env
             name
             Local
             (if facts-available
-              (match (tc.tc-lookup-visible-id state.ctx fact-env name)
-                [(Ok ty) (Some (tc.tc-resolve-type state.ctx ty))]
+              (match (tc.tc-lookup-visible-id
+                (walk-context state)
+                fact-env
+                name)
+                [(Ok ty) (Some (tc.tc-resolve-type (walk-context state) ty))]
                 [(Err _) No])
               No)
             search-start
             search-limit))
         (begin
-          (compiler-semantic-record-variant-pattern-use!
-            state
-            scrutinee-maybe-ty
-            name)
+          (record-variant-pattern-use! state scrutinee-maybe-ty name)
           (CompilerSemanticBindResult scope env search-start)))]
     [(or (Tuple items) (Array items) (Slice items _) (Fields items)
          (Field _ items))
-      (compiler-semantic-bind-pattern-list!
+      (bind-pattern-list!
         state
         scope
         env
@@ -4468,15 +3806,12 @@
         facts-available
         bound-names
         (deref items)
-        No
+        (& (ast.AstMaybeType.No))
         search-start
         search-limit)]
     [(Variant name items)
-      (compiler-semantic-record-variant-pattern-use!
-        (owned_view.compiler-owned-shared-view state)
-        scrutinee-maybe-ty
-        name)
-      (compiler-semantic-bind-pattern-list!
+      (record-variant-pattern-use! state scrutinee-maybe-ty name)
+      (bind-pattern-list!
         state
         scope
         env
@@ -4484,7 +3819,7 @@
         facts-available
         bound-names
         (deref items)
-        No
+        (& (ast.AstMaybeType.No))
         search-start
         search-limit)]
     ;; The first alternative binds the locals; every later alternative binds
@@ -4494,8 +3829,8 @@
       (let
         [alternatives : ast.AstPatternList (deref items)]
         [first : CompilerSemanticBindResult
-          (compiler-semantic-bind-pattern!
-            (owned_view.compiler-owned-shared-view state)
+          (bind-pattern!
+            state
             scope
             env
             fact-env
@@ -4505,22 +3840,22 @@
               (& alternatives)
               0
               (ast.ast-pattern-fallback))
-            (owned_view.compiler-owned-shared-view scrutinee-maybe-ty)
+            scrutinee-maybe-ty
             search-start
             search-limit)]
         [cursor : i64 first.next-search]
         (for [index (iterator.range 1 alternatives.len)]
           (set!
             cursor
-            (compiler-semantic-rebind-pattern!
-              (owned_view.compiler-owned-shared-view state)
+            (rebind-pattern!
+              state
               first.scope
               bound-names
               (ast.ast-pattern-list-get
                 (& alternatives)
                 index
                 (ast.ast-pattern-fallback))
-              (owned_view.compiler-owned-shared-view scrutinee-maybe-ty)
+              scrutinee-maybe-ty
               cursor
               search-limit)))
         (CompilerSemanticBindResult first.scope first.env cursor))]
@@ -4529,101 +3864,77 @@
 ;; Records a later or-pattern alternative's binding site of `name-id` as
 ;; another definition of the local its first alternative bound, and returns
 ;; where the next name search starts.
-(define (compiler-semantic-rebind-local!
-  [state : (& state CompilerSemanticWalkState)]
+(define (rebind-local!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [name-id : i64]
   [search-start : i64]
   [search-limit : i64])
   (:cold) : i64
+  (discard-variant-pattern-origin! state)
   (let
-    [state : CompilerSemanticWalkState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (compiler-semantic-discard-variant-pattern-origin!
-      (owned_view.compiler-owned-shared-view state))
-    (match (compiler-semantic-binding-lookup
-      (owned_view.compiler-owned-shared-view state)
-      scope
-      name-id)
-      [(CompilerSemanticMaybeBinding.None) search-start]
-      [(CompilerSemanticMaybeBinding.Some binding)
-        (let
-          [span : CompilerSemanticSpan
-            (if (or state.generated (string.eq state.source ""))
-              (CompilerSemanticSpan
-                (string.copy (& state.path))
-                -1
-                -1
-                (ast.ast-source-span 1 1 1 1)
-                -1
-                -1)
-              (compiler-semantic-name-span-in-range
-                state.path
-                state.source
-                (& state.line-starts)
-                (string.copy (& binding.display-name))
-                search-start
-                search-limit))]
-          (compiler-semantic-record-vec-push!
-            (&mut (__tl-box-place state.records))
-            (CompilerSemanticRecord
-              binding.symbol
-              -1
-              CompilerSemanticRecordRole.Definition
-              CompilerSemanticAccess.None
-              binding.kind
+    [binding-index : i64
+      (binding-lookup (& state.bindings.items) scope.head -1 name-id)]
+    (if (>= binding-index 0)
+      (let
+        [binding : (& state CompilerSemanticBinding)
+          (& (array-ref state.bindings.items binding-index))]
+        [span : CompilerSemanticSpan
+          (if (or state.generated (string.eq state.source ""))
+            (unlocated-span (& state.path) (ast.ast-source-span 1 1 1 1))
+            (name-span-in-range
+              state.path
+              state.source
+              (& state.line-starts)
               (string.copy (& binding.display-name))
-              (string.copy (& binding.resolved-type))
-              ""
-              binding.symbol.module-id
-              (owned_view.compiler-owned-shared-view span)
-              (and (not state.generated) (>= span.start-byte 0))
-              (owned_view.compiler-owned-shared-view state.provenance)))
-          (if (>= span.end-byte 0)
-            span.end-byte
-            search-start))])))
+              search-start
+              search-limit))]
+        (compiler-semantic-record-vec-push!
+          (&mut state.records)
+          (walk-record
+            state
+            (symbol-copy binding.symbol)
+            CompilerSemanticRecordRole.Definition
+            CompilerSemanticAccess.None
+            (kind-copy binding.kind)
+            (string.copy (& binding.display-name))
+            (string.copy (& binding.resolved-type))
+            (span-copy span)))
+        (if (>= span.end-byte 0)
+          span.end-byte
+          search-start))
+      search-start)))
 
 ;; Walks a later or-pattern alternative like `compiler-semantic-bind-pattern!`
 ;; walks the first, recording its binders with `compiler-semantic-rebind-local!`.
-(define (compiler-semantic-rebind-pattern!
-  [state : CompilerSemanticWalkState]
+(define (rebind-pattern!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [bound-names : tc.TcNameIdList]
   [pattern : ast.AstPattern]
-  [scrutinee-maybe-ty : ast.AstMaybeType]
+  [scrutinee-maybe-ty : (& scrutinee-maybe-ty ast.AstMaybeType)]
   [search-start : i64]
   [search-limit : i64])
   (:cold) : i64
   (match pattern
     [(or (ast.AstPattern.Var name _) (ast.AstPattern.Binding name))
       (if (tc.tc-name-id-list-contains bound-names name)
-        (compiler-semantic-rebind-local!
-          state
-          scope
-          name
-          search-start
-          search-limit)
+        (rebind-local! state scope name search-start search-limit)
         (begin
-          (compiler-semantic-record-variant-pattern-use!
-            state
-            scrutinee-maybe-ty
-            name)
+          (record-variant-pattern-use! state scrutinee-maybe-ty name)
           search-start))]
     [(ast.AstPattern.Variant name items)
-      (compiler-semantic-record-variant-pattern-use!
-        (owned_view.compiler-owned-shared-view state)
-        scrutinee-maybe-ty
-        name)
-      (compiler-semantic-rebind-pattern-list!
+      (record-variant-pattern-use! state scrutinee-maybe-ty name)
+      (rebind-pattern-list!
         state
         scope
         bound-names
         (deref items)
-        ast.AstMaybeType.No
+        (& (ast.AstMaybeType.No))
         search-start
         search-limit)]
     [(ast.AstPattern.Or items)
-      (compiler-semantic-rebind-pattern-list!
+      (rebind-pattern-list!
         state
         scope
         bound-names
@@ -4634,22 +3945,22 @@
     [(or (ast.AstPattern.Tuple items) (ast.AstPattern.Array items)
          (ast.AstPattern.Slice items _) (ast.AstPattern.Fields items)
          (ast.AstPattern.Field _ items))
-      (compiler-semantic-rebind-pattern-list!
+      (rebind-pattern-list!
         state
         scope
         bound-names
         (deref items)
-        ast.AstMaybeType.No
+        (& (ast.AstMaybeType.No))
         search-start
         search-limit)]
     [(or (ast.AstPattern.Wildcard) (ast.AstPattern.Literal _)) search-start]))
 
-(define (compiler-semantic-rebind-pattern-list!
-  [state : CompilerSemanticWalkState]
+(define (rebind-pattern-list!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [bound-names : tc.TcNameIdList]
   [patterns : ast.AstPatternList]
-  [scrutinee-maybe-ty : ast.AstMaybeType]
+  [scrutinee-maybe-ty : (& scrutinee-maybe-ty ast.AstMaybeType)]
   [search-start : i64]
   [search-limit : i64])
   (:cold) : i64
@@ -4658,28 +3969,28 @@
     (for [index (iterator.range 0 (ast.ast-pattern-list-len (& patterns)))]
       (set!
         cursor
-        (compiler-semantic-rebind-pattern!
-          (owned_view.compiler-owned-shared-view state)
+        (rebind-pattern!
+          state
           scope
           bound-names
           (ast.ast-pattern-list-get
             (& patterns)
             index
             (ast.ast-pattern-fallback))
-          (owned_view.compiler-owned-shared-view scrutinee-maybe-ty)
+          scrutinee-maybe-ty
           cursor
           search-limit)))
     cursor))
 
-(define (compiler-semantic-bind-pattern-list!
-  [state : CompilerSemanticWalkState]
+(define (bind-pattern-list!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [fact-env : tc.TcTypeEnv]
   [facts-available : bool]
   [bound-names : tc.TcNameIdList]
   [patterns : ast.AstPatternList]
-  [scrutinee-maybe-ty : ast.AstMaybeType]
+  [scrutinee-maybe-ty : (& scrutinee-maybe-ty ast.AstMaybeType)]
   [search-start : i64]
   [search-limit : i64])
   (:cold) : CompilerSemanticBindResult
@@ -4690,8 +4001,8 @@
     (for [index (iterator.range 0 (ast.ast-pattern-list-len (& patterns)))]
       (let
         [bound : CompilerSemanticBindResult
-          (compiler-semantic-bind-pattern!
-            (owned_view.compiler-owned-shared-view state)
+          (bind-pattern!
+            state
             next-scope
             next-env
             fact-env
@@ -4701,7 +4012,7 @@
               (& patterns)
               index
               (ast.ast-pattern-fallback))
-            (owned_view.compiler-owned-shared-view scrutinee-maybe-ty)
+            scrutinee-maybe-ty
             cursor
             search-limit)]
         (set! next-scope bound.scope)
@@ -4709,18 +4020,22 @@
         (set! cursor bound.next-search)))
     (CompilerSemanticBindResult next-scope next-env cursor)))
 
-(define (compiler-semantic-pattern-bound-names
+(define (pattern-bound-names
   [ctx : tc.TcContext]
   [scrutinee-ty : ast.AstType]
-  [pattern : ast.AstPattern])
+  [pattern : (& pattern ast.AstPattern)])
   (:cold) : tc.TcNameIdList
   ;; An explicitly typed pattern variable is always a binder, including when
   ;; the scrutinee is an enum. Bare enum variant names, by contrast, are not.
-  (match (owned_view.compiler-owned-shared-view pattern)
+  (match pattern
     [(Var name _) (tc.tc-name-id-list-add Nil name)]
-    [_ (tc.tc-borrow-check-pattern-bound-names ctx scrutinee-ty pattern)]))
+    [_
+      (tc.tc-borrow-check-pattern-bound-names
+        ctx
+        scrutinee-ty
+        (ast.clone-ast-pattern pattern))]))
 
-(define (compiler-semantic-match-body-source-expr-id [body : i64])
+(define (match-body-source-expr-id [body : i64])
   (:cold) : i64
   (let
     [inner : i64 (ast.ast-expr-span-wrapper-inner body)]
@@ -4728,8 +4043,8 @@
       inner
       body)))
 
-(define (compiler-semantic-walk-match-arms!
-  [state : CompilerSemanticWalkState]
+(define (walk-match-arms!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [scrutinee-ty : ast.AstMaybeType]
@@ -4738,6 +4053,7 @@
   (:cold) : unit
   (let
     [cursor : i64 search-start]
+    [ctx : tc.TcContext (walk-context state)]
     (for [index (iterator.range 0 (ast.ast-match-arm-list-len (& arms)))]
       (match (ast.ast-match-arm-list-get
         (& arms)
@@ -4745,109 +4061,62 @@
         (ast.ast-match-arm-fallback))
         [(Arm pattern body)
           (let
+            [source-body : i64 (match-body-source-expr-id body)]
             [body-start : i64
-              (compiler-semantic-expr-start-offset
+              (expr-offset
                 state
-                (compiler-semantic-match-body-source-expr-id body)
-                (string.string-length state.source))]
+                source-body
+                (string.string-length state.source)
+                false)]
             [saved : tc.TcTypeEnvScopedRuntimeSave
               (tc.tc-type-env-scoped-runtime-save env)]
-            (match (owned_view.compiler-owned-shared-view scrutinee-ty)
-              [(Some ty)
-                (match (tc.tc-bind-match-pattern
-                  state.ctx
-                  env
-                  (owned_view.compiler-owned-shared-view ty)
-                  (owned_view.compiler-owned-shared-view pattern))
-                  [(Ok fact-env)
-                    (let
-                      [bound : CompilerSemanticBindResult
-                        (compiler-semantic-bind-pattern!
-                          (owned_view.compiler-owned-shared-view state)
-                          scope
-                          env
-                          fact-env
-                          true
-                          (compiler-semantic-pattern-bound-names
-                            state.ctx
-                            ty
-                            (owned_view.compiler-owned-shared-view pattern))
-                          pattern
-                          (owned_view.compiler-owned-shared-view scrutinee-ty)
-                          cursor
-                          body-start)]
-                      (compiler-semantic-scope-node-region-add!
-                        (owned_view.compiler-owned-shared-view state)
-                        scope
-                        bound.scope
-                        (compiler-semantic-match-body-source-expr-id body))
-                      (compiler-semantic-walk-node!
-                        state
-                        bound.scope
-                        fact-env
-                        body))]
-                  [(Err _)
-                    (let
-                      [bound : CompilerSemanticBindResult
-                        (compiler-semantic-bind-pattern!
-                          (owned_view.compiler-owned-shared-view state)
-                          scope
-                          env
-                          env
-                          false
-                          (tc.tc-pattern-add-bound-name-ids
-                            (owned_view.compiler-owned-shared-view pattern)
-                            Nil)
-                          pattern
-                          (owned_view.compiler-owned-shared-view scrutinee-ty)
-                          cursor
-                          body-start)]
-                      (compiler-semantic-scope-node-region-add!
-                        (owned_view.compiler-owned-shared-view state)
-                        scope
-                        bound.scope
-                        (compiler-semantic-match-body-source-expr-id body))
-                      (compiler-semantic-walk-node!
-                        state
-                        bound.scope
-                        bound.env
-                        body))])]
-              [(No)
-                (let
-                  [bound : CompilerSemanticBindResult
-                    (compiler-semantic-bind-pattern!
-                      (owned_view.compiler-owned-shared-view state)
-                      scope
-                      env
-                      env
-                      false
+            [facts-available : bool false]
+            [fact-env : tc.TcTypeEnv env]
+            [names : tc.TcNameIdList
+              (match (& scrutinee-ty)
+                [(No)
+                  (tc.tc-pattern-add-bound-name-ids
+                    (ast.clone-ast-pattern (& pattern))
+                    Nil)]
+                [(Some ty)
+                  (match (tc.tc-bind-match-pattern
+                    ctx
+                    env
+                    (ast.clone-ast-type ty)
+                    (ast.clone-ast-pattern (& pattern)))
+                    [(Ok checked)
+                      (set! facts-available true)
+                      (set! fact-env checked)
+                      (pattern-bound-names ctx (ast.clone-ast-type ty) pattern)]
+                    [(Err _)
                       (tc.tc-pattern-add-bound-name-ids
-                        (owned_view.compiler-owned-shared-view pattern)
-                        Nil)
-                      pattern
-                      (owned_view.compiler-owned-shared-view scrutinee-ty)
-                      cursor
-                      body-start)]
-                  (compiler-semantic-scope-node-region-add!
-                    (owned_view.compiler-owned-shared-view state)
-                    scope
-                    bound.scope
-                    (compiler-semantic-match-body-source-expr-id body))
-                  (compiler-semantic-walk-node!
-                    state
-                    bound.scope
-                    bound.env
-                    body))])
+                        (ast.clone-ast-pattern (& pattern))
+                        Nil)])])]
+            [bound : CompilerSemanticBindResult
+              (bind-pattern!
+                state
+                scope
+                env
+                fact-env
+                facts-available
+                names
+                pattern
+                (& scrutinee-ty)
+                cursor
+                body-start)]
+            (scope-node-region-add! state scope bound.scope source-body)
+            (walk-node!
+              state
+              bound.scope
+              (if facts-available
+                fact-env
+                bound.env)
+              body)
             (tc.tc-type-env-scoped-runtime-restore! saved)
-            (set!
-              cursor
-              (compiler-semantic-expr-end-offset
-                (owned_view.compiler-owned-shared-view state)
-                (compiler-semantic-match-body-source-expr-id body)
-                body-start)))]))))
+            (set! cursor (expr-offset state source-body body-start true)))]))))
 
-(define (compiler-semantic-walk-with-resources!
-  [state : CompilerSemanticWalkState]
+(define (walk-with-resources!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [bindings : ast.AstResourceBindingList]
@@ -4857,17 +4126,14 @@
   (let
     [next-scope : CompilerSemanticBindingSnapshot scope]
     [next-env : tc.TcTypeEnv env]
-    [form-start : i64
-      (compiler-semantic-maybe-span-start
-        (owned_view.compiler-owned-shared-view state)
-        maybe-span
-        0)]
+    [form-start : i64 (maybe-span-offset state maybe-span 0 false)]
     [form-end : i64
-      (compiler-semantic-maybe-span-end
-        (owned_view.compiler-owned-shared-view state)
+      (maybe-span-offset
+        state
         maybe-span
-        (string.string-length state.source))]
-    [cursor : i64 (compiler-semantic-form-head-end state.source form-start)]
+        (string.string-length state.source)
+        true)]
+    [cursor : i64 (form-head-end state.source form-start)]
     (for [index
       (iterator.range 0 (ast.ast-resource-binding-list-len (& bindings)))]
       (match (ast.ast-resource-binding-list-get
@@ -4877,16 +4143,13 @@
         [(Binding name init cleanup _)
           (let
             [init-start : i64
-              (compiler-semantic-expr-start-offset
-                state
-                init
-                (string.string-length state.source))]
-            (compiler-semantic-walk-node! state next-scope next-env cleanup)
-            (compiler-semantic-walk-node! state next-scope next-env init)
+              (expr-offset state init (string.string-length state.source) false)]
+            (walk-node! state next-scope next-env cleanup)
+            (walk-node! state next-scope next-env init)
             (let
               [bound : CompilerSemanticBindResult
                 (let
-                  [ctx : tc.TcContext state.ctx]
+                  [ctx : tc.TcContext (walk-context state)]
                   [expr-bases : i64 (tc.tc-context-expr-bases ctx)]
                   [cleanup-expr : ast.AstExpr
                     (ast.ast-expr-segment-bases-get expr-bases cleanup)]
@@ -4905,7 +4168,7 @@
                             [binding-ty : ast.AstType
                               (tc.tc-type-without-regions init-ty)]
                             [recorded : CompilerSemanticBindResult
-                              (compiler-semantic-bind-local!
+                              (bind-local!
                                 state
                                 next-scope
                                 next-env
@@ -4914,8 +4177,7 @@
                                 (Some
                                   (tc.tc-resolve-type
                                     ctx
-                                    (owned_view.compiler-owned-shared-view
-                                      binding-ty)))
+                                    (ast.clone-ast-type binding-ty)))
                                 cursor
                                 init-start)]
                             (CompilerSemanticBindResult
@@ -4929,7 +4191,7 @@
                                 binding-ty)
                               recorded.next-search))]
                         [(Err _)
-                          (compiler-semantic-bind-local!
+                          (bind-local!
                             state
                             next-scope
                             next-env
@@ -4939,7 +4201,7 @@
                             cursor
                             init-start)])]
                     [(Err _)
-                      (compiler-semantic-bind-local!
+                      (bind-local!
                         state
                         next-scope
                         next-env
@@ -4950,15 +4212,12 @@
                         init-start)]))]
               (let
                 [visible-start : i64
-                  (compiler-semantic-expr-visibility-end-offset
-                    (owned_view.compiler-owned-shared-view state)
+                  (expr-visibility-end-offset
+                    state
                     cleanup
-                    (compiler-semantic-expr-visibility-end-offset
-                      (owned_view.compiler-owned-shared-view state)
-                      init
-                      bound.next-search))]
-                (compiler-semantic-scope-region-add!
-                  (&mut state)
+                    (expr-visibility-end-offset state init bound.next-search))]
+                (scope-region-add!
+                  state
                   next-scope
                   bound.scope
                   visible-start
@@ -4967,44 +4226,38 @@
               (set! next-env bound.env)
               (set!
                 cursor
-                (compiler-semantic-expr-visibility-end-offset
-                  (owned_view.compiler-owned-shared-view state)
+                (expr-visibility-end-offset
+                  state
                   cleanup
-                  (compiler-semantic-expr-visibility-end-offset
-                    (owned_view.compiler-owned-shared-view state)
-                    init
-                    bound.next-search)))))]))
-    (compiler-semantic-walk-expr-list! state next-scope next-env body)))
+                  (expr-visibility-end-offset state init bound.next-search)))))]))
+    (walk-expr-list! state next-scope next-env body)))
 
-(define (compiler-semantic-dotted-field-count [remaining-id : i64])
+(define (dotted-field-count [remaining-id : i64])
   (:cold) : i64
   (if (< remaining-id 0)
     0
-    (+
-      1
-      (compiler-semantic-dotted-field-count
-        (ci.intern-dotted-tail-id remaining-id)))))
+    (+ 1 (dotted-field-count (ci.intern-dotted-tail-id remaining-id)))))
 
-(define (compiler-semantic-struct-name-for-type
-  [state : CompilerSemanticWalkState]
-  [ty : ast.AstType])
+(define (struct-name-for-type
+  [state : (& state CompilerSemanticWalkState)]
+  [ty : (& ty ast.AstType)])
   (:cold) : i64
-  (match (tc.tc-resolve-type state.ctx ty)
+  (match (tc.tc-resolve-type (walk-context state) (ast.clone-ast-type ty))
     [(or (Struct name-id) (StructArgs name-id _)) name-id]
     [(or (Ref _ inner) (MutRef _ inner))
-      (compiler-semantic-struct-name-for-type
-        (owned_view.compiler-owned-shared-view state)
-        (tc.tc-context-type-get state.ctx inner))]
+      (struct-name-for-type
+        state
+        (& (tc.tc-context-type-get (walk-context state) inner)))]
     [_ -1]))
 
-(define (compiler-semantic-dotted-component-span
-  [state : CompilerSemanticWalkState]
+(define (dotted-component-span
+  [state : (& state CompilerSemanticWalkState)]
   [origin : ast.AstSourceSpan]
   [start : i64]
   [end : i64]
   [column-offset : i64])
   (:cold) : CompilerSemanticSpan
-  (compiler-semantic-span-from-byte-range
+  (span-from-byte-range
     state.path
     state.source
     start
@@ -5015,21 +4268,21 @@
       (ast.ast-source-span-start-line origin)
       (+ (ast.ast-source-span-start-col origin) column-offset (- end start)))))
 
-(define (compiler-semantic-dotted-use-span!
-  [state : CompilerSemanticWalkState]
+(define (dotted-use-span!
+  [state : (&mut state CompilerSemanticWalkState)]
   [source-name-id : i64]
   [fallback : CompilerSemanticMaybeSpan])
   (:cold) : CompilerSemanticMaybeSpan
   (let
     [session : cis.InternStructuralSessionHandle
-      (tc.tc-context-structural-session state.ctx)]
+      (tc.tc-context-structural-session (walk-context state))]
     [written-id : i64 (tc.tc-dotted-name-source-id session source-name-id)]
     (if (or
       (< written-id 0)
       (>= written-id (ci.intern-capacity))
       (< (ci.intern-first-dot written-id) 0))
       None
-      (match (compiler-semantic-origin-take! state StructFieldUse)
+      (match (origin-take! state StructFieldUse)
         [(Some origin) (Some origin.span)]
         [(None) fallback]))))
 
@@ -5037,14 +4290,14 @@
 ;; field candidate for both `value.field` and `module.value`. Only consume that
 ;; candidate after the leading component is proven to be a struct-typed value;
 ;; otherwise the qualified-value walker owns the exact component origins.
-(define (compiler-semantic-dotted-local-candidate?
-  [state : CompilerSemanticWalkState]
+(define (dotted-local-candidate?
+  [state : (& state CompilerSemanticWalkState)]
   [env : tc.TcTypeEnv]
   [source-name-id : i64])
   (:cold) : bool
   (let
     [session : cis.InternStructuralSessionHandle
-      (tc.tc-context-structural-session state.ctx)]
+      (tc.tc-context-structural-session (walk-context state))]
     [written-id : i64 (tc.tc-dotted-name-source-id session source-name-id)]
     (if (or
       (< written-id 0)
@@ -5060,39 +4313,31 @@
             root-source-id)]
         (if (< recv-id 0)
           false
-          (match (tc.tc-lookup-visible-id state.ctx env recv-id)
+          (match (tc.tc-lookup-visible-id (walk-context state) env recv-id)
             [(Err _) false]
-            [(Ok recv-ty)
-              (>= (compiler-semantic-struct-name-for-type state recv-ty) 0)]))))))
+            [(Ok recv-ty) (>= (struct-name-for-type state recv-ty) 0)]))))))
 
-(define (compiler-semantic-record-dotted-local-use!
-  [state : CompilerSemanticWalkState]
+(define (record-dotted-local-use!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [source-name-id : i64]
   [maybe-span : CompilerSemanticMaybeSpan]
   [last-access : CompilerSemanticAccess])
   (:cold) : bool
-  (if (not
-    (compiler-semantic-dotted-local-candidate?
-      (owned_view.compiler-owned-shared-view state)
-      env
-      source-name-id))
+  (if (not (dotted-local-candidate? state env source-name-id))
     false
-    (match (compiler-semantic-dotted-use-span!
-      (owned_view.compiler-owned-shared-view state)
-      source-name-id
-      maybe-span)
+    (match (dotted-use-span! state source-name-id maybe-span)
       [(None) false]
       [(Some origin)
         (let
           [session : cis.InternStructuralSessionHandle
-            (tc.tc-context-structural-session state.ctx)]
+            (tc.tc-context-structural-session (walk-context state))]
           [written-id : i64
             (tc.tc-dotted-name-source-id session source-name-id)]
           [root-source-id : i64 (ci.intern-leading-dot-id written-id)]
           [remaining-id : i64 (ci.intern-dotted-tail-id written-id)]
-          [depth : i64 (compiler-semantic-dotted-field-count remaining-id)]
+          [depth : i64 (dotted-field-count remaining-id)]
           (if (or (< root-source-id 0) (< remaining-id 0) (< depth 1))
             false
             (let
@@ -5122,13 +4367,13 @@
                   (set! next-remaining tail-id)))
               (let
                 [start : i64
-                  (compiler-semantic-state-source-offset
-                    (& state)
+                  (state-source-offset
+                    state
                     (ast.ast-source-span-start-line origin)
                     (ast.ast-source-span-start-col origin))]
                 [end : i64
-                  (compiler-semantic-state-source-offset
-                    (& state)
+                  (state-source-offset
+                    state
                     (ast.ast-source-span-end-line origin)
                     (ast.ast-source-span-end-col origin))]
                 (if (or
@@ -5137,17 +4382,21 @@
                   (!= expected-len (- end start)))
                   false
                   (begin
-                    (compiler-semantic-record-name-use-span!
-                      (owned_view.compiler-owned-shared-view state)
+                    (record-name-use-span!
+                      state
                       scope
                       recv-id
-                      (compiler-semantic-dotted-component-span
-                        (owned_view.compiler-owned-shared-view state)
+                      (dotted-component-span
+                        state
                         origin
                         start
                         (+ start (string.string-length recv-text))
-                        0))
-                    (match (tc.tc-lookup-visible-id state.ctx env recv-id)
+                        0)
+                      Read)
+                    (match (tc.tc-lookup-visible-id
+                      (walk-context state)
+                      env
+                      recv-id)
                       [(Err _) unit]
                       [(Ok first-ty)
                         (let
@@ -5161,13 +4410,11 @@
                               [field-id : i64 (array-ref fields field-index)]
                               [field-text : String
                                 (tc.tc-env-key-name-text-for-session
-                                  (tc.tc-context-structural-session state.ctx)
+                                  (tc.tc-context-structural-session
+                                    (walk-context state))
                                   field-id)]
                               [struct-name-id : i64
-                                (compiler-semantic-struct-name-for-type
-                                  (owned_view.compiler-owned-shared-view state)
-                                  (owned_view.compiler-owned-shared-view
-                                    current-ty))]
+                                (struct-name-for-type state current-ty)]
                               [field-start : i64 (+ cursor 1)]
                               [field-end : i64
                                 (+
@@ -5178,18 +4425,17 @@
                                 (begin
                                   (when
                                     (not
-                                      (compiler-semantic-record-field-use-with-span!
-                                        (owned_view.compiler-owned-shared-view
-                                          state)
+                                      (record-field-use!
+                                        state
                                         struct-name-id
                                         field-id
-                                        (compiler-semantic-dotted-component-span
-                                          (owned_view.compiler-owned-shared-view
-                                            state)
-                                          origin
-                                          field-start
-                                          field-end
-                                          (- field-start start))
+                                        (FieldSpan
+                                          (dotted-component-span
+                                            state
+                                            origin
+                                            field-start
+                                            field-end
+                                            (- field-start start)))
                                         (if (= field-index (- depth 1))
                                           last-access
                                           Read)))
@@ -5198,7 +4444,7 @@
                                     (not stop)
                                     (< field-index (- depth 1)))
                                     (match (tc.tc-struct-field-type-id
-                                      state.ctx
+                                      (walk-context state)
                                       struct-name-id
                                       field-id)
                                       [(Ok next-ty) (set! current-ty next-ty)]
@@ -5208,37 +4454,31 @@
                                   (+= field-index 1))))))])
                     true))))))])))
 
-(define (compiler-semantic-walk-node-with-span!
-  [state : CompilerSemanticWalkState]
+(define (walk-node-with-span!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [node-id : i64]
   [maybe-span : CompilerSemanticMaybeSpan])
   (:cold) : unit
-  (let
-    [visited : (__tl_dyn-array i64)
-      (owned_view.compiler-owned-shared-view state.visited-expr-ids)]
-    (unless
-      (or
-        (< node-id 0)
-        (>= node-id (array-length visited))
-        (!= (array-ref visited node-id) 0))
-      (set! (array-ref visited node-id) 1)
-      (compiler-semantic-walk-expr! state scope env node-id maybe-span))))
+  (unless
+    (or
+      (< node-id 0)
+      (>= node-id (array-length state.visited-expr-ids))
+      (!= (array-ref state.visited-expr-ids node-id) 0))
+    (set! (array-ref state.visited-expr-ids node-id) 1)
+    (walk-expr! state scope env node-id maybe-span)))
 
-(define (compiler-semantic-walk-node!
-  [state : (& state CompilerSemanticWalkState)]
+(define (walk-node!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [node-id : i64])
   (:cold) : unit
-  (let
-    [state : CompilerSemanticWalkState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (compiler-semantic-walk-node-with-span! state scope env node-id None)))
+  (walk-node-with-span! state scope env node-id None))
 
-(define (compiler-semantic-walk-expr!
-  [state : CompilerSemanticWalkState]
+(define (walk-expr!
+  [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
   [env : tc.TcTypeEnv]
   [node-id : i64]
@@ -5250,7 +4490,7 @@
   (let
     [spanned : i64 (ast.ast-expr-span-wrapper-inner node-id)]
     (if (>= spanned 0)
-      (compiler-semantic-walk-node-with-span!
+      (walk-node-with-span!
         state
         scope
         env
@@ -5260,65 +4500,41 @@
           [(No) maybe-span]))
       (match (ast.ast-node-get node-id)
         [(MacroExpansion inner-id _ _)
-          (compiler-semantic-walk-node-with-span!
-            state
-            scope
-            env
-            inner-id
-            maybe-span)]
+          (walk-node-with-span! state scope env inner-id maybe-span)]
         [(Var name)
-          (if (compiler-semantic-record-dotted-local-use!
-            (owned_view.compiler-owned-shared-view state)
-            scope
-            env
-            name
-            maybe-span
-            Read)
+          (if (record-dotted-local-use! state scope env name maybe-span Read)
             unit
-            (compiler-semantic-record-name-use! state scope name maybe-span))]
+            (record-name-use! state scope name maybe-span))]
         [(Let payload)
           (match (__tl-box-place payload)
             [(Let bindings body)
-              (compiler-semantic-walk-let!
-                state
-                scope
-                env
-                bindings
-                body
-                maybe-span)])]
+              (walk-let! state scope env bindings body maybe-span)])]
         [(Lambda payload)
           (match (__tl-box-place payload)
             [(Lambda params maybe-ret body)
-              (compiler-semantic-walk-lambda!
-                state
-                scope
-                env
-                params
-                maybe-ret
-                body
-                maybe-span)])]
-        [(Set name value)
-          (compiler-semantic-walk-set! state scope env name value maybe-span)]
+              (walk-lambda! state scope env params maybe-ret body maybe-span)])]
+        [(Set name value) (walk-set! state scope env name value maybe-span)]
         [(Match payload)
           (match (__tl-box-place payload)
             [(Match scrutinee arms)
-              (compiler-semantic-walk-node! state scope env scrutinee)
-              (compiler-semantic-walk-match-arms!
-                (owned_view.compiler-owned-shared-view state)
+              (walk-node! state scope env scrutinee)
+              (walk-match-arms!
+                state
                 scope
                 env
-                (match (tc.tc-expr-id state.ctx env scrutinee)
+                (match (tc.tc-expr-id (walk-context state) env scrutinee)
                   [(Ok ty) (Some ty)]
                   [(Err _) No])
                 arms
-                (compiler-semantic-expr-end-offset
-                  (owned_view.compiler-owned-shared-view state)
+                (expr-offset
+                  state
                   scrutinee
-                  (compiler-semantic-maybe-span-start state maybe-span 0)))])]
+                  (maybe-span-offset state maybe-span 0 false)
+                  true))])]
         [(Foreach payload)
           (match (__tl-box-place payload)
             [(Foreach name index-ty start end body)
-              (compiler-semantic-walk-foreach!
+              (walk-foreach!
                 state
                 scope
                 env
@@ -5338,7 +4554,7 @@
                 inner-start
                 inner-end
                 body)
-              (compiler-semantic-walk-foreach2!
+              (walk-foreach2!
                 state
                 scope
                 env
@@ -5353,17 +4569,11 @@
                 body
                 maybe-span)])]
         [(ForeachActive lane body)
-          (compiler-semantic-walk-foreach-active!
-            state
-            scope
-            env
-            lane
-            body
-            maybe-span)]
+          (walk-foreach-active! state scope env lane body maybe-span)]
         [(SpmdReduce payload)
           (match (__tl-box-place payload)
             [(Reduce _ index index-ty start end init value)
-              (compiler-semantic-walk-spmd-reduce!
+              (walk-spmd-reduce!
                 state
                 scope
                 env
@@ -5377,7 +4587,7 @@
         [(SpmdScan payload)
           (match (__tl-box-place payload)
             [(Scan _ index index-ty start end prefix prefix-ty init value body)
-              (compiler-semantic-walk-spmd-scan!
+              (walk-spmd-state!
                 state
                 scope
                 env
@@ -5394,7 +4604,7 @@
         [(SpmdCompact payload)
           (match (__tl-box-place payload)
             [(Compact index index-ty start end slot slot-ty init keep body)
-              (compiler-semantic-walk-spmd-compact!
+              (walk-spmd-state!
                 state
                 scope
                 env
@@ -5409,108 +4619,83 @@
                 body
                 maybe-span)])]
         [(StructGet target field)
-          (compiler-semantic-walk-node! state scope env target)
-          (compiler-semantic-record-struct-field-use!
-            state
-            env
-            target
-            field
-            Read)]
+          (walk-node! state scope env target)
+          (record-struct-field-use! state env target field Read)]
         [(StructSet target field value)
-          (compiler-semantic-walk-node! state scope env target)
-          (compiler-semantic-record-struct-field-use!
-            (owned_view.compiler-owned-shared-view state)
-            env
-            target
-            field
-            Write)
-          (compiler-semantic-walk-node! state scope env value)]
+          (walk-node! state scope env target)
+          (record-struct-field-use! state env target field Write)
+          (walk-node! state scope env value)]
         [(WithResource payload)
           (match (__tl-box-place payload)
             [(WithResource bindings body)
-              (compiler-semantic-walk-with-resources!
-                state
-                scope
-                env
-                bindings
-                body
-                maybe-span)])]
+              (walk-with-resources! state scope env bindings body maybe-span)])]
         [(or (Quote _) (Replace _ _) (ForOwnedState _) (ForOwnedStep _)) unit]
-        [(Quasiquote inner)
-          (compiler-semantic-walk-quasiquote-node! state scope env inner)]
+        [(Quasiquote inner) (walk-quasiquote-node! state scope env inner)]
         [_
           (ast.ast-expr-for-each-child
             (ast.ast-node-get node-id)
-            compiler-semantic-walk-node!
-            compiler-semantic-walk-type-id!
-            compiler-semantic-walk-child-type!
+            walk-node!
+            walk-expr-type-id!
+            walk-child-type!
             ast.ast-child-unit
             state
             scope
             env)]))))
 
-(define (compiler-semantic-walk-type-id!
-  [state : (& state CompilerSemanticWalkState)]
+(define (walk-expr-type-id!
+  [state : (&mut state CompilerSemanticWalkState)]
   [_scope : CompilerSemanticBindingSnapshot]
   [_env : tc.TcTypeEnv]
   [ty-id : i64])
   (:cold) : unit
-  (let
-    [state : CompilerSemanticWalkState
-      (owned_view.compiler-owned-reference-shared-view state)]
-    (compiler-semantic-walk-type!
-      state
-      (tc.tc-context-type-get state.ctx ty-id))))
+  (walk-type-id! state ty-id))
 
-(define (compiler-semantic-walk-child-type!
-  [state : (& state CompilerSemanticWalkState)]
+(define (walk-child-type!
+  [state : (&mut state CompilerSemanticWalkState)]
   [_scope : CompilerSemanticBindingSnapshot]
   [_env : tc.TcTypeEnv]
   [ty : ast.AstType])
   (:cold) : unit
-  (compiler-semantic-walk-type! state ty))
+  (walk-type! state ty))
 
-(define (compiler-semantic-decl-param-search-start
-  [state : CompilerSemanticWalkState]
+(define (decl-param-search-start
+  [state : (& state CompilerSemanticWalkState)]
   [name-id : i64]
   [body-id : i64])
   (:cold) : i64
   (let
     [body-start : i64
-      (compiler-semantic-expr-start-offset
-        state
-        body-id
-        (string.string-length state.source))]
+      (expr-offset state body-id (string.string-length state.source) false)]
     [form-start : i64
       (if (>= state.form-start 0)
         state.form-start
         0)]
     [name-span : CompilerSemanticSpan
-      (compiler-semantic-name-span-in-range
+      (name-span-in-range
         state.path
-        (owned_view.compiler-owned-shared-view state.source)
+        state.source
         (& state.line-starts)
         (tc.tc-env-key-name-text-for-session
-          (tc.tc-context-structural-session state.ctx)
+          (tc.tc-context-structural-session (walk-context state))
           name-id)
-        (compiler-semantic-form-head-end state.source form-start)
+        (form-head-end state.source form-start)
         body-start)]
     (if (>= name-span.end-byte 0)
       name-span.end-byte
-      (compiler-semantic-form-head-end state.source form-start))))
+      (form-head-end state.source form-start))))
 
-(define (compiler-semantic-record-field-definition!
-  [state : CompilerSemanticWalkState]
+(define (record-field-definition!
+  [state : (&mut state CompilerSemanticWalkState)]
   [struct-name-id : i64]
   [field-name-id : i64]
   [field-index : i64]
-  [ty : ast.AstType])
+  [ty : (& ty ast.AstType)])
   (:cold) : unit
-  (match (compiler-semantic-origin-take! state StructFieldDefinition)
+  (match (origin-take! state StructFieldDefinition)
     [(None) unit]
     [(Some origin)
-      (match (compiler-semantic-decl-handle
-        state.ctx
+      (match (decl-handle
+        (walk-context state)
         state.module-id
         struct-name-id
         Struct)
@@ -5523,35 +4708,33 @@
                 (csym.compiler-symbol-handle-index owner-handle)
                 field-index)]
             [symbol : CompilerSemanticSymbolId
-              (compiler-semantic-member-symbol state.ctx owner-handle handle)]
+              (member-symbol (walk-context state) owner-handle handle)]
             [display-name : String
               (tc.tc-env-key-name-text-for-session
-                (tc.tc-context-structural-session state.ctx)
+                (tc.tc-context-structural-session (walk-context state))
                 field-name-id)]
-            [span : CompilerSemanticSpan
-              (compiler-semantic-exact-span-from-origin state origin)]
-            (compiler-semantic-record-module-origins-before!
-              (owned_view.compiler-owned-shared-view state)
+            [span : CompilerSemanticSpan (exact-span-from-origin state origin)]
+            (record-module-origins-before!
+              state
               origin.ordinal
               symbol.module-id)
             (compiler-semantic-record-vec-push!
-              (&mut (__tl-box-place state.records))
-              (CompilerSemanticRecord
+              (&mut state.records)
+              (walk-record
+                state
                 symbol
-                -1
                 Definition
                 None
                 Field
                 (string.copy (& display-name))
-                (tc.tc-type-render (tc.tc-resolve-type state.ctx ty))
-                ""
-                symbol.module-id
-                (owned_view.compiler-owned-shared-view span)
-                (and (not state.generated) (>= span.start-byte 0))
-                (owned_view.compiler-owned-shared-view state.provenance))))])]))
+                (tc.tc-type-render
+                  (tc.tc-resolve-type
+                    (walk-context state)
+                    (ast.clone-ast-type ty)))
+                span)))])]))
 
-(define (compiler-semantic-walk-field-defs!
-  [state : CompilerSemanticWalkState]
+(define (walk-field-defs!
+  [state : (&mut state CompilerSemanticWalkState)]
   [struct-name-id : i64]
   [fields : ast.AstFieldDefList])
   (:cold) : unit
@@ -5561,25 +4744,25 @@
       index
       (ast.ast-field-def-fallback))
       [(Def field-name-id ty _ _)
-        (compiler-semantic-record-field-definition!
-          (owned_view.compiler-owned-shared-view state)
+        (record-field-definition!
+          state
           struct-name-id
           (ci.intern-syntax-id-value field-name-id)
           index
-          (owned_view.compiler-owned-shared-view ty))
-        (compiler-semantic-walk-type! state ty)])))
+          ty)
+        (walk-type! state ty)])))
 
-(define (compiler-semantic-record-variant-definition!
-  [state : CompilerSemanticWalkState]
+(define (record-variant-definition!
+  [state : (&mut state CompilerSemanticWalkState)]
   [enum-name-id : i64]
   [variant-name-id : i64]
   [variant-index : i64])
   (:cold) : unit
-  (match (compiler-semantic-origin-take! state EnumVariantDefinition)
+  (match (origin-take! state EnumVariantDefinition)
     [(None) unit]
     [(Some origin)
-      (match (compiler-semantic-decl-handle
-        state.ctx
+      (match (decl-handle
+        (walk-context state)
         state.module-id
         enum-name-id
         Enum)
@@ -5592,39 +4775,34 @@
                 (csym.compiler-symbol-handle-index owner-handle)
                 variant-index)]
             [symbol : CompilerSemanticSymbolId
-              (compiler-semantic-member-symbol state.ctx owner-handle handle)]
+              (member-symbol (walk-context state) owner-handle handle)]
             [display-name : String
               (tc.tc-env-key-name-text-for-session
-                (tc.tc-context-structural-session state.ctx)
+                (tc.tc-context-structural-session (walk-context state))
                 variant-name-id)]
             [enum-text : String
               (tc.tc-env-key-name-text-for-session
-                (tc.tc-context-structural-session state.ctx)
+                (tc.tc-context-structural-session (walk-context state))
                 enum-name-id)]
-            [span : CompilerSemanticSpan
-              (compiler-semantic-exact-span-from-origin state origin)]
-            (compiler-semantic-record-module-origins-before!
-              (owned_view.compiler-owned-shared-view state)
+            [span : CompilerSemanticSpan (exact-span-from-origin state origin)]
+            (record-module-origins-before!
+              state
               origin.ordinal
               symbol.module-id)
             (compiler-semantic-record-vec-push!
-              (&mut (__tl-box-place state.records))
-              (CompilerSemanticRecord
+              (&mut state.records)
+              (walk-record
+                state
                 symbol
-                -1
                 Definition
                 None
                 EnumMember
                 (string.copy (& display-name))
                 (string.copy (& enum-text))
-                ""
-                symbol.module-id
-                (owned_view.compiler-owned-shared-view span)
-                (and (not state.generated) (>= span.start-byte 0))
-                (owned_view.compiler-owned-shared-view state.provenance))))])]))
+                span)))])]))
 
-(define (compiler-semantic-walk-variant-defs!
-  [state : CompilerSemanticWalkState]
+(define (walk-variant-defs!
+  [state : (&mut state CompilerSemanticWalkState)]
   [enum-name-id : i64]
   [variants : ast.AstVariantDefList])
   (:cold) : unit
@@ -5634,17 +4812,11 @@
       index
       (ast.ast-variant-def-fallback))
       [(Def variant-name-id payloads _)
-        (compiler-semantic-record-variant-definition!
-          (owned_view.compiler-owned-shared-view state)
-          enum-name-id
-          variant-name-id
-          index)
-        (compiler-semantic-walk-type-list!
-          (owned_view.compiler-owned-shared-view state)
-          payloads)])))
+        (record-variant-definition! state enum-name-id variant-name-id index)
+        (walk-type-list! state payloads -1)])))
 
-(define (compiler-semantic-walk-dispatch-variants!
-  [state : CompilerSemanticWalkState]
+(define (walk-dispatch-variants!
+  [state : (&mut state CompilerSemanticWalkState)]
   [variants : ast.AstDispatchVariantList])
   (:cold) : unit
   (for [index
@@ -5654,64 +4826,55 @@
       index
       (ast.ast-dispatch-variant-fallback))
       [(Variant _ function-name-id)
-        (match (compiler-semantic-origin-take! state DispatchFunction)
+        (match (origin-take! state DispatchFunction)
           [(None) unit]
           [(Some origin)
             (let
               [span : CompilerSemanticSpan
-                (compiler-semantic-exact-span-from-origin state origin)]
-              (compiler-semantic-record-top-use!
-                (owned_view.compiler-owned-shared-view state)
-                function-name-id
-                span
-                Read))])])))
+                (exact-span-from-origin state origin)]
+              (record-top-use! state function-name-id span Read))])])))
 
-(define (compiler-semantic-record-module-declaration!
-  [state : CompilerSemanticWalkState])
+(define (record-module-declaration!
+  [state : (&mut state CompilerSemanticWalkState)])
   (:cold) : unit
   (let
     [done : bool false]
     (while (not done)
-      (match (compiler-semantic-origin-take! state ModuleDefinition)
+      (match (origin-take! state ModuleDefinition)
         [(Some origin)
-          (compiler-semantic-record-module-origin!
-            (owned_view.compiler-owned-shared-view state)
-            origin
-            state.module-id
-            Definition)]
+          (record-module-origin! state origin state.module-id Definition)]
         [(None) (set! done true)]))))
 
-(define (compiler-semantic-record-import-alias-from-record!
-  [state : CompilerSemanticWalkState]
+(define (record-import-alias-from-record!
+  [state : (&mut state CompilerSemanticWalkState)]
   [record-index : i64]
   [origin : parse_core.CompilerParseSemanticOrigin])
   (:cold) : unit
   (if (< record-index 0)
     unit
     (let
-      [record : CompilerSemanticRecord
-        (owned_view.compiler-owned-array-element-shared-view
-          (__tl-project-field (__tl-box-place state.records) items)
-          record-index)]
-      [span : CompilerSemanticSpan
-        (compiler-semantic-exact-span-from-origin state origin)]
+      [record : (& state CompilerSemanticRecord)
+        (& (array-ref state.records.items record-index))]
+      [span : CompilerSemanticSpan (exact-span-from-origin state origin)]
       (compiler-semantic-record-vec-push!
-        (&mut (__tl-box-place state.records))
-        (CompilerSemanticRecord
-          record.symbol
-          -1
-          Definition
-          None
-          record.kind
-          (string.copy (& record.display-name))
-          (string.copy (& record.resolved-type))
-          (string.copy (& record.documentation))
-          record.module-id
-          (owned_view.compiler-owned-shared-view span)
-          (and (not state.generated) (>= span.start-byte 0))
-          (owned_view.compiler-owned-shared-view state.provenance))))))
+        (&mut state.records)
+        (let
+          [editable : bool (and (not state.generated) (>= span.start-byte 0))]
+          (CompilerSemanticRecord
+            (symbol-copy record.symbol)
+            -1
+            Definition
+            None
+            (kind-copy record.kind)
+            (string.copy (& record.display-name))
+            (string.copy (& record.resolved-type))
+            (string.copy (& record.documentation))
+            record.module-id
+            span
+            editable
+            (provenance-copy state.provenance)))))))
 
-(define (compiler-semantic-selected-import-handle
+(define (selected-import-handle
   [state : (& state CompilerSemanticWalkState)]
   [target-module-id : i64]
   [item-id : i64])
@@ -5741,77 +4904,64 @@
           item-id
           missing)])))
 
-(define (compiler-semantic-record-selected-import-use!
-  [state : CompilerSemanticWalkState]
+(define (record-selected-import-use!
+  [state : (&mut state CompilerSemanticWalkState)]
   [target-module-id : i64]
   [item-id : i64]
   [origin : parse_core.CompilerParseSemanticOrigin])
   (:cold) : i64
   (let
-    [handle : i64
-      (compiler-semantic-selected-import-handle state target-module-id item-id)]
-    [before : i64 (__tl-project-field (__tl-box-place state.records) len)]
-    [span : CompilerSemanticSpan
-      (compiler-semantic-exact-span-from-origin state origin)]
+    [handle : i64 (selected-import-handle state target-module-id item-id)]
+    [before : i64 state.records.len]
+    [span : CompilerSemanticSpan (exact-span-from-origin state origin)]
     (if (not (csym.compiler-symbols-handle-found? handle))
       -1
       (begin
         (if (=
           (csym.compiler-symbol-handle-kind handle)
           (csym.compiler-symbol-kind-enum-variant))
-          (compiler-semantic-record-variant-use!
-            (owned_view.compiler-owned-shared-view state)
-            item-id
-            handle
-            span
-            Read)
+          (record-variant-use! state item-id handle span Read)
           (let
-            [decl : ast.AstDecl
-              (compiler-semantic-handle-decl state.ctx handle)]
-            (match (compiler-semantic-decl-symbol
-              (owned_view.compiler-owned-shared-view decl))
+            [decl : ast.AstDecl (handle-decl (walk-context state) handle)]
+            (match (decl-symbol decl)
               [(None) unit]
               [(Some decl-name-id decl-kind)
                 (let
                   [decl-ctx : tc.TcContext
                     (tc.tc-context-with-module-id
-                      state.ctx
+                      (walk-context state)
                       (tc.macro-decl-module-display target-module-id)
                       target-module-id)]
                   [display-name : String
                     (tc.tc-env-key-name-text-for-session
-                      (tc.tc-context-structural-session state.ctx)
+                      (tc.tc-context-structural-session (walk-context state))
                       decl-name-id)]
                   (compiler-semantic-record-vec-push!
-                    (&mut (__tl-box-place state.records))
-                    (CompilerSemanticRecord
+                    (&mut state.records)
+                    (walk-record
+                      state
                       (CompilerSemanticSymbolId
                         target-module-id
                         (csym.compiler-symbol-handle-index handle)
                         -1)
-                      -1
                       Use
                       Read
                       decl-kind
                       (string.copy (& display-name))
-                      (compiler-semantic-decl-type
+                      (decl-type
                         decl-ctx
-                        state.top-env
+                        (walk-env state)
                         decl
                         decl-kind
                         decl-name-id
                         display-name)
-                      ""
-                      target-module-id
-                      (owned_view.compiler-owned-shared-view span)
-                      (and (not state.generated) (>= span.start-byte 0))
-                      (owned_view.compiler-owned-shared-view state.provenance))))])))
-        (if (> (__tl-project-field (__tl-box-place state.records) len) before)
+                      span)))])))
+        (if (> state.records.len before)
           before
           -1)))))
 
-(define (compiler-semantic-walk-import!
-  [state : CompilerSemanticWalkState]
+(define (walk-import!
+  [state : (&mut state CompilerSemanticWalkState)]
   [spec : ast.AstImportSpec])
   (:cold) : unit
   (match spec
@@ -5823,7 +4973,9 @@
             [(No)
               (match maybe-alias
                 [(Some alias-id)
-                  (tc.tc-qualified-access-target-module-id state.ctx alias-id)]
+                  (tc.tc-qualified-access-target-module-id
+                    (walk-context state)
+                    alias-id)]
                 [(No) state.module-id])])]
         (match kind
           [(ModuleItem item-id)
@@ -5836,12 +4988,12 @@
               ;; all preceding components become module uses and the final
               ;; one receives the checked declaration identity.
               (while (not done)
-                (match (compiler-semantic-origin-take! state ModulePath)
+                (match (origin-take! state ModulePath)
                   [(Some origin)
                     (match pending
                       [(Some qualifier)
-                        (compiler-semantic-record-module-origin!
-                          (owned_view.compiler-owned-shared-view state)
+                        (record-module-origin!
+                          state
                           qualifier
                           target-module-id
                           Use)]
@@ -5852,15 +5004,15 @@
                 [(Some item-origin)
                   (set!
                     selected-record-index
-                    (compiler-semantic-record-selected-import-use!
-                      (owned_view.compiler-owned-shared-view state)
+                    (record-selected-import-use!
+                      state
                       target-module-id
                       item-id
                       item-origin))]
                 [(None) unit])
-              (match (compiler-semantic-origin-take! state ImportAlias)
+              (match (origin-take! state ImportAlias)
                 [(Some origin)
-                  (compiler-semantic-record-import-alias-from-record!
+                  (record-import-alias-from-record!
                     state
                     selected-record-index
                     origin)]
@@ -5869,109 +5021,91 @@
             (let
               [done : bool false]
               (while (not done)
-                (match (compiler-semantic-origin-take! state ModulePath)
+                (match (origin-take! state ModulePath)
                   [(Some origin)
-                    (compiler-semantic-record-module-origin!
-                      (owned_view.compiler-owned-shared-view state)
-                      origin
-                      target-module-id
-                      Use)]
+                    (record-module-origin! state origin target-module-id Use)]
                   [(None) (set! done true)]))
-              (match (compiler-semantic-origin-take! state ImportAlias)
+              (match (origin-take! state ImportAlias)
                 [(Some origin)
                   ;; Module alias definitions share the target module's
                   ;; semantic identity with qualified uses of that alias.
-                  (compiler-semantic-record-module-origin!
+                  (record-module-origin!
                     state
                     origin
                     target-module-id
                     Definition)]
                 [(None) unit]))]))]))
 
-(define (compiler-semantic-walk-decl!
-  [state : CompilerSemanticWalkState]
+(define (walk-decl!
+  [state : (&mut state CompilerSemanticWalkState)]
   [decl : ast.AstDecl])
   (:cold) : unit
   (match decl
     [(Def _ _ maybe-ty value)
       (match maybe-ty
-        [(Some ty) (compiler-semantic-walk-type! state ty)]
+        [(Some ty) (walk-type! state ty)]
         [(No) unit])
-      (compiler-semantic-walk-node!
+      (walk-node!
         state
-        (compiler-semantic-binding-snapshot-empty)
-        state.top-env
+        (CompilerSemanticBindingSnapshot -1)
+        (walk-env state)
         value)]
     [(DefFn _ name params ret body _)
       (let
         [body-start : i64
-          (compiler-semantic-expr-start-offset
-            state
-            body
-            (string.string-length state.source))]
+          (expr-offset state body (string.string-length state.source) false)]
         [bound : CompilerSemanticBindResult
-          (compiler-semantic-bind-params!
-            (owned_view.compiler-owned-shared-view state)
-            (compiler-semantic-binding-snapshot-empty)
-            state.top-env
+          (bind-params!
+            state
+            (CompilerSemanticBindingSnapshot -1)
+            (walk-env state)
             params
-            (compiler-semantic-decl-param-search-start
-              (owned_view.compiler-owned-shared-view state)
-              name
-              body)
+            (decl-param-search-start state name body)
             body-start)]
-        (compiler-semantic-walk-type! state ret)
-        (compiler-semantic-scope-node-region-add!
-          (owned_view.compiler-owned-shared-view state)
-          (compiler-semantic-binding-snapshot-empty)
+        (walk-type! state ret)
+        (scope-node-region-add!
+          state
+          (CompilerSemanticBindingSnapshot -1)
           bound.scope
           body)
-        (compiler-semantic-walk-node! state bound.scope bound.env body))]
+        (walk-node! state bound.scope bound.env body))]
     [(DefMacro _ name params ret body)
       (let
         [body-start : i64
-          (compiler-semantic-expr-start-offset
-            state
-            body
-            (string.string-length state.source))]
+          (expr-offset state body (string.string-length state.source) false)]
         [bound : CompilerSemanticBindResult
-          (compiler-semantic-bind-macro-params!
-            (owned_view.compiler-owned-shared-view state)
-            (compiler-semantic-binding-snapshot-empty)
-            state.top-env
+          (bind-macro-params!
+            state
+            (CompilerSemanticBindingSnapshot -1)
+            (walk-env state)
             params
-            (compiler-semantic-decl-param-search-start
-              (owned_view.compiler-owned-shared-view state)
-              name
-              body)
+            (decl-param-search-start state name body)
             body-start)]
-        (compiler-semantic-walk-type! state ret)
-        (compiler-semantic-scope-node-region-add!
-          (owned_view.compiler-owned-shared-view state)
-          (compiler-semantic-binding-snapshot-empty)
+        (walk-type! state ret)
+        (scope-node-region-add!
+          state
+          (CompilerSemanticBindingSnapshot -1)
           bound.scope
           body)
-        (compiler-semantic-walk-node! state bound.scope bound.env body))]
+        (walk-node! state bound.scope bound.env body))]
     [(Test _ body _ _)
-      (compiler-semantic-walk-node!
+      (walk-node!
         state
-        (compiler-semantic-binding-snapshot-empty)
-        state.top-env
+        (CompilerSemanticBindingSnapshot -1)
+        (walk-env state)
         body)]
-    [(Extern _ _ _ _ ty) (compiler-semantic-walk-type! state ty)]
+    [(Extern _ _ _ _ ty) (walk-type! state ty)]
     [(or (DefEnum _ name _ variants) (DefEnumLifetimes _ name _ _ variants))
-      (compiler-semantic-walk-variant-defs! state name variants)]
+      (walk-variant-defs! state name variants)]
     [(or (DefStruct _ name _ _ fields) (DefStructLifetimes _ name _ _ _ fields))
-      (compiler-semantic-walk-field-defs! state name fields)]
-    [(DefDispatch _ _ variants)
-      (compiler-semantic-walk-dispatch-variants! state variants)]
-    [(or (Module _) (ModuleBody _ _))
-      (compiler-semantic-record-module-declaration! state)]
-    [(Import _ spec) (compiler-semantic-walk-import! state spec)]
-    [(Unsafe inner) (compiler-semantic-walk-decl! state (deref inner))]
+      (walk-field-defs! state name fields)]
+    [(DefDispatch _ _ variants) (walk-dispatch-variants! state variants)]
+    [(or (Module _) (ModuleBody _ _)) (record-module-declaration! state)]
+    [(Import _ spec) (walk-import! state spec)]
+    [(Unsafe inner) (walk-decl! state (deref inner))]
     [_ unit]))
 
-(define (compiler-semantic-source-for-path
+(define (source-for-path
   [path : (& path str)]
   [entry-path : (& entry-path str)]
   [entry-source : (& entry-source str)])
@@ -5981,16 +5115,16 @@
     [(string.eq path "") (CanonicalDisk "")]
     [else (cload.compiler-load-canonical-source path)]))
 
-(define (compiler-semantic-record-macro-call-site!
-  [state : CompilerSemanticWalkState]
+(define (record-macro-call-site!
+  [state : (&mut state CompilerSemanticWalkState)]
   [sites : tc.TcMacroCallSiteState]
   [site-index : i64]
-  [source : String]
+  [source : (& source str)]
   [starts : (& starts (__tl_dyn-array i64))])
   (:cold) : unit
   (let
-    [ctx : tc.TcContext state.ctx]
-    [env : tc.TcTypeEnv state.top-env]
+    [ctx : tc.TcContext (walk-context state)]
+    [env : tc.TcTypeEnv (walk-env state)]
     [name-id : i64
       (tc.tc-macro-call-site-macro-name-id-for-state sites site-index)]
     [definition-module-id : i64
@@ -6013,32 +5147,28 @@
           (tc.macro-decl-module-display definition-module-id)
           definition-module-id))]
     [symbol : CompilerSemanticSymbolId
-      (compiler-semantic-symbol-for-decl
+      (symbol-for-decl
         decl-ctx
         definition-module-id
         declaration-id
         name-id
         Macro)]
     [resolved-type : String
-      (match (compiler-semantic-decl-handle
-        decl-ctx
-        definition-module-id
-        name-id
-        Macro)
+      (match (decl-handle decl-ctx definition-module-id name-id Macro)
         [(Some handle)
-          (compiler-semantic-decl-type
+          (decl-type
             decl-ctx
             env
-            (compiler-semantic-handle-decl decl-ctx handle)
+            (handle-decl decl-ctx handle)
             Macro
             name-id
-            (owned_view.compiler-owned-shared-view display-name))]
+            display-name)]
         [(None) "macro"])]
     [path : String (tc.tc-macro-call-site-path-for-state sites site-index)]
     [span : CompilerSemanticSpan
       (if (and site-editable (not (string.eq source "")))
         (compiler-semantic-use-span-from-origin path source starts source-span)
-        (CompilerSemanticSpan (string.copy (& path)) -1 -1 source-span -1 -1))]
+        (unlocated-span (& path) source-span))]
     [editable : bool (and site-editable (>= span.start-byte 0))]
     [generator : String
       (tc.tc-macro-call-site-generator-for-state sites site-index)]
@@ -6052,7 +5182,7 @@
           (string.copy (& item))
           (string.copy (& key))))]
     (compiler-semantic-record-vec-push!
-      (&mut (__tl-box-place state.records))
+      (&mut state.records)
       (CompilerSemanticRecord
         symbol
         -1
@@ -6069,14 +5199,15 @@
         editable
         provenance))))
 
-(define (compiler-semantic-record-macro-call-sites!
-  [state : CompilerSemanticWalkState]
+(define (record-macro-call-sites!
+  [state : (&mut state CompilerSemanticWalkState)]
   [entry-path : (& entry-path str)]
   [entry-source : (& entry-source str)])
   (:cold) : unit
   (let
     [sites : tc.TcMacroCallSiteState
-      (tc.tc-job-state-macro-call-sites (tc.tc-context-job-state state.ctx))]
+      (tc.tc-job-state-macro-call-sites
+        (tc.tc-context-job-state (walk-context state)))]
     [count : i64 (tc.tc-macro-call-site-count-for-state sites)]
     [cached : bool false]
     [cached-path : String ""]
@@ -6093,32 +5224,29 @@
           (set! cached-path (string.copy (& path)))
           (set!
             cached-source
-            (match (compiler-semantic-source-for-path
-              (& path)
-              entry-path
-              entry-source)
+            (match (source-for-path (& path) entry-path entry-source)
               [(CanonicalDisk source) source]
               [_ ""]))
           (set!
             cached-starts
             (source_text.source-text-line-starts (& cached-source)))
           (set! cached true))
-        (compiler-semantic-record-macro-call-site!
-          (owned_view.compiler-owned-shared-view state)
+        (record-macro-call-site!
+          state
           sites
           index
           (if editable
-            (owned_view.compiler-owned-shared-view cached-source)
+            cached-source
             "")
           (& cached-starts))))))
 
-(define (compiler-semantic-i64-min [left : i64] [right : i64])
+(define (i64-min [left : i64] [right : i64])
   (:cold) : i64
   (if (< left right)
     left
     right))
 
-(define (compiler-semantic-scope-event-before?
+(define (scope-event-before?
   [left : CompilerSemanticScopeEvent]
   [right : CompilerSemanticScopeEvent])
   (:cold) : bool
@@ -6127,31 +5255,32 @@
     [(> left.byte-offset right.byte-offset) false]
     [(< left.kind right.kind) true]
     [(> left.kind right.kind) false]
-    [(= left.kind (compiler-semantic-scope-event-kind-end))
+    [(= left.kind compiler-semantic-scope-event-kind-end)
       (if (= left.child-head right.child-head)
         (< left.sequence right.sequence)
         (> left.child-head right.child-head))]
     [(= left.child-head right.child-head) (< left.sequence right.sequence)]
     [else (< left.child-head right.child-head)]))
 
-(define (compiler-semantic-scope-events-sort-segment!
-  [items : (&mut items (__tl_dyn-array CompilerSemanticScopeEvent))]
-  [offset : i64]
-  [len : i64])
-  (:cold) : unit
-  (if (< len 2)
+(defmacro (compiler-semantic-sort-segment!
+  [item-type : type]
+  [items : Expr]
+  [offset : Expr]
+  [len : Expr]
+  [before? : Expr]
+  [context : Expr ...]) : Expr
+  `(if (< ,len 2)
     unit
     (let
-      [scratch : (__tl_dyn-array CompilerSemanticScopeEvent)
-        (__tl_make-array CompilerSemanticScopeEvent len)]
+      [scratch : (__tl_dyn-array ,item-type) (__tl_make-array ,item-type ,len)]
       [width : i64 1]
-      (while (< width len)
+      (while (< width ,len)
         (let
           [run : i64 0]
-          (while (< run len)
+          (while (< run ,len)
             (let
-              [mid : i64 (compiler-semantic-i64-min (+ run width) len)]
-              [end : i64 (compiler-semantic-i64-min (+ run (* width 2)) len)]
+              [mid : i64 (i64-min (+ run width) ,len)]
+              [end : i64 (i64-min (+ run (* width 2)) ,len)]
               [left : i64 run]
               [right : i64 mid]
               (for [out (iterator.range run end)]
@@ -6160,27 +5289,28 @@
                   (and
                     (< left mid)
                     (not
-                      (compiler-semantic-scope-event-before?
-                        (array-ref items (+ offset right))
-                        (array-ref items (+ offset left))))))
+                      (,before?
+                        (array-ref ,items (+ ,offset right))
+                        (array-ref ,items (+ ,offset left))
+                        ,@context))))
                   (begin
                     (set!
                       (array-ref scratch out)
-                      (array-ref items (+ offset left)))
+                      (array-ref ,items (+ ,offset left)))
                     (+= left 1))
                   (begin
                     (set!
                       (array-ref scratch out)
-                      (array-ref items (+ offset right)))
+                      (array-ref ,items (+ ,offset right)))
                     (+= right 1))))
               (set! run end)))
-          (for [copy-index (iterator.range 0 len)]
+          (for [copy-index (iterator.range 0 ,len)]
             (set!
-              (array-ref items (+ offset copy-index))
+              (array-ref ,items (+ ,offset copy-index))
               (array-ref scratch copy-index)))
           (set! width (* width 2)))))))
 
-(define (compiler-semantic-module-event-before?
+(define (module-event-before?
   [left : CompilerSemanticModuleEvent]
   [right : CompilerSemanticModuleEvent])
   (:cold) : bool
@@ -6188,171 +5318,90 @@
     (< left.sequence right.sequence)
     (< left.byte-offset right.byte-offset)))
 
-(define (compiler-semantic-module-events-sort-segment!
-  [items : (&mut items (__tl_dyn-array CompilerSemanticModuleEvent))]
+(define (set-module-segment!
+  [info : (&mut CompilerSemanticSourcePathInfo)]
   [offset : i64]
   [len : i64])
   (:cold) : unit
-  (if (< len 2)
-    unit
-    (let
-      [scratch : (__tl_dyn-array CompilerSemanticModuleEvent)
-        (__tl_make-array CompilerSemanticModuleEvent len)]
-      [width : i64 1]
-      (while (< width len)
-        (let
-          [run : i64 0]
-          (while (< run len)
-            (let
-              [mid : i64 (compiler-semantic-i64-min (+ run width) len)]
-              [end : i64 (compiler-semantic-i64-min (+ run (* width 2)) len)]
-              [left : i64 run]
-              [right : i64 mid]
-              (for [out (iterator.range run end)]
-                (if (or
-                  (>= right end)
-                  (and
-                    (< left mid)
-                    (not
-                      (compiler-semantic-module-event-before?
-                        (array-ref items (+ offset right))
-                        (array-ref items (+ offset left))))))
-                  (begin
-                    (set!
-                      (array-ref scratch out)
-                      (array-ref items (+ offset left)))
-                    (+= left 1))
-                  (begin
-                    (set!
-                      (array-ref scratch out)
-                      (array-ref items (+ offset right)))
-                    (+= right 1))))
-              (set! run end)))
-          (for [copy-index (iterator.range 0 len)]
-            (set!
-              (array-ref items (+ offset copy-index))
-              (array-ref scratch copy-index)))
-          (set! width (* width 2)))))))
+  (set! info.module-event-offset offset)
+  (set! info.module-event-len len))
 
-(define (compiler-semantic-bucket-scope-events!
-  [paths : (__tl_dyn-array CompilerSemanticSourcePathInfo)]
+(define (set-scope-segment!
+  [info : (&mut CompilerSemanticSourcePathInfo)]
+  [offset : i64]
+  [len : i64])
+  (:cold) : unit
+  (set! info.scope-event-offset offset)
+  (set! info.scope-event-len len))
+
+(defmacro (compiler-semantic-bucket-events!
+  [item-type : type]
+  [paths : Expr]
+  [path-len : Expr]
+  [raw : Expr]
+  [raw-len : Expr]
+  [out : Expr]
+  [set-segment! : Expr]
+  [before? : Expr]) : Expr
+  `(let
+    [counts : (__tl_dyn-array i64) (__tl_make-array i64 ,path-len)]
+    [cursors : (__tl_dyn-array i64) (__tl_make-array i64 ,path-len)]
+    [offset : i64 0]
+    (for [index (iterator.range 0 ,raw-len)]
+      (+= (array-ref counts (array-ref ,raw index).path-index) 1))
+    (for [index (iterator.range 0 ,path-len)]
+      (let
+        [count : i64 (array-ref counts index)]
+        (set! (array-ref cursors index) offset)
+        (+= offset count)))
+    (for [index (iterator.range 0 ,raw-len)]
+      (let
+        [event : ,item-type (array-ref ,raw index)]
+        [cursor : i64 (array-ref cursors event.path-index)]
+        (set! (array-ref ,out cursor) event)
+        (+= (array-ref cursors event.path-index) 1)))
+    (for [index (iterator.range 0 ,path-len)]
+      (let
+        [count : i64 (array-ref counts index)]
+        [start : i64 (- (array-ref cursors index) count)]
+        (,set-segment! (&mut (array-ref ,paths index)) start count)
+        (compiler-semantic-sort-segment! ,item-type ,out start count ,before?)))))
+
+(define (bucket-scope-events!
+  [paths : (&mut paths (__tl_dyn-array CompilerSemanticSourcePathInfo))]
   [path-len : i64]
-  [raw : (__tl_dyn-array CompilerSemanticScopeEvent)]
+  [raw : (& raw (__tl_dyn-array CompilerSemanticScopeEvent))]
   [raw-len : i64]
   [out : (&mut out (__tl_dyn-array CompilerSemanticScopeEvent))])
   (:cold) : unit
-  (let
-    [counts : (__tl_dyn-array i64) (__tl_make-array i64 path-len)]
-    [cursors : (__tl_dyn-array i64) (__tl_make-array i64 path-len)]
-    (for [index (iterator.range 0 raw-len)]
-      (let
-        [event : CompilerSemanticScopeEvent (array-ref raw index)]
-        (set!
-          (array-ref counts event.path-index)
-          (+
-            (owned_view.compiler-owned-array-element-shared-view
-              counts
-              event.path-index)
-            1))))
-    (let
-      [offset : i64 0]
-      (for [path-index (iterator.range 0 path-len)]
-        (let
-          [info : CompilerSemanticSourcePathInfo
-            (owned_view.compiler-owned-array-element-shared-view
-              paths
-              path-index)]
-          [count : i64
-            (owned_view.compiler-owned-array-element-shared-view
-              counts
-              path-index)]
-          (set! info.scope-event-offset offset)
-          (set! info.scope-event-len count)
-          (set! (array-ref paths path-index) info)
-          (+= offset count))))
-    (for [index (iterator.range 0 raw-len)]
-      (let
-        [event : CompilerSemanticScopeEvent (array-ref raw index)]
-        [info : CompilerSemanticSourcePathInfo
-          (owned_view.compiler-owned-array-element-shared-view
-            paths
-            event.path-index)]
-        [cursor : i64
-          (owned_view.compiler-owned-array-element-shared-view
-            cursors
-            event.path-index)]
-        (set! (array-ref out (+ info.scope-event-offset cursor)) event)
-        (set! (array-ref cursors event.path-index) (+ cursor 1))))
-    (for [path-index (iterator.range 0 path-len)]
-      (let
-        [info : CompilerSemanticSourcePathInfo
-          (owned_view.compiler-owned-array-element-shared-view paths path-index)]
-        (compiler-semantic-scope-events-sort-segment!
-          out
-          info.scope-event-offset
-          info.scope-event-len)))))
+  (compiler-semantic-bucket-events!
+    CompilerSemanticScopeEvent
+    paths
+    path-len
+    raw
+    raw-len
+    out
+    set-scope-segment!
+    scope-event-before?))
 
-(define (compiler-semantic-bucket-module-events!
-  [paths : (__tl_dyn-array CompilerSemanticSourcePathInfo)]
+(define (bucket-module-events!
+  [paths : (&mut paths (__tl_dyn-array CompilerSemanticSourcePathInfo))]
   [path-len : i64]
-  [raw : (__tl_dyn-array CompilerSemanticModuleEvent)]
+  [raw : (& raw (__tl_dyn-array CompilerSemanticModuleEvent))]
   [raw-len : i64]
   [out : (&mut out (__tl_dyn-array CompilerSemanticModuleEvent))])
   (:cold) : unit
-  (let
-    [counts : (__tl_dyn-array i64) (__tl_make-array i64 path-len)]
-    [cursors : (__tl_dyn-array i64) (__tl_make-array i64 path-len)]
-    (for [index (iterator.range 0 raw-len)]
-      (let
-        [event : CompilerSemanticModuleEvent (array-ref raw index)]
-        (set!
-          (array-ref counts event.path-index)
-          (+
-            (owned_view.compiler-owned-array-element-shared-view
-              counts
-              event.path-index)
-            1))))
-    (let
-      [offset : i64 0]
-      (for [path-index (iterator.range 0 path-len)]
-        (let
-          [info : CompilerSemanticSourcePathInfo
-            (owned_view.compiler-owned-array-element-shared-view
-              paths
-              path-index)]
-          [count : i64
-            (owned_view.compiler-owned-array-element-shared-view
-              counts
-              path-index)]
-          (set! info.module-event-offset offset)
-          (set! info.module-event-len count)
-          (set! (array-ref paths path-index) info)
-          (+= offset count))))
-    (for [index (iterator.range 0 raw-len)]
-      (let
-        [event : CompilerSemanticModuleEvent (array-ref raw index)]
-        [info : CompilerSemanticSourcePathInfo
-          (owned_view.compiler-owned-array-element-shared-view
-            paths
-            event.path-index)]
-        [cursor : i64
-          (owned_view.compiler-owned-array-element-shared-view
-            cursors
-            event.path-index)]
-        (set! (array-ref out (+ info.module-event-offset cursor)) event)
-        (set! (array-ref cursors event.path-index) (+ cursor 1))))
-    (for [path-index (iterator.range 0 path-len)]
-      (let
-        [info : CompilerSemanticSourcePathInfo
-          (owned_view.compiler-owned-array-element-shared-view paths path-index)]
-        (compiler-semantic-module-events-sort-segment!
-          out
-          info.module-event-offset
-          info.module-event-len)))))
+  (compiler-semantic-bucket-events!
+    CompilerSemanticModuleEvent
+    paths
+    path-len
+    raw
+    raw-len
+    out
+    set-module-segment!
+    module-event-before?))
 
-(define (compiler-semantic-map-key-name-for-module
-  [key-id : i64]
-  [module-id : i64])
+(define (map-key-name-for-module [key-id : i64] [module-id : i64])
   (:cold) : i64
   (cond
     [(csym.compiler-composite-triple-key-id? key-id) -1]
@@ -6363,9 +5412,7 @@
     [(csym.compiler-symbol-root-module-id? module-id) key-id]
     [else -1]))
 
-(define (compiler-semantic-map-kind-supported?
-  [namespace-tag : i64]
-  [kind : i64])
+(define (map-kind-supported? [namespace-tag : i64] [kind : i64])
   (:cold) : bool
   (cond
     [(= namespace-tag (compiler-semantic-binding-namespace-value-mask))
@@ -6381,7 +5428,7 @@
         (= kind (csym.compiler-symbol-kind-defstruct)))]
     [else (= kind (csym.compiler-symbol-kind-defmacro))]))
 
-(define (compiler-semantic-map-has-module-macro?
+(define (map-has-module-macro?
   [map : (& map csym.CompilerSymbolMap)]
   [module-id : i64])
   (:cold) : bool
@@ -6391,50 +5438,33 @@
       (when
         (and
           (> stored-key 0)
-          (>=
-            (compiler-semantic-map-key-name-for-module
-              (- stored-key 1)
-              module-id)
-            0)
+          (>= (map-key-name-for-module (- stored-key 1) module-id) 0)
           (=
             (csym.compiler-symbol-handle-kind (array-ref map.values slot))
             (csym.compiler-symbol-kind-defmacro)))
         (return true))))
   false)
 
-(define (compiler-semantic-top-candidate-before?
+(define (top-candidate-before?
   [left : CompilerSemanticTopCandidateRef]
   [right : CompilerSemanticTopCandidateRef]
-  [labels : (__tl_dyn-array String)]
-  [records : (__tl_dyn-array CompilerSemanticRecord)])
+  [labels : (& labels (__tl_dyn-array String))]
+  [records : (& records (__tl_dyn-array CompilerSemanticRecord))])
   (:cold) : bool
   (let
-    [left-label : String
-      (owned_view.compiler-owned-array-element-shared-view
-        labels
-        left.label-index)]
-    [right-label : String
-      (owned_view.compiler-owned-array-element-shared-view
-        labels
-        right.label-index)]
+    [left-label : (& labels str) (& (array-ref labels left.label-index))]
+    [right-label : (& labels str) (& (array-ref labels right.label-index))]
     (cond
       [(< left.namespace-tag right.namespace-tag) true]
       [(> left.namespace-tag right.namespace-tag) false]
-      [(sort.string-less?
-          (owned_view.compiler-owned-shared-view left-label)
-          (owned_view.compiler-owned-shared-view right-label))
-        true]
-      [(sort.string-less? right-label left-label) false]
+      [(sort.string-less-borrowed? left-label right-label) true]
+      [(sort.string-less-borrowed? right-label left-label) false]
       [else
         (let
           [left-symbol : CompilerSemanticSymbolId
-            (owned_view.compiler-owned-array-element-shared-view
-              records
-              left.record-index).symbol]
+            (array-ref records left.record-index).symbol]
           [right-symbol : CompilerSemanticSymbolId
-            (owned_view.compiler-owned-array-element-shared-view
-              records
-              right.record-index).symbol]
+            (array-ref records right.record-index).symbol]
           (cond
             [(<
                 left-symbol.declaration-ordinal
@@ -6446,57 +5476,7 @@
               false]
             [else (< left.record-index right.record-index)]))])))
 
-(define (compiler-semantic-top-candidates-sort-segment!
-  [items : (&mut items (__tl_dyn-array CompilerSemanticTopCandidateRef))]
-  [labels : (__tl_dyn-array String)]
-  [records : (__tl_dyn-array CompilerSemanticRecord)]
-  [offset : i64]
-  [len : i64])
-  (:cold) : unit
-  (if (< len 2)
-    unit
-    (let
-      [scratch : (__tl_dyn-array CompilerSemanticTopCandidateRef)
-        (__tl_make-array CompilerSemanticTopCandidateRef len)]
-      [width : i64 1]
-      (while (< width len)
-        (let
-          [run : i64 0]
-          (while (< run len)
-            (let
-              [mid : i64 (compiler-semantic-i64-min (+ run width) len)]
-              [end : i64 (compiler-semantic-i64-min (+ run (* width 2)) len)]
-              [left : i64 run]
-              [right : i64 mid]
-              (for [out (iterator.range run end)]
-                (if (or
-                  (>= right end)
-                  (and
-                    (< left mid)
-                    (not
-                      (compiler-semantic-top-candidate-before?
-                        (array-ref items (+ offset right))
-                        (array-ref items (+ offset left))
-                        (owned_view.compiler-owned-shared-view labels)
-                        (owned_view.compiler-owned-shared-view records)))))
-                  (begin
-                    (set!
-                      (array-ref scratch out)
-                      (array-ref items (+ offset left)))
-                    (+= left 1))
-                  (begin
-                    (set!
-                      (array-ref scratch out)
-                      (array-ref items (+ offset right)))
-                    (+= right 1))))
-              (set! run end)))
-          (for [copy-index (iterator.range 0 len)]
-            (set!
-              (array-ref items (+ offset copy-index))
-              (array-ref scratch copy-index)))
-          (set! width (* width 2)))))))
-
-(define (compiler-semantic-top-candidate-count-increment!
+(define (top-candidate-count-increment!
   [counts : (&mut counts (__tl_dyn-array i64))]
   [module-index : i64])
   (:cold) : unit
@@ -6506,7 +5486,7 @@
       (io.panic "semantic index: top candidate count overflow")
       (set! (array-ref counts module-index) (+ count 1)))))
 
-(define (compiler-semantic-top-candidate-fill-index
+(define (top-candidate-fill-index
   [modules : (& modules (__tl_dyn-array CompilerSemanticModuleInfo))]
   [module-index : i64]
   [cursors : (& cursors (__tl_dyn-array i64))]
@@ -6526,7 +5506,39 @@
       (io.panic "semantic index: top candidate count/fill mismatch")
       out-index)))
 
-(define (compiler-semantic-top-map-walk!
+(define (add-top-candidate!
+  [modules : (& (__tl_dyn-array CompilerSemanticModuleInfo))]
+  [counts-or-cursors : (&mut (__tl_dyn-array i64))]
+  [out : (&mut (__tl_dyn-array CompilerSemanticTopCandidateRef))]
+  [labels : (&mut (__tl_dyn-array String))]
+  [count-only : bool]
+  [module-index : i64]
+  [namespace-tag : i64]
+  [name-id : i64]
+  [record-index : i64]
+  [label : (& str)])
+  (:cold) : unit
+  (if count-only
+    (top-candidate-count-increment! counts-or-cursors module-index)
+    (let
+      [index : i64
+        (top-candidate-fill-index
+          modules
+          module-index
+          counts-or-cursors
+          out
+          labels)]
+      (set!
+        (array-ref out index)
+        (CompilerSemanticTopCandidateRef
+          namespace-tag
+          name-id
+          index
+          record-index))
+      (set! (array-ref labels index) (string.copy label))
+      (set! (array-ref counts-or-cursors module-index) (+ index 1)))))
+
+(define (top-map-walk!
   [session : cis.InternStructuralSessionHandle]
   [symbols : (& symbols csym.CompilerSymbols)]
   [map : (& map csym.CompilerSymbolMap)]
@@ -6575,39 +5587,28 @@
                 module-id))]
           (if (and
             (>= module-index 0)
-            (compiler-semantic-map-kind-supported? namespace-tag kind)
+            (map-kind-supported? namespace-tag kind)
             (>= decl-index 0)
             (< decl-index (array-length decl-record-indices))
             (> (array-ref decl-record-indices decl-index) 0))
-            (if count-only
-              (compiler-semantic-top-candidate-count-increment!
-                counts-or-cursors
-                module-index)
-              (let
-                [out-index : i64
-                  (compiler-semantic-top-candidate-fill-index
-                    modules
-                    module-index
-                    counts-or-cursors
-                    out
-                    labels)]
-                [label : String
-                  (tc.tc-env-key-name-text-for-session session name-id)]
-                (set!
-                  (array-ref out out-index)
-                  (CompilerSemanticTopCandidateRef
-                    namespace-tag
-                    name-id
-                    out-index
-                    (- (array-ref decl-record-indices decl-index) 1)))
-                (set! (array-ref labels out-index) (string.copy (& label)))
-                (set!
-                  (array-ref counts-or-cursors module-index)
-                  (+ out-index 1))))
+            (add-top-candidate!
+              modules
+              counts-or-cursors
+              out
+              labels
+              count-only
+              module-index
+              namespace-tag
+              name-id
+              (- (array-ref decl-record-indices decl-index) 1)
+              (&
+                (if count-only
+                  ""
+                  (tc.tc-env-key-name-text-for-session session name-id))))
             unit))
         unit))))
 
-(define (compiler-semantic-module-shadows-core-macro?
+(define (module-shadows-core-macro?
   [symbols : (& symbols csym.CompilerSymbols)]
   [macros : (& macros csym.CompilerSymbolMap)]
   [module-id : i64]
@@ -6628,7 +5629,7 @@
             (csym.compiler-symbol-root-module-id)))
         true))))
 
-(define (compiler-semantic-core-macro-walk!
+(define (core-macro-walk!
   [session : cis.InternStructuralSessionHandle]
   [symbols : (& symbols csym.CompilerSymbols)]
   [macros : (& macros csym.CompilerSymbolMap)]
@@ -6647,8 +5648,7 @@
       (if (> stored-key 0)
         (let
           [key-id : i64 (- stored-key 1)]
-          [name-id : i64
-            (compiler-semantic-map-key-name-for-module key-id core-module-id)]
+          [name-id : i64 (map-key-name-for-module key-id core-module-id)]
           [handle : i64 (array-ref macros.values slot)]
           [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
           (if (and
@@ -6665,233 +5665,196 @@
               (for [module-index (iterator.range 0 module-len)]
                 (let
                   [module-id : i64 (array-ref modules module-index).module-id]
-                  (if (compiler-semantic-module-shadows-core-macro?
+                  (if (module-shadows-core-macro?
                     symbols
                     macros
                     module-id
                     name-id)
                     unit
-                    (if count-only
-                      (compiler-semantic-top-candidate-count-increment!
-                        counts-or-cursors
-                        module-index)
-                      (let
-                        [out-index : i64
-                          (compiler-semantic-top-candidate-fill-index
-                            modules
-                            module-index
-                            counts-or-cursors
-                            out
-                            labels)]
-                        (set!
-                          (array-ref out out-index)
-                          (CompilerSemanticTopCandidateRef
-                            (compiler-semantic-binding-namespace-macro-mask)
-                            name-id
-                            out-index
-                            (- (array-ref decl-record-indices decl-index) 1)))
-                        (set!
-                          (array-ref labels out-index)
-                          (string.copy (& label)))
-                        (set!
-                          (array-ref counts-or-cursors module-index)
-                          (+ out-index 1))))))))
+                    (add-top-candidate!
+                      modules
+                      counts-or-cursors
+                      out
+                      labels
+                      count-only
+                      module-index
+                      4
+                      name-id
+                      (- (array-ref decl-record-indices decl-index) 1)
+                      label)))))
             unit))
         unit))))
 
-;; Counting and filling deliberately share the two walkers and their visibility
-;; predicates. Install exact per-module segments first, then allocate once; the
-;; fill pass treats any map drift or predicate mismatch as an internal error.
-(define (compiler-semantic-count-top-candidates!
+(define (walk-top-candidates!
   [ctx : tc.TcContext]
-  [modules : (&mut modules (__tl_dyn-array CompilerSemanticModuleInfo))]
+  [modules : (& (__tl_dyn-array CompilerSemanticModuleInfo))]
   [module-len : i64]
-  [decl-record-indices : (& decl-record-indices (__tl_dyn-array i64))])
-  (:cold) : i64
-  (match (tc.tc-context-symbols ctx)
-    [(CompilerSymbols values types macros _ _ _)
-      (let
-        [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
-        [core-module-id : i64
-          (if (compiler-semantic-map-has-module-macro?
-            macros
-            cbi.compiler-builtin-id-core-macros-module)
-            cbi.compiler-builtin-id-core-macros-module
-            cbi.compiler-builtin-id-core-macros-legacy-module)]
-        [counts : (__tl_dyn-array i64) (__tl_make-array i64 module-len)]
-        [unused-candidates : (__tl_dyn-array CompilerSemanticTopCandidateRef)
-          (__tl_make-array CompilerSemanticTopCandidateRef 0)]
-        [unused-labels : (__tl_dyn-array String) (__tl_make-array String 0)]
-        [cursor : i64 0]
-        (compiler-semantic-top-map-walk!
-          (tc.tc-context-structural-session ctx)
-          symbols
-          values
-          1
-          modules
-          module-len
-          decl-record-indices
-          (&mut counts)
-          (&mut unused-candidates)
-          (&mut unused-labels)
-          true)
-        (compiler-semantic-top-map-walk!
-          (tc.tc-context-structural-session ctx)
-          symbols
-          types
-          2
-          modules
-          module-len
-          decl-record-indices
-          (&mut counts)
-          (&mut unused-candidates)
-          (&mut unused-labels)
-          true)
-        (compiler-semantic-top-map-walk!
-          (tc.tc-context-structural-session ctx)
-          symbols
-          macros
-          4
-          modules
-          module-len
-          decl-record-indices
-          (&mut counts)
-          (&mut unused-candidates)
-          (&mut unused-labels)
-          true)
-        (compiler-semantic-core-macro-walk!
-          (tc.tc-context-structural-session ctx)
-          symbols
-          macros
-          core-module-id
-          modules
-          module-len
-          decl-record-indices
-          (&mut counts)
-          (&mut unused-candidates)
-          (&mut unused-labels)
-          true)
-        (for [module-index (iterator.range 0 module-len)]
-          (let
-            [count : i64 (array-ref counts module-index)]
-            (if (> count (- 9223372036854775807 cursor))
-              (io.panic "semantic index: top candidate total overflow")
-              unit)
-            (set! (array-ref modules module-index).candidate-offset cursor)
-            (set! (array-ref modules module-index).candidate-len count)
-            (+= cursor count)))
-        cursor)]))
-
-(define (compiler-semantic-fill-top-candidates!
-  [ctx : tc.TcContext]
-  [modules : (& modules (__tl_dyn-array CompilerSemanticModuleInfo))]
-  [module-len : i64]
-  [decl-record-indices : (__tl_dyn-array i64)]
-  [records : (__tl_dyn-array CompilerSemanticRecord)]
-  [out : (&mut out (__tl_dyn-array CompilerSemanticTopCandidateRef))]
-  [labels : (__tl_dyn-array String)])
+  [decl-record-indices : (& (__tl_dyn-array i64))]
+  [cursors : (&mut (__tl_dyn-array i64))]
+  [out : (&mut (__tl_dyn-array CompilerSemanticTopCandidateRef))]
+  [labels : (&mut (__tl_dyn-array String))]
+  [count-only : bool])
   (:cold) : unit
   (match (tc.tc-context-symbols ctx)
     [(CompilerSymbols values types macros _ _ _)
       (let
         [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
+        [session : cis.InternStructuralSessionHandle
+          (tc.tc-context-structural-session ctx)]
         [core-module-id : i64
-          (if (compiler-semantic-map-has-module-macro?
+          (if (map-has-module-macro?
             macros
             cbi.compiler-builtin-id-core-macros-module)
             cbi.compiler-builtin-id-core-macros-module
             cbi.compiler-builtin-id-core-macros-legacy-module)]
-        [cursors : (__tl_dyn-array i64) (__tl_make-array i64 module-len)]
-        [expected-offset : i64 0]
-        (if (!= (array-length out) (array-length labels))
-          (io.panic "semantic index: top candidate storage length mismatch")
-          unit)
-        (for [module-index (iterator.range 0 module-len)]
-          (let
-            [info : (& modules CompilerSemanticModuleInfo)
-              (& (array-ref modules module-index))]
-            (if (or
-              (< info.candidate-len 0)
-              (!= info.candidate-offset expected-offset)
-              (> info.candidate-len (- 9223372036854775807 expected-offset)))
-              (io.panic "semantic index: invalid top candidate segment")
-              unit)
-            (set! (array-ref cursors module-index) info.candidate-offset)
-            (+= expected-offset info.candidate-len)))
-        (if (!= expected-offset (array-length out))
-          (io.panic "semantic index: top candidate storage is not exact-sized")
-          unit)
-        (compiler-semantic-top-map-walk!
-          (tc.tc-context-structural-session ctx)
+        (top-map-walk!
+          session
           symbols
           values
           1
           modules
           module-len
           decl-record-indices
-          (&mut cursors)
+          cursors
           out
-          (&mut labels)
-          false)
-        (compiler-semantic-top-map-walk!
-          (tc.tc-context-structural-session ctx)
+          labels
+          count-only)
+        (top-map-walk!
+          session
           symbols
           types
           2
           modules
           module-len
           decl-record-indices
-          (&mut cursors)
+          cursors
           out
-          (&mut labels)
-          false)
-        (compiler-semantic-top-map-walk!
-          (tc.tc-context-structural-session ctx)
+          labels
+          count-only)
+        (top-map-walk!
+          session
           symbols
           macros
           4
           modules
           module-len
           decl-record-indices
-          (&mut cursors)
+          cursors
           out
-          (&mut labels)
-          false)
-        (compiler-semantic-core-macro-walk!
-          (tc.tc-context-structural-session ctx)
+          labels
+          count-only)
+        (core-macro-walk!
+          session
           symbols
           macros
           core-module-id
           modules
           module-len
           decl-record-indices
-          (&mut cursors)
+          cursors
           out
-          (&mut labels)
-          false)
-        (for [module-index (iterator.range 0 module-len)]
-          (let
-            [info : (& modules CompilerSemanticModuleInfo)
-              (& (array-ref modules module-index))]
-            (if (!=
-              (array-ref cursors module-index)
-              (+ info.candidate-offset info.candidate-len))
-              (io.panic "semantic index: top candidate count/fill mismatch")
-              unit)
-            (compiler-semantic-top-candidates-sort-segment!
-              out
-              (owned_view.compiler-owned-shared-view labels)
-              (owned_view.compiler-owned-shared-view records)
-              info.candidate-offset
-              info.candidate-len)))
-        unit)]))
+          labels
+          count-only))]))
 
-(define (compiler-semantic-index-build-owned
+;; Counting and filling deliberately share the two walkers and their visibility
+;; predicates. Install exact per-module segments first, then allocate once; the
+;; fill pass treats any map drift or predicate mismatch as an internal error.
+(define (count-top-candidates!
+  [ctx : tc.TcContext]
+  [modules : (&mut modules (__tl_dyn-array CompilerSemanticModuleInfo))]
+  [module-len : i64]
+  [decl-record-indices : (& decl-record-indices (__tl_dyn-array i64))])
+  (:cold) : i64
+  (let
+    [counts : (__tl_dyn-array i64) (__tl_make-array i64 module-len)]
+    [unused-candidates : (__tl_dyn-array CompilerSemanticTopCandidateRef)
+      (__tl_make-array CompilerSemanticTopCandidateRef 0)]
+    [unused-labels : (__tl_dyn-array String) (__tl_make-array String 0)]
+    [cursor : i64 0]
+    (walk-top-candidates!
+      ctx
+      modules
+      module-len
+      decl-record-indices
+      (&mut counts)
+      (&mut unused-candidates)
+      (&mut unused-labels)
+      true)
+    (for [module-index (iterator.range 0 module-len)]
+      (let
+        [count : i64 (array-ref counts module-index)]
+        (if (> count (- 9223372036854775807 cursor))
+          (io.panic "semantic index: top candidate total overflow")
+          unit)
+        (set! (array-ref modules module-index).candidate-offset cursor)
+        (set! (array-ref modules module-index).candidate-len count)
+        (+= cursor count)))
+    cursor))
+
+(define (fill-top-candidates!
+  [ctx : tc.TcContext]
+  [modules : (& modules (__tl_dyn-array CompilerSemanticModuleInfo))]
+  [module-len : i64]
+  [decl-record-indices : (& (__tl_dyn-array i64))]
+  [records : (& records (__tl_dyn-array CompilerSemanticRecord))]
+  [out : (&mut out (__tl_dyn-array CompilerSemanticTopCandidateRef))]
+  [labels : (&mut labels (__tl_dyn-array String))])
+  (:cold) : unit
+  (let
+    [cursors : (__tl_dyn-array i64) (__tl_make-array i64 module-len)]
+    [expected-offset : i64 0]
+    (if (!= (array-length out) (array-length labels))
+      (io.panic "semantic index: top candidate storage length mismatch")
+      unit)
+    (for [module-index (iterator.range 0 module-len)]
+      (let
+        [info : (& modules CompilerSemanticModuleInfo)
+          (& (array-ref modules module-index))]
+        (if (or
+          (< info.candidate-len 0)
+          (!= info.candidate-offset expected-offset)
+          (> info.candidate-len (- 9223372036854775807 expected-offset)))
+          (io.panic "semantic index: invalid top candidate segment")
+          unit)
+        (set! (array-ref cursors module-index) info.candidate-offset)
+        (+= expected-offset info.candidate-len)))
+    (if (!= expected-offset (array-length out))
+      (io.panic "semantic index: top candidate storage is not exact-sized")
+      unit)
+    (walk-top-candidates!
+      ctx
+      modules
+      module-len
+      decl-record-indices
+      (&mut cursors)
+      out
+      labels
+      false)
+    (for [module-index (iterator.range 0 module-len)]
+      (let
+        [info : (& modules CompilerSemanticModuleInfo)
+          (& (array-ref modules module-index))]
+        (if (!=
+          (array-ref cursors module-index)
+          (+ info.candidate-offset info.candidate-len))
+          (io.panic "semantic index: top candidate count/fill mismatch")
+          unit)
+        (compiler-semantic-sort-segment!
+          CompilerSemanticTopCandidateRef
+          out
+          info.candidate-offset
+          info.candidate-len
+          top-candidate-before?
+          labels
+          records)))
+    unit))
+
+(define (index-build-owned
   [ctx : tc.TcContext]
   [env : tc.TcTypeEnv]
   [paths : ast.AstDeclPathList]
-  [entry-path : String]
-  [entry-source : String]
+  [entry-path : (& entry-path str)]
+  [entry-source : (& entry-source str)]
   [complete : bool])
   (:cold) : CompilerSemanticSourceIndex
   (let
@@ -6911,15 +5874,9 @@
           (csym.compiler-symbols-decl-count (tc.tc-context-symbols (& ctx)))]
         [path-capacity : i64 (+ decl-count 4)]
         [module-capacity : i64 (+ decl-count 4)]
-        [paths-out : (__tl_dyn-array CompilerSemanticSourcePathInfo)
-          (__tl_make-array CompilerSemanticSourcePathInfo path-capacity)]
-        [modules-out : (__tl_dyn-array CompilerSemanticModuleInfo)
-          (__tl_make-array CompilerSemanticModuleInfo module-capacity)]
-        [module-events-out : (__tl_dyn-array CompilerSemanticModuleEvent)
-          (__tl_make-array CompilerSemanticModuleEvent (+ (* decl-count 2) 8))]
         [decl-record-indices : (__tl_dyn-array i64)
           (__tl_make-array i64 symbol-count)]
-        [walk-state : CompilerSemanticWalkState
+        [state : CompilerSemanticWalkState
           (CompilerSemanticWalkState
             ctx
             env
@@ -6933,38 +5890,30 @@
             true
             false
             EditableSource
-            (box
-              (compiler-semantic-record-vec-new
-                (* (ast.ast-decl-list-len (& decls)) 2)))
-            (box
-              (compiler-semantic-binding-vec-new
-                (* (ast.ast-decl-list-len (& decls)) 2)))
-            ;; Recovery walks already omit locals whose checked facts are
-            ;; unavailable. Retain the remaining proven visibility graph so
-            ;; immutable tooling can serve the current partial snapshot.
-            true
+            (compiler-semantic-record-vec-new
+              (* (ast.ast-decl-list-len (& decls)) 2))
+            (binding-vec-new (* (ast.ast-decl-list-len (& decls)) 2))
             -1
             -1
-            (box
-              (CompilerSemanticVisibilityBuildStorage
-                (owned_view.compiler-owned-shared-view paths-out)
-                (box 0)
-                (owned_view.compiler-owned-shared-view modules-out)
-                (box 0)
-                (owned_view.compiler-owned-shared-view module-events-out)
-                (box 0)
-                (box
-                  (compiler-semantic-scope-event-vec-new (+ (* decl-count 2) 8)))
-                (box 0)))
+            (CompilerSemanticVisibilityBuildStorage
+              (__tl_make-array CompilerSemanticSourcePathInfo path-capacity)
+              0
+              (__tl_make-array CompilerSemanticModuleInfo module-capacity)
+              0
+              (__tl_make-array
+                CompilerSemanticModuleEvent
+                (+ (* decl-count 2) 8))
+              0
+              (scope-event-vec-new (+ (* decl-count 2) 8))
+              0)
             (__tl_make-array
               i64
               (ast.ast-node-pool-context-expr-len (tc.tc-context-pools ctx)))
-            (box 0)
-            (box false)
+            0
+            false
             None
             (__tl_make-array i64 13))]
         [cached-path : String ""]
-        [cached-source : String ""]
         [cached-embedded? : bool false]
         [cached-omissions : ces.CompilerEmbeddedStdlibTestRanges (Unscannable)]
         [form-search-start : i64 0]
@@ -6976,7 +5925,7 @@
               (ast.ast-decl-path-list-get
                 (& paths)
                 index
-                (owned_view.compiler-owned-shared-view entry-path))]
+                (string.copy entry-path))]
             [module-id : i64
               (ast.ast-decl-path-list-owner-id
                 (& paths)
@@ -6996,20 +5945,18 @@
               (match (ast.ast-decl-generated-meta decl)
                 [(No) false]
                 [(Some _ _ _ _) true])]
-            [provenance : CompilerSemanticProvenance
-              (compiler-semantic-decl-provenance
-                (owned_view.compiler-owned-shared-view decl))]
+            [provenance : CompilerSemanticProvenance (decl-provenance decl)]
             [path-changed : bool (not (string.eq path cached-path))]
             [module-changed : bool
-              (or path-changed (!= module-id walk-state.module-id))]
+              (or path-changed (!= module-id state.module-id))]
             (when
               path-changed
               (set! cached-path (string.copy (& path)))
               (set! form-search-start 0)
               (set! cached-embedded? false)
               (set!
-                cached-source
-                (match (compiler-semantic-source-for-path
+                state.source
+                (match (source-for-path
                   (& path)
                   (& entry-path)
                   (& entry-source))
@@ -7022,308 +5969,242 @@
                 cached-omissions
                 (if cached-embedded?
                   (ces.compiler-embedded-stdlib-inline-test-ranges
-                    (& cached-source))
+                    (& state.source))
                   (Unscannable)))
-              (set! walk-state.path (string.copy (& path)))
-              (set! walk-state.source (string.copy (& cached-source)))
+              (set! state.path (string.copy (& path)))
               (set!
-                walk-state.line-starts
-                (source_text.source-text-line-starts (& cached-source))))
-            (set! walk-state.ctx decl-ctx)
+                state.line-starts
+                (source_text.source-text-line-starts (& state.source))))
+            (set! state.ctx decl-ctx)
             (tc.tc-context-set-provenance-id!
               decl-ctx
               (ast.ast-decl-path-list-provenance-id (& paths) index -1))
-            (set! walk-state.top-env env)
-            (set! walk-state.form-start -1)
-            (set! walk-state.module-id module-id)
+            (set! state.top-env env)
+            (set! state.form-start -1)
+            (set! state.module-id module-id)
             (if module-changed
               (set!
-                walk-state.module-index
-                (compiler-semantic-module-index-ensure! walk-state module-id))
+                state.module-index
+                (module-index-ensure! (&mut state) module-id))
               unit)
             (if path-changed
               (set!
-                walk-state.path-index
-                (compiler-semantic-path-index-ensure!
-                  walk-state
+                state.path-index
+                (path-index-ensure!
+                  (&mut state)
                   path
-                  (string.string-length cached-source)
-                  walk-state.module-index))
+                  (string.string-length state.source)
+                  state.module-index))
               unit)
-            (set! walk-state.declaration-ordinal index)
-            (set! walk-state.checked-declaration-ordinal (+ decls.offset index))
+            (set! state.declaration-ordinal index)
+            (set! state.checked-declaration-ordinal (+ decls.offset index))
             (set!
-              walk-state.declaration-retains-let-facts
-              (compiler-semantic-decl-retains-checked-let-facts?
-                (owned_view.compiler-owned-shared-view path)
-                (owned_view.compiler-owned-shared-view decl)))
-            (set! walk-state.generated generated)
+              state.declaration-retains-let-facts
+              (decl-retains-checked-let-facts? decl))
+            (set! state.generated generated)
+            (set! state.provenance (provenance-copy provenance))
+            (set! state.next-local-ordinal 0)
             (set!
-              walk-state.provenance
-              (owned_view.compiler-owned-shared-view provenance))
-            (set! (deref walk-state.next-local-ordinal) 0)
-            (set!
-              walk-state.semantic-origin-run
+              state.semantic-origin-run
               (parse_core.compiler-parse-semantic-origin-run-in-state
                 (tc.tc-job-state-parser-control decl-ctx.job-state)
                 (& decls)
                 index))
-            (compiler-semantic-origin-cursors-reset! walk-state)
-            ;; Imports and module markers have no semantic definition row,
-            ;; but their checked path owner still changes the module that
-            ;; a cursor at that form observes.
-            (match (compiler-semantic-decl-symbol
-              (owned_view.compiler-owned-shared-view decl))
-              [(Some _ _) unit]
-              [(None)
-                (match (compiler-semantic-decl-origin
-                  (& decls)
-                  index
-                  (owned_view.compiler-owned-shared-view decl))
+            (origin-cursors-reset! (&mut state))
+            (let
+              [maybe-origin : parse_core.CompilerParseMaybeDeclSpan
+                (match (decl-origin (& decls) index decl)
                   [(Some origin)
-                    (let
-                      [origin : ast.AstSourceSpan
-                        (compiler-semantic-canonical-origin
-                          (& cached-omissions)
-                          (& walk-state)
-                          origin)]
-                      [form-start : i64
-                        (if (or generated (string.eq cached-source ""))
-                          -1
-                          (compiler-semantic-top-level-form-start
-                            cached-source
-                            (compiler-semantic-state-source-offset
-                              (& walk-state)
-                              (ast.ast-source-span-start-line origin)
-                              (ast.ast-source-span-start-col origin))
-                            form-search-start))]
-                      (compiler-semantic-module-event-push!
-                        walk-state
-                        walk-state.path-index
-                        form-start
-                        walk-state.module-index)
-                      (if (>= form-start 0)
-                        (set! form-search-start form-start)
-                        unit))]
-                  [(None) unit])])
-            (match (compiler-semantic-decl-symbol
-              (owned_view.compiler-owned-shared-view decl))
-              [(Some name-id kind)
-                (let
-                  [name : String
-                    (tc.tc-env-key-name-text-for-session
-                      (tc.tc-context-structural-session walk-state.ctx)
-                      name-id)]
-                  [maybe-origin : parse_core.CompilerParseMaybeDeclSpan
-                    (match (compiler-semantic-decl-origin
-                      (& decls)
-                      index
-                      (owned_view.compiler-owned-shared-view decl))
-                      [(Some origin)
-                        (Some
-                          (compiler-semantic-canonical-origin
-                            (& cached-omissions)
-                            (& walk-state)
-                            origin))]
-                      [(None) None])]
-                  [semantic-origin : CompilerSemanticMaybeOrigin
-                    (match kind
-                      [(or (Struct) (Enum))
-                        (compiler-semantic-origin-take!
-                          walk-state
-                          TypeDefinition)]
-                      [_ None])]
-                  [form-start : i64
-                    (match maybe-origin
-                      [(Some origin)
-                        (if (or generated (string.eq cached-source ""))
-                          -1
-                          (compiler-semantic-top-level-form-start
-                            cached-source
-                            (compiler-semantic-state-source-offset
-                              (& walk-state)
-                              (ast.ast-source-span-start-line origin)
-                              (ast.ast-source-span-start-col origin))
-                            form-search-start))]
-                      [(None)
-                        (if (and
-                          (not generated)
-                          (not (string.eq cached-source "")))
-                          0
-                          -1)])]
-                  [has-origin : bool
-                    (match semantic-origin
-                      [(Some _) true]
-                      [(None)
-                        (match maybe-origin
-                          [(Some _) true]
-                          [(None)
-                            (and
-                              (not generated)
-                              (not (string.eq cached-source "")))])])]
-                  [span : CompilerSemanticSpan
-                    (match semantic-origin
-                      [(Some origin)
-                        (compiler-semantic-exact-span-from-origin
-                          walk-state
-                          (parse_core.CompilerParseSemanticOrigin
-                            origin.kind
-                            origin.written-name
-                            (compiler-semantic-canonical-origin
-                              (& cached-omissions)
-                              (& walk-state)
-                              origin.span)
-                            origin.ordinal))]
-                      [(None)
-                        (match maybe-origin
-                          [(Some origin)
-                            (if (string.eq cached-source "")
-                              (CompilerSemanticSpan
-                                (string.copy (& path))
-                                -1
-                                -1
-                                origin
-                                -1
-                                -1)
-                              (compiler-semantic-definition-span
-                                path
-                                (owned_view.compiler-owned-shared-view
-                                  cached-source)
-                                (& walk-state.line-starts)
-                                name
-                                origin
-                                form-start))]
-                          [(None)
-                            (if (and
-                              (not generated)
-                              (not (string.eq cached-source "")))
-                              (let
-                                [end-position : ast.AstSourceSpan
-                                  (compiler-semantic-source-position
-                                    (& walk-state.line-starts)
-                                    (string.string-length (& cached-source))
-                                    (string.string-length cached-source))]
-                                (compiler-semantic-definition-span
-                                  path
-                                  (owned_view.compiler-owned-shared-view
-                                    cached-source)
-                                  (& walk-state.line-starts)
-                                  name
-                                  (ast.ast-source-span
-                                    1
-                                    1
-                                    (ast.ast-source-span-start-line
-                                      end-position)
-                                    (ast.ast-source-span-start-col end-position))
-                                  form-start))
-                              (CompilerSemanticSpan
-                                (string.copy (& path))
-                                -1
-                                -1
-                                (ast.ast-source-span 1 1 1 1)
-                                -1
-                                -1))])])]
-                  [symbol : CompilerSemanticSymbolId
-                    (compiler-semantic-symbol-for-decl
-                      decl-ctx
-                      module-id
-                      index
-                      name-id
-                      kind)]
-                  [type-text : String
-                    (compiler-semantic-decl-type
-                      decl-ctx
-                      env
-                      (owned_view.compiler-owned-shared-view decl)
-                      kind
-                      name-id
-                      (owned_view.compiler-owned-shared-view name))]
-                  [documentation : String
-                    (if (and
-                      (not generated)
-                      (not (string.eq cached-source ""))
-                      (>= span.start-byte 0))
-                      (compiler-semantic-documentation-above
-                        cached-source
-                        form-start)
-                      "")]
-                  (match semantic-origin
+                    (Some
+                      (canonical-origin (& cached-omissions) (& state) origin))]
+                  [(None) None])]
+              [editable-source : bool
+                (and (not generated) (not (string.eq state.source "")))]
+              [form-start : i64
+                (if editable-source
+                  (match maybe-origin
                     [(Some origin)
-                      (compiler-semantic-record-module-origins-before!
-                        (owned_view.compiler-owned-shared-view walk-state)
-                        origin.ordinal
-                        symbol.module-id)]
-                    [(None) unit])
-                  (set! walk-state.form-start form-start)
-                  (compiler-semantic-module-event-push!
-                    walk-state
-                    walk-state.path-index
-                    form-start
-                    walk-state.module-index)
-                  (if (>= form-start 0)
-                    (set! form-search-start form-start)
-                    unit)
-                  ;; Local identities are anchored to the resolved
-                  ;; declaration handle, not the flattened AST position.
-                  (set! walk-state.module-id symbol.module-id)
-                  (set!
-                    walk-state.declaration-ordinal
-                    symbol.declaration-ordinal)
+                      (top-level-form-start
+                        state.source
+                        (state-source-offset
+                          (& state)
+                          (ast.ast-source-span-start-line origin)
+                          (ast.ast-source-span-start-col origin))
+                        form-search-start)]
+                    [(None) 0])
+                  -1)]
+              (match (decl-symbol decl)
+                [(Some name-id kind)
                   (let
-                    [record-index : i64
-                      (compiler-semantic-record-vec-push-index!
-                        (&mut (__tl-box-place walk-state.records))
-                        (CompilerSemanticRecord
-                          symbol
-                          -1
-                          Definition
-                          None
-                          kind
-                          (string.copy (& name))
-                          (string.copy (& type-text))
-                          (string.copy (& documentation))
-                          symbol.module-id
-                          (owned_view.compiler-owned-shared-view span)
-                          (and
-                            (not generated)
-                            (not cached-embedded?)
-                            has-origin
-                            (>= span.start-byte 0))
-                          provenance))]
-                    (if (and
-                      (>= symbol.declaration-ordinal 0)
-                      (< symbol.declaration-ordinal symbol-count))
-                      (set!
-                        (array-ref
-                          decl-record-indices
-                          symbol.declaration-ordinal)
-                        (+ record-index 1))
-                      unit)))]
-              [(None) unit])
-            (unless
-              cached-embedded?
-              (compiler-semantic-walk-decl!
-                (owned_view.compiler-owned-shared-view walk-state)
-                decl))))
+                    [name : String
+                      (tc.tc-env-key-name-text-for-session
+                        (tc.tc-context-structural-session decl-ctx)
+                        name-id)]
+                    [semantic-origin : CompilerSemanticMaybeOrigin
+                      (match kind
+                        [(or (Struct) (Enum))
+                          (origin-take! (&mut state) TypeDefinition)]
+                        [_ None])]
+                    [has-origin : bool
+                      (or
+                        editable-source
+                        (match semantic-origin
+                          [(None) false]
+                          [(Some _) true])
+                        (match maybe-origin
+                          [(None) false]
+                          [(Some _) true]))]
+                    [span : CompilerSemanticSpan
+                      (match semantic-origin
+                        [(Some origin)
+                          (exact-span-from-origin
+                            (& state)
+                            (parse_core.CompilerParseSemanticOrigin
+                              origin.kind
+                              origin.written-name
+                              (canonical-origin
+                                (& cached-omissions)
+                                (& state)
+                                origin.span)
+                              origin.ordinal))]
+                        [(None)
+                          (let
+                            [source-len : i64
+                              (string.string-length state.source)]
+                            [range : ast.AstSourceSpan
+                              (match maybe-origin
+                                [(Some origin) origin]
+                                [(None)
+                                  (if editable-source
+                                    (let
+                                      [end : ast.AstSourceSpan
+                                        (compiler-semantic-source-position
+                                          (& state.line-starts)
+                                          source-len
+                                          source-len)]
+                                      (ast.ast-source-span
+                                        1
+                                        1
+                                        (ast.ast-source-span-start-line end)
+                                        (ast.ast-source-span-start-col end)))
+                                    (ast.ast-source-span 1 1 1 1))])]
+                            (if (or
+                              (= source-len 0)
+                              (and
+                                generated
+                                (match maybe-origin
+                                  [(None) true]
+                                  [(Some _) false])))
+                              (unlocated-span path range)
+                              (definition-span
+                                path
+                                state.source
+                                (& state.line-starts)
+                                name
+                                range
+                                form-start)))])]
+                    [symbol : CompilerSemanticSymbolId
+                      (symbol-for-decl decl-ctx module-id index name-id kind)]
+                    [type-text : String
+                      (decl-type
+                        decl-ctx
+                        env
+                        (ast.ast-decl-list-get
+                          (& decls)
+                          index
+                          (ast.ast-decl-fallback))
+                        kind
+                        name-id
+                        name)]
+                    [documentation : String
+                      (if (and
+                        (not generated)
+                        (not (string.eq state.source ""))
+                        (>= span.start-byte 0))
+                        (documentation-above state.source form-start)
+                        "")]
+                    (match semantic-origin
+                      [(Some origin)
+                        (record-module-origins-before!
+                          (&mut state)
+                          origin.ordinal
+                          symbol.module-id)]
+                      [(None) unit])
+                    (set! state.form-start form-start)
+                    (module-event-push!
+                      (&mut state)
+                      state.path-index
+                      form-start
+                      state.module-index)
+                    (if (>= form-start 0)
+                      (set! form-search-start form-start)
+                      unit)
+                    ;; Local identities are anchored to the resolved
+                    ;; declaration handle, not the flattened AST position.
+                    (set! state.module-id symbol.module-id)
+                    (set! state.declaration-ordinal symbol.declaration-ordinal)
+                    (let
+                      [record-index : i64
+                        (record-vec-push-index!
+                          (&mut state.records)
+                          (let
+                            [editable : bool
+                              (and
+                                (not generated)
+                                (not cached-embedded?)
+                                has-origin
+                                (>= span.start-byte 0))]
+                            (CompilerSemanticRecord
+                              symbol
+                              -1
+                              Definition
+                              None
+                              kind
+                              (string.copy (& name))
+                              (string.copy (& type-text))
+                              (string.copy (& documentation))
+                              symbol.module-id
+                              span
+                              editable
+                              provenance)))]
+                      (if (and
+                        (>= symbol.declaration-ordinal 0)
+                        (< symbol.declaration-ordinal symbol-count))
+                        (set!
+                          (array-ref
+                            decl-record-indices
+                            symbol.declaration-ordinal)
+                          (+ record-index 1))
+                        unit)))]
+                [(None)
+                  ;; Module markers change visibility even without a definition row.
+                  (match maybe-origin
+                    [(Some _)
+                      (module-event-push!
+                        (&mut state)
+                        state.path-index
+                        form-start
+                        state.module-index)
+                      (when
+                        (>= form-start 0)
+                        (set! form-search-start form-start))]
+                    [(None) unit])]))
+            (unless cached-embedded? (walk-decl! (&mut state) decl))))
         (tc.tc-context-restore-provider!
           ctx
           previous-provider
           previous-provenance)
-        (compiler-semantic-record-macro-call-sites!
-          (owned_view.compiler-owned-shared-view walk-state)
-          entry-path
-          entry-source)
+        (record-macro-call-sites! (&mut state) entry-path entry-source)
         (let
           [visibility-storage : CompilerSemanticVisibilityBuildStorage
-            (owned_view.compiler-owned-box-shared-view
-              walk-state.visibility-storage)]
-          [path-count : i64 (__tl-box-place visibility-storage.path-len)]
-          [module-count : i64 (__tl-box-place visibility-storage.module-len)]
+            state.visibility-storage]
+          [path-count : i64 visibility-storage.path-len]
+          [module-count : i64 visibility-storage.module-len]
           [top-candidate-count : i64
             (if complete
-              (compiler-semantic-count-top-candidates!
+              (count-top-candidates!
                 ctx
-                (&mut modules-out)
+                (&mut visibility-storage.modules)
                 module-count
                 decl-record-indices)
               0)]
@@ -7333,50 +6214,41 @@
               top-candidate-count)]
           [top-labels : (__tl_dyn-array String)
             (__tl_make-array String top-candidate-count)]
-          [raw-scope-events : CompilerSemanticScopeEventVec
-            (owned_view.compiler-owned-box-shared-view
-              visibility-storage.scope-events)]
-          [scope-event-count : i64 raw-scope-events.len]
-          [module-event-count : i64
-            (__tl-box-place visibility-storage.module-event-len)]
+          [scope-event-count : i64 visibility-storage.scope-events.len]
+          [module-event-count : i64 visibility-storage.module-event-len]
           [scope-events : (__tl_dyn-array CompilerSemanticScopeEvent)
             (__tl_make-array CompilerSemanticScopeEvent scope-event-count)]
           [module-events : (__tl_dyn-array CompilerSemanticModuleEvent)
             (__tl_make-array CompilerSemanticModuleEvent module-event-count)]
-          [records : CompilerSemanticRecordVec
-            (owned_view.compiler-owned-box-shared-view walk-state.records)]
-          [record-items : (__tl_dyn-array CompilerSemanticRecord) records.items]
-          [record-count : i64 records.len]
+          [record-count : i64 state.records.len]
+          [record-items : (__tl_dyn-array CompilerSemanticRecord)
+            state.records.items]
           [canonical-build : CompilerSemanticCanonicalBuildResult
-            (compiler-semantic-canonical-build
-              (owned_view.compiler-owned-shared-view record-items)
-              record-count)]
-          [bindings : CompilerSemanticBindingVec
-            (owned_view.compiler-owned-box-shared-view walk-state.bindings)]
+            (canonical-build (&mut record-items) record-count)]
+          [binding-count : i64 state.bindings.len]
           [binding-items : (__tl_dyn-array CompilerSemanticBinding)
-            bindings.items]
-          [binding-count : i64 bindings.len]
-          (compiler-semantic-bucket-scope-events!
-            (owned_view.compiler-owned-shared-view paths-out)
+            state.bindings.items]
+          (bucket-scope-events!
+            (&mut visibility-storage.paths)
             path-count
-            raw-scope-events.items
+            (& visibility-storage.scope-events.items)
             scope-event-count
             (&mut scope-events))
-          (compiler-semantic-bucket-module-events!
-            (owned_view.compiler-owned-shared-view paths-out)
+          (bucket-module-events!
+            (&mut visibility-storage.paths)
             path-count
-            module-events-out
+            (& visibility-storage.module-events)
             module-event-count
             (&mut module-events))
           (if complete
-            (compiler-semantic-fill-top-candidates!
+            (fill-top-candidates!
               ctx
-              modules-out
+              visibility-storage.modules
               module-count
               decl-record-indices
-              (owned_view.compiler-owned-shared-view record-items)
+              (& record-items)
               (&mut top-candidates)
-              (owned_view.compiler-owned-shared-view top-labels))
+              (&mut top-labels))
             unit)
           (let
             [top-visible-bindings : (__tl_dyn-array
@@ -7385,7 +6257,7 @@
                 CompilerSemanticVisibleBinding
                 top-candidate-count)]
             (if complete
-              (compiler-semantic-top-visible-bindings-fill!
+              (top-visible-bindings-fill!
                 (& record-items)
                 (& top-candidates)
                 (& top-labels)
@@ -7394,7 +6266,7 @@
               unit)
             (let
               [representations : (__tl_dyn-array CompilerSemanticRepresentation)
-                (compiler-semantic-representations
+                (representations
                   ctx
                   (& record-items)
                   record-count
@@ -7407,18 +6279,16 @@
                   canonical-build.symbols
                   canonical-build.len
                   representations
-                  (and
-                    complete
-                    (not (deref walk-state.checked-let-fact-mismatch)))
-                  paths-out
+                  (and complete (not state.checked-let-fact-mismatch))
+                  visibility-storage.paths
                   path-count
-                  modules-out
+                  visibility-storage.modules
                   module-count
                   module-events
                   module-event-count
                   scope-events
                   scope-event-count
-                  (__tl-box-place visibility-storage.scope-region-count)
+                  visibility-storage.scope-region-count
                   binding-items
                   binding-count
                   top-candidates
@@ -7457,13 +6327,7 @@
             [_let-check-count-before : i64
               (cfg test (tc.tc-let-binding-init-type-call-count-for-test) 0)]
             [index : CompilerSemanticSourceIndex
-              (compiler-semantic-index-build-owned
-                ctx
-                env
-                checked-paths
-                path
-                source
-                true)]
+              (index-build-owned ctx env checked-paths path source true)]
             (begin
               (cfg
                 test
@@ -7493,13 +6357,7 @@
             [_let-check-count-before : i64
               (cfg test (tc.tc-let-binding-init-type-call-count-for-test) 0)]
             [index : CompilerSemanticSourceIndex
-              (compiler-semantic-index-build-owned
-                ctx
-                env
-                checked-paths
-                (owned_view.compiler-owned-shared-view path)
-                source
-                false)]
+              (index-build-owned ctx env checked-paths path source false)]
             (begin
               (cfg
                 test
@@ -7570,7 +6428,7 @@
           (cdiag.compiler-diagnostic-list-box-single diag)
           (compiler-semantic-source-index-empty-owned)))]))
 
-(define (compiler-semantic-index-result-with-parse-diagnostics
+(define (index-result-with-parse-diagnostics
   [parse-diagnostics : cdiag.CompilerDiagnosticList]
   [result : ResultCompilerCheckWithSemanticIndex])
   (:cold) : ResultCompilerCheckWithSemanticIndex
@@ -7634,7 +6492,7 @@
   [project : (& check_core.CompilerCheckSourceProject)])
   (:cold) : ResultCompilerCheckWithSemanticIndex
   (match (parse_core.parse-ast-source-recovery-diagnostic-with-cfg
-    (owned_view.compiler-owned-shared-view path)
+    (string.copy path)
     (& source)
     cfgs)
     [(Fatal diagnostics)
@@ -7670,7 +6528,7 @@
                 deps
                 cfgs
                 parse-identity)])]
-        (compiler-semantic-index-result-with-parse-diagnostics
+        (index-result-with-parse-diagnostics
           (deref diagnostics)
           (compiler-check-loaded-with-prelude-index-cache
             path
@@ -7756,10 +6614,8 @@
     [found-width : i64 999999999]
     (for [record-index (iterator.range 0 index.len)]
       (let
-        [record : CompilerSemanticRecord
-          (owned_view.compiler-owned-array-element-shared-view
-            index.records
-            record-index)]
+        [record : (& index CompilerSemanticRecord)
+          (& (array-ref index.records record-index))]
         [span : CompilerSemanticSpan record.span]
         [start : i64 span.start-byte]
         [end : i64 span.end-byte]
@@ -7794,8 +6650,7 @@
 ;; the value (constructor) and type namespaces; every other ordinary binding
 ;; has one lookup namespace. Members and modules use owner-specific checks
 ;; below in addition to any bindings visible at the occurrence.
-(define (compiler-semantic-rename-namespace-mask
-  [kind : (& kind CompilerSemanticSymbolKind)])
+(define (rename-namespace-mask [kind : (& kind CompilerSemanticSymbolKind)])
   (:cold) : i64
   (match (deref kind)
     [(Macro) (compiler-semantic-binding-namespace-macro-mask)]
@@ -7807,7 +6662,7 @@
     [(or (Module) (Field) (EnumMember)) 0]
     [_ (compiler-semantic-binding-namespace-value-mask)]))
 
-(define (compiler-semantic-rename-symbol-eq?
+(define (rename-symbol-eq?
   [left : (& left CompilerSemanticSymbolId)]
   [right : (& right CompilerSemanticSymbolId)])
   (:cold) : bool
@@ -7816,14 +6671,14 @@
     (= left.declaration-ordinal right.declaration-ordinal)
     (= left.local-ordinal right.local-ordinal)))
 
-(define (compiler-semantic-rename-visible-collision-at?
+(define (rename-visible-collision-at?
   [index : (& index CompilerSemanticSourceIndex)]
   [target : (& target CompilerSemanticRecord)]
   [byte-offset : i64]
   [new-name : (& new-name str)])
   (:cold) : bool
   (let
-    [mask : i64 (compiler-semantic-rename-namespace-mask (& target.kind))]
+    [mask : i64 (rename-namespace-mask (& target.kind))]
     (if (= mask 0)
       false
       (match (compiler-semantic-source-index-query
@@ -7844,15 +6699,13 @@
                   (if (and
                     (string.eq binding.display-name new-name)
                     (not
-                      (compiler-semantic-rename-symbol-eq?
-                        (& binding.symbol)
-                        (& target.symbol))))
+                      (rename-symbol-eq? (& binding.symbol) (& target.symbol))))
                     (return true)
                     (set! cursor next))]
                 [(Done) (set! done true)]))
             false)]))))
 
-(define (compiler-semantic-rename-member-owner-eq?
+(define (rename-member-owner-eq?
   [left : (& left CompilerSemanticRecord)]
   [right : (& right CompilerSemanticRecord)])
   (:cold) : bool
@@ -7877,59 +6730,11 @@
       owner.declaration-ordinal
       (csym.compiler-registry-handle-owner-index member.declaration-ordinal))))
 
-(define (compiler-semantic-rename-kind-eq?
+(define (rename-kind-eq?
   [left : (& left CompilerSemanticSymbolKind)]
   [right : (& right CompilerSemanticSymbolKind)])
   (:cold) : bool
-  (match (deref left)
-    [(Value)
-      (match (deref right)
-        [(Value) true]
-        [_ false])]
-    [(Function)
-      (match (deref right)
-        [(Function) true]
-        [_ false])]
-    [(Macro)
-      (match (deref right)
-        [(Macro) true]
-        [_ false])]
-    [(ExternValue)
-      (match (deref right)
-        [(ExternValue) true]
-        [_ false])]
-    [(ExternFunction)
-      (match (deref right)
-        [(ExternFunction) true]
-        [_ false])]
-    [(Struct)
-      (match (deref right)
-        [(Struct) true]
-        [_ false])]
-    [(Enum)
-      (match (deref right)
-        [(Enum) true]
-        [_ false])]
-    [(Module)
-      (match (deref right)
-        [(Module) true]
-        [_ false])]
-    [(Field)
-      (match (deref right)
-        [(Field) true]
-        [_ false])]
-    [(EnumMember)
-      (match (deref right)
-        [(EnumMember) true]
-        [_ false])]
-    [(Parameter)
-      (match (deref right)
-        [(Parameter) true]
-        [_ false])]
-    [(Local)
-      (match (deref right)
-        [(Local) true]
-        [_ false])]))
+  (= (canonical-kind-tag left) (canonical-kind-tag right)))
 
 ;; Return true when changing one exact canonical occurrence to `new-name`
 ;; would capture or collide with a different checked binding. The occurrence
@@ -7968,12 +6773,12 @@
           (compiler-semantic-source-index-get index target-index)]
         (when
           (or
-            (compiler-semantic-rename-visible-collision-at?
+            (rename-visible-collision-at?
               index
               (& target)
               target.span.start-byte
               new-name)
-            (compiler-semantic-rename-visible-collision-at?
+            (rename-visible-collision-at?
               index
               (& target)
               target.span.end-byte
@@ -7989,10 +6794,7 @@
                   [(Definition) true]
                   [_ false])
                 (string.eq candidate.display-name new-name)
-                (not
-                  (compiler-semantic-rename-symbol-eq?
-                    (& candidate.symbol)
-                    (& target.symbol)))
+                (not (rename-symbol-eq? (& candidate.symbol) (& target.symbol)))
                 (cond
                   [(or
                       (match target.kind
@@ -8002,12 +6804,8 @@
                         [(EnumMember) true]
                         [_ false]))
                     (and
-                      (compiler-semantic-rename-kind-eq?
-                        (& target.kind)
-                        (& candidate.kind))
-                      (compiler-semantic-rename-member-owner-eq?
-                        (& target)
-                        (& candidate)))]
+                      (rename-kind-eq? (& target.kind) (& candidate.kind))
+                      (rename-member-owner-eq? (& target) (& candidate)))]
                   [(match target.kind
                       [(Module) true]
                       [_ false])
@@ -8043,40 +6841,28 @@
   [left : CompilerSemanticSymbolId]
   [right : CompilerSemanticSymbolId])
   (:cold) : bool
-  (and
-    (= left.module-id right.module-id)
-    (= left.declaration-ordinal right.declaration-ordinal)
-    (= left.local-ordinal right.local-ordinal)))
+  (rename-symbol-eq? (& left) (& right)))
 
 (define (compiler-semantic-source-index-find-symbol-role
   [index : (& index CompilerSemanticSourceIndex)]
   [symbol : CompilerSemanticSymbolId]
   [role : CompilerSemanticRecordRole])
   (:cold) : i64
-  (let
-    [record-index : i64 0]
-    [found : i64 -1]
-    (while (and (< found 0) (< record-index index.len))
-      (let
-        [record : CompilerSemanticRecord
-          (owned_view.compiler-owned-array-element-shared-view
-            index.records
-            record-index)]
-        [record-symbol : CompilerSemanticSymbolId record.symbol]
-        (if (and
+  (for [slot (iterator.range 0 index.len)]
+    (let
+      [record : (& index CompilerSemanticRecord)
+        (& (array-ref index.records slot))]
+      (when
+        (and
+          (rename-symbol-eq? record.symbol symbol)
           (match role
             [(Definition)
               (match record.role
                 [(Definition) true]
-                [_ false])]
+                [(Use) false])]
             [(Use)
               (match record.role
-                [(Use) true]
-                [_ false])])
-          (= record-symbol.module-id symbol.module-id)
-          (= record-symbol.declaration-ordinal symbol.declaration-ordinal)
-          (= record-symbol.local-ordinal symbol.local-ordinal))
-          (set! found record-index)
-          unit)
-        (+= record-index 1)))
-    found))
+                [(Definition) false]
+                [(Use) true])]))
+        (return slot))))
+  -1)

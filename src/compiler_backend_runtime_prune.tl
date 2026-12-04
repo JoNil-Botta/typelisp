@@ -3,6 +3,7 @@
 ;; while a located abort, a copy thunk, or an allocator slow path can introduce
 ;; a reference after the IR call census. Only explicitly nominated fragments
 ;; are eligible for removal. All other text and data are roots.
+(import stdlib.arena)
 (import stdlib.hashmap)
 (import stdlib.vector)
 (import stdlib.iterator)
@@ -10,6 +11,17 @@
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
 (import (hashmap.hashmap i64 i64) as label_map)
+
+;; At -O2 every generated function entry starts on a 16-byte boundary, as
+;; with GCC's -falign-functions: otherwise each entry lands wherever the
+;; previous function's last byte left off, and a one-byte change anywhere earlier in
+;; `.text` moves every later hot loop across fetch and uop-cache lines. The
+;; backend puts this line before a function's `.globl`, so `.type S` stays
+;; adjacent to `S:` and the padding lies outside the symbol, its size and its
+;; COFF .pdata row. Text sections pad with multi-byte NOPs. Code folding
+;; below reads through it as a unit separator.
+(define (function-entry-align) : String
+  "    .p2align 4\n")
 
 (define optional-begin : String
   "# typelisp optional runtime begin\n")
@@ -605,16 +617,10 @@
             [else 7]))]
       [else 0])))
 
-(define (scrub-function? [data : (Ptr u8)] [start : i64] [end : i64]) : bool
-  (and
+(define (crypto-function? [data : (Ptr u8)] [start : i64] [end : i64]) : bool
+  (or
     (has-prefix? data start end "_tl_stdlib_crypto_")
-    (let
-      [found : bool false]
-      [cursor : i64 start]
-      (while (and (not found) (< cursor (- end 7)))
-        (set! found (has-prefix? data cursor end "_scrub_"))
-        (+= cursor 1))
-      found)))
+    (has-prefix? data start end "_tl_crypto_")))
 
 (define (range-hash [data : (Ptr u8)] [start : i64] [end : i64]) : i64
   (let
@@ -668,107 +674,292 @@
       (string-data (& text)))
     (string.string-length (& text))))
 
-;; One deterministic scan serves both the sizing and the writing pass.
-(define (intern-epilogues-into
-  [data : (Ptr u8)]
-  [length : i64]
-  [out : (MutPtr u8)]
-  [write? : bool]) : i64
+(define (epilogue-table-cap [count : i64]) : i64
   (let
-    [anchors : label_map.Map (label_map.with-capacity 1024)]
-    [anchor-starts : i64_vec.Vec (i64_vec.with-capacity 256)]
-    [anchor-ends : i64_vec.Vec (i64_vec.with-capacity 256)]
-    [pos : i64 0]
-    [copied : i64 0]
-    [written : i64 0]
-    [run : i64 -1]
-    [bytes : i64 0]
-    [skip : bool false]
-    (while (< pos length)
+    [cap : i64 64]
+    (while (< cap (* count 2))
+      (set! cap (* cap 2)))
+    cap))
+
+(define (epilogue-bucket-index [hash : i64] [mask : i64]) : i64
+  (bit-and (bit-xor hash (shr hash 16)) mask))
+
+(define (epilogue-group-find-or-insert!
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]
+  [buckets : (&mut (__tl_dyn-array i64))]
+  [mask : i64]
+  [g-starts : (&mut i64_vec.Vec)]
+  [g-ends : (&mut i64_vec.Vec)]
+  [g-nexts : (&mut i64_vec.Vec)]
+  [g-counts : (&mut i64_vec.Vec)]
+  [g-labels : (&mut i64_vec.Vec)]
+  [insert? : bool]) : i64
+  (let
+    [len : i64 (- end start)]
+    [bucket : i64 (epilogue-bucket-index (range-hash data start end) mask)]
+    [cur : i64 (array-ref buckets bucket)]
+    [found : i64 -1]
+    (while (and (< found 0) (>= cur 0))
       (let
-        [end : i64 (line-end data pos length)]
+        [gs : i64 (i64_vec.get g-starts cur 0)]
+        [ge : i64 (i64_vec.get g-ends cur 0)]
+        (if (and (= (- ge gs) len) (same-range? data gs start len))
+          (set! found cur)
+          (set! cur (i64_vec.get g-nexts cur -1)))))
+    (cond
+      [(>= found 0)
+        (when
+          insert?
+          (i64_vec.set-ref! g-counts found (+ (i64_vec.get g-counts found 0) 1)))
+        found]
+      [(not insert?) -1]
+      [else
+        (let
+          [gid : i64 (i64_vec.len g-starts)]
+          (i64_vec.push-ref! g-starts start)
+          (i64_vec.push-ref! g-ends end)
+          (i64_vec.push-ref! g-nexts (array-ref buckets bucket))
+          (i64_vec.push-ref! g-counts 1)
+          (i64_vec.push-ref! g-labels 0)
+          (set! (array-ref buckets bucket) gid)
+          gid)])))
+
+(define (collect-cold-fn-hashes
+  [asm : (& str)]
+  [range-count : i64]
+  [range-starts : (& (__tl_dyn-array i64))]
+  [range-ends : (& (__tl_dyn-array i64))]
+  [range-modes : (& (__tl_dyn-array i64))]) : label_map.Map
+  (let
+    [data : (Ptr u8)
+      (unsafe
+        (string-data asm))]
+    [length : i64 (string.string-length asm)]
+    [out : label_map.Map (label_map.with-capacity (+ (* range-count 2) 16))]
+    (for [r (iterator.range 0 range-count)]
+      (when
+        (= (array-ref range-modes r) 2)
+        (let
+          [rs : i64 (array-ref range-starts r)]
+          [re : i64 (array-ref range-ends r)]
+          (when
+            (and (>= rs 0) (< rs re) (<= re length))
+            (let
+              [pos : i64 rs]
+              (while (< pos re)
+                (let
+                  [end : i64 (line-end data pos re)]
+                  (when
+                    (and
+                      (label-line? data pos end)
+                      (!=
+                        (unsafe
+                          (ptr-read (ptr-offset data pos)))
+                        46)
+                      (not (crypto-function? data pos end)))
+                    (label_map.insert-ref!
+                      (&mut out)
+                      (range-hash data pos (- end 1))
+                      1))
+                  (set! pos end))))))))
+    out))
+
+(define (scan-epilogue-span!
+  [data : (Ptr u8)]
+  [span-start : i64]
+  [span-end : i64]
+  [use-filter? : bool]
+  [allowed-hashes : (& label_map.Map)]
+  [c-starts : (&mut i64_vec.Vec)]
+  [c-pops : (&mut i64_vec.Vec)]
+  [c-ends : (&mut i64_vec.Vec)]
+  [c-pop-bytes : (&mut i64_vec.Vec)]) : unit
+  (let
+    [pos : i64 span-start]
+    [run : i64 -1]
+    [pop-start : i64 -1]
+    [bytes : i64 0]
+    [pbytes : i64 0]
+    [skip : bool use-filter?]
+    [in-alias-run? : bool false]
+    (while (< pos span-end)
+      (let
+        [end : i64 (line-end data pos span-end)]
         [size : i64 (epilogue-size data pos end)]
         (if (= size 0)
           (begin
             (set! run -1)
-            (when
-              (and
-                (label-line? data pos end)
-                (!=
-                  (unsafe
-                    (ptr-read (ptr-offset data pos)))
-                  46))
-              (set! skip (scrub-function? data pos end))))
+            (set! pop-start -1)
+            (set! bytes 0)
+            (set! pbytes 0)
+            (if (and
+              (label-line? data pos end)
+              (!=
+                (unsafe
+                  (ptr-read (ptr-offset data pos)))
+                46))
+              (let
+                [disallowed? : bool
+                  (or
+                    (crypto-function? data pos end)
+                    (and
+                      use-filter?
+                      (=
+                        (label_map.get-value-or
+                          allowed-hashes
+                          (range-hash data pos (- end 1))
+                          0)
+                        0)))]
+                ;; Consecutive non-dot labels are ICF aliases sharing one body:
+                ;; skip the body if ANY alias is disallowed (warm or crypto).
+                (if in-alias-run?
+                  (when disallowed? (set! skip true))
+                  (begin
+                    (set! skip disallowed?)
+                    (set! in-alias-run? true))))
+              (set! in-alias-run? false)))
           (begin
-            (when (< run 0) (set! run pos) (set! bytes 0))
-            (+= bytes size)
-            (when
-              (line-is? data pos end "    ret\n")
-              (when
-                (and (> bytes 5) (not skip))
-                (let
-                  [hash : i64 (range-hash data run end)]
-                  [entry : i64 (label_map.get-value-or (& anchors) hash 0)]
-                  (cond
-                    [(= entry 0)
-                      (i64_vec.push-ref! (&mut anchor-starts) run)
-                      (i64_vec.push-ref! (&mut anchor-ends) end)
-                      (label_map.insert-ref!
-                        (&mut anchors)
-                        hash
-                        (i64_vec.len (& anchor-starts)))
-                      (set!
+            (set! in-alias-run? false)
+            (if (has-prefix? data pos end "    addq $")
+              (begin
+                (set! run pos)
+                (set! pop-start -1)
+                (set! bytes size)
+                (set! pbytes 0))
+              (begin
+                (when (< run 0) (set! run pos) (set! bytes 0))
+                (when (< pop-start 0) (set! pop-start pos) (set! pbytes 0))
+                (+= bytes size)
+                (+= pbytes size)
+                (when
+                  (line-is? data pos end "    ret\n")
+                  (when
+                    (and (>= bytes 7) (not skip))
+                    (i64_vec.push-ref! c-starts run)
+                    (i64_vec.push-ref! c-pops pop-start)
+                    (i64_vec.push-ref! c-ends end)
+                    (i64_vec.push-ref! c-pop-bytes pbytes))
+                  (set! run -1)
+                  (set! pop-start -1)
+                  (set! bytes 0)
+                  (set! pbytes 0))))))
+        (set! pos end)))))
+
+;; Emits rewritten text for planned epilogue candidates.
+(define (emit-interned-epilogues-into
+  [data : (Ptr u8)]
+  [length : i64]
+  [out : (MutPtr u8)]
+  [write? : bool]
+  [c-starts : (& i64_vec.Vec)]
+  [c-pops : (& i64_vec.Vec)]
+  [c-ends : (& i64_vec.Vec)]
+  [c-actions : (& (__tl_dyn-array i64))]
+  [c-labels : (& (__tl_dyn-array i64))]
+  [c-suf-labels : (& (__tl_dyn-array i64))]) : i64
+  (let
+    [count : i64 (i64_vec.len c-starts)]
+    [copied : i64 0]
+    [written : i64 0]
+    (for [k (iterator.range 0 count)]
+      (let
+        [act : i64 (array-ref c-actions k)]
+        (when
+          (!= act 0)
+          (let
+            [cs : i64 (i64_vec.get c-starts k 0)]
+            [cp : i64 (i64_vec.get c-pops k 0)]
+            [ce : i64 (i64_vec.get c-ends k 0)]
+            [cut : i64
+              (if (or (= act 1) (= act 2))
+                cs
+                cp)]
+            [lbl : i64 (array-ref c-labels k)]
+            [slbl : i64 (array-ref c-suf-labels k)]
+            (set!
+              written
+              (emit-bytes!
+                out
+                write?
+                written
+                (unsafe
+                  (ptr-offset data copied))
+                (- cut copied)))
+            (cond
+              [(= act 1)
+                (set!
+                  written
+                  (emit-text!
+                    out
+                    write?
+                    written
+                    (str_cat.str-cat
+                      epilogue-label
+                      (string.int->string lbl)
+                      ":\n")))
+                (if (> slbl 0)
+                  (begin
+                    (set!
+                      written
+                      (emit-bytes!
+                        out
+                        write?
                         written
-                        (emit-bytes!
-                          out
-                          write?
-                          written
-                          (unsafe
-                            (ptr-offset data copied))
-                          (- run copied)))
-                      (set!
+                        (unsafe
+                          (ptr-offset data cs))
+                        (- cp cs)))
+                    (set!
+                      written
+                      (emit-text!
+                        out
+                        write?
                         written
-                        (emit-text!
-                          out
-                          write?
-                          written
-                          (str_cat.str-cat
-                            epilogue-label
-                            (string.int->string (i64_vec.len (& anchor-starts)))
-                            ":\n")))
-                      (set! copied run)]
-                    [(let
-                      [anchor : i64
-                        (i64_vec.get (& anchor-starts) (- entry 1) 0)]
-                      [anchor-end : i64
-                        (i64_vec.get (& anchor-ends) (- entry 1) 0)]
-                      (and
-                        (= (- anchor-end anchor) (- end run))
-                        (same-range? data anchor run (- end run))))
-                      (set!
-                        written
-                        (emit-bytes!
-                          out
-                          write?
-                          written
-                          (unsafe
-                            (ptr-offset data copied))
-                          (- run copied)))
-                      (set!
-                        written
-                        (emit-text!
-                          out
-                          write?
-                          written
-                          (str_cat.str-cat
-                            "    jmp "
-                            epilogue-label
-                            (string.int->string entry)
-                            "\n")))
-                      (set! copied end)]
-                    [else unit])))
-              (set! run -1))))
-        (set! pos end)))
+                        (str_cat.str-cat
+                          epilogue-label
+                          (string.int->string slbl)
+                          ":\n")))
+                    (set! copied cp))
+                  (set! copied cs))]
+              [(= act 2)
+                (set!
+                  written
+                  (emit-text!
+                    out
+                    write?
+                    written
+                    (str_cat.str-cat
+                      "    jmp "
+                      epilogue-label
+                      (string.int->string lbl)
+                      "\n")))
+                (set! copied ce)]
+              [(= act 3)
+                (set!
+                  written
+                  (emit-text!
+                    out
+                    write?
+                    written
+                    (str_cat.str-cat
+                      epilogue-label
+                      (string.int->string lbl)
+                      ":\n")))
+                (set! copied cp)]
+              [else
+                (set!
+                  written
+                  (emit-text!
+                    out
+                    write?
+                    written
+                    (str_cat.str-cat
+                      "    jmp "
+                      epilogue-label
+                      (string.int->string lbl)
+                      "\n")))
+                (set! copied ce)])))))
     (emit-bytes!
       out
       write?
@@ -777,20 +968,239 @@
         (ptr-offset data copied))
       (- length copied))))
 
-(define (intern-epilogues [asm : String]) : String
+(define (intern-epilogues-core
+  [asm : String]
+  [use-filter? : bool]
+  [allowed-hashes : (& label_map.Map)]) : String
   (let
     [data : (Ptr u8)
       (unsafe
         (string-data (& asm)))]
     [length : i64 (string.string-length (& asm))]
-    [probe : (MutPtr u8) (runtime.runtime-alloc 1)]
-    [size : i64
-      (with-arena scratch (intern-epilogues-into data length probe false))]
-    [out : (MutPtr u8) (runtime.runtime-alloc (+ size 1))]
-    (with-arena scratch (intern-epilogues-into data length out true))
-    (unsafe
-      (ptr-write! (ptr-offset out size) 0)
-      (string-from-bytes (ptr-cast out : (Ptr u8)) size))))
+    [home : arena.Arena (arena.current)]
+    [scratch : arena.Arena (arena.make)]
+    [out-ptr : (MutPtr u8)
+      (unsafe
+        (ptr-cast data : (MutPtr u8)))]
+    [out-size : i64 -1]
+    (in-arena
+      scratch
+      (let
+        [c-starts : i64_vec.Vec (i64_vec.with-capacity 256)]
+        [c-pops : i64_vec.Vec (i64_vec.with-capacity 256)]
+        [c-ends : i64_vec.Vec (i64_vec.with-capacity 256)]
+        [c-pop-bytes : i64_vec.Vec (i64_vec.with-capacity 256)]
+        (scan-epilogue-span!
+          data
+          0
+          length
+          use-filter?
+          allowed-hashes
+          (&mut c-starts)
+          (&mut c-pops)
+          (&mut c-ends)
+          (&mut c-pop-bytes))
+        (let
+          [count : i64 (i64_vec.len (& c-starts))]
+          (when
+            (>= count 2)
+            (let
+              [cap : i64 (epilogue-table-cap count)]
+              [mask : i64 (- cap 1)]
+              [buckets : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+              [g-starts : i64_vec.Vec (i64_vec.with-capacity count)]
+              [g-ends : i64_vec.Vec (i64_vec.with-capacity count)]
+              [g-nexts : i64_vec.Vec (i64_vec.with-capacity count)]
+              [g-counts : i64_vec.Vec (i64_vec.with-capacity count)]
+              [g-labels : i64_vec.Vec (i64_vec.with-capacity count)]
+              [c-gid : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+              [c-actions : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+              [c-labels : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+              [c-suf-labels : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+              [next-label : i64 0]
+              (for [b (iterator.range 0 cap)]
+                (set! (array-ref buckets b) -1))
+              (for [k (iterator.range 0 count)]
+                (set!
+                  (array-ref c-gid k)
+                  (epilogue-group-find-or-insert!
+                    data
+                    (i64_vec.get (& c-starts) k 0)
+                    (i64_vec.get (& c-ends) k 0)
+                    (&mut buckets)
+                    mask
+                    (&mut g-starts)
+                    (&mut g-ends)
+                    (&mut g-nexts)
+                    (&mut g-counts)
+                    (&mut g-labels)
+                    true)))
+              (for [k (iterator.range 0 count)]
+                (let
+                  [gid : i64 (array-ref c-gid k)]
+                  (when
+                    (>= (i64_vec.get (& g-counts) gid 0) 2)
+                    (let
+                      [lbl : i64 (i64_vec.get (& g-labels) gid 0)]
+                      (if (= lbl 0)
+                        (begin
+                          (+= next-label 1)
+                          (i64_vec.set-ref! (&mut g-labels) gid next-label)
+                          (set! (array-ref c-actions k) 1)
+                          (set! (array-ref c-labels k) next-label))
+                        (begin
+                          (set! (array-ref c-actions k) 2)
+                          (set! (array-ref c-labels k) lbl)))))))
+              ;; Suffix sharing for remaining 1-site runs whose `popq...; ret`
+              ;; suffix is >= 7 B.
+              (let
+                [sbuckets : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
+                [s-starts : i64_vec.Vec (i64_vec.with-capacity count)]
+                [s-ends : i64_vec.Vec (i64_vec.with-capacity count)]
+                [s-nexts : i64_vec.Vec (i64_vec.with-capacity count)]
+                [s-counts : i64_vec.Vec (i64_vec.with-capacity count)]
+                [s-labels : i64_vec.Vec (i64_vec.with-capacity count)]
+                [c-sgid : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+                (for [b (iterator.range 0 cap)]
+                  (set! (array-ref sbuckets b) -1))
+                (for [k (iterator.range 0 count)]
+                  (set! (array-ref c-sgid k) -1)
+                  (when
+                    (and
+                      (= (array-ref c-actions k) 0)
+                      (>= (i64_vec.get (& c-pop-bytes) k 0) 7))
+                    (set!
+                      (array-ref c-sgid k)
+                      (epilogue-group-find-or-insert!
+                        data
+                        (i64_vec.get (& c-pops) k 0)
+                        (i64_vec.get (& c-ends) k 0)
+                        (&mut sbuckets)
+                        mask
+                        (&mut s-starts)
+                        (&mut s-ends)
+                        (&mut s-nexts)
+                        (&mut s-counts)
+                        (&mut s-labels)
+                        true))))
+                (let
+                  [scount : i64 (i64_vec.len (& s-starts))]
+                  [s-host : (__tl_dyn-array i64) (__tl_make-array i64 scount)]
+                  (for [sg (iterator.range 0 scount)]
+                    (set! (array-ref s-host sg) -1))
+                  (when
+                    (> scount 0)
+                    (for [k (iterator.range 0 count)]
+                      (when
+                        (and
+                          (= (array-ref c-actions k) 1)
+                          (>
+                            (i64_vec.get (& c-pops) k 0)
+                            (i64_vec.get (& c-starts) k 0))
+                          (>= (i64_vec.get (& c-pop-bytes) k 0) 7))
+                        (let
+                          [sg : i64
+                            (epilogue-group-find-or-insert!
+                              data
+                              (i64_vec.get (& c-pops) k 0)
+                              (i64_vec.get (& c-ends) k 0)
+                              (&mut sbuckets)
+                              mask
+                              (&mut s-starts)
+                              (&mut s-ends)
+                              (&mut s-nexts)
+                              (&mut s-counts)
+                              (&mut s-labels)
+                              false)]
+                          (when
+                            (and (>= sg 0) (< (array-ref s-host sg) 0))
+                            (set! (array-ref s-host sg) k)))))
+                    (for [k (iterator.range 0 count)]
+                      (let
+                        [sg : i64 (array-ref c-sgid k)]
+                        (when
+                          (>= sg 0)
+                          (let
+                            [host : i64 (array-ref s-host sg)]
+                            (cond
+                              [(>= host 0)
+                                (let
+                                  [lbl : i64 (i64_vec.get (& s-labels) sg 0)]
+                                  (when
+                                    (= lbl 0)
+                                    (+= next-label 1)
+                                    (set! lbl next-label)
+                                    (i64_vec.set-ref! (&mut s-labels) sg lbl)
+                                    (set! (array-ref c-suf-labels host) lbl))
+                                  (set! (array-ref c-actions k) 4)
+                                  (set! (array-ref c-labels k) lbl))]
+                              [(>= (i64_vec.get (& s-counts) sg 0) 2)
+                                (let
+                                  [lbl : i64 (i64_vec.get (& s-labels) sg 0)]
+                                  (if (= lbl 0)
+                                    (begin
+                                      (+= next-label 1)
+                                      (i64_vec.set-ref!
+                                        (&mut s-labels)
+                                        sg
+                                        next-label)
+                                      (set! (array-ref c-actions k) 3)
+                                      (set! (array-ref c-labels k) next-label))
+                                    (begin
+                                      (set! (array-ref c-actions k) 4)
+                                      (set! (array-ref c-labels k) lbl))))]
+                              [else unit]))))))))
+              (when
+                (> next-label 0)
+                (let
+                  [probe : (MutPtr u8) (runtime.runtime-alloc 1)]
+                  [size : i64
+                    (emit-interned-epilogues-into
+                      data
+                      length
+                      probe
+                      false
+                      (& c-starts)
+                      (& c-pops)
+                      (& c-ends)
+                      (& c-actions)
+                      (& c-labels)
+                      (& c-suf-labels))]
+                  [out : (MutPtr u8)
+                    (unsafe
+                      (in-arena
+                        (arena.from-raw-handle (arena.raw-handle home))
+                        (runtime.runtime-alloc (+ size 1))))]
+                  (emit-interned-epilogues-into
+                    data
+                    length
+                    out
+                    true
+                    (& c-starts)
+                    (& c-pops)
+                    (& c-ends)
+                    (& c-actions)
+                    (& c-labels)
+                    (& c-suf-labels))
+                  (unsafe
+                    (ptr-write! (ptr-offset out size) 0))
+                  (set! out-ptr out)
+                  (set! out-size size))))))))
+    (arena.destroy-safe! scratch)
+    (if (>= out-size 0)
+      (unsafe
+        (string-from-bytes (ptr-cast out-ptr : (Ptr u8)) out-size))
+      asm)))
+
+(define (intern-epilogues [asm : String]) : String
+  (let
+    [empty : label_map.Map (label_map.with-capacity 0)]
+    (intern-epilogues-core asm false (& empty))))
+
+(define (intern-epilogues-cold [asm : String] [cold-hashes : (& label_map.Map)]) : String
+  (if (= (label_map.len cold-hashes) 0)
+    asm
+    (intern-epilogues-core asm true cold-hashes)))
 
 ;; Identical code folding over the final text of a closed executable. Two
 ;; generated functions whose text is the same up to the names of the labels
@@ -1082,7 +1492,10 @@
           [(and coff (line-is? data pos end "\n"))
             (if (and
               terminal
-              (or (= end length) (has-prefix? data end length ".globl ")))
+              (or
+                (= end length)
+                (has-prefix? data end length ".globl ")
+                (has-prefix? data end length (& (function-entry-align)))))
               (begin
                 (set! footer pos)
                 (set! end-of-unit pos))
@@ -1176,6 +1589,7 @@
             (set!
               blank
               (or
+                (and blank (line-is? data pos end (& (function-entry-align))))
                 (line-is? data pos end "\n")
                 (line-is? data pos end "    .endm\n")
                 (line-is? data pos end "    .popsection\n")

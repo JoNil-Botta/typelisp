@@ -11,13 +11,15 @@
     [send? : bool false]
     (match (texts.create 1)
       [(texts.CreateErr _) 1]
-      [(texts.CreateOk channel)
-        (if send?
-          (begin
-            (texts.send
-              (& channel)
-              (in-arena owner (string.append "owned" "-message")))
-            0)
-          (begin
-            (arena.destroy-safe! owner)
-            0))])))
+      [(texts.CreateOk channel-owned)
+        (with
+          ([channel channel-owned texts.release])
+          (if send?
+            (begin
+              (texts.send
+                (& channel)
+                (in-arena owner (string.append "owned" "-message")))
+              0)
+            (begin
+              (arena.destroy-safe! owner)
+              0)))])))

@@ -1,0 +1,5 @@
+# Safety corpus cases: cleanup hooks named by macro-generated declarations.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+macro_generated_field_cleanup_ok|check-ok|tests/safety/macro_generated_field_cleanup_ok.tl|-|-
+macro_generated_cleanup_slots_ok|check-ok|tests/safety/macro_generated_cleanup_slots_ok.tl|-|-

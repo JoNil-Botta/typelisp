@@ -75,6 +75,27 @@ build_probe() {
     }
 }
 
+inspect_resolver_config() {
+    _clang=$(find_clang) || return 1
+    scripts/verify-windows-resolver-sdk.sh "$_clang" || return 1
+    _resolver="$WORKDIR/resolver.exe"
+    "$COMPILER" build tests/integration/windows_resolver_config.tl -o "$_resolver" \
+        --target windows-x86_64 --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib || return 1
+    inspect_windows "$_resolver" "resolver PE" || return 1
+    llvm-readobj --coff-imports "$_resolver" > "$WORKDIR/resolver-imports.txt" || return 1
+    for _symbol in LoadLibraryExW GetModuleFileNameW CompareStringOrdinal GetProcAddress \
+        FreeLibrary GetLastError GetSystemDirectoryW CreateFileW GetFileType GetFileSizeEx ReadFile CloseHandle; do
+        grep -F "Symbol: $_symbol " "$WORKDIR/resolver-imports.txt" >/dev/null || {
+            echo "FAIL [resolver PE]: missing $_symbol" >&2
+            return 1
+        }
+    done
+    if grep -E 'Symbol: (GetAdaptersAddresses|GetNetworkParams|DnsQuery_A|GetAddrInfoW|LoadLibraryA|GetSystemDirectoryA|CreateFileA|GetFileSize) ' "$WORKDIR/resolver-imports.txt"; then
+        echo "FAIL [resolver PE]: unexpected resolver or file import" >&2
+        return 1
+    fi
+}
+
 # Make the fixture's typed C entries discoverable through GetProcAddress on
 # its own image. It replaces a private table in this one process, then restores
 # it before releasing the lease. Production PEs export none of these entries.
@@ -83,6 +104,9 @@ link_injected_udp() (
     set -- lld-link -subsystem:console -entry:_tl_start -nodefaultlib -stack:268435456
     for entry in socket ioctl set bind close peer receive send get select error duplicate startup cleanup; do
         set -- "$@" "-export:udp_test_$entry"
+    done
+    for entry in connect listen accept read write shutdown; do
+        set -- "$@" "-export:tcp_test_$entry"
     done
     "$@" "-out:$_stem.exe" "$_stem.obj" kernel32.lib ntdll.lib || exit 1
     status=0
@@ -176,7 +200,8 @@ inspect_winsock_capability() {
     done
     if grep -iE "$_static_ws2" \
         "$ROOT/stdlib/net_windows_winsock.tl" "$ROOT/stdlib/net_windows_socket.tl" \
-        "$ROOT/stdlib/net_windows_udp.tl" "$ROOT/typelisp.pkg" >/dev/null; then
+        "$ROOT/stdlib/net_windows_udp.tl" "$ROOT/stdlib/net_windows_tcp.tl" \
+        "$ROOT/stdlib/net_windows.tl" "$ROOT/typelisp.pkg" >/dev/null; then
         echo "FAIL [winsock source/package]: requests static Winsock linkage" >&2
         return 1
     fi
@@ -206,6 +231,8 @@ _Static_assert((unsigned)FIONBIO == 0x8004667eU && WSA_FLAG_OVERLAPPED == 1 &&
                WSA_FLAG_NO_HANDLE_INHERIT == 128 && FROM_PROTOCOL_INFO == -1, "socket configuration");
 _Static_assert(AF_INET == 2 && AF_INET6 == 23 && SOCK_DGRAM == 2 && IPPROTO_UDP == 17 &&
                MSG_PEEK == 2 && WSAEMSGSIZE == 10040, "datagram");
+_Static_assert(SOCK_STREAM == 1 && IPPROTO_TCP == 6 && TCP_NODELAY == 1 &&
+               SD_RECEIVE == 0 && SD_SEND == 1 && SD_BOTH == 2, "stream");
 _Static_assert(SOL_SOCKET == 65535 && SO_BROADCAST == 32 && SO_ERROR == 4103 &&
                IPPROTO_IP == 0 && IPPROTO_IPV6 == 41 && IP_TTL == 4 &&
                IPV6_UNICAST_HOPS == 4 && IPV6_V6ONLY == 27, "socket options");
@@ -309,7 +336,9 @@ else
     PROBE="$WORKDIR/probe.exe"
     build_probe windows-x86_64 "$PROBE" || rc=1
     [ "$rc" -eq 0 ] && { inspect_windows "$PROBE" "probe" || rc=1; }
+    [ "$rc" -eq 0 ] && { inspect_resolver_config || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/winsock_capability.tl || rc=1; }
+    [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/windows_tcp_loopback.tl || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/windows_udp_loopback.tl || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/no-libc/windows_udp_injected.tl || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_udp_abi || rc=1; }

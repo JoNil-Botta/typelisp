@@ -553,7 +553,7 @@
   (let
     [invocation : test_cli.TestInvocation (test_cli.tltest-invocation)]
     [metadata : ast.AstTestMetadata
-      (ast.ast-test-metadata-new (Some "fixture") true)]
+      (ast.ast-test-metadata-new (Some "fixture") true 0 "")]
     [base : load.ResolvedCompilerConfig (config-from-test (& invocation))]
     (set! invocation.tool.name-filter-set true)
     (set! invocation.tool.name-filter "feature")
@@ -567,23 +567,19 @@
       (not (test_cli.tltest-test-name-selected? "test-feature" (& invocation)))
       "exact selector requires equality")
     (config-require
-      (match (test_cli.tltest-test-selection
-        (ast.clone-ast-test-metadata (& metadata))
-        (& invocation))
+      (match (test_cli.tltest-test-selection (& metadata) (& invocation))
         [(Ignored _) true]
         [_ false])
       "source metadata marks a test ignored")
     (set! invocation.tool.include-ignored true)
     (config-require
-      (match (test_cli.tltest-test-selection
-        (ast.clone-ast-test-metadata (& metadata))
-        (& invocation))
+      (match (test_cli.tltest-test-selection (& metadata) (& invocation))
         [(SlowSkipped) true]
         [_ false])
       "ignored admission is separate from slow admission")
     (set! invocation.tool.include-slow true)
     (config-require
-      (match (test_cli.tltest-test-selection metadata (& invocation))
+      (match (test_cli.tltest-test-selection (& metadata) (& invocation))
         [(Run) true]
         [_ false])
       "admission flags change the test plan")
@@ -812,6 +808,13 @@
       true)
     (set! base.values.target Windows)
     (set! enabled.values.target Windows)
+    (config-assert-outlining-effect
+      (& base)
+      (& enabled)
+      (FreestandingEntry)
+      true)
+    (set! base.values.opt-level 1)
+    (set! enabled.values.opt-level 1)
     (config-assert-outlining-effect
       (& base)
       (& enabled)

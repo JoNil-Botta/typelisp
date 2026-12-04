@@ -42,9 +42,9 @@ case "$SAFETY_WORKERS" in
     1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;;
     *) fail "invalid TYPELISP_SAFETY_WORKERS: $SAFETY_WORKERS (expected 1-8)" ;;
 esac
-SAFETY_CHECK_CHUNK_SIZE=${TYPELISP_SAFETY_CHECK_CHUNK_SIZE:-48}
+SAFETY_CHECK_CHUNK_SIZE=${TYPELISP_SAFETY_CHECK_CHUNK_SIZE:-128}
 SAFETY_RUN_CHUNK_SIZE=${TYPELISP_SAFETY_RUN_CHUNK_SIZE:-24}
-SAFETY_JOB_CAP_MIB=384
+SAFETY_JOB_CAP_MIB=448
 SAFETY_POOL_BUDGET_MIB=$((SAFETY_WORKERS * SAFETY_JOB_CAP_MIB))
 
 prepare_tools() {
@@ -199,6 +199,15 @@ classify_check_batch_stream() {
             if (d_is_error && !d_primary) d_malformed = 1
             if (d_is_error && d_intended && d_located) d_matched = 1
         }
+        # A reviewed manifest row may name one exact legacy parse fallback.
+        # Extra headers, even duplicates, require their own specific code.
+        function parse_fallback_allowed(err_n, needle,    k, seen) {
+            for (k = 1; k <= err_n; k++) {
+                if (err_buf[k] ~ /^error\[E0100\]: / &&
+                    (err_buf[k] != needle || ++seen > 1)) return 0
+            }
+            return 1
+        }
         function classify_rejection(code, out_n, err_n, diag_src, needle,    k, line, loc, path, st) {
             st = classify_status(code)
             if (st != "normal") return st
@@ -251,7 +260,7 @@ classify_check_batch_stream() {
             }
             diag_finish()
             if (d_malformed) return "malformed-output"
-            if (d_wrong || !d_matched) return "wrong-diagnostic"
+            if (d_wrong || !d_matched || !parse_fallback_allowed(err_n, needle)) return "wrong-diagnostic"
             return "rejected-invalid"
         }
         function check_decoded(case_label, err_n, out_n,    k) {
@@ -353,6 +362,8 @@ classify_check_batch_stream() {
                     }
                     if (!found_needle)
                         fail_entry(cid " Windows-target stderr did not match expectation (" route " stdlib): " m_needle[i], out_n, err_n)
+                    if (!parse_fallback_allowed(err_n, m_needle[i]))
+                        fail_entry(cid " emitted an unlisted E0100 (" route " stdlib)", out_n, err_n)
                     check_decoded(cid " (" route " stdlib)", err_n, out_n)
                 } else {
                     fail_entry(cid " unexpected mode in check batch: " mode, out_n, err_n)
@@ -477,17 +488,22 @@ rejection_oracle_self_test() {
     oracle_expect unlocated 1 malformed-output
     printf 'error[E0214]: intended move\n' > "$oracle_err"
     oracle_expect truncated 1 malformed-output
-    printf 'error[E0100]: parse error\n  --> fixture.tl:3:1\n 3 | intended move\n' > "$oracle_err"
+    printf 'error[E0103]: parse error\n  --> fixture.tl:3:1\n 3 | intended move\n' > "$oracle_err"
     oracle_expect source-echo-is-not-diagnostic 1 wrong-diagnostic
-    printf 'error[E0100]: unrelated error\n  --> intended move.tl:3:1\n' > "$oracle_err"
+    printf 'error[E0103]: unrelated error\n  --> intended move.tl:3:1\n' > "$oracle_err"
     oracle_expect location-is-not-diagnostic 1 wrong-diagnostic 'intended move.tl'
-    printf 'error[E0100]: unrelated error\n  --> fixture.tl:3:1\n  --> fixture.tl:9:2\n   |\n   = label: declared here\n' > "$oracle_err"
+    printf 'error[E0103]: unrelated error\n  --> fixture.tl:3:1\n  --> fixture.tl:9:2\n   |\n   = label: declared here\n' > "$oracle_err"
     oracle_expect_needle related-location 1 rejected-invalid fixture.tl:9:2
     oracle_expect_needle primary-location-is-not-diagnostic 1 wrong-diagnostic fixture.tl:3:1
-    printf 'error[E0100]: one\n  --> fixture.tl:3:1\nerror[E0100]: two\n  --> other.tl:1:1\n  --> fixture.tl:9:2\n' > "$oracle_err"
+    printf 'error[E0103]: one\n  --> fixture.tl:3:1\nerror[E0103]: two\n  --> other.tl:1:1\n  --> fixture.tl:9:2\n' > "$oracle_err"
     oracle_expect_needle related-location-other-diagnostic 1 wrong-diagnostic fixture.tl:9:2
-    printf 'error[E0100]: parse error\n  --> fixture.tl:3:1\nerror[E0214]: intended move\n  --> other.tl:1:1\n' > "$oracle_err"
+    printf 'error[E0103]: parse error\n  --> fixture.tl:3:1\nerror[E0214]: intended move\n  --> other.tl:1:1\n' > "$oracle_err"
     oracle_expect mismatched-diagnostic-blocks 1 wrong-diagnostic
+    printf 'error[E0100]: intended move\n  --> fixture.tl:3:1\n' > "$oracle_err"
+    oracle_expect unlisted-parse-fallback 1 wrong-diagnostic
+    oracle_expect_needle listed-parse-fallback 1 rejected-invalid 'error[E0100]: intended move'
+    printf 'error[E0100]: intended move\n  --> fixture.tl:4:1\n' >> "$oracle_err"
+    oracle_expect_needle extra-parse-fallback 1 wrong-diagnostic 'error[E0100]: intended move'
     printf 'error[E0200]: intended move\n  --> fixture.tl:3:1\n' > "$oracle_err"
     oracle_expect generic-taxonomy 1 wrong-diagnostic
     printf 'error[E0214]: intended move __tl_tc_transport\n  --> fixture.tl:3:1\n' > "$oracle_err"
@@ -855,20 +871,47 @@ plan_safety_pool() {
                 emit_job(ejob, "-")
             }
 
-            # 4. Remaining host check-ok / check-fail chunks.
+            # 4. Remaining host check-ok / check-fail chunks, LPT-sorted so
+            # compiler-importing and larger chunks start before light chunks.
             host_chunks = int((host_n + check_chunk_size - 1) / check_chunk_size)
             for (c = 1; c <= host_chunks; c++) {
                 job = sprintf("check-host-%02d", c)
                 start = (c - 1) * check_chunk_size + 1
                 end = c * check_chunk_size
                 if (end > host_n) end = host_n
+                w = 0
                 for (i = start; i <= end; i++) {
                     print host_rows[i] > (jobs_dir "/" job ".meta")
                     print host_srcs[i] > (jobs_dir "/" job ".list")
+                    src_file = host_srcs[i]
+                    while ((getline fline < src_file) > 0) {
+                        w += length(fline) + 1
+                        if (fline ~ /\(import[[:space:]]+compiler_/) {
+                            w += 50000
+                        } else if (fline ~ /\(import[[:space:]]+stdlib\./) {
+                            w += 1000
+                        } else if (fline ~ /\(import[[:space:]]/) {
+                            w += 500
+                        }
+                    }
+                    close(src_file)
                 }
                 close(jobs_dir "/" job ".meta")
                 close(jobs_dir "/" job ".list")
-                emit_job(job, "-")
+                host_job[c] = job
+                host_weight[c] = w
+                host_emitted[c] = 0
+            }
+            for (rank = 1; rank <= host_chunks; rank++) {
+                best = 0
+                for (c = 1; c <= host_chunks; c++) {
+                    if (host_emitted[c]) continue
+                    if (best == 0 || host_weight[c] > host_weight[best]) {
+                        best = c
+                    }
+                }
+                host_emitted[best] = 1
+                emit_job(host_job[best], "-")
             }
 
             printf "%d|%d|%d\n", depth_n + host_n, win_n, run_n > (jobs_dir "/plan.counts")

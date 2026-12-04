@@ -411,18 +411,14 @@ awk -v host="$HOST_OS" -v work_root="target/integration-verify/$HOST_OS$INTEGRAT
     > "$HOST_MANIFEST"
 
 # Batch chunks compile in a bounded pool (scripts/lib-bounded-pool.sh):
-# TYPELISP_INTEGRATION_WORKERS compiler processes at once (1-4; default 3 on
-# Linux, 4 on Windows), each under an enforced memory cap and timeout (a user
+# TYPELISP_INTEGRATION_WORKERS compiler processes at once (1-4; default 4 on
+# Linux and Windows), each under an enforced memory cap and timeout (a user
 # cgroup on Linux, a Job Object on Windows), so at most workers x cap MiB of
-# caps run concurrently. On Windows the measured chunk peak is ~1,238 MiB, so
-# 4 x 2,560 MiB = 10,240 MiB stays well within 14,336 MiB with >2x headroom.
-if [ "$HOST_OS" = windows ]; then
-    INTEGRATION_DEFAULT_WORKERS=4
-    INTEGRATION_POOL_CHUNK_CAP_MIB=2560
-else
-    INTEGRATION_DEFAULT_WORKERS=3
-    INTEGRATION_POOL_CHUNK_CAP_MIB=4096
-fi
+# caps run concurrently. Measured chunk peaks are ~1,177 MiB on Linux and
+# ~1,238 MiB on Windows, so 4 x 2,560 MiB = 10,240 MiB keeps >2x headroom per
+# chunk while staying well within runner and gate memory budgets.
+INTEGRATION_DEFAULT_WORKERS=4
+INTEGRATION_POOL_CHUNK_CAP_MIB=2560
 INTEGRATION_POOL_WORKERS=${TYPELISP_INTEGRATION_WORKERS:-$INTEGRATION_DEFAULT_WORKERS}
 case "$INTEGRATION_POOL_WORKERS" in
     1 | 2 | 3 | 4) ;;
@@ -658,14 +654,62 @@ integration_batch_run_chunk() {
 # `batch-<group>-<index>`; its list sits at `$WORKDIR/<job>.list`, and its
 # timing rows go to a private file that integration_batch_run_pool merges in
 # queue order, so the published rows do not depend on scheduling.
+integration_batch_compile_sentinel() {
+    _sent_group=$1
+    _sent_src=$2
+    _sent_ref=$3
+    _sent_cap=$4
+    shift 4
+    _sent_stdout="$WORKDIR/batch-$_sent_group.sentinel.stdout"
+    _sent_stderr="$WORKDIR/batch-$_sent_group.sentinel.stderr"
+    _sent_status="$WORKDIR/batch-$_sent_group.sentinel.status"
+    _sent_report="$WORKDIR/batch-$_sent_group.sentinel.memory"
+    : > "$_sent_status"
+    : > "$_sent_report"
+    set -- "$COMPILER" compile "$_sent_src" -o "$_sent_ref" "$@"
+    if [ -n "$_sent_cap" ]; then
+        set -- "$ROOT/scripts/run-memory-bounded.sh" \
+            --limit-mib "$_sent_cap" --report "$_sent_report" \
+            --timeout-seconds "$INTEGRATION_POOL_JOB_TIMEOUT_SECONDS" -- "$@"
+    fi
+    set +e
+    ci_timing_run "sentinel-$_sent_group" compile "$@" \
+        > "$_sent_stdout" 2> "$_sent_stderr"
+    _sent_rc=$?
+    set -e
+    printf '%s\n' "$_sent_rc" > "$_sent_status"
+}
+
 bounded_pool_run_job() {
     _pool_job=$1
     _pool_cap=$2
     [ "$INTEGRATION_POOL_ENFORCE_CAPS" -eq 1 ] || _pool_cap=
-    _pool_label=${_pool_job#batch-}
     if ci_timing_enabled; then
         TYPELISP_CI_TIMING_FILE="$INTEGRATION_POOL_DIR/timing/$_pool_job.tsv"
     fi
+    case "$_pool_job" in
+        sentinel-*)
+            _sent_group=${_pool_job#sentinel-}
+            _sent_list="$WORKDIR/batch-$_sent_group-1.list"
+            _sent_entry=$(integration_batch_sentinel_entry "$_sent_list")
+            _sent_src=${_sent_entry%%|*}
+            _sent_ref="$WORKDIR/batch-$_sent_group.sentinel.s"
+            integration_batch_group_run "$_sent_group" \
+                integration_batch_compile_sentinel "$_sent_group" "$_sent_src" \
+                "$_sent_ref" "$_pool_cap" || return 1
+            if [ -n "$_pool_cap" ] && ! bounded_pool_read_report \
+                "$WORKDIR/batch-$_sent_group.sentinel.memory" \
+                "$(cat "$WORKDIR/batch-$_sent_group.sentinel.status")" \
+                "$_pool_cap" "$HOST_OS"; then
+                echo "FAIL: batch sentinel $_sent_group $BOUNDED_POOL_REPORT_FAILURE" \
+                    "(reason=$BOUNDED_POOL_REPORT_REASON, reported-exit=$BOUNDED_POOL_REPORT_EXIT_CODE)" >&2
+                sed 's/^/  /' "$WORKDIR/batch-$_sent_group.sentinel.stderr" >&2 || true
+                return 1
+            fi
+            return 0
+            ;;
+    esac
+    _pool_label=${_pool_job#batch-}
     integration_batch_group_run "${_pool_label%-*}" \
         integration_batch_compile_chunk "$WORKDIR/$_pool_job.list" \
         "$_pool_label" "$_pool_cap" || return 1
@@ -732,6 +776,7 @@ integration_batch_run_pool() {
     : > "$_pool_win_plans" || return 1
     INTEGRATION_BATCH_DEFER_WINDOWS_PLAN=1
     while IFS='|' read -r _pool_job _pool_cap; do
+        case "$_pool_job" in sentinel-*) continue ;; esac
         [ "$INTEGRATION_POOL_ENFORCE_CAPS" -eq 1 ] || _pool_cap=
         integration_batch_settle_chunk "$WORKDIR/$_pool_job.list" \
             "${_pool_job#batch-}" "$_pool_cap" || {
@@ -3364,7 +3409,6 @@ run_windows_backend_fixtures() {
         "__p__environ:" \
         "    call _lseeki64" \
         "    call _read" \
-        "    ud2" \
         ".L_tl_substring_copy_loop:" \
         ".L_tl_string_concat_copy_a:" \
         ".L_tl_string_concat_copy_b:" \
@@ -3373,6 +3417,18 @@ run_windows_backend_fixtures() {
     do
         assert_not_contains "$_runtime_asm" "$_snippet" windows-backend-runtime
     done
+    # The only `ud2` allowed is the Win64 guard after a body's trailing
+    # noreturn call (keeps the return pc inside `.pdata`); any other trap
+    # (e.g. a reintroduced runtime fallback) still fails.
+    _stray_ud2=$(awk '
+        /^[[:space:]]*ud2[[:space:]]*$/ { if (prev !~ /^[[:space:]]*call[[:space:]]/) n++; next }
+        /^[[:space:]]*$/ || /^[[:space:]]*[.#;]/ || /:[[:space:]]*$/ { next }
+        { prev = $0 }
+        END { print n + 0 }' "$_runtime_asm")
+    if [ "$_stray_ud2" -ne 0 ]; then
+        echo "FAIL: windows-backend-runtime contained $_stray_ud2 ud2 not directly after a call" >&2
+        exit 1
+    fi
     # The direct backend fixture does not lower TypeLisp runtime-prelude bodies.
     # Append freestanding link-only targets for tl_alloc's OOM/provenance paths
     # and the moved string construction helpers; the happy path must not execute
@@ -3524,6 +3580,63 @@ run_backend_cmp_mem_fold_parity_fixtures() {
             'cmp-mem fold smoke: bytes=4547\ncmp-mem fold smoke: compares=35338 words=388 indirect=280 acc=1579\n'
     done
     echo "Backend cmp-mem opt0/opt2 runtime parity checks passed."
+}
+
+WINDOWS_HOST_FIXTURES_PID=
+WINDOWS_HOST_FIXTURES_STDOUT=
+WINDOWS_HOST_FIXTURES_STDERR=
+WINDOWS_HOST_FIXTURES_JOINED=0
+
+windows_cleanup_host_fixtures() {
+    if [ -n "${WINDOWS_HOST_FIXTURES_PID:-}" ]; then
+        if [ -r "/proc/$WINDOWS_HOST_FIXTURES_PID/winpid" ] && command -v taskkill.exe >/dev/null 2>&1; then
+            _win_fixtures_winpid=$( { tr -cd '0-9' < "/proc/$WINDOWS_HOST_FIXTURES_PID/winpid"; } 2>/dev/null ) || _win_fixtures_winpid=
+            if [ -n "$_win_fixtures_winpid" ]; then
+                MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
+                    taskkill.exe /T /F /PID "$_win_fixtures_winpid" >/dev/null 2>&1 || true
+            fi
+        fi
+        kill "$WINDOWS_HOST_FIXTURES_PID" 2>/dev/null || true
+        wait "$WINDOWS_HOST_FIXTURES_PID" 2>/dev/null || true
+        WINDOWS_HOST_FIXTURES_PID=
+    fi
+}
+
+# Run the independent Windows canonical-shard host fixtures in an isolated
+# background subshell (so run_build's build_rc, run_windows_program's got,
+# and direct runner counters stay isolated from the main shell, and logs are
+# buffered to files for zero interleaving).
+windows_start_host_fixtures() {
+    WINDOWS_HOST_FIXTURES_STDOUT="$WORKDIR/windows-host-fixtures.stdout"
+    WINDOWS_HOST_FIXTURES_STDERR="$WORKDIR/windows-host-fixtures.stderr"
+    WINDOWS_HOST_FIXTURES_JOINED=0
+    : > "$WINDOWS_HOST_FIXTURES_STDOUT"
+    : > "$WINDOWS_HOST_FIXTURES_STDERR"
+    trap 'windows_cleanup_host_fixtures' EXIT
+    trap 'trap "" HUP INT TERM; windows_cleanup_host_fixtures; exit 1' HUP INT TERM
+    (
+        set -eu
+        WINDOWS_HOST_FIXTURES_PID=
+        trap - EXIT HUP INT TERM
+        run_backend_cmp_mem_fold_parity_fixtures
+        run_windows_backend_fixtures
+    ) > "$WINDOWS_HOST_FIXTURES_STDOUT" 2> "$WINDOWS_HOST_FIXTURES_STDERR" &
+    WINDOWS_HOST_FIXTURES_PID=$!
+}
+
+windows_join_host_fixtures() {
+    [ "$WINDOWS_HOST_FIXTURES_JOINED" -eq 0 ] || return 0
+    [ -n "${WINDOWS_HOST_FIXTURES_PID:-}" ] || return 0
+    _win_fixtures_rc=0
+    wait "$WINDOWS_HOST_FIXTURES_PID" || _win_fixtures_rc=$?
+    WINDOWS_HOST_FIXTURES_PID=
+    WINDOWS_HOST_FIXTURES_JOINED=1
+    [ ! -s "$WINDOWS_HOST_FIXTURES_STDOUT" ] || cat "$WINDOWS_HOST_FIXTURES_STDOUT"
+    [ ! -s "$WINDOWS_HOST_FIXTURES_STDERR" ] || cat "$WINDOWS_HOST_FIXTURES_STDERR" >&2
+    if [ "$_win_fixtures_rc" -ne 0 ]; then
+        echo "FAIL: Windows host fixtures failed (exit $_win_fixtures_rc)" >&2
+        return "$_win_fixtures_rc"
+    fi
 }
 
 # The fixtures of tests/codegen/integration-fixtures.cases (Linux).
@@ -4840,7 +4953,12 @@ windows_print_manifest_summary() {
 # compiler-classified fallbacks write assembly for the parallel assembler.
 # Failed chunks remove both candidate outputs, so the case loop still replays
 # those sources standalone with source-specific diagnostics.
-INTEGRATION_BATCH_SIZE=${TYPELISP_INTEGRATION_BATCH_SIZE:-20}
+if [ "$HOST_OS" = windows ]; then
+    INTEGRATION_DEFAULT_BATCH_SIZE=20
+else
+    INTEGRATION_DEFAULT_BATCH_SIZE=40
+fi
+INTEGRATION_BATCH_SIZE=${TYPELISP_INTEGRATION_BATCH_SIZE:-$INTEGRATION_DEFAULT_BATCH_SIZE}
 INTEGRATION_BATCH_CHUNKS=0
 INTEGRATION_BATCH_FAILED_CHUNKS=0
 INTEGRATION_BATCHED_CASES=0
@@ -5014,7 +5132,21 @@ integration_batch_precompile() {
     ci_timing_run manifest batch-queue integration_batch_queue || return 1
     _pool_queue="$WORKDIR/batch-pool.queue"
     if [ -s "$_pool_queue" ]; then
-        integration_batch_run_pool "$_pool_queue" || return 1
+        _pool_run_queue=$_pool_queue
+        if [ "$HOST_OS" = linux ]; then
+            _sentinel_queue="$WORKDIR/batch-pool.sentinels.queue"
+            : > "$_sentinel_queue" || return 1
+            for _group in $INTEGRATION_BATCH_GROUPS; do
+                if [ -s "$WORKDIR/batch-$_group-1.list" ]; then
+                    printf 'sentinel-%s|%s\n' "$_group" "$INTEGRATION_POOL_CHUNK_CAP_MIB" >> "$_sentinel_queue" || return 1
+                fi
+            done
+            if [ -s "$_sentinel_queue" ]; then
+                _pool_run_queue="$WORKDIR/batch-pool.run.queue"
+                cat "$_sentinel_queue" "$_pool_queue" > "$_pool_run_queue" || return 1
+            fi
+        fi
+        integration_batch_run_pool "$_pool_run_queue" || return 1
     fi
     echo "[integration] batched compile: $INTEGRATION_BATCH_CHUNKS chunk(s)" \
         "of up to $INTEGRATION_BATCH_SIZE, $INTEGRATION_BATCH_FAILED_CHUNKS failed"
@@ -5051,10 +5183,20 @@ integration_batch_sentinel() {
         _sent_asm=${_entry#*|}
         [ -s "$_sent_asm" ] || continue
         _sent_ref="$WORKDIR/batch-$_group.sentinel.s"
-        integration_batch_group_run "$_group" "$COMPILER" compile \
-            "$_sent_src" -o "$_sent_ref" \
-            > "$WORKDIR/batch-$_group.sentinel.stdout" \
-            2> "$WORKDIR/batch-$_group.sentinel.stderr" || return 1
+        _sent_status_file="$WORKDIR/batch-$_group.sentinel.status"
+        if [ -s "$_sent_status_file" ]; then
+            IFS= read -r _sent_rc < "$_sent_status_file" || return 1
+            if [ "$_sent_rc" -ne 0 ] || [ ! -s "$_sent_ref" ]; then
+                echo "FAIL: pooled standalone sentinel compile failed for $_sent_src (exit $_sent_rc)" >&2
+                sed 's/^/  /' "$WORKDIR/batch-$_group.sentinel.stderr" >&2 || true
+                return 1
+            fi
+        else
+            integration_batch_group_run "$_group" "$COMPILER" compile \
+                "$_sent_src" -o "$_sent_ref" \
+                > "$WORKDIR/batch-$_group.sentinel.stdout" \
+                2> "$WORKDIR/batch-$_group.sentinel.stderr" || return 1
+        fi
         if ! cmp -s "$_sent_asm" "$_sent_ref"; then
             echo "FAIL: batched and standalone assembly differ for $_sent_src" >&2
             echo "  batch:      $_sent_asm" >&2
@@ -5363,6 +5505,10 @@ fi
 ci_timing_run manifest dedup integration_build_dedup_plan || exit 1
 echo "[integration] build deduplication: $INTEGRATION_UNIQUE_BUILDS unique build(s) for $INTEGRATION_TOTAL_CASES case(s) ($INTEGRATION_DEDUP_ALIAS_CASES deduplicated alias(es))"
 
+if [ "$HOST_OS" = windows ] && [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ]; then
+    windows_start_host_fixtures
+fi
+
 ci_timing_run manifest batch-compile integration_prepare
 ci_timing_run manifest batch-sentinel integration_batch_sentinel
 
@@ -5584,19 +5730,83 @@ integration_linux_worker() {
 integration_linux_manifest() {
     _linux_pool="$WORKDIR/.native-tail"
     mkdir -p "$_linux_pool" || return 1
-    awk -F '|' -v pool="$_linux_pool" -v workers="$INTEGRATION_POOL_WORKERS" '
+    # Native assemble/link/run tail uses minimal RAM (<200 MiB/worker), so use
+    # 4 workers by default on Linux unless the caller pinned worker count or
+    # standalone fallback compiles may run inside the tail.
+    if [ -n "${TYPELISP_INTEGRATION_WORKERS:-}" ] ||
+        [ "$INTEGRATION_BATCH_SIZE" -eq 0 ] ||
+        [ "$INTEGRATION_BATCH_FAILED_CHUNKS" -gt 0 ]; then
+        _linux_workers=$INTEGRATION_POOL_WORKERS
+    else
+        _linux_workers=4
+    fi
+    _linux_asm_sizes="$_linux_pool/asm-sizes.tsv"
+    find "$WORKDIR" -maxdepth 2 -type f -name '*.s' -exec stat -c '%s|%n' {} + \
+        > "$_linux_asm_sizes" 2>/dev/null || : > "$_linux_asm_sizes"
+    awk -F '|' -v pool="$_linux_pool" -v workers="$_linux_workers" -v sizes_file="$_linux_asm_sizes" '
         BEGIN {
-            for (i = 1; i <= workers; i++) printf "" > (pool "/" i ".plan")
+            while ((getline sline < sizes_file) > 0) {
+                sep = index(sline, "|")
+                if (sep > 1) {
+                    sz = substr(sline, 1, sep - 1) + 0
+                    path = substr(sline, sep + 1)
+                    n = split(path, parts, "/")
+                    base = parts[n]
+                    sub(/\.s$/, "", base)
+                    asm_sz[base] = sz
+                }
+            }
+            close(sizes_file)
+            for (i = 1; i <= workers; i++) {
+                printf "" > (pool "/" i ".plan")
+                load[i] = 0
+            }
+            ng = 0
         }
         {
+            owner = $1
             source = $3
             if (source == "src/tests/compiler_codegen_smoke_suite.tl" ||
                 source == "src/tests/compiler_lower_smoke.tl")
                 source = "typelisp-fs"
-            if (!(source in worker)) worker[source] = (assigned++ % workers) + 1
-            print > (pool "/" worker[source] ".plan")
+            if (!(source in gidx)) {
+                ng++
+                gidx[source] = ng
+                gkey[ng] = source
+                gw[ng] = 0
+                grc[ng] = 0
+            }
+            g = gidx[source]
+            grc[g]++
+            grows[g, grc[g]] = $0
+            if (!seen_owner[owner]++) {
+                w = (owner in asm_sz && asm_sz[owner] > 0) ? asm_sz[owner] : 1024
+                gw[g] += w
+            }
         }
         END {
+            for (i = 1; i <= ng; i++) ord[i] = i
+            for (i = 2; i <= ng; i++) {
+                k = ord[i]
+                kw = gw[k]
+                j = i - 1
+                while (j >= 1 && gw[ord[j]] < kw) {
+                    ord[j + 1] = ord[j]
+                    j--
+                }
+                ord[j + 1] = k
+            }
+            for (i = 1; i <= ng; i++) {
+                g = ord[i]
+                best = 1
+                for (w = 2; w <= workers; w++) {
+                    if (load[w] < load[best]) best = w
+                }
+                load[best] += gw[g]
+                for (r = 1; r <= grc[g]; r++) {
+                    print grows[g, r] > (pool "/" best ".plan")
+                }
+            }
             for (i = 1; i <= workers; i++)
                 if (close(pool "/" i ".plan") != 0) exit 1
         }
@@ -5604,7 +5814,7 @@ integration_linux_manifest() {
 
     _linux_pids=
     _linux_index=1
-    while [ "$_linux_index" -le "$INTEGRATION_POOL_WORKERS" ]; do
+    while [ "$_linux_index" -le "$_linux_workers" ]; do
         _linux_worker="$_linux_pool/$_linux_index"
         integration_linux_worker "$_linux_worker" \
             > "$_linux_worker.stdout" 2> "$_linux_worker.stderr" 9>&2 &
@@ -5661,11 +5871,14 @@ if [ "$HOST_OS" = windows ] && [ "$WINDOWS_MANIFEST_QUEUED" -gt 0 ]; then
     if ! windows_run_manifest_queue; then
         exit 1
     fi
-    # The differential compares three already-built default-level corpus
-    # binaries, so the canonical shard that stages them runs it for the host.
-    if [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ] && [ "$INTEGRATION_LOCAL_FILTER_ACTIVE" -eq 0 ]; then
-        if ! windows_runner_differential_self_test; then
-            exit 1
+    # Join the overlapped Windows host fixtures before running the differential
+    # self-test (which reads already-built corpus binaries/outputs).
+    if [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ]; then
+        windows_join_host_fixtures || exit 1
+        if [ "$INTEGRATION_LOCAL_FILTER_ACTIVE" -eq 0 ]; then
+            if ! windows_runner_differential_self_test; then
+                exit 1
+            fi
         fi
     fi
     windows_assert_queued_cases
@@ -5740,8 +5953,7 @@ if [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ]; then
     if [ "$HOST_OS" = linux ]; then
         ci_timing_run manifest fixtures run_linux_fixture_cases
     else
-        run_backend_cmp_mem_fold_parity_fixtures
-        run_windows_backend_fixtures
+        windows_join_host_fixtures || exit 1
     fi
 fi
 

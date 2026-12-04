@@ -1,0 +1,3 @@
+# Native-link v1 public compile root.
+case|selfhost_native_link_manifest|src/native_link_manifest.tl|assembly|none|direct
+end

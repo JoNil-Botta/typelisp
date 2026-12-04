@@ -1,0 +1,2 @@
+resolver_config_field_reject|check-fail|tests/safety/resolver_config_field_reject.tl|-|error[E0221]
+resolver_config_builder_reject|check-fail|tests/safety/resolver_config_builder_reject.tl|-|error[E0221]

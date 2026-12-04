@@ -40,6 +40,9 @@
 (unsafe
   (define (canonical? [data : (Ptr u8)]) : bool
     (let
+      [order : (Ptr p.P256Modulus)
+        (unsafe
+          (ptr-cast (ptr-addr-of p.p256-order-modulus) : (Ptr p.P256Modulus)))]
       [borrow : u64 0]
       [bits : u64 0]
       (for [i (iterator.range 0 32)]
@@ -49,7 +52,9 @@
               (unsafe
                 (ptr-read (ptr-offset data (- 31 i))))
               : u64)]
-          [limb : u32 (array-ref p.p256-order-modulus.limbs (/ i 4))]
+          [limb : u32
+            (unsafe
+              (array-ref (deref order).limbs (/ i 4)))]
           [order-byte : u64 (bit-and (shr (cast limb : u64) (* 8 (% i 4))) 255)]
           (set! bits (bit-or bits byte))
           (set! borrow (shr (- (- byte order-byte) borrow) 63))))
@@ -61,9 +66,7 @@
     [result
       ((lambda ([input : secret.SecretTransferInput]) : ScalarResult
           (match (unsafe
-            (secret.transfer-fixed-input
-              (secret.SecretTransferInput input.value)
-              (secret.Secret32)))
+            (secret.transfer-fixed-input input (secret.Secret32)))
             [(SecretNominalErr error) (ScalarErr (StorageError error))]
             [(SecretNominalOk owner)
               (match (unsafe

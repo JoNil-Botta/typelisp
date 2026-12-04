@@ -1061,8 +1061,8 @@
             (codec.surface-ast-read-name! reader)))))
     (ast.AstDispatchVariantList slots count)))
 
-;; The surface keeps public aggregate and function markers. The parser's
-;; qualified-type-literal and opaque-field bits are local to their declarations.
+;; The surface keeps public aggregate and function markers. Opaque-field bits
+;; are local to their declarations.
 (define surface-ast-decl-marker-mask : i64
   (bit-or 3 ast.ast-decl-cold-bit))
 
@@ -1146,18 +1146,32 @@
     (:cold) : unit
     (match (deref metadata.value)
       [(None) (codec.surface-ast-write-i64! out 0)]
-      [(Metadata ignore-reason slow)
-        (codec.surface-ast-write-i64! out 1)
-        (match ignore-reason
-          [(No) (codec.surface-ast-write-i64! out 0)]
-          [(Some reason)
-            (codec.surface-ast-write-i64! out 1)
-            (codec.surface-ast-write-string! out reason)])
-        (codec.surface-ast-write-i64!
-          out
-          (if slow
-            1
-            0))])))
+      [(Metadata ignore-reason slow timeout-ms should-fail)
+        (let
+          [extended : bool
+            (or
+              (> timeout-ms 0)
+              (not
+                (surface_identity.surface-identity-string-eq? should-fail "")))]
+          (codec.surface-ast-write-i64!
+            out
+            (if extended
+              2
+              1))
+          (match ignore-reason
+            [(No) (codec.surface-ast-write-i64! out 0)]
+            [(Some reason)
+              (codec.surface-ast-write-i64! out 1)
+              (codec.surface-ast-write-string! out reason)])
+          (codec.surface-ast-write-i64!
+            out
+            (if slow
+              1
+              0))
+          (when
+            extended
+            (codec.surface-ast-write-i64! out timeout-ms)
+            (codec.surface-ast-write-string! out should-fail)))])))
 
 (define (surface-ast-read-test-metadata!
   [reader : (&mut reader codec.SurfaceAstReader)])
@@ -1166,7 +1180,7 @@
     [tag : i64 (codec.surface-ast-read-i64! reader)]
     (cond
       [(= tag 0) (ast.ast-test-metadata-none-shared-view)]
-      [(= tag 1)
+      [(or (= tag 1) (= tag 2))
         (let
           [ignore-tag : i64 (codec.surface-ast-read-i64! reader)]
           [ignore-reason : ast.AstTestIgnoreReason
@@ -1196,7 +1210,25 @@
                   reader
                   "surface ast: invalid test slow metadata")
                 false])]
-          (ast.ast-test-metadata-new ignore-reason slow))]
+          [timeout-ms : i64
+            (if (= tag 2)
+              (codec.surface-ast-read-i64! reader)
+              0)]
+          [should-fail : String
+            (if (= tag 2)
+              (codec.surface-ast-read-string! reader)
+              "")]
+          (when
+            (or
+              (< timeout-ms 0)
+              (and
+                (= tag 2)
+                (= timeout-ms 0)
+                (surface_identity.surface-identity-string-eq? should-fail "")))
+            (codec.surface-ast-reader-fail!
+              reader
+              "surface ast: invalid extended test metadata"))
+          (ast.ast-test-metadata-new ignore-reason slow timeout-ms should-fail))]
       [else
         (codec.surface-ast-reader-fail!
           reader

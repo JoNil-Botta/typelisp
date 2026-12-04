@@ -188,49 +188,45 @@
       (string.eq fixpoint formatted)
       (io.panic "fmt multi-form or-pattern arm is not a fixpoint"))))
 
-(define (fmt-list-count [items : cst.FormatCstList]) : i64
-  items.len)
-
-(define (fmt-cst-count [node : cst.FormatCst]) : i64
+(define (fmt-cst-count [node : (& cst.FormatCst)]) : i64
   (match node
-    [(or (Atom _) (Comment _)) 1]
-    [(or (Prefix _ child) (Projection child _))
-      (+ 1 (fmt-cst-count (deref child)))]
+    [(or (Atom _) (Comment _ _)) 1]
+    [(or (Prefix _ child) (Projection child _)) (+ 1 (fmt-cst-count child))]
     [(or (List items) (BracketList items) (Forms items))
-      (+ 1 (fmt-cst-list-total (deref items)))]))
+      (+ 1 (fmt-cst-list-total (cst.fmt-cst-list-view items)))]))
 
-(define (fmt-cst-list-total [items : cst.FormatCstList]) : i64
-  (match (cst.fmt-cst-list-step items)
-    [(Empty) 0]
-    [(Item node rest) (+ (fmt-cst-count node) (fmt-cst-list-total rest))]))
+(define (fmt-cst-list-total [items : (& (Slice cst.FormatCst))]) : i64
+  (match items
+    [(slice) 0]
+    [(slice node & rest) (+ (fmt-cst-count node) (fmt-cst-list-total rest))]))
 
-(define (fmt-cst-comment-count [node : cst.FormatCst]) : i64
+(define (fmt-cst-comment-count [node : (& cst.FormatCst)]) : i64
   (match node
     [(Atom _) 0]
-    [(Comment _) 1]
-    [(or (Prefix _ child) (Projection child _))
-      (fmt-cst-comment-count (deref child))]
+    [(Comment _ _) 1]
+    [(or (Prefix _ child) (Projection child _)) (fmt-cst-comment-count child)]
     [(or (List items) (BracketList items) (Forms items))
-      (fmt-cst-list-comment-count (deref items))]))
+      (fmt-cst-list-comment-count (cst.fmt-cst-list-view items))]))
 
-(define (fmt-cst-list-comment-count [items : cst.FormatCstList]) : i64
-  (match (cst.fmt-cst-list-step items)
-    [(Empty) 0]
-    [(Item node rest)
+(define (fmt-cst-list-comment-count [items : (& (Slice cst.FormatCst))]) : i64
+  (match items
+    [(slice) 0]
+    [(slice node & rest)
       (+ (fmt-cst-comment-count node) (fmt-cst-list-comment-count rest))]))
 
-(define (fmt-cst-bracket-count [node : cst.FormatCst]) : i64
+(define (fmt-cst-bracket-count [node : (& cst.FormatCst)]) : i64
   (match node
-    [(or (Atom _) (Comment _)) 0]
-    [(or (Prefix _ child) (Projection child _))
-      (fmt-cst-bracket-count (deref child))]
-    [(BracketList items) (+ 1 (fmt-cst-list-bracket-count (deref items)))]
-    [(or (List items) (Forms items)) (fmt-cst-list-bracket-count (deref items))]))
+    [(or (Atom _) (Comment _ _)) 0]
+    [(or (Prefix _ child) (Projection child _)) (fmt-cst-bracket-count child)]
+    [(BracketList items)
+      (+ 1 (fmt-cst-list-bracket-count (cst.fmt-cst-list-view items)))]
+    [(or (List items) (Forms items))
+      (fmt-cst-list-bracket-count (cst.fmt-cst-list-view items))]))
 
-(define (fmt-cst-list-bracket-count [items : cst.FormatCstList]) : i64
-  (match (cst.fmt-cst-list-step items)
-    [(Empty) 0]
-    [(Item node rest)
+(define (fmt-cst-list-bracket-count [items : (& (Slice cst.FormatCst))]) : i64
+  (match items
+    [(slice) 0]
+    [(slice node & rest)
       (+ (fmt-cst-bracket-count node) (fmt-cst-list-bracket-count rest))]))
 
 (define (parse-format-source [src : String]) : cst.FormatCst
@@ -256,8 +252,8 @@
   (let
     [tree : cst.FormatCst (parse-format-source "'(outer [x ; inner\n y] ,z)")]
     (and
-      (= (fmt-cst-comment-count (owned_view.compiler-owned-shared-view tree)) 1)
-      (> (fmt-cst-bracket-count (owned_view.compiler-owned-shared-view tree)) 0)
+      (= (fmt-cst-comment-count tree) 1)
+      (> (fmt-cst-bracket-count tree) 0)
       (> (fmt-cst-count tree) 8))))
 
 (define (format-cst-prefixed-int-ok?) : bool
@@ -317,29 +313,22 @@
           "format lexer: unexpected character")])))
 
 (define (format-cst-dense-storage-ok?) : bool
-  (match (parse-format-source "(a b c)")
-    [(Forms forms)
-      (and
-        (= (fmt-list-count (owned_view.compiler-owned-box-shared-view forms)) 1)
-        (match (cst.fmt-cst-list-step (deref forms))
-          [(Item node _)
-            (match node
-              [(List items) (= (fmt-list-count (deref items)) 3)]
-              [_ false])]
-          [_ false]))]
-    [_ false]))
+  (let
+    [tree : cst.FormatCst (parse-format-source "(a b c)")]
+    (match (& tree)
+      [(Forms forms)
+        (match (cst.fmt-cst-list-view forms)
+          [(slice (List items)) (= (length (cst.fmt-cst-list-view items)) 3)]
+          [_ false])]
+      [_ false])))
 
 (define (format-cst-self-test) : i64
   (let
     [stream : tokens.FormatTokenStream (format-lex (format-cst-fixture))]
     [tree : cst.FormatCst (parse-format-source (format-cst-fixture))]
     (unless (> (tokens.format-token-count stream) 40) (return 1))
-    (unless
-      (> (fmt-cst-count (owned_view.compiler-owned-shared-view tree)) 40)
-      (return 2))
-    (unless
-      (= (fmt-cst-comment-count (owned_view.compiler-owned-shared-view tree)) 1)
-      (return 3))
+    (unless (> (fmt-cst-count tree) 40) (return 2))
+    (unless (= (fmt-cst-comment-count tree) 1) (return 3))
     (unless (> (fmt-cst-bracket-count tree) 4) (return 4))
     (unless
       (= (format-token-tag-count stream (tokens.fmt-tag-char)) 1)
@@ -404,8 +393,7 @@
 (define answer : i64
   42)
 
-(begin
-  ; keep
+(begin ; keep
   (io.emit-string \"x\"))")
 
 (define (format-rules-quote-expected) : String

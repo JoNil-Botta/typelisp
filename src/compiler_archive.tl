@@ -1,6 +1,8 @@
 ;; The owned GNU and Microsoft archive profiles share one layout pass.
 (import compiler_backend_state as target)
 (import compiler_object_archive as object)
+(import stdlib.vector)
+(import (vector.vector String) as cli_svec)
 (import linker_archive_core as core)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_output as output)
@@ -49,6 +51,7 @@
         (core.ArchiveNumberRule 10 false 4294967295))
       names
       true
+      false
       false)))
 
 (defstruct SymbolPosition
@@ -643,18 +646,22 @@
   (ValidRow)
   (InvalidRow core.ArchiveErrorKind i64))
 
-(define (first-mismatch [bytes : (& str)] [expected : (& str)] [offset : i64]) : i64
+(define (first-mismatch
+  [bytes : (& str)]
+  [expected : (& str)]
+  [offset : i64]
+  [end : i64]) : i64
   (let
-    [length (string.string-length bytes)]
-    (for [i (iterator.range 0 (string.string-length expected))]
+    [size (string.string-length expected)]
+    (for [i (iterator.range 0 size)]
       (let
         [at (+ offset i)]
         (when
           (or
-            (>= at length)
+            (>= at end)
             (!= (string.string-ref bytes at) (string.string-ref expected i)))
           (return at))))
-    offset))
+    (+ offset size)))
 
 (define (verify-row
   [bytes : (& str)]
@@ -677,7 +684,7 @@
     (unless
       (string.is-string-prefix-at bytes (& header) start)
       (let
-        [mismatch (first-mismatch bytes (& header) start)]
+        [mismatch (first-mismatch bytes (& header) start (+ start 60))]
         (return
           (InvalidRow
             (if (< mismatch (+ start 16))
@@ -687,7 +694,13 @@
     (unless
       (string.is-string-prefix-at bytes payload member.payload-offset)
       (return
-        (InvalidRow kind (first-mismatch bytes payload member.payload-offset))))
+        (InvalidRow
+          kind
+          (first-mismatch
+            bytes
+            payload
+            member.payload-offset
+            (+ member.payload-offset member.payload-size)))))
     (ValidRow)))
 
 ;; Verify a known producer plan. The scanner preserves stable physical IDs
@@ -983,6 +996,7 @@
             (< hint.target.ordinal previous)
             (<= hint.name-size 0)
             (> hint.name-size 4096))
+          (set! check.error.entry i)
           (ar.fail! check (IndexSize) hint.name-offset (cast i : u64)))
         (set! previous hint.target.ordinal)))
     (when (= (array-length hints) 0) (+= last 4))
@@ -1000,6 +1014,7 @@
   (let
     [count (array-length first)]
     [empty (__tl_make-array i64 0)]
+    (set! check.error.member 0)
     (unless
       (and (ar.charge! check count 0) (ar.reserve! check count order-bytes 0))
       (return empty))
@@ -1055,6 +1070,7 @@
             (and
               (= a.target.ordinal b.target.ordinal)
               (ar.ordered! check bytes b a))
+            (set! check.error.entry (array-ref order i))
             (ar.fail! check (IndexSize) b.name-offset (cast i : u64)))
           (unless check.ok (return empty))))
       order)))
@@ -1065,13 +1081,15 @@
   [first : (& rows (__tl_dyn-array ar.ArSymbolHint))]
   [prefix : i64]
   [windows? : bool]
-  [second-alignment : i64]) : (__tl_dyn-array ar.ArSymbolHint)
+  [second-alignment : i64]
+  [canonical? : bool]) : (__tl_dyn-array ar.ArSymbolHint)
   (let
     [empty (__tl_make-array ar.ArSymbolHint 0)]
     [count (array-length first)]
     [bytes : (& input str) directory.bytes]
     [order (index-order! check bytes first)]
     (unless (and check.ok windows?) (return empty))
+    (set! check.error.member 1)
     (let
       [row : (& dir core.ArchiveMember) (& (array-ref directory.members 1))]
       [ordinary (- (array-length directory.members) prefix)]
@@ -1083,33 +1101,75 @@
       [indices (+ count-at 4)]
       [name (+ indices (* 2 count))]
       (unless
-        (and
-          (= members ordinary)
-          (<= name end)
-          (= count (ar.word! check bytes count-at end 4 true)))
+        (= members ordinary)
         (ar.fail! check (IndexSize) start (cast members : u64)))
+      (when
+        check.ok
+        (unless
+          (and
+            (<= name end)
+            (= count (ar.word! check bytes count-at end 4 true)))
+          (ar.fail! check (IndexSize) count-at (cast count : u64))))
       (unless
         (and
           (ar.charge! check count start)
-          (ar.reserve! check count hint-bytes start))
+          (if canonical?
+            (ar.reserve! check count hint-bytes start)
+            (ar.reserve! check ordinary 9 offsets)))
         (return empty))
-      (for [i (iterator.range 0 ordinary)]
-        (let
-          [at (+ offsets (* 4 i))]
-          [offset (ar.word! check bytes at end 4 true)]
-          (unless
-            (=
-              offset
-              (array-ref directory.members (+ prefix i)).id.header-offset)
-            (ar.fail!
-              check
-              (Container (InvalidIndexTarget))
-              at
-              (cast offset : u64)))
-          (unless check.ok (return empty))))
       (let
-        [second (__tl_make-array ar.ArSymbolHint count)]
+        ;; SDK linker members may list the physical headers in another order.
+        [mapped
+          (__tl_make-array
+            i64
+            (if canonical?
+              0
+              ordinary))]
+        [seen (__tl_make-array bool (array-length mapped))]
+        [second
+          (__tl_make-array
+            ar.ArSymbolHint
+            (if canonical?
+              count
+              0))]
+        (for [i (iterator.range 0 ordinary)]
+          (set! check.error.entry i)
+          (let
+            [at (+ offsets (* 4 i))]
+            [offset (ar.word! check bytes at end 4 true)]
+            (unless check.ok (return empty))
+            (if canonical?
+              (unless
+                (=
+                  offset
+                  (array-ref directory.members (+ prefix i)).id.header-offset)
+                (ar.fail!
+                  check
+                  (Container (InvalidIndexTarget))
+                  at
+                  (cast offset : u64)))
+              (match (core.map-offset!
+                directory
+                (&mut check.work-left)
+                offset
+                true)
+                [(IndexFailed error)
+                  (ar.fail! check (Container error.kind) at (cast offset : u64))]
+                [(IndexMapped id)
+                  (let
+                    [slot (- id.ordinal prefix)]
+                    (when
+                      (array-ref seen slot)
+                      (ar.fail!
+                        check
+                        (Container (InvalidIndexTarget))
+                        at
+                        (cast offset : u64)))
+                    (set! (array-ref seen slot) true)
+                    (set! (array-ref mapped i) id.ordinal))]))
+            (unless check.ok (return empty))))
         (for [i (iterator.range 0 count)]
+          (set! check.error.entry i)
           (let
             [at (+ indices (* 2 i))]
             [index (ar.word! check bytes at end 2 true)]
@@ -1117,43 +1177,75 @@
               (& (array-ref first (array-ref order i)))]
             [size hint.name-size]
             (unless
-              (and
+              (if canonical?
                 (= index (+ 1 (- hint.target.ordinal prefix)))
-                (< size (- end name))
-                (ar.charge! check (+ 1 size) name)
-                (= (string.string-ref bytes (+ name size)) '\0')
-                (string.is-string-prefix-at
-                  bytes
-                  (string.substring-view bytes hint.name-offset size)
-                  name))
+                (and
+                  (>= index 1)
+                  (<= index ordinary)
+                  (= (array-ref mapped (- index 1)) hint.target.ordinal)))
               (ar.fail! check (IndexSize) at (cast index : u64))
               (return empty))
-            (set!
-              (array-ref second i)
-              (ar.ArSymbolHint
-                name
-                size
-                (core.clone-archive-member-id (& hint.target))))
+            (let
+              [available (- end name)]
+              [width (+ size 1)]
+              [expected (string.substring-view bytes hint.name-offset size)]
+              (unless
+                (ar.charge!
+                  check
+                  (if (< available width)
+                    available
+                    width)
+                  name)
+                (return empty))
+              (unless
+                (and
+                  (>= available width)
+                  (= (string.string-ref bytes (+ name size)) '\0')
+                  (string.is-string-prefix-at bytes expected name))
+                (ar.fail!
+                  check
+                  (IndexSize)
+                  (first-mismatch bytes expected name end)
+                  (cast index : u64))
+                (return empty)))
+            (when
+              canonical?
+              (set!
+                (array-ref second i)
+                (ar.ArSymbolHint
+                  name
+                  size
+                  (core.clone-archive-member-id (& hint.target)))))
             (set! name (+ name size 1))))
+        (set! check.error.entry -1)
         (ar.check-tail! check bytes start name end second-alignment)
         second))))
 
-(define (strict-header?
+(define (strict-header-mismatch
   [bytes : (& str)]
   [raw : (& core.ArchiveMember)]
-  [metadata : (& str)]) : bool
+  [metadata : (& str)]) : i64
   (let
     [start (+ raw.id.header-offset 16)]
     [at (+ start 32)]
-    (and
-      (string.is-string-prefix-at bytes metadata start)
-      (if (= raw.payload-size 0)
-        (string.is-string-prefix-at bytes "0         " at)
-        (!= (string.string-ref bytes at) '0')))))
+    ;; The container scan has already checked the decimal digits and padding.
+    (cond
+      [(not (string.is-string-prefix-at bytes metadata start))
+        (first-mismatch bytes metadata start at)]
+      [(= raw.payload-size 0)
+        (if (string.is-string-prefix-at bytes "0         " at)
+          -1
+          (first-mismatch bytes "0         " at (+ at 10)))]
+      [(= (string.string-ref bytes at) '0') at]
+      [else -1])))
 
-(define (decode-directory
-  [directory : (core.ArchiveDirectory input)]
-  [windows? : bool]) : (DecodeResult input)
+(defenum MemberResult
+  (Ok (__tl_dyn-array ar.ArMember) ar.ArCheck i64)
+  (Err ar.ArError))
+
+(define (read-directory-members
+  [directory : (& dir (core.ArchiveDirectory input))]
+  [windows? : bool]) : MemberResult
   (let
     [bytes : (& input str) directory.bytes]
     [count (array-length directory.members)]
@@ -1173,12 +1265,18 @@
     [check
       (ar.ArCheck
         true
-        (ar.ArError (SpecialOrder) directory.identity -1 -1 0 (cast 0 : u64))
+        (ar.ArError
+          (SpecialOrder)
+          (core.clone-archive-identity (& directory.identity))
+          -1
+          -1
+          0
+          (cast 0 : u64))
         directory.work-left
         (-
           directory.limits.max-retained-bytes
           (* count core.retained-member-bytes)))]
-    (when (< count indices) (return (DecodeFailed check.error)))
+    (when (< count indices) (return (Err check.error)))
     (when
       (and
         (> count indices)
@@ -1187,28 +1285,37 @@
           (& names-name)
           (array-ref directory.members indices).id.header-offset))
       (let
-        [table (& (array-ref directory.members indices))]
+        [table : (& dir core.ArchiveMember)
+          (& (array-ref directory.members indices))]
         (set! table-start table.payload-offset)
         (set! table-end (+ table-start table.payload-size))
         (+= prefix 1)
-        (when (= table-start table-end) (return (DecodeFailed check.error)))))
+        (when
+          (= table-start table-end)
+          (set! check.error.member indices)
+          (ar.fail!
+            (&mut check)
+            (EmptyLongNameTable)
+            table-start
+            (cast 0 : u64))
+          (return (Err check.error)))))
     (when
-      (and (not windows?) (> count 0) (= count prefix))
-      (return (DecodeFailed check.error)))
+      (and (not windows?) (> count 0) (= count indices))
+      (return (Err check.error)))
     (when
       (< work-left 0)
       (ar.fail! (&mut check) (Container (WorkLimit)) 0 (cast 0 : u64))
-      (return (DecodeFailed check.error)))
+      (return (Err check.error)))
     (unless
       (and
         (<= (- count prefix) max-archive-members)
         (ar.charge! (&mut check) (* 64 count) 0)
         (ar.reserve! (&mut check) (- count prefix) decoded-member-bytes 0))
       (ar.fail! (&mut check) (Container (MemberLimit)) 0 (cast count : u64))
-      (return (DecodeFailed check.error)))
+      (return (Err check.error)))
     (for [i (iterator.range 0 count)]
       (let
-        [raw (& (array-ref directory.members i))]
+        [raw : (& dir core.ArchiveMember) (& (array-ref directory.members i))]
         [at raw.id.header-offset]
         [metadata
           (cond
@@ -1223,14 +1330,17 @@
               (>= i indices)
               (string.is-string-prefix-at bytes (& directory-name) at)))
           (ar.fail! (&mut check) (SpecialOrder) at (cast i : u64)))
-        (unless
-          (strict-header? bytes raw metadata)
-          (ar.fail!
-            (&mut check)
-            (Container (BadNumeric))
-            (+ at 16)
-            (cast 0 : u64)))
-        (unless check.ok (return (DecodeFailed check.error)))))
+        (unless check.ok (return (Err check.error)))
+        (let
+          [mismatch (strict-header-mismatch bytes raw metadata)]
+          (when
+            (>= mismatch 0)
+            (ar.fail!
+              (&mut check)
+              (Container (BadNumeric))
+              mismatch
+              (cast 0 : u64))
+            (return (Err check.error))))))
     (let
       [members (__tl_make-array ar.ArMember (- count prefix))]
       [next-long table-start]
@@ -1238,7 +1348,7 @@
       (for [i (iterator.range prefix count)]
         (set! check.error.member i)
         (let
-          [raw (& (array-ref directory.members i))]
+          [raw : (& dir core.ArchiveMember) (& (array-ref directory.members i))]
           [member
             (strict-name!
               (&mut check)
@@ -1249,7 +1359,7 @@
               (&mut next-long)
               (&mut names)
               windows?)]
-          (unless check.ok (return (DecodeFailed check.error)))
+          (unless check.ok (return (Err check.error)))
           (-= work-left (name-work member.name-size))
           (when
             (< work-left 0)
@@ -1258,7 +1368,7 @@
               (Container (WorkLimit))
               member.name-offset
               (cast 0 : u64))
-            (return (DecodeFailed check.error)))
+            (return (Err check.error)))
           (unless
             (supported-payload?
               (string.substring-view
@@ -1271,48 +1381,95 @@
               (Container (InvalidMember))
               member.content-offset
               (cast 0 : u64))
-            (return (DecodeFailed check.error)))
+            (return (Err check.error)))
           (set! (array-ref members (- i prefix)) member)))
       (unless
         (= next-long table-end)
-        (ar.fail! (&mut check) (TrailingData) next-long (cast 0 : u64))
-        (return (DecodeFailed check.error)))
-      (match (core.new-session (& directory))
-        [(SessionFailed error) (DecodeFailed (ar.container-error error))]
-        [(SessionReady session)
-          (unless
-            (ar.charge! (&mut check) count 0)
-            (return (DecodeFailed check.error)))
-          (set! check.error.member 0)
-          (let
-            [first
-              (if (= indices 0)
-                (__tl_make-array ar.ArSymbolHint 0)
-                (strict-first!
-                  (&mut check)
-                  (& directory)
-                  (&mut session)
-                  (- count prefix)
-                  work-left
-                  windows?))]
-            (unless check.ok (return (DecodeFailed check.error)))
-            (set!
-              check.error.member
-              (if windows?
-                1
-                0))
+        (set! check.error.member indices)
+        (ar.fail!
+          (&mut check)
+          (UnusedLongNameData)
+          next-long
+          (cast (- table-end next-long) : u64))
+        (return (Err check.error)))
+      (Ok members check work-left))))
+
+(define (decode-directory
+  [directory : (core.ArchiveDirectory input)]
+  [windows? : bool]) : (DecodeResult input)
+  (match (read-directory-members (& directory) windows?)
+    [(Err error) (DecodeFailed error)]
+    [(Ok members check work-left)
+      (let
+        [count (array-length directory.members)]
+        [prefix (- count (array-length members))]
+        (match (core.new-session (& directory))
+          [(SessionFailed error) (DecodeFailed (ar.container-error error))]
+          [(SessionReady session)
+            (unless
+              (ar.charge! (&mut check) count 0)
+              (return (DecodeFailed check.error)))
+            (set! check.error.member 0)
             (let
-              [second
-                (strict-index!
-                  (&mut check)
-                  (& directory)
-                  (& first)
-                  prefix
-                  windows?
-                  1)]
-              (if check.ok
-                (Decoded (DecodedArchive directory members first second))
-                (DecodeFailed check.error))))]))))
+              [first
+                (if (= count 0)
+                  (__tl_make-array ar.ArSymbolHint 0)
+                  (strict-first!
+                    (&mut check)
+                    (& directory)
+                    (&mut session)
+                    (- count prefix)
+                    work-left
+                    windows?))]
+              (unless check.ok (return (DecodeFailed check.error)))
+              (set!
+                check.error.member
+                (if windows?
+                  1
+                  0))
+              (let
+                [second
+                  (strict-index!
+                    (&mut check)
+                    (& directory)
+                    (& first)
+                    prefix
+                    windows?
+                    1
+                    true)]
+                (if check.ok
+                  (Decoded (DecodedArchive directory members first second))
+                  (DecodeFailed check.error))))]))]))
+
+;; Read the physical member order without decoding symbol indexes or objects.
+(define (inventory [contents : (& input bytes)] [windows? : bool]) : cli_svec.Vec
+  ;; The directory borrows the file storage during the scan. Each returned
+  ;; member name is copied by substring before that borrow ends.
+  (let
+    [storage : String
+      (unsafe
+        (string-from-bytes
+          (buf.bytes-data contents)
+          (buf.bytes-length contents)))]
+    (match (core.scan
+      (& storage)
+      (core.ArchiveIdentity 0 0)
+      (& (profile windows?))
+      (default-limits))
+      [(ScanFailed _) (cli_svec.new)]
+      [(Scanned directory)
+        (match (read-directory-members (& directory) windows?)
+          [(Err _) (cli_svec.new)]
+          [(Ok members _ _)
+            (let
+              [names (cli_svec.with-capacity (array-length members))]
+              (for [i (iterator.range 0 (array-length members))]
+                (let
+                  [row (& (array-ref members i))]
+                  (cli_svec.push-ref!
+                    (&mut names)
+                    (string.substring (& storage) row.name-offset row.name-size))))
+              names)])])))
 
 ;; Decode the owned profile using the archive bytes alone. Member and export
 ;; spans retain the input lifetime. Index mappings identify physical members.

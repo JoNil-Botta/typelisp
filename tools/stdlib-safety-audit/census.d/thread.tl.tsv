@@ -1,0 +1,4 @@
+predicate	stdlib/thread.tl	compiler-backtrace	production
+predicate	stdlib/thread.tl	linux	target
+predicate	stdlib/thread.tl	windows	target
+source	stdlib/thread.tl

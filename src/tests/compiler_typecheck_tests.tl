@@ -4495,7 +4495,8 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (main [h : FileHandle]) : i64 h.fd)")
+(define (main [h : FileHandle]) : i64
+  (let [fd : i64 h.fd] (cleanup-file-handle h) fd))")
     (compiler-typecheck-ok?
       "(define (close-fd [fd : i64]) : unit unit)
 (defstruct FileHandle
@@ -4505,7 +4506,8 @@
   (:cleanup cleanup-buffered-file)
   (handle FileHandle (:owned))
   (size i64))
-(define (main [b : BufferedFile]) : i64 b.size)")
+(define (main [b : BufferedFile]) : i64
+  (let [size : i64 b.size] (cleanup-buffered-file b) size))")
     (compiler-typecheck-ok?
       "(module cleanup)
 (define (close-fd [fd : i64]) : unit unit)
@@ -4514,13 +4516,15 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup c/close-fd)))
-(define (main [h : FileHandle]) : i64 h.fd)")
+(define (main [h : FileHandle]) : i64
+  (let [fd : i64 h.fd] (cleanup-file-handle h) fd))")
     (compiler-typecheck-ok?
       "(define (close-fd [fd : i64]) : unit unit)
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (main [h : FileHandle]) : i64 h.fd)")
+(define (main [h : FileHandle]) : i64
+  (let [fd : i64 h.fd] (cleanup-file-handle h) fd))")
     (compiler-typecheck-error-ok?
       "(define (close-fd [fd : i64]) : unit unit)
 (defstruct FileHandle
@@ -4528,7 +4532,7 @@
   (fd i64 (:cleanup close-fd)))
 (defstruct Bad
   (handle FileHandle))"
-      "typecheck: struct Bad field handle stores cleanup-owning type FileHandle without :owned")
+      "typecheck: struct Bad field handle holds cleanup owners through FileHandle but the struct has no :cleanup; give the struct (:cleanup fn)")
     (compiler-typecheck-error-ok?
       "(define (close-bool [fd : bool]) : unit unit)
 (defstruct Bad
@@ -4586,7 +4590,7 @@
   (None)
   (Some FileHandle (:owned))
   (Code i64 (:cleanup close-code)))
-(define (main [m : MaybeHandle]) : i64 0)")
+(define (main [m : MaybeHandle]) : i64 (begin (cleanup-maybe-handle m) 0))")
     (compiler-typecheck-error-ok?
       "(define (close-fd [fd : i64]) : unit unit)
 (defstruct FileHandle
@@ -4594,7 +4598,7 @@
   (fd i64 (:cleanup close-fd)))
 (defenum Bad
   (Some FileHandle))"
-      "typecheck: enum Bad variant Some stores cleanup-owning type FileHandle without :owned")
+      "typecheck: enum Bad variant Some holds cleanup owners through FileHandle but the enum has no :cleanup; give the enum (:cleanup fn)")
     (compiler-typecheck-error-ok?
       "(define (close-bool [fd : bool]) : unit unit)
 (defenum Bad
@@ -8296,6 +8300,32 @@
 (define (main) : i64 (bytes Missing))"
       "typecheck: unknown type Missing; TypeLisp has no source-level type parameters; use comptime-generated concrete declarations instead")))
 
+;; Typecheck `src` with every top-level `defmacro` rebuilt by its AST
+;; constructor, as a generator or an API client builds one without the parser
+;; (#9639). The rebuilt declaration carries no parser metadata, like a macro
+;; hydrated from a surface image (#9640).
+(define (compiler-typecheck-ast-built-macros-ok? [src : String]) : bool
+  (match (parser.parse-ast-source (& src))
+    [(Ok (Program decls-box))
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        [rebuilt : ast.AstDeclList (ast.ast-decl-list-new)]
+        (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
+          (ast.ast-decl-list-push
+            (&mut rebuilt)
+            (match (ast.ast-decl-list-get
+              (& decls)
+              index
+              (ast.ast-decl-fallback))
+              [(DefMacro _ name params ret body)
+                (ast.ast-decl-def-macro-id name params ret body)]
+              [_
+                (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))])))
+        (match (tc_api.typecheck-compiler-program (ast.ast-program rebuilt))
+          [(Ok _) true]
+          [(Err _) false]))]
+    [(Err _) false]))
+
 ;; Any compile-time type value in a transformer body takes a layout query
 ;; directly, with the wrapped form giving the same answer (#9634, D-C127): a
 ;; `(type T)` literal and a type returned by reflection, from a literal or from
@@ -8352,6 +8382,29 @@
 (define (b) : (Array i64 8) (make-array i64 (module-offset)))
 (define (c) : (Array i64 8) (make-array i64 (alias-align)))
 (define (d) : (Array i64 1) (make-array i64 (other-size)))
+(define (main) : i64 0)")
+    ;; A `defmacro` built without the parser resolves its imported literals
+    ;; in its defining module too; `g` names a different `Point` at the use.
+    (compiler-typecheck-ast-built-macros-ok?
+      "(module wide)
+(defstruct Point (x i64) (y i64))
+(module narrow)
+(defstruct Point (x i8))
+(module macros)
+(import wide as g)
+(import narrow)
+(defmacro (wide-size) : i64 (expr-int (comptime (size-of (type g.Point)))))
+(defmacro (narrow-size) : i64 (expr-int (size-of (type narrow.Point))))
+(defmacro (two-form-align) : i64
+  (size-of (type i64))
+  (expr-int (align-of (type g.Point))))
+(module app)
+(import narrow as g)
+(import macros as m)
+(define (a) : (Array i64 16) (make-array i64 (m.wide-size)))
+(define (b) : (Array i64 1) (make-array i64 (m.narrow-size)))
+(define (c) : (Array i64 8) (make-array i64 (m.two-form-align)))
+(define (d) : (Array i64 1) (make-array i64 (comptime (size-of (type g.Point)))))
 (define (main) : i64 0)")
     ;; Leaving a querying transformer restores the runtime rejection: an
     ;; `Expr` parameter and a literal are runtime values again.
@@ -10254,7 +10307,7 @@
   (Some FileHandle (:owned))
   (Code i64 (:cleanup close-code))
   (None))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 ")
 
 (define (compiler-typecheck-move-owner-projection-deep-mixed-repeat-source) : String
@@ -10266,10 +10319,15 @@
   (:cleanup cleanup-leaf)
   (handle FileHandle (:owned))
   (tag i64))
+(define (cleanup-mixed [mixed : (Tuple (Array (Tuple Leaf i64) 2) i64)]) : unit
+  (match mixed
+    [(tuple (array (tuple first _) (tuple second _)) _)
+      (cleanup-leaf first)
+      (cleanup-leaf second)]))
 (defstruct Holder
   (:cleanup cleanup-holder)
-  (mixed (Tuple (Array (Tuple Leaf i64) 2) i64)))
-(define (take-leaf [leaf : Leaf]) : unit unit)
+  (mixed (Tuple (Array (Tuple Leaf i64) 2) i64) (:cleanup cleanup-mixed)))
+(define (take-leaf [leaf : Leaf]) : unit (cleanup-leaf leaf))
 (define (bad-owner-projection-deep-mixed-repeat [p : Holder]) : unit
   (begin
     (take-leaf
@@ -10298,7 +10356,7 @@
   (:cleanup cleanup-holder)
   (inner Inner (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-projection-nested-repeat [p : Holder]) : unit
   (begin
     (take-handle p.inner.handle)
@@ -10317,8 +10375,8 @@
   (:cleanup cleanup-holder)
   (inner Inner (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
-(define (take-inner [h : Inner]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
+(define (take-inner [h : Inner]) : unit (cleanup-inner h))
 (define (bad-owner-projection-nested-parent-after-child [p : Holder]) : unit
   (begin
     (take-handle p.inner.handle)
@@ -10337,8 +10395,8 @@
   (:cleanup cleanup-holder)
   (inner Inner (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
-(define (take-inner [h : Inner]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
+(define (take-inner [h : Inner]) : unit (cleanup-inner h))
 (define (bad-owner-projection-nested-child-after-parent [p : Holder]) : unit
   (begin
     (take-inner p.inner)
@@ -10353,7 +10411,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-with-cleanup-owner-whole [fd : i64]) : i64
   (with ([h (FileHandle fd) cleanup-file-handle])
     (begin
@@ -10369,7 +10427,7 @@
   (:cleanup cleanup-holder)
   (handle FileHandle (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-with-cleanup-owner-field [fd : i64]) : i64
   (with ([h (Holder (FileHandle fd) 7) cleanup-holder])
     (begin
@@ -10381,7 +10439,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (read-handle-ref [h : (& h FileHandle)]) : unit unit)
 ")
 
@@ -10392,7 +10450,7 @@
   (:cleanup cleanup-holder)
   (handle FileHandle (:owned))
   (size i64))
-(define (take-holder [h : Holder]) : unit unit)
+(define (take-holder [h : Holder]) : unit (cleanup-holder h))
 (define (read-holder-ref [h : (& h Holder)]) : unit unit)
 "))
 
@@ -10662,8 +10720,7 @@
   (b i64))
 (define (open [fd : i64]) : FileHandle (FileHandle fd))
 (define (peek [h : (& h FileHandle)]) : i64 h.fd)
-(define (take [h : FileHandle]) : unit unit)
-(define (same-shape [h : FileHandle]) : unit unit)
+(define (take [h : FileHandle]) : unit (cleanup-file-handle h))
 (defenum Outcome (Ok i64) (Err i64))
 (define (fail) : Outcome (Outcome.Err 1))
 "
@@ -10733,13 +10790,15 @@
       (if c (cleanup-file-handle h) unit)
       0)))")
       "typecheck: cleanup obligation of `h` is discharged on only some paths through this branch")
-    ;; A same-shaped function is not the declared disposer.
+    ;; A same-shaped function is not the declared disposer: passing the owner
+    ;; hands its obligation to the parameter, which must still discharge it.
     (compiler-typecheck-error-ok?
       (compiler-typecheck-let-obligation-source
-        "(define (f) : i64
+        "(define (lookalike [h : FileHandle]) : unit unit)
+(define (f) : i64
   (let [h : FileHandle (open 1)]
-    (begin (same-shape h) 0)))")
-      "typecheck: cleanup obligation of `h` is lost where it is moved without being discharged")
+    (begin (lookalike h) 0)))")
+      "typecheck: cleanup obligation of `h` is not discharged at the end of its function")
     (compiler-typecheck-error-ok?
       (compiler-typecheck-let-obligation-source
         "(define (f [n : i64]) : i64
@@ -10756,12 +10815,23 @@
     (let [v : i64 (try (fail))]
       (begin (cleanup-file-handle h) (Outcome.Ok v)))))")
       "typecheck: cleanup obligation of `h` is not discharged before this try can propagate an error")
+    ;; A struct whose cleanup also runs a raw field hook is discharged only
+    ;; whole; one with only owned parts is discharged part by part.
     (compiler-typecheck-error-ok?
+      (compiler-typecheck-let-obligation-source
+        "(defstruct HookedPair
+  (:cleanup cleanup-hooked-pair)
+  (a FileHandle (:owned))
+  (fd i64 (:cleanup close-fd)))
+(define (f) : i64
+  (let [p : HookedPair (HookedPair (open 1) 2)]
+    (begin (cleanup-file-handle p.a) 0)))")
+      "typecheck: cleanup obligation of `p` is only partly discharged at the end of its let scope")
+    (compiler-typecheck-ok?
       (compiler-typecheck-let-obligation-source
         "(define (f) : i64
   (let [p : Pair (Pair (open 1) 2)]
-    (begin (cleanup-file-handle p.a) 0)))")
-      "typecheck: cleanup obligation of `p` is only partly discharged at the end of its let scope")))
+    (begin (cleanup-file-handle p.a) 0)))"))))
 
 (define (compiler-typecheck-place-read-receivers-ok?) : bool
   (let
@@ -11284,7 +11354,10 @@
   (Open i64)
   (Closed))
 (define (cleanup-enum-match [ticket : Ticket]) : i64
-  (match ticket [(Open code) code] [(Closed) 0]))")
+  (let
+    [n : i64 (match ticket [(Open code) code] [(Closed) 0])]
+    (cleanup-ticket ticket)
+    n))")
     ;; A by-value match moves only the parts it binds by move (Rust's place
     ;; semantics): binding a Copy payload leaves the owner whole.
     (compiler-typecheck-ok?
@@ -11292,7 +11365,7 @@
   (:cleanup cleanup-ticket)
   (Open i64)
   (Closed))
-(define (take-ticket [ticket : Ticket]) : unit unit)
+(define (take-ticket [ticket : Ticket]) : unit (cleanup-ticket ticket))
 (define (cleanup-enum-match-param-reuse [ticket : Ticket]) : unit
   (begin
     (match ticket [(Open code) unit] [(Closed) unit])
@@ -11302,7 +11375,7 @@
   (:cleanup cleanup-ticket)
   (Open i64)
   (Closed))
-(define (take-ticket [ticket : Ticket]) : unit unit)
+(define (take-ticket [ticket : Ticket]) : unit (cleanup-ticket ticket))
 (define (bad-cleanup-enum-match-local-reuse [n : i64]) : unit
   (with ([ticket (Open n) cleanup-ticket])
     (begin
@@ -11315,7 +11388,7 @@
         "(define (cleanup-enum-owner-payload-one-shot [m : MaybeHandle]) : unit
   (match m
     [(Some h) (take-handle h)]
-    [(Code code) unit]
+    [(Code code) (cleanup-maybe-handle m)]
     [(None) unit]))"))
     (compiler-typecheck-error-ok?
       (str_cat.str-cat
@@ -11323,7 +11396,7 @@
         "(define (bad-cleanup-enum-owner-payload-repeat [m : MaybeHandle]) : unit
   (match m
     [(Some h) (begin (take-handle h) (take-handle h))]
-    [(Code code) unit]
+    [(Code code) (cleanup-maybe-handle m)]
     [(None) unit]))")
       "typecheck: use of moved value `h`")
     (compiler-typecheck-ok?
@@ -11331,8 +11404,12 @@
         (compiler-typecheck-move-cleanup-enum-payload-prefix)
         "(define (cleanup-enum-payload-copyable [m : MaybeHandle]) : i64
   (match m
-    [(Some h) 0]
-    [(Code code) (+ code code)]
+    [(Some h)
+      (take-handle h)
+      0]
+    [(Code code)
+      (cleanup-maybe-handle m)
+      (+ code code)]
     [(None) 0]))"))
     (compiler-typecheck-ok?
       (str_cat.str-cat
@@ -11343,7 +11420,7 @@
   (begin
     (match m
       [(Some h) (take-handle h)]
-      [(Code code) unit]
+      [(Code code) (cleanup-maybe-handle m)]
       [(None) unit])
     (take-handle h)))"))
     (compiler-typecheck-ok?
@@ -11351,14 +11428,14 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (valid-owner-call [h : FileHandle]) : unit (take-handle h))")
     (compiler-typecheck-error-ok?
       "(define (close-fd [fd : i64]) : unit unit)
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-call [h : FileHandle]) : i64
   (begin (take-handle h) h.fd))"
       "typecheck: use of moved value `h`")
@@ -11371,7 +11448,7 @@
   (:cleanup cleanup-holder)
   (handle FileHandle (:owned))
   (size i64))
-(define (take-holder [holder : Holder]) : unit unit)
+(define (take-holder [holder : Holder]) : unit (cleanup-holder holder))
 (define (bad-owner-constructor [h : FileHandle]) : i64
   (begin
     (take-holder (Holder h 1))
@@ -11405,7 +11482,7 @@
   (:cleanup cleanup-holder)
   (handle FileHandle (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-projection-other-field [p : Holder]) : i64
   (begin
     (take-handle p.handle)
@@ -11419,7 +11496,7 @@
   (:cleanup cleanup-holder)
   (handle FileHandle (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-projection-one-shot [p : Holder]) : unit
   (take-handle p.handle))")
     (compiler-typecheck-ok?
@@ -11447,7 +11524,7 @@
   (:cleanup cleanup-holder)
   (inner Inner (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-projection-nested [p : Holder]) : unit
   (take-handle p.inner.handle))")
     (compiler-typecheck-ok?
@@ -11464,7 +11541,7 @@
   (:cleanup cleanup-holder)
   (inner Inner (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-projection-nested-siblings [p : Holder]) : unit
   (begin
     (take-handle p.inner.handle)
@@ -11488,8 +11565,8 @@
   (:cleanup cleanup-holder)
   (inner Inner (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
-(define (take-holder [h : Holder]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
+(define (take-holder [h : Holder]) : unit (cleanup-holder h))
 (define (bad-owner-projection-nested-root-reuse [p : Holder]) : unit
   (begin
     (take-handle p.inner.handle)
@@ -11514,7 +11591,7 @@
   (:cleanup cleanup-holder)
   (inner Inner (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-projection-nested-set-reset) : unit
   (with ([p (Holder (Inner (FileHandle 1) 2) 3) cleanup-holder])
     (begin
@@ -11535,7 +11612,7 @@
   (:cleanup cleanup-holder)
   (inner Inner (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-projection-nested-shadow-reset [p : Holder]) : unit
   (with ([q p cleanup-holder])
     (begin
@@ -11553,7 +11630,7 @@
   (:cleanup cleanup-holder)
   (handle FileHandle (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-projection-repeat [p : Holder]) : unit
   (begin
     (take-handle p.handle)
@@ -11568,8 +11645,8 @@
   (:cleanup cleanup-holder)
   (handle FileHandle (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
-(define (take-holder [h : Holder]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
+(define (take-holder [h : Holder]) : unit (cleanup-holder h))
 (define (bad-owner-projection-root-reuse [p : Holder]) : unit
   (begin
     (take-handle p.handle)
@@ -11584,7 +11661,7 @@
   (:cleanup cleanup-holder)
   (handle FileHandle (:owned))
   (size i64))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-projection-key-collision
   [p : Holder]
   [p.handle.shadow : i64]
@@ -11597,7 +11674,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-tuple-ref-other-element [p : (Tuple FileHandle i64)]) : i64
   (begin
     (take-handle (tuple-ref p 0))
@@ -11607,7 +11684,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-tuple-ref-repeat [p : (Tuple FileHandle i64)]) : unit
   (begin
     (take-handle (tuple-ref p 0))
@@ -11618,7 +11695,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-tuple-ref-nested [p : (Tuple (Tuple FileHandle i64) i64)]) : unit
   (take-handle (tuple-ref (tuple-ref p 0) 0)))")
     (compiler-typecheck-error-ok?
@@ -11626,7 +11703,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-tuple-ref-nested-repeat [p : (Tuple (Tuple FileHandle i64) i64)]) : unit
   (begin
     (take-handle (tuple-ref (tuple-ref p 0) 0))
@@ -11637,7 +11714,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-tuple-ref-nested-sibling [p : (Tuple (Tuple FileHandle FileHandle) i64)]) : unit
   (begin
     (take-handle (tuple-ref (tuple-ref p 0) 0))
@@ -11655,28 +11732,32 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-tuple-ref-reinit [p : (Tuple FileHandle i64)]) : unit
   (begin
     (take-handle (tuple-ref p 0))
-    (set! (tuple-ref p 0) (FileHandle 2))))")
+    (set! (tuple-ref p 0) (FileHandle 2))
+    (take-handle (tuple-ref p 0))))")
     (compiler-typecheck-ok?
       "(define (close-fd [fd : i64]) : unit unit)
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (handle-fd [h : (& h FileHandle)]) : i64 h.fd)
 (define (owner-array-ref-other-element [items : (Array FileHandle 2)]) : i64
   (begin
     (take-handle (array-ref items 0))
-    (handle-fd (& (array-ref items 1)))))")
+    (let
+      [fd : i64 (handle-fd (& (array-ref items 1)))]
+      (take-handle (array-ref items 1))
+      fd)))")
     (compiler-typecheck-error-ok?
       "(define (close-fd [fd : i64]) : unit unit)
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-array-ref-repeat [items : (Array FileHandle 1)]) : unit
   (begin
     (take-handle (array-ref items 0))
@@ -11687,7 +11768,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-array-ref-reinit [items : (Array FileHandle 1)]) : unit
   (begin
     (take-handle (array-ref items 0))
@@ -11698,7 +11779,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-array-ref-reinit-root [items : (Array FileHandle 1)]) : (Array FileHandle 1)
   (begin
     (take-handle (array-ref items 0))
@@ -11709,7 +11790,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-array-ref-reinit-sibling [items : (Array FileHandle 2)]) : unit
   (begin
     (take-handle (array-ref items 0))
@@ -11722,7 +11803,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-array-ref-reinit-nonliteral
   [items : (Array FileHandle 2)]
   [index : i64]) : unit
@@ -11736,15 +11817,19 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-array-ref-nested [items : (Array (Array FileHandle 2) 2)]) : unit
-  (take-handle (array-ref (array-ref items 0) 1)))")
+  (begin
+    (take-handle (array-ref (array-ref items 0) 1))
+    (take-handle (array-ref (array-ref items 0) 0))
+    (take-handle (array-ref (array-ref items 1) 0))
+    (take-handle (array-ref (array-ref items 1) 1))))")
     (compiler-typecheck-error-ok?
       "(define (close-fd [fd : i64]) : unit unit)
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-array-ref-nested-repeat [items : (Array (Array FileHandle 2) 2)]) : unit
   (begin
     (take-handle (array-ref (array-ref items 0) 1))
@@ -11755,17 +11840,19 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (owner-array-ref-nested-sibling [items : (Array (Array FileHandle 2) 2)]) : unit
   (begin
     (take-handle (array-ref (array-ref items 0) 1))
-    (take-handle (array-ref (array-ref items 0) 0))))")
+    (take-handle (array-ref (array-ref items 0) 0))
+    (take-handle (array-ref (array-ref items 1) 0))
+    (take-handle (array-ref (array-ref items 1) 1))))")
     (compiler-typecheck-error-ok?
       "(define (close-fd [fd : i64]) : unit unit)
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-array-ref-nonliteral
   [items : (Array FileHandle 2)]
   [index : i64]) : unit
@@ -11776,7 +11863,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-dyn-array-ref-call [items : (__tl_dyn-array FileHandle)] [i : i64]) : unit
   (take-handle (array-ref items i)))"
       "typecheck: cannot move owner-consuming value out of dynamic array element")
@@ -11799,7 +11886,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : unit unit)
+(define (take-handle [h : FileHandle]) : unit (cleanup-file-handle h))
 (define (bad-owner-box-get-call [cell : (Box FileHandle)]) : unit
   (take-handle (deref cell)))")
     (compiler-typecheck-error-ok?
@@ -11847,7 +11934,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (consume-handle [_handle : FileHandle]) : unit unit)
+(define (consume-handle [_handle : FileHandle]) : unit (cleanup-file-handle _handle))
 (define (main) : i64
   (with ([handle (FileHandle 1) cleanup-file-handle])
     (begin
@@ -11876,7 +11963,7 @@
   (fd i64 (:cleanup close-fd)))
 (define (bad-owner-lambda-capture-cleanup-reuse [h : FileHandle]) : i64
   (begin (lambda () : i64 h.fd) h.fd))"
-      "typecheck: use of moved value `h`")
+      "typecheck: cleanup obligation of `h` is lost where it is moved without being discharged")
     (compiler-typecheck-error-ok?
       "(define (take-cell [cell : (Box i64)]) : unit unit)
 (define (bad-owner-lambda-body-reuse [cell : (Box i64)]) : (-> i64)
@@ -11999,7 +12086,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : i64 0)
+(define (take-handle [h : FileHandle]) : i64 (begin (cleanup-file-handle h) 0))
 (define (bad-with-cleanup-owner-returning-arm [flag : bool]) : i64
   (with ([h (FileHandle 3) cleanup-file-handle])
     (begin
@@ -12012,7 +12099,7 @@
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
 (defenum Mode (Fast) (Slow))
-(define (take-handle [h : FileHandle]) : i64 0)
+(define (take-handle [h : FileHandle]) : i64 (begin (cleanup-file-handle h) 0))
 (define (bad-with-cleanup-owner-returning-match [mode : Mode]) : i64
   (with ([h (FileHandle 3) cleanup-file-handle])
     (begin
@@ -12048,7 +12135,7 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
-(define (take-handle [h : FileHandle]) : i64 0)
+(define (take-handle [h : FileHandle]) : i64 (begin (cleanup-file-handle h) 0))
 (define (bad-with-cleanup-owner-moved-then-shadowed) : i64
   (with ([h (FileHandle 3) cleanup-file-handle])
     (begin

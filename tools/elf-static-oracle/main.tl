@@ -7,6 +7,7 @@
 (import linker_elf_static_verify as verify)
 (import linker_elf_static_input as input)
 (import linker_static_graph as graph)
+(import native_link_manifest_types as native)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
 (import stdlib.io)
@@ -35,9 +36,9 @@
     [g : graph.Graph (graph.new)]
     [groups : names.Map (names.with-capacity 8)]
     [raw : (__tl_dyn-array u8) (byte_buf.to-array (io.read-file object))]
-    (try (input.add-object! (&mut g) (&mut groups) (& raw)))
+    (try (input.add-object! (&mut g) (&mut groups) (& raw) false))
     (let
-      [bytes : (__tl_dyn-array u8) (try (image.render! (&mut g)))]
+      [bytes : (__tl_dyn-array u8) (try (image.render! (&mut g) "_tl_start"))]
       [p : layout.Plan
         (try (layout.plan! (&mut g) (graph.global (& g) "_tl_start")))]
       [rw-file : i64 (+ 96 (* 3 56))]
@@ -67,7 +68,14 @@
     [(string.eq (io.arg 1) "--mutations") (mutations (string.copy (io.arg 2)))]
     [(string.eq (io.arg 1) "--verify-id") (verify-id (io.arg 2))]
     [else
-      (match (linker.link (io.arg 1) (io.arg 2) (io.arg 3))
+      (match (linker.link
+        (io.arg 1)
+        (io.arg 2)
+        (io.arg 3)
+        (linker.LinkInputOrigins
+          (native.CommandLineOrigin (cast 1 : u64))
+          (native.CommandLineOrigin (cast 2 : u64)))
+        false)
         [(Linked) (graph.Status.Ok)]
         [(or (Capacity reason) (Failed reason)) (graph.Status.Err reason)])])
     [(Ok) 0]

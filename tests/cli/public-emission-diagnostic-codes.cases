@@ -1,0 +1,182 @@
+do none
+target -
+opt -
+
+case specialization-and-emission-errors
+each linux-x86_64 windows-x86_64
+file args.tl
+(define (answer [comptime n : i64]) : i64 n)
+(define (main) : i64 (answer true))
+end-file
+file missing.tl
+(define (answer [comptime n : i64] [x : i64]) : i64 (+ n x))
+(define (main) : i64
+  (answer
+    42))
+end-file
+file excess.tl
+(define (answer [comptime n : i64]) : i64 n)
+(define (main) : i64
+  (answer
+    42
+    (+ 8
+       9)
+    19))
+end-file
+file substitution.tl
+(define (bad [comptime n : i64]) : i64 (set! n 1) n)
+(define (main) : i64 (bad 3))
+end-file
+file symbols.tl
+(define (a) (:export-symbol "same") : i64 1)
+(define (b) (:export-symbol "same") : i64 2)
+(define (main) : i64 (+ (a) (b)))
+end-file
+file helper.tl
+(define (helper [x : i64])
+  (:spmd-callable (specialization (lanes 8) (args varying) (result varying) (index-param 0)))
+  : i64 (+ x 1))
+(define (main) : i64 (helper 41))
+end-file
+file library.tl
+(define value : i64 7)
+end-file
+file external.tl
+(extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol "foreign_exact"))
+(define (main) : i64 (foreign-call 1))
+end-file
+file bad.s
+.text
+frobnicate
+end-file
+file good.s
+.text
+    ret
+end-file
+step wrong-comptime-argument
+run compile "{{dir}}/args.tl" --target {{each}} -o "{{dir}}/args.s"
+exit 1
+stderr contains error[E0701]: comptime argument
+stderr contains args.tl:2:30
+step missing-specialization-argument
+run compile "{{dir}}/missing.tl" --target {{each}} --message-format json -o "{{dir}}/missing.s"
+exit 1
+stdout contains "code":"E0701"
+stdout contains "message":"specialize: arity mismatch"
+stdout contains missing.tl","start":{"line":3,"column":3,
+stdout contains "end":{"line":4,"column":7,
+step excess-specialization-argument
+run compile "{{dir}}/excess.tl" --target {{each}} --message-format json -o "{{dir}}/excess.s"
+exit 1
+stdout contains "code":"E0701"
+stdout contains "message":"specialize: arity mismatch"
+stdout contains excess.tl","start":{"line":5,"column":5,
+stdout contains "end":{"line":6,"column":9,
+step comptime-mutation
+run compile "{{dir}}/substitution.tl" --target {{each}} -o "{{dir}}/substitution.s"
+exit 1
+stderr contains error[E0702]: cannot assign to comptime parameter
+step generated-conflict
+run check "{{root}}/tests/safety/decls_explicit_target_incompatible.tl" --target {{each}} --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0703]: generated-decl: duplicate generated key
+stderr contains decls_explicit_target_incompatible.tl:26:5
+stderr contains generated identity:
+step masked-conversion
+run compile "{{root}}/tests/spmd/masked_cast_i32_f32_reject.tl" --backend-mode avx2 --target {{each}} -o "{{dir}}/vector.s"
+exit 1
+stderr contains error[E0711]: lower: SPMD numeric conversion
+stderr contains masked_cast_i32_f32_reject.tl:12:31
+step package-helper
+run compile "{{dir}}/helper.tl" --target {{each}} -o "{{dir}}/helper.s"
+exit 1
+stderr contains error[E0712]: lower: :spmd-callable is only supported while building a package
+step native-collision
+run compile "{{dir}}/symbols.tl" --target {{each}} -o "{{dir}}/symbols.s"
+exit 1
+stderr contains error[E0720]: backend: duplicate emitted function symbol same
+step private-abi
+run compile "{{root}}/tests/spmd/private_helper_uniform_stack_f64_wide.tl" --backend-mode avx512 --target {{each}} -o "{{dir}}/wide.s"
+exit 1
+stderr contains error[E0721]: backend: private AVX-512 SPMD call supports at most 8 varying value arguments
+step missing-main
+run compile "{{dir}}/library.tl" --target {{each}} -o "{{dir}}/library.s"
+exit 1
+stderr contains error[E0724]: executable has no `main`
+step library
+run compile "{{dir}}/library.tl" --target {{each}} --no-entry -o "{{dir}}/library.s"
+exit 0
+step external-pic
+run compile "{{dir}}/external.tl" --target {{each}} --pic -o "{{dir}}/external.s"
+exit 1
+stderr contains error[E0725]: backend: --pic supports only internal references
+step rejected-assembly
+run assemble "{{dir}}/bad.s" -o "{{dir}}/bad.o" --target {{each}}
+exit 1
+stderr contains error[E0730]:
+stderr contains bad.s
+stderr contains frobnicate
+test ! -e "{{dir}}/bad.o"
+step missing-input
+run assemble "{{dir}}/absent.s" -o "{{dir}}/bad.o" --target {{each}}
+exit 1
+stderr contains error[E0603]: cannot read assembly
+step unwritable-object
+run assemble "{{dir}}/good.s" -o "{{dir}}/absent/bad.o" --target {{each}}
+exit 1
+stderr contains error[E0604]: cannot write object
+step assemble-return
+run assemble "{{dir}}/good.s" -o "{{dir}}/good.o" --target {{each}}
+exit 0
+test -f "{{dir}}/good.o"
+
+case windows-unsupported-c-aggregate
+file outer.tl
+(defstruct InnerText (value (Box u8)))
+(defstruct OuterText (inner InnerText))
+(extern (outer-text-use [arg0 : OuterText]) : i64 (:symbol "tl_cabi_outer_text_use"))
+(define (main) : i64
+  (outer-text-use (OuterText (InnerText (box (cast 0 : u8))))))
+end-file
+run compile "{{dir}}/outer.tl" --target windows-x86_64 --message-format json -o "{{dir}}/outer.s"
+exit 1
+stdout contains "code":"E0713"
+stdout contains "category":"lowering"
+stdout contains outer.tl","start":{"line":5,"column":19,
+stdout contains unsupported windows-x86_64 C aggregate ABI for OuterText
+stderr empty
+
+case windows-raw-syscall-error
+file syscall.tl
+(define (main) : i64 (unsafe (syscall 39)))
+end-file
+run compile "{{dir}}/syscall.tl" --target windows-x86_64 --message-format json -o "{{dir}}/windows.s"
+exit 1
+stdout contains "code":"E0722"
+stdout contains "category":"backend"
+stdout contains syscall.tl
+stderr empty
+
+case windows-batch-object-write-error
+file source.tl
+(define (main) : i64 0)
+end-file
+file batch.txt
+source.tl|missing/program.obj|program.s
+end-file
+cwd .
+run compile --batch batch.txt --target windows-x86_64 --no-prebuilt-stdlib --stdlib-root "{{root}}/stdlib" --windows-coff-plan results.plan --message-format json
+exit 1
+stdout contains "code":"E0604"
+stdout contains missing/program.obj
+test ! -e "{{dir}}/results.plan"
+
+case emission-explanation
+each E0701 E0702 E0703 E0710 E0711 E0712 E0713 E0720 E0721 E0722 E0723 E0724 E0725 E0730
+run explain {{each}}
+exit 0
+stdout contains {{each}}:
+stdout contains Description:
+stdout contains Minimal failing example:
+stdout contains Fix:
+stdout contains See also:

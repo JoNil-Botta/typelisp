@@ -140,19 +140,21 @@
     [prefix : String (git-object-kind-name kind)]
     [length : i64 (string.string-length content)]
     [size : String (string.int->string length)]
-    [out : byte_buf.ByteBufBuilder (byte_buf.byte-buf-builder-new)]
-    (byte_buf.byte-buf-builder-append-string (&mut out) prefix)
-    (byte_buf.byte-buf-builder-push (&mut out) (cast 32 : u8))
-    (byte_buf.byte-buf-builder-append-string (&mut out) size)
-    (byte_buf.byte-buf-builder-push (&mut out) (cast 0 : u8))
-    (byte_buf.byte-buf-builder-append-string-range
-      (&mut out)
-      (string.substring content 0 length)
-      0
-      length)
+    [terminator : byte_buf.ByteBufBuilder
+      (byte_buf.byte-buf-builder-with-capacity 1)]
+    (when
+      (> length (- 9223372036854775807 28))
+      (return (Err "git object: object preimage size overflow")))
+    (byte_buf.byte-buf-builder-push (&mut terminator) (cast 0 : u8))
     (git-object-id-from-binary
       format
-      (digest (byte_buf.byte-buf-builder-finish-string (& out))))))
+      (digest
+        (string.concat5-borrowed
+          (& prefix)
+          " "
+          (& size)
+          (& (byte_buf.byte-buf-builder-finish-string (& terminator)))
+          content)))))
 
 ;: Git check-ref-format rules for full ref names. HEAD is admitted only as
 ;: the advertised pseudoref, never as a branch/tag component.
@@ -876,6 +878,56 @@
   (Ok GitObjectId)
   (Err String))
 
+;: Issued by commit resolution after verifying and decoding the same commit.
+(defstruct GitVerifiedCommit
+  (commit GitObjectId (:opaque))
+  (tree GitObjectId (:opaque)))
+
+(defenum ResultGitVerifiedCommit
+  (Ok GitVerifiedCommit)
+  (Err String))
+
+(define (git-verified-commit-id [verified : (& owner GitVerifiedCommit)]) : (&
+    owner
+    GitObjectId)
+  (& verified.commit))
+
+(define (git-verified-commit-tree [verified : (& owner GitVerifiedCommit)]) : (&
+    owner
+    GitObjectId)
+  (& verified.tree))
+
+;; Check the lookup metadata before hashing its bytes.
+(define (git-object-record-id-matches?
+  [format : GitObjectFormat]
+  [expected : (& GitObjectId)]
+  [record : (& GitObjectRecord)]) : bool
+  (and
+    (git-object-id-valid? format (& record.id))
+    (string.eq (& record.id.hex) (& expected.hex))))
+
+(define (git-object-verify-record-digest
+  [format : GitObjectFormat]
+  [expected : (& GitObjectId)]
+  [kind : GitObjectKind]
+  [content : (& str)]
+  [digest : (-> String String)]) : ResultGitObjectId
+  (let
+    [verified (try (git-object-identity format kind content digest))]
+    (if (string.eq (& verified.hex) (& expected.hex))
+      (Ok verified)
+      (Err "git object: object digest mismatch"))))
+
+(define (git-object-record-digest-matches?
+  [format : GitObjectFormat]
+  [expected : (& GitObjectId)]
+  [kind : GitObjectKind]
+  [content : (& str)]
+  [digest : (-> String String)]) : bool
+  (match (git-object-verify-record-digest format expected kind content digest)
+    [(Ok _) true]
+    [(Err _) false]))
+
 (define (git-object-validated-advertisement?
   [format : GitObjectFormat]
   [advert : (& advert GitAdvertisedRef)]) : bool
@@ -902,13 +954,13 @@
 ;: Resolve only exact advertised object IDs or full advertised branch/tag refs.
 ;: Lookup and digest are injected; returned objects are checked against IDs and
 ;: tag-declared types before each peel step. No revision expressions are parsed.
-(define (git-object-resolve-commit
+(define (git-object-resolve-verified-commit
   [format : GitObjectFormat]
   [selector : GitRevSelector]
   [refs : (& refs (__tl_dyn-array GitAdvertisedRef))]
   [limits : (& limits GitObjectLimits)]
   [lookup : (-> String ResultGitObjectRecord)]
-  [digest : (-> String String)]) : ResultGitCommitId
+  [digest : (-> String String)]) : ResultGitVerifiedCommit
   (let
     [selected : String ""]
     [mode : i64 0]
@@ -1002,27 +1054,23 @@
         [(Ok record)
           (unless
             (and
-              (git-object-id-valid? format (& record.id))
-              (string.eq (& record.id.hex) (& current.hex))
+              (git-object-record-id-matches? format (& current) (& record))
               (<=
                 (string.string-length (& record.content))
                 limits.max-object-bytes))
             (return (Err "git object: invalid lookup result")))
-          (let
-            [verified
-              (try
-                (git-object-identity
-                  format
-                  (match (& record.kind)
-                    [(Blob) (Blob)]
-                    [(Tree) (Tree)]
-                    [(Commit) (Commit)]
-                    [(Tag) (Tag)])
-                  (& record.content)
-                  digest))]
-            (unless
-              (string.eq (& verified.hex) (& current.hex))
-              (return (Err "git object: object digest mismatch"))))
+          (match (git-object-verify-record-digest
+            format
+            (& current)
+            (match (& record.kind)
+              [(Blob) (Blob)]
+              [(Tree) (Tree)]
+              [(Commit) (Commit)]
+              [(Tag) (Tag)])
+            (& record.content)
+            digest)
+            [(Ok _) unit]
+            [(Err reason) (return (Err reason))])
           (when
             (and
               (!= expected-code 0)
@@ -1039,10 +1087,10 @@
           (match (& record.kind)
             [(Commit)
               (let
-                [_
+                [commit
                   (try
                     (git-object-decode-commit format (& record.content) limits))]
-                (return (Ok current)))]
+                (return (Ok (GitVerifiedCommit current commit.tree))))]
             [(Tag)
               (let
                 [tag
@@ -1056,3 +1104,20 @@
             [_
               (return (Err "git object: revision does not resolve to a commit"))])]))
     (Err "git object: unreachable peel state")))
+
+(define (git-object-resolve-commit
+  [format : GitObjectFormat]
+  [selector : GitRevSelector]
+  [refs : (& (__tl_dyn-array GitAdvertisedRef))]
+  [limits : (& GitObjectLimits)]
+  [lookup : (-> String ResultGitObjectRecord)]
+  [digest : (-> String String)]) : ResultGitCommitId
+  (match (git-object-resolve-verified-commit
+    format
+    selector
+    refs
+    limits
+    lookup
+    digest)
+    [(Ok verified) (Ok verified.commit)]
+    [(Err message) (Err message)]))

@@ -305,14 +305,6 @@
 (defmacro (compiler-backend-box-field-shared-view [value : Expr] [field : Expr]) : Expr
   `(owned_view.compiler-owned-box-field-shared-view ,value ,field))
 
-;; The object path stages an edge's copies in REVERSE instruction order.
-(defmacro (compiler-backend-phi-copy-seq-rev-ref
-  [copies : CompilerBackendPhiCopySeq]
-  [index : i64]) : CompilerBackendPhiCopy
-  `(owned_view.compiler-owned-element-view
-    (__tl-project-field-name ,copies "slots")
-    (- (- (__tl-project-field-name ,copies "len") 1) ,index)))
-
 (defenum CompilerBackendMaybePhiCopy
   (No)
   (Some CompilerBackendPhiCopy))
@@ -1030,9 +1022,6 @@
 (define (compiler-backend-target-seh-unwind? [target : CompilerBackendTarget]) : bool
   (compiler-backend-target-policy-new target).seh-unwind)
 
-(define (compiler-backend-target-stack-probe? [target : CompilerBackendTarget]) : bool
-  (compiler-backend-target-policy-new target).stack-probe)
-
 (define (compiler-backend-target-sysv-aggregates?
   [target : CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]) : bool
@@ -1074,8 +1063,9 @@
   ;; process-global opt-level switch.
   (scalar-registers-enabled bool)
   (tail-merging-enabled bool)
-  ;; Hot-loop alignment (`compiler-backend-loop-align-text`): set with the
-  ;; high-quality path and read together with `optimize-for-size`.
+  ;; Hot-loop and function-entry alignment (`compiler-backend-loop-align-text`,
+  ;; `runtime_prune.function-entry-align`): set with the high-quality path and
+  ;; read together with `optimize-for-size`.
   (loop-align-enabled bool)
   (optimize-for-size bool)
   (unoptimized bool)
@@ -1164,6 +1154,7 @@
   (debug-info bool)
   (archive-runtime bool)
   (library-object bool)
+  (test-harness-entry bool)
   (startup-init-symbols (__tl_dyn-array String))
   (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
   (debug-formals compiler_ir_types.CompilerDebugFormals)
@@ -1251,6 +1242,7 @@
         false
         false
         false
+        false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
@@ -1317,6 +1309,16 @@
   [enabled : bool]) : unit
   (unsafe
     (set! (deref (compiler-backend-state-ptr state)).library-object enabled)))
+
+(define (compiler-backend-state-test-harness-entry?
+  [state : CompilerBackendState]) : bool
+  (unsafe
+    (deref (compiler-backend-state-view state)).test-harness-entry))
+
+(define (compiler-backend-state-enable-test-harness-entry!
+  [state : CompilerBackendState]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).test-harness-entry true)))
 
 (define (compiler-backend-state-startup-init-symbols
   [state : CompilerBackendState]) : (__tl_dyn-array String)
@@ -1434,8 +1436,7 @@
 (define (compiler-backend-return-storage-authority-diagnostic
   [problem : String]) : (Box compiler_diagnostic.CompilerDiagnostic)
   (box
-    (compiler_diagnostic.compiler-diagnostic-at-start
-      ""
+    (compiler_diagnostic.compiler-diagnostic-internal-at-start
       (str_cat.str-cat "backend: " problem))))
 
 (define (compiler-backend-state-ptr [state : CompilerBackendState]) : (MutPtr
@@ -1845,8 +1846,9 @@
         (deref (compiler-backend-state-ptr state)).loop-align-enabled
         high-quality?))))
 
-;; Loop tops are aligned on the full speed path only: `-Os` and opt-level < 2
-;; emit no padding at all.
+;; Loop tops and function entries are aligned on the full speed path only, as
+;; GCC's -falign-functions/-falign-loops: `-Os` and opt-level < 2 emit no
+;; padding at all.
 (define (compiler-backend-state-loop-align-enabled?
   [state : CompilerBackendState]) : bool
   (unsafe
@@ -2508,22 +2510,28 @@
 ;; The trampoline carries no buffer across a continue step: the whole block
 ;; spine appends into ONE body buffer that the loop already holds, so the only
 ;; loop-carried emission state is the mode and the cursor.
-(define (compiler-backend-emit-instrs-set-continue!
+(define (compiler-backend-emit-instrs-continue-at!
   [function-state : CompilerBackendFunctionState]
   [mode : CompilerBackendEmitInstrsMode]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
   [index : i64]) : ResultCompilerBackend
   (compiler-backend-function-state-set-bool!
     function-state
     compiler-backend-function-bool-emit-instrs-continue-pending
     true)
   (compiler-backend-function-state-set-next-mode! function-state mode)
-  (compiler-backend-function-state-set-next-instrs! function-state instrs)
   (compiler-backend-function-state-set-i64!
     function-state
     compiler-backend-function-i64-emit-instrs-next-index
     index)
   (Ok ""))
+
+(define (compiler-backend-emit-instrs-set-continue!
+  [function-state : CompilerBackendFunctionState]
+  [mode : CompilerBackendEmitInstrsMode]
+  [instrs : compiler_ir_types.CompilerIrInstrSeq]
+  [index : i64]) : ResultCompilerBackend
+  (compiler-backend-function-state-set-next-instrs! function-state instrs)
+  (compiler-backend-emit-instrs-continue-at! function-state mode index))
 
 (defenum ResultBackendRuntimePlan
   (Ok CompilerBackendRuntimePlan)
@@ -3415,154 +3423,19 @@
       (__tl_make-array compiler_regalloc.CompilerRegAssignmentTable 1)]
     [scratch : CompilerBackendScratchState
       (CompilerBackendScratchState
-        (compiler-backend-global-shared-view scratch-i64s)
+        scratch-i64s
         scratch-bools
-        (compiler-backend-global-shared-view scratch-i64-arrays)
-        (compiler-backend-global-shared-view scratch-bool-arrays)
-        (compiler-backend-global-shared-view scratch-string-arrays)
-        (compiler-backend-global-shared-view scratch-assignment-indexes)
+        scratch-i64-arrays
+        scratch-bool-arrays
+        scratch-string-arrays
+        scratch-assignment-indexes
         (compiler-backend-global-shared-view empty-i64-array)
-        (compiler-backend-global-shared-view empty-bool-array)
-        (compiler-backend-global-shared-view empty-string-array)
+        empty-bool-array
+        empty-string-array
         empty-scratch-assignment-index)]
-    [scratch-index : i64 0]
     [cell : (__tl_dyn-array CompilerBackendFunctionStateData)
       (__tl_make-array CompilerBackendFunctionStateData 1)]
-    (set!
-      (array-ref i64s compiler-backend-function-i64-current-block-label)
-      (compiler_ir_types.compiler-ir-label-none))
-    (set! (array-ref i64s compiler-backend-function-i64-rax-override-var) -1)
-    (set!
-      (array-ref i64s compiler-backend-function-i64-rax-forward-pending-var)
-      -1)
-    (set! (array-ref i64s compiler-backend-function-i64-home-override0-var) -1)
-    (set!
-      (array-ref i64s compiler-backend-function-i64-home-override0-reg)
-      compiler_abi.compiler-reg-id-invalid)
-    (set! (array-ref i64s compiler-backend-function-i64-home-override1-var) -1)
-    (set!
-      (array-ref i64s compiler-backend-function-i64-home-override1-reg)
-      compiler_abi.compiler-reg-id-invalid)
-    (set!
-      (array-ref i64s compiler-backend-function-i64-current-phi-target-point)
-      -1)
-    (set!
-      (array-ref i64s compiler-backend-function-i64-current-phi-dst-home-mask)
-      -1)
-    (set! (array-ref modes 0) (Scalar))
-    (set!
-      (array-ref strings compiler-backend-function-string-shrinkwrap-bare-label)
-      "")
-    (set!
-      (array-ref strings compiler-backend-function-string-abort-site-path-asm)
-      "")
-    (set!
-      (array-ref strings compiler-backend-function-string-abort-site-function)
-      "")
-    (set!
-      (array-ref
-        i64-arrays
-        compiler-backend-function-i64-array-addr-of-forwarding-src)
-      (compiler-backend-global-shared-view empty-i64-array))
-    (set!
-      (array-ref i64-arrays compiler-backend-function-i64-array-fuse-use-counts)
-      (compiler-backend-global-shared-view empty-i64-array))
-    (set!
-      (array-ref
-        i64-arrays
-        compiler-backend-function-i64-array-fuse-free-counts)
-      (compiler-backend-global-shared-view empty-i64-array))
-    (set!
-      (array-ref
-        i64-arrays
-        compiler-backend-function-i64-array-gep-fold-disp-table)
-      (compiler-backend-global-shared-view empty-i64-array))
-    (set!
-      (array-ref
-        i64-arrays
-        compiler-backend-function-i64-array-gep-fold-kind-table)
-      (compiler-backend-global-shared-view empty-i64-array))
-    (set!
-      (array-ref
-        i64-arrays
-        compiler-backend-function-i64-array-gep-fold-scale-table)
-      (compiler-backend-global-shared-view empty-i64-array))
-    (set!
-      (array-ref i64-arrays compiler-backend-function-i64-array-jump-forward)
-      (compiler-backend-global-shared-view empty-i64-array))
-    ;; Fresh, not a view of the shared sentinel: the rank table is per function
-    ;; and the shared-view ratchet admits no new aliases.
-    (set!
-      (array-ref i64-arrays compiler-backend-function-i64-array-group-ranks)
-      (__tl_make-array i64 0))
-    (set!
-      (array-ref
-        i64-arrays
-        compiler-backend-function-i64-array-avx2-sign-bit-masks)
-      (__tl_make-array i64 0))
-    (set!
-      (array-ref
-        i64-arrays
-        compiler-backend-function-i64-array-const-pack-index)
-      (__tl_make-array i64 0))
-    (set!
-      (array-ref
-        i64-arrays
-        compiler-backend-function-i64-array-shift-count-bounds)
-      (compiler-backend-global-shared-view empty-i64-array))
-    (set!
-      (array-ref live-sets compiler-backend-function-live-set-group-vars)
-      (compiler-backend-global-shared-view empty-live-set))
-    (set!
-      (array-ref
-        live-sets
-        compiler-backend-function-live-set-addressable-group-vars)
-      (compiler-backend-global-shared-view empty-live-set))
-    (set! (array-ref emit-modes 0) (Normal))
-    (set!
-      (array-ref instr-seqs 0)
-      (compiler-backend-global-shared-view empty-instr-seq))
-    (set!
-      (array-ref instr-seqs 1)
-      (compiler_ir_types.compiler-ir-instr-seq-empty))
-    (set!
-      (array-ref phi-targets 0)
-      (compiler-backend-global-shared-view empty-symbol-seq))
     (set! (array-ref abort-targets 0) (CompilerBackendTarget.Linux))
-    (set!
-      (array-ref assignment-indexes 0)
-      (compiler-backend-global-shared-view empty-assignment-index))
-    (set!
-      (array-ref scratch-i64s compiler-backend-scratch-i64-emergency-reg)
-      compiler_abi.compiler-reg-id-invalid)
-    (set!
-      (array-ref
-        scratch-i64s
-        compiler-backend-scratch-i64-cycle-temp-base-offset)
-      -512)
-    (set!
-      (array-ref scratch-i64s compiler-backend-scratch-i64-edge-flags-to)
-      (compiler_ir_types.compiler-ir-label-none))
-    (while (< scratch-index (array-length scratch-i64-arrays))
-      (set!
-        (array-ref scratch-i64-arrays scratch-index)
-        (compiler-backend-global-shared-view empty-i64-array))
-      (+= scratch-index 1))
-    (set! scratch-index 0)
-    (while (< scratch-index (array-length scratch-bool-arrays))
-      (set!
-        (array-ref scratch-bool-arrays scratch-index)
-        (compiler-backend-global-shared-view empty-bool-array))
-      (+= scratch-index 1))
-    (set! scratch-index 0)
-    (while (< scratch-index (array-length scratch-string-arrays))
-      (set!
-        (array-ref scratch-string-arrays scratch-index)
-        (compiler-backend-global-shared-view empty-string-array))
-      (+= scratch-index 1))
-    (set!
-      (array-ref scratch-assignment-indexes 0)
-      (compiler-backend-global-shared-view empty-scratch-assignment-index))
     (set!
       (array-ref cell 0)
       (CompilerBackendFunctionStateData
@@ -3584,14 +3457,19 @@
         empty-symbol-seq
         empty-assignment-index
         (compiler_ir_types.compiler-ir-id-list-new)))
-    (CompilerBackendFunctionState
-      (cast
-        (unsafe
-          (ptr->int
-            (ptr-cast
-              (__tl_array-data cell)
-              : (Ptr CompilerBackendFunctionStateData))))
-        : i64))))
+    (let
+      [state
+        (CompilerBackendFunctionState
+          (cast
+            (unsafe
+              (ptr->int
+                (ptr-cast
+                  (__tl_array-data cell)
+                  : (Ptr CompilerBackendFunctionStateData))))
+            : i64))]
+      (compiler-backend-function-state-initialize! state)
+      (compiler-backend-function-scratch-initialize! state)
+      state)))
 
 (define (compiler-backend-state-function-state
   [backend-state : CompilerBackendState]) : CompilerBackendFunctionState
@@ -3778,12 +3656,6 @@
   [mode : CompilerBackendEmitInstrsMode]) : unit
   (set! (array-ref (compiler-backend-function-state-emit-modes state) 0) mode))
 
-(define (compiler-backend-function-state-next-instrs
-  [state : CompilerBackendFunctionState]) : compiler_ir_types.CompilerIrInstrSeq
-  (owned_view.compiler-owned-element-view
-    (compiler-backend-function-state-instr-seqs state)
-    0))
-
 (define (compiler-backend-function-state-set-next-instrs!
   [state : CompilerBackendFunctionState]
   [instrs : compiler_ir_types.CompilerIrInstrSeq]) : unit
@@ -3826,14 +3698,12 @@
     (array-ref (compiler-backend-function-state-abort-targets state) 0)
     target))
 
-(define (compiler-backend-function-scratch-reset!
+(define (compiler-backend-function-scratch-initialize!
   [state : CompilerBackendFunctionState]) : unit
   (let
     [scratch : CompilerBackendScratchState
       (compiler-backend-function-scratch-state state)]
     [i64s : (__tl_dyn-array i64) (compiler-backend-function-scratch-i64s state)]
-    [bools : (__tl_dyn-array bool)
-      (compiler-backend-function-scratch-bools state)]
     [i64-arrays : (__tl_dyn-array (__tl_dyn-array i64))
       (compiler-backend-function-scratch-i64-arrays state)]
     [bool-arrays : (__tl_dyn-array (__tl_dyn-array bool))
@@ -3841,9 +3711,6 @@
     [string-arrays : (__tl_dyn-array (__tl_dyn-array String))
       (compiler-backend-function-scratch-string-arrays state)]
     [index : i64 0]
-    (while (< index (array-length i64s))
-      (set! (array-ref i64s index) 0)
-      (+= index 1))
     (set!
       (array-ref i64s compiler-backend-scratch-i64-emergency-reg)
       compiler_abi.compiler-reg-id-invalid)
@@ -3853,11 +3720,6 @@
     (set!
       (array-ref i64s compiler-backend-scratch-i64-edge-flags-to)
       (compiler_ir_types.compiler-ir-label-none))
-    (set! index 0)
-    (while (< index (array-length bools))
-      (set! (array-ref bools index) false)
-      (+= index 1))
-    (set! index 0)
     (while (< index (array-length i64-arrays))
       (set!
         (array-ref i64-arrays index)
@@ -3879,13 +3741,12 @@
       state
       scratch.empty-assignment-index)))
 
-(define (compiler-backend-function-state-reset!
+(define (compiler-backend-function-scratch-reset!
   [state : CompilerBackendFunctionState]) : unit
   (let
-    [data : CompilerBackendFunctionStateData
-      (compiler-backend-function-state-data state)]
-    [i64s : (__tl_dyn-array i64) data.i64s]
-    [bools : (__tl_dyn-array bool) data.bools]
+    [i64s : (__tl_dyn-array i64) (compiler-backend-function-scratch-i64s state)]
+    [bools : (__tl_dyn-array bool)
+      (compiler-backend-function-scratch-bools state)]
     [index : i64 0]
     (while (< index (array-length i64s))
       (set! (array-ref i64s index) 0)
@@ -3894,6 +3755,13 @@
     (while (< index (array-length bools))
       (set! (array-ref bools index) false)
       (+= index 1))
+    (compiler-backend-function-scratch-initialize! state)))
+
+(define (compiler-backend-function-state-initialize!
+  [state : CompilerBackendFunctionState]) : unit
+  (let
+    [data (compiler-backend-function-state-data state)]
+    [i64s data.i64s]
     (set!
       (array-ref i64s compiler-backend-function-i64-current-block-label)
       (compiler_ir_types.compiler-ir-label-none))
@@ -3916,64 +3784,24 @@
       (array-ref i64s compiler-backend-function-i64-current-phi-dst-home-mask)
       -1)
     (set! (array-ref data.modes 0) (Scalar))
-    (set!
-      (array-ref
-        data.strings
-        compiler-backend-function-string-shrinkwrap-bare-label)
-      "")
-    (set!
-      (array-ref
-        data.strings
-        compiler-backend-function-string-abort-site-path-asm)
-      "")
-    (set!
-      (array-ref
-        data.strings
-        compiler-backend-function-string-abort-site-function)
-      "")
-    (set!
-      (array-ref
-        data.i64-arrays
-        compiler-backend-function-i64-array-addr-of-forwarding-src)
-      (compiler-backend-global-shared-view data.empty-i64-array))
-    (set!
-      (array-ref
-        data.i64-arrays
-        compiler-backend-function-i64-array-fuse-use-counts)
-      (compiler-backend-global-shared-view data.empty-i64-array))
-    (set!
-      (array-ref
-        data.i64-arrays
-        compiler-backend-function-i64-array-fuse-free-counts)
-      (compiler-backend-global-shared-view data.empty-i64-array))
-    (set!
-      (array-ref
-        data.i64-arrays
-        compiler-backend-function-i64-array-gep-fold-disp-table)
-      (compiler-backend-global-shared-view data.empty-i64-array))
-    (set!
-      (array-ref
-        data.i64-arrays
-        compiler-backend-function-i64-array-gep-fold-kind-table)
-      (compiler-backend-global-shared-view data.empty-i64-array))
-    (set!
-      (array-ref
-        data.i64-arrays
-        compiler-backend-function-i64-array-gep-fold-scale-table)
-      (compiler-backend-global-shared-view data.empty-i64-array))
-    (set!
-      (array-ref
-        data.i64-arrays
-        compiler-backend-function-i64-array-jump-forward)
-      (compiler-backend-global-shared-view data.empty-i64-array))
-    (set!
-      (array-ref
-        data.i64-arrays
-        compiler-backend-function-i64-array-shift-count-bounds)
-      (compiler-backend-global-shared-view data.empty-i64-array))
-    (set!
-      (array-ref data.i64-arrays compiler-backend-function-i64-array-edge-index)
-      (compiler-backend-global-shared-view data.empty-i64-array))
+    (for [i (iterator.range 0 (array-length data.strings))]
+      (set! (array-ref data.strings i) ""))
+    ;; These slots share the state's empty array. Other slots have their own initialization.
+    (let
+      [empty-slots
+        (array
+          compiler-backend-function-i64-array-addr-of-forwarding-src
+          compiler-backend-function-i64-array-fuse-use-counts
+          compiler-backend-function-i64-array-fuse-free-counts
+          compiler-backend-function-i64-array-gep-fold-disp-table
+          compiler-backend-function-i64-array-gep-fold-kind-table
+          compiler-backend-function-i64-array-gep-fold-scale-table
+          compiler-backend-function-i64-array-jump-forward
+          compiler-backend-function-i64-array-shift-count-bounds)]
+      (for [i (iterator.range 0 (array-length empty-slots))]
+        (set!
+          (array-ref data.i64-arrays (array-ref empty-slots i))
+          (compiler-backend-global-shared-view data.empty-i64-array))))
     (set!
       (array-ref
         data.i64-arrays
@@ -3992,14 +3820,10 @@
     (set!
       (array-ref data.assignment-indexes 0)
       (compiler-backend-global-shared-view data.empty-assignment-index))
-    (set!
-      (array-ref data.live-sets compiler-backend-function-live-set-group-vars)
-      (compiler-backend-global-shared-view data.empty-live-set))
-    (set!
-      (array-ref
-        data.live-sets
-        compiler-backend-function-live-set-addressable-group-vars)
-      (compiler-backend-global-shared-view data.empty-live-set))
+    (for [i (iterator.range 0 (array-length data.live-sets))]
+      (set!
+        (array-ref data.live-sets i)
+        (compiler-backend-global-shared-view data.empty-live-set)))
     (set! (array-ref data.emit-modes 0) (Normal))
     (set!
       (array-ref data.instr-seqs 0)
@@ -4009,7 +3833,27 @@
       (compiler_ir_types.compiler-ir-instr-seq-empty))
     (set!
       (array-ref data.phi-targets 0)
-      (compiler-backend-global-shared-view data.empty-symbol-seq))
+      (compiler-backend-global-shared-view data.empty-symbol-seq))))
+
+(define (compiler-backend-function-state-reset!
+  [state : CompilerBackendFunctionState]) : unit
+  (let
+    [data : CompilerBackendFunctionStateData
+      (compiler-backend-function-state-data state)]
+    [i64s : (__tl_dyn-array i64) data.i64s]
+    [bools : (__tl_dyn-array bool) data.bools]
+    [index : i64 0]
+    (while (< index (array-length i64s))
+      (set! (array-ref i64s index) 0)
+      (+= index 1))
+    (set! index 0)
+    (while (< index (array-length bools))
+      (set! (array-ref bools index) false)
+      (+= index 1))
+    (compiler-backend-function-state-initialize! state)
+    (set!
+      (array-ref data.i64-arrays compiler-backend-function-i64-array-edge-index)
+      (compiler-backend-global-shared-view data.empty-i64-array))
     (set! (array-ref data.abort-targets 0) (CompilerBackendTarget.Linux))
     (unsafe
       (ptr-write!
@@ -5145,15 +4989,36 @@
         (& instr-diag)
         message))))
 
+(define (compiler-backend-private-argument-error
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
+  [message : String]) : ResultCompilerBackend
+  (Err
+    (box
+      (compiler_diagnostic.compiler-diagnostic-emission
+        (PrivateArguments)
+        (compiler_diagnostic.compiler-diagnostic-with-message
+          instr-diag
+          message)))))
+
 ;; A callee's emission error, restated at the instruction being emitted.
 (define (compiler-backend-instr-error-from
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [diag : (Box compiler_diagnostic.CompilerDiagnostic)]) : ResultCompilerBackend
   (let
-    [callee : compiler_diagnostic.CompilerDiagnostic (deref diag)]
-    (compiler-backend-instr-error
-      instr-diag
-      (compiler_diagnostic.compiler-diagnostic-message callee))))
+    [span (& (deref diag).primary)]
+    (if (and
+      (string.eq (& span.path) "")
+      (= span.start-line 1)
+      (= span.start-col 1)
+      (= span.end-line 1)
+      (= span.end-col 1))
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-with-primary-span
+            (& (deref diag))
+            (compiler_diagnostic.compiler-diagnostic-primary-span
+              (& instr-diag)))))
+      (Err diag))))
 
 (define (compiler-backend-char-code [c : char]) : i64
   (cast c : i64))

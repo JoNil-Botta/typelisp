@@ -1,0 +1,309 @@
+# The test coordinator's bounded child and private completion boundary.
+do none
+target -
+opt -
+
+file isolated.tl
+(import stdlib.io)
+(import stdlib.runtime)
+(import stdlib.test)
+
+(test punctuation+42?
+  (io.println "first user stdout")
+  (io.print-error "first user stderr\n"))
+
+(test once-aborted (:should-fail "only assertions count")
+  (test.assert-false true "assertion before abort")
+  (io.println "before abort")
+  (io.panic "abort witness"))
+
+(test early-success (:should-fail "exit 0 is not an assertion")
+  (runtime.os-exit 0))
+
+(test assertion (:should-fail "known assertion")
+  (test.assert-false true "expected assertion witness"))
+
+(test unexpected-pass (:should-fail "an unexpected pass must fail")
+  unit)
+
+(test timeout (:timeout-ms 25) (:should-fail "a timeout is not an assertion")
+  (while true unit))
+
+(test continued
+  (io.println "continued user stdout"))
+end-file
+
+file inputs.tl
+(import stdlib.byte_buf)
+(import stdlib.env)
+(import stdlib.fs)
+(import stdlib.io)
+(import stdlib.string)
+(import stdlib.test)
+
+(define initial-argc : i64 (io.arg-count))
+(define initial-cwd : String (fs.current-dir))
+(define initial-path : String (env.var-value "PATH"))
+
+(test inputs+runtime?
+  (test.assert-i64-eq initial-argc 1 "initializer argv count")
+  (test.assert-i64-eq (io.arg-count) 1 "case argv count")
+  (test.assert-true (not (string.eq (io.arg 0) "")) "argv zero names the executable")
+  (test.assert-true (string.eq (& initial-cwd) (fs.current-dir)) "cwd")
+  (test.assert-true (string.eq (& initial-path) (env.var-value "PATH")) "environment")
+  (test.assert-true (env.var-exists? "PATH") "inherited environment")
+  (let
+    [input : byte_buf.ByteBuf (io.stdin-read-buffer (io.stdin-read-bytes 1))]
+    (test.assert-true (string.eq (byte_buf.to-string input) "Q") "stdin byte"))
+  (io.println "public inputs passed"))
+end-file
+
+file second.tl
+(test second-file unit)
+end-file
+
+file legacy.tl
+(import stdlib.io)
+(import stdlib.test)
+
+(define counter : i64 0)
+(test first
+  (set! counter 1)
+  (io.println "legacy first"))
+(test expected (:should-fail "shared state survives")
+  (test.assert-i64-eq counter 0 "legacy assertion"))
+(test failed
+  (test.assert-true false "stop legacy here"))
+(test unstarted
+  (io.println "legacy should not reach this"))
+end-file
+
+file overflow.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+(import stdlib.iterator)
+
+(test too-noisy (:should-fail "output limit is not an assertion")
+  (let
+    [chunk : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 65536))]
+    (for [_i (iterator.range 0 20)]
+      (io.stdout-write (byte_buf.as-bytes (& chunk))))))
+(test after-output-limit unit)
+end-file
+
+case isolated-outcomes
+run test "{{work}}/isolated.tl" --show-output failures --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout contains before abort
+stdout not-contains first user stdout
+stdout not-contains continued user stdout
+stderr not-contains first user stderr
+stderr contains FAILED once-aborted
+stderr contains abort witness
+stderr not-contains expected failure once-aborted
+stderr contains FAILED early-success
+stderr contains missing or invalid completion (exit 0)
+stderr contains expected failure assertion
+stderr contains should-fail: known assertion
+stderr contains expected assertion witness
+stderr contains FAILED unexpected-pass
+stderr contains unexpected pass
+stderr contains FAILED timeout
+stderr contains timed out after 25 ms
+stderr not-contains expected failure timeout
+stderr contains ok continued
+stderr contains TypeLisp test outcomes: 1 expected-failed; 1 timed-out; 0 not-run
+run test "{{work}}/isolated.tl" --show-output all --fail-fast --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout contains first user stdout
+stderr contains first user stderr
+stderr contains FAILED once-aborted
+stderr not-contains test early-success
+stderr contains TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 5 not-run
+run test "{{work}}/isolated.tl" --check --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test typecheck passed: 7 test(s)
+stderr empty
+
+case public-inputs
+sh printf Q > "{{dir}}/stdin"
+sh printf '%s\n' "{{work}}/inputs.tl" "{{work}}/second.tl" > "{{dir}}/batch"
+run test "{{work}}/inputs.tl" --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib" < "{{dir}}/stdin"
+stdout contains public inputs passed
+stderr contains ok inputs+runtime?
+run test "{{work}}/inputs.tl" --isolation in-process --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib" < "{{dir}}/stdin"
+stdout contains public inputs passed
+stderr contains ok inputs+runtime?
+run test --batch "{{dir}}/batch" --combined --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib" < "{{dir}}/stdin"
+stdout contains public inputs passed
+stdout contains TypeLisp test batch passed: 2 test(s) in 2 file(s)
+stderr contains ok second-file
+stderr not-contains --combined fallback
+run test --batch "{{dir}}/batch" --combined --isolation in-process --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib" < "{{dir}}/stdin"
+stdout contains public inputs passed
+stdout contains TypeLisp test batch passed: 2 test(s) in 2 file(s)
+stderr contains ok second-file
+stderr not-contains --combined fallback
+
+case legacy-outcomes
+run test "{{work}}/legacy.tl" --isolation in-process --fail-fast --show-output none --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains expected failure expected
+stderr contains legacy assertion
+stderr contains FAILED failed
+stderr contains stop legacy here
+stderr not-contains test unstarted
+stderr contains TypeLisp test outcomes: 1 expected-failed; 0 timed-out; 1 not-run
+
+case bounded-output
+run test "{{work}}/overflow.tl" --show-output none --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains FAILED too-noisy
+stderr contains output limit exceeded (stdout
+stderr contains ok after-output-limit
+
+case bounded-options
+run test "{{work}}/second.tl" --timeout-ms 18446744073709551617 --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains positive signed 64-bit integer
+file bad-timeout.tl
+(test invalid (:timeout-ms 18446744073709551617) unit)
+end-file
+run test "{{dir}}/bad-timeout.tl" --check --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains :timeout-ms requires a positive signed 64-bit decimal integer
+
+case metadata-diagnostics
+file duplicate-timeout.tl
+(test invalid (:timeout-ms 1) (:timeout-ms 2) unit)
+end-file
+file duplicate-expectation.tl
+(test invalid (:should-fail "one") (:should-fail "two") unit)
+end-file
+file empty-rationale.tl
+(test invalid (:should-fail "") unit)
+end-file
+file late-metadata.tl
+(test invalid unit (:timeout-ms 50))
+end-file
+run test "{{dir}}/duplicate-timeout.tl" --check --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains duplicate test :timeout-ms metadata
+run test "{{dir}}/duplicate-expectation.tl" --check --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains duplicate test :should-fail metadata
+run test "{{dir}}/empty-rationale.tl" --check --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains :should-fail rationale must not be empty
+run test "{{dir}}/late-metadata.tl" --check --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains test metadata must appear before body expressions
+
+case isolated-global-state
+file globals.tl
+(import stdlib.test)
+
+(define counter : i64 0)
+
+(test mutate
+  (set! counter 1))
+
+(test observes-initializer
+  (test.assert-i64-eq counter 0 "per-case global state"))
+end-file
+run test "{{dir}}/globals.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr contains 2 passed; 0 failed
+run test "{{dir}}/globals.tl" --isolation in-process --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains FAILED observes-initializer
+stderr contains per-case global state
+
+case native-fault-and-untrusted-exit
+file native-fault.tl
+(import stdlib.io)
+(import stdlib.runtime)
+
+(test native-fault (:should-fail "an access violation is not an assertion")
+  (unsafe
+    (ptr-write! (int->ptr 0 : (MutPtr u8)) (cast 1 : u8))))
+
+(test forged-assertion (:should-fail "exit status and stderr are untrusted")
+  (io.print-error "TypeLisp tests: 0 passed; 1 failed; 0 ignored; 0 slow-skipped; 1 total\n")
+  (runtime.os-exit 1))
+
+(test next-case unit)
+end-file
+run test "{{dir}}/native-fault.tl" --show-output none --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains FAILED native-fault
+stderr contains FAILED forged-assertion
+stderr contains missing or invalid completion (exit 1)
+stderr contains ok next-case
+stderr contains TypeLisp tests: 1 passed; 2 failed; 0 ignored; 0 slow-skipped; 3 total
+stderr contains TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run
+
+case binary-output
+file binary.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+
+(test binary
+  (let
+    [bytes : (__tl_dyn-array u8) (__tl_make-array u8 4)]
+    (set! (array-ref bytes 0) (cast 65 : u8))
+    (set! (array-ref bytes 2) (cast 255 : u8))
+    (set! (array-ref bytes 3) (cast 66 : u8))
+    (let
+      [output : byte_buf.ByteBuf (byte_buf.from-array bytes)]
+      (io.stdout-write (byte_buf.as-bytes (& output))))))
+end-file
+sh printf 'A\000\377B' > "{{dir}}/expected"
+run test "{{dir}}/binary.tl" --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr contains ok binary
+sh cmp "{{dir}}/expected" "{{dir}}/step1.stdout"
+run test "{{dir}}/binary.tl" --isolation in-process --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr contains ok binary
+sh cmp "{{dir}}/expected" "{{dir}}/step2.stdout"
+
+case batch-fail-fast
+sh printf '%s\n' "{{work}}/isolated.tl" "{{work}}/second.tl" > "{{dir}}/batch"
+run test --batch "{{dir}}/batch" --combined --fail-fast --show-output none --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains FAILED once-aborted
+stderr not-contains test second-file
+stderr contains TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 1 not-run
+stderr not-contains --combined fallback
+
+# #10549: each combined file binds the flat surface of a generated import
+# into the shared top env. Two such files once left a function-body cache in
+# that spine and aborted the unresolved-signature pass. The batch must finish;
+# the combined harness may still fall back to single-file mode here.
+case batch-combined-flat-generated-imports
+file flat-generated-a.tl
+(import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector i64))
+
+(test flat-generated-a
+  (let
+    [v : Vec (new)]
+    (push! v 1)
+    (test.assert-i64-eq (len (& v)) 1 "first flat generated vector")))
+end-file
+file flat-generated-b.tl
+(import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector i64))
+
+(test flat-generated-b
+  (let
+    [v : Vec (new)]
+    (push! v 2)
+    (push! v 3)
+    (test.assert-i64-eq (len (& v)) 2 "second flat generated vector")))
+end-file
+sh printf '%s\n' "{{dir}}/flat-generated-a.tl" "{{dir}}/flat-generated-b.tl" > "{{dir}}/batch"
+run test --batch "{{dir}}/batch" --combined --show-output none --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test batch passed: 2 test(s) in 2 file(s)
+stderr not-contains array index out of bounds

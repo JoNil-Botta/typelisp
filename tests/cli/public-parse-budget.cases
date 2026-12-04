@@ -1,0 +1,52 @@
+do none
+target -
+opt -
+
+case parse-budget
+cwd .
+sh for n in 49 50 60; do awk -v n=$n 'BEGIN {for (i=0;i<n;i++) print "(define)"}' > "{{dir}}/$n.tl"; done
+file batch.txt
+60.tl
+49.tl
+50.tl
+60.tl
+end-file
+step human
+run check 60.tl
+exit 1
+stderr count = 50 ^error\[E0103\]
+stderr count = 1 ^error\[E0900\]
+stderr contains error[E0900]: aborting after 50 errors; the rest of the file was not parsed
+stderr contains fix the reported errors and check this file again
+stderr not-contains --max-errors
+step roots
+exec "{{compiler}}" check --message-format json --batch batch.txt > "{{dir}}/events"
+exit 0
+sh jq -es '[.[] | select(.kind=="diagnostic") | .primary.start.line] == ([range(1;51)] + [range(1;50)] + [range(1;51)] + [range(1;51)]) and [.[] | select(.kind=="diagnostic-summary" or .kind=="check-result") | .kind] == ["diagnostic-summary","check-result","check-result","check-result","diagnostic-summary","check-result"] and all(.[] | select(.kind=="diagnostic-summary"); .code=="E0900" and .phase=="parse" and .reported_errors==50 and .budget==50 and .truncated==true and .suppressed_declarations==0 and (has("unchecked_declarations")|not)) and all(.[] | select(.kind=="check-result"); .exit_code==1)' "{{dir}}/events" >/dev/null
+step import-below-limit
+file broken.tl
+(define)
+end-file
+sh cat "{{dir}}/49.tl" > "{{dir}}/with-import.tl" && echo '(import broken)' >> "{{dir}}/with-import.tl"
+run check with-import.tl
+exit 1
+stderr count = 50 ^error\[E0103\]
+stderr contains broken.tl:1:1
+stderr not-contains E0900
+step import-after-limit
+sh cat "{{dir}}/50.tl" > "{{dir}}/with-import.tl" && echo '(import broken)' >> "{{dir}}/with-import.tl"
+run check with-import.tl
+exit 1
+stderr count = 50 ^error\[E0103\]
+stderr count = 1 ^error\[E0900\]
+stderr not-contains broken.tl:1:1
+step build
+run build 60.tl -o rejected{{exe}}
+exit 1
+stderr contains error[E0103]
+test ! -e "{{dir}}/rejected{{exe}}"
+test ! -e "{{dir}}/60.s"
+step explain
+run explain E0900
+stdout contains E0900: error limit reached
+stdout contains Minimal failing example:

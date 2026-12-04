@@ -320,6 +320,13 @@
     (doc_site_guides.push-ref!
       (&mut guides)
       (GuidePage
+        "Command Reference"
+        "docs/command-reference.md"
+        "command-reference.html"
+        "TypeLisp command reference"))
+    (doc_site_guides.push-ref!
+      (&mut guides)
+      (GuidePage
         "Core IR Dependencies"
         "docs/compiler-core-ir-dependencies.md"
         "compiler-core-ir-dependencies.html"

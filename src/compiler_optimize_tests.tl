@@ -90635,7 +90635,7 @@ inl.entry.0.cont:
         (set! (array-ref env 2) (bit-and c mask))
         (match (ir.compiler-ir-block-list-view blocks)
           [(slice block & _rest)
-            (match (owned_view.compiler-owned-reference-shared-view block)
+            (match block
               [(Block _ instrs)
                 (for [at (iterator.range 0 instrs.len)]
                   (match (& (array-ref instrs.slots at))
@@ -90670,7 +90670,7 @@ inl.entry.0.cont:
       [(Function _ _ _ _ blocks _ _)
         (match (ir.compiler-ir-block-list-view blocks)
           [(slice block & _rest)
-            (match (owned_view.compiler-owned-reference-shared-view block)
+            (match block
               [(Block _ instrs)
                 (for [at (iterator.range 0 instrs.len)]
                   (match (& (array-ref instrs.slots at))

@@ -10,7 +10,7 @@ stdlib.format/format-direct-hook-materialize	3	fixed	expr	tests/integration/form
 stdlib.format/format-stream-value-at-resolved!	16	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
 stdlib.format/format-stream-direct-owner-at-resolved!	4	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
 stdlib.format/format-stream-value-at-default-resolved!	16	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
-stdlib.format/format-stream-value-at!	13	fixed	expr	tests/integration/format_writer_sinks.tl	ok	default	assembly
+stdlib.format/format-stream-value-at!	5	fixed	expr	tests/integration/format_stdio_live_writer.tl	ok	default	assembly
 stdlib.format/named	2	fixed	expr	tests/integration/tlci_native_format_scanner.tl	ok	default	assembly
 stdlib.format/format-expand-call	10	fixed	expr	tests/integration/tlci_native_format_scanner.tl	ok	default	assembly
 stdlib.format/format-expand	9	fixed	expr	tests/integration/tlci_native_format_scanner.tl	ok	default	assembly

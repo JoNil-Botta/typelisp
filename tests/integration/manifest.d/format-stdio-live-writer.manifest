@@ -1,0 +1,2 @@
+format_stdio_live_writer|all|0,1,2|tests/integration/format_stdio_live_writer.tl|0|output\nbefore[after][\n]debug[after][\n]prefix |-|stdlib/io.tl|stage-stdlib+expected-stderr:first
+format_stdio_live_writer_fail|all|0,1,2|tests/integration/format_stdio_live_writer.tl|134|prefix |fail|-|expected-stderr:first

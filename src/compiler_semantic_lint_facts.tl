@@ -236,9 +236,9 @@
 ;; Only owned text, scalar identities and immutable source spans cross the
 ;; callback boundary. No AstType node ids, TcContext, TcTypeEnv or parser
 ;; sidecars are stored in the consumer-facing value.
-;; One variant of an enum a coverage fact describes: its spelling and, per
-;; payload, the index of the payload's enum in the same fact, or -1 when the
-;; fact does not describe the payload's type.
+;; One variant of a coverage enum: its spelling and, per payload, the index
+;; of the payload's enum in the same coverage table, or -1 when the table does
+;; not describe the payload's type.
 (defstruct CompilerSemanticCoverageVariant
   (name String)
   (payload (__tl_dyn-array i64)))
@@ -247,12 +247,17 @@
   (name String)
   (variants (__tl_dyn-array CompilerSemanticCoverageVariant)))
 
-;; The declared variants of the enums a match scrutinee's resolved type
-;; reaches; entry 0 is the scrutinee's own enum. Payload types are followed
-;; only for enums declared in the checked module, so their names resolve in
-;; the scope that declared them.
+;; A match scrutinee's span and the index of its resolved enum in the file's
+;; coverage table.
 (defstruct CompilerSemanticCoverageFact
   (span ast.AstSourceSpan)
+  (root i64))
+
+;; The declared variants of every enum the recorded scrutinees reach, once per
+;; enum. Payload types are followed only for enums declared in the checked
+;; module, so their names resolve in the scope that declared them. An enum
+;; whose declaration cannot be read has no variants.
+(defstruct CompilerSemanticCoverageTable
   (enums (__tl_dyn-array CompilerSemanticCoverageEnum)))
 
 (defstruct CompilerSemanticFactStorage
@@ -263,7 +268,10 @@
   (function-count i64)
   (bindings (__tl_dyn-array CompilerSemanticFactIdentity))
   (binding-count i64)
-  (coverage (__tl_dyn-array CompilerSemanticCoverageFact)))
+  (coverage (__tl_dyn-array CompilerSemanticCoverageFact))
+  (coverage-enums (__tl_dyn-array CompilerSemanticCoverageEnum))
+  ;; The symbol handle of each entry of `coverage-enums`.
+  (coverage-handles (__tl_dyn-array i64)))
 
 (defstruct CompilerSemanticFactFrame
   (expression i64)
@@ -359,7 +367,9 @@
     0
     (__tl_make-array CompilerSemanticFactIdentity 16)
     0
-    (__tl_make-array CompilerSemanticCoverageFact 0)))
+    (__tl_make-array CompilerSemanticCoverageFact 0)
+    (__tl_make-array CompilerSemanticCoverageEnum 0)
+    (__tl_make-array i64 0)))
 
 (define (compiler-semantic-fact-recorder-new
   [path : String]
@@ -521,15 +531,18 @@
           (& (array-ref storage.bindings index))))
       CompilerSemanticBindingLookup.Missing)))
 
-;; Copy a coverage fact out of the snapshot into the active arena.
-(define (clone-compiler-semantic-coverage-fact
-  [fact : (& fact CompilerSemanticCoverageFact)]) : CompilerSemanticCoverageFact
+;; Copy the coverage table out of the snapshot into the active arena.
+(define (compiler-semantic-facts-coverage-table
+  [facts : (& facts CompilerSemanticFacts)]) : CompilerSemanticCoverageTable
   (let
+    [storage : CompilerSemanticFactStorage
+      (unsafe
+        (compiler-semantic-facts-storage facts))]
     [enums : (__tl_dyn-array CompilerSemanticCoverageEnum)
       (__tl_make-array CompilerSemanticCoverageEnum 0)]
-    (for [index (iterator.range 0 (array-length fact.enums))]
+    (for [index (iterator.range 0 (array-length storage.coverage-enums))]
       (let
-        [source (& (array-ref fact.enums index))]
+        [source (& (array-ref storage.coverage-enums index))]
         [variants : (__tl_dyn-array CompilerSemanticCoverageVariant)
           (__tl_make-array CompilerSemanticCoverageVariant 0)]
         (for [variant (iterator.range 0 (array-length source.variants))]
@@ -547,13 +560,7 @@
         (__tl_array-push!
           enums
           (CompilerSemanticCoverageEnum (string.copy (& source.name)) variants))))
-    (CompilerSemanticCoverageFact
-      (ast.AstSourceSpan
-        fact.span.start-line
-        fact.span.start-col
-        fact.span.end-line
-        fact.span.end-col)
-      enums)))
+    (CompilerSemanticCoverageTable enums)))
 
 (define (compiler-semantic-facts-coverage-count
   [facts : (& facts CompilerSemanticFacts)]) : i64
@@ -568,8 +575,14 @@
     [storage : CompilerSemanticFactStorage
       (unsafe
         (compiler-semantic-facts-storage facts))]
-    (clone-compiler-semantic-coverage-fact
-      (& (array-ref storage.coverage index)))))
+    [span : ast.AstSourceSpan (array-ref storage.coverage index).span]
+    (CompilerSemanticCoverageFact
+      (ast.AstSourceSpan
+        span.start-line
+        span.start-col
+        span.end-line
+        span.end-col)
+      (array-ref storage.coverage index).root)))
 
 (define (compiler-semantic-fact-editable?
   [fact : (& fact CompilerSemanticExpressionFact)]) : bool
@@ -2124,84 +2137,102 @@
           -1))]
     [_ -1]))
 
-;; Enums one coverage fact may describe.
+;; Enums one file's coverage table may describe.
 (define compiler-semantic-coverage-enum-limit : i64
-  32)
+  256)
 
-;; The index of `handle` in `handles`, appended when new; -1 past the limit.
+;; The table index of `handle`, appended as a pending entry when new; -1 past
+;; the limit.
 (define (compiler-semantic-fact-coverage-slot
-  [handles : (&mut (__tl_dyn-array i64))]
+  [storage : (&mut storage CompilerSemanticFactStorage)]
   [handle : i64]) : i64
-  (for [index (iterator.range 0 (array-length handles))]
-    (when (= (array-ref handles index) handle) (return index)))
-  (if (>= (array-length handles) compiler-semantic-coverage-enum-limit)
+  (for [index (iterator.range 0 (array-length storage.coverage-handles))]
+    (when (= (array-ref storage.coverage-handles index) handle) (return index)))
+  (if (>=
+    (array-length storage.coverage-handles)
+    compiler-semantic-coverage-enum-limit)
     -1
     (begin
-      (__tl_array-push! handles handle)
-      (- (array-length handles) 1))))
+      (__tl_array-push! storage.coverage-handles handle)
+      (__tl_array-push!
+        storage.coverage-enums
+        (CompilerSemanticCoverageEnum
+          ""
+          (__tl_make-array CompilerSemanticCoverageVariant 0)))
+      (- (array-length storage.coverage-handles) 1))))
 
-;; The declared variants of `root` and of the payload enums it reaches, or no
-;; enums when a declaration cannot be read.
-(define (compiler-semantic-fact-coverage-enums
+;; The declared variants of the enum `handle` names.
+(define (compiler-semantic-fact-coverage-enum
   [ctx : tc.TcContext]
-  [root : i64]) : (__tl_dyn-array CompilerSemanticCoverageEnum)
+  [storage : (&mut storage CompilerSemanticFactStorage)]
+  [handle : i64]) : CompilerSemanticCoverageEnum
   (let
-    [handles : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [enums : (__tl_dyn-array CompilerSemanticCoverageEnum)
-      (__tl_make-array CompilerSemanticCoverageEnum 0)]
-    [next : i64 0]
-    (__tl_array-push! handles root)
-    (while (< next (array-length handles))
-      (let
-        [handle : i64 (array-ref handles next)]
-        [declaration : i64 (csym.compiler-symbol-handle-index handle)]
-        [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
-        [local? : bool (tc.tc-current-module-handle? ctx handle)]
-        [name : String
-          (string.copy
-            (ci.intern-str
-              (csym.compiler-symbols-decl-name-id-at-index symbols declaration)))]
-        [variants : (__tl_dyn-array CompilerSemanticCoverageVariant)
-          (__tl_make-array CompilerSemanticCoverageVariant 0)]
-        (match (tc.tc-context-enum-variants-at-handle
-          ctx
-          handle
-          -1
-          (string.copy (& name)))
-          [(Ok defs)
-            (for [index (iterator.range 0 defs.len)]
-              (match (& (array-ref defs.slots index))
-                [(ast.AstVariantDef.Def variant types _)
-                  (let
-                    [payload : (__tl_dyn-array i64)
-                      (__tl_make-array i64 types.len)]
-                    (for [slot (iterator.range 0 types.len)]
-                      (set!
-                        (array-ref payload slot)
-                        (if local?
-                          (let
-                            [inner : i64
-                              (compiler-semantic-fact-enum-handle
+    [declaration : i64 (csym.compiler-symbol-handle-index handle)]
+    [symbols : (& ctx csym.CompilerSymbols) (tc.tc-context-symbols ctx)]
+    [local? : bool (tc.tc-current-module-handle? ctx handle)]
+    [name : String
+      (string.copy
+        (ci.intern-str
+          (csym.compiler-symbols-decl-name-id-at-index symbols declaration)))]
+    [variants : (__tl_dyn-array CompilerSemanticCoverageVariant)
+      (__tl_make-array CompilerSemanticCoverageVariant 0)]
+    (match (tc.tc-context-enum-variants-at-handle
+      ctx
+      handle
+      -1
+      (string.copy (& name)))
+      [(Ok defs)
+        (for [index (iterator.range 0 defs.len)]
+          (match (& (array-ref defs.slots index))
+            [(ast.AstVariantDef.Def variant types _)
+              (let
+                [payload : (__tl_dyn-array i64) (__tl_make-array i64 types.len)]
+                (for [slot (iterator.range 0 types.len)]
+                  (set!
+                    (array-ref payload slot)
+                    (if local?
+                      (let
+                        [inner : i64
+                          (compiler-semantic-fact-enum-handle
+                            ctx
+                            (&
+                              (tc.tc-context-type-get
                                 ctx
-                                (&
-                                  (tc.tc-context-type-get
-                                    ctx
-                                    (array-ref types.slots slot))))]
-                            (if (< inner 0)
-                              -1
-                              (compiler-semantic-fact-coverage-slot
-                                (&mut handles)
-                                inner)))
-                          -1)))
-                    (__tl_array-push!
-                      variants
-                      (CompilerSemanticCoverageVariant
-                        (string.copy (ci.intern-str variant))
-                        payload)))]))]
-          [(Err _) (return (__tl_make-array CompilerSemanticCoverageEnum 0))])
-        (__tl_array-push! enums (CompilerSemanticCoverageEnum name variants))
+                                (array-ref types.slots slot))))]
+                        (if (< inner 0)
+                          -1
+                          (compiler-semantic-fact-coverage-slot storage inner)))
+                      -1)))
+                (__tl_array-push!
+                  variants
+                  (CompilerSemanticCoverageVariant
+                    (string.copy (ci.intern-str variant))
+                    payload)))]))
+        (CompilerSemanticCoverageEnum name variants)]
+      [(Err _)
+        (CompilerSemanticCoverageEnum
+          name
+          (__tl_make-array CompilerSemanticCoverageVariant 0))])))
+
+;; The table index of `root`, describing it and every payload enum it reaches
+;; on first use; -1 when the table is full.
+(define (compiler-semantic-fact-coverage-root!
+  [ctx : tc.TcContext]
+  [storage : (&mut storage CompilerSemanticFactStorage)]
+  [root : i64]) : i64
+  (let
+    [next : i64 (array-length storage.coverage-handles)]
+    [index : i64 (compiler-semantic-fact-coverage-slot storage root)]
+    (while (< next (array-length storage.coverage-handles))
+      (let
+        [entry : CompilerSemanticCoverageEnum
+          (compiler-semantic-fact-coverage-enum
+            ctx
+            storage
+            (array-ref storage.coverage-handles next))]
+        (set! (array-ref storage.coverage-enums next) entry)
         (+= next 1)))
-    enums))
+    index))
 
 ;; Record the enum coverage of an expression that starts at a listed scrutinee
 ;; position and resolves to an enum.
@@ -2231,12 +2262,18 @@
                   (>= handle 0)
                   (in-arena
                     data.owner
-                    (__tl_array-push!
-                      data.facts.coverage
-                      (CompilerSemanticCoverageFact
-                        span
-                        (compiler-semantic-fact-coverage-enums ctx handle)))
-                    (compiler-semantic-fact-recorder-data-set! recorder data))))]
+                    (let
+                      [root : i64
+                        (compiler-semantic-fact-coverage-root!
+                          ctx
+                          (&mut data.facts)
+                          handle)]
+                      (when
+                        (>= root 0)
+                        (__tl_array-push!
+                          data.facts.coverage
+                          (CompilerSemanticCoverageFact span root)))
+                      (compiler-semantic-fact-recorder-data-set! recorder data)))))]
             [(tc.ResultTcType.Err _) unit])))]
     [(tc.TcMaybeAstSourceSpan.No) unit]))
 

@@ -12,6 +12,7 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.hashmap)
+(import stdlib.clone)
 (import stdlib.str_cat_runtime as str_cat)
 (import (hashmap.hashmap (Tuple i64 i64) i64) as span_index)
 (import compiler_ast_types as ast)
@@ -58,6 +59,14 @@
   (children (__tl_dyn-array i64))
   (arms (__tl_dyn-array CoverageArm))
   (candidates (__tl_dyn-array CoverageCandidate)))
+
+(clone.gen-clone CoverageNode)
+
+(clone.gen-clone CoverageArm)
+
+(clone.gen-clone CoverageCandidate)
+
+(clone.gen-clone CoverageScan)
 
 (define (coverage-scan-new [enabled : bool]) : CoverageScan
   (let
@@ -215,6 +224,35 @@
     [_
       (coverage-alternative-target? tops later (& (array-ref tops.slots later)))]))
 
+;; Arms a match may have checked; later arms are never targets.
+(define coverage-arm-limit : i64
+  63)
+
+;; The target arms of a match as bits (arm `i` at bit `i`). Called in a
+;; scratch arena: the top patterns and spellings it builds are dropped.
+(define (coverage-target-mask [arms : (& arms ast.AstMatchArmList)]) : i64
+  (let
+    [tops : ast.AstPatternList (ast.ast-pattern-list-with-capacity arms.len)]
+    [mask : i64 0]
+    (for [index (iterator.range 0 arms.len)]
+      (match (& (array-ref arms.slots index))
+        [(Arm pattern _)
+          (ast.ast-pattern-list-push
+            (&mut tops)
+            (lint_core.lint-unreachable-arm-top-pattern pattern))]))
+    (for [later
+      (iterator.range
+        1
+        (if (< arms.len coverage-arm-limit)
+          arms.len
+          coverage-arm-limit))]
+      (when
+        (and
+          (coverage-target? (& tops) later)
+          (< (lint_core.lint-unreachable-arm-cover (& tops) later) 0))
+        (set! mask (bit-or mask (shl 1 later)))))
+    mask))
+
 (define (coverage-scan-match!
   [scan : (&mut scan CoverageScan)]
   [scrutinee : i64]
@@ -222,24 +260,9 @@
   (when
     (>= arms.len 2)
     (let
-      [tops : ast.AstPatternList (ast.ast-pattern-list-with-capacity arms.len)]
-      [targets : (__tl_dyn-array bool) (__tl_make-array bool arms.len)]
-      [any : bool false]
-      (for [index (iterator.range 0 arms.len)]
-        (match (& (array-ref arms.slots index))
-          [(Arm pattern _)
-            (ast.ast-pattern-list-push
-              (&mut tops)
-              (lint_core.lint-unreachable-arm-top-pattern pattern))]))
-      (for [later (iterator.range 1 arms.len)]
-        (when
-          (and
-            (coverage-target? (& tops) later)
-            (< (lint_core.lint-unreachable-arm-cover (& tops) later) 0))
-          (set! (array-ref targets later) true)
-          (set! any true)))
+      [mask : i64 (with-scratch (coverage-target-mask arms))]
       (when
-        any
+        (!= mask 0)
         (let
           [first-arm : i64 (array-length scan.arms)]
           (for [index (iterator.range 0 arms.len)]
@@ -255,7 +278,8 @@
                       root
                       span
                       (and
-                        (array-ref targets index)
+                        (< index coverage-arm-limit)
+                        (!= (bit-and mask (shl 1 index)) 0)
                         (> (ast.ast-source-span-start-line span) 0)))))]))
           (__tl_array-push!
             scan.candidates
@@ -299,15 +323,20 @@
   (for [index (iterator.range decls.offset (+ decls.offset decls.len))]
     (coverage-scan-decl! scan (& (array-ref decls.slots index)))))
 
-;; Collect the candidate matches of one parsed file. Called only when the rule
-;; is enabled, before the lint parse's pools are cleared for the check.
-(define (coverage-scan-program [program : (& program ast.AstProgram)]) : CoverageScan
+;; Walk one parsed file for its candidate matches.
+(define (coverage-scan-build [program : (& program ast.AstProgram)]) : CoverageScan
   (let
     [scan : CoverageScan (coverage-scan-new true)]
     (match program
       [(Program decls-box)
         (coverage-scan-decls! (&mut scan) (& (deref decls-box)))])
     scan))
+
+;; Collect the candidate matches of one parsed file. Called only when the rule
+;; is enabled, before the lint parse's pools are cleared for the check. The
+;; walk runs in a scratch arena, so only the compact scan outlives it.
+(define (coverage-scan-program [program : (& program ast.AstProgram)]) : CoverageScan
+  (with-scratch (coverage-scan-build program)))
 
 ;; The candidates' sorted, distinct packed scrutinee start positions.
 (define (coverage-positions [scan : (& scan CoverageScan)]) : (__tl_dyn-array
@@ -350,7 +379,7 @@
 ;; The variant of enum `type` named by ctor node `node`, or -1 when the node
 ;; does not name one of its variants.
 (define (coverage-variant
-  [fact : (& fact facts.CompilerSemanticCoverageFact)]
+  [fact : (& fact facts.CompilerSemanticCoverageTable)]
   [type : i64]
   [node : (& node CoverageNode)]) : i64
   (let
@@ -440,7 +469,7 @@
 ;; The payload column types of `variant` in typed column `type`, or -1 for
 ;; each of `arity` payloads in an unknown column.
 (define (coverage-payload-types
-  [fact : (& fact facts.CompilerSemanticCoverageFact)]
+  [fact : (& fact facts.CompilerSemanticCoverageTable)]
   [type : i64]
   [variant : i64]
   [arity : i64]) : (__tl_dyn-array i64)
@@ -461,7 +490,7 @@
 ;; columns compare variant indices; an unknown column compares spellings,
 ;; which all resolve in that one column's enum.
 (define (coverage-same-ctor
-  [fact : (& fact facts.CompilerSemanticCoverageFact)]
+  [fact : (& fact facts.CompilerSemanticCoverageTable)]
   [type : i64]
   [node : (& node CoverageNode)]
   [variant : i64]
@@ -481,7 +510,7 @@
 ;; row head cannot be placed.
 (define (coverage-specialize
   [scan : (& scan CoverageScan)]
-  [fact : (& fact facts.CompilerSemanticCoverageFact)]
+  [fact : (& fact facts.CompilerSemanticCoverageTable)]
   [rows : (& rows (__tl_dyn-array (__tl_dyn-array i64)))]
   [type : i64]
   [variant : i64]
@@ -518,7 +547,7 @@
 ;; turns false when a head names none of them.
 (define (coverage-complete?
   [scan : (& scan CoverageScan)]
-  [fact : (& fact facts.CompilerSemanticCoverageFact)]
+  [fact : (& fact facts.CompilerSemanticCoverageTable)]
   [rows : (& rows (__tl_dyn-array (__tl_dyn-array i64)))]
   [type : i64]
   [placed : (&mut placed bool)]) : bool
@@ -566,7 +595,7 @@
 ;; budget, answer true: the arm then counts as reachable.
 (define (coverage-useful?
   [scan : (& scan CoverageScan)]
-  [fact : (& fact facts.CompilerSemanticCoverageFact)]
+  [fact : (& fact facts.CompilerSemanticCoverageTable)]
   [rows : (& rows (__tl_dyn-array (__tl_dyn-array i64)))]
   [q : (& q (__tl_dyn-array i64))]
   [types : (& types (__tl_dyn-array i64))]) : bool
@@ -682,11 +711,12 @@
 ;; would not compile.
 (define (coverage-removable?
   [scan : (& scan CoverageScan)]
-  [fact : (& fact facts.CompilerSemanticCoverageFact)]
+  [fact : (& fact facts.CompilerSemanticCoverageTable)]
   [candidate : (& candidate CoverageCandidate)]
+  [root : i64]
   [skip : i64]) : bool
   (let
-    [enum (& (array-ref fact.enums 0))]
+    [enum (& (array-ref fact.enums root))]
     (for [variant (iterator.range 0 (array-length enum.variants))]
       (let
         [covered : bool false]
@@ -707,7 +737,7 @@
                       (= node.kind coverage-wild)
                       (and
                         (= node.kind coverage-ctor)
-                        (= (coverage-variant fact 0 node) variant)
+                        (= (coverage-variant fact root node) variant)
                         (coverage-wild-payload? scan id)))
                     (set! covered true)))))))
         (unless covered (return false))))
@@ -723,8 +753,9 @@
 ;; Whether target arm `later` of `candidate` is unreachable and removable.
 (define (coverage-arm-covered?
   [scan : (& scan CoverageScan)]
-  [fact : (& fact facts.CompilerSemanticCoverageFact)]
+  [fact : (& fact facts.CompilerSemanticCoverageTable)]
   [candidate : (& candidate CoverageCandidate)]
+  [root : i64]
   [later : i64]) : bool
   (let
     [rows : (__tl_dyn-array (__tl_dyn-array i64))
@@ -741,11 +772,11 @@
     (set!
       (array-ref q 0)
       (array-ref scan.arms (+ candidate.first-arm later)).root)
-    (set! (array-ref types 0) 0)
+    (set! (array-ref types 0) root)
     (and
       (not (coverage-useful? scan fact (& rows) (& q) (& types)))
       (>= coverage-steps 0)
-      (coverage-removable? scan fact candidate later))))
+      (coverage-removable? scan fact candidate root later))))
 
 (define (coverage-finding
   [scan : (& scan CoverageScan)]
@@ -790,15 +821,8 @@
     (lint_manual_result.manual-result-pack span.start-line span.start-col)
     (lint_manual_result.manual-result-pack span.end-line span.end-col)))
 
-;; The name of a coverage fact's own enum, or "" when it has none.
-(define (coverage-root-name
-  [fact : (& fact facts.CompilerSemanticCoverageFact)]) : String
-  (if (> (array-length fact.enums) 0)
-    (string.copy (& (array-ref fact.enums 0).name))
-    ""))
-
-;; The coverage fact per scrutinee span: its index, or -1 when the recorded
-;; facts for one span disagree about the enum.
+;; The coverage table root per scrutinee span, or -1 when the facts recorded
+;; for one span disagree about the enum.
 (define (coverage-fact-index
   [snapshot : (& snapshot facts.CompilerSemanticFacts)]) : span_index.Map
   (let
@@ -811,19 +835,9 @@
         [key : (Tuple i64 i64) (coverage-key (& fact.span))]
         [existing : i64 (span_index.get-value-or (& index) key -2)]
         (cond
-          [(= existing -2) (span_index.insert-ref! (&mut index) key slot)]
-          [(< existing 0) unit]
-          [else
-            (let
-              [first : facts.CompilerSemanticCoverageFact
-                (facts.compiler-semantic-facts-coverage-at snapshot existing)]
-              [name : String (coverage-root-name (& fact))]
-              [other : String (coverage-root-name (& first))]
-              (unless
-                (and
-                  (not (string.eq (& name) ""))
-                  (string.eq (& name) (& other)))
-                (span_index.insert-ref! (&mut index) key -1)))])))
+          [(= existing -2) (span_index.insert-ref! (&mut index) key fact.root)]
+          [(!= existing fact.root) (span_index.insert-ref! (&mut index) key -1)]
+          [else unit])))
     index))
 
 ;; Check every candidate of `scan` against the checked snapshot and append a
@@ -832,36 +846,37 @@
   [snapshot : (& snapshot facts.CompilerSemanticFacts)]
   [scan : (& scan CoverageScan)]
   [findings : lint_core.LintFindings]) : lint_core.LintFindings
-  (if (= (array-length scan.candidates) 0)
+  (if (or
+    (= (array-length scan.candidates) 0)
+    (= (facts.compiler-semantic-facts-coverage-count snapshot) 0))
     findings
     (let
       [index : span_index.Map (coverage-fact-index snapshot)]
+      [table : facts.CompilerSemanticCoverageTable
+        (facts.compiler-semantic-facts-coverage-table snapshot)]
       [out : lint_core.LintFindings findings]
       (for [candidate-index (iterator.range 0 (array-length scan.candidates))]
         (let
           [candidate (& (array-ref scan.candidates candidate-index))]
-          [slot : i64
+          [root : i64
             (span_index.get-value-or
               (& index)
               (coverage-key (& candidate.scrutinee))
               -1)]
           (when
-            (>= slot 0)
-            (let
-              [fact : facts.CompilerSemanticCoverageFact
-                (facts.compiler-semantic-facts-coverage-at snapshot slot)]
+            (and
+              (>= root 0)
+              (> (array-length (array-ref table.enums root).variants) 0))
+            (set! coverage-steps coverage-step-budget)
+            (for [later (iterator.range 1 candidate.arm-count)]
               (when
-                (> (array-length fact.enums) 0)
-                (set! coverage-steps coverage-step-budget)
-                (for [later (iterator.range 1 candidate.arm-count)]
-                  (when
-                    (and
-                      (array-ref scan.arms (+ candidate.first-arm later)).target
-                      (with-scratch
-                        (coverage-arm-covered? scan (& fact) candidate later)))
-                    (set!
-                      out
-                      (lint_core.lint-findings-add
-                        (coverage-finding scan candidate later)
-                        out)))))))))
+                (and
+                  (array-ref scan.arms (+ candidate.first-arm later)).target
+                  (with-scratch
+                    (coverage-arm-covered? scan (& table) candidate root later)))
+                (set!
+                  out
+                  (lint_core.lint-findings-add
+                    (coverage-finding scan candidate later)
+                    out)))))))
       out)))

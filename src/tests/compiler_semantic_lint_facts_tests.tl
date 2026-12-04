@@ -717,8 +717,8 @@
       "the match scrutinee records its Result carrier against the enclosing return")))
 
 ;; The coverage facts of the last coverage check: their count and whether
-;; the first fact's enums, written `Enum:Variant(payload...),...;...`, are
-;; the expected ones.
+;; the first fact's root and the coverage table, written
+;; `root;Enum:Variant(payload...),...;...`, are the expected ones.
 (define semantic-facts-test-coverage-count : i64
   0)
 (define semantic-facts-test-coverage-shape-ok : bool
@@ -733,21 +733,17 @@
   (when
     (> semantic-facts-test-coverage-count 0)
     (let
-      [fact : facts.CompilerSemanticCoverageFact
-        (facts.compiler-semantic-facts-coverage-at snapshot 0)]
-      [shape : String ""]
+      [fact : facts.CompilerSemanticCoverageTable
+        (facts.compiler-semantic-facts-coverage-table snapshot)]
+      [shape : String
+        (string.int->string
+          (facts.compiler-semantic-facts-coverage-at snapshot 0).root)]
       (for [index (iterator.range 0 (array-length fact.enums))]
         (let
           [item (& (array-ref fact.enums index))]
           (set!
             shape
-            (str_cat.str-cat
-              shape
-              (if (= index 0)
-                ""
-                ";")
-              (string.copy (& item.name))
-              ":"))
+            (str_cat.str-cat shape ";" (string.copy (& item.name)) ":"))
           (for [variant (iterator.range 0 (array-length item.variants))]
             (let
               [entry (& (array-ref item.variants variant))]
@@ -772,7 +768,7 @@
               (set! shape (str_cat.str-cat shape ")"))))))
       (set!
         semantic-facts-test-coverage-shape-ok
-        (string.eq (& shape) "Pair:P(1 1),Empty();Src:Original(),Mated()")))))
+        (string.eq (& shape) "0;Pair:P(1 1),Empty();Src:Original(),Mated()")))))
 
 ;; Check `source` with every position of `line` listed as a scrutinee start,
 ;; or none.

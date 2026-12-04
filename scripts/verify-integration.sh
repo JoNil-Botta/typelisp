@@ -410,11 +410,10 @@ awk -v host="$HOST_OS" -v work_root="target/integration-verify/$HOST_OS$INTEGRAT
     -f "$ROOT/scripts/expand-integration-manifest.awk" "$COMBINED_MANIFEST" \
     > "$HOST_MANIFEST"
 
-# Batch chunks compile in a bounded pool (scripts/lib-bounded-pool.sh):
-# TYPELISP_INTEGRATION_WORKERS compiler processes at once (1-4; default 4 on
-# Linux and Windows), each under an enforced memory cap and timeout. Admit
-# chunk caps against a shared budget below the gate reservation. Large chunks
-# can borrow capacity from other slots while small chunks keep all slots busy.
+# Batch chunks compile in a pool with TYPELISP_INTEGRATION_WORKERS slots
+# (1-4; default 4). Each chunk has an enforced memory cap and timeout. Admit
+# chunk caps against a shared budget below the gate reservation. Windows COFF
+# chunks use the full 2560 MiB cap, so at most two can run at once.
 INTEGRATION_DEFAULT_WORKERS=4
 INTEGRATION_POOL_CHUNK_CAP_MIB=2560
 INTEGRATION_POOL_WORKERS=${TYPELISP_INTEGRATION_WORKERS:-$INTEGRATION_DEFAULT_WORKERS}
@@ -428,18 +427,11 @@ esac
 INTEGRATION_POOL_BUDGET_MIB=5632
 INTEGRATION_BATCH_CHUNK_MAX_WEIGHT=550000
 INTEGRATION_BATCH_CHUNK_PAIRED_WEIGHT=0
-if [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ]; then
-    INTEGRATION_POOL_LIGHT_CAP_MIB=1024
-    INTEGRATION_POOL_SINGLE_CAP_MIB=1536
+if [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ] && [ "$HOST_OS" = linux ]; then
     # The Linux assembly path can share a batch across two compiler smokes.
-    # Windows direct-COFF batches keep the existing weight target.
-    if [ "$HOST_OS" = linux ]; then
-        INTEGRATION_BATCH_CHUNK_PAIRED_WEIGHT=1100000
-        INTEGRATION_POOL_SINGLE_CAP_MIB=1408
-        INTEGRATION_POOL_LARGE_CAP_MIB=$INTEGRATION_POOL_SINGLE_CAP_MIB
-    else
-        INTEGRATION_POOL_LARGE_CAP_MIB=2304
-    fi
+    INTEGRATION_POOL_LIGHT_CAP_MIB=1024
+    INTEGRATION_POOL_SINGLE_CAP_MIB=1408
+    INTEGRATION_BATCH_CHUNK_PAIRED_WEIGHT=1100000
 fi
 INTEGRATION_LOCAL_FILTER_ACTIVE=0
 INTEGRATION_POOL_JOB_TIMEOUT_SECONDS=900
@@ -2317,7 +2309,6 @@ integration_batch_queue() {
         -v cap="$INTEGRATION_POOL_CHUNK_CAP_MIB" \
         -v light_cap="${INTEGRATION_POOL_LIGHT_CAP_MIB:-$INTEGRATION_POOL_CHUNK_CAP_MIB}" \
         -v single_cap="${INTEGRATION_POOL_SINGLE_CAP_MIB:-$INTEGRATION_POOL_CHUNK_CAP_MIB}" \
-        -v large_cap="${INTEGRATION_POOL_LARGE_CAP_MIB:-$INTEGRATION_POOL_CHUNK_CAP_MIB}" \
         -v queue="$_pool_queue" \
         -v pair_w="$INTEGRATION_BATCH_CHUNK_PAIRED_WEIGHT" \
         -v max_w="$INTEGRATION_BATCH_CHUNK_MAX_WEIGHT" '
@@ -2526,9 +2517,7 @@ integration_batch_queue() {
                 for (i = 1; i <= chunks; i++) {
                     idx = ord[i]
                     weight = chunk_w[idx]
-                    large_w = (host == "windows" ? 550000 : 900000)
-                    chunk_cap = (weight <= 275000 ? light_cap : (weight <= large_w ? single_cap : large_cap))
-                    if (weight > 1100000) chunk_cap = cap
+                    chunk_cap = (weight <= 275000 ? light_cap : (weight <= 1100000 ? single_cap : cap))
                     print chunk_id[idx] "|" chunk_cap >> queue
                 }
                 if (close(queue) != 0) exit 1
@@ -4977,7 +4966,12 @@ windows_print_manifest_summary() {
 # compiler-classified fallbacks write assembly for the parallel assembler.
 # Failed chunks remove both candidate outputs, so the case loop still replays
 # those sources standalone with source-specific diagnostics.
-INTEGRATION_DEFAULT_BATCH_SIZE=40
+if [ "$HOST_OS" = windows ]; then
+    # Keep direct COFF batches smaller to limit peak memory at pinned opt levels.
+    INTEGRATION_DEFAULT_BATCH_SIZE=20
+else
+    INTEGRATION_DEFAULT_BATCH_SIZE=40
+fi
 INTEGRATION_BATCH_SIZE=${TYPELISP_INTEGRATION_BATCH_SIZE:-$INTEGRATION_DEFAULT_BATCH_SIZE}
 INTEGRATION_BATCH_CHUNKS=0
 INTEGRATION_BATCH_FAILED_CHUNKS=0
@@ -5525,10 +5519,6 @@ fi
 ci_timing_run manifest dedup integration_build_dedup_plan || exit 1
 echo "[integration] build deduplication: $INTEGRATION_UNIQUE_BUILDS unique build(s) for $INTEGRATION_TOTAL_CASES case(s) ($INTEGRATION_DEDUP_ALIAS_CASES deduplicated alias(es))"
 
-if [ "$HOST_OS" = windows ] && [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ]; then
-    windows_start_host_fixtures
-fi
-
 ci_timing_run manifest batch-compile integration_prepare
 ci_timing_run manifest batch-sentinel integration_batch_sentinel
 
@@ -5880,6 +5870,11 @@ if [ "$HOST_OS" = linux ]; then
     ci_timing_run manifest native-tail integration_linux_manifest || exit 1
 else
     windows_build_and_assemble_manifest || exit 1
+    # Overlap fixtures with manifest link/run after the compiler batches and
+    # standalone compiles have released their memory.
+    if [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ]; then
+        windows_start_host_fixtures
+    fi
 fi
 
 if [ "$HOST_OS" = windows ] && [ "$WINDOWS_LINK_REQUESTS" -gt 0 ]; then

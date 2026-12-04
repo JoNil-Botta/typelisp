@@ -57505,7 +57505,9 @@
           (Err
             (str_cat.str-cat
               "typecheck: unknown defdispatch variant "
-              (ci.intern-str variant-name))))))))
+              (tc-env-key-name-text-for-session
+                (tc-context-structural-session ctx)
+                variant-name))))))))
 
 (define (tc-dispatch-variant-signatures-from
   [ctx : TcContext]
@@ -138278,9 +138280,10 @@
   [owner-name-id : i64]
   [cleanup-name : i64]) : i64
   (let
-    [cleanup-str : String (ci.intern-str cleanup-name)]
     [structural-session : cis.InternStructuralSessionHandle
       (tc-context-structural-session ctx)]
+    [cleanup-str : String
+      (tc-env-key-name-text-for-session structural-session cleanup-name)]
     (if (tc-source-slash-qualified-id?
       structural-session
       cleanup-str

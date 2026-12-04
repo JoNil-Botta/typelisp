@@ -4754,7 +4754,7 @@
 (defstruct TlTestEntry
   (owner arena.Arena)
   (parent-load compiler_load.CompilerLoadSessionState)
-  (parent-default-address u64)
+  (parent-default compiler_load.CompilerLoadSessionState)
   (parent-job tc_core.TcJobState))
 
 (define (tltest-entry-new)
@@ -4763,10 +4763,10 @@
     [owner : arena.Arena (arena.make)]
     [parent-load : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-serial-test-session-state)]
-    ;; The selector slot is overwritten below. The canonical record lives
-    ;; in the parent session's arena.
-    [parent-default-address : u64
-      (array-ref compiler_load.compiler-load-default-session-state 0).shared-address]
+    ;; Save the canonical parent session before reusing the default slot.
+    [parent-default : compiler_load.CompilerLoadSessionState
+      (compiler_load.compiler-load-session-state-shared-view
+        (& (array-ref compiler_load.compiler-load-default-session-state 0)))]
     [parent-job : tc_core.TcJobState (tc_core.tc-serial-job-state)]
     [profile : pkg_profile.PackageProfile
       (compiler_load.compiler-load-session-package-profile (& parent-load))]
@@ -4789,7 +4789,7 @@
     (tc_core.tc-serial-job-state-set! (tc_core.TcJobState entry-job.address))
     (unsafe
       (ast.ast-node-pool-context-install! pools))
-    (TlTestEntry owner parent-load parent-default-address parent-job)))
+    (TlTestEntry owner parent-load parent-default parent-job)))
 
 (define (tltest-entry-finish [entry : TlTestEntry] [result : i64])
   (:cold) : i64
@@ -4810,12 +4810,7 @@
       (tc_core.tc-job-state-retire-owned-storage! (tc_core.tc-serial-job-state))
       (driver.compiler-driver-state-destroy-uncommitted-pools! pools)))
   (tc_core.tc-serial-job-state-set! entry.parent-job)
-  (compiler_load.compiler-load-default-session-state-set!
-    (unsafe
-      (ptr-read
-        (int->ptr
-          entry.parent-default-address
-          : (Ptr compiler_load.CompilerLoadSessionState)))))
+  (compiler_load.compiler-load-default-session-state-set! entry.parent-default)
   (if (array-ref entry.parent-load.intern-state-ready 0)
     (compiler_load.compiler-load-session-state-restore! entry.parent-load)
     (compiler_load.compiler-load-session-state-use! entry.parent-load))

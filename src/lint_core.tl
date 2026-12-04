@@ -24,7 +24,6 @@
 (import compiler_intern as ci)
 (import token)
 (import lex as lexer)
-(import compiler_ctfe as ctfe)
 
 ;: A rule either supplies an ordinary shared diagnostic fix or records why its
 ;: suggestion is not safe to apply automatically. A finding without a proved
@@ -7387,20 +7386,26 @@
 ;;; unless, and and or also lower to If, so a form is only reported when the
 ;;; source text at its span starts with the core spelling. Quoted and
 ;;; quasiquoted data and macro expansions are not visited.
+;: Rule switches for the staged boolean/`if` pass. `branches-equal?` compares
+;: two expression ids structurally (spans ignored); the driver supplies it so
+;: this module stays independent of the CTFE structural equality.
+(defstruct LintBooleanIfOptions
+  (boolean? bool)
+  (identical? bool)
+  (branches-equal? (-> i64 i64 bool)))
+
 (define (lint-boolean-if-forms-in-decls
   [source : (& source str)]
   [decls : (& decls ast.AstDeclList)]
-  [boolean? : bool]
-  [identical? : bool]
+  [options : (& options LintBooleanIfOptions)]
   [acc : LintFindings]) : LintFindings
   (lint-source-line-index-build! source)
-  (lint-boolean-if-forms-in-decl-list source decls boolean? identical? acc))
+  (lint-boolean-if-forms-in-decl-list source decls options acc))
 
 (define (lint-boolean-if-forms-in-decl-list
   [source : (& source str)]
   [decls : (& decls ast.AstDeclList)]
-  [boolean? : bool]
-  [identical? : bool]
+  [options : (& options LintBooleanIfOptions)]
   [acc : LintFindings]) : LintFindings
   (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
     (set!
@@ -7408,51 +7413,62 @@
       (lint-boolean-if-forms-in-decl
         source
         (ast.ast-decl-list-ref-borrowed decls index)
-        boolean?
-        identical?
+        options
         acc)))
   acc)
 
 (define (lint-boolean-if-forms-in-decl
   [source : (& source str)]
   [decl : (& decl ast.AstDecl)]
-  [boolean? : bool]
-  [identical? : bool]
+  [options : (& options LintBooleanIfOptions)]
   [acc : LintFindings]) : LintFindings
   (match decl
     [(or (Def _ _ _ body-box) (DefFn _ _ _ _ body-box _)
          (DefMacro _ _ _ _ body-box) (Test _ body-box _ _))
-      (lint-boolean-if-forms-in-id source body-box boolean? identical? acc)]
+      (lint-boolean-if-forms-in-id source body-box options false acc)]
     [(Unsafe inner-box)
-      (lint-boolean-if-forms-in-decl
-        source
-        (& (deref inner-box))
-        boolean?
-        identical?
-        acc)]
+      (lint-boolean-if-forms-in-decl source (& (deref inner-box)) options acc)]
     [(ModuleBody _ body-box)
       (lint-boolean-if-forms-in-decl-list
         source
         (& (deref body-box))
-        boolean?
-        identical?
+        options
         acc)]
     [_ acc]))
 
+;: Whether a finding added at or after `start` carries an edit.
+(define (lint-findings-fix-added-since?
+  [items : (& items LintFindings)]
+  [start : i64]) : bool
+  (for [index (iterator.range start items.len)]
+    (match (& (array-ref items.slots index).fix)
+      [(LintFixAvailable _) (return true)]
+      [_ unit]))
+  false)
+
+;; `covered?` is true below a finding that already carries an edit: a nested
+;; finding is still reported, but its overlapping edit is withheld so one
+;; batch stays publishable; the next fix run offers it.
 (define (lint-boolean-if-forms-in-id
   [source : (& source str)]
   [id : i64]
-  [boolean? : bool]
-  [identical? : bool]
+  [options : (& options LintBooleanIfOptions)]
+  [covered? : bool]
   [acc : LintFindings]) : LintFindings
   (match (ast.ast-node-get id)
     [(Spanned inner span)
-      (lint-boolean-if-forms-in-id
-        source
-        inner
-        boolean?
-        identical?
-        (lint-boolean-if-form-check source inner span boolean? identical? acc))]
+      (let
+        [start : i64 acc.len]
+        [checked : LintFindings
+          (lint-boolean-if-form-check source inner span options covered? acc)]
+        [inner-covered? : bool
+          (or covered? (lint-findings-fix-added-since? (& checked) start))]
+        (lint-boolean-if-forms-in-id
+          source
+          inner
+          options
+          inner-covered?
+          checked))]
     [(or (Quote _) (Quasiquote _) (MacroExpansion _ _ _)) acc]
     [_
       (let
@@ -7464,8 +7480,8 @@
             (lint-boolean-if-forms-in-id
               source
               (ast.ast-expr-list-get (& children) index 0)
-              boolean?
-              identical?
+              options
+              covered?
               acc)))
         acc)]))
 
@@ -7524,12 +7540,14 @@
   [source : (& source str)]
   [id : i64]
   [span : ast.AstSourceSpan]
-  [boolean? : bool]
-  [identical? : bool]
+  [options : (& options LintBooleanIfOptions)]
+  [covered? : bool]
   [acc : LintFindings]) : LintFindings
   (match (ast.ast-node-get id)
     [(Unary (Not) operand)
-      (if (and boolean? (lint-source-span-form-head? source span "(not"))
+      (if (and
+        options.boolean?
+        (lint-source-span-form-head? source span "(not"))
         (match (ast.ast-node-get operand)
           [(Spanned inner-box inner-span)
             (match (ast.ast-node-get inner-box)
@@ -7541,6 +7559,7 @@
                     "(!="
                     (lint-expr-id-text source left)
                     (lint-expr-id-text source right)
+                    covered?
                     acc)
                   acc)]
               [(Binary (Ne) left right)
@@ -7551,6 +7570,7 @@
                     "(="
                     (lint-expr-id-text source left)
                     (lint-expr-id-text source right)
+                    covered?
                     acc)
                   acc)]
               [_ acc])]
@@ -7563,7 +7583,7 @@
           [else-bool : i64 (lint-expr-id-bool-literal else-id)]
           [with-boolean : LintFindings
             (cond
-              [(not boolean?) acc]
+              [(not options.boolean?) acc]
               [(and (= then-bool 1) (= else-bool 0))
                 (lint-noncanonical-boolean-add
                   source
@@ -7571,6 +7591,7 @@
                   ""
                   (lint-expr-id-text source cond-id)
                   ""
+                  covered?
                   acc)]
               [(and (= then-bool 0) (= else-bool 1))
                 (lint-noncanonical-boolean-add
@@ -7579,13 +7600,10 @@
                   "(not"
                   (lint-expr-id-text source cond-id)
                   ""
+                  covered?
                   acc)]
               [else acc])]
-          (if (and
-            identical?
-            (ctfe.ctfe-expr-eq
-              (& (ast.ast-node-get then-id))
-              (& (ast.ast-node-get else-id))))
+          (if (and options.identical? (options.branches-equal? then-id else-id))
             (lint-findings-add
               (LintFinding
                 ""
@@ -7603,16 +7621,22 @@
 
 ;: Report one noncanonical boolean form at `span`. `head` is the replacement
 ;: call head ("" for the bare condition); `first` and `second` are operand
-;: source texts ("" when absent). An operand without source text means the
-;: form is not editable source, so nothing is reported.
+;: source texts ("" when absent). A missing operand text means the form is not
+;: editable source, so nothing is reported. `covered?` withholds the edit
+;: when an enclosing finding already replaces this region.
 (define (lint-noncanonical-boolean-add
   [source : (& source str)]
   [span : ast.AstSourceSpan]
   [head : String]
   [first : String]
   [second : String]
+  [covered? : bool]
   [acc : LintFindings]) : LintFindings
-  (if (string.eq first "")
+  (if (or
+    (string.eq first "")
+    (and
+      (or (string.eq head "(!=") (string.eq head "(="))
+      (string.eq second "")))
     acc
     (let
       [replacement : String
@@ -7630,27 +7654,35 @@
           (lint-rule-noncanonical-boolean-expression-id)
           0
           span
-          (if (or
-            (string.eq original "")
-            (string.contains-char (& original) ';'))
-            (LintFixUnavailable
-              "comment-in-replaced-region"
-              "the replaced region holds a comment; rewrite it by hand")
-            (LintFixAvailable
-              (cdiag.compiler-diagnostic-fix-new
-                (str_cat.str-cat "replace with " (string.copy (& replacement)))
-                CompilerDiagnosticMachineApplicable
-                (cdiag.CompilerDiagnosticTextEditSeq
-                  (__tl_make-array
-                    (cdiag.compiler-diagnostic-text-edit-new
-                      (cdiag.CompilerDiagnosticSpan
-                        ""
-                        (ast.ast-source-span-start-line span)
-                        (ast.ast-source-span-start-col span)
-                        (ast.ast-source-span-end-line span)
-                        (+ (ast.ast-source-span-end-col span) 1))
-                      (string.copy (& replacement))))
-                  1)))))
+          (cond
+            [(or
+                (string.eq original "")
+                (string.contains-char (& original) ';'))
+              (LintFixUnavailable
+                "comment-in-replaced-region"
+                "the replaced region holds a comment; rewrite it by hand")]
+            [covered?
+              (LintFixUnavailable
+                "overlaps-enclosing-fix"
+                "an enclosing finding's edit replaces this region; rerun the fix afterwards")]
+            [else
+              (LintFixAvailable
+                (cdiag.compiler-diagnostic-fix-new
+                  (str_cat.str-cat
+                    "replace with "
+                    (string.copy (& replacement)))
+                  CompilerDiagnosticMachineApplicable
+                  (cdiag.CompilerDiagnosticTextEditSeq
+                    (__tl_make-array
+                      (cdiag.compiler-diagnostic-text-edit-new
+                        (cdiag.CompilerDiagnosticSpan
+                          ""
+                          (ast.ast-source-span-start-line span)
+                          (ast.ast-source-span-start-col span)
+                          (ast.ast-source-span-end-line span)
+                          (+ (ast.ast-source-span-end-col span) 1))
+                        (string.copy (& replacement))))
+                    1)))]))
         acc))))
 
 (define (lint-unused-variable-binding

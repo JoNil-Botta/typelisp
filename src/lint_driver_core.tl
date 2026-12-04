@@ -32,6 +32,7 @@
 (import compiler_parse_core as parser)
 (import cli_option_core as cli_option)
 (import lint_core)
+(import compiler_ctfe as ctfe)
 (import lint_baseline_cli as baseline)
 (import lint_policy_core as lint_policy)
 (import package_source_core)
@@ -919,8 +920,11 @@
                 (lint_core.lint-boolean-if-forms-in-decls
                   (& source)
                   (& decls)
-                  boolean-enabled
-                  identical-if-enabled
+                  (&
+                    (lint_core.LintBooleanIfOptions
+                      boolean-enabled
+                      identical-if-enabled
+                      selfhost-lint-if-branches-equal?))
                   base)
                 base)]
             [with-redundant : lint_core.LintFindings
@@ -940,6 +944,13 @@
             ;; the staged option as a no-op for command-line compatibility.
             [with-prefer : lint_core.LintFindings with-begin]
             (selfhost-lint-filter-derived-origins path source with-prefer))))]))
+
+;: Structural equality of two `if` branches for `identical-if-branches`:
+;: spans are ignored; names, literals, types and shape must match.
+(define (selfhost-lint-if-branches-equal? [then-id : i64] [else-id : i64]) : bool
+  (ctfe.ctfe-expr-eq
+    (& (ast.ast-node-get then-id))
+    (& (ast.ast-node-get else-id))))
 
 (define (selfhost-lint-findings-append-from
   [src : lint_core.LintFindings]

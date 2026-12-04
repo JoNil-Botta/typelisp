@@ -15,6 +15,8 @@
 (import lint_driver_core_tests as driver_tests)
 (import lint_core)
 (import lint_core_tests)
+(import lint_fix_plan_core as planner)
+(import compiler_diagnostic as diag)
 (import compiler_owned_view as owned_view)
 
 (define (lint-driver-smoke-write-text [path : String] [contents : String]) : unit
@@ -2338,7 +2340,7 @@
     "9:37 noncanonical-boolean-expression noncanonical boolean expression: replace with c fix 9:37-9:54=c\n"
     "9:55 noncanonical-boolean-expression noncanonical boolean expression: replace with (not c) fix 9:55-9:72=(not c)\n"
     "11:3 noncanonical-boolean-expression noncanonical boolean expression: replace with (not (= a b)) fix 11:3-11:32=(not (= a b))\n"
-    "11:7 noncanonical-boolean-expression noncanonical boolean expression: replace with (!= a b) fix 11:7-11:20=(!= a b)\n"
+    "11:7 noncanonical-boolean-expression noncanonical boolean expression: replace with (!= a b) nofix overlaps-enclosing-fix\n"
     "13:3 noncanonical-boolean-expression noncanonical boolean expression: replace with (!= a b) nofix comment-in-replaced-region\n"
     "16:3 noncanonical-boolean-expression noncanonical boolean expression: replace with (!= a 1) fix 16:3-16:16=(!= a 1)\n"
     "30:3 identical-if-branches identical if branches: both branches are identical; the condition is still evaluated nofix condition-still-evaluated\n"
@@ -2355,6 +2357,86 @@
         (unless (string.contains summary line) (return false))
         (+= total (string.string-length line))))
     (= total (string.string-length summary))))
+
+;; Plan every machine-applicable boolean edit of `source` as one batch.
+(define (lint-driver-smoke-boolean-fix-plan [source : String]) : planner.LintFixPlan
+  (let
+    [findings : lint_core.LintFindings
+      (driver_tests.selfhost-lint-source-with-boolean-if-options
+        "fix.tl"
+        (string.copy (& source))
+        true
+        false)]
+    [snap : planner.LintFixSnapshot (planner.snapshot "fix.tl" source 1 true)]
+    [slots : (__tl_dyn-array planner.LintFixCandidate)
+      (__tl_make-array planner.LintFixCandidate findings.len)]
+    [count : i64 0]
+    (for [index (iterator.range 0 findings.len)]
+      (let
+        [finding : lint_core.LintFinding
+          (lint_core.lint-findings-ref (& findings) index)]
+        (match finding.fix
+          [(lint_core.LintFixAvailable fix)
+            (set!
+              (array-ref slots count)
+              (planner.LintFixCandidate
+                (str_cat.str-cat "boolean-" (string.int->string index))
+                (diag.compiler-diagnostic-with-fix
+                  (diag.compiler-diagnostic-from-ast-span
+                    "fix.tl"
+                    finding.span
+                    finding.message)
+                  (& fix))
+                (planner.LintFixSourceIdentitySeq
+                  (__tl_make-array
+                    (planner.source-identity
+                      (planner.clone-lint-fix-snapshot (& snap))))
+                  1)))
+            (+= count 1)]
+          [_ unit])))
+    (planner.plan
+      (planner.LintFixSnapshotSeq (__tl_make-array snap) 1)
+      (planner.LintFixCandidateSeq slots count)
+      (planner.machine-only))))
+
+;; Apply one publishable batch and return the fixed source, or "" when the
+;; batch is not publishable or plans no edit.
+(define (lint-driver-smoke-boolean-fix-once [source : String]) : String
+  (let
+    [batch : planner.LintFixPlan (lint-driver-smoke-boolean-fix-plan source)]
+    (if (and batch.publishable (> batch.edits.len 0))
+      (let
+        [applied : planner.LintFixSnapshotSeq (planner.apply batch)]
+        (string.copy (& (array-ref applied.slots 0).source)))
+      "")))
+
+;; A nested shape withholds its inner edit, so the first batch publishes the
+;; outer rewrite, the second the inner one, and a third run plans nothing.
+(define (lint-driver-smoke-boolean-fix-round-trip-ok?) : bool
+  (let
+    [source : String
+      "(define (nested [a : i64] [b : i64]) : bool
+  (if (not (= a b)) true false))
+"]
+    [first : String (lint-driver-smoke-boolean-fix-once source)]
+    [second : String
+      (lint-driver-smoke-boolean-fix-once (string.copy (& first)))]
+    [third : planner.LintFixPlan
+      (lint-driver-smoke-boolean-fix-plan (string.copy (& second)))]
+    (and
+      (string.eq
+        first
+        "(define (nested [a : i64] [b : i64]) : bool
+  (not (= a b)))
+")
+      (string.eq
+        second
+        "(define (nested [a : i64] [b : i64]) : bool
+  (!= a b))
+")
+      third.publishable
+      (= third.edits.len 0)
+      (= third.outcomes.len 0))))
 
 ;; The staged rules report exactly the core spellings, render the replacement,
 ;; offer one edit only when no comment is replaced, and stay off by default.
@@ -2389,6 +2471,7 @@
           (not (string.contains (& boolean-only) "noncanonical")))
         211]
       [(not (string.eq (& default) "")) 212]
+      [(not (lint-driver-smoke-boolean-fix-round-trip-ok?)) 213]
       [else 42])))
 
 (define (main) : i64

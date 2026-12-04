@@ -305,6 +305,11 @@
   "use the value or bind it to an underscore-prefixed name to discard it explicitly")
 
 (deflint-rule
+  manual-result-propagation
+  "manual Result propagation: the match passes the residual through unchanged"
+  "bind the success value with (try ...) instead of matching the residual by hand")
+
+(deflint-rule
   raw-arena-op
   "raw arena operation: direct set/destroy/rewind is restricted to audited modules"
   "use in-arena, with-scratch, with-arena, rewind-safe!, or destroy-safe!")
@@ -511,8 +516,14 @@
         (lint-rule-unused-must-use-value-message)
         (lint-rule-unused-must-use-value-suggestion)
         Warn
-        lint-group-correctness-mask))
-    29))
+        lint-group-correctness-mask)
+      (LintRule
+        (lint-rule-manual-result-propagation-id)
+        (lint-rule-manual-result-propagation-message)
+        (lint-rule-manual-result-propagation-suggestion)
+        Allow
+        lint-group-complexity-mask))
+    30))
 
 (define (lint-rule-find-at [rules : LintRuleList] [rule-id : String]) : LintMaybeRule
   (for [index (iterator.range 0 rules.len)]

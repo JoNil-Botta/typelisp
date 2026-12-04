@@ -31,9 +31,21 @@
   (Synthetic)
   (CheckedGenerated))
 
+(defenum CompilerSemanticTryCarrierKind
+  (Result)
+  (Option))
+
+;; One side of a compatible `tc-try-query`: the carrier kind and the resolved
+;; success and residual variant spellings of its enum.
+(defstruct CompilerSemanticTryCarrier
+  (kind CompilerSemanticTryCarrierKind)
+  (success-variant String)
+  (residual-variant String))
+
+;; `Compatible` carries the operand carrier, then the enclosing carrier.
 (defenum CompilerSemanticTryFact
   (NotTry)
-  (Compatible)
+  (Compatible CompilerSemanticTryCarrier CompilerSemanticTryCarrier)
   (Incompatible String)
   (Missing))
 
@@ -106,10 +118,22 @@
   (must-use CompilerSemanticMustUse)
   (must-use-type String))
 
+(define (clone-compiler-semantic-try-carrier
+  [carrier : (& CompilerSemanticTryCarrier)]) : CompilerSemanticTryCarrier
+  (CompilerSemanticTryCarrier
+    (match (& carrier.kind)
+      [(Result) CompilerSemanticTryCarrierKind.Result]
+      [(Option) CompilerSemanticTryCarrierKind.Option])
+    (string.copy (& carrier.success-variant))
+    (string.copy (& carrier.residual-variant))))
+
 (define (clone-compiler-semantic-try-fact [fact : (& CompilerSemanticTryFact)]) : CompilerSemanticTryFact
   (match fact
     [(CompilerSemanticTryFact.NotTry) CompilerSemanticTryFact.NotTry]
-    [(CompilerSemanticTryFact.Compatible) CompilerSemanticTryFact.Compatible]
+    [(CompilerSemanticTryFact.Compatible operand enclosing)
+      (CompilerSemanticTryFact.Compatible
+        (clone-compiler-semantic-try-carrier operand)
+        (clone-compiler-semantic-try-carrier enclosing))]
     [(CompilerSemanticTryFact.Incompatible text)
       (CompilerSemanticTryFact.Incompatible (string.copy text))]
     [(CompilerSemanticTryFact.Missing) CompilerSemanticTryFact.Missing]))
@@ -256,6 +280,13 @@
   (facts CompilerSemanticFactStorage)
   (request-path String)
   (must-use-only bool)
+  ;; Also query a `match` scrutinee against the enclosing return carrier.
+  ;; Off for every caller except the manual-result-propagation lint.
+  (propagation-facts bool)
+  ;; Sorted, disjoint packed source ranges `[start end ...]` (line * 2^20 +
+  ;; column). A must-use-only recorder also records every expression that
+  ;; starts inside one of them.
+  (propagation-ranges (__tl_dyn-array i64))
   (source-provenance CompilerSemanticFactProvenance)
   (recording bool)
   (initializer i64)
@@ -319,8 +350,14 @@
 (define (compiler-semantic-fact-recorder-new
   [path : String]
   [checked-generated-source : bool]
-  [must-use-only : bool]) : CompilerSemanticFactRecorder
+  [must-use-only : bool]
+  [propagation-ranges : (& (__tl_dyn-array i64))]) : CompilerSemanticFactRecorder
   (let
+    [ranges : (__tl_dyn-array i64)
+      (__tl_make-array i64 (array-length propagation-ranges))]
+    [_copy : unit
+      (for [index (iterator.range 0 (array-length propagation-ranges))]
+        (set! (array-ref ranges index) (array-ref propagation-ranges index)))]
     [cell : (__tl_dyn-array CompilerSemanticFactRecorderData)
       (__tl_make-array
         (CompilerSemanticFactRecorderData
@@ -328,6 +365,8 @@
           (compiler-semantic-facts-new)
           path
           must-use-only
+          (> (array-length propagation-ranges) 0)
+          ranges
           (if checked-generated-source
             CompilerSemanticFactProvenance.CheckedGenerated
             CompilerSemanticFactProvenance.Source)
@@ -1166,11 +1205,53 @@
           (owned_view.compiler-owned-shared-view data.current-path))]
       [_ (compiler-semantic-fact-identity-empty)])))
 
+(define (compiler-semantic-fact-try-carrier [info : tc.TcResultInfo]) : CompilerSemanticTryCarrier
+  (match info
+    [(tc.TcResultInfo.TcResultInfo kind _ success _ residual _)
+      (CompilerSemanticTryCarrier
+        (match kind
+          [(tc.TcTryKind.TcTryResult) CompilerSemanticTryCarrierKind.Result]
+          [(tc.TcTryKind.TcTryOption) CompilerSemanticTryCarrierKind.Option])
+        (string.copy (ci.intern-str success))
+        (string.copy (ci.intern-str residual)))]))
+
+;; The shared `tc-try-query` for `operand` against the enclosing return type.
+(define (compiler-semantic-fact-operand-try-query
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [operand : i64]
+  [forbidden : bool]) : CompilerSemanticTryFact
+  (match (tc.tc-semantic-recorded-type ctx operand)
+    [(tc.TcBodyTypeFact.Miss) CompilerSemanticTryFact.Missing]
+    [(tc.TcBodyTypeFact.Hit ty)
+      (match (tc.tc-current-return-type env)
+        [(tc.ResultTcType.Err _) CompilerSemanticTryFact.Missing]
+        [(tc.ResultTcType.Ok ret)
+          (match (tc.tc-try-query
+            ctx
+            ty
+            ret
+            (if forbidden
+              tc.TcTryEarlyExitContext.TcTryEarlyExitForbiddenSpmd
+              tc.TcTryEarlyExitContext.TcTryEarlyExitAllowed))
+            [(tc.TcTryQueryResult.TcTryQueryCompatible
+                operand-info
+                enclosing-info)
+              (CompilerSemanticTryFact.Compatible
+                (compiler-semantic-fact-try-carrier operand-info)
+                (compiler-semantic-fact-try-carrier enclosing-info))]
+            [(tc.TcTryQueryResult.TcTryQueryIncompatible _ _ reason)
+              (CompilerSemanticTryFact.Incompatible
+                (tc.tc-try-incompatibility-message reason))])])]))
+
+;; A `try` records its operand's query. A `match` records its scrutinee's
+;; query only when the recorder was asked for propagation facts.
 (define (compiler-semantic-fact-try-query
   [ctx : tc.TcContext]
   [env : tc.TcTypeEnv]
   [expression : i64]
-  [forbidden : bool]) : CompilerSemanticTryFact
+  [forbidden : bool]
+  [propagation-facts : bool]) : CompilerSemanticTryFact
   (let
     [pools : ast.AstNodePoolContext (tc.tc-context-pools ctx)]
     [expr : ast.AstExpr
@@ -1179,24 +1260,17 @@
         (& (tc.tc-context-expr-get ctx expression)))]
     (match expr
       [(ast.AstExpr.Try operand)
-        (match (tc.tc-semantic-recorded-type ctx operand)
-          [(tc.TcBodyTypeFact.Miss) CompilerSemanticTryFact.Missing]
-          [(tc.TcBodyTypeFact.Hit ty)
-            (match (tc.tc-current-return-type env)
-              [(tc.ResultTcType.Err _) CompilerSemanticTryFact.Missing]
-              [(tc.ResultTcType.Ok ret)
-                (match (tc.tc-try-query
-                  ctx
-                  ty
-                  ret
-                  (if forbidden
-                    tc.TcTryEarlyExitContext.TcTryEarlyExitForbiddenSpmd
-                    tc.TcTryEarlyExitContext.TcTryEarlyExitAllowed))
-                  [(tc.TcTryQueryResult.TcTryQueryCompatible _ _)
-                    CompilerSemanticTryFact.Compatible]
-                  [(tc.TcTryQueryResult.TcTryQueryIncompatible _ _ reason)
-                    (CompilerSemanticTryFact.Incompatible
-                      (tc.tc-try-incompatibility-message reason))])])])]
+        (compiler-semantic-fact-operand-try-query ctx env operand forbidden)]
+      [(ast.AstExpr.Match match-box)
+        (if propagation-facts
+          (match (& (deref match-box))
+            [(ast.AstMatch.Match scrutinee _)
+              (compiler-semantic-fact-operand-try-query
+                ctx
+                env
+                scrutinee
+                forbidden)])
+          CompilerSemanticTryFact.NotTry)]
       [_ CompilerSemanticTryFact.NotTry])))
 
 (define (compiler-semantic-fact-grow-functions!
@@ -1844,7 +1918,11 @@
                 (not data.must-use-only)
                 (and
                   (not dependent)
-                  (compiler-semantic-fact-marked-type? ctx (& result))))
+                  (compiler-semantic-fact-marked-type? ctx (& result)))
+                (compiler-semantic-fact-in-propagation-range?
+                  (& data.propagation-ranges)
+                  ctx
+                  expression))
                 (compiler-semantic-fact-recorder-expression!
                   recorder
                   ctx
@@ -1884,6 +1962,32 @@
                 (set!
                   (array-ref data.frames (- data.frame-count 1)).binding-site
                   (ast.ast-decl-span-fallback)))]))])))
+
+;; The expression starts inside one of the sorted, disjoint packed ranges.
+(define (compiler-semantic-fact-in-propagation-range?
+  [ranges : (& (__tl_dyn-array i64))]
+  [ctx : tc.TcContext]
+  [expression : i64]) : bool
+  (if (= (array-length ranges) 0)
+    false
+    (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) expression)
+      [(tc.TcMaybeAstSourceSpan.Some span)
+        (let
+          [position : i64
+            (+
+              (* (cast span.start-line : i64) 1048576)
+              (cast span.start-col : i64))]
+          [low : i64 0]
+          [high : i64 (/ (array-length ranges) 2)]
+          ;; `low` ends as the number of ranges starting at or before it.
+          (while (< low high)
+            (let
+              [middle : i64 (/ (+ low high) 2)]
+              (if (<= (array-ref ranges (* 2 middle)) position)
+                (set! low (+ middle 1))
+                (set! high middle))))
+          (and (> low 0) (<= position (array-ref ranges (- (* 2 low) 1)))))]
+      [(tc.TcMaybeAstSourceSpan.No) false])))
 
 (define (compiler-semantic-fact-recorder-observer
   [recorder : CompilerSemanticFactRecorder]) : tc.TcSemanticObserver
@@ -2200,7 +2304,12 @@
                 (tc.tc-type-strip-region (ast.clone-ast-type resolved)))]
             [_ ""])])]
     [try-fact : CompilerSemanticTryFact
-      (compiler-semantic-fact-try-query ctx env expression frame.forbidden)]
+      (compiler-semantic-fact-try-query
+        ctx
+        env
+        expression
+        frame.forbidden
+        data.propagation-facts)]
     (in-arena
       data.owner
       (let
@@ -2250,6 +2359,9 @@
   (facts-arena arena.Arena)
   (checked-generated-source bool)
   (must-use-only bool)
+  ;; Packed match ranges for the manual-result-propagation lint; empty for
+  ;; every other caller, which keeps the recorder unchanged.
+  (propagation-ranges (__tl_dyn-array i64))
   (consumer-context i64)
   (consumer (-> i64 (& facts CompilerSemanticFacts) unit)))
 
@@ -2295,7 +2407,8 @@
         (compiler-semantic-fact-recorder-new
           (string.copy (& entry-path))
           request.checked-generated-source
-          request.must-use-only))]
+          request.must-use-only
+          (& request.propagation-ranges)))]
     [observer : tc.TcSemanticObserver
       (in-arena
         request.facts-arena

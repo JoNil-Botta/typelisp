@@ -32,6 +32,7 @@
 (import compiler_parse_core as parser)
 (import cli_option_core as cli_option)
 (import lint_core)
+(import lint_manual_result)
 (import lint_baseline_cli as baseline)
 (import lint_policy_core as lint_policy)
 (import package_source_core)
@@ -54,11 +55,13 @@
     bool
     bool
     bool
+    bool
     bool)
   (Package
     String
     bool
     cli_option.CliCompileOptions
+    bool
     bool
     bool
     bool
@@ -76,7 +79,9 @@
   (cfgs lint_svec.Vec)
   (debug bool)
   (flat-output bool)
-  (baseline i64))
+  (baseline i64)
+  ;; Staged `--manual-result-propagation` semantic lint.
+  (manual-result-propagation bool))
 
 (define (selfhost-lint-default-invocation [flat-output : bool]) : SelfhostLintInvocation
   (SelfhostLintInvocation
@@ -84,7 +89,8 @@
     (lint_svec.new)
     false
     flat-output
-    0))
+    0
+    false))
 
 ;: Translate the staged lint switches into the shared typed policy without
 ;: changing the legacy `--check` enforcement or renderer behavior.
@@ -112,7 +118,7 @@
   (:cold) : String
   (str_cat.str-cat
     "--generate-baseline <file> --baseline <file> --baseline-root <dir> --baseline-package <name> --baseline-generated <source> --baseline-ratchet <report|stale> --check --deprecated-string-concat --redundant-function-name
-     --redundant-begin
+     --redundant-begin --manual-result-propagation
      --prefer-dotted-field --name-case --format <rich|flat> --cfg <name>
      --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
     (cli_option.cli-package-profile-options)))
@@ -130,6 +136,7 @@
     [deprecated-string-concat : bool false]
     [redundant-function-name : bool false]
     [redundant-begin : bool false]
+    [manual-result-propagation : bool false]
     [prefer-dotted-field : bool false]
     [name-case : bool false]
     [flat-output : bool false]
@@ -150,6 +157,8 @@
         [(string.eq args.name "--redundant-function-name")
           (set! redundant-function-name true)]
         [(string.eq args.name "--redundant-begin") (set! redundant-begin true)]
+        [(string.eq args.name "--manual-result-propagation")
+          (set! manual-result-propagation true)]
         [(string.eq args.name "--prefer-dotted-field")
           (set! prefer-dotted-field true)]
         [(string.eq args.name "--name-case") (set! name-case true)]
@@ -211,7 +220,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
-            flat-output)
+            flat-output
+            manual-result-propagation)
           baseline-options)]
       [options.has-profile
         (Err (string.copy (& cli_option.cli-package-profile-mode-error)))]
@@ -228,7 +238,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
-            flat-output)
+            flat-output
+            manual-result-propagation)
           baseline-options)])))
 
 ;; Convert a finding to the common diagnostic model. The diagnostic code is
@@ -1407,7 +1418,8 @@
   (owner arena.Arena)
   (path String)
   (findings lint_core.LintFindings)
-  (baseline-file i64))
+  (baseline-file i64)
+  (propagation lint_manual_result.ManualResultScan))
 
 (define (selfhost-lint-collect-must-use!
   [address : i64]
@@ -1453,7 +1465,16 @@
                       (selfhost-lint-must-use-to-finding finding)
                       findings)))]
               [(Missing) unit])]
-          [(semantic.CompilerSemanticFactLookup.Missing) unit])))
+          [(semantic.CompilerSemanticFactLookup.Missing) unit]))
+      (when
+        state.propagation.enabled
+        (set!
+          findings
+          (lint_manual_result.manual-result-collect
+            facts
+            (& state.path)
+            (& state.propagation)
+            findings))))
     (unsafe
       (set! (deref batch).findings findings))))
 
@@ -1532,7 +1553,8 @@
     cfgs
     track-unsafe?
     track-must-use?
-    0))
+    0
+    (lint_manual_result.manual-result-scan-disabled)))
 
 (define (selfhost-lint-typed-findings-for-baseline
   [path : String]
@@ -1542,9 +1564,12 @@
   [cfgs : sym_i64_env.SymI64Env]
   [track-unsafe? : bool]
   [track-must-use? : bool]
-  [baseline-file : i64]) : lint_core.LintFindings
+  [baseline-file : i64]
+  [propagation : lint_manual_result.ManualResultScan]) : lint_core.LintFindings
   (let
     [job-state : tc.TcJobState (tc.tc-job-state-new)]
+    [propagation-ranges : (__tl_dyn-array i64)
+      (lint_manual_result.manual-result-ranges (& propagation))]
     [unused-unsafe : tc.TcUnusedUnsafeState
       (tc.tc-job-state-unused-unsafe job-state)]
     (set! selfhost-lint-typed-error "")
@@ -1561,7 +1586,8 @@
             (arena.current)
             (string.copy (& path))
             (lint_core.lint-findings-empty)
-            baseline-file))]
+            baseline-file
+            propagation))]
       (when lint-pool-active? (ast.ast-node-pool-compat-context-clear!))
       (let
         [checked : compiler_check_core.ResultCompilerCheck
@@ -1597,6 +1623,7 @@
                       (arena.from-raw-handle (arena.raw-handle owner)))
                     (baseline.generated? baseline-file)
                     (= baseline-file 0)
+                    propagation-ranges
                     (unsafe
                       (cast (ptr->int (__tl_array-data batch)) : i64))
                     selfhost-lint-collect-must-use!))]
@@ -1619,7 +1646,8 @@
                 (arena.current)
                 ""
                 (lint_core.lint-findings-empty)
-                0)).findings)]
+                0
+                (lint_manual_result.manual-result-scan-disabled))).findings)]
         [findings : lint_core.LintFindings
           (match checked
             [(Ok _ _)
@@ -1753,7 +1781,8 @@
     redundant-begin
     prefer-dotted-field
     name-case
-    0))
+    0
+    false))
 
 (define (selfhost-lint-program-and-typed-findings-for-baseline
   [path : String]
@@ -1767,7 +1796,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
-  [baseline-file : i64]) : lint_core.LintFindings
+  [baseline-file : i64]
+  [manual-result-propagation : bool]) : lint_core.LintFindings
   (set! selfhost-lint-typed-error "")
   (selfhost-lint-unsafe-surface-prepare!
     (owned_view.compiler-owned-shared-view path)
@@ -1779,6 +1809,12 @@
       (selfhost-lint-typed-cfgs
         (sym_i64_env.sym-i64-shared-view (& cfgs))
         (& program))]
+    ;; Collected from this lint parse before its pools are cleared for the
+    ;; one checked typecheck; empty and allocation-free when the flag is off.
+    [propagation : lint_manual_result.ManualResultScan
+      (if manual-result-propagation
+        (lint_manual_result.manual-result-scan-program (& program))
+        (lint_manual_result.manual-result-scan-disabled))]
     [ordinary : lint_core.LintFindings
       (selfhost-lint-program-findings-with-all-options
         path
@@ -1806,7 +1842,7 @@
             name-case))
         "unused-must-use-value")]
     [typed : lint_core.LintFindings
-      (if (or must-use? (> unknown-count 0))
+      (if (or must-use? manual-result-propagation (> unknown-count 0))
         (let
           [cfg-snapshot : cfg_core.CompilerCfgSnapshot
             (cfg_core.compiler-cfg-snapshot-from-env typed-cfgs)]
@@ -1829,8 +1865,9 @@
             context
             (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
             (> unknown-count 0)
-            must-use?
-            baseline-file))
+            (or must-use? manual-result-propagation)
+            baseline-file
+            propagation))
         (lint_core.lint-findings-empty))]
     [base : lint_core.LintFindings
       (if (> unknown-count 0)
@@ -4116,7 +4153,8 @@
               redundant-begin
               prefer-dotted-field
               name-case
-              file)]
+              file
+              invocation.manual-result-propagation)]
           (when
             (!= file 0)
             (baseline.collect-findings!
@@ -4208,7 +4246,8 @@
               redundant-begin
               prefer-dotted-field
               name-case
-              file)]
+              file
+              invocation.manual-result-propagation)]
           (when
             (!= file 0)
             (baseline.collect-findings!
@@ -4413,6 +4452,7 @@
   [prefer-dotted-field : bool]
   [name-case : bool]
   [flat-output : bool]
+  [manual-result-propagation : bool]
   [baseline-options : baseline.Options]) : i64
   (match (package_source_core.package-source-discover-diagnostic-for
     "lint"
@@ -4438,6 +4478,7 @@
           prefer-dotted-field
           name-case
           flat-output
+          manual-result-propagation
           baseline-options))]))
 
 (define (selfhost-lint-package-sources
@@ -4450,6 +4491,7 @@
   [prefer-dotted-field : bool]
   [name-case : bool]
   [flat-output : bool]
+  [manual-result-propagation : bool]
   [baseline-options : baseline.Options]) : i64
   (let
     [resolved : compiler_load.ResolvedCompilerConfig
@@ -4494,7 +4536,8 @@
         (lint_svec.clone-vec (& options.cfgs))
         options.debug
         flat-output
-        address)]
+        address
+        manual-result-propagation)]
     (unless
       (build_run_core.source-tool-validate-package-target-cfg
         (& source-set.manifest-path)
@@ -4568,7 +4611,15 @@
         [(Err diag) (selfhost-lint-report-source-error (& (deref diag)))]))))
 
 ;; Run the `lint` command over arguments starting at `start`.
+;; The staged manual-result-propagation inventory summary goes to stderr only
+;; when that rule ran.
 (define (selfhost-lint-run-from [start : i64] [count : i64]) : i64
+  (let
+    [status : i64 (selfhost-lint-run-config-from start count)]
+    (lint_manual_result.manual-result-finish-summary!)
+    status))
+
+(define (selfhost-lint-run-config-from [start : i64] [count : i64]) : i64
   (match (selfhost-lint-config-from start count)
     [(Ok config baseline-options)
       (match config
@@ -4581,7 +4632,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
-            flat-output)
+            flat-output
+            manual-result-propagation)
           (let
             [resolved : compiler_load.ResolvedCompilerConfig
               (compiler_load.compiler-resolve-source-config (& options))]
@@ -4620,7 +4672,8 @@
                 values.cfgs
                 values.debug
                 flat-output
-                address)]
+                address
+                manual-result-propagation)]
             (compiler_load.compiler-command-session-finish
               (compiler_load.compiler-command-session-enter (& options.paths))
               (let
@@ -4650,7 +4703,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
-            flat-output)
+            flat-output
+            manual-result-propagation)
           (selfhost-lint-package
             manifest-path
             has-manifest
@@ -4662,6 +4716,7 @@
             prefer-dotted-field
             name-case
             flat-output
+            manual-result-propagation
             baseline-options)])]
     [(Err message)
       (cdiag.compiler-diagnostic-report-tool-error

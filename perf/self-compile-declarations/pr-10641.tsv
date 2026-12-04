@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-4489.921	M-B2 web slot sharing judged on edge-precise live segments (web cap 16 -> 32) removes slot copies in the compiled compiler: fewer spill moves executed while compiling, no work skipped; CI own cost -552,661,509 Ir (M(T) 122,536,699,588 vs M(B) 123,089,361,097 in-place fallback, PR run 47261691194)

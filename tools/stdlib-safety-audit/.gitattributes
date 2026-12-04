@@ -1,0 +1,2 @@
+*.tsv text eol=lf
+open-gaps.txt text eol=lf

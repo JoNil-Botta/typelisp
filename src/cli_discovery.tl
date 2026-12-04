@@ -258,7 +258,10 @@
       false]
     [(and
         (string.eq mode "batch")
-        (or (string.eq name "--pic") (string.eq name "--emit-tli")))
+        (or
+          (string.eq name "--pic")
+          (string.eq name "--emit-tli")
+          (string.eq name "--dump-ir")))
       false]
     [(and (not (string.eq mode "")) (string.eq name "--deps-only")) false]
     [(string.eq specs "*") true]

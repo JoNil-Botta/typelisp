@@ -80,49 +80,51 @@
 
 (test
   test-cli-replayable-shuffle-and-selection
-  (if (and
-    (match (tltest.tltest-parse-seed "0")
-      [(Ok value) (= value (cast 0 : u64))]
-      [_ false])
-    (match (tltest.tltest-parse-seed "18446744073709551615")
-      [(Ok value)
-        (and
-          (= value (bit-not (cast 0 : u64)))
-          (string.eq (tltest.tltest-u64-decimal value) "18446744073709551615"))]
-      [_ false])
-    (match (tltest.tltest-parse-seed "18446744073709551616")
-      [(Err _) true]
-      [_ false])
-    (match (tltest.tltest-parse-seed "-1")
-      [(Err _) true]
-      [_ false])
-    (tltest-shuffle-golden-permutation-ok?)
-    (match (tltest.tltest-test-selection-with
-      (& (ast.ast-test-metadata-new (Some "reason") false 0 ""))
-      false
-      false)
-      [(Ignored reason) (string.eq reason "reason")]
-      [_ false])
-    (match (tltest.tltest-test-selection-with
-      (& (ast.ast-test-metadata-new No true 0 ""))
-      false
-      false)
-      [(SlowSkipped) true]
-      [_ false])
-    (match (tltest.tltest-test-selection-with
-      (& (ast.ast-test-metadata-new (Some "reason") true 0 ""))
-      true
-      false)
-      [(SlowSkipped) true]
-      [_ false])
-    (match (tltest.tltest-test-selection-with
-      (& (ast.ast-test-metadata-new (Some "reason") true 0 ""))
-      true
-      true)
-      [(Run) true]
-      [_ false]))
-    unit
-    (io.panic "test CLI replayable shuffle/selection self-test mismatch")))
+  (let
+    [invocation : tltest.TestInvocation (tltest.tltest-invocation)]
+    (if (and
+      (match (tltest.tltest-parse-seed "0")
+        [(Ok value) (= value (cast 0 : u64))]
+        [_ false])
+      (match (tltest.tltest-parse-seed "18446744073709551615")
+        [(Ok value)
+          (and
+            (= value (bit-not (cast 0 : u64)))
+            (string.eq (tltest.tltest-u64-decimal value) "18446744073709551615"))]
+        [_ false])
+      (match (tltest.tltest-parse-seed "18446744073709551616")
+        [(Err _) true]
+        [_ false])
+      (match (tltest.tltest-parse-seed "-1")
+        [(Err _) true]
+        [_ false])
+      (tltest-shuffle-golden-permutation-ok?)
+      (match (tltest.tltest-test-selection
+        (& (ast.ast-test-metadata-new (Some "reason") false 0 ""))
+        (& invocation))
+        [(Ignored reason) (string.eq reason "reason")]
+        [_ false])
+      (match (tltest.tltest-test-selection
+        (& (ast.ast-test-metadata-new No true 0 ""))
+        (& invocation))
+        [(SlowSkipped) true]
+        [_ false])
+      (begin
+        (set! invocation.tool.include-ignored true)
+        (match (tltest.tltest-test-selection
+          (& (ast.ast-test-metadata-new (Some "reason") true 0 ""))
+          (& invocation))
+          [(SlowSkipped) true]
+          [_ false]))
+      (begin
+        (set! invocation.tool.include-slow true)
+        (match (tltest.tltest-test-selection
+          (& (ast.ast-test-metadata-new (Some "reason") true 0 ""))
+          (& invocation))
+          [(Run) true]
+          [_ false])))
+      unit
+      (io.panic "test CLI replayable shuffle/selection self-test mismatch"))))
 
 (define (tltest-path-at [paths : (& paths ast.AstDeclPathList)] [index : i64]) : String
   (match (ast.ast-decl-path-list-step paths)

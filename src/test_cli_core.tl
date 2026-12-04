@@ -832,22 +832,26 @@
       (string.contains (& name) (& invocation.tool.name-filter))
       true)))
 
-(define (tltest-test-selection-with
+(define (tltest-test-selection
   [metadata : (& ast.AstTestMetadata)]
-  [include-ignored : bool]
-  [include-slow : bool])
+  [invocation : (& TestInvocation)])
   (:cold) : InlineTestSelection
-  (match (ast.ast-test-metadata-ignore-reason metadata)
-    [(Some reason)
-      (if include-ignored
-        (if (and (ast.ast-test-metadata-slow? metadata) (not include-slow))
+  (let
+    [skip-slow? : bool
+      (and
+        (ast.ast-test-metadata-slow? metadata)
+        (not invocation.tool.include-slow))]
+    (match (ast.ast-test-metadata-ignore-reason metadata)
+      [(Some reason)
+        (if invocation.tool.include-ignored
+          (if skip-slow?
+            SlowSkipped
+            Run)
+          (Ignored reason))]
+      [(No)
+        (if skip-slow?
           SlowSkipped
-          Run)
-        (Ignored reason))]
-    [(No)
-      (if (and (ast.ast-test-metadata-slow? metadata) (not include-slow))
-        SlowSkipped
-        Run)]))
+          Run)])))
 
 (define (tltest-xorshift64-next [value : u64])
   (:cold) : u64
@@ -974,10 +978,7 @@
                         private-name
                         private-id
                         (tltest-private-call-id current-module private-id)
-                        (tltest-test-selection-with
-                          metadata
-                          invocation.tool.include-ignored
-                          invocation.tool.include-slow)
+                        (tltest-test-selection metadata invocation)
                         (ast.ast-test-metadata-timeout-ms metadata)
                         (ast.ast-test-metadata-should-fail metadata)))
                     (when

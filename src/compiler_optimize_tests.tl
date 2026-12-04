@@ -81609,6 +81609,317 @@ done:
     42
     "a check whose index is loop-invariant or a descending counter, standing in the header ahead of every observable effect and every other trap site, MOVES to a dedicated preheader with its own ok-label and its first-iteration index; an ASCENDING unit counter in a loop that nests another and calls out of its body instead keeps its abort where it was and tightens the trip range to min(limit, length), re-issuing the check on the way out under the clone suffix the span table strips; and the flat ascending loop, the floor that admits a negative index, the step of two, a preceding call, a preceding check, a branching preheader and a loop-variant length each leave the loop alone"))
 
+;; --- clone-free tightening: a call-free CSR row nest with an `i + k` check ----
+;;
+;; `row_ptr[i]` and `row_ptr[i + 1]` stand at the top of a row loop that runs an
+;; inner loop per row and calls nothing. Variant 0 is that shape: both checks
+;; leave the header, the preheader checks the seed and `seed + 1`, and the
+;; early-exit block re-issues them IN ORDER on `inext` and `inext + 1`, so the
+;; original's next iteration's first failing check is the one that fires.
+;; Variant 1's second index is `i + -1` and variant 2's is `i + acc`: each
+;; closes the window after the counter's own check. Variant 3 is variant 0
+;; without the inner loop, a flat innermost scan the admission still refuses.
+;; Variants 4 and 5 put the nest inside an enclosing loop: 4 recomputes the
+;; row loop's limit on every enclosing trip, the short segment walk the
+;; trip-count proxy refuses, and 5 keeps it fixed and is tightened. Variant 6
+;; starts the counter at a loaded offset, the other half of the proxy. The
+;; nest is small enough for the multi-block versioner to clone, so the fixture
+;; runs the predication pass on its own.
+(define (opt-bce-tighten-offset-source [variant : i64]) : String
+  (let
+    [outer? : bool (>= variant 4)]
+    [limit : String
+      (if (= variant 4)
+        "%44"
+        "%0")]
+    (str_cat.str-cat
+      "function @csr_rows(n=%0:i64, len=%1:i64, p=%2:(Ptr i64)) -> i64 vars 50 {
+entry:
+"
+      (if outer?
+        (str_cat.str-cat
+          "  jump outer
+outer:
+  %41 = phi [0, entry], [%42, outer_latch] : i64
+  %44 = add %0, %41 : i64
+  %20 = lt 0, "
+          (string.copy limit)
+          " : i64
+  branch %20, pre, outer_latch
+")
+        "  %20 = lt 0, %0 : i64
+  branch %20, pre, exit
+")
+      (if (= variant 6)
+        "pre:
+  %45 = load %2 : i64
+  jump header
+header:
+  %3 = phi [%45, pre], [%6, latch] : i64"
+        "pre:
+  jump header
+header:
+  %3 = phi [0, pre], [%6, latch] : i64")
+      "
+  %11 = phi [0, pre], [%12, latch] : i64
+  bounds_check %3, %1 message \"row_lo_ok\"
+  %6 = add %3, 1 : i64
+"
+      (cond
+        [(= variant 1) "  %5 = add %3, -1 : i64\n"]
+        [(= variant 2) "  %5 = add %3, %11 : i64\n"]
+        [else "  %5 = add %3, 1 : i64\n"])
+      "  bounds_check %5, %1 message \"row_hi_ok\"
+"
+      (if (= variant 3)
+        "  %30 = mov %5 : i64
+  jump latch
+"
+        "  jump inner
+inner:
+  %30 = phi [0, header], [%31, inner_latch] : i64
+  %32 = lt %30, %3 : i64
+  branch %32, inner_latch, latch
+inner_latch:
+  %31 = add %30, 1 : i64
+  jump inner
+")
+      "latch:
+  %12 = add %11, %30 : i64
+  %7 = lt %6, "
+      limit
+      " : i64
+"
+      (if outer?
+        "  branch %7, header, outer_latch
+outer_latch:
+  %42 = add %41, 1 : i64
+  %43 = lt %42, 4 : i64
+  branch %43, outer, exit
+exit:
+  return %42
+}"
+        "  branch %7, header, exit
+exit:
+  %13 = phi [0, entry], [%12, latch] : i64
+  return %13
+}"))))
+
+(define (opt-bce-tighten-offset-function [variant : i64]) : ir.CompilerIrFunction
+  (irt.func (opt-bce-tighten-offset-source variant)))
+
+(define (opt-bce-tighten-offset-rewrite [variant : i64]) : ir.CompilerIrFunction
+  (opt.opt-bce-hoist-only-function
+    (& (opt-bce-tighten-offset-function variant))))
+
+;; The `nth` check of `label` as "<ok-label> <index>", the index spelled `lit`
+;; for a literal, `%v` for a var, or `<base>+k` when the block defines it ahead
+;; of the check as `add <base>, k`; "none" or "missing" otherwise.
+(define (opt-bce-tighten-offset-check
+  [func : (& func ir.CompilerIrFunction)]
+  [label : String]
+  [nth : i64]) : String
+  (match (let
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks func)]
+    (opt.opt-cfg-find-block (& blocks) (ir.compiler-ir-label (& label))))
+    [(No) "missing"]
+    [(Some block)
+      (match block
+        [(Block _ instrs)
+          (let
+            [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+            [seen : i64 0]
+            (for [index (iterator.range 0 count)]
+              (match (ir.compiler-ir-instr-seq-borrow instrs index)
+                [(BoundsCheck idx _ ok-label)
+                  (when
+                    (= seen nth)
+                    (let
+                      [id : i64
+                        (match idx
+                          [(Var v) v]
+                          [_ (- 0 1)])]
+                      [text : String
+                        (if (< id 0)
+                          "lit"
+                          (str_cat.str-cat "%" (string.int->string id)))]
+                      (for [def (iterator.range 0 index)]
+                        (match (ir.compiler-ir-instr-seq-borrow instrs def)
+                          [(BinOp dst (Add) lhs (I64 lit) _)
+                            (when
+                              (= dst id)
+                              (set!
+                                text
+                                (str_cat.str-cat
+                                  (match lhs
+                                    [(Var b)
+                                      (str_cat.str-cat
+                                        "%"
+                                        (string.int->string b))]
+                                    [_ "lit"])
+                                  "+"
+                                  (string.int->string lit))))]
+                          [_ unit]))
+                      (return
+                        (str_cat.str-cat
+                          (ir.compiler-ir-label-text ok-label)
+                          " "
+                          text))))
+                  (+= seen 1)]
+                [_ unit]))
+            "none")])]))
+
+(define (compiler-optimize-bce-tighten-offset-self-test) : i64
+  (let
+    [v0 : ir.CompilerIrFunction (opt-bce-tighten-offset-rewrite 0)]
+    [v1 : ir.CompilerIrFunction (opt-bce-tighten-offset-rewrite 1)]
+    [v2 : ir.CompilerIrFunction (opt-bce-tighten-offset-rewrite 2)]
+    [v3 : ir.CompilerIrFunction (opt-bce-tighten-offset-rewrite 3)]
+    [v4 : ir.CompilerIrFunction (opt-bce-tighten-offset-rewrite 4)]
+    [v5 : ir.CompilerIrFunction (opt-bce-tighten-offset-rewrite 5)]
+    [v6 : ir.CompilerIrFunction (opt-bce-tighten-offset-rewrite 6)]
+    (cond
+      ;; every input and every rewrite passes the IR verifier
+      [(not
+          (and
+            (opt.opt-verify-ok?
+              (&
+                (opt.opt-verify-function
+                  (& (opt-bce-tighten-offset-function 0)))))
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& v0))))
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& v1))))
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& v2))))
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& v3))))
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& v4))))
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& v5))))
+            (opt.opt-verify-ok? (& (opt.opt-verify-function (& v6))))))
+        1]
+      ;; 0: the call-free nest is admitted and both row checks leave the header
+      [(not
+          (opt-bce-mask-has-block?
+            (& (opt.opt-function-blocks (& v0)))
+            "header__pred_exit"))
+        2]
+      [(not
+          (=
+            (opt-bce-mask-block-checks
+              (& (opt.opt-function-blocks (& v0)))
+              "header")
+            0))
+        3]
+      ;; the preheader checks the seed, then `seed + 1`, in the original order
+      [(not
+          (string.eq
+            (opt-bce-tighten-offset-check (& v0) "pre" 0)
+            "row_lo_ok lit"))
+        4]
+      [(not
+          (string.eq
+            (opt-bce-tighten-offset-check (& v0) "pre" 1)
+            "row_hi_ok lit+1"))
+        5]
+      ;; the min chain takes `len - 1` for the offset check
+      [(not
+          (opt-bce-mask-has-block?
+            (& (opt.opt-function-blocks (& v0)))
+            "header__pred_min.1"))
+        6]
+      ;; the early exit re-runs `row_lo` on inext (%6) and THEN `row_hi` on
+      ;; `inext + 1`: at the index the loop stops on, the original's next
+      ;; iteration reaches `row_lo` first and aborts on `row_hi` only if that
+      ;; passes, with the index `i + 1` of that iteration
+      [(not
+          (string.eq
+            (opt-bce-tighten-offset-check (& v0) "header__pred_abort" 0)
+            "row_lo_ok__u0 %6"))
+        7]
+      [(not
+          (string.eq
+            (opt-bce-tighten-offset-check (& v0) "header__pred_abort" 1)
+            "row_hi_ok__u0 %6+1"))
+        8]
+      ;; 1: a negative offset closes the window after the counter's own check
+      [(not
+          (=
+            (opt-bce-mask-block-checks
+              (& (opt.opt-function-blocks (& v1)))
+              "header")
+            1))
+        9]
+      [(not
+          (string.eq
+            (opt-bce-tighten-offset-check (& v1) "header" 0)
+            "row_hi_ok %3+-1"))
+        10]
+      ;; 2: a non-literal offset closes it too
+      [(not
+          (=
+            (opt-bce-mask-block-checks
+              (& (opt.opt-function-blocks (& v2)))
+              "header")
+            1))
+        11]
+      [(not
+          (string.eq
+            (opt-bce-tighten-offset-check (& v2) "header" 0)
+            "row_hi_ok %5"))
+        12]
+      ;; 3: the flat loop keeps both checks and gets no exit path
+      [(not
+          (=
+            (opt-bce-mask-block-checks
+              (& (opt.opt-function-blocks (& v3)))
+              "header")
+            2))
+        13]
+      [(opt-bce-mask-has-block?
+          (& (opt.opt-function-blocks (& v3)))
+          "header__pred_exit")
+        14]
+      ;; 4: the same nest inside an enclosing loop that recomputes its limit
+      ;; on every enclosing trip -- a segment walk -- keeps both checks
+      [(not
+          (=
+            (opt-bce-mask-block-checks
+              (& (opt.opt-function-blocks (& v4)))
+              "header")
+            2))
+        15]
+      [(opt-bce-mask-has-block?
+          (& (opt.opt-function-blocks (& v4)))
+          "header__pred_exit")
+        16]
+      ;; 5: with the limit fixed across the enclosing loop it is tightened
+      [(not
+          (opt-bce-mask-has-block?
+            (& (opt.opt-function-blocks (& v5)))
+            "header__pred_exit"))
+        17]
+      [(not
+          (=
+            (opt-bce-mask-block-checks
+              (& (opt.opt-function-blocks (& v5)))
+              "header")
+            0))
+        18]
+      ;; 6: variant 0 whose counter starts at a loaded offset, a segment walk
+      ;; with no enclosing loop to give it away, keeps both checks
+      [(not
+          (=
+            (opt-bce-mask-block-checks
+              (& (opt.opt-function-blocks (& v6)))
+              "header")
+            2))
+        19]
+      [else 42])))
+
+(test
+  bce-tighten-offset-call-free-nest
+  (test.assert-i64-eq
+    (compiler-optimize-bce-tighten-offset-self-test)
+    42
+    "a call-free row loop that runs an inner loop per row tightens its trip range over `row_ptr[i]` and `row_ptr[i + 1]`: the preheader checks the seed and seed + 1, the min chain takes len - 1 for the offset check, and the early exit re-runs both checks in their original order on inext and inext + 1; a negative or non-literal offset closes the window after the counter's own check, a flat innermost loop is still refused, and only a range that starts at an unloaded seed and ends at a limit no enclosing loop redefines is tightened"))
+
 ;; --- INL-5: global-cell stores in inlinable bodies ---------------------------
 ;;
 ;; `CompilerIrInstr.Store <symbol> <value> <type>` is the lowering of

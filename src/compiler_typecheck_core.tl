@@ -105233,6 +105233,11 @@
   (macro-opaque-module-providers tc_i64_i64_map.Map)
   (macro-opaque-module-providers-decls i64)
   (macro-opaque-module-providers-decls-data u64)
+  ;; Whether each transformer body, by expression id, has a qualified type
+  ;; literal (1) or not (0), for the expression pools at
+  ;; `macro-type-literal-body-bases` (#9633). Reset with the provider caches.
+  (macro-type-literal-bodies tc_i64_i64_map.Map)
+  (macro-type-literal-body-bases i64)
   ;; Canonical dependency-catalog route metrics. The fixed cell belongs to the
   ;; TcJobState's lazy macro-walk storage, so interleaved jobs and resets never
   ;; observe or erase one another's verification counters.
@@ -105394,6 +105399,8 @@
     (tc_i64_i64_map.with-capacity 16)
     -1
     (cast 0 : u64)
+    (tc_i64_i64_map.with-capacity 16)
+    0
     (__tl_make-array i64 13)
     false
     (sym_i64_env.sym-i64-empty)
@@ -123365,9 +123372,13 @@
       (tc-macro-walk-field state macro-provider-cache)]
     [modules : tc_i64_i64_map.Map
       (tc-macro-walk-field state macro-opaque-module-providers)]
+    [bodies : tc_i64_i64_map.Map
+      (tc-macro-walk-field state macro-type-literal-bodies)]
     (tc_i64_i64_map.clear-ref! (&mut providers))
     (tc_i64_i64_map.clear-ref! (&mut modules))
+    (tc_i64_i64_map.clear-ref! (&mut bodies))
     (tc-macro-walk-set! state macro-provider-cache providers)
+    (tc-macro-walk-set! state macro-type-literal-bodies bodies)
     (tc-macro-walk-set! state macro-opaque-module-providers modules)
     (tc-macro-walk-set! state macro-opaque-module-providers-decls -1)
     (tc-macro-walk-set!
@@ -124817,43 +124828,55 @@
       (ast.ast-node-pool-context-shared-view (& syntax-pools)))
     (tc-context-install-pools! ctx)))
 
-;; Transformer CTFE has no import scope. A source `defmacro` whose body has a
-;; `(type T)` literal naming a type through an import alias or module name
-;; carries the parser's declaration marker 4; expanding it resolves every type
-;; literal of the body in the macro's defining module, the way an ordinary fold
-;; resolves its literals (#8112), so `(type g.Point)` there names the
-;; declaration an annotation of `g.Point` names in that module (#9633). Other
-;; transformers read no marker until such a macro has been parsed.
+;; Transformer CTFE has no import scope. Expanding a `defmacro` whose body has
+;; a `(type T)` literal naming a type through an import alias or module name
+;; resolves every type literal of the body in the macro's defining module, the
+;; way an ordinary fold resolves its literals (#8112), so `(type g.Point)` there
+;; names the declaration an annotation of `g.Point` names in that module
+;; (#9633). The decision reads the body itself, so it holds on every route a
+;; macro arrives by: parsed, built as AST, hydrated from an image or re-read
+;; from a dependency's source (#9639, #9640).
 (define (macro-transformer-type-literal-env
   [ctx : TcContext]
   [module-id : i64]
-  [declaration-id : i64]
-  [env : ctfe_support.CtfeEnv]) : ctfe_support.CtfeEnv
-  (macro-transformer-type-literal-env-for-body
-    ctx
-    module-id
-    (if (not
-      (= (bit-and parser.compiler-parse-qualified-type-literal-state 2) 0))
-      (match (csym.compiler-symbols-decl-at-index
-        (tc-context-symbols ctx)
-        declaration-id)
-        [(Ok decl) (macro-type-literal-body-id (& decl))]
-        [(Err _) -1])
-      -1)
-    env))
-
-;; The body of a `defmacro` carrying the parser's type-literal marker 4, or -1.
-(define (macro-type-literal-body-id [decl : (& ast.AstDecl)]) : i64
-  (if (not (= (bit-and (ast.ast-decl-markers decl) 4) 0))
-    (macro-defmacro-body-id decl)
-    -1))
-
-(define (macro-transformer-type-literal-env-for-body
-  [ctx : TcContext]
-  [module-id : i64]
   [body-id : i64]
+  [body : (& ast.AstExpr)]
   [env : ctfe_support.CtfeEnv]) : ctfe_support.CtfeEnv
-  (if (>= body-id 0)
+  (if (if (< body-id 0)
+    (macro-expr-qualified-type-literal? ctx (ast.ast-expr-clone-node body))
+    ;; Each body is read once: expansions of one macro reuse the answer.
+    (let
+      [state : TcMacroState (tc-context-macro-state ctx)]
+      [bases : i64 (tc-context-expr-bases ctx)]
+      [bodies : tc_i64_i64_map.Map
+        (tc-macro-walk-field state macro-type-literal-bodies)]
+      (unless
+        (= (tc-macro-walk-field state macro-type-literal-body-bases) bases)
+        (tc_i64_i64_map.clear-ref! (&mut bodies))
+        (tc-macro-walk-set! state macro-type-literal-body-bases bases))
+      (let
+        [cached : i64 (tc_i64_i64_map.get-value-or (& bodies) body-id -1)]
+        (if (>= cached 0)
+          (= cached 1)
+          (let
+            [qualified : bool
+              (macro-expr-qualified-type-literal?
+                ctx
+                (ast.ast-expr-clone-node body))]
+            (when
+              (tc_i64_i64_map.needs-grow? (&mut bodies))
+              (in-arena
+                (unsafe
+                  (arena.from-raw-handle (tc-macro-state-owner-arena state)))
+                (tc_i64_i64_map.grow! (&mut bodies))))
+            (tc_i64_i64_map.insert-ref!
+              (&mut bodies)
+              body-id
+              (if qualified
+                1
+                0))
+            (tc-macro-walk-set! state macro-type-literal-bodies bodies)
+            qualified)))))
     (let
       [module-ctx : TcContext
         (cond
@@ -124871,11 +124894,38 @@
       (tc-ctfe-type-literal-resolutions-into
         module-ctx
         (&mut resolutions)
-        (tc-context-expr-get ctx body-id))
+        (ast.ast-expr-clone-node body))
       (if (ast.ast-type-list-empty? (& resolutions.written))
         env
         (ctfe_support.ctfe-env-with-type-literals env resolutions)))
     env))
+
+;; Whether `expr` has a `(type T)` literal naming a type through a dotted alias
+;; or module name; composite written types count conservatively.
+(define (macro-expr-qualified-type-literal?
+  [ctx : TcContext]
+  [expr : ast.AstExpr]) : bool
+  (match expr
+    [(TypeLiteral ty-id)
+      (match (tc-context-type-get ctx ty-id)
+        [(or (Var name) (VarArgs name _)) (ci.intern-dotted? name)]
+        [(or (CFunc _ _) (Func _ _) (Tuple _) (Array _ _) (DynArray _) (Slice _)
+             (Box _) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _) (Region _ _)
+             (Invalidate _ _))
+          true]
+        [_ false])]
+    [_
+      (let
+        [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
+        (for [index (iterator.range 0 (ast.ast-expr-list-len (& children)))]
+          (when
+            (macro-expr-qualified-type-literal?
+              ctx
+              (tc-context-expr-get
+                ctx
+                (ast.ast-expr-list-get (& children) index -1)))
+            (return true)))
+        false)]))
 
 ;; Whether a parsed file switches to (or nests) module `module-id`.
 (define (macro-decls-declare-module?
@@ -124957,7 +125007,7 @@
 (defenum MacroTliFallbackBody
   ;; Not a hydrated macro: evaluate the declaration's own body.
   (Own)
-  ;; A hydrated macro's source body and its type-literal body id (or -1).
+  ;; A hydrated macro's body, re-read from its source, and its id.
   (Source ast.AstExpr i64)
   (Unavailable String))
 
@@ -124997,7 +125047,6 @@
                     (let
                       [identity : String (macro-decl-name-display name current)]
                       [identity-id : i64 (ci.intern (string.copy (& identity)))]
-                      [literal-id : i64 (macro-type-literal-body-id (& decl))]
                       (unsafe
                         (let
                           [facts : tli_hydrate.TliHydratedFacts
@@ -125015,8 +125064,7 @@
                               (&mut facts)
                               slot
                               pool-bases
-                              body-id
-                              literal-id))))))]
+                              body-id))))))]
                 [_ unit]))])))))
 
 ;; A generated module can be hydrated without the module that instantiated it.
@@ -125338,7 +125386,6 @@
         (ast.ast-node-pool-context-expr-segment-bases (& pools))]
       [pool-len : i64 (ast.ast-node-pool-context-expr-len pools)]
       [cached-body-id : i64 -1]
-      [cached-literal-id : i64 -1]
       [entry : tli_hydrate.TliHydratedMacroSource
         (unsafe
           (let
@@ -125358,16 +125405,10 @@
                 pool-bases))
             (when
               (and (>= cached-body-id 0) (< cached-body-id pool-len))
-              (set!
-                cached-literal-id
-                (tli_hydrate.tli-hydrated-facts-macro-cached-fallback-literal-body-id
-                  (& facts)
-                  slot
-                  pool-bases))
               (return
                 (Source
                   (ast.ast-node-pool-context-expr-get pools cached-body-id)
-                  cached-literal-id)))
+                  cached-body-id)))
             (tli_hydrate.tli-hydrated-facts-macro-source (& facts) slot)))]
       [provenance-id : i64
         (csym.compiler-symbols-provenance-id-at-index-or
@@ -125480,7 +125521,7 @@
                                 entry.module-id))
                             (Source
                               (ast.ast-node-pool-context-expr-get pools body-id)
-                              (macro-type-literal-body-id (& decl))))
+                              body-id))
                           (Unavailable unavailable)))])]))])))))
 
 ;; Expand executable transformer code with the definition module's macro
@@ -125545,24 +125586,26 @@
                     (& body)
                     (string.copy message)))))]
           [_ unit])]
-      [literal-env : ctfe_support.CtfeEnv
+      [body-id : i64
         (match (& fallback)
-          [(Source _ literal-body-id)
-            (macro-transformer-type-literal-env-for-body
-              ctx
-              fallback-module-id
-              literal-body-id
-              env)]
+          [(Source _ source-id) source-id]
           [_
-            (macro-transformer-type-literal-env
-              ctx
-              fallback-module-id
-              declaration-id
-              env)])]
+            (match (csym.compiler-symbols-decl-at-index
+              (tc-context-symbols ctx)
+              declaration-id)
+              [(Ok decl) (macro-defmacro-body-id (& decl))]
+              [(Err _) -1])])]
       [source-body : ast.AstExpr
         (match fallback
           [(Source source-body _) source-body]
           [_ body])]
+      [literal-env : ctfe_support.CtfeEnv
+        (macro-transformer-type-literal-env
+          ctx
+          fallback-module-id
+          body-id
+          (& source-body)
+          env)]
       [eval-body : ast.AstExpr
         (if (macro-expr-might-fire-uncounted?
           (tc-context-macro-state ctx)

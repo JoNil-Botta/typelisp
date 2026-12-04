@@ -147,15 +147,14 @@
     [index : i64 (compiler_regalloc.compiler-reg-xmm-family-index home)]
     (and (>= index 2) (<= index 15))))
 
-(define (compiler-backend-emit-assignment-lookup
-  [backend-state : be_state.CompilerBackendState]
+(define (compiler-backend-function-assignment-lookup
+  [function-state : be_state.CompilerBackendFunctionState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var : i64]) : compiler_regalloc.CompilerRegMaybeLocation
   ;; Hot per-operand query: read the override lanes from one i64 lane view and
   ;; fetch the assignment index only on the path that consults it.
+  (when (< var 0) (return (No)))
   (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
     [i64s : (__tl_dyn-array i64)
       (be_state.compiler-backend-function-state-i64s function-state)]
     [override0-var : i64
@@ -164,29 +163,51 @@
       (array-ref i64s be_state.compiler-backend-function-i64-home-override1-var)]
     [rax-override-var : i64
       (array-ref i64s be_state.compiler-backend-function-i64-rax-override-var)]
+    [installed : i64
+      (if (be_state.compiler-backend-function-state-bool?
+        function-state
+        be_state.compiler-backend-function-bool-emit-assignment-index-active)
+        (array-ref
+          i64s
+          be_state.compiler-backend-function-i64-emit-assignment-address)
+        0)]
     (cond
-      [(and (>= override0-var 0) (= var override0-var))
+      [(= var override0-var)
         (Some
           (Register
             (array-ref
               i64s
               be_state.compiler-backend-function-i64-home-override0-reg)))]
-      [(and (>= override1-var 0) (= var override1-var))
+      [(= var override1-var)
         (Some
           (Register
             (array-ref
               i64s
               be_state.compiler-backend-function-i64-home-override1-reg)))]
-      [(and (>= rax-override-var 0) (= var rax-override-var))
+      [(= var rax-override-var)
         (Some (Register compiler_abi.compiler-reg-id-rax))]
-      [(be_state.compiler-backend-function-state-bool?
-          function-state
-          be_state.compiler-backend-function-bool-emit-assignment-index-active)
+      [(= installed -1) (No)]
+      [else
+        ;; Lifetime invariant: a nonzero address is only ever stored by
+        ;; compiler-backend-function-state-set-assignment-index!, which keeps
+        ;; the same table rooted in assignment-indexes[0]. Both are replaced
+        ;; together, and the bool lane is cleared on function-state reset, so
+        ;; the rebuilt handle never outlives the table it names.
         (compiler_regalloc.compiler-reg-assignment-table-lookup
-          (be_state.compiler-backend-function-state-assignment-index
-            function-state)
-          var)]
-      [else (compiler_regalloc.compiler-reg-assignment-lookup assignments var)])))
+          (if (= installed 0)
+            assignments
+            (compiler_regalloc.CompilerRegAssignmentTable
+              (cast installed : u64)))
+          var)])))
+
+(define (compiler-backend-emit-assignment-lookup
+  [backend-state : be_state.CompilerBackendState]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [var : i64]) : compiler_regalloc.CompilerRegMaybeLocation
+  (compiler-backend-function-assignment-lookup
+    (be_state.compiler-backend-state-function-state backend-state)
+    assignments
+    var))
 
 (define (compiler-backend-vector-var-home
   [backend-state : be_state.CompilerBackendState]
@@ -645,34 +666,72 @@
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
-    ;; An empty plan homes nothing, whatever the installed mask describes; this
-    ;; keeps out-of-emission callers correct.
-    (if (compiler_regalloc.compiler-reg-assignment-table-empty? assignments)
-      false
-      (if (be_state.compiler-backend-function-state-bool?
+    [bit : i64 (compiler-backend-plan-reg-id-bit reg)]
+    (if (and
+      (!= bit 0)
+      (!= assignments.address 0)
+      (=
+        (cast assignments.address : i64)
+        (be_state.compiler-backend-function-state-i64
+          function-state
+          be_state.compiler-backend-function-i64-emit-plan-address)))
+      (!=
+        (bit-and
+          (be_state.compiler-backend-function-state-i64
+            function-state
+            be_state.compiler-backend-function-i64-emit-plan-reg-mask)
+          bit)
+        0)
+      (compiler_regalloc.compiler-reg-assignments-use-register? assignments reg))))
+
+;; A negative value denotes a table outside the finalized emission plan.
+(define (compiler-backend-effective-callee-mask
+  [function-state : be_state.CompilerBackendFunctionState]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]) : i64
+  (let
+    [lanes (be_state.compiler-backend-function-state-i64s function-state)]
+    (if (and
+      (=
+        (cast assignments.address : i64)
+        (array-ref
+          lanes
+          be_state.compiler-backend-function-i64-emit-plan-address))
+      (be_state.compiler-backend-function-state-bool?
         function-state
-        be_state.compiler-backend-function-bool-emit-plan-reg-mask-active)
-        (let
-          [bit : i64 (compiler-backend-plan-reg-id-bit reg)]
-          (if (= bit 0)
-            (compiler_regalloc.compiler-reg-assignments-use-register?
-              assignments
-              reg)
-            (not
-              (=
-                (bit-and
-                  (be_state.compiler-backend-function-state-i64
-                    function-state
-                    be_state.compiler-backend-function-i64-emit-plan-reg-mask)
-                  bit)
-                0))))
-        (compiler_regalloc.compiler-reg-assignments-use-register?
-          assignments
-          reg)))))
+        be_state.compiler-backend-function-bool-emit-callee-mask-ready))
+      (array-ref lanes be_state.compiler-backend-function-i64-emit-callee-mask)
+      -1)))
+
+(define compiler-backend-gp-callee-mask : i64
+  (bit-or
+    (bit-or
+      (shl 1 compiler_abi.compiler-reg-id-rbx)
+      (shl 1 compiler_abi.compiler-reg-id-rbp))
+    (bit-or
+      (bit-or
+        (shl 1 compiler_abi.compiler-reg-id-r12)
+        (shl 1 compiler_abi.compiler-reg-id-r13))
+      (bit-or
+        (shl 1 compiler_abi.compiler-reg-id-r14)
+        (shl 1 compiler_abi.compiler-reg-id-r15)))))
+
+(define (compiler-backend-callee-domain-mask
+  [backend-state : be_state.CompilerBackendState]) : i64
+  (bit-or
+    compiler-backend-gp-callee-mask
+    (if (be_state.compiler-backend-current-fn-win64? backend-state)
+      (shl 1023 (compiler_abi.compiler-abi-xmm-register-id 6))
+      0)))
 
 (define (compiler-backend-plan-uses-callee-regs?
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [backend-state : be_state.CompilerBackendState]) : bool
+  (let
+    [function-state
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [mask : i64
+      (compiler-backend-effective-callee-mask function-state assignments)]
+    (when (>= mask 0) (return (!= mask 0))))
   (or
     (compiler-backend-callee-needs-save?
       backend-state
@@ -874,23 +933,28 @@
 (define (compiler-backend-float-type-name [ty : compiler_ast_types.AstType]) : String
   (compiler-backend-float-type-name-ref (& ty)))
 
+(define (compiler-backend-function-forwarded-addr-of-src
+  [function-state : be_state.CompilerBackendFunctionState]
+  [var-id : i64]) : i64
+  (if (be_state.compiler-backend-function-state-bool?
+    function-state
+    be_state.compiler-backend-function-bool-addr-of-forwarding-enabled)
+    (let
+      [sources : (__tl_dyn-array i64)
+        (be_state.compiler-backend-function-state-i64-array
+          function-state
+          be_state.compiler-backend-function-i64-array-addr-of-forwarding-src)]
+      (if (and (>= var-id 0) (< var-id (array-length sources)))
+        (array-ref sources var-id)
+        -1))
+    (- 0 1)))
+
 (define (compiler-backend-forwarded-addr-of-src
   [backend-state : be_state.CompilerBackendState]
   [var-id : i64]) : i64
-  (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    [sources : (__tl_dyn-array i64)
-      (be_state.compiler-backend-function-state-i64-array
-        function-state
-        be_state.compiler-backend-function-i64-array-addr-of-forwarding-src)]
-    (if (be_state.compiler-backend-function-state-bool?
-      function-state
-      be_state.compiler-backend-function-bool-addr-of-forwarding-enabled)
-      (if (and (>= var-id 0) (< var-id (array-length sources)))
-        (array-ref sources var-id)
-        (- 0 1))
-      (- 0 1))))
+  (compiler-backend-function-forwarded-addr-of-src
+    (be_state.compiler-backend-state-function-state backend-state)
+    var-id))
 
 ;; Copy register `home` into `reg`; nothing when they are one register.
 (define (compiler-backend-emit-register-home-into!
@@ -928,8 +992,10 @@
   [reg : String]
   [backend-state : be_state.CompilerBackendState]) : unit
   (let
+    [function-state
+      (be_state.compiler-backend-state-function-state backend-state)]
     [forward-src : i64
-      (compiler-backend-forwarded-addr-of-src backend-state var-id)]
+      (compiler-backend-function-forwarded-addr-of-src function-state var-id)]
     (if (>= forward-src 0)
       (be_state.compiler-backend-asm-append5
         out
@@ -941,8 +1007,8 @@
         ", "
         reg
         "\n")
-      (match (compiler-backend-emit-assignment-lookup
-        backend-state
+      (match (compiler-backend-function-assignment-lookup
+        function-state
         assignments
         var-id)
         [(Some location)
@@ -954,15 +1020,12 @@
             [(or (Register home) (RegisterPair home _))
               (compiler-backend-emit-register-home-into! out home reg)]
             [(or (Spill offset) (SpillPair offset _))
-              (be_state.compiler-backend-asm-append5
+              (be_state.compiler-backend-asm-append-movq!
                 out
-                "    movq "
                 (compiler-backend-frame-offset-with-backend-state
                   backend-state
                   offset)
-                ", "
-                reg
-                "\n")]
+                reg)]
             ;; Rematerialise: recompute the value into `reg` instead of reloading
             ;; from a slot. remat-recompute-value? guarantees this load succeeds.
             [(RematLoad name)
@@ -978,13 +1041,10 @@
                   reg
                   backend-state))])]
         [(No)
-          (be_state.compiler-backend-asm-append5
+          (be_state.compiler-backend-asm-append-movq!
             out
-            "    movq "
             (compiler-backend-slot-with-backend-state backend-state var-id)
-            ", "
-            reg
-            "\n")]))))
+            reg)]))))
 
 (define (compiler-backend-emit-store-var-into
   [out : (&mut out be_state.CompilerBackendAsmBuf)]
@@ -1004,34 +1064,22 @@
               (compiler_abi.compiler-abi-register-spelling home)]
             (if (string.eq home-name reg)
               unit
-              (be_state.compiler-backend-asm-append5
-                out
-                "    movq "
-                reg
-                ", "
-                home-name
-                "\n")))]
+              (be_state.compiler-backend-asm-append-movq! out reg home-name)))]
         [(or (Spill offset) (SpillPair offset _))
-          (be_state.compiler-backend-asm-append5
+          (be_state.compiler-backend-asm-append-movq!
             out
-            "    movq "
             reg
-            ", "
             (compiler-backend-frame-offset-with-backend-state
               backend-state
-              offset)
-            "\n")]
+              offset))]
         ;; Rematerialised value: its single def store is dead (every use
         ;; recomputes), so emit nothing.
         [(or (Remat _) (RematLoad _)) unit])]
     [(No)
-      (be_state.compiler-backend-asm-append5
+      (be_state.compiler-backend-asm-append-movq!
         out
-        "    movq "
         reg
-        ", "
-        (compiler-backend-slot-with-backend-state backend-state var-id)
-        "\n")]))
+        (compiler-backend-slot-with-backend-state backend-state var-id))]))
 
 (define (compiler-backend-emit-store-var
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -1472,6 +1520,17 @@
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [reg : i64]) : bool
+  (let
+    [function-state
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [bit : i64 (compiler-backend-plan-reg-id-bit reg)]
+    [mask : i64
+      (compiler-backend-effective-callee-mask function-state assignments)]
+    (when
+      (and
+        (>= mask 0)
+        (!= (bit-and bit (compiler-backend-callee-domain-mask backend-state)) 0))
+      (return (!= (bit-and mask bit) 0))))
   (or
     (compiler-backend-plan-uses-reg? backend-state assignments reg)
     (compiler-backend-const-hoist-uses-reg?
@@ -1515,19 +1574,8 @@
     [data : (MutPtr be_state.CompilerBackendStateData)
       (be_state.compiler-backend-state-ptr state)]
     (unsafe
-      (if (and
-        (=
-          (array-length (deref data).slot-cache-values)
-          compiler-backend-slot-cache-capacity)
-        (=
-          (array-length (deref data).slot-cache-epochs)
-          compiler-backend-slot-cache-capacity)
-        (=
-          (array-length (deref data).frame-offset-cache-values)
-          compiler-backend-slot-cache-capacity)
-        (=
-          (array-length (deref data).frame-offset-cache-epochs)
-          compiler-backend-slot-cache-capacity))
+      ;; All four arrays are installed and retired together.
+      (if (!= (array-length (deref data).slot-cache-values) 0)
         unit
         (let
           [owner : arena.Arena
@@ -1572,14 +1620,20 @@
 (define (compiler-backend-slot-with-backend-state
   [state : be_state.CompilerBackendState]
   [var-id : i64]) : String
-  (be_state.compiler-backend-function-state-set-bool!
-    (be_state.compiler-backend-state-function-state state)
-    be_state.compiler-backend-function-bool-frame-slot-referenced
-    true)
-  (be_state.compiler-backend-function-state-set-bool!
-    (be_state.compiler-backend-state-function-state state)
-    be_state.compiler-backend-function-bool-nonsave-frame-slot-referenced
-    true)
+  (let
+    [flags
+      (be_state.compiler-backend-function-state-bools
+        (be_state.compiler-backend-state-function-state state))]
+    (set!
+      (array-ref
+        flags
+        be_state.compiler-backend-function-bool-frame-slot-referenced)
+      true)
+    (set!
+      (array-ref
+        flags
+        be_state.compiler-backend-function-bool-nonsave-frame-slot-referenced)
+      true))
   (if (and (>= var-id 0) (< var-id compiler-backend-slot-cache-capacity))
     (begin
       (compiler-backend-state-slot-frame-cache-storage-ensure! state)
@@ -1885,9 +1939,10 @@
       (compiler-backend-elf-symbol-section ".text" symbol "\"ax\",@progbits")]
     [(Windows) (str_cat.str-cat ".section .text,\"xr\",one_only," symbol "\n")]))
 
-(define (compiler-backend-function-symbol-index
+(define (compiler-backend-function-symbol-uncached
   [index : be_state.CompilerBackendProgramIndex]
-  [name : i64]) : String
+  [name : i64]
+  [slot : i64]) : String
   (if (compiler-backend-index-extern-provided? index name)
     (if (and
       (be_state.compiler-backend-state-emission-target-policy
@@ -1904,27 +1959,35 @@
         (be_state.compiler-backend-symbol-text-index index name)]
       [runtime-symbol : String
         (compiler-backend-runtime-prelude-string-helper-symbol name-text)]
+      [tables (be_state.compiler-backend-program-tables index)]
       (if (not (string.eq runtime-symbol ""))
         runtime-symbol
-        (match (compiler-backend-index-function-slot index name)
-          [(LookupFound slot)
-            (let
-              [tables : (& index be_state.CompilerBackendProgramTables)
-                (be_state.compiler-backend-program-tables index)]
-              (if (and
-                (not
-                  (be_state.compiler-backend-state-library-object?
-                    index.backend-state))
-                (compiler-backend-compact-function-symbol?
-                  (& (array-ref tables.function-names slot))))
-                (str_cat.str-cat "_tl_f" (string.int->string slot) "")
-                (be_state.compiler-backend-state-user-symbol-id
-                  index.backend-state
-                  name)))]
-          [(LookupMissing)
-            (be_state.compiler-backend-state-user-symbol-id
-              index.backend-state
-              name)])))))
+        (if (and
+          (>= slot 0)
+          (not
+            (be_state.compiler-backend-state-library-object?
+              index.backend-state))
+          (compiler-backend-compact-function-symbol?
+            (& (array-ref tables.function-names slot))))
+          (str_cat.str-cat "_tl_f" (string.int->string slot) "")
+          (be_state.compiler-backend-state-user-symbol-id
+            index.backend-state
+            name))))))
+
+(define (compiler-backend-function-symbol-index
+  [index : be_state.CompilerBackendProgramIndex]
+  [name : i64]) : String
+  (let
+    [tables (be_state.compiler-backend-program-tables index)]
+    [slot : i64
+      (backend_i64_i64_map.get-value-or
+        (& tables.functions)
+        (compiler_ir_types.compiler-ir-symbol-id name)
+        -1)]
+    (if (< slot 0)
+      (compiler-backend-function-symbol-uncached index name -1)
+      (be_state.compiler-backend-string-shared-view
+        (& (array-ref tables.function-symbols slot))))))
 
 (define (compiler-backend-closure-descriptor-label-ref [name : (& str)]) : String
   (str_cat.str-cat

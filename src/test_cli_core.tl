@@ -5842,7 +5842,12 @@
                 true
                 invocation)
                 [(Ok count test-count)
-                  (when invocation.staging.active (return 0))
+                  (when
+                    invocation.staging.active
+                    (return
+                      (if (> failed 0)
+                        1
+                        0)))
                   (tltest-package-finish
                     test-mode
                     (+ files count)

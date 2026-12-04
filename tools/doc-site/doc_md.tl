@@ -992,7 +992,7 @@
 (define (md-render-blocks [blocks : md_blocks.Vec]) : String
   (let
     [seen : svec.Vec (svec.new)]
-    [out : String ""]
+    [out : byte_buf.ByteBuf (byte_buf.new)]
     [view : (& blocks (Slice MdBlock)) (md_blocks.view (& blocks))]
     [count : i64 (array-length view)]
     [i : i64 0]
@@ -1027,15 +1027,16 @@
                 (svec.push-ref! (&mut seen) (string.copy (& alias)))
                 (set!
                   out
-                  (str_cat.str-cat
+                  (byte_buf.append-string
                     out
-                    "<a id=\""
-                    (doc_bridge.bridge-doc-html-escape alias)
-                    "\"></a>\n"))))]
+                    (str_cat.str-cat
+                      "<a id=\""
+                      (doc_bridge.bridge-doc-html-escape alias)
+                      "\"></a>\n")))))]
           [_ unit])
-        (set! out (str_cat.str-cat out (md-render-block block)))
+        (set! out (byte_buf.append-string out (md-render-block block)))
         (set! i (+ i 1))))
-    out))
+    (byte_buf.to-string out)))
 
 (define (md-render-html [src : String]) : String
   (md-render-blocks (md-scan-blocks src)))

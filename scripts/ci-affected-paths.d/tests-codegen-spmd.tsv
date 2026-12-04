@@ -8,9 +8,9 @@ tests/codegen/asm-shape.d/*	stage2-regalloc-backend-asm-shape-gates	@corpus	Per-
 tests/codegen/native-link.cases	stage2-native-link-generated-programs	@corpus	The Linux native-link runner directly consumes this case file.
 tests/codegen/integration-fixtures.cases	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,integration-batch-observability	@corpus	Native integration executes this case file; observability exercises its real entry-helper transcript rows without a compiler build.
 tests/codegen/for-source-macro.cases	stage2-stdlib-modules-and-fixtures	@corpus	The stdlib verifier directly executes the for-source macro cases.
-tests/codegen/crypto-sha.cases	stage2-git-sha-1-fixed-round-wipe-asm-shape-gate,stage2-sha-256-fixed-round-wipe-asm-shape-gate,stage2-sha-512-wipe-asm-shape-gate	@corpus	Exact case file named by the SHA shape gates.
+tests/codegen/crypto-sha.cases	stage2-git-sha-1-fixed-round-wipe-asm-shape-gate,stage2-sha-256-fixed-round-wipe-asm-shape-gate,stage2-sha-512-wipe-asm-shape-gate,stage2-known-hosts-hmac-sha1-asm-shape-gate	@corpus	Exact case file named by the SHA shape gates.
 tests/codegen/crypto-secret.cases	stage2-crypto-secret-wipe-fixed-work-asm-shape-gate,stage2-stdlib-modules-and-fixtures	@corpus	Secret-wipe shapes and both-host native generation cleanup controls consumed by the stdlib verifier.
-tests/codegen/crypto-aes.cases	stage2-crypto-aes-fixed-work-asm-shape-gate,stage2-crypto-gcm-fixed-work-asm-shape-gate	@corpus	Exact case file named by the AES and GCM fixed-work gates.
+tests/codegen/crypto-aes.cases	stage2-crypto-aes-fixed-work-asm-shape-gate,stage2-crypto-gcm-fixed-work-asm-shape-gate,stage2-crypto-aes256-ctr-asm-shape-gate	@corpus	Exact case file named by the AES and GCM fixed-work gates.
 tests/codegen/by-value-aggregate-abi.cases	stage2-by-value-aggregate-abi-shape-gate	@corpus	Exact case file named by the aggregate ABI gate.
 tests/spmd/gang-width.cases	stage2-spmd-lane-identity,stage2-spmd-broadcast,stage2-sde-fallback-gang-width	@corpus	Exact case file named by the lane and broadcast gates.
 tests/spmd/package_callable/*	package-native-tlci-dependency-macros	@corpus	Direct fixture input in verify-package-native-tlci.sh.

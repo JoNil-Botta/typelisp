@@ -575,6 +575,7 @@ end
     [scan-a : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         (lint_driver.SelfhostLintDeadScan
+          false
           (lint_driver.selfhost-lint-dead-decls-empty)
           (lint_svec.new))
         "pkg/a.tl"
@@ -601,6 +602,7 @@ end
     [scan-entry : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         (lint_driver.SelfhostLintDeadScan
+          false
           (lint_driver.selfhost-lint-dead-decls-empty)
           (lint_svec.new))
         "pkg/src/main.tl"
@@ -638,6 +640,7 @@ end
     [scan-source : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         (lint_driver.SelfhostLintDeadScan
+          false
           (lint_driver.selfhost-lint-dead-decls-empty)
           (lint_svec.new))
         path
@@ -655,6 +658,7 @@ end
     [scan-source : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         (lint_driver.SelfhostLintDeadScan
+          false
           (lint_driver.selfhost-lint-dead-decls-empty)
           (lint_svec.new))
         "pkg/explicit_api.tl"
@@ -674,6 +678,7 @@ end
     [scan-source : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         (lint_driver.SelfhostLintDeadScan
+          false
           (lint_driver.selfhost-lint-dead-decls-empty)
           (lint_svec.new))
         "pkg/cfg.tl"
@@ -698,6 +703,7 @@ end
     [scan-source : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source-with-cfgs
         (lint_driver.SelfhostLintDeadScan
+          false
           (lint_driver.selfhost-lint-dead-decls-empty)
           (lint_svec.new))
         "pkg/platform_cfg.tl"
@@ -723,6 +729,7 @@ end
     [scan-left : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         (lint_driver.SelfhostLintDeadScan
+          false
           (lint_driver.selfhost-lint-dead-decls-empty)
           (lint_svec.new))
         "pkg/left.tl"
@@ -763,6 +770,7 @@ end
     [scan-left : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-dead-scan-source
         (lint_driver.SelfhostLintDeadScan
+          false
           (lint_driver.selfhost-lint-dead-decls-empty)
           (lint_svec.new))
         "pkg/left.tl"
@@ -2049,7 +2057,10 @@ end
       [next-count : i64
         (if (and
           (string.eq decl.path path)
-          (lint_driver.selfhost-lint-package-dead-finding-active? source decl))
+          (lint_driver.selfhost-lint-package-dead-finding-active?
+            false
+            source
+            decl))
           (+ count 1)
           count)]
       (set! count next-count)))

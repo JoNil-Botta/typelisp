@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-known-hosts-hmac-sha1-asm-shape-gate	1225	linux	stage2 known_hosts HMAC-SHA1 compare/wipe asm shape gate	bootstrap-compiler	stage2	256	-	scripts/verify-codegen-cases.sh --only 'kh-hmac-*' tests/codegen/crypto-sha.cases	linux-2	-	compiler,stdlib,corpus	Consumes the hashed known_hosts HMAC-SHA1 leaf, the shared fixed-work compare and both-target scratch-wipe pins.

@@ -277,8 +277,8 @@ stderr not-contains --combined fallback
 
 # #10549: each combined file binds the flat surface of a generated import
 # into the shared top env. Two such files once left a function-body cache in
-# that spine and aborted the unresolved-signature pass. The batch must finish;
-# the combined harness may still fall back to single-file mode here.
+# that spine and aborted the unresolved-signature pass. Each file sees only its
+# own flat surface (#10604), so the combined harness does not fall back.
 case batch-combined-flat-generated-imports
 file flat-generated-a.tl
 (import stdlib.test)
@@ -307,6 +307,70 @@ sh printf '%s\n' "{{dir}}/flat-generated-a.tl" "{{dir}}/flat-generated-b.tl" > "
 run test --batch "{{dir}}/batch" --combined --show-output none --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 stdout contains TypeLisp test batch passed: 2 test(s) in 2 file(s)
 stderr not-contains array index out of bounds
+stderr not-contains --combined fallback
+
+# #10604: a later import of an already generated module still publishes that
+# module's macros to its importer. The entry file's flat import follows the
+# other file's aliased import of the same instance and keeps `push!`.
+case batch-combined-flat-after-aliased-generated-import
+file flat-after-alias-a.tl
+(import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector i64))
+
+(test flat-after-alias-a
+  (let
+    [v : Vec (new)]
+    (push! v 1)
+    (test.assert-i64-eq (len (& v)) 1 "flat import keeps its macros")))
+end-file
+file flat-after-alias-b.tl
+(import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector i64) as iv)
+
+(test flat-after-alias-b
+  (let
+    [v : iv.Vec (iv.new)]
+    (iv.push! v 2)
+    (test.assert-i64-eq (iv.len (& v)) 1 "aliased import")))
+end-file
+sh printf '%s\n' "{{dir}}/flat-after-alias-a.tl" "{{dir}}/flat-after-alias-b.tl" > "{{dir}}/batch"
+run test --batch "{{dir}}/batch" --combined --show-output none --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test batch passed: 2 test(s) in 2 file(s)
+stderr not-contains unbound name
+stderr not-contains --combined fallback
+
+# #10604: a named file's flat generated import binds under that file's module,
+# so the entry file's generated hashmap code still calls its own `capacity`.
+case batch-combined-flat-generated-import-stays-in-its-file
+file own-capacity-map.tl
+(import stdlib.test)
+(import stdlib.hashmap)
+(import (hashmap.hashmap String i64) as m)
+
+(test own-capacity-map
+  (let
+    [x : m.Map (m.new)]
+    (m.insert! x "k" 1)
+    (test.assert-i64-eq (m.len (& x)) 1 "hashmap insert")))
+end-file
+file own-capacity-vec.tl
+(import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector i64))
+
+(test own-capacity-vec
+  (let
+    [v : Vec (new)]
+    (push! v 1)
+    (test.assert-i64-eq (len (& v)) 1 "flat vector")))
+end-file
+sh printf '%s\n' "{{dir}}/own-capacity-map.tl" "{{dir}}/own-capacity-vec.tl" > "{{dir}}/batch"
+run test --batch "{{dir}}/batch" --combined --show-output none --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test batch passed: 2 test(s) in 2 file(s)
+stderr not-contains type mismatch
+stderr not-contains --combined fallback
 
 case jobs-validation
 run test "{{work}}/isolated.tl" --jobs

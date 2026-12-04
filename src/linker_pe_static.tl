@@ -9,6 +9,7 @@
 (import linker_pe_verify as verify)
 (import linker_pe_codeview as cv)
 (import linker_pe_pdb as pdb)
+(import linker_pdb_msf as msf)
 (import linker_pe_rsds as rsds)
 (import stdlib.process)
 (import stdlib.fs)
@@ -361,7 +362,8 @@
   (Failed String))
 
 ;; The image's RSDS record names `pdb-name`, which the caller places beside
-;; the image.
+;; the image. A PDB past a format limit goes to the host linker like an
+;; unsupported import.
 (define (link-debug
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
@@ -371,6 +373,6 @@
     (match (resolve-debug-image object libraries (&mut s) pdb-name)
       [(Ok pair) (Linked pair)]
       [(Err message)
-        (if s.needs-host
+        (if (or s.needs-host (msf.capacity? (& message)))
           (NeedsHost message)
           (Failed message))])))

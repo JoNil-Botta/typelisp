@@ -4,6 +4,7 @@
 (import linker_pe_input as input)
 (import linker_pe_layout as layout)
 (import linker_pe_resolve as resolve)
+(import linker_pdb_msf as msf)
 (import linker_static_graph as graph)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.byte_le as le)
@@ -46,9 +47,7 @@
   (files paths.Vec)
   (contributions contributions.Vec)
   (lines lines.Vec)
-  (bytes-left i64)
-  (text-work-left i64)
-  (rows-left i64))
+  (text-work-left i64))
 
 (defenum ResultProjection
   (Ok Projection)
@@ -155,39 +154,34 @@
   (let
     [raw (& c.object.raw)]
     [count (/ (- t.checksums-end t.checksums) 8)]
-    (when
-      (> count 65536)
-      (return
-        (Err (error-at c t.checksums "C13 checksum entry limit exceeded"))))
-    (let
-      [files (__tl_make-array FileEntry count)]
-      (for [i (iterator.range 0 count)]
-        (let
-          [at (+ t.checksums (* 8 i))]
-          [offset (le.read-u32 raw at)]
-          [start (+ t.strings offset)]
-          [end start]
-          (unless
-            (= (le.read-u32 raw (+ at 4)) 0)
+    [files (__tl_make-array FileEntry count)]
+    (for [i (iterator.range 0 count)]
+      (let
+        [at (+ t.checksums (* 8 i))]
+        [offset (le.read-u32 raw at)]
+        [start (+ t.strings offset)]
+        [end start]
+        (unless
+          (= (le.read-u32 raw (+ at 4)) 0)
+          (return (Err (error-at c (+ at 4) "expected C13 checksum kind none"))))
+        (unless
+          (and
+            (> offset 0)
+            (< start t.strings-end)
+            (= (le.byte-le-at raw (- start 1)) 0)
+            (!= (le.byte-le-at raw start) 0))
+          (return (Err (error-at c at "invalid C13 filename offset"))))
+        ;; The validated terminal NUL bounds the search. Charge even repeated
+        ;; checksum references to one string against the link-wide limit.
+        (while (!= (le.byte-le-at raw end) 0)
+          (when
+            (= out.text-work-left 0)
             (return
-              (Err (error-at c (+ at 4) "expected C13 checksum kind none"))))
-          (unless
-            (and
-              (> offset 0)
-              (< start t.strings-end)
-              (= (le.byte-le-at raw (- start 1)) 0)
-              (!= (le.byte-le-at raw start) 0))
-            (return (Err (error-at c at "invalid C13 filename offset"))))
-          ;; The validated terminal NUL bounds the search. Charge even repeated
-          ;; checksum references to one string against the link-wide limit.
-          (while (!= (le.byte-le-at raw end) 0)
-            (when
-              (= out.text-work-left 0)
-              (return (Err (error-at c at "C13 filename work limit exceeded"))))
-            (-= out.text-work-left 1)
-            (+= end 1))
-          (set! (array-ref files i) (FileEntry start (- end start) -1))))
-      (Ok files))))
+              (Err (msf.capacity "C13 filename work exceeds the input ceiling"))))
+          (-= out.text-work-left 1)
+          (+= end 1))
+        (set! (array-ref files i) (FileEntry start (- end start) -1))))
+    (Ok files)))
 
 (define (record-byte [c : (& (Container obj))] [edge : i64]) : i64
   (- c.last-relocation (* 10 (- c.first-edge edge))))
@@ -308,11 +302,6 @@
                 (reader.range-present? end block length))
               (return
                 (Err (error-at c (+ block 8) "invalid C13 file block extent"))))
-            (when
-              (> count out.rows-left)
-              (return
-                (Err (error-at c (+ block 4) "C13 line row limit exceeded"))))
-            (-= out.rows-left count)
             (let
               [file : (&mut files FileEntry)
                 (&mut (array-ref (deref files) index))]
@@ -398,7 +387,9 @@
             (when
               (> name-size out.text-work-left)
               (return
-                (Err (error-at c at "C13 linkage name work limit exceeded"))))
+                (Err
+                  (msf.capacity
+                    "C13 linkage name work exceeds the input ceiling"))))
             (-= out.text-work-left name-size)
             (contributions.push-ref!
               (&mut out.contributions)
@@ -426,75 +417,66 @@
   [out : (&mut Projection)]) : graph.Status
   (let
     [size (- c.end c.start)]
-    (when
-      (> size out.bytes-left)
-      (return (Err (error-at c c.start "C13 input limit exceeded"))))
-    (-= out.bytes-left size)
-    (let
-      [t (try (tables c))]
-      [files (try (file-entries! c (& t) out))]
-      [fixups (__tl_make-array i32 (/ (+ size 3) 4))]
-      [edge c.first-edge]
-      [at (+ c.start 4)]
-      [raw (& c.object.raw)]
-      ;; Reuse the checked edge chain, in reverse physical relocation order.
-      (while (>= edge 0)
-        (let
-          [e : (& g graph.LinkEdge) (& (array-ref g.edges.slots edge))]
-          (unless
-            (= (% e.offset 4) 0)
-            (return
-              (Err (error-at c (record-byte c edge) "unaligned C13 fixup"))))
-          (set! (array-ref fixups (/ e.offset 4)) (cast (+ edge 1) : i32))
-          (set! edge e.next)))
-      (while (< at c.end)
-        (let
-          [size (le.read-u32 raw (+ at 4))]
-          [start (+ at 8)]
+    [t (try (tables c))]
+    [files (try (file-entries! c (& t) out))]
+    [fixups (__tl_make-array i32 (/ (+ size 3) 4))]
+    [edge c.first-edge]
+    [at (+ c.start 4)]
+    [raw (& c.object.raw)]
+    ;; Reuse the checked edge chain, in reverse physical relocation order.
+    (while (>= edge 0)
+      (let
+        [e : (& g graph.LinkEdge) (& (array-ref g.edges.slots edge))]
+        (unless
+          (= (% e.offset 4) 0)
+          (return (Err (error-at c (record-byte c edge) "unaligned C13 fixup"))))
+        (set! (array-ref fixups (/ e.offset 4)) (cast (+ edge 1) : i32))
+        (set! edge e.next)))
+    (while (< at c.end)
+      (let
+        [size (le.read-u32 raw (+ at 4))]
+        [start (+ at 8)]
+        (when
+          (= (le.read-u32 raw at) 0xf2)
           (when
-            (= (le.read-u32 raw at) 0xf2)
-            (when
-              (< t.checksums 0)
-              (return (Err (error-at c at "missing C13 checksum table"))))
-            (try
-              (read-lines!
+            (< t.checksums 0)
+            (return (Err (error-at c at "missing C13 checksum table"))))
+          (try
+            (read-lines!
+              c
+              g
+              p
+              start
+              (+ start size)
+              (&mut fixups)
+              (&mut files)
+              out)))
+        (set! at (+ start (align4 size)))))
+    (for [i (iterator.range 0 (array-length fixups))]
+      (let
+        [entry (array-ref fixups i)]
+        (when
+          (> entry 0)
+          (return
+            (Err
+              (error-at
                 c
-                g
-                p
-                start
-                (+ start size)
-                (&mut fixups)
-                (&mut files)
-                out)))
-          (set! at (+ start (align4 size)))))
-      (for [i (iterator.range 0 (array-length fixups))]
-        (let
-          [entry (array-ref fixups i)]
-          (when
-            (> entry 0)
-            (return
-              (Err
-                (error-at
-                  c
-                  (record-byte c (- (cast entry : i64) 1))
-                  "unexpected C13 fixup"))))))
-      (Ok))))
+                (record-byte c (- (cast entry : i64) 1))
+                "unexpected C13 fixup"))))))
+    (Ok)))
 
 (define (project
   [inspect : (& inspect resolve.Inspection)]
   [g : (& g graph.Graph)]
   [p : (& p layout.Plan)]) : ResultProjection
   (let
-    ;; Bound total scanning, copied paths and repeated names, and output rows
-    ;; across the primary object and all extracted members.
+    ;; Rows, checksum entries and scanned C13 bytes are linear in the admitted
+    ;; inputs, which `input.max-bytes` bounds. Repeated references to one
+    ;; filename or linkage name are not, so their copies and scans share a
+    ;; budget equal to that ceiling. The PDB's format limits are checked when
+    ;; its streams are sized.
     [out
-      (Projection
-        (paths.new)
-        (contributions.new)
-        (lines.new)
-        67108864
-        16777216
-        1048576)]
+      (Projection (paths.new) (contributions.new) (lines.new) input.max-bytes)]
     (for [i (iterator.range 0 inspect.objects.len)]
       (let
         [object : (& inspect resolve.Object)

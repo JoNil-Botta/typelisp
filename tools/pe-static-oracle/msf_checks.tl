@@ -153,27 +153,74 @@
         (return (Err "MSF directory or reserved FPM interval differed")))
       (Ok))))
 
+(define (expect-capacity [result : msf.Blocks] [expected : (& str)]) : graph.Status
+  (match result
+    [(Ok _) (Err "oversize MSF extent accepted")]
+    [(Err actual)
+      (let
+        [wanted (msf.capacity expected)]
+        (if (string.eq (& actual) (& wanted))
+          (Ok)
+          (Err actual)))]))
+
+;; Exercise each format limit on its arithmetic, without a 4 GiB image.
 (define (oversize) : graph.Status
   (match (msf.pack (& (__tl_make-array msf.Stream (+ msf.max-streams 1))))
-    [(Ok _) (Err "oversize MSF stream count accepted")]
+    [(Ok _) (return (Err "oversize MSF stream count accepted"))]
     [(Err actual)
       (unless
-        (string.eq (& actual) "MSF stream count exceeds limit")
-        (return (Err actual)))
-      (let
-        [streams (__tl_make-array msf.Stream 1)]
-        (set!
-          (array-ref streams 0)
-          (msf.Stream.Present
-            (__tl_make-array u8 (* msf.max-blocks msf.block-bytes))))
-        (match (msf.pack (& streams))
-          [(Ok _) (Err "oversize MSF image accepted")]
-          [(Err actual)
-            (if (string.eq (& actual) "MSF image exceeds block limit")
-              (Ok)
-              (Err actual))]))]))
+        (string.eq
+          (& actual)
+          "PDB format capacity: MSF stream count exceeds 65535")
+        (return (Err actual)))])
+  (try
+    (expect-capacity
+      (msf.image-blocks 1 (+ msf.max-blocks 1))
+      "MSF payload exceeds 4 GiB"))
+  (try
+    (expect-capacity
+      (msf.image-blocks msf.max-streams (- msf.max-blocks msf.max-streams))
+      "MSF directory exceeds one block map"))
+  (try
+    (expect-capacity
+      (msf.image-blocks 10 (- msf.max-blocks 1100))
+      "MSF image exceeds 4 GiB"))
+  (match (msf.image-blocks 10 (- msf.max-blocks 2048))
+    [(Ok blocks)
+      (if (<= blocks msf.max-blocks)
+        (Ok)
+        (Err "MSF extent past 4 GiB accepted"))]
+    [(Err actual) (Err actual)]))
+
+;; Past 32768 blocks the bitmap continues in the next interval's FPM block.
+(define (spanning) : graph.Status
+  (let
+    [streams (__tl_make-array msf.Stream 2)]
+    [payload (__tl_make-array u8 (* (+ msf.fpm-span 1) msf.block-bytes))]
+    (set! (array-ref payload (- (array-length payload) 1)) 251)
+    (set! (array-ref streams 0) (msf.Stream.Present (__tl_make-array u8 0)))
+    (set! (array-ref streams 1) (msf.Stream.Present payload))
+    (let
+      [raw (try (msf.pack (& streams)))]
+      [blocks (le.read-u32 (& raw) 40)]
+      [tail (* 8 (/ (+ blocks 7) 8))]
+      (try (msf.verify (& raw) (& streams)))
+      (unless
+        (and
+          (> blocks msf.fpm-span)
+          (< tail (* 2 msf.fpm-span))
+          (= (le.byte-le-at (& raw) (msf.fpm-byte 1 msf.fpm-span)) 0)
+          (= (le.byte-le-at (& raw) (msf.fpm-byte 2 msf.fpm-span)) 0)
+          (= (le.byte-le-at (& raw) (msf.fpm-byte 2 tail)) 255))
+        (return (Err "MSF second FPM block differed")))
+      (reject-mutation!
+        (&mut raw)
+        (msf.fpm-byte 2 msf.fpm-span)
+        0xffffffff
+        "MSF allocation disagrees with active FPM"))))
 
 (define (run) : graph.Status
   (try (small))
   (try (large))
+  (try (spanning))
   (oversize))

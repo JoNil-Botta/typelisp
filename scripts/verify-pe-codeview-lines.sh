@@ -493,6 +493,45 @@ reject_member() {
 }
 reject_member "$member_debug" '\000' 'expected C13 signature'
 reject_member "$((member_line + 34))" '\001' 'invalid C13 column range'
+# Past the PDB writer's old internal limits: 70,000 publics in 5.9 MB of
+# records, and 1,120,000 C13 rows in 70,000 contributions with 140,000
+# relocations. Function i spans 16 bytes, one row per byte, at line 16i+r+1.
+awk -v count=70000 '
+BEGIN {
+    prefix = "scale_public_record_padded_beyond_the_old_four_mebibyte_budget_"
+    print ".text"
+    for (i = 0; i < count; ++i)
+        printf ".globl %s%05d\n%s%05d:\n.fill 15,1,0x90\nret\n", prefix, i, prefix, i
+    print ".globl _tl_start\n_tl_start: ret"
+    print ".section .debug$S,\"dr\"\n.long 4\n.long 0xf3, 10\n.asciz \"\", \"scale.tl\"\n.p2align 2"
+    print ".long 0xf4, 8, 1, 0"
+    for (i = 0; i < count; ++i) {
+        printf ".long 0xf2, 152\n.secrel32 %s%05d\n.secidx %s%05d\n.short 0\n.long 16, 0, 16, 140", prefix, i, prefix, i
+        for (r = 0; r < 16; ++r)
+            printf ", %d, %d", r, 2147483648 + 16 * i + r + 1
+        printf "\n"
+    }
+}' > "$RUN/scale.s"
+clang --target=x86_64-pc-windows-msvc -c "$RUN/scale.s" -o "$RUN/scale.obj"
+# The projection prints one row per write. A pipe keeps that cheap, and a
+# failed link prints no rows.
+rows=$("$ORACLE" --rsds "$RUN/scale.obj" "$RUN/scale" scale.pdb | grep -c '^line')
+test "$rows" -eq 1120000
+"$ORACLE" --check-pair "$RUN/scale/image.exe" "$RUN/scale/scale.pdb"
+llvm-pdbutil dump -summary -modules -publics "$RUN/scale/scale.pdb" > "$RUN/scale.dump" 2> "$RUN/scale.stderr"
+if [ -s "$RUN/scale.stderr" ]; then
+    cat "$RUN/scale.stderr" >&2
+    exit 1
+fi
+test "$(grep -c 'S_PUB32' "$RUN/scale.dump")" -eq 70001
+set -- $(section "$RUN/scale/image.exe" '.text')
+text=$(($5))
+for i in 0 65535 69999; do
+    name=$(printf 'scale_public_record_padded_beyond_the_old_four_mebibyte_budget_%05d' "$i")
+    (cd "$RUN/scale" && llvm-symbolizer --relative-address --obj=image.exe "$(printf '0x%x' $((text + 16 * i + 15)))") > "$RUN/scale.location"
+    grep -Fx "$name" "$RUN/scale.location" >/dev/null
+    grep -Fx "scale.tl:$((16 * i + 16)):0" "$RUN/scale.location" >/dev/null || { cat "$RUN/scale.location" >&2; exit 1; }
+done
 echo 'Static PE CodeView lines match LLVM, the selected image map, and remapped builds.'
 echo 'Private PE PDB streams, publics, and C13 lines match LLVM and remapped builds.'
 

@@ -3,6 +3,7 @@
 (import stdlib.byte_buf_core as bytes)
 (import stdlib.byte_le as le)
 (import stdlib.iterator)
+(import stdlib.str_cat)
 (import stdlib.string)
 
 (define magic-prefix
@@ -17,10 +18,42 @@
 
 (define block-bytes : i64
   4096)
+
+;; LLVM and MSVC cap an MSF with 4 KiB blocks at 4 GiB.
 (define max-blocks : i64
-  16384)
+  1048576)
+
+;; PDB streams are named by u16 indices, and 0xffff means none.
 (define max-streams : i64
-  16384)
+  65535)
+
+;; The superblock names one block-map block. Its u32 entries list every
+;; directory block.
+(define max-directory-bytes : i64
+  (* block-bytes (/ block-bytes 4)))
+
+;; Each FPM block carries the bits for this many blocks. Later FPM blocks sit
+;; at the same offset in each following 4096-block interval.
+(define fpm-span : i64
+  (* 8 block-bytes))
+
+;; Capacity failures name a format limit, not malformed input. The public
+;; route can hand such a link to a host linker.
+(define capacity-prefix
+  "PDB format capacity: ")
+
+(define (capacity [what : (& str)]) : String
+  (str_cat.str-cat capacity-prefix what))
+
+(define (capacity? [message : (& str)]) : bool
+  (string.is-string-prefix-at message capacity-prefix 0))
+
+;; Byte of active FPM `fpm` (1 or 2) holding the bit for `block`.
+(define (fpm-byte [fpm : i64] [block : i64]) : i64
+  (+
+    (* (+ fpm (* (/ block fpm-span) block-bytes)) block-bytes)
+    (/ (% block fpm-span) 8)))
+
 (define absent-size : i64
   0xffffffff)
 
@@ -50,92 +83,107 @@
     [(Present raw) (array-length raw)]
     [(Absent) absent-size]))
 
+(defenum Blocks
+  (Ok i64)
+  (Err String))
+
+;; Total blocks for `count` streams with `payload-blocks` data blocks: the
+;; superblock, both FPM copies, the block map and directory, then payload
+;; around each later interval's reserved FPM pair.
+(define (image-blocks [count : i64] [payload-blocks : i64]) : Blocks
+  (when
+    (> count max-streams)
+    (return (Err (capacity "MSF stream count exceeds 65535"))))
+  (when
+    (> payload-blocks max-blocks)
+    (return (Err (capacity "MSF payload exceeds 4 GiB"))))
+  (when
+    (> (* 4 (+ 1 count payload-blocks)) max-directory-bytes)
+    (return (Err (capacity "MSF directory exceeds one block map"))))
+  (let
+    [blocks (+ 4 (block-count (* 4 (+ 1 count payload-blocks))))]
+    (for [_i (iterator.range 0 payload-blocks)]
+      (set! blocks (+ (next-data-block blocks) 1)))
+    (if (> blocks max-blocks)
+      (Err (capacity "MSF image exceeds 4 GiB"))
+      (Ok blocks))))
+
 (define (pack [streams : (& streams (__tl_dyn-array Stream))]) : Packed
   (let
     [count (array-length streams)]
     [payload-blocks : i64 0]
-    (when (> count max-streams) (return (Err "MSF stream count exceeds limit")))
     (for [i (iterator.range 0 count)]
       (match (& (array-ref streams i))
         [(Absent) unit]
         [(Present raw)
-          (let
-            [size (array-length raw)]
-            (when
-              (> size (* block-bytes max-blocks))
-              (return (Err "MSF stream exceeds byte limit")))
-            (+= payload-blocks (block-count size))
-            (when
-              (> payload-blocks max-blocks)
-              (return (Err "MSF payload exceeds block limit"))))]))
+          (+= payload-blocks (block-count (array-length raw)))
+          (when (> payload-blocks max-blocks) (break))]))
     (let
+      [blocks (try (image-blocks count payload-blocks))]
       [dir-size (* 4 (+ 1 count payload-blocks))]
       [dir-blocks (block-count dir-size)]
-      ;; Block 3 holds the directory's block list. At these limits the
-      ;; directory itself fits before the next pair of reserved FPM blocks.
+      ;; Block 3 holds the directory's block list. Its at most 1024 blocks
+      ;; fit before the second interval's reserved FPM blocks.
       [dir-start (* 4 block-bytes)]
       [first-data (+ 4 dir-blocks)]
-      [blocks first-data]
-      (for [_i (iterator.range 0 payload-blocks)]
-        (set! blocks (+ (next-data-block blocks) 1)))
-      (when
-        (> blocks max-blocks)
-        (return (Err "MSF image exceeds block limit")))
-      (let
-        [out (__tl_make-array u8 (* blocks block-bytes))]
-        [page first-data]
-        [list-at (+ dir-start (* 4 (+ count 1)))]
-        (for [i (iterator.range 0 32)]
-          (set! (array-ref out i) (magic-byte i)))
-        (le.set-u32! (&mut out) 32 block-bytes)
-        (le.set-u32! (&mut out) 36 2)
-        (le.set-u32! (&mut out) 40 blocks)
-        (le.set-u32! (&mut out) 44 dir-size)
-        (le.set-u32! (&mut out) 52 3)
-        (for [i (iterator.range 0 dir-blocks)]
-          (le.set-u32! (&mut out) (+ (* 3 block-bytes) (* 4 i)) (+ 4 i)))
-        (le.set-u32! (&mut out) dir-start count)
-        (for [i (iterator.range 0 count)]
-          (let
-            [stream : (& streams Stream) (& (array-ref streams i))]
-            (le.set-u32!
-              (&mut out)
-              (+ dir-start (* 4 (+ i 1)))
-              (stream-size stream))
-            (match stream
-              [(Absent) unit]
-              [(Present raw)
-                (let
-                  [size (array-length raw)]
-                  (for [j (iterator.range 0 (block-count size))]
-                    (set! page (next-data-block page))
-                    (let
-                      [at (* j block-bytes)]
-                      [remaining (- size at)]
-                      (bytes.byte-buf-builder-copy-array-range-into
-                        (&mut out)
-                        (* page block-bytes)
-                        raw
-                        at
-                        (if (< remaining block-bytes)
-                          remaining
-                          block-bytes)))
-                    (le.set-u32! (&mut out) list-at page)
-                    (+= list-at 4)
-                    (+= page 1)))])))
-        ;; This profile fits in the first bitmap of each copy. Later FPM
-        ;; slots remain reserved. One means free, including beyond EOF.
+      [out (__tl_make-array u8 (* blocks block-bytes))]
+      [page first-data]
+      [list-at (+ dir-start (* 4 (+ count 1)))]
+      (for [i (iterator.range 0 32)]
+        (set! (array-ref out i) (magic-byte i)))
+      (le.set-u32! (&mut out) 32 block-bytes)
+      (le.set-u32! (&mut out) 36 2)
+      (le.set-u32! (&mut out) 40 blocks)
+      (le.set-u32! (&mut out) 44 dir-size)
+      (le.set-u32! (&mut out) 52 3)
+      (for [i (iterator.range 0 dir-blocks)]
+        (le.set-u32! (&mut out) (+ (* 3 block-bytes) (* 4 i)) (+ 4 i)))
+      (le.set-u32! (&mut out) dir-start count)
+      (for [i (iterator.range 0 count)]
+        (let
+          [stream : (& streams Stream) (& (array-ref streams i))]
+          (le.set-u32!
+            (&mut out)
+            (+ dir-start (* 4 (+ i 1)))
+            (stream-size stream))
+          (match stream
+            [(Absent) unit]
+            [(Present raw)
+              (let
+                [size (array-length raw)]
+                (for [j (iterator.range 0 (block-count size))]
+                  (set! page (next-data-block page))
+                  (let
+                    [at (* j block-bytes)]
+                    [remaining (- size at)]
+                    (bytes.byte-buf-builder-copy-array-range-into
+                      (&mut out)
+                      (* page block-bytes)
+                      raw
+                      at
+                      (if (< remaining block-bytes)
+                        remaining
+                        block-bytes)))
+                  (le.set-u32! (&mut out) list-at page)
+                  (+= list-at 4)
+                  (+= page 1)))])))
+      ;; Readers take the bitmap as the concatenation of the FPM blocks the
+      ;; image needs. Each needed block precedes the blocks it describes.
+      ;; Later reserved FPM blocks stay zero. One means free, including
+      ;; beyond EOF.
+      (for [k (iterator.range 0 (+ 1 (/ (- blocks 1) fpm-span)))]
         (for [i (iterator.range 0 block-bytes)]
           (let
-            [first (* i 8)]
+            [first (* k fpm-span)]
+            [bit (+ first (* i 8))]
             [mask
               (cond
-                [(<= blocks first) 255]
-                [(>= blocks (+ first 8)) 0]
-                [else (bit-and 255 (shl 255 (- blocks first)))])]
-            (set! (array-ref out (+ block-bytes i)) (cast mask : u8))
-            (set! (array-ref out (+ (* 2 block-bytes) i)) (cast mask : u8))))
-        (Ok out)))))
+                [(<= blocks bit) 255]
+                [(>= blocks (+ bit 8)) 0]
+                [else (bit-and 255 (shl 255 (- blocks bit)))])]
+            (set! (array-ref out (+ (fpm-byte 1 first) i)) (cast mask : u8))
+            (set! (array-ref out (+ (fpm-byte 2 first) i)) (cast mask : u8)))))
+      (Ok out))))
 
 (defstruct Entry
   (size i64)
@@ -186,7 +234,7 @@
           (or (= fpm 1) (= fpm 2))
           (>= dir-size 4)
           (= (% dir-size 4) 0)
-          (<= dir-size (* 4 (+ 1 max-streams max-blocks))))
+          (<= dir-size max-directory-bytes))
         (return (Err "invalid MSF superblock")))
       (let
         [used (__tl_make-array u8 blocks)]
@@ -243,7 +291,7 @@
               (return (Err "trailing MSF directory data")))
             (for [i (iterator.range 0 blocks)]
               (let
-                [bitmap (le.byte-le-at image (+ (* fpm block-bytes) (/ i 8)))]
+                [bitmap (le.byte-le-at image (fpm-byte fpm i))]
                 [free (!= (bit-and bitmap (shl 1 (% i 8))) 0)]
                 (unless
                   (= free (= (array-ref used i) (cast 0 : u8)))

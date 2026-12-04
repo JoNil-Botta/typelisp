@@ -89,7 +89,9 @@
         (__tl_make-array i64 out.files.len)
         (__tl_make-array i64 capacity)
         0)]
-    [work : i64 33554432]
+    ;; Probe work is linear for real inputs. The admitted-input ceiling bounds
+    ;; it when names collide adversarially.
+    [work input.max-bytes]
     (zeroes! (&mut names.strings) 1)
     (for [i (iterator.range 0 out.files.len)]
       (let
@@ -100,7 +102,11 @@
           (> key 0)
           (not (string.eq name (& (array-ref out.files.slots (- key 1))))))
           (-= work (+ 1 (string.string-length name)))
-          (when (< work 0) (return (Err "PDB name table work limit exceeded")))
+          (when
+            (< work 0)
+            (return
+              (Err
+                (msf.capacity "PDB name table work exceeds the input ceiling"))))
           (set! slot (% (+ slot 1) capacity))
           (set! key (array-ref names.buckets slot)))
         (if (> key 0)
@@ -363,27 +369,30 @@
 
 (define (push-sorted-contributions!
   [out : (&mut bytes.ByteBufBuilder)]
-  [records : (& bytes.ByteBufBuilder)]) : unit
+  [records : (& bytes.ByteBufBuilder)]
+  [image : (& (__tl_dyn-array u8))]) : unit
   (when (= records.len 0) (return unit))
   (let
     [order (positions.with-capacity (/ records.len 28))]
-    ;; Sort by section and offset using only scalars. Each contribution has
-    ;; at least one of the reader's at most 2^20 rows, leaving 20 index bits.
+    ;; PE section headers ascend by RVA, so sorting by RVA sorts by section
+    ;; and offset. A PE32+ RVA is a u32. The DBI header sizes this substream
+    ;; with an i32, so fewer than 2^31 records follow the RVA in 31 bits.
     (for [i (iterator.range 0 (/ records.len 28))]
       (let
         [at (* i 28)]
         [section (le.read-u16 (& records.slots) at)]
-        [offset (le.read-u32 (& records.slots) (+ at 4))]
-        (positions.push-ref!
-          (&mut order)
-          (bit-or (shl section 52) (shl offset 20) i))))
+        [rva
+          (+
+            (le.read-u32 image (+ layout.table (* 40 (- section 1)) 12))
+            (le.read-u32 (& records.slots) (+ at 4)))]
+        (positions.push-ref! (&mut order) (bit-or (shl rva 31) i))))
     (position_sort.sort! (&mut order))
     (le.push-u32! out 0xf12eba2d)
     (for [i (iterator.range 0 order.len)]
       (bytes.byte-buf-builder-append-array-range
         out
         (& records.slots)
-        (* 28 (bit-and (array-ref order.slots i) 0xfffff))
+        (* 28 (bit-and (array-ref order.slots i) 0x7fffffff))
         28))))
 
 (define (dbi-stream
@@ -430,7 +439,7 @@
       (& dbi.modules.slots)
       0
       dbi.modules.len)
-    (push-sorted-contributions! (&mut out) (& dbi.contributions))
+    (push-sorted-contributions! (&mut out) (& dbi.contributions) image)
     (le.push-u16! (&mut out) (+ sections 1))
     (le.push-u16! (&mut out) (+ sections 1))
     (for [i (iterator.range 0 sections)]
@@ -446,7 +455,13 @@
           (le.read-u32 image (+ header 8)))))
     (push-segment! (&mut out) (+ sections 1) 0x208 0xffffffff)
     (le.push-u16! (&mut out) modules)
-    (le.push-u16! (&mut out) names.count)
+    ;; Readers count files from the per-module u16 counts. This u16 total
+    ;; saturates, as in LLVM's writer.
+    (le.push-u16!
+      (&mut out)
+      (if (> names.count 0xffff)
+        0xffff
+        names.count))
     (for [i (iterator.range 0 modules)]
       (le.push-u16! (&mut out) i))
     (for [i (iterator.range 0 modules)]
@@ -645,12 +660,14 @@
                   [name (& sym.name)]
                   [size (cv.align4 (+ 15 (string.string-length name)))]
                   [record out.len]
+                  ;; CodeView caps a symbol record at 0xff00 bytes. The
+                  ;; stream itself is bounded when the MSF is packed.
                   (when
-                    (or
-                      (> size 0xff00)
-                      (>= items.len 65535)
-                      (> (+ out.len size) 4194304))
-                    (return (Err "PDB public symbol budget exceeded")))
+                    (> size 0xff00)
+                    (return
+                      (Err
+                        (msf.capacity
+                          "PDB public name exceeds a CodeView record"))))
                   (le.push-u16! (&mut out) (- size 2))
                   (le.push-u16! (&mut out) 0x110e)
                   (le.push-u32!
@@ -700,10 +717,8 @@
       (+= modules 1)
       (set! at (module-end debug at)))
     (when
-      (or
-        (> (+ modules first-module-stream) msf.max-streams)
-        (> debug.files.len 65535))
-      (return (Err "PDB projection exceeds stream count limits")))
+      (> (+ modules first-module-stream) msf.max-streams)
+      (return (Err (msf.capacity "PDB modules exceed u16 stream indices"))))
     (let
       [path-bytes : i64 0]
       (for [i (iterator.range 0 debug.files.len)]
@@ -712,6 +727,7 @@
           (+ 1 (string.string-length (& (array-ref debug.files.slots i))))))
       ;; Upper bounds for C13 rows with separate file blocks, DBI records,
       ;; checksum and file indices, module headers, and two copies of paths.
+      ;; Reject a projection that cannot fit the MSF before building it.
       (when
         (>
           (+
@@ -720,8 +736,8 @@
             (* 32 debug.files.len)
             (* 160 modules)
             (* 2 path-bytes))
-          (* 56 1024 1024))
-        (return (Err "PDB projection exceeds stream byte limit"))))
+          (* msf.max-blocks msf.block-bytes))
+        (return (Err (msf.capacity "PDB line streams exceed 4 GiB")))))
     (let
       [sections (le.read-u16 image (+ layout.pe 6))]
       [headers (__tl_make-array u8 (* 40 sections))]
@@ -747,6 +763,11 @@
           (set!
             (array-ref streams (+ first-module-stream i))
             (build-module! (&mut dbi) debug (& names) image i start end))
+          ;; ModInfo and the DBI file info count each module's files in u16.
+          (when
+            (> (array-ref dbi.file-counts i) 0xffff)
+            (return
+              (Err (msf.capacity "PDB module names more than 65535 files"))))
           (set! start end)))
       (try (build-publics! (&mut streams) g plan))
       (set! (array-ref streams globals-index) (msf.Stream.Absent))

@@ -414,7 +414,7 @@ cica_flags() {
       if $role=="bootstrap-converged" then
         (($producer.n|tonumber)+1) as $stage |
         ($stage==3 or $stage==4) and (($producer.ext//"")==$ext) and
-        $a==([$a[0],"compile","src/main.tl","-o","{root}/target/bootstrap-fixpoint/stage"+($stage|tostring)+".s","--target",$h+"-x86_64"] +
+        $a==([$a[0],"compile","{root}/src/main.tl","-o","{root}/target/bootstrap-fixpoint/stage"+($stage|tostring)+".s","--target",$h+"-x86_64"] +
           [$cfg[]|"--cfg",.] + ["--stdlib-root","{root}/src","--opt-level","2","--no-prebuilt-stdlib"])
       else
         (($producer.ext//"")==$ext) and ($a[3]|test("^\\{root\\}/target/build-invariance/batches/opt2-built/opt1/chunks/entries[.][0-9]+[.]txt$")) and
@@ -456,10 +456,12 @@ cica_bootstrap_assembly_proof() (
     _bap_mode=$2
     case "$1" in
         stage3) set -- stage2.s stage3.s ;;
-        stage4) set -- stage3.s stage4.s ;;
+        stage4)
+            set -- stage3.s stage4.s
+            if [ "$_bap_mode" = full ]; then set -- "$@" stage3-disk.s; fi
+            ;;
         *) cica_fail 'unexpected bootstrap assembly proof stage' ;;
     esac
-    if [ "$_bap_mode" = full ]; then set -- "$@" stage3-embedded.s; fi
     for _bap_name do
         cica_file "$CICA_ROOT" "target/bootstrap-fixpoint/$_bap_name" regular >/dev/null
     done
@@ -521,7 +523,8 @@ cica_publish() {
           [ "$(cat "$_dir/generated/target/build-stage0/tree-hash.txt")" = "$_tree" ] || cica_fail 'generated stamp changed'
         cica_jq -S --arg stage "$_stage" --argjson pair "$_pair" --arg out "$_tree" --arg seed "$(cica_sha "$_seed")" \
           --arg si "$(cica_identity "$_seed")" --arg parity "$_parity_mode" --slurpfile r "$_rec" --slurpfile disk "$_disk_rec" \
-          '.+{selected_stage:$stage,fixpoint_pair:$pair,output_identity:$out,seed:{sha256:$seed,identity:$si},compile_receipt:$r[0].compiled_output,input_producer_sha256:$r[0].producer_sha256,parity_mode:$parity,stage3_disk_record:$disk[0]}' \
+          '.+{selected_stage:$stage,fixpoint_pair:$pair,output_identity:$out,seed:{sha256:$seed,identity:$si},compile_receipt:$r[0].compiled_output,input_producer_sha256:$r[0].producer_sha256,parity_mode:$parity,stage3_disk_record:$disk[0],
+              route:{kind:"embedded-strict",cwd:"{root}/target/bootstrap-fixpoint",stdlib_roots:"{root}/src"}}' \
           "$CICA_SCRATCH/proof-base.json" > "$CICA_SCRATCH/proof.json"
     else
         _reference=$1 _producer=$2 _rec=$_draft/records/reference.json
@@ -817,10 +820,11 @@ cica_verify() {
               $p.fixpoint_pair==(if $p.selected_stage=="stage3" then ["stage2.s","stage3.s"] else ["stage3.s","stage4.s"] end) and
               ($p.fixpoint_pair|all(.[]; $p[.]|assembly_proof)) and
               $p.parity_mode==$parity and
-              (if $parity=="full" then
-                ($p["stage3-embedded.s"]|assembly_proof) and
-                $p["stage3.s"].sha256==$p["stage3-embedded.s"].sha256 and $p["stage3.s"].bytes==$p["stage3-embedded.s"].bytes
-               else $p|has("stage3-embedded.s")|not end) and
+              $p.route=={kind:"embedded-strict",cwd:"{root}/target/bootstrap-fixpoint",stdlib_roots:"{root}/src"} and
+              $p.invocation_record.argv[2]=="{root}/src/main.tl" and $disk.argv[2]=="{root}/src/main.tl" and
+              (if $parity=="full" and $p.selected_stage=="stage4" then
+                $p["stage3-disk.s"]==$p["stage3.s"]
+               else $p|has("stage3-disk.s")|not end) and
               ($disk.producer_sha256|test("^[0-9a-f]{64}$")) and $disk.producer_identity==$c[0].tree and
               $disk.producer_version==("typelisp "+$c[0].commit+" built unknown") and
               ($disk.variables_sha256|test("^[0-9a-f]{64}$")) and ($disk.wrapper|type=="array") and

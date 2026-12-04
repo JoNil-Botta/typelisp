@@ -3448,113 +3448,124 @@
           (exercise-windows-file-errors))
         unit))))
 
+;; The embedded stdlib strips declarations with an outer `cfg test`.
 (cfg
-  (all test windows)
-  (unsafe
-    (extern (io-test-set-handle-information
-      [handle : i64]
-      [mask : i32]
-      [flags : i32]) : i32 (:symbol "SetHandleInformation"))))
+  test
+  (cfg
+    windows
+    (unsafe
+      (extern (io-test-set-handle-information
+        [handle : i64]
+        [mask : i32]
+        [flags : i32]) : i32 (:symbol "SetHandleInformation")))))
 
 (cfg
-  (all test windows)
-  (unsafe
-    (define (exercise-windows-file-errors) : unit
-      (let
-        [handle : FileHandle
-          (io-handle-test-expect-open-ok
-            (io-handle-test-file-open (handle-read-file) OpenRead)
-            "open read-only fixture: ")]
-        [native : i64
-          (unsafe
-            (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) handle.id))]
-        [writer : FileHandle
-          (io-handle-test-expect-open-ok
-            (io-handle-test-file-open (handle-read-file) OpenWriteTruncate)
-            "open write-only fixture: ")]
-        [write-fd : i64
-          (unsafe
-            (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) writer.id))]
-        [buffer : (__tl_dyn-array u8) (__tl_make-array u8 1)]
-        [protect-from-close : i32 (cast 2 : i32)]
-        ;; Bypass the v1 mode checks to test Win32 failures with valid handles.
-        (set-error-code 2)
-        (test.assert-i64-eq
-          (unsafe
-            (platform-read write-fd (array-ptr buffer) 1))
-          -1
-          "ReadFile rejects write-only access")
-        (test.assert-i64-eq (last-error-code) 13 "ReadFile maps access denied")
-        (set-error-code 2)
-        (test.assert-i64-eq
-          (unsafe
-            (platform-write native (array-const-ptr buffer) 1))
-          -1
-          "WriteFile rejects read-only access")
-        (test.assert-i64-eq (last-error-code) 13 "WriteFile maps access denied")
-        (set-error-code 2)
-        (test.assert-i64-eq
-          (unsafe
-            (platform-flush native))
-          -1
-          "FlushFileBuffers rejects read-only access")
-        (test.assert-i64-eq
-          (last-error-code)
-          5
-          "FlushFileBuffers reports access denied")
-        (io-handle-test-assert-ok-unit
-          (file-close writer)
-          "close write-only fixture: ")
-        ;; Protect a real HANDLE so the test can close it after checking retirement.
-        (test.assert-i32-eq
-          (unsafe
-            (io-test-set-handle-information
-              native
-              protect-from-close
-              protect-from-close))
-          (cast 1 : i32)
-          "protect test handle from close")
-        (set-error-code 2)
+  test
+  (cfg
+    windows
+    (unsafe
+      (define (exercise-windows-file-errors) : unit
         (let
-          [failed-close : ResultIoUnit (file-close handle)]
-          [second-close : ResultIoUnit (file-close handle)]
+          [handle : FileHandle
+            (io-handle-test-expect-open-ok
+              (io-handle-test-file-open (handle-read-file) OpenRead)
+              "open read-only fixture: ")]
+          [native : i64
+            (unsafe
+              (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) handle.id))]
+          [writer : FileHandle
+            (io-handle-test-expect-open-ok
+              (io-handle-test-file-open (handle-read-file) OpenWriteTruncate)
+              "open write-only fixture: ")]
+          [write-fd : i64
+            (unsafe
+              (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) writer.id))]
+          [buffer : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+          [protect-from-close : i32 (cast 2 : i32)]
+          ;; Bypass the v1 mode checks to test Win32 failures with valid handles.
+          (set-error-code 2)
+          (test.assert-i64-eq
+            (unsafe
+              (platform-read write-fd (array-ptr buffer) 1))
+            -1
+            "ReadFile rejects write-only access")
+          (test.assert-i64-eq
+            (last-error-code)
+            13
+            "ReadFile maps access denied")
+          (set-error-code 2)
+          (test.assert-i64-eq
+            (unsafe
+              (platform-write native (array-const-ptr buffer) 1))
+            -1
+            "WriteFile rejects read-only access")
+          (test.assert-i64-eq
+            (last-error-code)
+            13
+            "WriteFile maps access denied")
+          (set-error-code 2)
+          (test.assert-i64-eq
+            (unsafe
+              (platform-flush native))
+            -1
+            "FlushFileBuffers rejects read-only access")
+          (test.assert-i64-eq
+            (last-error-code)
+            5
+            "FlushFileBuffers reports access denied")
+          (io-handle-test-assert-ok-unit
+            (file-close writer)
+            "close write-only fixture: ")
+          ;; Protect a real HANDLE so the test can close it after checking retirement.
           (test.assert-i32-eq
             (unsafe
               (io-test-set-handle-information
                 native
                 protect-from-close
-                (cast 0 : i32)))
+                protect-from-close))
             (cast 1 : i32)
-            "remove close protection from test handle")
-          (test.assert-i64-eq
-            (unsafe
-              (platform-close native))
-            0
-            "close test handle")
-          (match failed-close
-            [(ErrIoUnit (IoSystemCode code _))
-              (test.assert-i64-eq
-                code
-                6
-                "protected CloseHandle reports invalid host handle")]
-            [(ErrIoUnit error) (panic (error-message error))]
-            [(OkIoUnit) (panic "protected CloseHandle reported success")])
-          (io-handle-test-assert-close-unsupported
-            second-close
-            "failed close retired the slot")
-          (test.assert-i64-eq
-            (unsafe
-              (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) handle.id))
-            0
-            "retired slot dropped the native handle"))
-        (let
-          [reopened : FileHandle
-            (io-handle-test-expect-open-ok
-              (io-handle-test-file-open (handle-read-file) OpenRead)
-              "reopen after failed close: ")]
-          (io-handle-test-assert-ok-unit
-            (file-close reopened)
-            "close reopened file: "))))))
+            "protect test handle from close")
+          (set-error-code 2)
+          (let
+            [failed-close : ResultIoUnit (file-close handle)]
+            [second-close : ResultIoUnit (file-close handle)]
+            (test.assert-i32-eq
+              (unsafe
+                (io-test-set-handle-information
+                  native
+                  protect-from-close
+                  (cast 0 : i32)))
+              (cast 1 : i32)
+              "remove close protection from test handle")
+            (test.assert-i64-eq
+              (unsafe
+                (platform-close native))
+              0
+              "close test handle")
+            (match failed-close
+              [(ErrIoUnit (IoSystemCode code _))
+                (test.assert-i64-eq
+                  code
+                  6
+                  "protected CloseHandle reports invalid host handle")]
+              [(ErrIoUnit error) (panic (error-message error))]
+              [(OkIoUnit) (panic "protected CloseHandle reported success")])
+            (io-handle-test-assert-close-unsupported
+              second-close
+              "failed close retired the slot")
+            (test.assert-i64-eq
+              (unsafe
+                (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) handle.id))
+              0
+              "retired slot dropped the native handle"))
+          (let
+            [reopened : FileHandle
+              (io-handle-test-expect-open-ok
+                (io-handle-test-file-open (handle-read-file) OpenRead)
+                "reopen after failed close: ")]
+            (io-handle-test-assert-ok-unit
+              (file-close reopened)
+              "close reopened file: ")))))))
 
 (cfg
   test

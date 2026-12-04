@@ -155,8 +155,12 @@ so this section only maps the modules by area. Import a module with
   `crypto_aes128_gcm`, `crypto_ghash_core`, `crypto_hkdf_sha256`,
   `crypto_hmac_sha256`, `crypto_bcrypt_pbkdf`,
   `x509_time`, `x509` (owned certificate models,
-  exact signed bytes and parsed extensions; no trust/signature decisions).
-  See [certificate parsing](../docs/x509.md) for limits and the supported profile.
+  exact signed bytes and parsed extensions; no trust/signature decisions),
+  `x509_trust` (bounded, deduplicated trust-anchor sets from explicit DER/PEM
+  roots or paths, with store usage restrictions) and `x509_trust_linux` (fixed
+  system bundle discovery; the Windows system store is a follow-up).
+  See [certificate parsing](../docs/x509.md) for limits, the supported profile
+  and trust-anchor sources.
 
 `x509.service-reference` classifies independently supplied strict IPv4/IPv6
 text before DNS and returns `ServiceReference.Ip` or `Dns` over an owned,

@@ -1455,11 +1455,19 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "GetFileInformationByHandleEx"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "GetFileSizeEx"
       },
       {
         "dll": "kernel32.dll",
         "symbol": "GetFileType"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "GetFinalPathNameByHandleW"
       },
       {
         "dll": "kernel32.dll",
@@ -1511,6 +1519,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "GetVolumeInformationByHandleW"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "HeapAlloc"
       },
       {
@@ -1556,6 +1568,10 @@ native-link-v1 {
       {
         "dll": "ntdll.dll",
         "symbol": "NtMapViewOfSection"
+      },
+      {
+        "dll": "ntdll.dll",
+        "symbol": "NtSetInformationFile"
       },
       {
         "dll": "kernel32.dll",

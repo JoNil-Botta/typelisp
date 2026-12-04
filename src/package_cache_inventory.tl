@@ -246,7 +246,7 @@
       (if (> remaining 65536)
         65536
         (+ remaining 1)))
-      [(ErrIoRead _) -1]
+      [(ErrIoRead _) -2]
       [(OkIoRead chunk)
         (let
           [length : i64 (bytes.length (& chunk.bytes))]
@@ -257,11 +257,16 @@
               length]
             [else -1]))])))
 
+(defenum BlobVerification
+  (BlobMatches)
+  (BlobMismatch)
+  (BlobUnavailable))
+
 (define (package-blob-hash-matches?
   [file : io.FileHandle]
   [use-sha1 : bool]
   [entry : (& inv.GitInventoryEntry)])
-  (:cold) : bool
+  (:cold) : BlobVerification
   (let
     [state : PackageBlobHash (PackageBlobHash (sha1.new) (sha256.new) use-sha1)]
     [size : String (string.int->string entry.blob-length)]
@@ -272,45 +277,81 @@
       (and
         (package-blob-update! (&mut state) (bytes.str-as-bytes (& prefix)))
         (package-blob-update! (&mut state) (bytes.as-bytes (& end))))
-      (return false))
+      (return BlobUnavailable))
     (while true
       (let
         [read : i64 (package-blob-read! file (&mut state) remaining)]
         (when
           (<= read 0)
           (return
-            (and
-              (= read 0)
-              (= remaining 0)
-              (package-blob-finished? (&mut state) (& entry.object-id)))))
+            (cond
+              [(= read -2) BlobUnavailable]
+              [(and
+                  (= read 0)
+                  (= remaining 0)
+                  (package-blob-finished? (&mut state) (& entry.object-id)))
+                BlobMatches]
+              [else BlobMismatch])))
         (-= remaining read)))
-    false))
+    BlobUnavailable))
 
-(define (package-inventory-blob-matches?
+(define (package-inventory-check-blob
   [format : (& git.GitObjectFormat)]
   [path : (& str)]
   [entry : (& inv.GitInventoryEntry)])
-  (:cold) : bool
+  (:cold) : BlobVerification
   (let
     [executable : bool (= (inv.git-inventory-kind-tag (& entry.kind)) 3)]
-    (and
-      (fs.regular-file-matches? path entry.blob-length executable)
-      (match (io.file-open path (OpenRead))
-        [(ErrIoFile _) false]
-        [(OkIoFile file)
-          (let
-            [matches : bool
-              (package-blob-hash-matches?
-                file
-                (= (inv.git-inventory-format-tag format) 1)
-                entry)]
-            (match (io.file-close file)
-              [(OkIoUnit) matches]
-              [_ false]))]))))
+    (match (fs.try-regular-file-matches? path entry.blob-length executable)
+      [(ErrIoBool _) BlobUnavailable]
+      [(OkIoBool matches)
+        (if (not matches)
+          BlobMismatch
+          (match (io.file-open path (OpenRead))
+            [(ErrIoFile _) BlobUnavailable]
+            [(OkIoFile file)
+              (let
+                [result : BlobVerification
+                  (package-blob-hash-matches?
+                    file
+                    (= (inv.git-inventory-format-tag format) 1)
+                    entry)]
+                (match (io.file-close file)
+                  [(OkIoUnit) result]
+                  [(ErrIoUnit _) BlobUnavailable]))]))])))
+
+(defstruct VerificationError
+  (reason String)
+  (unavailable bool))
 
 (defenum ResultPackageInventoryWalk
   (Ok i64)
-  (Err String))
+  (Err VerificationError))
+
+(define (invalid [reason : String]) : VerificationError
+  (VerificationError reason false))
+
+(define (unavailable [reason : String]) : VerificationError
+  (VerificationError reason true))
+
+(define (package-inventory-check-directory [path : (& str)] [display : (& str)]) : ResultPackageInventoryWalk
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind kind)
+      (if (fs.file-kind-directory? kind)
+        (Ok 0)
+        (Err
+          (invalid
+            (package-inventory-mismatch "invalid checkout directory" display))))]
+    [(ErrFsFileKind (IoNotFound _))
+      (Err
+        (invalid
+          (package-inventory-mismatch "invalid checkout directory" display)))]
+    [(ErrFsFileKind _)
+      (Err
+        (unavailable
+          (package-inventory-mismatch
+            "cannot inspect checkout directory"
+            display)))]))
 
 (define (package-inventory-directory-kind [path : (& str)] [root : bool])
   (:cold) : String
@@ -338,18 +379,24 @@
   (let
     [root : bool (= depth 0)]
     [display : String (package-inventory-directory-kind relative root)]
-    (unless
-      (and (<= depth 256) (package-inventory-directory? dir))
+    (when
+      (> depth fs.owned-tree-max-depth)
       (return
         (Err
-          (package-inventory-mismatch "invalid checkout directory" (& display)))))
+          (invalid
+            (package-inventory-mismatch
+              "invalid checkout directory"
+              (& display))))))
     (let
+      [_ (try (package-inventory-check-directory dir (& display)))]
       [listing : fs.FsStringVector
         (match (fs.try-read-dir dir)
           [(OkIoStringVector items) items]
           [_
             (return
-              (Err (package-inventory-mismatch "cannot list" (& display))))])]
+              (Err
+                (unavailable
+                  (package-inventory-mismatch "cannot list" (& display)))))])]
       [actual : name_map.Map
         (name_map.with-capacity (names.len (& listing.items)))]
       [actual-count : i64 0]
@@ -396,9 +443,10 @@
                 (< (string.index-of-byte name 0 (cast 58 : u8)) 0))
               (return
                 (Err
-                  (package-inventory-mismatch
-                    "missing or unsupported path"
-                    (& entry.path)))))
+                  (invalid
+                    (package-inventory-mismatch
+                      "missing or unsupported path"
+                      (& entry.path))))))
             (when target (set! tracked-target true))
             (+= cursor 1)
             (+= expected-count 1)
@@ -417,14 +465,25 @@
                         (+ depth 1)
                         (or derived target)))]
                   (set! cursor next))
-                (unless
-                  (package-inventory-blob-matches?
-                    (& inventory.format)
-                    (& path)
-                    entry)
-                  (return
-                    (Err
-                      (package-inventory-mismatch "changed file" (& entry.path)))))))
+                (match (package-inventory-check-blob
+                  (& inventory.format)
+                  (& path)
+                  entry)
+                  [(BlobMatches) unit]
+                  [(BlobMismatch)
+                    (return
+                      (Err
+                        (invalid
+                          (package-inventory-mismatch
+                            "changed file"
+                            (& entry.path)))))]
+                  [(BlobUnavailable)
+                    (return
+                      (Err
+                        (unavailable
+                          (package-inventory-mismatch
+                            "cannot read file"
+                            (& entry.path)))))])))
             (buffer.byte-buf-builder-append-string
               (&mut raw)
               (package-inventory-mode (& entry.kind)))
@@ -439,16 +498,25 @@
         (and
           root
           (not tracked-target)
-          (name_map.contains-borrowed? (& actual) "target")
-          (package-inventory-directory? (& (fs.path-join dir "target"))))
-        (-= actual-count 1))
+          (name_map.contains-borrowed? (& actual) "target"))
+        (match (fs.try-file-kind-no-follow (& (fs.path-join dir "target")))
+          [(OkFsFileKind kind)
+            (when (fs.file-kind-directory? kind) (-= actual-count 1))]
+          [(ErrFsFileKind _)
+            (return
+              (Err
+                (unavailable
+                  (package-inventory-mismatch
+                    "cannot inspect checkout directory"
+                    "target"))))]))
       (unless
         (or derived (= actual-count expected-count))
         (return
           (Err
-            (package-inventory-mismatch
-              "unexpected checkout entries"
-              (& display)))))
+            (invalid
+              (package-inventory-mismatch
+                "unexpected checkout entries"
+                (& display))))))
       (let
         [body : String (buffer.byte-buf-builder-finish-string (& raw))]
         (match (package-inventory-object-id
@@ -459,8 +527,11 @@
             (if (string.eq (& id.binary) tree)
               (Ok cursor)
               (Err
-                (package-inventory-mismatch "Git tree ID mismatch" (& display))))]
-          [(Err message) (Err message)])))))
+                (invalid
+                  (package-inventory-mismatch
+                    "Git tree ID mismatch"
+                    (& display)))))]
+          [(Err message) (Err (invalid message))])))))
 
 (define (package-inventory-verify
   [root : (& str)]
@@ -472,13 +543,13 @@
     [decoded
       (match (package-inventory-verified-commit commit raw)
         [(Ok value) value]
-        [(Err message) (return (Err message))])]
+        [(Err message) (return (Err (invalid message)))])]
     [id
       (match (git.git-object-id-from-hex
         (package-inventory-commit-format commit)
         commit)
         [(Ok value) value]
-        [(Err message) (return (Err message))])]
+        [(Err message) (return (Err (invalid message)))])]
     (unless
       (and
         (=
@@ -487,7 +558,9 @@
         (string.eq (& inventory.commit) (& id.binary))
         (string.eq (& inventory.tree) (& decoded.tree.binary)))
       (return
-        (Err "checkout inventory does not match the locked commit and tree")))
+        (Err
+          (invalid
+            "checkout inventory does not match the locked commit and tree"))))
     (let
       [count
         (try
@@ -501,7 +574,7 @@
             false))]
       (if (= count (array-length inventory.entries))
         (Ok count)
-        (Err "checkout inventory: unconsumed records")))))
+        (Err (invalid "checkout inventory: unconsumed records"))))))
 
 (define (package-inventory-size-from-listing [text : (& text str)])
   (:cold) : i64

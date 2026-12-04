@@ -83458,6 +83458,429 @@
               true)
             (Result func context))]))))
 
+;; --- versioning-guard bound merging (bce_guard_min) --------------------------
+;;
+;; A versioning guard states one conjunct per derived check. A loop that reads
+;; two arrays up to the same end -- a CSR row loop reading `val[k]` and
+;; `col[k]` for `k < end` -- gets one conjunct per array:
+;;
+;;     end <= len(val)  AND  end <= len(col)
+;;
+;; When the guard sits inside an outer loop in which every one of those bounds
+;; is invariant, conjuncts comparing the SAME value with the SAME signed i64
+;; operator against different bounds merge into one:
+;;
+;;     X <= A  AND  X <= B   <=>   X <= min(A, B)
+;;
+;; which holds exactly for signed compares (`<` likewise; `>=` and `>` take the
+;; max). The min is computed once per entry to the outer loop, at the end of
+;; its preheader, as `c = lt A, B; m = select c, A, B` (one compare and one
+;; cmov), and the guard, which runs once per outer iteration, compares once
+;; where it compared twice. The merged guard takes the same edge as the
+;; original for every input, so the slow original loop, which keeps all its
+;; bounds checks and their abort labels, runs on exactly the inputs it ran on
+;; before and aborts the same way.
+;;
+;; PLACEMENT. A and B are guard operands, so their definitions dominate the
+;; guard. Neither is defined inside the outer loop L, so each dominates L's
+;; header and therefore the end of L's unique preheader (or is defined in that
+;; preheader, which the min follows). With no enclosing loop the guard runs
+;; once per entry and the merge would only add the select, so it is not made.
+;; The retired conjunct becomes `mov true`, which the And chain's folding drops.
+;;
+;; ORDER. This runs after both versioners, so the guard-fact fold
+;; (opt-bce-fold-collect) has already read the separate conjuncts the guard was
+;; built from; the readers after it that match guard compares by operand
+;; (bounds_dom) already see through a scalar min `select`.
+(define (opt-bce-guard-min-leaf-cap) : i64
+  16)
+
+;; The guard's And-tree leaves inside `instrs`: signed i64 order compares read
+;; only by the tree. Instruction indexes go into `out`.
+(define (opt-bce-guard-min-leaves!
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [uses : (& uses (__tl_dyn-array i64))]
+  [value : (& value ir.CompilerIrValue)]
+  [fuel : i64]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [count : (&mut i64)]) : unit
+  (when
+    (> fuel 0)
+    (match value
+      [(Var var)
+        (let
+          [index : i64 (opt-bce-mb-def-index instrs var)]
+          (when
+            (and (>= index 0) (= (opt-bool-branch-use-count uses var) 1))
+            (match (ir.compiler-ir-instr-seq-borrow instrs index)
+              [(BinOp _ op lhs rhs ty)
+                (match (& op)
+                  [(And)
+                    (opt-bce-guard-min-leaves!
+                      instrs
+                      uses
+                      (& lhs)
+                      (- fuel 1)
+                      out
+                      count)
+                    (opt-bce-guard-min-leaves!
+                      instrs
+                      uses
+                      (& rhs)
+                      (- fuel 1)
+                      out
+                      count)]
+                  [(or (Lt) (Le) (Gt) (Ge))
+                    (when
+                      (and
+                        (opt-i64-type? (& ty))
+                        (< (deref count) (array-length out)))
+                      (set! (array-ref out (deref count)) index)
+                      (set! (deref count) (+ (deref count) 1)))]
+                  [_ unit])]
+              [_ unit])))]
+      [_ unit])))
+
+;; The block label defining each var, -1 for a var no instruction defines (a
+;; parameter).
+(define (opt-bce-guard-min-def-labels
+  [frame : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : (__tl_dyn-array i64)
+  (let
+    [labels : (__tl_dyn-array i64) (__tl_make-array i64 (+ frame 1))]
+    (for [var (iterator.range 0 (array-length labels))]
+      (set! (array-ref labels var) -1))
+    (match blocks
+      [(Array seq)
+        (for [index (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq index)
+            [(Block label instrs)
+              (for [at (iterator.range 0 instrs.len)]
+                (let
+                  [dst : i64
+                    (ir.compiler-ir-instr-dst-or
+                      (ir.compiler-ir-instr-seq-borrow instrs at)
+                      -1)]
+                  (when
+                    (and (>= dst 0) (< dst (array-length labels)))
+                    (set! (array-ref labels dst) label))))]))])
+    labels))
+
+;; The innermost natural loop holding `label` that has a preheader, or -1.
+(define (opt-bce-guard-min-loop
+  [loops : (& loops (Slice OptNaturalLoop))]
+  [label : i64]) : i64
+  (let
+    [best : i64 -1]
+    [best-size : i64 0]
+    (for [at (iterator.range 0 (array-length loops))]
+      (let
+        [loop (& (array-ref loops at))]
+        [body : OptLabelSet (opt-natural-loop-body loop)]
+        [size : i64 (opt-label-count body)]
+        (when
+          (and
+            (or
+              (= label (opt-natural-loop-header loop))
+              (opt-label-contains body label))
+            (match (opt-natural-loop-preheader loop)
+              [(Some _) true]
+              [(No) false])
+            (or (< best 0) (< size best-size)))
+          (set! best at)
+          (set! best-size size))))
+    best))
+
+;; A literal, or a var defined outside `loop` (or by no instruction).
+(define (opt-bce-guard-min-invariant?
+  [def-labels : (& def-labels (__tl_dyn-array i64))]
+  [loop : (& loop OptNaturalLoop)]
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (match value
+    [(I64 _) true]
+    [(Var var)
+      (and
+        (>= var 0)
+        (< var (array-length def-labels))
+        (let
+          [def : i64 (array-ref def-labels var)]
+          (or
+            (< def 0)
+            (not
+              (or
+                (= def (opt-natural-loop-header loop))
+                (opt-label-contains (opt-natural-loop-body loop) def))))))]
+    [_ false]))
+
+;; `min` for Lt/Le and `max` for Gt/Ge: the bound that decides both conjuncts.
+(define (opt-bce-guard-min-keeps-lower? [op : (& op ir.CompilerIrBinOp)]) : bool
+  (match op
+    [(or (Lt) (Le)) true]
+    [_ false]))
+
+(define (opt-bce-guard-min-block-id
+  [seq : (& seq ir.CompilerIrBlockSeq)]
+  [label : i64]) : i64
+  (for [id (iterator.range 0 seq.len)]
+    (match (ir.compiler-ir-block-seq-borrow seq id)
+      [(Block current _) (when (= current label) (return id))]))
+  -1)
+
+;; Merge the conjuncts of the guard ending block `id`; true when it changed.
+(define (opt-bce-guard-min-block!
+  [seq : (&mut ir.CompilerIrBlockSeq)]
+  [loops : (& loops (Slice OptNaturalLoop))]
+  [uses : (& uses (__tl_dyn-array i64))]
+  [def-labels : (& def-labels (__tl_dyn-array i64))]
+  [frame : (&mut i64)]
+  [id : i64]) : bool
+  (match (ir.compiler-ir-block-seq-ref seq id)
+    [(Block label instrs)
+      (when (< instrs.len 3) (return false))
+      (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 2))
+        [(BinOp _ (And) _ _ _) unit]
+        [_ (return false)])
+      (let
+        [leaves : (__tl_dyn-array i64)
+          (__tl_make-array i64 (opt-bce-guard-min-leaf-cap))]
+        [count : i64 0]
+        (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
+          [(Branch cond _ _)
+            (opt-bce-guard-min-leaves!
+              (& instrs)
+              uses
+              (& cond)
+              (opt-bce-fold-conjunct-fuel)
+              (&mut leaves)
+              (&mut count))]
+          [_ (return false)])
+        (when (< count 2) (return false))
+        (let
+          [loop-at : i64 (opt-bce-guard-min-loop loops label)]
+          (when (< loop-at 0) (return false))
+          (let
+            [loop (& (array-ref loops loop-at))]
+            [pre-id : i64
+              (match (opt-natural-loop-preheader loop)
+                [(Some pre) (opt-bce-guard-min-block-id seq pre)]
+                [(No) -1])]
+            (when (or (< pre-id 0) (= pre-id id)) (return false))
+            (let
+              ;; repl-at[i]: -1 keeps instruction i, else its replacement's
+              ;; index in `repl`.
+              [repl-at : (__tl_dyn-array i64) (__tl_make-array i64 instrs.len)]
+              [repl : ir.CompilerIrInstrBuilder
+                (ir.compiler-ir-instr-builder-with-capacity count)]
+              [moved : ir.CompilerIrInstrBuilder
+                (ir.compiler-ir-instr-builder-with-capacity (* 2 count))]
+              (for [at (iterator.range 0 instrs.len)]
+                (set! (array-ref repl-at at) -1))
+              (for [i (iterator.range 0 count)]
+                (let
+                  [ii : i64 (array-ref leaves i)]
+                  (when
+                    (>= ii 0)
+                    (match (ir.compiler-ir-instr-seq-ref instrs ii)
+                      [(BinOp dst op lhs rhs ty)
+                        (when
+                          (opt-bce-guard-min-invariant? def-labels loop (& rhs))
+                          (let
+                            [cur : ir.CompilerIrValue
+                              (ir.compiler-ir-clone-value (& rhs))]
+                            [lower? : bool
+                              (opt-bce-guard-min-keeps-lower? (& op))]
+                            [merged? : bool false]
+                            (for [j (iterator.range (+ i 1) count)]
+                              (let
+                                [jj : i64 (array-ref leaves j)]
+                                (when
+                                  (>= jj 0)
+                                  (match (ir.compiler-ir-instr-seq-ref
+                                    instrs
+                                    jj)
+                                    [(BinOp jdst jop jlhs jrhs _)
+                                      (when
+                                        (and
+                                          (opt-binop-eq (& op) (& jop))
+                                          (opt-value-eq (& lhs) (& jlhs))
+                                          (opt-bce-guard-min-invariant?
+                                            def-labels
+                                            loop
+                                            (& jrhs)))
+                                        (match cur
+                                          [(I64 a)
+                                            (match jrhs
+                                              [(I64 b)
+                                                (set!
+                                                  cur
+                                                  (I64
+                                                    (if (= lower? (< a b))
+                                                      a
+                                                      b)))]
+                                              [_ unit])]
+                                          [_ unit])
+                                        (unless
+                                          (or
+                                            (opt-value-eq (& cur) (& jrhs))
+                                            (match cur
+                                              [(I64 _)
+                                                (match jrhs
+                                                  [(I64 _) true]
+                                                  [_ false])]
+                                              [_ false]))
+                                          (let
+                                            [c : i64 (deref frame)]
+                                            [m : i64 (+ c 1)]
+                                            (set! (deref frame) (+ c 2))
+                                            (ir.compiler-ir-instr-builder-push!
+                                              (&mut moved)
+                                              (BinOp
+                                                c
+                                                (if lower?
+                                                  (Lt)
+                                                  (Gt))
+                                                (ir.compiler-ir-clone-value
+                                                  (& cur))
+                                                (ir.compiler-ir-clone-value
+                                                  (& jrhs))
+                                                (I64)))
+                                            (ir.compiler-ir-instr-builder-push!
+                                              (&mut moved)
+                                              (ir.ir-instr-select
+                                                m
+                                                (Var c)
+                                                (ir.compiler-ir-clone-value
+                                                  (& cur))
+                                                (ir.compiler-ir-clone-value
+                                                  (& jrhs))
+                                                0
+                                                (I64)))
+                                            (set! cur (Var m))))
+                                        (set! (array-ref leaves j) -1)
+                                        (set! (array-ref repl-at jj) repl.len)
+                                        (ir.compiler-ir-instr-builder-push!
+                                          (&mut repl)
+                                          (Mov jdst (Bool true) (Bool)))
+                                        (set! merged? true))]
+                                    [_ unit]))))
+                            (when
+                              merged?
+                              (set! (array-ref repl-at ii) repl.len)
+                              (ir.compiler-ir-instr-builder-push!
+                                (&mut repl)
+                                (BinOp dst op lhs cur ty)))))]
+                      [_ unit]))))
+              (when (= repl.len 0) (return false))
+              (let
+                [repl-seq : ir.CompilerIrInstrSeq
+                  (ir.compiler-ir-instr-builder-to-seq repl)]
+                [builder : ir.CompilerIrInstrBuilder
+                  (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
+                (for [at (iterator.range 0 instrs.len)]
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut builder)
+                    (if (< (array-ref repl-at at) 0)
+                      (ir.compiler-ir-instr-seq-ref instrs at)
+                      (ir.compiler-ir-instr-seq-ref
+                        (& repl-seq)
+                        (array-ref repl-at at)))))
+                (set!
+                  (array-ref seq.slots id)
+                  (Block label (ir.compiler-ir-instr-builder-to-seq builder)))
+                (match (ir.compiler-ir-block-seq-ref seq pre-id)
+                  [(Block pre-label pre-instrs)
+                    (set!
+                      (array-ref seq.slots pre-id)
+                      (Block
+                        pre-label
+                        (opt-bce-splice-instrs
+                          (& pre-instrs)
+                          (& (ir.compiler-ir-instr-builder-to-seq moved))
+                          (ir.compiler-ir-label-none))))])
+                true)))))]))
+
+;; Could any block hold a guard to merge? Its instruction ahead of the
+;; terminator must be the And-chain root.
+(define (opt-bce-guard-min-any-candidate?
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (match blocks
+    [(Array seq)
+      (for [index (iterator.range 0 seq.len)]
+        (match (ir.compiler-ir-block-seq-borrow seq index)
+          [(Block _ instrs)
+            (when
+              (>= instrs.len 3)
+              (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 2))
+                [(BinOp _ (And) _ _ _) (return true)]
+                [_ unit]))]))
+      false]))
+
+(define (opt-bce-guard-min-blocks
+  [frame : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [loops : (& loops (Slice OptNaturalLoop))]) : OptBlockRewriteResult
+  (match (opt-bool-branch-clone-blocks blocks)
+    [(Array seq)
+      (let
+        [uses : (__tl_dyn-array i64)
+          (opt-collect-blocks-uses-array frame blocks)]
+        [def-labels : (__tl_dyn-array i64)
+          (opt-bce-guard-min-def-labels frame blocks)]
+        [changed : bool false]
+        [next-frame : i64 frame]
+        (for [id (iterator.range 0 seq.len)]
+          (when
+            (opt-bce-guard-min-block!
+              (&mut seq)
+              loops
+              (& uses)
+              (& def-labels)
+              (&mut next-frame)
+              id)
+            (set! changed true)))
+        (Result (Array seq) next-frame changed))]))
+
+(define (opt-bce-guard-min-function-result
+  [context : OptCfgContext]
+  [func : ir.CompilerIrFunction]) : OptFunctionCtxResult
+  (match (& func)
+    [(Function _ _ _ frame blocks _ _)
+      (if (not (opt-bce-guard-min-any-candidate? (& blocks)))
+        (Result func context)
+        (let
+          [natural-loops
+            (opt-cfg-natural-loops-with-context
+              (& (opt-function-blocks (& func)))
+              context)]
+          (match (opt-bce-guard-min-blocks
+            frame
+            (& blocks)
+            (opt_natural_loop_vec.view natural-loops))
+            [(Result next-blocks next-frame changed)
+              (if (not changed)
+                (Result func context)
+                (let
+                  [next-context : OptCfgContext
+                    (opt-cfg-context-build
+                      (compiler-opt-global-shared-view next-blocks))]
+                  [next : ir.CompilerIrFunction
+                    (opt-function-with-frame-blocks
+                      (& func)
+                      next-frame
+                      next-blocks)]
+                  (match (opt-verify-post
+                    "bce_guard_min"
+                    (opt-verify-function-with-context (& next) next-context))
+                    [(Ok) (Result next next-context)]
+                    [(Err _) (Result func context)])))])))]))
+
+;; Test entry: the merge alone over `func`, with a freshly built context.
+(define (opt-bce-guard-min-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (match (opt-bce-guard-min-function-result
+    (opt-cfg-context-build (opt-function-blocks (& func)))
+    func)
+    [(Result next _) next]))
+
 (define (opt-bce-version-function-verified-with-context-result
   [type-segment-bases : i64]
   [direct-call-clean : (& opt_i64_i64_map.Map)]
@@ -83485,11 +83908,13 @@
         (ir.compiler-ir-label-none)
         false)
         [(Result versioned versioned-context)
-          (opt-bce-hoist-function-budget-result
+          (match (opt-bce-hoist-function-budget-result
             versioned-context
             versioned
             (opt-loop-apply-budget)
-            (Nil))]))
+            (Nil))
+            [(Result hoisted hoisted-context)
+              (opt-bce-guard-min-function-result hoisted-context hoisted)])]))
     (Result func context)))
 
 (define (opt-bce-version-function-with-context-result

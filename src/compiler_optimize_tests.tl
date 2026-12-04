@@ -90380,3 +90380,172 @@ inl.entry.0.cont:
     (opt-bg-exit-count-abort-test)
     2
     "abort block is not a loop exit; panic block is"))
+
+;; --- versioning-guard bound merging (bce_guard_min) --------------------------
+(define (opt-gm-function [name : String] [text : String]) : ir.CompilerIrFunction
+  (Function
+    (opt-test-symbol name)
+    (irt.params "a=%0:i64, b=%1:i64, n=%2:i64")
+    (I64)
+    32
+    (irt.blocks text)
+    Ordinary
+    false))
+
+;; A two-level nest: the outer loop `outer` runs `n` times and its body holds a
+;; versioning guard comparing `end = i + 4` against two bounds. `bounds` is
+;; spliced into the outer header to define the second bound inside the loop,
+;; `op2` is the second conjunct's operator and `ty2` its operand type.
+(define (opt-gm-nest-text
+  [bound2 : String]
+  [inside : String]
+  [op2 : String]
+  [ty2 : String]) : String
+  (str_cat.str-cat
+    "entry:
+       %20 = lt 0, %2 : i64
+       branch %20, pre, exit
+     pre:
+       jump outer
+     outer:
+       %4 = phi [0, pre], [%5, latch] : i64
+       %6 = add %4, 4 : i64
+"
+    inside
+    "       jump guard
+     guard:
+       %8 = le %6, %0 : i64
+       %9 = "
+    op2
+    " %6, "
+    bound2
+    " : "
+    ty2
+    "
+       %10 = ge %4, 0 : i64
+       %11 = and %10, %8 : bool
+       %12 = and %11, %9 : bool
+       branch %12, fast, slow
+     fast:
+       jump latch
+     slow:
+       jump latch
+     latch:
+       %5 = add %4, 1 : i64
+       %13 = lt %5, %2 : i64
+       branch %13, outer, exit
+     exit:
+       return 0"))
+
+;; `label`'s block holds exactly `selects` scalar selects.
+(define (opt-gm-select-count
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [label : String]) : i64
+  (let
+    [block : ir.CompilerIrBlock (opt-bg-block-of blocks (opt-bg-label label))]
+    [found : i64 0]
+    (for [at (iterator.range 0 (opt-block-instr-count (& block)))]
+      (match (opt-block-instr-at (& block) at)
+        [(Select payload-box)
+          (when (= (deref payload-box).lanes 0) (set! found (+ found 1)))]
+        [_ unit]))
+    found))
+
+;; The guard's order compares against a parameter or a select, counted: the
+;; merged guard keeps one bound compare on %6.
+(define (opt-gm-guard-bound-compares
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
+  (let
+    [block : ir.CompilerIrBlock (opt-bg-block-of blocks (opt-bg-label "guard"))]
+    [found : i64 0]
+    (for [at (iterator.range 0 (opt-block-instr-count (& block)))]
+      (match (opt-block-instr-at (& block) at)
+        [(BinOp _ op lhs _ _)
+          (when
+            (and
+              (or
+                (opt.opt-binop-eq (& op) (& (Le)))
+                (opt.opt-binop-eq (& op) (& (Lt))))
+              (opt.opt-value-is-var? lhs 6))
+            (set! found (+ found 1)))]
+        [_ unit]))
+    found))
+
+(define (opt-gm-verified? [func : (& ir.CompilerIrFunction)]) : bool
+  (opt.opt-verify-ok? (& (opt.opt-verify-function func))))
+
+(test
+  bce-guard-min-merges-two-invariant-bounds-into-the-outer-preheader
+  (let
+    [before : ir.CompilerIrFunction
+      (opt-gm-function "gm_nest" (opt-gm-nest-text "%1" "" "le" "i64"))]
+    [after : ir.CompilerIrFunction (opt.opt-bce-guard-min-function before)]
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks after)]
+    (test.assert-true (opt-gm-verified? (& after)) "the merged nest verifies")
+    (test.assert-i64-eq
+      (opt-gm-select-count (& blocks) "pre")
+      1
+      "min(a, b) is computed once, in the outer loop's preheader")
+    (test.assert-i64-eq
+      (+
+        (opt-gm-select-count (& blocks) "outer")
+        (opt-gm-select-count (& blocks) "guard")
+        (opt-gm-select-count (& blocks) "latch"))
+      0
+      "nothing of the min runs per outer iteration")
+    (test.assert-i64-eq
+      (opt-gm-guard-bound-compares (& blocks))
+      1
+      "the guard compares end against the min once instead of twice")))
+
+(test
+  bce-guard-min-refuses-without-an-invariant-pair
+  (let
+    [loopless : ir.CompilerIrFunction
+      (opt.opt-bce-guard-min-function
+        (opt-gm-function
+          "gm_loopless"
+          "entry:
+             %6 = add %2, 4 : i64
+             %8 = le %6, %0 : i64
+             %9 = le %6, %1 : i64
+             %12 = and %8, %9 : bool
+             branch %12, fast, slow
+           fast:
+             return 1
+           slow:
+             return 0"))]
+    [variant : ir.CompilerIrFunction
+      (opt.opt-bce-guard-min-function
+        (opt-gm-function
+          "gm_variant"
+          (opt-gm-nest-text "%14" "       %14 = add %1, %4 : i64\n" "le" "i64")))]
+    [mixed : ir.CompilerIrFunction
+      (opt.opt-bce-guard-min-function
+        (opt-gm-function "gm_mixed" (opt-gm-nest-text "%1" "" "lt" "i64")))]
+    [unsigned : ir.CompilerIrFunction
+      (opt.opt-bce-guard-min-function
+        (opt-gm-function "gm_unsigned" (opt-gm-nest-text "%1" "" "le" "u64")))]
+    (test.assert-i64-eq
+      (opt-gm-select-count (& (opt.opt-function-blocks loopless)) "entry")
+      0
+      "a guard with no enclosing loop keeps its conjuncts: the min would run as often")
+    (test.assert-i64-eq
+      (opt-gm-guard-bound-compares (& (opt.opt-function-blocks variant)))
+      2
+      "a bound defined inside the outer loop is not merged")
+    (test.assert-i64-eq
+      (opt-gm-guard-bound-compares (& (opt.opt-function-blocks mixed)))
+      2
+      "`<=` and `<` conjuncts on the same value are not merged")
+    (test.assert-i64-eq
+      (opt-gm-select-count (& (opt.opt-function-blocks unsigned)) "pre")
+      0
+      "an unsigned conjunct is not merged with a signed one")
+    (test.assert-true
+      (and
+        (opt-gm-verified? (& loopless))
+        (opt-gm-verified? (& variant))
+        (opt-gm-verified? (& mixed))
+        (opt-gm-verified? (& unsigned)))
+      "every refused fixture still verifies")))

@@ -271,6 +271,14 @@
         [_ false])]
     [_ false]))
 
+(define (work-limit? [error : (& pack.GitPackError)]) : bool
+  (match error
+    [(Inflater detail)
+      (match (& detail.kind)
+        [(WorkLimit) true]
+        [_ false])]
+    [_ false]))
+
 (define (mutated? [wide : bool] [inputs : (& inputs bytes)] [index : i64]) : bool
   (let
     [empty : (Array git.GitObjectRecord 0) (make-array git.GitObjectRecord 0)]
@@ -428,9 +436,9 @@
       (expect-failure wide input limits (& empty) any-error)
       (return false))
     (set! limits (pack.default-limits))
-    (set! limits.max-inflate-work 35000)
+    (set! limits.max-inflate-work 8)
     (unless
-      (expect-failure wide input limits (& empty) any-error)
+      (expect-failure wide input limits (& empty) work-limit?)
       (return false))
     (set! limits (pack.default-limits))
     (set! limits.delta.max-total-work 1)
@@ -590,23 +598,22 @@
       (bytes.bytes-to-string (bytes.as-bytes (& prefix)))
       (small-body i))))
 
-(define (build-and-check
+(define (accepts?
   [wide : bool]
-  [out : (&mut builder.ByteBufBuilder)]
+  [input : (& input bytes.ByteBuf)]
   [limits : pack.GitPackLimits]
   [thin : (& thin (Slice git.GitObjectRecord))]
   [count : i64]
   [first : i64]) : bool
   (let
-    [input (seal-pack out wide)]
     [reader
       (match (pack.new (repo-format wide) limits)
         [(Ok reader) reader]
         [_ (return false)])]
     (unless
       (ended?
-        (& (pack.feed-exact! (&mut reader) (bytes.as-bytes (& input)) proceed))
-        (bytes.len (& input)))
+        (& (pack.feed-exact! (&mut reader) (bytes.as-bytes input) proceed))
+        (bytes.len input))
       (return false))
     (match (pack.finish reader thin proceed)
       [(Ok store)
@@ -617,6 +624,17 @@
             [_ false]))]
       [_ false])))
 
+(define (build-and-check
+  [wide : bool]
+  [out : (&mut builder.ByteBufBuilder)]
+  [limits : pack.GitPackLimits]
+  [thin : (& thin (Slice git.GitObjectRecord))]
+  [count : i64]
+  [first : i64]) : bool
+  (let
+    [input (seal-pack out wide)]
+    (accepts? wide (& input) limits thin count first)))
+
 (define (many-stored-test [wide : bool] [count : i64]) : bool
   (let
     [out (pack-header count)]
@@ -624,6 +642,41 @@
     (for [i (iterator.range 0 count)]
       (append-member! (&mut out) 3 "" (small-body i)))
     (build-and-check wide (&mut out) (pack.default-limits) (& empty) count 0)))
+
+(define (with-inflate-work [work : i64]) : pack.GitPackLimits
+  (let
+    [limits (pack.default-limits)]
+    (set! limits.max-inflate-work work)
+    limits))
+
+;; Member setup is charged per entry, so the aggregate inflate budget sees only
+;; data work. Under the old shared charge, 8,200 setups of 721 + 32,768 units
+;; exceeded the former 268,435,456 default. Each member's zlib framing alone
+;; costs 6 units, so six units per member must still reach WorkLimit.
+(define (tiny-members-test [wide : bool]) : bool
+  (let
+    [count : i64 8200]
+    [out (pack-header count)]
+    [empty : (Array git.GitObjectRecord 0) (make-array git.GitObjectRecord 0)]
+    (for [i (iterator.range 0 count)]
+      (append-member! (&mut out) 3 "" (small-body i)))
+    (let
+      [input (seal-pack (&mut out) wide)]
+      (and
+        (accepts? wide (& input) (pack.default-limits) (& empty) count 0)
+        (accepts?
+          wide
+          (& input)
+          (with-inflate-work 268435456)
+          (& empty)
+          count
+          0)
+        (expect-failure
+          wide
+          (bytes.as-bytes (& input))
+          (with-inflate-work (* 6 count))
+          (& empty)
+          work-limit?)))))
 
 (define (history-reuse-test [wide : bool]) : bool
   (let
@@ -858,6 +911,7 @@
         (independent-readers-test wide (bytes.as-bytes (& mixed)))
         (return 25)))
     (with-arena staging (unless (history-reuse-test wide) (return 26)))
+    (with-arena staging (unless (tiny-members-test wide) (return 27)))
     0))
 
 (define (main) : i64

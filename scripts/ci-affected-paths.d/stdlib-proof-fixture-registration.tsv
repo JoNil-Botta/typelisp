@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/manifest.d/*.manifest	stdlib-proof-ledger	@corpus	Resolve reviewed evidence to registered integration fixtures.
+tests/safety/manifest.d/*.manifest	stdlib-proof-ledger	@corpus	Resolve reviewed evidence to registered safety fixtures.

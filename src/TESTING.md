@@ -104,6 +104,9 @@ same-named type in another module. Each answer is compared with an ordinary
 same shape. It returns 42 at opt0/1/2 on both hosts. The matching typecheck rows
 in `compiler-typecheck-macro-layout-literal-tests-ok?` keep queries after a
 transformer, in emitted runtime code, and on an unknown imported type rejected.
+One row rebuilds each `defmacro` with its AST constructor before typechecking,
+so a macro that never went through the parser, or was hydrated from an image,
+resolves its imported literals in its defining module too (#9639, #9640).
 
 `macro_struct_pattern` checks positional, named and nested struct patterns from
 expression macros against direct-source controls at opt0/1/2 on both hosts.

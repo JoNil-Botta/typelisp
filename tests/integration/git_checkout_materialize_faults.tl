@@ -23,14 +23,12 @@
       "TYPELISP_BIN"
       (fs.path-join (& stage0) (cfg windows "typelisp.exe" "typelisp")))))
 
-(define (main) : i64
+(define (run [payload : (& str)]) : i64
   (let
     [case-dir : String (fs.dirname (& (io.arg 0)))]
     [argv : string_vec.Vec (string_vec.with-capacity 9)]
     (string_vec.push-ref! (&mut argv) "run")
-    (string_vec.push-ref!
-      (&mut argv)
-      (fs.path-join (& case-dir) "git_checkout_materialize_fault_payload.tl"))
+    (string_vec.push-ref! (&mut argv) (fs.path-join (& case-dir) payload))
     (string_vec.push-ref! (&mut argv) "--stdlib-root")
     (string_vec.push-ref! (&mut argv) (fs.path-join (& case-dir) "stdlib"))
     (string_vec.push-ref! (&mut argv) "--no-prebuilt-stdlib")
@@ -52,3 +50,6 @@
             (io.panic "checkout fault fixture did not complete"))
           status)]
       [(ErrProcessOutput error) (io.panic (& (process.error-message error)))])))
+
+(define (main) : i64
+  (run "git_checkout_materialize_fault_payload.tl"))

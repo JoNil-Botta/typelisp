@@ -1,0 +1,2 @@
+predicate	stdlib/net_windows_socket.tl	windows	target
+source	stdlib/net_windows_socket.tl

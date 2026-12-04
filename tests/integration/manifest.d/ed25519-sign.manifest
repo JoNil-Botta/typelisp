@@ -1,0 +1,2 @@
+# Wycheproof valid Ed25519 tests with private keys re-signed byte for byte; see docs/ed25519.md.
+ed25519_sign_corpus|all|0,1,2|tests/integration/ed25519_sign_corpus.tl|42|-|-|ed25519_sign_vectors.bin|stage-stdlib

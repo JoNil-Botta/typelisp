@@ -53,7 +53,11 @@ and checks the staged bytes, mode, and inventory. It also checks exclusive
 creation of existing files and directories, concurrent attempts, malformed
 lookup results, cancellation, and a sentinel outside the stage.
 
-The opt-level integration shard also runs one fault fixture per host.
+A separate fixture feeds the corresponding SHA-1 and SHA-256 packs from
+`git pack-objects --compression=6 --revs --stdout` to the pack reader. It
+runs the same checkout assertions using bounded lookups in the verified store.
+
+The opt-level integration shard runs both sources through the host fault fixture.
 Its launcher uses the compiler supplied by the integration gate to compile
 and run the staged test payload at O2. To run the payload directly, pass
 `tests/integration/git_checkout_materialize_fault_payload.tl` to

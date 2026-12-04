@@ -131,6 +131,16 @@ reject_diag() {
             printf 'gen-clone: unsupported cleanup-owning type struct_27_stdlibZ2ecrypto_hmac_sha25615_HmacSha256State at clone.deep' ;;
         stdlib/tests/crypto_hmac_sha256_secret_tag_reject.tl)
             printf 'type mismatch' ;;
+        stdlib/tests/crypto_aes256_ctr_clone_reject.tl)
+            printf 'CtrResult at clone.deep' ;;
+        stdlib/tests/crypto_aes256_ctr_key_reuse_reject.tl)
+            printf 'use of moved value `key`' ;;
+        stdlib/tests/crypto_aes256_ctr_plaintext_read_reject.tl)
+            printf 'cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage' ;;
+        stdlib/tests/crypto_aes256_ctr_unsafe_reject.tl|stdlib/tests/crypto_known_hosts_hmac_sha1_unsafe_reject.tl)
+            printf 'requires unsafe context' ;;
+        stdlib/tests/crypto_known_hosts_hmac_sha1_seam_reject.tl)
+            printf 'unbound name hashed.test-message-matches' ;;
         stdlib/tests/crypto_secret_unsafe_accessor_reject.tl)
             printf 'crypto_secret/fixed-read-pointer requires unsafe context' ;;
         stdlib/tests/crypto_secret_storage_read_reject.tl)

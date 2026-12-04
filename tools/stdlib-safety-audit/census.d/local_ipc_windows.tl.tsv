@@ -1,0 +1,3 @@
+predicate	stdlib/local_ipc_windows.tl	test	evidence
+predicate	stdlib/local_ipc_windows.tl	windows	target
+source	stdlib/local_ipc_windows.tl

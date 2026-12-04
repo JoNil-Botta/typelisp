@@ -10,6 +10,7 @@
 (import compiler_ast_types as ast)
 (import compiler_semantic_lint_facts as facts)
 (import lint_baseline_core as base)
+(import compiler_ir_types as ir)
 (import lint_baseline_identity as identity)
 
 (define (sample [rule : (& str)]) : String
@@ -166,11 +167,19 @@
     (test.assert-false (base.valid-path? "C:\\src\\x.tl") "drive")
     (test.assert-false (base.valid-path? "a/../x.tl") "noncanonical")
     (test.assert-owned-string-eq
-      (identity.relative-path "C:\\other\\pkg" "C:\\other\\pkg\\src\\a.tl")
+      (identity.relative-path
+        (&
+          (identity.paths
+            "."
+            "C:\\other\\pkg"
+            (ir.CompilerDebugPathRemap "" "")))
+        "C:\\other\\pkg\\src\\a.tl")
       "src/a.tl"
       "Windows remap")
     (test.assert-owned-string-eq
-      (identity.relative-path "/one/root" "/one/rooted/src/a.tl")
+      (identity.relative-path
+        (& (identity.paths "." "/one/root" (ir.CompilerDebugPathRemap "" "")))
+        "/one/rooted/src/a.tl")
       ""
       "component boundary")))
 

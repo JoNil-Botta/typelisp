@@ -16367,6 +16367,33 @@ f:
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
+  win64-unwind-lowering-trailing-call-gets-ud2
+  (let
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [stream (be_state.compiler-backend-state-stream-state state)]
+    ;; The last instruction is the call; a label and a comment line between it
+    ;; and `.seh_endproc` do not hide it, and a body ending in `ret` gets no
+    ;; `ud2`.
+    [text : String
+      ".seh_proc f\nf:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    call ExitProcess\n.L_after:\n    # noreturn\n    .seh_endproc\n\n.seh_proc g\ng:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    call h\n    addq $40, %rsp\n    ret\n    .seh_endproc\n"]
+    [lowered : String
+      (be_peephole.compiler-backend-win64-lower-unwind
+        stream
+        text
+        (arena.current))]
+    (test.assert-true
+      (string.contains
+        (& lowered)
+        "    call ExitProcess\n.L_after:\n    # noreturn\n    ud2\n.L_tl_seh_end_0:\n")
+      "a body ending in a call is closed by ud2 inside its .pdata range")
+    (test.assert-true
+      (string.contains (& lowered) "    ret\n.L_tl_seh_end_1:\n")
+      "a body ending in ret gets no ud2")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
   win64-unwind-lowering-associates-comdat-pdata
   (let
     [state

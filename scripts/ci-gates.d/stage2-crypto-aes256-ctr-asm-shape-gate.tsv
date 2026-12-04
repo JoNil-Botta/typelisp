@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-crypto-aes256-ctr-asm-shape-gate	412	linux	stage2 crypto AES-256-CTR fixed-work asm shape gate	bootstrap-compiler	stage2	512	-	scripts/verify-codegen-cases.sh --only 'ctr-*' tests/codegen/crypto-aes.cases	linux-2	-	compiler,stdlib,corpus	Consumes the OpenSSH aes256-ctr leaf, the shared AES-256 body and both-target counter/keystream/wipe pins.

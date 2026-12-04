@@ -1,0 +1,5 @@
+path	required	advisory	reason
+stdlib/tests/ssh_transport_policy_api.tl	stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Strict SSH proposal, sequencing and extension transcripts run in both stdlib verifiers and the native optimization matrix.
+stdlib/ssh_proposal.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	The SSH negotiation integration fixture exercises this module on both native targets.
+stdlib/ssh_extensions.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	The SSH negotiation integration fixture exercises this module on both native targets.
+stdlib/ssh_transport_policy.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	The SSH negotiation integration fixture exercises this module on both native targets.

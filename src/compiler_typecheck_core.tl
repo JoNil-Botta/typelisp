@@ -88150,18 +88150,33 @@
               (tc-env-key-name-text-for-session session target-module-id)
               (tc-env-key-name-text-for-session session base-id))))]
       [else
-        (match (tc-source-type-name-lookup-from-id
-          ctx
-          pattern-name
-          pattern-name-id)
-          [(Ok lookup-name lookup-id)
-            (Ok
-              (tc-struct-pattern-name-in-scrut-module
-                session
-                struct-name
-                lookup-name
-                lookup-id))]
-          [(Err message) (Err message)])])))
+        ;; Resolve the head the way a type name is resolved, so a selected
+        ;; alias names its struct and a local struct is never mistaken for a
+        ;; same-named struct of the scrutinee's module.
+        (let
+          [resolved : ast.AstType
+            (tc-resolve-type-name
+              ctx
+              (tc-env-key-name-text-for-session session pattern-name-id)
+              pattern-name-id)]
+          (match (& resolved)
+            [(or (Struct resolved-id) (StructArgs resolved-id _))
+              (Ok (tc-nominal-name-id-display-for-session session resolved-id))]
+            [(or (Var _) (VarArgs _ _))
+              (match (tc-source-type-name-lookup-from-id
+                ctx
+                pattern-name
+                pattern-name-id)
+                [(Ok lookup-name lookup-id)
+                  (Ok
+                    (tc-struct-pattern-name-in-scrut-module
+                      session
+                      struct-name
+                      lookup-name
+                      lookup-id))]
+                [(Err message) (Err message)])]
+            ;; A head naming a type other than a struct matches no struct.
+            [_ (Ok (tc-type-render resolved))]))])))
 
 (define (tc-struct-pattern-name-matches?
   [ctx : TcContext]

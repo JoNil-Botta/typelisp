@@ -41,16 +41,16 @@
         (<= r.offset (- s.size width)))
       (return (Err "relocation field outside file-backed section")))
     ;; This row has only independent RELA fields. Composed or overlapping
-    ;; writes would make the result depend on traversal order.
-    (for [i (iterator.range place (+ place width))]
-      (let
-        [slot : i64 (/ i 8)]
-        [mask : i64 (shl 1 (% i 8))]
-        [prior : i64 (le.byte-le-at written slot)]
-        (when
-          (!= (bit-and prior mask) 0)
-          (return (Err "overlapping static ELF relocations")))
-        (set! (array-ref written slot) (cast (bit-or prior mask) : u8))))
+    ;; writes would make the result depend on traversal order. A field of at
+    ;; most 8 bytes spans at most two bitmap bytes, checked as one window.
+    (let
+      [slot : i64 (/ place 8)]
+      [mask : i64 (shl (- (shl 1 width) 1) (% place 8))]
+      [prior : i64 (le.read-u16 written slot)]
+      (when
+        (!= (bit-and prior mask) 0)
+        (return (Err "overlapping static ELF relocations")))
+      (le.set-u16! written slot (bit-or prior mask)))
     (if (< idx 0)
       (unless
         (array-ref g.symbols.slots r.symbol).weak
@@ -294,8 +294,10 @@
   (unless g.winners-current (return (Err "stale static ELF symbol winners")))
   (let
     [out : (__tl_dyn-array u8) (__tl_make-array u8 metadata.end)]
-    [written : (__tl_dyn-array u8)
-      (__tl_make-array u8 (/ (+ (array-ref p.ranges input.data).end 7) 8))]
+    [written
+      : (__tl_dyn-array u8)
+      ;; One pad byte keeps the two-byte window of `patch!` in range.
+      (__tl_make-array u8 (+ (/ (+ (array-ref p.ranges input.data).end 7) 8) 1))]
     (headers! (&mut out) p)
     (for [i (iterator.range 0 g.sections.len)]
       (let

@@ -5760,9 +5760,7 @@
         [(Err failure)
           (return
             (build_run_core.source-tool-report-dependency-worker-failure
-              failure))]))
-    (unless
-      (or invocation.tool.list-only invocation.staging.discovering)
+              failure))])
       (let
         [status : i64
           (tltest-package-check-entry
@@ -7554,7 +7552,8 @@
   [stage : (& stage TlTestStaging)]
   [suite-mode : TlTestSuiteMode]
   [jobs : i64]
-  [settings : (&mut TestExecutionSettings)]) : i64
+  [settings : (&mut TestExecutionSettings)]
+  [write-status : (&mut i64)]) : i64
   (let
     [slot-bytes : i64
       (+
@@ -7645,14 +7644,7 @@
                     (tltest-package-summary-line (Run) files tests false)
                     (tltest-package-failed-summary-line files tests failed))
                   (&mut queue.write-status)))])
-          (when
-            (!= queue.write-status 0)
-            (io.print-error
-              (str_cat.str-cat
-                "test: failed to write stdout: "
-                (string.int->string queue.write-status)
-                "\n"))
-            (return 1))
+          (set! (deref write-status) queue.write-status)
           (match suite-mode
             [(SingleFile) status]
             [_
@@ -7718,17 +7710,20 @@
                 (string.int->string limits.bytes)
                 " bytes\n"))))
         (let
+          [write-status : i64 0]
           [status : i64
             (if (= staged 0)
               (tltest-run-staged
                 (& invocation.staging)
                 suite-mode
                 jobs
-                (&mut invocation.execution))
+                (&mut invocation.execution)
+                (&mut write-status))
               staged)]
           (unless
             (tltest-stage-clean! (& invocation.staging))
             (when (= status 0) (set! status 1)))
+          (cli_option.cli-tool-check-stdout write-status)
           status)))))
 
 (define (tltest-run-config

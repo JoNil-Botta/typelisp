@@ -12,6 +12,15 @@ for exact expected output bytes. Check-only rows map a fixture path to `pass` or
 
 Coverage notes:
 
+`stdlib.soa` coverage lives in the shared corpora under the `c147_soa_*`
+names. Integration rows run record round trips, field views, empty, single
+and odd-tail bulk conversions, a `foreach` over field views, cross-module
+generated identity, and an AoS/manual/generated particle comparison at O0-O2.
+Safety rows reject non-Copy, cleanup-owning and nested records and live views
+across `push!`/`set!`, and trap out-of-range `get`/`set!` and a mismatched
+`copy-to-slice!` destination. `tests/spmd/simd.d/c147-soa.cases` checks that a
+generated view kernel emits the same AVX2 loop as hand-written Slice views.
+
 `tests/fixtures/fs_rooted.tl` exercises the portable rooted creation API on
 both hosts through direct objects and forced assembly. It checks same-name
 directory and file creation, owner use after a rename, Unicode and name
@@ -636,6 +645,22 @@ Inline stdlib coverage:
   the adjacent rejection fixtures pin opacity, unsafe sources, clone refusal
   and separation of secret results from public tag helpers. The `secret-hmac-*`
   codegen rows run the native corpus at opt0/1/2 and inspect both target shapes.
+- `crypto_known_hosts_hmac_sha1_inline.tl` checks RFC 2202 fixed 20-byte-key
+  cases through a test-only message seam, the OpenSSH-pinned salt `00..13`
+  selectors and `ssh-keygen -H` output (`fixtures/openssh-known-hosts/`),
+  wrong host/port/salt and first/last digest bytes, tokens of 55/56/63/64/65
+  bytes and the 1032-byte maximum against an independent public-container
+  route, public preflight before scratch, scratch wipes and one evaluation per
+  call. The `_seam_reject` and `_unsafe_reject` fixtures pin that the message
+  seam is absent from production builds and the pointer core needs `unsafe`.
+- `crypto_aes256_ctr_inline.tl` checks NIST SP 800-38A F.5.5/F.5.6 for every
+  length 0..64 in both directions, the `ff..ff` counter wrap, carries through
+  every counter byte, re-padded real OpenSSH private sections
+  (`fixtures/openssh-aes256-ctr/`), a 4099-byte input against the single-block
+  AES route and a double application, plus empty input, preflight rejection,
+  cancellation and the key/counter/output wipes. The adjacent rejection
+  fixtures pin result clone refusal, consumed-key reuse, opaque storage and the
+  `unsafe` counter increment.
 - `crypto_sha512_inline.tl` owns FIPS vectors, streaming/counter/lifecycle
   coverage, and public-equivalence tests for the SHA-512 scoped raw
   source/exact sink seam. `crypto_sha512_unsafe_adapter_reject.tl` pins that

@@ -54,12 +54,12 @@ file alias.pkg
 end-file
 cwd pkg
 step layered-machine
-exec "{{compiler}}" config show --lint --target windows-x86_64 --redundant-begin --check --format json > "{{dir}}/root.json"
+exec "{{compiler}}" config show --lint --target windows-x86_64 --redundant-begin --format json > "{{dir}}/root.json"
 stderr empty
-sh jq -e '.command == "lint" and .schema_version == 1 and any(.settings[]; .key == "lint.rule.nested-let" and .value == "allow" and .origin == "target windows-x86_64" and .path == "typelisp.pkg" and .start_line == 6 and .end_column > .start_column) and any(.settings[]; .key == "lint.rule.redundant-begin" and .value == "forbid" and .origin == "project") and any(.settings[]; .key == "lint.baseline.path" and .value == "debt.jsonl" and .start_line == 4) and any(.settings[]; .key == "lint.check" and .value == true)' "{{dir}}/root.json" > /dev/null
+sh jq -e '.command == "lint" and .schema_version == 1 and any(.settings[]; .key == "lint.rule.nested-let" and .value == "allow" and .origin == "target windows-x86_64" and .path == "typelisp.pkg" and .start_line == 6 and .end_column > .start_column) and any(.settings[]; .key == "lint.rule.redundant-begin" and .value == "forbid" and .origin == "project") and any(.settings[]; .key == "lint.baseline.path" and .value == "debt.jsonl" and .start_line == 4) and any(.settings[]; .key == "lint.check" and .value == false)' "{{dir}}/root.json" > /dev/null
 cwd pkg/src
 step descendant-cwd
-exec "{{compiler}}" config show --lint --target windows-x86_64 --redundant-begin --check --format json > "{{dir}}/sub.json"
+exec "{{compiler}}" config show --lint --target windows-x86_64 --redundant-begin --format json > "{{dir}}/sub.json"
 sh cmp "{{dir}}/root.json" "{{dir}}/sub.json"
 step linux-profile-human
 exec "{{compiler}}" config show --lint --target linux-x86_64

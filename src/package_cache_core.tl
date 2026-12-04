@@ -86,10 +86,11 @@
   [digest : (& str)]) : ResultPackageCacheProof
   (let
     [encoded
-      (try
-        (package-cache-read-proof-file
-          root
-          (& inventory.package-cache-inventory-name)))]
+      (match (package-cache-read-proof-file
+        root
+        (& inventory.package-cache-inventory-name))
+        [(Ok value) value]
+        [(Err failure) (return (Err failure.reason))])]
     (unless
       (and
         (= (string.string-length digest) 64)
@@ -149,7 +150,8 @@
 (defenum PackageCacheEntryState
   (Miss String)
   (CompleteHit PackageVerifiedInventory)
-  (PartialOrCorrupt String String))
+  (PartialOrCorrupt String String)
+  (Unavailable String))
 
 (define package-cache-version : String
   "v2")
@@ -213,8 +215,13 @@
     [root : String (package-cache-unversioned-root package-root)]
     (fs.path-join-owned-pair root (string.copy (& package-cache-version)))))
 
+(define package-cache-git-component : String
+  "git")
+(define package-cache-staging-component : String
+  "_staging")
+
 (define (package-cache-git-dir [root : (& str)]) : String
-  (fs.path-join root "git"))
+  (fs.path-join root (& package-cache-git-component)))
 
 (define (package-cache-entry-component [key : (& PackageCacheKey)])
   (:cold) : String
@@ -232,7 +239,7 @@
 
 (define (package-cache-staging-root [root : (& root str)])
   (:cold) : String
-  (fs.path-join-owned-pair (string.copy root) "_staging"))
+  (fs.path-join root (& package-cache-staging-component)))
 
 (define (package-cache-metadata-path [entry-path : (& entry_path str)])
   (:cold) : String
@@ -270,22 +277,42 @@
   (Ok String)
   (Err String))
 
+(defenum ResultPackageCacheProofRead
+  (Ok String)
+  (Err inventory.VerificationError))
+
+(define (package-cache-check-regular [path : (& str)] [name : (& str)]) : ResultPackageCacheProofRead
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind kind)
+      (if (fs.file-kind-regular? kind)
+        (Ok "")
+        (Err
+          (inventory.invalid
+            (str_cat.str-cat-scoped "invalid checkout file " (string.copy name)))))]
+    [(ErrFsFileKind (IoNotFound _))
+      (Err
+        (inventory.invalid
+          (str_cat.str-cat-scoped "missing checkout file " (string.copy name))))]
+    [(ErrFsFileKind _)
+      (Err
+        (inventory.unavailable
+          (str_cat.str-cat-scoped
+            "cannot inspect checkout file "
+            (string.copy name))))]))
+
 (define (package-cache-read-proof-file [root : (& str)] [name : (& str)])
-  (:cold) : ResultPackageCacheProof
+  (:cold) : ResultPackageCacheProofRead
   (let
     [path : String (fs.path-join root name)]
-    (match (fs.try-file-kind-no-follow (& path))
-      [(OkFsFileKind kind)
-        (unless
-          (fs.file-kind-regular? kind)
-          (return
-            (Err (str_cat.str-cat "invalid checkout file " (string.copy name)))))]
-      [_
-        (return
-          (Err (str_cat.str-cat "missing checkout file " (string.copy name))))])
+    [_ (try (package-cache-check-regular (& path) name))]
     (match (io.try-read-file (& path))
       [(OkIoBytes contents) (Ok (byte_buf.to-string contents))]
-      [(ErrIoBytes error) (Err (io.error-message error))])))
+      [(ErrIoBytes _)
+        (Err
+          (inventory.unavailable
+            (str_cat.str-cat-scoped
+              "cannot read checkout file "
+              (string.copy name))))])))
 
 (define (package-cache-manifest-regular? [entry : (& str)])
   (:cold) : bool
@@ -299,18 +326,41 @@
 
 (defenum ResultPackageVerifiedInventory
   (Ok PackageVerifiedInventory)
-  (Err String))
+  (Err inventory.VerificationError))
 
 (define (package-cache-verify-entry
   [entry-path : (& str)]
   [key : (& PackageCacheKey)])
   (:cold) : ResultPackageVerifiedInventory
-  (unless
-    (inventory.package-inventory-directory? entry-path)
-    (return (Err "checkout inventory: cache root is not a physical directory")))
-  (unless
-    (package-cache-manifest-regular? entry-path)
-    (return (Err "checkout inventory: missing regular typelisp.pkg")))
+  (match (fs.try-file-kind-no-follow entry-path)
+    [(OkFsFileKind kind)
+      (unless
+        (fs.file-kind-directory? kind)
+        (return
+          (Err
+            (inventory.invalid
+              "checkout inventory: cache root is not a physical directory"))))]
+    [(ErrFsFileKind (IoNotFound _))
+      (return
+        (Err
+          (inventory.invalid
+            "checkout inventory: cache root is not a physical directory")))]
+    [(ErrFsFileKind _)
+      (return
+        (Err
+          (inventory.unavailable
+            "checkout inventory: cannot inspect cache root")))])
+  (match (package-cache-check-regular
+    (& (fs.path-join entry-path "typelisp.pkg"))
+    "typelisp.pkg")
+    [(Ok _) unit]
+    [(Err failure)
+      (return
+        (Err
+          (if failure.unavailable
+            failure
+            (inventory.invalid
+              "checkout inventory: missing regular typelisp.pkg"))))])
   (let
     [marker
       (try
@@ -319,7 +369,7 @@
           (& inventory.package-cache-complete-marker-name)))]
     (unless
       (string.eq (& marker) (package-cache-complete-marker-content))
-      (return (Err "completion marker mismatch")))
+      (return (Err (inventory.invalid "completion marker mismatch"))))
     (let
       [metadata
         (try
@@ -338,7 +388,8 @@
           (string.eq
             (& metadata)
             (package-cache-metadata-content key (& digest))))
-        (return (Err "metadata or inventory digest mismatch")))
+        (return
+          (Err (inventory.invalid "metadata or inventory digest mismatch"))))
       (let
         [raw
           (try
@@ -348,7 +399,7 @@
         [decoded
           (match (codec.git-inventory-decode (& encoded))
             [(Ok value) value]
-            [(Err message) (return (Err message))])]
+            [(Err message) (return (Err (inventory.invalid message)))])]
         (match (inventory.package-inventory-verify
           entry-path
           (& key.commit)
@@ -443,8 +494,13 @@
     [(OkFsFileKind _)
       (match (package-cache-verify-entry entry-path key)
         [(Ok inventory) (CompleteHit inventory)]
-        [(Err reason) (PartialOrCorrupt (string.copy entry-path) reason)])]
-    [(ErrFsFileKind _) (Miss (string.copy entry-path))]))
+        [(Err failure)
+          (if failure.unavailable
+            (Unavailable failure.reason)
+            (PartialOrCorrupt (string.copy entry-path) failure.reason))])]
+    [(ErrFsFileKind (IoNotFound _)) (Miss (string.copy entry-path))]
+    [(ErrFsFileKind _)
+      (Unavailable "checkout inventory: cannot inspect cache root")]))
 
 (define (package-cache-then-mkdir [result : io.ResultIoUnit] [path : String])
   (:cold) : io.ResultIoUnit
@@ -458,12 +514,6 @@
     (fs.try-mkdir-if-missing root)
     (package-cache-git-dir root)))
 
-(define (package-cache-finalize-staged
-  [staged-path : String]
-  [entry-path : (& entry-path str)])
-  (:cold) : io.ResultIoUnit
-  (fs.try-rename (& staged-path) entry-path))
-
 (define (package-cache-write-file
   [root : (& str)]
   [name : (& str)]
@@ -473,11 +523,26 @@
     (& (fs.path-join root name))
     (byte_buf.str-as-bytes contents)))
 
+(defenum CompletionWrite
+  (Metadata)
+  (Marker))
+
+(define (package-cache-write-completion-file
+  [root : (& str)]
+  [name : (& str)]
+  [contents : (& str)]
+  [phase : CompletionWrite]
+  [cancel : (-> CompletionWrite bool)]) : io.ResultIoUnit
+  (if (cancel phase)
+    (ErrIoUnit (IoInterrupted (fs.path-join root name)))
+    (package-cache-write-file root name contents)))
+
 (define (package-cache-write-complete-marker
   [entry-path : (& str)]
   [key : (& PackageCacheKey)]
   [raw : (& str)]
-  [encoded : (& str)])
+  [encoded : (& str)]
+  [cancel : (-> CompletionWrite bool)])
   (:cold) : io.ResultIoUnit
   (let
     [digest : String (inventory.package-inventory-digest encoded)]
@@ -485,55 +550,31 @@
     [marker : String (package-cache-complete-marker-content)]
     [_
       (try
-        (package-cache-write-file
+        (package-cache-write-completion-file
           entry-path
           (& inventory.package-cache-commit-proof-name)
-          raw))]
+          raw
+          Metadata
+          cancel))]
     [_
       (try
-        (package-cache-write-file
+        (package-cache-write-completion-file
           entry-path
           (& inventory.package-cache-inventory-name)
-          encoded))]
+          encoded
+          Metadata
+          cancel))]
     [_
       (try
-        (package-cache-write-file
+        (package-cache-write-completion-file
           entry-path
           (& inventory.package-cache-metadata-name)
-          (& metadata)))]
-    (package-cache-write-file
+          (& metadata)
+          Metadata
+          cancel))]
+    (package-cache-write-completion-file
       entry-path
       (& inventory.package-cache-complete-marker-name)
-      (& marker))))
-
-;; The stage was created exclusively for this fetch. Dispose of its contents
-;; without following filesystem links, including Git's private metadata.
-(define (package-cache-remove-stage [path : (& str)])
-  (:cold) : io.ResultIoUnit
-  (match (fs.try-file-kind-no-follow path)
-    [(ErrFsFileKind _) (OkIoUnit)]
-    [(OkFsFileKind kind)
-      (if (fs.file-kind-directory? kind)
-        (match (fs.try-read-dir path)
-          [(ErrIoStringVector error) (ErrIoUnit error)]
-          [(OkIoStringVector entries)
-            (for [i (iterator.range 0 (fs.string-vector-len (& entries)))]
-              (let
-                [name : String (fs.string-vector-get (& entries) i "")]
-                [_
-                  (try
-                    (package-cache-remove-stage
-                      (& (fs.path-join path (& name)))))]
-                unit))
-            (fs.try-remove-dir path)])
-        (match (fs.try-remove-file path)
-          [(OkIoUnit) (OkIoUnit)]
-          [(ErrIoUnit error)
-            (if (fs.file-kind-other? kind)
-              (fs.try-remove-dir path)
-              (cfg
-                windows
-                (match error
-                  [(IoPermissionDenied _) (fs.try-remove-read-only-file path)]
-                  [_ (ErrIoUnit error)])
-                (ErrIoUnit error)))]))]))
+      (& marker)
+      Marker
+      cancel)))

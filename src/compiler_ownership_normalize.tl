@@ -454,18 +454,32 @@
     (when
       (< (array-ref state.class-types key) 0)
       (let
+        [contents : i64
+          (if (and
+            (< key (array-length state.box-contents))
+            (>= (array-ref state.box-contents key) 0)
+            (not
+              (normalize-box-recursive?
+                (& state)
+                key
+                (array-ref state.box-contents key))))
+            (array-ref state.box-contents key)
+            -1)]
         [product? : bool
-          (and
-            (< key (array-length state.projected))
-            (array-ref state.projected key)
-            (< key (array-length state.products))
-            (> (array-length (array-ref state.products key).fields) 0))]
+          (or
+            (>= contents 0)
+            (and
+              (< key (array-length state.projected))
+              (array-ref state.projected key)
+              (< key (array-length state.products))
+              (> (array-length (array-ref state.products key).fields) 0)))]
         [fields : (__tl_dyn-array own.OwnershipTypeId)
           (__tl_make-array
             own.OwnershipTypeId
-            (if product?
-              (array-length (array-ref state.products key).fields)
-              0))]
+            (cond
+              [(>= contents 0) 1]
+              [product? (array-length (array-ref state.products key).fields)]
+              [else 0]))]
         [ordinal : i64 0]
         (while (< ordinal (array-length fields))
           (let
@@ -473,7 +487,9 @@
               (match (typed.typed-type-at!
                 store
                 lease
-                (array-ref (array-ref state.products key).fields ordinal))
+                (if (>= contents 0)
+                  contents
+                  (array-ref (array-ref state.products key).fields ordinal)))
                 [(typed.TypedTypeIdResult.Ok id) id]
                 [(typed.TypedTypeIdResult.Err error)
                   (return (normalize-int-typed error))])]
@@ -1195,12 +1211,18 @@
         [place-source : own.OwnershipSource
           (try (normalize-source-copy! state source))]
         [name : i64
-          (if (and
-            (>= key 0)
-            (< key (array-length state.products))
-            (< ordinal (array-length (array-ref state.products key).names)))
-            (array-ref (array-ref state.products key).names ordinal)
-            (- -1 ordinal))]
+          (cond
+            [(and
+                (>= key 0)
+                (< key (array-length state.box-contents))
+                (>= (array-ref state.box-contents key) 0))
+              normalize-box-contents-name]
+            [(and
+                (>= key 0)
+                (< key (array-length state.products))
+                (< ordinal (array-length (array-ref state.products key).names)))
+              (array-ref (array-ref state.products key).names ordinal)]
+            [else (- -1 ordinal)])]
         (try (normalize-charge! state 1 1 0))
         (normalize-place-append!
           state
@@ -1839,21 +1861,29 @@
   (formed-loan i64)
   (formed-binder i64)
   ;; Whether the last formed place is a part the checker cannot name, and
-  ;; whether that part is box contents alone.
+  ;; the owned box whose contents it lies in (-1 for none): moving it out
+  ;; consumes that box.
   (formed-indexed bool)
-  (formed-boxed bool)
+  (formed-box i64)
   ;; Whether the last formed place went through a fixed-array element, and the
   ;; flag the place walk sets while forming it.
   (formed-fixed bool)
   (walk-fixed bool)
+  ;; The outermost owned box the place walk entered the contents of, for
+  ;; `formed-box`.
+  (walk-box i64)
+  ;; By class key, the contents' typed type of an owned box this body
+  ;; dereferences (else -1): its contents are its one field, so their parts
+  ;; have places of their own as a tuple's do (`normalize-box-contents!`).
+  (box-contents (__tl_dyn-array i64))
   ;; The position of the arm pattern being walked when it takes its enum
   ;; owner's shell over (`normalize-shell-taken!`), or -1.
   (arm-shell i64)
   ;; Bindings recorded by match patterns awaiting their arm's block, and
-  ;; whether each position is owned box contents (its place is the box).
+  ;; for each position in owned box contents that box (else -1).
   (pattern-binders (__tl_dyn-array typed.TypedBinderId))
   (pattern-positions (__tl_dyn-array i64))
-  (pattern-boxed (__tl_dyn-array bool))
+  (pattern-boxes (__tl_dyn-array i64))
   ;; For a binder without a position, the reference place it derives from:
   ;; the scrutinee of a borrowed match, or a slice pattern's reference.
   (pattern-sources (__tl_dyn-array i64))
@@ -3388,19 +3418,22 @@
       (set! cursor (+ cursor 1)))
     (NormalizeUnit.Ok unit)))
 
-;; Moving owned box contents `place` out consumes the box. The move takes the
-;; references the contents hold, as `normalize-transfer!` does, so it writes
-;; the referents behind them first (#10433).
+;; Moving part `place` of owned box contents out consumes box `box`. The move
+;; takes the references the part holds, as `normalize-transfer!` does, so it
+;; writes the referents behind them first (#10433); a sibling part left in the
+;; box is dropped with it, not moved, so a reborrow through a reference it
+;; holds stays (#10486).
 (define (normalize-consume-box!
   [state : (&mut state NormalizeState)]
   [block : i64]
   [place : i64]
+  [box : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (try (normalize-access-referents! state block place true source))
   (normalize-emit!
     state
     block
-    (own.OwnershipOperation.Consume (normalize-place-id (& state) place))
+    (own.OwnershipOperation.Consume (normalize-place-id (& state) box))
     source))
 
 ;; A Copy value is copied. A move-only value is transferred and leaves its
@@ -5699,6 +5732,8 @@
               value.place
               dest
               (& node.source)))
+          (try
+            (normalize-kill-referents! state value.block dest (& node.source)))
           (unless
             assign?
             (try
@@ -6365,6 +6400,26 @@
                   (try (normalize-projection-step! store lease projection))]
                 (when
                   (and
+                    (= step.ordinal -1)
+                    (not
+                      (try
+                        (normalize-arena-box-type!
+                          (& state)
+                          store
+                          lease
+                          step.container)))
+                    (try
+                      (normalize-owned-box!
+                        (& state)
+                        store
+                        lease
+                        step.container)))
+                  (normalize-box-contents!
+                    state
+                    step.container
+                    step.result.handle.index))
+                (when
+                  (and
                     (>= step.ordinal 0)
                     (< step.container (array-length state.classes))
                     (>= (array-ref state.classes step.container).key 0))
@@ -6461,6 +6516,90 @@
     [(own.OwnershipProjection.Field owner number)
       (and (= owner.index parent) (= number ordinal))]
     [_ false]))
+
+;; Owned box contents the body dereferences are the box's one field (a box
+;; holding references is classed as a holder of their loans, without contents
+;; in its class): their parts have places of their own, as a tuple's do, so
+;; a part borrowed or moved out is told apart from its siblings (#10486).
+(define (normalize-box-contents!
+  [state : (&mut state NormalizeState)]
+  [container : i64]
+  [contents : i64]) : unit
+  (when
+    (and
+      (>= container 0)
+      (< container (array-length state.classes))
+      (>= (array-ref state.classes container).key 0))
+    (let
+      [key : i64 (array-ref state.classes container).key]
+      (normalize-extend! state.box-contents (+ key 1) -1 i64)
+      (set! (array-ref state.box-contents key) contents))))
+
+;; Whether the contents (typed type `contents`) of the owned box with class key
+;; `key` reach that box's type again through the shapes this body gives (a
+;; recursive type): that box keeps its contents whole, the cycle cut there.
+(define (normalize-box-recursive?
+  [state : (& state NormalizeState)]
+  [key : i64]
+  [contents : i64]) : bool
+  (let
+    [pending : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [seen : (__tl_dyn-array bool)
+      (__tl_make-array bool (array-length state.classes))]
+    [cursor : i64 0]
+    [found : bool false]
+    (normalize-push-i64! (&mut pending) contents)
+    (while (and (not found) (< cursor (array-length pending)))
+      (let
+        [type : i64 (array-ref pending cursor)]
+        [class : i64
+          (if (and
+            (>= type 0)
+            (< type (array-length state.classes))
+            (not (array-ref seen type)))
+            (array-ref state.classes type).key
+            -1)]
+        (when
+          (>= class 0)
+          (set! (array-ref seen type) true)
+          (cond
+            [(= class key) (set! found true)]
+            [(and
+                (< class (array-length state.box-contents))
+                (>= (array-ref state.box-contents class) 0))
+              (normalize-push-i64!
+                (&mut pending)
+                (array-ref state.box-contents class))]
+            [(and
+                (< class (array-length state.projected))
+                (array-ref state.projected class)
+                (< class (array-length state.products)))
+              (let
+                [ordinal : i64 0]
+                (while (<
+                  ordinal
+                  (array-length (array-ref state.products class).fields))
+                  (normalize-push-i64!
+                    (&mut pending)
+                    (array-ref (array-ref state.products class).fields ordinal))
+                  (set! ordinal (+ ordinal 1))))]
+            [else unit])))
+      (set! cursor (+ cursor 1)))
+    found))
+
+;; Whether a dereference of typed type `container` reaches owned box contents:
+;; an owned box, not a view of one (a box read through a reference, #8927).
+(define (normalize-owned-box!
+  [state : (& state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [container : i64]) : NormalizeBool
+  (NormalizeBool.Ok
+    (or
+      (normalize-box-class? state container)
+      (and
+        (= (try (normalize-box-type! store lease container)) 1)
+        (= (try (normalize-box-view! state store lease container)) 0)))))
 
 ;; Whether typed type `container` is an owned box (its class has contents).
 (define (normalize-box-class?
@@ -6684,6 +6823,46 @@
                   route.place))
               (NormalizeRouteResult.Ok
                 (NormalizePlaceRoute referent loan route.binder false false)))))))))
+
+;; A whole overwrite of `place` (a binder, a field, or a struct holding
+;; references) stores new references in it and in the places under it: each
+;; opaque referent formed through one of them stands for what the new
+;; reference points at from here on, so the loans it had leave the conflict
+;; set, still held by whatever holds them (`own.OwnershipOperation.KillLoans`;
+;; Rust NLL kills the loans of `*P` at an assignment to `P` or a prefix of
+;; it). A referent first formed textually after this point is not killed here
+;; (a loop path back to it keeps its loans: conservative), and neither is one
+;; reached through an element, a view's part or another reference.
+(define (normalize-kill-referents!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [count : i64 (array-length state.opaque-binders)]
+    [index : i64 0]
+    (try (normalize-charge! state 0 count 0))
+    (while (< index count)
+      (let
+        [binder : i64 (array-ref state.opaque-binders index)]
+        ;; Each entry is a distinct referent place.
+        [referent : i64 (array-ref state.opaque-places index)]
+        (when
+          (and
+            (>= binder 0)
+            (!= (array-ref state.opaque-kinds index) 0)
+            (!= (normalize-reference-kind (& state) binder) 0)
+            (not (normalize-i64-member? (& state.frame-view-places) binder))
+            (own.ownership-descendant? (& state.body) binder place))
+          (try
+            (normalize-emit!
+              state
+              block
+              (own.OwnershipOperation.KillLoans
+                (normalize-place-id (& state) referent))
+              source))))
+      (set! index (+ index 1)))
+    (NormalizeUnit.Ok unit)))
 
 ;; The loan a local reference binder was initialized from, or -1.
 (define (normalize-local-referent-loan
@@ -6958,13 +7137,7 @@
         [box-step? : bool
           (and
             (= step.ordinal -1)
-            (or
-              (normalize-box-class? (& state) step.container)
-              (and
-                (= (try (normalize-box-type! store lease step.container)) 1)
-                (=
-                  (try (normalize-box-view! state store lease step.container))
-                  0))))]
+            (try (normalize-owned-box! (& state) store lease step.container)))]
         [target : NormalizePlaceRoute
           (cond
             ;; Below an unnamed part only referents are out of reach; an
@@ -6998,13 +7171,35 @@
             [(and arena-box-step? (< route.loan 0))
               (try
                 (normalize-arena-box-referent! state (& route) type use-source))]
+            ;; Owned box contents are the box's one field when the body
+            ;; dereferences it (`normalize-box-contents!`), else a part
+            ;; reached as the whole box. Moving a part of them out consumes
+            ;; the outermost box entered (`walk-box`).
             [box-step?
-              (NormalizePlaceRoute
-                route.place
-                route.loan
-                route.binder
-                true
-                true)]
+              (let
+                [contents : i64
+                  (if (=
+                    (array-length
+                      (normalize-product-fields
+                        (& state)
+                        (array-ref state.body.places route.place).type.index))
+                    1)
+                    (try (normalize-field-place! state route.place 0))
+                    -1)]
+                (unless route.boxed (set! state.walk-box route.place))
+                (if (>= contents 0)
+                  (NormalizePlaceRoute
+                    contents
+                    route.loan
+                    route.binder
+                    false
+                    true)
+                  (NormalizePlaceRoute
+                    route.place
+                    route.loan
+                    route.binder
+                    true
+                    true)))]
             [(>= step.ordinal 0)
               (let
                 [own : i64
@@ -7022,6 +7217,16 @@
                 (cond
                   [(>= own-frame 0)
                     (NormalizePlaceRoute own -1 route.binder false false)]
+                  ;; A part of box contents without a place of its own (a
+                  ;; payload) is reached as the whole box, as before the
+                  ;; contents had places.
+                  [(and route.boxed (< own 0))
+                    (NormalizePlaceRoute
+                      state.walk-box
+                      route.loan
+                      route.binder
+                      true
+                      true)]
                   ;; A view without fields of its own (typing gives a view of
                   ;; a struct holding a `&mut` no shape, as a binder of a
                   ;; payload matched through `&` is, #10332): its field is a
@@ -7156,7 +7361,7 @@
                       route.loan
                       route.binder
                       false
-                      false)]))]
+                      route.boxed)]))]
             ;; A reference whose loan holds a larger place (box contents, an
             ;; element) reaches a part of it.
             [(= step.ordinal -1)
@@ -7244,7 +7449,10 @@
         (set! index (+ index 1))))
     (let
       [_form : unit (set! state.form-block active)]
-      [_fixed : unit (set! state.walk-fixed false)]
+      [_fixed : unit
+        (begin
+          (set! state.walk-fixed false)
+          (set! state.walk-box -1))]
       [route : NormalizePlaceRoute
         (try (normalize-place! state store lease place (& node.source) 0))]
       (set! state.form-block -1)
@@ -7256,7 +7464,11 @@
       (set! state.formed-loan route.loan)
       (set! state.formed-binder route.binder)
       (set! state.formed-indexed route.indexed)
-      (set! state.formed-boxed route.boxed)
+      (set!
+        state.formed-box
+        (if route.boxed
+          state.walk-box
+          -1))
       (set! state.formed-fixed state.walk-fixed)
       (NormalizeValueResult.Ok (NormalizeValue node.type route.place active)))))
 
@@ -7336,14 +7548,13 @@
         state.formed-loan)]
     [binder : i64 state.formed-binder]
     [indexed : bool state.formed-indexed]
-    [boxed : bool state.formed-boxed]
+    [box : i64 state.formed-box]
     [fixed : bool state.formed-fixed]
     (unless (= formed.type node.type) (return (normalize-value-type-error)))
     ;; Moving owned box contents out consumes the box.
     (when
       (and
-        indexed
-        boxed
+        (>= box 0)
         (< loan 0)
         (not (normalize-copy-type? (& state) node.type)))
       ;; An owner-consuming part (one carrying a cleanup obligation) moves
@@ -7359,14 +7570,19 @@
               (normalize-binder-name
                 (& state)
                 (normalize-place-root (& state) formed.place))
-              (normalize-place-fields (& state) formed.place)
+              (normalize-place-fields (& state) box)
               4
               (try (normalize-source-copy! state (& node.source)))
               NormalizeMaybeType.No
               state.move-context
               false))))
       (try
-        (normalize-consume-box! state formed.block formed.place (& node.source)))
+        (normalize-consume-box!
+          state
+          formed.block
+          formed.place
+          box
+          (& node.source)))
       ;; The moved part takes the box's loans with it (a `&mut` or a
       ;; reference holder taken out of a box holding references).
       (let
@@ -7528,7 +7744,9 @@
       (try (normalize-walk-child! state store lease node 0 block depth))]
     [loan : i64 state.formed-loan]
     [binder : i64 state.formed-binder]
-    [indexed : bool state.formed-indexed]
+    ;; A part of owned box contents is stored as an unnamed part is: the
+    ;; box must still hold it (a move out consumes the whole box).
+    [indexed : bool (or state.formed-indexed (>= state.formed-box 0))]
     [value : NormalizeValue
       (try (normalize-walk-child! state store lease node 1 formed.block depth))]
     (when
@@ -7594,6 +7812,12 @@
             value.block
             value.place
             formed.place
+            (& node.source)))
+        (try
+          (normalize-kill-referents!
+            state
+            value.block
+            formed.place
             (& node.source))))
       (begin
         ;; Typing checks only the innermost reference: a `&mut` reached
@@ -7640,7 +7864,9 @@
       (try (normalize-walk-child! state store lease node 0 block depth))]
     [loan : i64 state.formed-loan]
     [binder : i64 state.formed-binder]
-    [indexed : bool state.formed-indexed]
+    ;; A part of owned box contents is stored as an unnamed part is: the
+    ;; box must still hold it (a move out consumes the whole box).
+    [indexed : bool (or state.formed-indexed (>= state.formed-box 0))]
     [_diverging : unit
       (when
         (< formed.block 0)
@@ -10380,7 +10606,7 @@
   [depth : i64]) : NormalizeInt
   (let
     [position : i64 -1]
-    [boxed : bool false]
+    [box : i64 -1]
     [refutable : i64 0]
     [index : i64
       (if borrowed?
@@ -10404,11 +10630,11 @@
         (when
           (or
             (>= state.formed-loan 0)
-            (and state.formed-indexed (not state.formed-boxed)))
+            (and state.formed-indexed (< state.formed-box 0)))
           (return
             (normalize-int-unsupported
               "ownership normalization: match on a place behind a reference or at an array element")))
-        (set! boxed state.formed-indexed)
+        (set! box state.formed-box)
         (set! position formed.place)))
     (match (& node.operation)
       [(NormalizeOperation.Pattern kind)
@@ -10429,14 +10655,14 @@
               [at : i64 state.pattern-count]
               (normalize-reserve! state.pattern-binders at typed.TypedBinderId)
               (normalize-reserve-i64! state.pattern-positions at)
-              (normalize-reserve-bool! state.pattern-boxed at)
+              (normalize-reserve-i64! state.pattern-boxes at)
               (normalize-reserve-i64! state.pattern-sources at)
               (set!
                 (array-ref state.pattern-binders at)
                 (typed.TypedBinderId
                   (typed.typed-handle-copy (& binder.handle))))
               (set! (array-ref state.pattern-positions at) position)
-              (set! (array-ref state.pattern-boxed at) boxed)
+              (set! (array-ref state.pattern-boxes at) box)
               (set!
                 (array-ref state.pattern-sources at)
                 (if borrowed?
@@ -10499,47 +10725,86 @@
       [_ false])
     (= (array-length node.children) 2)))
 
+;; Whether pattern binder `index` (counted from `first`) takes a move-only
+;; part of the contents of owned box `box`.
+(define (normalize-boxed-move?
+  [state : (& state NormalizeState)]
+  [places : (& places (__tl_dyn-array i64))]
+  [first : i64]
+  [index : i64]
+  [box : i64]) : bool
+  (and
+    (= (array-ref state.pattern-boxes index) box)
+    (not
+      (normalize-copy-type?
+        state
+        (array-ref state.body.places (array-ref places (- index first))).type.index))))
+
 ;; Whether a pattern binder from `first` on takes a move-only part of the
-;; owned box contents at `position`.
+;; contents of owned box `box`.
 (define (normalize-boxed-moves?
   [state : (& state NormalizeState)]
   [places : (& places (__tl_dyn-array i64))]
   [first : i64]
-  [position : i64]) : bool
+  [box : i64]) : bool
   (let
     [index : i64 first]
     [found : bool false]
     (while (and (not found) (< index state.pattern-count))
       (when
-        (and
-          (= (array-ref state.pattern-positions index) position)
-          (array-ref state.pattern-boxed index)
-          (not
-            (normalize-copy-type?
-              state
-              (array-ref state.body.places (array-ref places (- index first))).type.index)))
+        (normalize-boxed-move? state places first index box)
         (set! found true))
       (set! index (+ index 1)))
     found))
 
-;; Whether `index` is the first pattern binder from `first` on at the boxed
-;; `position`.
+;; Whether `index` is the first pattern binder from `first` on in the contents
+;; of owned box `box`.
 (define (normalize-boxed-first?
   [state : (& state NormalizeState)]
   [first : i64]
   [index : i64]
-  [position : i64]) : bool
+  [box : i64]) : bool
   (let
     [cursor : i64 first]
     [found : i64 -1]
     (while (and (< found 0) (< cursor index))
-      (when
-        (and
-          (= (array-ref state.pattern-positions cursor) position)
-          (array-ref state.pattern-boxed cursor))
-        (set! found cursor))
+      (when (= (array-ref state.pattern-boxes cursor) box) (set! found cursor))
       (set! cursor (+ cursor 1)))
     (< found 0)))
+
+;; The pattern moves the move-only parts its binders take out of the contents
+;; of owned box `box`, consuming the box once: each part's referents are
+;; written as its move takes them (`normalize-consume-box!`).
+(define (normalize-consume-box-parts!
+  [state : (&mut state NormalizeState)]
+  [places : (& places (__tl_dyn-array i64))]
+  [first : i64]
+  [box : i64]
+  [block : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [index : i64 first]
+    [last : i64 -1]
+    (while (< index state.pattern-count)
+      (when
+        (normalize-boxed-move? (& state) places first index box)
+        (unless
+          (< last 0)
+          (try
+            (normalize-access-referents!
+              state
+              block
+              (array-ref state.pattern-positions last)
+              true
+              source)))
+        (set! last index))
+      (set! index (+ index 1)))
+    (normalize-consume-box!
+      state
+      block
+      (array-ref state.pattern-positions last)
+      box
+      source)))
 
 (define (normalize-shared-reference-ast-type? [ty : (& ty ast.AstType)]) : bool
   (match ty
@@ -10655,17 +10920,24 @@
               view-alias?
               source)))
         ;; At owned box contents: when a binder takes a move-only part,
-        ;; the pattern moves the contents out of the box, consuming it once
+        ;; the pattern moves the parts out of the box, consuming it once
         ;; and handing each binder its part; otherwise each binder reads
-        ;; the box for its Copy part. Then initialize.
-        (if (and (>= position 0) (array-ref state.pattern-boxed index))
-          (begin
+        ;; its Copy part. Then initialize.
+        (if (and (>= position 0) (>= (array-ref state.pattern-boxes index) 0))
+          (let
+            [box : i64 (array-ref state.pattern-boxes index)]
             (cond
-              [(not
-                  (normalize-boxed-moves? (& state) (& places) first position))
+              [(not (normalize-boxed-moves? (& state) (& places) first box))
                 (normalize-emit-read! state block position source)]
-              [(normalize-boxed-first? (& state) first index position)
-                (try (normalize-consume-box! state block position source))]
+              [(normalize-boxed-first? (& state) first index box)
+                (try
+                  (normalize-consume-box-parts!
+                    state
+                    (& places)
+                    first
+                    box
+                    block
+                    source))]
               [else unit])
             (normalize-emit-assign! state block place source)
             ;; The binder takes the loans the box contents hold, as a part
@@ -16576,7 +16848,13 @@
         (set! block (+ block 1))))
     (NormalizeUnit.Ok unit)))
 
-;; The field name ids from a place's root to the place itself.
+;; The field name of owned box contents (`normalize-box-contents!`): no source
+;; name, so a diagnostic names a place inside them by their box.
+(define normalize-box-contents-name : i64
+  -4611686018427387904)
+
+;; The field name ids from a place's root to the place itself; a place inside
+;; owned box contents is named by its box.
 (define (normalize-place-fields
   [state : (& state NormalizeState)]
   [place : i64]) : (__tl_dyn-array i64)
@@ -16587,7 +16865,9 @@
     (while (>=
       (own.ownership-parent (& (array-ref state.body.places current)))
       0)
-      (normalize-push! reversed (array-ref state.field-names current))
+      (if (= (array-ref state.field-names current) normalize-box-contents-name)
+        (set! reversed (normalize-no-i64s))
+        (normalize-push! reversed (array-ref state.field-names current)))
       (set!
         current
         (own.ownership-parent (& (array-ref state.body.places current)))))
@@ -18184,6 +18464,7 @@
                      (own.OwnershipOperation.MayUseLoan _ _)
                      (own.OwnershipOperation.AccessThrough _ _ _)
                      (own.OwnershipOperation.EndLoan _)
+                     (own.OwnershipOperation.KillLoans _)
                      (own.OwnershipOperation.Unsupported _))
                   unit]))
             (when
@@ -20397,13 +20678,15 @@
           -1
           -1
           false
-          false
+          -1
           false
           false
           -1
+          (normalize-no-i64s)
+          -1
           (__tl_make-array typed.TypedBinderId 0)
           (normalize-no-i64s)
-          (normalize-no-bools)
+          (normalize-no-i64s)
           (normalize-no-i64s)
           0
           (normalize-no-i64s)

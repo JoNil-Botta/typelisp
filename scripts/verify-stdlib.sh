@@ -144,6 +144,7 @@ concurrency_registry.tl
 core_macros.tl
 crypto_aes_core.tl
 crypto_aes128_gcm.tl
+crypto_aes256_ctr.tl
 crypto_bcrypt_pbkdf.tl
 crypto_curve25519_field.tl
 crypto_x25519.tl
@@ -151,6 +152,7 @@ crypto_ed25519.tl
 crypto_ghash_core.tl
 crypto_hkdf_sha256.tl
 crypto_hmac_sha256.tl
+crypto_known_hosts_hmac_sha1.tl
 crypto_p256.tl
 crypto_p256_ecdh.tl
 crypto_p256_ecdsa.tl
@@ -207,13 +209,16 @@ net/idna_punycode.tl
 net/idna_rules.tl
 net/ip.tl
 net/dns_name.tl
+net/resolver.tl
 net/resolver_config/adapters_windows.tl
 net/resolver_config.tl
 net/resolver_config_linux.tl
+net/resolver_cache.tl
 net/resolver_config_windows.tl
 net/resolver_hosts_windows.tl
 net/resolver_iphelper_windows.tl
 net/resolver_policy.tl
+net/resolver_query.tl
 net/tls_transcript.tl
 net/tls_wire.tl
 tls_record.tl
@@ -228,13 +233,19 @@ net_windows_udp.tl
 net_windows_winsock.tl
 ssh_private_key_format.tl
 ssh_aes128_gcm.tl
+ssh_auth_policy.tl
 ssh_channel_bodies.tl
 ssh_codec.tl
+ssh_credentials.tl
+ssh_extensions.tl
 ssh_kex.tl
 ssh_key_blob.tl
 ssh_known_hosts_parse.tl
 ssh_message_fields.tl
+ssh_proposal.tl
 ssh_session.tl
+ssh_transport.tl
+ssh_transport_policy.tl
 ssh_userauth.tl
 ssh_wire_core.tl
 json.tl
@@ -276,6 +287,7 @@ time.tl
 text_buf.tl
 text_buf_borrowed.tl
 text_buf_family.tl
+soa.tl
 vector.tl
 x509.tl
 x509_time.tl
@@ -369,7 +381,12 @@ stdlib/tests/ssh_private_key_format_api.tl|42|-|-|-
 stdlib/tests/ssh_private_key_format_bounds.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_api.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_profile.tl|42|-|-|-
+stdlib/tests/ssh_auth_policy_api.tl|42|-|-|-
+stdlib/tests/ssh_auth_policy_reference.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
+stdlib/tests/ssh_credentials_api.tl|42|-|-|-
+stdlib/tests/ssh_transport_policy_api.tl|42|-|-|-
+stdlib/tests/ssh_transport_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
 stdlib/tests/ssh_session_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-
@@ -405,6 +422,7 @@ stdlib_check_manifest() {
     cat <<'EOF'
 stdlib/tests/dns_wire.tl|pass|-
 stdlib/tests/net_conformance.tl|pass|-
+stdlib/tests/ssh_credentials_backend_fixture.tl|pass|-
 stdlib/tests/arena_policy_escape_string.tl|fail|cannot escape with-arena 'inner'
 stdlib/tests/arena_policy_escape_text_buf.tl|fail|cannot escape with-arena 'inner'
 stdlib/tests/comptime_api.tl|pass|-
@@ -454,6 +472,14 @@ stdlib/tests/crypto_aes_format_reject.tl|fail|format: unsupported nominal type s
 stdlib/tests/crypto_aes_raw_reject.tl|fail|cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage
 stdlib/tests/crypto_aes_rounds_reject.tl|fail|encrypt-checked! requires unsafe context
 stdlib/tests/crypto_aes_composed_reject.tl|fail|encrypt-composed-128! requires unsafe context
+stdlib/tests/crypto_aes256_ctr_inline.tl|pass|-
+stdlib/tests/crypto_aes256_ctr_clone_reject.tl|fail|CtrResult at clone.deep
+stdlib/tests/crypto_aes256_ctr_key_reuse_reject.tl|fail|use of moved value `key`
+stdlib/tests/crypto_aes256_ctr_plaintext_read_reject.tl|fail|cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage
+stdlib/tests/crypto_aes256_ctr_unsafe_reject.tl|fail|ctr/increment-counter! requires unsafe context
+stdlib/tests/crypto_known_hosts_hmac_sha1_inline.tl|pass|-
+stdlib/tests/crypto_known_hosts_hmac_sha1_seam_reject.tl|fail|unbound name hashed.test-message-matches
+stdlib/tests/crypto_known_hosts_hmac_sha1_unsafe_reject.tl|fail|hashed/evaluate-pointer requires unsafe context
 stdlib/tests/crypto_secret_inline.tl|pass|-
 stdlib/tests/ssh_private_key_format/borrow_reject.tl|fail|cannot move borrowed place
 stdlib/tests/ssh_aes128_gcm_equality.tl|pass|-

@@ -183,9 +183,13 @@ Summary:
     typelisp.pkg from the current directory.
 "
     "    --lint\t                          Explain resolved lint policy and baseline
+    --baseline <file>\t              Explain a baseline check override with --lint
+    --generate-baseline <file>\t     Explain a baseline generation override with --lint
+    --baseline-ratchet <report|stale>\t  Explain a baseline ratchet override with --lint
     --check\t                         Enable legacy enforcement with --lint
     --name-case\t                     Enable name-case warnings with --lint
     --redundant-begin\t               Enable redundant-begin warnings with --lint
+    --manual-result-propagation\t     Enable manual-result-propagation warnings with --lint
     --redundant-function-name\t       Enable redundant-function-name warnings with --lint
     --deprecated-string-concat\t      Enable string-concat warnings with --lint
     --format <human|json>\t          Output format (default human)
@@ -356,6 +360,7 @@ Summary:
     --license 0BSD\t                  Include the Zero-Clause BSD license
     --ci github\t                     Include Linux and Windows GitHub Actions checks
     --no-tests\t                      Omit the sample inline test
+    --lint-policy\t                   Set the project redundant-begin rule to deny
     --dry-run\t                       Preview the planned files without writing them
     --message-format <human|json>\t   Write versioned NDJSON events in json mode
 ")
@@ -402,7 +407,7 @@ Summary:
     "Lint source files or a package"
     ""
     "Usage:
-    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
 
 Summary:
     Lint source files or every source in a package.
@@ -410,7 +415,7 @@ Summary:
     "    --message-format <human|json>\t  Write versioned NDJSON events to stdout in json mode
     --generate-baseline <file>\t      Write a baseline artifact for this source set
     --baseline <file>\t               Check findings against a baseline artifact
-    --baseline-ratchet <report|stale>\t  With --baseline, report stale entries (default) or fail on them
+    --baseline-ratchet <report|stale>\t  Report stale entries or fail on them
     --baseline-root <dir>\t           Use this directory as the source path root
     --baseline-package <name>\t       Set the portable package identity
     --baseline-generated <path>\t     Mark a package-relative source as generated (repeatable)
@@ -419,6 +424,7 @@ Summary:
     --deprecated-string-concat\t     Enable staged string concat deprecation lint
     --redundant-function-name\t      Enable staged redundant module-prefix lint
     --redundant-begin\t              Enable staged redundant begin lint
+    --manual-result-propagation\t    Enable staged manual Result propagation lint (inventory summary on stderr)
     --prefer-dotted-field\t          Deprecated compatibility flag; dotted fields are required
     --name-case\t                    Enable staged declaration/binder casing lints
     --manifest-path <file>\t         Defaults to nearest typelisp.pkg upward

@@ -1209,6 +1209,13 @@
 (define (lint-policy-level-enabled? [level : lint_core.LintLevel]) : bool
   (> (lint_core.lint-level-rank level) 0))
 
+(define (lint-policy-rule-level
+  [decisions : (& LintPolicyDecisions)]
+  [rule-id : (& str)]) : lint_core.LintLevel
+  (match (lint-policy-decision-find-from decisions rule-id)
+    [(Found decision) decision.level]
+    [(NotFound) Allow]))
+
 (define (lint-policy-rule-enabled?
   [resolution : (& resolution LintPolicyResolution)]
   [rule-id : (& rule-id str)]) : bool
@@ -1240,11 +1247,12 @@
   [deprecated-string-concat : bool]
   [redundant-function-name : bool]
   [redundant-begin : bool]
+  [manual-result-propagation : bool]
   [_prefer-dotted-field : bool]
   [name-case : bool]) : LintPolicyAssignments
   (let
     [slots : (__tl_dyn-array LintPolicyAssignment)
-      (__tl_make-array LintPolicyAssignment 7)]
+      (__tl_make-array LintPolicyAssignment 8)]
     [len : i64 0]
     (if deprecated-string-concat
       (set!
@@ -1273,6 +1281,15 @@
           (lint_core.lint-rule-redundant-begin-id)
           "--redundant-begin at-least-warn"))
       unit)
+    (when
+      manual-result-propagation
+      (set!
+        len
+        (lint-policy-legacy-assignment-add
+          (&mut slots)
+          len
+          (lint_core.lint-rule-manual-result-propagation-id)
+          "--manual-result-propagation at-least-warn")))
     (when
       name-case
       (set!
@@ -1309,6 +1326,7 @@
   [deprecated-string-concat : bool]
   [redundant-function-name : bool]
   [redundant-begin : bool]
+  [manual-result-propagation : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]) : LintPolicyResolution
   (lint-policy-resolve
@@ -1317,6 +1335,7 @@
       deprecated-string-concat
       redundant-function-name
       redundant-begin
+      manual-result-propagation
       prefer-dotted-field
       name-case)))
 

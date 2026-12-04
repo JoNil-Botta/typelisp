@@ -7,6 +7,7 @@
 (import native_link_manifest_codec as codec)
 (import native_link_manifest_profiles as profiles)
 (import native_link_manifest_windows_imports as windows_imports)
+(import stdlib.byte_buf)
 (import stdlib.clone)
 (import stdlib.eq)
 (import stdlib.string)
@@ -2132,8 +2133,17 @@
   [v : (&mut v NativeLinkValidation)]
   [m : (& m n.NativeLinkManifest)]
   [p : (& p n.NativeToolchainProfile)]
-  [limits : (& l NativeLinkLimits)]) : unit
-  (match (codec.profile-identity p (& limits.wire))
+  [limits : (& l NativeLinkLimits)]
+  [frame : (&mut byte_buf.ByteBuf)]) : unit
+  (profile-identity-into! v m p limits (codec.RetainProfileFrame frame)))
+
+(define (profile-identity-into!
+  [v : (&mut v NativeLinkValidation)]
+  [m : (& m n.NativeLinkManifest)]
+  [p : (& p n.NativeToolchainProfile)]
+  [limits : (& l NativeLinkLimits)]
+  [output : (codec.ProfileFrameOutput r)]) : unit
+  (match (codec.profile-identity-into! p (& limits.wire) output)
     [(codec.NativeDigest identity)
       (unless
         (same-identity? (& identity) (& m.profile.content))
@@ -2165,6 +2175,14 @@
 (define (validate
   [input : (& i n.NativeLinkSemanticInput)]
   [limits : (& l NativeLinkLimits)]) : NativeLinkValidation
+  (validate-into! input limits (codec.DiscardProfileFrame)))
+
+;: A requested output receives the exact profile record checked during admission.
+;: Preflight and diagnostic ordering are shared with ordinary validation.
+(define (validate-into!
+  [input : (& i n.NativeLinkSemanticInput)]
+  [limits : (& l NativeLinkLimits)]
+  [output : (codec.ProfileFrameOutput r)]) : NativeLinkValidation
   (let
     [v : NativeLinkValidation (new-validation limits)]
     (when (not v.ok) (return v))
@@ -2289,7 +2307,7 @@
         [controls : i64 0]
         [profile-cursor : i64 0]
         (when (< v.work-left 0) (return v))
-        (profile-identity! (&mut v) m p limits)
+        (profile-identity-into! (&mut v) m p limits output)
         (when (not v.complete) (return v))
         (for [i (iterator.range 0 (array-length (& m.events)))]
           (when
@@ -2420,8 +2438,22 @@
   [input : (& i n.NativeLinkSemanticInput)]
   [choice : NativeBackendChoice]
   [limits : (& l NativeLinkLimits)]) : NativeCapabilityDecision
+  (classify-into! input choice limits (codec.DiscardProfileFrame)))
+
+(define (classify-with-profile!
+  [input : (& i n.NativeLinkSemanticInput)]
+  [choice : NativeBackendChoice]
+  [limits : (& l NativeLinkLimits)]
+  [frame : (&mut byte_buf.ByteBuf)]) : NativeCapabilityDecision
+  (classify-into! input choice limits (codec.RetainProfileFrame frame)))
+
+(define (classify-into!
+  [input : (& i n.NativeLinkSemanticInput)]
+  [choice : NativeBackendChoice]
+  [limits : (& l NativeLinkLimits)]
+  [output : (codec.ProfileFrameOutput r)]) : NativeCapabilityDecision
   (let
-    [result : NativeLinkValidation (validate input limits)]
+    [result : NativeLinkValidation (validate-into! input limits output)]
     [opaque : bool false]
     (when
       result.complete

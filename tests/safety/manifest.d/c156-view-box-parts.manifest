@@ -1,0 +1,14 @@
+# Safety corpus cases: owned box contents have per-part places like a plain tuple, so moving one `&mut` out of a boxed tuple leaves a reborrow of its sibling usable, and the reject twins where the parts truly overlap (#10486).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+boxed_tuple_sibling_reborrow_match_ok|run-exit|tests/safety/boxed_tuple_sibling_reborrow_match_ok.tl|42|-
+boxed_tuple_sibling_reborrow_move_ok|run-exit|tests/safety/boxed_tuple_sibling_reborrow_move_ok.tl|42|-
+boxed_tuple_part_ops_ok|run-exit|tests/safety/boxed_tuple_part_ops_ok.tl|42|-
+boxed_tuple_sibling_reborrow_box_move_reject|check-fail|tests/safety/boxed_tuple_sibling_reborrow_box_move_reject.tl|tests/safety/boxed_tuple_sibling_reborrow_box_move_reject.tl:7:9|error[E0207]: typecheck: cannot move borrowed place `b`
+boxed_tuple_part_borrow_move_reject|check-fail|tests/safety/boxed_tuple_part_borrow_move_reject.tl|tests/safety/boxed_tuple_part_borrow_move_reject.tl:7:5|error[E0207]: typecheck: cannot move borrowed place `b`
+boxed_tuple_sibling_borrow_move_reject|check-fail|tests/safety/boxed_tuple_sibling_borrow_move_reject.tl|tests/safety/boxed_tuple_sibling_borrow_move_reject.tl:7:5|error[E0207]: typecheck: cannot move borrowed place `b`
+boxed_tuple_part_reborrow_move_reject|check-fail|tests/safety/boxed_tuple_part_reborrow_move_reject.tl|tests/safety/boxed_tuple_part_reborrow_move_reject.tl:7:5|error[E0207]: typecheck: cannot move borrowed place `b`
+boxed_tuple_moved_part_whole_use_reject|check-fail|tests/safety/boxed_tuple_moved_part_whole_use_reject.tl|tests/safety/boxed_tuple_moved_part_whole_use_reject.tl:11:17|error[E0208]: typecheck: use of moved value `b`
+boxed_tuple_part_double_move_reject|check-fail|tests/safety/boxed_tuple_part_double_move_reject.tl|tests/safety/boxed_tuple_part_double_move_reject.tl:6:8|error[E0208]: typecheck: use of moved value `b`
+boxed_tuple_moved_sibling_read_reject|check-fail|tests/safety/boxed_tuple_moved_sibling_read_reject.tl|tests/safety/boxed_tuple_moved_sibling_read_reject.tl:7:18|error[E0208]: typecheck: use of moved value `b`
+boxed_tuple_moved_sibling_store_reject|check-fail|tests/safety/boxed_tuple_moved_sibling_store_reject.tl|tests/safety/boxed_tuple_moved_sibling_store_reject.tl:9:11|error[E0208]: typecheck: use of moved value `b`

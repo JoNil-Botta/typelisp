@@ -135,8 +135,8 @@ sh mkdir -p "{{dir}}/fake"
 run build "{{dir}}/fake-linker.tl" -o "{{dir}}/fake/ld{{exe}}"
 sh CCV_link=$(cc_native_path "{{dir}}/fake/ld{{exe}}")
 step spawn-failure
-# Debug runs use the external linker, allowing the fixture to inject a bad image.
-exec env PATH="{{dir}}/fake:$PATH" TYPELISP_WINDOWS_LINK="{{link}}" "{{compiler}}" run main.tl --debug --message-format json > events
+# A native search directory selects the configured tool that writes the invalid image.
+exec env TYPELISP_LINUX_CC="{{link}}" TYPELISP_WINDOWS_LINK="{{link}}" "{{compiler}}" run main.tl --debug --link-search . --message-format json > events
 exit 1
 sh cd "{{dir}}" && jq -e -s 'any(.[]; .kind == "native-tool" and .role == "linker" and .exit_code == 0) and ([.[] | select(.kind == "command-error")] | length == 1 and (.[0].message | contains("failed to run executable"))) and .[-1].kind == "command-status" and .[-1].command == "run" and .[-1].exit_code == 1' events >/dev/null
 

@@ -6,6 +6,6 @@ case binary-40-gated
 source tests/fixtures/inline_aggregate_binary_40_gated.tl
 do none
 
-case tuple-dag-u8-17
-source tests/fixtures/tuple_dag_u8_17.tl
+case tuple-dag-unit-8-u8-13
+source tests/fixtures/tuple_dag_unit_8_u8_13.tl
 do none

@@ -8,8 +8,8 @@
       (i64-vec.new)))
     [(ThreadI64VecSpawnErr _) 1]
     [(ThreadI64VecSpawnOk worker)
-      (begin
-        (thread.join-i64-vec worker)
+      (let
+        [_first-join (thread.join-i64-vec worker)]
         (match (thread.join-i64-vec worker)
           [(ThreadI64VecJoinOk items) (i64-vec.len (& items))]
           [(ThreadI64VecJoinErr _) 2]))]))

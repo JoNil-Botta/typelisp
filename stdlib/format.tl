@@ -3743,35 +3743,203 @@
           ,runtime-value)]
       [_ fallback])))
 
-;: Classify and stream one value through an exclusive Formatter reference.
+;: Emit the pieces after operand bindings are in scope. A borrowed sink may
+;: write directly until a hook or Arguments renderer receives the Formatter.
+;: Subsequent pieces pass through its live callback and context.
 (defmacro (format-stream-value-at!
   [formatter : comptime.Expr]
   [write-piece : comptime.Expr]
-  [value : comptime.Expr]
-  [fill-expr : comptime.Expr]
-  [alignment-expr : comptime.Expr]
-  [sign-expr : comptime.Expr]
-  [alternate-expr : comptime.Expr]
-  [zero-expr : comptime.Expr]
-  [width-kind-expr : comptime.Expr]
-  [width-value : comptime.Expr]
-  [precision-kind-expr : comptime.Expr]
-  [precision-value : comptime.Expr]
-  [selector-expr : comptime.Expr]) : String
-  `(stdlib.format.format-classify-value
-    stdlib.format.format-stream-value-at-resolved!
-    (__tl_format_terminal_prefix ,formatter ,write-piece)
-    ,value
-    ,fill-expr
-    ,alignment-expr
-    ,sign-expr
-    ,alternate-expr
-    ,zero-expr
-    ,width-kind-expr
-    ,width-value
-    ,precision-kind-expr
-    ,precision-value
-    ,selector-expr))
+  [plan : comptime.Expr]
+  [start : comptime.Expr]
+  [candidate : comptime.Expr]) : i64
+  (match start
+    [(comptime.Expr.Int start-index)
+      (let
+        [pieces : comptime.ExprList (comptime.expr-call-args plan)]
+        [count : i64 (comptime.expr-list-length pieces)]
+        [index : i64 start-index]
+        [source-type : comptime.Expr (comptime.expr-type candidate)]
+        [source-reference? : bool
+          (match (type-kind source-type)
+            ["ref" true]
+            ["mut-ref" true]
+            [_ false])]
+        [value-type : comptime.Expr
+          (if source-reference?
+            (comptime.reference-element-type source-type)
+            source-type)]
+        [value-kind : String (type-kind value-type)]
+        (if (string.eq value-kind "region")
+          ;; Repeat the probe through the same shared reborrow used by
+          ;; format-classified-call. A plain region type hides its referent shape.
+          (let
+            [name : String
+              (comptime.syntax-name-fresh "__tl_format_stream_probe")]
+            [reference : comptime.Expr (comptime.expr-var name)]
+            [place : comptime.Expr
+              (if source-reference?
+                `(deref ,candidate)
+                candidate)]
+            (comptime.expr-shared-let-scope
+              name
+              place
+              `(stdlib.format.format-stream-value-at!
+                ,formatter
+                ,write-piece
+                ,plan
+                ,start
+                ,reference)))
+          (let
+            [borrow-until : i64 0]
+            [next-candidate : comptime.Expr (comptime.expr-int 0)]
+            [probe? : bool false]
+            (let
+              [writer-type : comptime.Expr (comptime.expr-type write-piece)]
+              [writer-kind : String (type-kind writer-type)]
+              (if (string.eq writer-kind "i64")
+                unit
+                (let
+                  [owner? : bool
+                    (match value-kind
+                      ["struct" true]
+                      ["enum" true]
+                      [_ false])]
+                  [may-change? : bool false]
+                  (if owner?
+                    (let
+                      [owner : String (type-nominal-module value-type)]
+                      [plain-name : String "format-write"]
+                      [qualified-name : String
+                        (comptime.string-append
+                          "format-write-"
+                          (type-nominal-name value-type))]
+                      [plain-present? : bool
+                        (comptime.module-value? owner plain-name)]
+                      [qualified-present? : bool
+                        (comptime.module-value? owner qualified-name)]
+                      (set!
+                        may-change?
+                        (if plain-present?
+                          true
+                          qualified-present?)))
+                    (if (string.eq value-kind "tuple")
+                      (set!
+                        may-change?
+                        (if (= (tuple-element-count value-type) 2)
+                          (if (string.eq
+                            (type-kind (tuple-element-type value-type 0))
+                            "function")
+                            (string.eq
+                              (type-kind (tuple-element-type value-type 1))
+                              "tuple")
+                            false)
+                          false))
+                      unit))
+                  (set!
+                    borrow-until
+                    (if may-change?
+                      index
+                      count)))))
+            (while (if probe?
+              false
+              (< index borrow-until))
+              (let
+                [piece : comptime.Expr (comptime.expr-list-nth pieces index)]
+                (if (comptime.expr-string? piece)
+                  unit
+                  (let
+                    [fields : comptime.ExprList (comptime.expr-call-args piece)]
+                    ;; Field layout matches format-classify-value: the value at
+                    ;; slot 0, and a dynamic width and precision operand at 7 and 9.
+                    [slot : i64 1]
+                    [selector : String
+                      (comptime.expr-string-value
+                        (comptime.expr-list-nth fields 10))]
+                    [default? : bool (string.eq selector "")]
+                    (while (if default?
+                      (< slot 10)
+                      false)
+                      (if (if (= slot 7)
+                        false
+                        (!= slot 9))
+                        (let
+                          [expected : i64
+                            (if (= slot 1)
+                              32
+                              0)]
+                          (match (comptime.expr-list-nth fields slot)
+                            [(comptime.Expr.Int value)
+                              (set! default? (= value expected))]
+                            [_ (set! default? false)]))
+                        unit)
+                      (set! slot (+ slot 1)))
+                    (if (if (string.eq selector "?")
+                      true
+                      (if (string.eq selector "x?")
+                        true
+                        (string.eq selector "X?")))
+                      (set! borrow-until (+ index 1))
+                      (if default?
+                        (begin
+                          (set! probe? true)
+                          (set!
+                            next-candidate
+                            (comptime.expr-list-nth fields 0)))
+                        unit)))))
+              (set! index (+ index 1)))
+            (if probe?
+              `(stdlib.format.format-stream-value-at!
+                ,formatter
+                ,write-piece
+                ,plan
+                ,(comptime.expr-int index)
+                ,next-candidate)
+              (let
+                [write-items : comptime.ExprList (comptime.expr-list-empty)]
+                [write-index : i64 (- count 1)]
+                (while (>= write-index 0)
+                  (let
+                    [writer : comptime.Expr
+                      (if (< write-index borrow-until)
+                        write-piece
+                        (comptime.expr-int 0))]
+                    [piece : comptime.Expr
+                      (comptime.expr-list-nth pieces write-index)]
+                    [write-value : comptime.Expr piece]
+                    [write-name : String
+                      (comptime.syntax-name-fresh "__tl_format_stream_piece")]
+                    [write-var : comptime.Expr (comptime.expr-var write-name)]
+                    [write-body : comptime.Expr
+                      (match writer
+                        [(comptime.Expr.Int _)
+                          `(stdlib.format.formatter-write-string!
+                            ,formatter
+                            ,write-var)]
+                        [_ `(,writer ,formatter (& ,write-var))])]
+                    (if (comptime.expr-string? piece)
+                      unit
+                      (let
+                        [fields : comptime.ExprList
+                          (comptime.expr-call-args piece)]
+                        (set!
+                          write-value
+                          `(stdlib.format.format-classify-value
+                            stdlib.format.format-stream-value-at-resolved!
+                            (__tl_format_terminal_prefix ,formatter ,writer)
+                            ,@fields))))
+                    (set!
+                      write-items
+                      (comptime.expr-list-cons
+                        (comptime.expr-let-scope
+                          write-name
+                          write-value
+                          write-body)
+                        write-items))
+                    (set! write-index (- write-index 1))))
+                `(begin
+                  ,@write-items
+                  ,(comptime.expr-struct-get formatter "status")))))))]
+    [_ (comptime.comptime-error "format: invalid stream position")]))
 
 ;: Mark one explicit named argument for `format`.
 ;:
@@ -4999,9 +5167,7 @@
                                                   (set!
                                                     output
                                                     (comptime.expr-list-cons
-                                                      `(stdlib.format.format-stream-value-at!
-                                                        ,formatter
-                                                        ,write-piece
+                                                      `(__tl_format_stream_value
                                                         ,selected
                                                         ,(comptime.expr-list-nth
                                                           fields
@@ -5033,62 +5199,21 @@
                                             (set! piece-index (+ piece-index 1))))
                                         (let
                                           [result : comptime.Expr
-                                            `(stdlib.str_cat.str-cat ,@output)]
-                                          [write-items : comptime.ExprList
-                                            (comptime.expr-list-empty)]
-                                          [write-index : i64
-                                            (-
-                                              (comptime.expr-list-length output)
-                                              1)]
+                                            (if (= sink-mode 1)
+                                              `(stdlib.str_cat.str-cat ,@output)
+                                              `(stdlib.format.format-stream-value-at!
+                                                ,formatter
+                                                ,write-piece
+                                                (__tl_format_stream_plan
+                                                  ,@output)
+                                                0
+                                                0))]
                                           [capture-index : i64 0]
                                           [binding-index : i64
                                             (-
                                               (comptime.expr-list-length
                                                 binding-items)
                                               1)]
-                                          (if (= sink-mode 1)
-                                            unit
-                                            (begin
-                                              (while (>= write-index 0)
-                                                (let
-                                                  [write-name : String
-                                                    (comptime.syntax-name-fresh
-                                                      "__tl_format_stream_piece")]
-                                                  [write-var : comptime.Expr
-                                                    (comptime.expr-var
-                                                      write-name)]
-                                                  [write-value : comptime.Expr
-                                                    (comptime.expr-list-nth
-                                                      output
-                                                      write-index)]
-                                                  [write-body : comptime.Expr
-                                                    (match write-piece
-                                                      [(comptime.Expr.Int _)
-                                                        `(stdlib.format.formatter-write-string!
-                                                          ,formatter
-                                                          ,write-var)]
-                                                      [_
-                                                        `(,write-piece
-                                                          ,formatter
-                                                          (& ,write-var))])]
-                                                  (set!
-                                                    write-items
-                                                    (comptime.expr-list-cons
-                                                      (comptime.expr-let-scope
-                                                        write-name
-                                                        write-value
-                                                        write-body)
-                                                      write-items))
-                                                  (set!
-                                                    write-index
-                                                    (- write-index 1))))
-                                              (set!
-                                                result
-                                                `(begin
-                                                  ,@write-items
-                                                  ,(comptime.expr-struct-get
-                                                    formatter
-                                                    "status")))))
                                           ;; Captures are reverse template
                                           ;; order; supplied bindings are
                                           ;; forward source order. The letter

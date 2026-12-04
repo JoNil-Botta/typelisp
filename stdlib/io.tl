@@ -790,6 +790,8 @@
     (write-string-fd-status 2 (& data))))
 
 ;: Consume a borrowed piece synchronously and preserve the first write error.
+;: The immediate plan uses this sink only before a renderer can mutate the
+;: Formatter. The initial context identifies the original stdio descriptor.
 (define (format-stdio-write-piece!
   [formatter : (&mut format.Formatter)]
   [text : (& str)]) : unit

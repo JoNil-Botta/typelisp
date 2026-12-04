@@ -8834,6 +8834,19 @@ an add; the two expressions round differently:
       1)))
 ```
 
+`stdlib.math.f64-floor`, `f64-ceil`, `f64-trunc` and `f64-round`, and the
+binary32 `f32-floor`, `f32-ceil`, `f32-trunc` and `f32-round`, round to an
+integral value of the same type: down, up, toward zero, and to nearest with
+halfway cases away from zero (C `round`, not ties to even). A result of zero
+keeps the sign of the input, so `(f64-ceil -0.5)`, `(f64-trunc -0.7)` and
+`(f64-round -0.4)` are negative zero. NaN inputs are returned with their sign
+and payload, infinities are unchanged, and values of magnitude at least 2^52
+(binary64) or 2^23 (binary32) are already integral and are returned as they
+are. The functions are defined on the IEEE bits by integer arithmetic, so
+every target, backend mode and optimization level returns the same bits; they
+need only scalar SSE2, never convert through an integer type, and raise no
+floating exception.
+
 **Array and borrowed-Slice element operations.** The public `Array` type is the
 fixed `(Array T N)` form. Core element operations also accept the immediate
 borrowed Slice reference forms described in section 3.2:

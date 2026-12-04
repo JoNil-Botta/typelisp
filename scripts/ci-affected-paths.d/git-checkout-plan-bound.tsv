@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/safety/manifest.d/git-checkout-plan-bound.manifest	stage2-safety-corpus	@corpus	External caller checks for the checkout planner issuance boundary.

@@ -1,0 +1,3 @@
+predicate	stdlib/profile.tl	compile-profile	production
+predicate	stdlib/profile.tl	windows	target
+source	stdlib/profile.tl

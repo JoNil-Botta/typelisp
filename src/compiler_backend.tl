@@ -26726,6 +26726,8 @@
 ;; functions or externs.
 (define compiler-backend-program-has-cold? : bool
   false)
+(define compiler-backend-emitting-cold-fn? : bool
+  false)
 (define compiler-backend-cold-callees : (__tl_dyn-array
     backend_label_i64_map.Map)
   (__tl_make-array (backend_label_i64_map.with-capacity 0)))
@@ -27047,9 +27049,11 @@
                     stream)
                   (when
                     (or (>= outline-mode 0) has-cold-edge?)
+                    (set! compiler-backend-emitting-cold-fn? (= outline-mode 2))
                     (compiler-backend-assembly-stream-flush-batch!
                       backend-state
                       stream)
+                    (set! compiler-backend-emitting-cold-fn? false)
                     (let
                       [out-after : text_buf.TextBuf
                         (compiler-backend-assembly-stream-output stream)]
@@ -28272,7 +28276,8 @@ tl_shared_object_init:
           (be_state.compiler-backend-state-tail-merging-enabled? backend-state)
           (be_peephole.compiler-backend-peephole-compact-records!
             backend-state
-            (&mut records)))]
+            (&mut records)
+            compiler-backend-emitting-cold-fn?))]
       [scratch-arena : arena.Arena (arena.current)]
       [merge? : bool
         (be_state.compiler-backend-state-tail-merging-enabled? backend-state)]
@@ -28635,7 +28640,8 @@ tl_shared_object_init:
           (be_state.compiler-backend-state-tail-merging-enabled? backend-state))
         (be_peephole.compiler-backend-peephole-compact-records!
           backend-state
-          (&mut records)))]
+          (&mut records)
+          compiler-backend-emitting-cold-fn?))]
     [_probed : unit
       (when
         probe-final?
@@ -28843,15 +28849,12 @@ tl_shared_object_init:
                     (Ok
                       (text_buf.append
                         (text_buf.empty)
-                        (compiler-backend-fold-closed-image
+                        (compiler-backend-closed-executable-finish
                           backend-state
                           target
                           (& export-hashes)
-                          (compiler-backend-closed-executable-finish
-                            backend-state
-                            target
-                            emit-entry
-                            (text_buf.render final)))))]
+                          emit-entry
+                          (text_buf.render final))))]
                   [(and
                     emit-entry
                     (be_state.compiler-backend-state-tail-merging-enabled?
@@ -29006,6 +29009,7 @@ tl_shared_object_init:
 (define (compiler-backend-closed-executable-finish
   [backend-state : be_state.CompilerBackendState]
   [target : be_state.CompilerBackendTarget]
+  [export-hashes : (& (__tl_dyn-array i64))]
   [emit-entry : bool]
   [asm : String]) : String
   (let
@@ -29043,6 +29047,15 @@ tl_shared_object_init:
     (cond
       [cold-outline?
         (let
+          [cold-hashes : backend_label_i64_map.Map
+            (if (and (not coff?) tail-merge?)
+              (runtime_prune.collect-cold-fn-hashes
+                (& kept)
+                compiler-backend-cold-outline-count
+                (& compiler-backend-cold-outline-starts)
+                (& compiler-backend-cold-outline-ends)
+                (& compiler-backend-cold-outline-modes))
+              (backend_label_i64_map.with-capacity 0))]
           [outlined : String
             (be_peephole.compiler-backend-machine-outline-ranges
               kept
@@ -29053,22 +29066,46 @@ tl_shared_object_init:
               (& compiler-backend-cold-outline-modes)
               (& (array-ref compiler-backend-cold-outline-labels 0)))]
           (compiler-backend-cold-outline-reset!)
-          (if tail-merge?
-            (be_peephole.compiler-backend-machine-outline outlined coff? false)
-            outlined))]
+          (let
+            [merged : String
+              (if tail-merge?
+                (be_peephole.compiler-backend-machine-outline
+                  outlined
+                  coff?
+                  false)
+                outlined)]
+            [folded : String
+              (compiler-backend-fold-closed-image
+                backend-state
+                target
+                export-hashes
+                merged)]
+            (if (and (not coff?) tail-merge?)
+              (runtime_prune.intern-epilogues-cold folded (& cold-hashes))
+              folded)))]
       [(or (not opt-size?) debug-info?)
         (compiler-backend-cold-outline-reset!)
-        (if tail-merge?
-          (be_peephole.compiler-backend-machine-outline kept coff? false)
-          kept)]
+        (compiler-backend-fold-closed-image
+          backend-state
+          target
+          export-hashes
+          (if tail-merge?
+            (be_peephole.compiler-backend-machine-outline kept coff? false)
+            kept))]
       [else
         (compiler-backend-cold-outline-reset!)
-        (be_peephole.compiler-backend-machine-outline
+        (let
+          [outlined : String
+            (be_peephole.compiler-backend-machine-outline kept coff? true)]
+          [folded : String
+            (compiler-backend-fold-closed-image
+              backend-state
+              target
+              export-hashes
+              outlined)]
           (if (not coff?)
-            (runtime_prune.intern-epilogues kept)
-            kept)
-          coff?
-          true)])))
+            (runtime_prune.intern-epilogues folded)
+            folded))])))
 
 (define (compiler-backend-lower-mode-for-target
   [target : be_state.CompilerBackendTarget]

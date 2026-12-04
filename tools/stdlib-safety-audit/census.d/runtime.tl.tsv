@@ -1,0 +1,7 @@
+predicate	stdlib/runtime.tl	compiler-arena-debug	production
+predicate	stdlib/runtime.tl	compiler-backtrace	production
+predicate	stdlib/runtime.tl	compiler-build-identity	production
+predicate	stdlib/runtime.tl	embedded-stdlib-tlci	production
+predicate	stdlib/runtime.tl	linux	target
+predicate	stdlib/runtime.tl	windows	target
+source	stdlib/runtime.tl

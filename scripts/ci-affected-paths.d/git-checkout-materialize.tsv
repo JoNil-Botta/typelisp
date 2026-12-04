@@ -1,0 +1,5 @@
+path	required	advisory	reason
+src/git_checkout_materialize_core.tl	stage2-native-integration-corpus-opt-levels	@compiler	Verified Git checkout staging through both native rooted backends.
+src/git_checkout_materialize_tests.tl	stage2-native-integration-corpus-opt-levels	@compiler	Verified object-to-stage, cancellation and exclusive-create fixtures.
+tests/integration/git_checkout_materialize_smoke.tl	stage2-native-integration-corpus-opt-levels	@corpus	Native checkout staging fixture driver.
+tests/integration/manifest.d/git-checkout-materialize.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers checkout staging on Linux and Windows at all three optimization levels.

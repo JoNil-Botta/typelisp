@@ -494,3 +494,22 @@ next-line .*main.tl:6:8$
 stderr count = 2 main\.tl:6:8$
 stderr contains in expansion of macro `needs-default` invoked here
 stderr count = 0 main\.tl:[23]:
+
+# A non-bool predicate is spliced caller syntax: the primary is the predicate in
+# the user's file, with the cond invocation as the expansion frame (#10389).
+case cond-non-bool-predicate
+file main.tl
+(define (main) : i64
+  (cond
+    [(> 1 2) 7]
+    [0 12]
+    [else 42]))
+end-file
+run {{each}} "{{dir}}/main.tl" --target {{target}} --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains error[E0206]: typecheck: if condition must be bool: expected bool, found i32
+stderr after ^error\[E0206\]:
+next-line .*main.tl:4:6$
+stderr contains in expansion of macro `stdlib.core_macros/cond` invoked here
+stderr not-contains stdlib/core_macros.tl:

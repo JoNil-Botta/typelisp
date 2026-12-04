@@ -1286,7 +1286,6 @@
   ;; the same file).
   (fallback-pool-bases i64)
   (fallback-body-id i64)
-  (fallback-literal-body-id i64)
   (fallback-replaying bool))
 
 (defstruct TliHydratedTypeLayout
@@ -1417,27 +1416,13 @@
     (tli-hydrated-facts-macro-at facts slot).fallback-body-id
     -1))
 
-(define (tli-hydrated-facts-macro-cached-fallback-literal-body-id
-  [facts : (& TliHydratedFacts)]
-  [slot : i64]
-  [pool-bases : i64]) : i64
-  (if (=
-    (tli-hydrated-facts-macro-at facts slot).fallback-pool-bases
-    pool-bases)
-    (tli-hydrated-facts-macro-at facts slot).fallback-literal-body-id
-    -1))
-
 (define (tli-hydrated-facts-macro-cache-fallback!
   [facts : (&mut TliHydratedFacts)]
   [slot : i64]
   [pool-bases : i64]
-  [body-id : i64]
-  [literal-body-id : i64]) : unit
+  [body-id : i64]) : unit
   (set! (array-ref facts.macros.slots slot).fallback-pool-bases pool-bases)
-  (set! (array-ref facts.macros.slots slot).fallback-body-id body-id)
-  (set!
-    (array-ref facts.macros.slots slot).fallback-literal-body-id
-    literal-body-id))
+  (set! (array-ref facts.macros.slots slot).fallback-body-id body-id))
 
 ;; What the interpreted fallback needs to re-read a hydrated macro's body.
 (defstruct TliHydratedMacroSource
@@ -2830,7 +2815,6 @@
             (deref source-sha256)
             (tli-hydrate-string-array-copy source-cfg-names)
             0
-            -1
             -1
             false))
         (tli_i64_map.insert-ref! (&mut facts.macro-slots) identity-id slot)))))

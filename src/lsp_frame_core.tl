@@ -2309,6 +2309,20 @@
   [index : i64]
   [diag : cdiag.CompilerDiagnostic])
   (:cold) : json.Json
+  (when
+    (cdiag.compiler-diagnostic-budget-summary? (& diag))
+    (return
+      (lsp-json-obj
+        "range"
+        (lsp-json-obj "start" (lsp-position 1 1) "end" (lsp-position 1 1))
+        "severity"
+        (lsp-json-number 3)
+        "source"
+        (JsonString "typelisp")
+        "code"
+        (JsonString (cdiag.compiler-diagnostic-code-or-empty (& diag)))
+        "message"
+        (JsonString (cdiag.compiler-diagnostic-message (& diag))))))
   (let
     [span : cdiag.CompilerDiagnosticSpan
       (cdiag.compiler-diagnostic-primary-span diag)]
@@ -2692,8 +2706,21 @@
         [(Ok _ unexpected)
           (sem.compiler-semantic-source-index-release! (&mut unexpected))
           (lsp-analyze-validation-error uri text version line col msg ctx)]
-        [(Err _)
-          (lsp-analyze-validation-error uri text version line col msg ctx)])]
+        [(Err diagnostics)
+          ;; Recovery returns Fatal when the limit is reached, even at EOF.
+          (if (>=
+            (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+            sem.compiler-semantic-index-parse-error-limit)
+            (lsp-analyze-diagnostic-result
+              uri
+              path
+              text
+              version
+              (json.list-empty)
+              diagnostics
+              (sem.compiler-semantic-source-index-empty)
+              false)
+            (lsp-analyze-validation-error uri text version line col msg ctx))])]
     [(Valid)
       (let
         [lint-diags : json.JsonSeq

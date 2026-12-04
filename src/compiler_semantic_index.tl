@@ -6482,6 +6482,9 @@
             (&mut owned-parse))
           (Err (box owned-parse))]))))
 
+(define compiler-semantic-index-parse-error-limit : i64
+  100)
+
 (define (compiler-check-source-with-prelude-index-recovery
   [path : String]
   [source : String]
@@ -6493,10 +6496,11 @@
   [cache-scope : String]
   [project : (& check_core.CompilerCheckSourceProject)])
   (:cold) : ResultCompilerCheckWithSemanticIndex
-  (match (parse_core.parse-ast-source-recovery-diagnostic-with-cfg
+  (match (parse_core.parse-ast-source-recovery-diagnostic
     (string.copy path)
     (& source)
-    cfgs)
+    cfgs
+    compiler-semantic-index-parse-error-limit)
     [(Fatal diagnostics)
       (begin
         (cfg compile-profile (check_core.compiler-check-profile-finish "load"))

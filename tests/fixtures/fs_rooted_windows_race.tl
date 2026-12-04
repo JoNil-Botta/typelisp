@@ -1,12 +1,15 @@
 ;; Boundary race contract. Before each step the fixture prints `sync N` and
 ;; waits for the stdin line `go`. Meanwhile the harness renames one object that
 ;; has no open descendants and puts a reparse point to an outside sentinel at
-;; its old name: junctions at boundaries 1-4, a file symbolic link at boundary
-;; 5. It also exclusively creates `peer-N` in a retained directory. Retained
-;; handles must follow the renamed objects. Every reparse name must be refused
-;; by a FILE_OPEN lookup through its retained parent and collide on FILE_CREATE.
-;; Concurrent exclusive creates are covered by the two-process election
-;; scenarios in verify-fs-rooted-windows.ps1.
+;; its old name: junctions at directory boundaries 1-3 and file symbolic links
+;; at file boundaries 4 and 5. It also creates `peer-N` in a retained
+;; directory. Retained handles must follow the renamed objects. A file symbolic
+;; link must be refused by a FILE_OPEN lookup through its retained parent, and
+;; every replaced name must collide on FILE_CREATE. The public surface has no
+;; directory FILE_OPEN, so a junction is only opened as a non-directory, which
+;; stops at WrongKind whether or not the junction is followed. The harness peer
+;; creates are sequential. Concurrent exclusive creates are covered by the
+;; two-process election scenarios in verify-fs-rooted-windows.ps1.
 (import stdlib.fs_rooted_windows as rooted)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -41,13 +44,13 @@
       [(UnsafeResolution) true]
       [_ false])))
 
-;; A FILE_OPEN lookup of a junction may only stop at the directory reparse
-;; point itself (WrongKind for a non-directory open) or refuse it outright.
-(define (junction-refused? [parent : (& rooted.Directory)] [name : (& str)]) : bool
+;; FILE_NON_DIRECTORY_FILE meets the directory itself, so a junction yields
+;; exactly WrongKind. A followed junction reaches the outside directory and
+;; yields the same result, so this only pins the kind check.
+(define (junction-wrong-kind? [parent : (& rooted.Directory)] [name : (& str)]) : bool
   (with
     ([reader (rooted.open-reader parent name 255 never) rooted.drop-reader])
     (match (rooted.reader-status (& reader)).operation
-      [(UnsafeResolution) true]
       [(WrongKind) true]
       [_ false])))
 
@@ -71,9 +74,9 @@
     ([file (rooted.create-file parent name 255 never) rooted.drop-file])
     (exists? (rooted.file-status (& file)).operation)))
 
-;; A swapped directory name: refused on open, colliding on create.
+;; A swapped directory name: a directory on open, colliding on create.
 (define (directory-swapped? [parent : (& rooted.Directory)] [name : (& str)]) : bool
-  (and (junction-refused? parent name) (directory-collides? parent name)))
+  (and (junction-wrong-kind? parent name) (directory-collides? parent name)))
 
 ;; The peer was created in a retained directory, so a collision proves attachment.
 (define (attached? [retained : (& rooted.Directory)] [peer : (& str)]) : bool
@@ -113,11 +116,18 @@
         (= (byte_buf.get (& buf) 0 (cast 0 : u8)) (cast 112 : u8))
         (= (byte_buf.get (& buf) 6 (cast 0 : u8)) (cast 100 : u8))))))
 
-;; Boundaries 4 and 5 rename the open file itself: its ancestors all have an
-;; open descendant, which NTFS refuses to rename.
-(define (file-steps [d : (& rooted.Directory)]) : i64
+;; Write the payload that read-back? expects and flush it.
+(define (write-payload! [file : (&mut rooted.File)]) : bool
   (let
-    [name : String (component 1 1)]
+    [data : String "payload"]
+    (ok?
+      (rooted.write-file! file (byte_buf.str-as-bytes (& data)) 7 true never))))
+
+;; One component of exactly 255 UTF-16 units: one BMP scalar and 127
+;; surrogate pairs. One more BMP scalar exceeds the budget.
+(define (long-steps [d : (& rooted.Directory)]) : i64
+  (let
+    [long : String (component 1 127)]
     [over : String (component 2 127)]
     (with
       ([file (rooted.create-file d (& over) 255 never) rooted.drop-file])
@@ -127,37 +137,43 @@
           [_ false])
         (return 57)))
     (with
-      ([file (rooted.create-file d (& name) 255 never) rooted.drop-file])
+      ([file (rooted.create-file d (& long) 255 never) rooted.drop-file])
       (unless (ok? (rooted.file-status (& file)).operation) (return 58))
-      (unless (sync 4) (return 59))
+      (unless (write-payload! (&mut file)) (return 59))
+      (unless (ok? (rooted.close-file! (&mut file))) (return 60)))
+    (if (and (read-back? d (& long)) (file-collides? d (& long)))
+      0
+      61)))
+
+;; Boundaries 4 and 5 rename the open file itself: its ancestors all have an
+;; open descendant, which NTFS refuses to rename.
+(define (file-steps [d : (& rooted.Directory)]) : i64
+  (let
+    [name : String (component 1 1)]
+    [long : i64 (long-steps d)]
+    (unless (= long 0) (return long))
+    (with
+      ([file (rooted.create-file d (& name) 255 never) rooted.drop-file])
+      (unless (ok? (rooted.file-status (& file)).operation) (return 62))
+      (unless (sync 4) (return 63))
       (unless
         (and
-          (junction-refused? d (& name))
+          (symlink-refused? d (& name))
           (file-collides? d (& name))
           (attached? d "peer-4"))
-        (return 60))
-      (let
-        [data : String "payload"]
-        (unless
-          (ok?
-            (rooted.write-file!
-              (&mut file)
-              (byte_buf.str-as-bytes (& data))
-              7
-              true
-              never))
-          (return 61)))
-      (unless (sync 5) (return 62))
+        (return 64))
+      (unless (write-payload! (&mut file)) (return 65))
+      (unless (sync 5) (return 66))
       (unless
         (and
           (symlink-refused? d "F.4")
           (file-collides? d "F.4")
           (attached? d "peer-5"))
-        (return 63))
-      (unless (ok? (rooted.close-file! (&mut file))) (return 64)))
+        (return 67))
+      (unless (ok? (rooted.close-file! (&mut file))) (return 68)))
     (if (read-back? d "F.5")
       42
-      65)))
+      69)))
 
 (define (main) : i64
   (with

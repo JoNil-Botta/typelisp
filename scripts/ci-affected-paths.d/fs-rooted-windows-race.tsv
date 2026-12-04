@@ -1,2 +1,2 @@
 path	required	advisory	reason
-tests/fixtures/fs_rooted_windows_race.tl	stage2-windows-coff-batch-plan	@corpus	Rooted rename and junction or file symlink replacement at every operation boundary.
+tests/fixtures/fs_rooted_windows_race.tl	stage2-windows-coff-batch-plan	@corpus	Rooted rename, junction and file symlink replacement at every operation boundary, and a 255-unit component.

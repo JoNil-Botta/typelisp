@@ -604,13 +604,19 @@ Inline stdlib coverage:
   root open, child create, descendant create, write and close. Each time, the
   verifier renames an object without open descendants (NTFS refuses to rename
   a directory below an open handle) and puts a reparse point to an outside
-  sentinel at the old name: junctions at boundaries 1-4 and a file symlink at
-  boundary 5, which fails with setup detail without the symlink privilege.
-  Through retained parents the fixture expects `FILE_OPEN` refusal and
-  `FILE_CREATE` collision at each old name, and peer collisions in retained
-  directories. The verifier holds the sentinel unshared, then checks that the
-  outside directory is unchanged. Concurrent exclusive creates are covered by
-  the two-process election scenarios.
+  sentinel at the old name: junctions at directory boundaries 1-3 and file
+  symlinks at file boundaries 4 and 5. Symlink creation uses `mklink` and fails
+  with setup detail without the privilege or Developer Mode. Through retained
+  parents a file symlink must be refused by `FILE_OPEN`. A junction is opened
+  only as a non-directory and gives exactly `WrongKind`, which a followed
+  junction would also give: the public surface has no directory `FILE_OPEN`.
+  Every old name must collide on `FILE_CREATE`, and peer files show that
+  retained directories follow renames. A 255-unit component with surrogate
+  pairs is written, read back and collides; one more unit is `NameTooLong`.
+  The verifier holds the sentinel unshared, then checks that the outside
+  directory and the exact tree are unchanged. Peer creates here are
+  sequential. Concurrent exclusive creates are covered by the existing
+  two-process `leaf`, `directory` and `file` election scenarios.
 - `fs_api.tl` owns standalone tests for dirname/basename/extension helpers,
   path normalization, safe relative paths, temp-dir creation, recoverable
   cleanup helpers, Linux file/directory rename behavior, directory iteration

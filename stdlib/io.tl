@@ -794,7 +794,9 @@
   [formatter : (&mut format.Formatter)]
   [text : (& str)]) : unit
   (when
-    (and (= formatter.status 0) (> (string-length text) 0))
+    (if (= formatter.status 0)
+      (> (string-length text) 0)
+      false)
     (set!
       formatter.status
       (unsafe

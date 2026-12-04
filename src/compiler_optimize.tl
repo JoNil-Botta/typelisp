@@ -33858,7 +33858,7 @@
   [raw-uses : (& raw-uses (__tl_dyn-array i64))]
   [label : i64]
   [exit-label : i64]) : bool
-  (match (opt-flag-exit-jump-only-target blocks raw-uses label)
+  (match (opt-flag-exit-spacer-target blocks label raw-uses)
     [(No) false]
     [(Some target) (= target exit-label)]))
 
@@ -33933,26 +33933,6 @@
           (opt-pred-map-successors pred-map (opt-label-ref labels 0))
           acc))]))
 
-;; A block that does nothing but Jump: the only shape an alternate exit and X
-;; may take, so that swapping between them is invisible past the merge. Like a
-;; spacer (`opt-flag-exit-spacer-target-scan` below) it may hold a dead pure
-;; prefix: nothing reads what it defines and it has no effect, so it changes no
-;; value at the merge either. That prefix is the `and`'s materialised answer of
-;; a lowered `while (and (< i n) (not done))` -- `%k = mov false` on both the
-;; counter's exit arm and the gate's -- which DCE only retires a round later.
-(define (opt-flag-exit-jump-only-target
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [raw-uses : (& raw-uses (__tl_dyn-array i64))]
-  [label : i64]) : OptFlagExitMaybeLabel
-  (match (opt-cfg-find-block blocks label)
-    [(No) (No)]
-    [(Some block)
-      (match block
-        [(Block _ instrs)
-          (if (< (ir.compiler-ir-instr-seq-count instrs) 1)
-            (No)
-            (opt-flag-exit-spacer-target-scan (& instrs) 0 raw-uses))])]))
-
 ;; One instruction a spacer may hold ahead of its jump: side-effect free, and
 ;; with a destination NOTHING in the function reads.
 ;;
@@ -34004,6 +33984,10 @@
 ;; the round that could have used the result (`licm`, `gvn`, `dead_phi` and
 ;; `bce_version` all run above this pass, so a round-2 conversion is seen by
 ;; nobody). Accepting a dead pure prefix converts on round 1 instead.
+;;
+;; It is also the only shape an alternate exit and X may take: nothing reads
+;; what the prefix defines and it has no effect, so swapping between them is
+;; invisible past the merge.
 (define (opt-flag-exit-spacer-target
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [label : i64]
@@ -34077,10 +34061,10 @@
     [(Nil) true]
     [(Dense _ _)
       (and
-        (match (opt-flag-exit-jump-only-target
+        (match (opt-flag-exit-spacer-target
           blocks
-          raw-uses
-          (opt-label-ref labels 0))
+          (opt-label-ref labels 0)
+          raw-uses)
           [(No) false]
           [(Some target) (= target merge)])
         (opt-flag-exit-all-jump-only-to?
@@ -34304,7 +34288,7 @@
   (match alt-labels
     [(Nil) true]
     [(Dense _ _)
-      (match (opt-flag-exit-jump-only-target blocks raw-uses exit-label)
+      (match (opt-flag-exit-spacer-target blocks exit-label raw-uses)
         [(No) false]
         [(Some merge)
           (and

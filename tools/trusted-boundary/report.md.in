@@ -1,0 +1,96 @@
+# Safe-language trusted boundaries
+
+This report describes the obligations a conforming TypeLisp implementation owes safe callers. Review it at the same revision as the compiler and libraries being shipped. Regenerate it with `scripts/verify-trusted-boundary.sh --write`.
+
+## Audit status
+
+| Question | Current disposition |
+|---|---|
+| Is the report consistent with this checkout? | The `trusted-boundary-report` gate regenerates it, resolves its marked evidence references, and compares the bytes. |
+| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** {{audit-status}} |
+| Is the language ready for safety stabilization? | **Blocked.** Complete dispositions, resolved findings, substantive witnesses and passing gates for both supported hosts are required. |
+
+| Required input | Coverage in this report |
+|---|---|
+| Source language and standard library | See the source-operation and wrapper inventories below for the available dispositions, source reachability and missing inputs. |
+| Arena invalidation (#6450, #6670, #6671) | Final arena dispositions require checked owner, borrow, mark/reset and escape evidence. |
+| [Optimizer and IR contracts (#7274)](https://github.com/JoNil-Botta/typelisp/issues/7274) | Partial. The address-taken, effect and fault classifiers below are available. Complete per-transform assumptions, invalidation, witnesses and target coverage still need a disposition. |
+| Release evidence | Unassessed. Release review still needs exact-revision proof results and Linux and Windows gate receipts. |
+
+## Safe-code contract
+
+A conforming implementation rejects invalid source before lowering, takes the specified deterministic runtime trap, or produces the specified result. These are normative outcomes. The prose in the [specification](../SPEC.md), [memory model](memory-model.md), [language guide](language-guide.md) and [standard library guide](../stdlib/README.md) provides the conditions for each outcome.
+
+| Claim ID | Safety area in SPEC | Required outcome |
+|---|---|---|
+| memory.bounds | {{claim|SPEC.md|Array, string, slice, and generated collection bounds | Deterministic runtime trap}} |
+| lifetime.escape | {{claim|SPEC.md|Borrow/reference validity and arena escape | Static reject}} |
+| alias.shared-write | {{claim|SPEC.md|Mutation through shared references | Static reject}} |
+| race.thread | {{claim|SPEC.md|Task-thread data-race freedom | Static reject}} |
+| abi.raw | {{claim|SPEC.md|Raw pointers, syscalls, foreign ABI assumptions, and manual arena reset | Static reject}} |
+
+An unsafe context delegates particular obligations to its author. Raw access requires live, sufficiently large and aligned storage, appropriate permissions, and a valid representation. Arena reset requires that invalidated storage is no longer reachable. Atomic access requires the declared width, alignment, storage lifetime and synchronization discipline. Foreign calls require the declared ABI, valid arguments and compatible ownership on return. Ordinary type and borrow checks still apply. A safe wrapper must establish these conditions for every safe caller, including error paths.
+
+An unsafe declaration may be called directly inside an explicit unsafe expression. Its declaration marker survives import, aliasing and expansion. A plain function value cannot carry that call obligation. The checker exercises direct calls, imported aliases, macro expansion and first-class use in {{fn|src/tests/compiler_typecheck_tests.tl|compiler-typecheck-unsafe-decl-tests-ok?}}. Registered rejection witnesses include {{case|tests/safety/manifest.d/box-pointers-unsafe.manifest|unsafe_callable_value_launder_reject}} and {{case|tests/safety/manifest.d/macros-generated-decls.manifest|decls_module_env_carry_unsafe_reject}}.
+
+## Source operations and wrapper obligations
+
+The surface policy supplies IDs of the form `surface:<exact compiler spelling>`. Its safety field classifies the operation, while ordinary-source reachability describes which code can name it. The compiler's unsafe-call predicate, parsed unsafe declarations and typechecker checks provide different kinds of evidence for the policy. See [#7069](https://github.com/JoNil-Botta/typelisp/issues/7069).
+
+The ledger producer resolves calls and declaration identities for its checked roots. The family audits (#7464–#7470) own the proof obligations for those declarations. The producer verifier resolves inline tests under their named configurations and checks fixture and gate selectors against the checked source. The report links those records when available. Unreviewed and submitted rows both leave substantive work outstanding. Closing a decomposition tracker such as #7275 leaves each family’s findings and witnesses to be checked. See [#7463](https://github.com/JoNil-Botta/typelisp/issues/7463).
+
+{{inventories}}
+
+## Native compile-time images
+
+Native TLCI executes machine code inside the compiler process. Admission assumes a trusted native producer and a compatible host. Parsing an image and validating its imports cannot establish the behavior of arbitrary machine code. Both supported x86-64 hosts use these checks for code-bearing images. Metadata-only inspection has a separate path.
+
+1. **Identify the image.** {{fn|src/tlci_core.tl|tlci-parse-image}} checks the container. Compiler-private surface hydration checks the producer with {{fn|src/tlci_core.tl|tlci-producer-identity-admit}}. Package loading uses {{fn|src/tlci_core.tl|tlci-package-source-binding-admit}} to compare the source binding. {{fn|src/tlci_core.tl|tlci-image-admit-host}} classifies native code for the running host. The core corpus includes {{test|src/tlci_core_tests.tl|tlci-core-parse-emit-round-trip}}.
+2. **Admit the host table.** At the host entry point {{fn|src/tlci_core.tl|tlci-validate-host-callback-table}} checks the table before the registered load. The compiled-in registry can use {{fn|src/tlci_loader.tl|tlci-loader-load-from-bytes-with-checked-registry}} once its immutable registry has passed validation. {{test|src/tlci_loader_tests.tl|tlci-loader-old-callback-abi-rejected}} exercises version rejection.
+3. **Validate and map.** {{fn|src/tlci_loader.tl|tlci-loader-load-parsed}} selects an entry using {{fn|src/tlci_loader.tl|tlci-loader-find-entry-code-offset}} for the entry-symbol route. {{fn|src/tlci_loader.tl|tlci-loader-validate-fixups}} and {{fn|src/tlci_loader.tl|tlci-loader-validate-imports}} check records before {{fn|src/tlci_pages.tl|tlci-pages-allocate-data}} reserves writable pages. {{fn|src/tlci_pages.tl|tlci-pages-copy-from-array!}} copies the image into them.
+4. **Bind and protect.** {{fn|src/tlci_loader.tl|tlci-loader-apply-fixups!}} relocates the image and {{fn|src/tlci_loader.tl|tlci-loader-bind-imports!}} resolves its imports. {{fn|src/tlci_loader.tl|tlci-loader-protect-rodata}} sets read-only protection and {{fn|src/tlci_loader.tl|tlci-loader-protect-code}} installs executable protection. Mapped resources require rollback on failure. See {{test|src/tlci_loader_tests.tl|tlci-loader-rollback-fault-matrix}}.
+5. **Register and dispatch.** {{fn|src/tlci_loader.tl|tlci-loader-finish-registration}} invokes the image entry and checks the result with {{fn|src/tlci_core.tl|tlci-validate-image-registration}}. The native-table route uses {{fn|src/tlci_loader.tl|tlci-loader-install-native-table}}. Both index entries with {{fn|src/tlci_loader.tl|tlci-loader-index-macro-entries}}. {{fn|src/tlci_loader.tl|tlci-loader-validate-macro-entries}} exposes that validation, and {{fn|src/tlci_loader.tl|tlci-loader-dispatch-resolved-macro}} dispatches a resolved entry. See {{test|src/tlci_loader_tests.tl|tlci-loader-native-table-index-rollback}} and {{test|src/tlci_loader_tests.tl|tlci-loader-explicit-release-revokes-copied-handles}}.
+
+Replay evidence comes from the [TLCI corpus](../tests/tlci/README.md), [container verifier](../scripts/verify-tlci-corpus.sh), [native-route stress gate](../scripts/verify-tlci-native-route-stress.sh) and [package-native TLCI gate](../scripts/verify-package-native-tlci.sh).
+
+### Host callbacks
+
+The native producer and host consume the same callback collector. Imports bind by ABI name. The host implementation must honor its session and argument contract for every invocation. The table identifies these trusted implementations. Per-callback safety proofs remain unassessed. The fixed abort slot targets {{fn|src/compiler_embedded_stdlib_tlci.tl|compiler-comptime-host-callback-abort}}. The inventory ordering witness is {{test|src/tlci_core_tests.tl|tlci-host-callback-row-indices}}.
+
+{{callbacks}}
+
+## Compiler and backend assumptions
+
+The optimizer relies on IR facts about memory effects, checked failures and aliasing. A pass moving an instruction must preserve the order of observable effects and faults on paths that execute it. The following excerpts come directly from the defining functions. Their scope is the shared IR or optimizer test configuration, across Linux and Windows.
+
+### IR effects and faults
+
+Effect classification distinguishes reads, writes, control flow and calls. The fault classification is independent. For instance, an arithmetic operation can have no memory effect and still trap for particular operands. See {{fn|src/tests/compiler_ir_types_smoke.tl|compiler-ir-effect-predicates-ok?}} and {{fn|src/tests/compiler_ir_types_smoke.tl|compiler-ir-fault-rows-ok?}}.
+
+{{contract|src/compiler_ir_types.tl|compiler-ir-instr-effect}}
+
+{{contract|src/compiler_ir_types.tl|compiler-ir-instr-fault}}
+
+{{contract|src/compiler_ir_types.tl|compiler-ir-binop-fault}}
+
+### Address-taken locals
+
+A stage can use the installed set, use its loop-taint closure, invalidate the set, or justify why the set is unobservable. The test build checks stage declarations against the transformed IR. See {{fn|src/compiler_optimize.tl|opt-addr-taken-check-stage!}} and {{test|src/compiler_optimize_tests.tl|opt-addr-taken-check-stage-catches-contract-breaks}}.
+
+{{contract|src/compiler_optimize.tl|opt-addr-taken-contract}}
+
+The bounded LICM field-range proof uses {{fn|src/compiler_optimize.tl|opt-load-ranges-disjoint?}}. See {{test|src/tests/compiler_optimize_smoke.tl|licm-disjoint-field}} and {{test|src/tests/compiler_optimize_smoke.tl|licm-disjoint-field-pipeline}}. Transitive managed-fatal capability remains a separate [#7608 obligation](https://github.com/JoNil-Botta/typelisp/issues/7608).
+
+### Native lowering
+
+Lowering must preserve bounds checks, call effects, object layout and target calling conventions. The [target dispatch inventory](../scripts/codegen-target-dispatch.d/compiler_lower.tsv) identifies target-specific code. The [semantic and ABI differential](../scripts/verify-cross-mode-differential.sh) compares implementations. The [by-value ABI shape corpus](../tests/codegen/by-value-aggregate-abi.cases) has a Linux-only gate. Its results cannot establish Windows ABI coverage.
+
+## Resource state and untrusted inputs
+
+A valid reference can still designate a resource whose protocol has ended. Resource owners must define when release, cleanup and transfer happen and how failure unwinds acquisitions. The TLCI rollback and release tests above cover two such transitions. Resource leaks, quotas, malformed input handling and protocol limits need their own evidence. The [ELF reader oracle](../scripts/verify-elf-object-reader-oracle.sh), [archive verification](../scripts/verify-owned-archives.sh) and [HTTP body decoding corpus](../tests/integration/manifest.d/http-body-decode.manifest) exercise their respective boundaries. Receiving untrusted bytes alone confers no unsafe language capability.
+
+## Reviewing a change
+
+Run `scripts/verify-trusted-boundary.sh` to compare a clean regeneration and exercise benign drift checks. Set `TYPELISP_BIN` to an installed self-hosted compiler to run offline. With no override, the repository resolver fetches the published seed. The report reads its evidence from the checkout. Review changed callback identities with their host implementations and changed classifier clauses with their compiler witnesses. The SPEC claim rows are checked classifications. Changes to the meaning of surrounding prose require human review.
+
+For stabilization, use the exact source revision and targets under review. Reconcile all producer rows and open findings, run the underlying witnesses and required Linux and Windows gates, then record the evidence for that revision. Publication uses the [matching bootstrap revision](../.github/workflows/docs-pages.yml).

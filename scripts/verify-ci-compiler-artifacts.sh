@@ -734,5 +734,72 @@ lane_restore_gates
 record_result setup-four-workers-beside-shared-leaf pass
 [ "$exclusive_workers" = 4 ] || cica_fail 'exclusive build-invariance reservation did not grant four workers'
 record_result setup-four-workers-when-exclusive pass
+# fetch-api retries transient HTTP failures, stops on a non-retryable one, and
+# never publishes a partial response. A fake gh replaces the CLI in PATH; the
+# production fetch-api path, filter and atomic publication still run.
+fetch_api_bin=$work/fetch-api-bin
+mkdir "$fetch_api_bin"
+cat > "$fetch_api_bin/gh" <<'EOF'
+#!/usr/bin/env sh
+set -eu
+count=$(cat "$FETCH_API_COUNT" 2>/dev/null || printf 0)
+count=$((count + 1))
+printf '%s\n' "$count" > "$FETCH_API_COUNT"
+if [ "$count" -le "$FETCH_API_FAIL_ATTEMPTS" ]; then
+    case "$FETCH_API_FAIL_STATUS" in
+        502) printf 'gh: Bad Gateway (HTTP 502)\n' >&2 ;;
+        503) printf 'gh: Service Unavailable (HTTP 503)\n' >&2 ;;
+        404) printf 'gh: Not Found (HTTP 404)\n' >&2 ;;
+        *) printf 'gh: failure (HTTP %s)\n' "$FETCH_API_FAIL_STATUS" >&2 ;;
+    esac
+    [ -z "${FETCH_API_RETRY_AFTER:-}" ] || printf 'Retry-After: %s\n' "$FETCH_API_RETRY_AFTER" >&2
+    exit 1
+fi
+cat "$FETCH_API_BODY"
+EOF
+chmod +x "$fetch_api_bin/gh"
+cat > "$fetch_api_bin/sleep" <<'EOF'
+#!/usr/bin/env sh
+printf '%s\n' "$1" >> "$FETCH_API_SLEEP_LOG"
+EOF
+chmod +x "$fetch_api_bin/sleep"
+fetch_api_case() {
+    _fac_name=$1 _fac_expect=$2 _fac_attempts=$3 _fac_failures=$4 _fac_status=$5 _fac_count=$6 _fac_retry_after=${7:-}
+    _fac_dir=$work/fetch-api-$_fac_name
+    mkdir "$_fac_dir"
+    printf '[{"jobs":[{"id":1}]},{"jobs":[{"id":2}]}]\n' > "$_fac_dir/body.json"
+    printf '0\n' > "$_fac_dir/count"
+    : > "$_fac_dir/sleeps"
+    _fac_rc=0
+    (PATH="$fetch_api_bin:$PATH"; export PATH
+     FETCH_API_COUNT="$_fac_dir/count" FETCH_API_FAIL_ATTEMPTS="$_fac_failures" \
+     FETCH_API_FAIL_STATUS="$_fac_status" FETCH_API_BODY="$_fac_dir/body.json" \
+     FETCH_API_RETRY_AFTER="$_fac_retry_after" FETCH_API_SLEEP_LOG="$_fac_dir/sleeps" \
+     CI_LANE_API_ATTEMPTS="$_fac_attempts" CI_LANE_API_RETRY_DELAYS=0 \
+     CI_LANE_API_MAX_RETRY_AFTER="${_fac_retry_after:-0}" \
+     "$source/scripts/ci-lane.sh" fetch-api "repos/owner/repo/actions/runs/1/jobs" \
+         "$_fac_dir/jobs.json" '{jobs: [.[].jobs[]]}') > "$_fac_dir/stdout" 2> "$_fac_dir/stderr" || _fac_rc=$?
+    [ "$(cat "$_fac_dir/count")" = "$_fac_count" ] ||
+        cica_fail "fetch-api $_fac_name made the wrong number of attempts"
+    if [ "$_fac_expect" = pass ]; then
+        [ "$_fac_rc" = 0 ] || { sed 's/^/  /' "$_fac_dir/stderr" >&2; cica_fail "fetch-api $_fac_name failed"; }
+        printf '{"jobs":[{"id":1},{"id":2}]}\n' > "$_fac_dir/expected.json"
+        cica_jq -cS . "$_fac_dir/jobs.json" > "$_fac_dir/actual.canonical"
+        cica_jq -cS . "$_fac_dir/expected.json" > "$_fac_dir/expected.canonical"
+        cmp "$_fac_dir/actual.canonical" "$_fac_dir/expected.canonical" || cica_fail "fetch-api $_fac_name published the wrong body"
+        if [ -n "$_fac_retry_after" ]; then
+            grep -Fx "$_fac_retry_after" "$_fac_dir/sleeps" >/dev/null ||
+                cica_fail "fetch-api $_fac_name did not honor Retry-After"
+        fi
+    else
+        [ "$_fac_rc" -ne 0 ] || cica_fail "fetch-api $_fac_name accepted a failure"
+        [ ! -e "$_fac_dir/jobs.json" ] || cica_fail "fetch-api $_fac_name left a partial output file"
+    fi
+    record_result "fetch-api-$_fac_name" "$_fac_expect"
+}
+fetch_api_case transient-502 pass 5 2 502 3
+fetch_api_case transient-503 pass 5 1 503 2 7
+fetch_api_case non-retryable-404 rejected 5 5 404 1
+fetch_api_case exhausted rejected 3 3 502 3
 cica_jq -sS '{schema:4,status:"pass",cases:.}' "$work/results.jsonl" > "$work/self-test.json"
 printf 'ci-compiler-artifact self-tests passed: %s cases\n' "$(jq '.cases|length' "$work/self-test.json")"

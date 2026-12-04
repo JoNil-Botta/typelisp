@@ -20,14 +20,14 @@
 (define io-file-handle-cap : i64
   1024)
 
-;; Advance by one cache line of state words so successive independent opens
-;; normally acquire and release different cache lines. The bounded scan
-;; still visits every slot, regardless of the starting ticket.
+;: Advance by one cache line of state words so successive independent opens
+;: normally acquire and release different cache lines. The bounded scan
+;: still visits every slot, regardless of the starting ticket.
 (define io-file-ticket : u64
   (cast 0 : u64))
 
-;; Only the initializer writes the table addresses. Every reader observes
-;; publication (2) before touching a table, including the slot state words.
+;: Only the initializer writes the table addresses. Every reader observes
+;: publication (2) before touching a table, including the slot state words.
 (define io-file-publication : i64
   0)
 
@@ -155,15 +155,19 @@
       ;; without reading its descriptor or allocating in the closer's arena.
       (io-file-bool-set! (io-file-last-ready-ptr) handle false))))
 
-;; Each slot state word protects its fd, mode, EOF and cached bytes.
-;; Free -> reserved -> open -> busy. An open failure returns reserved to
-;; free. A busy owner returns to open, or to free after close and cleanup.
+;: A free slot has no live descriptor and can be reserved by an opener.
 (define io-file-free : i64
   0)
+
+;: An open slot publishes the descriptor, mode, EOF and read cache.
 (define io-file-open : i64
   1)
+
+;: The opener owns this slot until it publishes success or rolls back to free.
 (define io-file-reserved : i64
   2)
+
+;: One operation owns the open slot until it finishes or closes the file.
 (define io-file-busy : i64
   3)
 
@@ -199,6 +203,7 @@
         (-= remaining 1))
       -1)))
 
+;: Observe publication of the initialized tables before accessing a slot.
 (define (io-file-table-ready?) : bool
   (=
     (unsafe

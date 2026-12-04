@@ -144,7 +144,7 @@ so this section only maps the modules by area. Import a module with
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
   `net/resolver_config_windows`, `net/resolver_hosts_windows`,
   `net/resolver_config/adapters_windows`, `net/resolver_iphelper_windows`,
-  `net/resolver_policy`,
+  `net/resolver`, `net/resolver_policy`, `net/resolver_query`, `net/resolver_cache`,
   `net/tls_transcript`, `tls_schedule`, `tls_record`,
   `net/url`, `net_windows` (Windows x64 TCP/UDP adapter), `net_windows_tcp`
   (stream operations), `net_windows_udp` (UDP entry point),
@@ -370,6 +370,145 @@ perform no I/O.
                 [_ 1])
               1))]
         [_ 1])]))
+```
+
+`net/resolver` provides the public address lookup over a prepared
+`net/resolver_config` snapshot. Open a Resolver with `resolver.open`, then
+borrow it exclusively for `resolver.resolve!`. Each request supplies a family
+policy, an absolute monotonic millisecond deadline, and a count of permitted
+fresh UDP/TCP exchanges. All candidates, families, retries, downgrades, TCP
+fallbacks, and CNAME follow-ups share that work allowance and deadline. Local
+answers and cache hits spend no exchanges and can use `NoTransport`.
+Use the same monotonic clock for the Resolver runtime and its connected
+adapter, and inject fresh entropy for every DNS exchange.
+
+Each candidate is evaluated in family order. Results from both families must
+agree on the complete CNAME chain, and a family failure discards any
+provisional addresses. NXDOMAIN stops work on that candidate. An NXDOMAIN
+that contradicts known addresses for the candidate returns `ServerFailure`.
+The Resolver publishes cacheable DNS results after a consistent success,
+`NotFound`, or `NoData` for the whole call. The yielded address set owns its
+data independently of the Resolver.
+
+Prepare reloads with the configuration provider, then pass the prepared
+result to `resolver.reload!`. The Resolver increments the generation and
+publishes the new snapshot under the exclusive resolver borrow and empties
+the existing cache in place. A preparation error or generation overflow preserves the previous
+generation and cache.
+
+```lisp
+(import stdlib.byte_buf)
+(import stdlib.net.resolver)
+(import stdlib.net.resolver_config as config)
+(import stdlib.net.resolver_query as query)
+
+(define (now-ms [_context : i64]) : i64 0)
+(define (canceled) : bool false)
+
+(define (main) : i64
+  (match (resolver.open (config.parse-linux
+           (byte_buf.str-as-bytes "192.0.2.7 printer.example\n")
+           (byte_buf.str-as-bytes "")) 0)
+    [(Opened state)
+      (match (resolver.resolve! (&mut state) "printer.example"
+               (resolver.Request (OnlyV4) 1000 0)
+               (query.Runtime 0 now-ms canceled (NoTransport)))
+        [(Resolved addresses) (if (= addresses.len 1) 0 1)]
+        [_ 1])]
+    [_ 1]))
+```
+
+The [public resolver fixture](../tests/integration/net_resolver.tl) supplies
+a connected adapter and exercises multiple calls and snapshot replacement
+with scripted DNS responses.
+
+`net/resolver_query.resolve` resolves one rooted policy name for A (1) or
+AAAA (28) over an injected `net.NetAdapter`. Pass an absolute monotonic
+millisecond deadline from the adapter's clock, a cancellation predicate
+and a callback that draws a fresh unpredictable `u16` from caller-supplied
+entropy. The adapter implements connected UDP delivery and TCP streams. It
+binds UDP port zero to a randomized ephemeral port and delivers packets
+only for the connected remote and assigned local endpoint.
+
+Each exchange releases its private socket state and DNS packet storage on
+close. An adapter receives an owned staging buffer and may retain it and
+return a replacement. The resolver pools only the original allocation when
+the adapter gives it back, clearing it before another exchange uses it.
+The pool starts with one buffer of each kind and issues at most 16 UDP and
+16 TCP buffers over the process lifetime. Returning an original makes it
+available for reuse. If every slot of a kind has been issued and none is
+available, the resolver closes the provisional socket and reports the
+underlying socket error `ResourceExhausted`.
+
+The resolver tries the snapshot's servers in order for up to two rounds.
+EDNS downgrade and TCP fallback share the current server attempt's
+deadline. Following CNAMEs starts a fresh server scan under the original
+caller deadline. A result includes the original question, the terminal
+wire name, each exact CNAME edge, and the endpoints and transport that
+supplied the records. Positive TTL is the minimum over the address set and
+chain. Negative SOA TTL belongs to the terminal, while the CNAME TTL
+belongs to the alias chain. A terminal NXDOMAIN denies the terminal name.
+
+See [the module example](net/resolver_query.tl) for the public call signature.
+
+The in-memory example in
+[`tests/integration/net_resolver_query.tl`](../tests/integration/net_resolver_query.tl)
+constructs a snapshot, injects a connected transport and runs the public
+API with deterministic reference packets.
+
+`net/resolver_cache` stores validated IN/A and IN/AAAA outcomes in one
+caller-owned `Cache`. Use the DNS codec's canonical wire name and question
+values for keys. For a planned candidate, `wire.parse-name (names.text ...)`
+converts its checked policy name to the wire representation. A positive hit
+returns detached, sorted, unique addresses and the ordered CNAME targets.
+The original question supplies the first edge's owner. Its name is also the
+terminal when the chain is empty. Positives use the original question as their
+key. Negatives use the actual terminal name. NODATA is QTYPE-specific, and
+NXDOMAIN covers both address QTYPEs at that exact name.
+
+The caller supplies the minimum validated address/CNAME TTL for a positive,
+and either validated SOA TTL and MINIMUM or `NoSoa` for a negative. The cache
+caps positive TTLs at 86400 seconds and negative TTLs at 3600 seconds. A zero
+TTL, a negative without valid SOA, or an over-limit value returns `Uncached`.
+A cacheable response replaces conflicting exact keys and opposing negatives
+or positives for the same terminal address set. Stage these updates in the
+resolver until the whole resolution is consistent.
+
+Supply nonnegative monotonic milliseconds to every lookup and insertion.
+Hits expire at equality, expiry saturates at the largest `i64`, and a clock
+regression returns `LookupTimeError` or `InsertTimeError` before mutation.
+`clear!` empties the cache and preserves the last accepted timestamp.
+Recency follows successful operation order even when timestamps are equal.
+
+Each resolver reserves 262144 bytes for its cache, including the 16-byte
+array descriptor, 24 bytes of counters, 256 24-byte entries, and 255960
+payload bytes. Compaction, eviction and clear reuse this allocation.
+Positive payloads pack the original name, up to eight length-prefixed CNAME
+targets, and up to 64 addresses of the requested type. Negatives store only the
+terminal name. A full table or slab evicts the least recently used entry
+after purging expired entries.
+
+```lisp
+(import stdlib.net.dns.wire)
+(import stdlib.net.ip)
+(import stdlib.net.resolver_cache as cache)
+
+(define (main) : i64
+  (match (wire.parse-name "www.example.")
+    [(DnsNameErr _) 1]
+    [(DnsNameOk name)
+      (let
+        [state : cache.Cache (cache.empty)]
+        [question : wire.DnsQuestion (wire.DnsQuestion name 1 1)]
+        [targets : (Array wire.DnsName 0) (make-array wire.DnsName 0)]
+        [addresses : (Array ip.IpAddr 1) (array (V4 (ip.ipv4 192 0 2 7)))]
+        (match (cache.insert-positive! (&mut state) (& question) 1000
+                 (& targets) (& addresses) 30)
+          [(Cached)
+            (match (cache.lookup! (&mut state) (& question) 1200)
+              [(PositiveHit answer) (if (= answer.addresses.len 1) 0 1)]
+              [_ 1])]
+          [_ 1]))]))
 ```
 
 `crypto_hkdf_sha256` implements RFC 5869 Extract/Expand over HMAC-SHA-256.

@@ -209,13 +209,16 @@ net/idna_punycode.tl
 net/idna_rules.tl
 net/ip.tl
 net/dns_name.tl
+net/resolver.tl
 net/resolver_config/adapters_windows.tl
 net/resolver_config.tl
 net/resolver_config_linux.tl
+net/resolver_cache.tl
 net/resolver_config_windows.tl
 net/resolver_hosts_windows.tl
 net/resolver_iphelper_windows.tl
 net/resolver_policy.tl
+net/resolver_query.tl
 net/tls_transcript.tl
 net/tls_wire.tl
 tls_record.tl

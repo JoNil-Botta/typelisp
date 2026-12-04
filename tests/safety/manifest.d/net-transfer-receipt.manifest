@@ -1,0 +1,1 @@
+net_transfer_receipt_reject|check-fail|tests/safety/net_transfer_receipt_reject.tl|-|opaque type stdlib.net/TransferReceipt outside its module family

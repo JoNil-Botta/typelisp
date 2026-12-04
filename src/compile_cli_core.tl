@@ -1317,6 +1317,19 @@
             (fs.basename path))]
         [_ (cli_option.compiler-invocation-path path cwd)])]))
 
+(define (compile-cli-batch-validate-object-path [path : (& str)])
+  (:cold) : i64
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind (FsFileRegular)) 0]
+    [(OkFsFileKind _)
+      (events.report-error
+        (str_cat.str-cat
+          "compile: batch object path is not a regular file: "
+          (string.copy path)
+          "\n"))
+      1]
+    [_ 0]))
+
 (define (compile-cli-batch-validate-entries
   [entries : (& cli_svec.Vec)]
   [manifest : (& str)]
@@ -1363,7 +1376,10 @@
                     input
                     "\n"))
                 (return 1)]
-              [else unit]))
+              [else unit])
+            (let
+              [status : i64 (compile-cli-batch-validate-object-path (& object))]
+              (when (not (= status 0)) (return status))))
           (for [slot (iterator.range (+ index 1) (+ index 3))]
             (let
               [output : String (cli_svec.get entries slot "")]
@@ -1519,16 +1535,9 @@
 
 (define (compile-cli-batch-remove-object [path : (& str)])
   (:cold) : i64
-  (match (fs.try-file-kind-no-follow path)
-    [(OkFsFileKind (FsFileRegular)) unit]
-    [(OkFsFileKind _)
-      (events.report-error
-        (str_cat.str-cat
-          "compile: batch object path is not a regular file: "
-          (string.copy path)
-          "\n"))
-      (return 1)]
-    [_ unit])
+  (let
+    [status : i64 (compile-cli-batch-validate-object-path path)]
+    (when (not (= status 0)) (return status)))
   (match (fs.try-remove-file-if-exists path)
     [(OkIoUnit) 0]
     [(ErrIoUnit error)
@@ -1796,7 +1805,7 @@
   (:cold) : i64
   (compile-cli-batch-persistent-table-storage-ensure!
     (owned_view.compiler-owned-shared-view state)
-    (/ (cli_svec.len (& entries)) 2))
+    (/ (cli_svec.len (& entries)) 3))
   (when
     (and (not emit-ir) (not request.shared-object))
     (with-scratch

@@ -3230,12 +3230,14 @@
             ctx.vars)
           (compiler-backend-emission-instr-diagnostic ctx source-instr))])))
 
-(define (compiler-backend-use-count-inc
-  [counts : (&mut counts (__tl_dyn-array i64))]
-  [var : i64]) : unit
-  (when
-    (and (>= var 0) (< var (array-length counts)))
-    (set! (array-ref counts var) (+ (array-ref counts var) 1))))
+(defmacro (compiler-backend-use-count-inc [counts : Expr] [var : Expr]) : Expr
+  `(let
+    [use-count-var : i64 ,var]
+    (when
+      (and (>= use-count-var 0) (< use-count-var (array-length ,counts)))
+      (set!
+        (array-ref ,counts use-count-var)
+        (+ (array-ref ,counts use-count-var) 1)))))
 
 ;; The backend also counts the storage home named by AddrOf.
 (define (compiler-backend-instr-short-uses
@@ -18008,27 +18010,31 @@
   [b : i64]) : unit
   (if (< a b)
     (let
-      [aw : i64 (shr (- a wlo) 6)]
-      [bw : i64 (shr (- (- b wlo) 1) 6)]
-      (for [w (iterator.range aw (+ bw 1))]
-        (let
-          [lo-bit : i64
-            (if (= w aw)
-              (bit-and (- a wlo) 63)
-              0)]
-          [hi-bit : i64
-            (if (= w bw)
-              (bit-and (- (- b wlo) 1) 63)
-              63)]
-          [width : i64 (+ (- hi-bit lo-bit) 1)]
-          [mask : i64
-            (if (= width 64)
-              -1
-              (shl (- (shl 1 width) 1) lo-bit))]
-          (set! (array-ref bits w) (bit-or (array-ref bits w) mask)))))
+      [x : i64 (- a wlo)]
+      [y : i64 (- (- b wlo) 1)]
+      [aw : i64 (shr x 6)]
+      [bw : i64 (shr y 6)]
+      ;; Bits [x&63, 63] of the first word and [0, y&63] of the last one.
+      [lo-mask : i64 (shl -1 (bit-and x 63))]
+      [hi-bit : i64 (bit-and y 63)]
+      [hi-mask : i64
+        (if (= hi-bit 63)
+          -1
+          (- (shl 1 (+ hi-bit 1)) 1))]
+      (if (= aw bw)
+        (set!
+          (array-ref bits aw)
+          (bit-or (array-ref bits aw) (bit-and lo-mask hi-mask)))
+        (begin
+          (set! (array-ref bits aw) (bit-or (array-ref bits aw) lo-mask))
+          (for [w (iterator.range (+ aw 1) bw)]
+            (set! (array-ref bits w) -1))
+          (set! (array-ref bits bw) (bit-or (array-ref bits bw) hi-mask)))))
     unit))
 
-;; True when any bit of the eight bytes at canonical `c` is set.
+;; True when any bit of the eight bytes at canonical `c` is set: bits
+;; [a&63, a&63+7] of word a>>6, spilling the top (a&63)-56 bits into the next
+;; word when the byte run crosses a word boundary.
 (define (compiler-backend-sweep-bitmap-hit?
   [bits : (& bits (__tl_dyn-array i64))]
   [wlo : i64]
@@ -18036,29 +18042,12 @@
   (let
     [a : i64 (- c wlo)]
     [aw : i64 (shr a 6)]
-    [bw : i64 (shr (+ a 7) 6)]
-    [w : i64 aw]
-    [hit : bool false]
-    (while (and (not hit) (<= w bw))
-      (let
-        [lo-bit : i64
-          (if (= w aw)
-            (bit-and a 63)
-            0)]
-        [hi-bit : i64
-          (if (= w bw)
-            (bit-and (+ a 7) 63)
-            63)]
-        [width : i64 (+ (- hi-bit lo-bit) 1)]
-        [mask : i64
-          (if (= width 64)
-            -1
-            (shl (- (shl 1 width) 1) lo-bit))]
-        (if (not (= (bit-and (array-ref bits w) mask) 0))
-          (set! hit true)
-          unit)
-        (+= w 1)))
-    hit))
+    [lo-bit : i64 (bit-and a 63)]
+    (or
+      (not (= (bit-and (array-ref bits aw) (shl 255 lo-bit)) 0))
+      (and
+        (> lo-bit 56)
+        (not (= (bit-and (array-ref bits (+ aw 1)) (shr 255 (- 64 lo-bit))) 0))))))
 
 ;; Sweep one function region [rstart,rend) of the record array: collect
 ;; reads/candidates/poison state in pass 1, then mark every dead candidate

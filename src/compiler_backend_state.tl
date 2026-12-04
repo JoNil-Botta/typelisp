@@ -1198,6 +1198,153 @@
 (defstruct CompilerBackendFunctionState
   (address i64))
 
+;; Hot single-lane accessors expand in place: function emitters read these
+;; lanes at nearly every operand-home query, where a call per read costs more
+;; than the read itself.  Each handle is read once into a hygienic local.
+;; Read the hottest job-owned scalar without copying the wide opaque
+;; StateData value: materialising all cache arrays just to read this address
+;; would make explicit ownership substantially more expensive.
+(defmacro (compiler-backend-state-function-state-address [state : Expr]) : Expr
+  `(let
+    [backend-state-handle : CompilerBackendState ,state]
+    (unsafe
+      (ptr-read
+        (int->ptr
+          (cast
+            (+
+              backend-state-handle.address
+              (comptime
+                (offset-of
+                  (type CompilerBackendStateData)
+                  function-state-address)))
+            : u64)
+          : (Ptr i64))))))
+
+;; The installed function owner, or a lazily created one for the narrow
+;; compatibility/test entrypoints that do not enter the production wrapper.
+(defmacro (compiler-backend-state-function-state [backend-state : Expr]) : Expr
+  `(let
+    [function-state-owner : CompilerBackendState ,backend-state]
+    [function-state-address : i64
+      (compiler-backend-state-function-state-address function-state-owner)]
+    (if (= function-state-address 0)
+      (compiler-backend-state-function-state-create! function-state-owner)
+      (CompilerBackendFunctionState function-state-address))))
+
+(defmacro (compiler-backend-function-state-i64s [state : Expr]) : Expr
+  `(let
+    [function-state-handle : CompilerBackendFunctionState ,state]
+    (unsafe
+      (ptr-read
+        (int->ptr
+          (cast
+            (+
+              function-state-handle.address
+              (comptime
+                (offset-of (type CompilerBackendFunctionStateData) i64s)))
+            : u64)
+          : (Ptr (__tl_dyn-array i64)))))))
+
+(defmacro (compiler-backend-function-state-bools [state : Expr]) : Expr
+  `(let
+    [function-state-handle : CompilerBackendFunctionState ,state]
+    (unsafe
+      (ptr-read
+        (int->ptr
+          (cast
+            (+
+              function-state-handle.address
+              (comptime
+                (offset-of (type CompilerBackendFunctionStateData) bools)))
+            : u64)
+          : (Ptr (__tl_dyn-array bool)))))))
+
+(defmacro (compiler-backend-function-scratch-i64s [state : Expr]) : Expr
+  `(let
+    [function-state-handle : CompilerBackendFunctionState ,state]
+    (unsafe
+      (ptr-read
+        (int->ptr
+          (cast
+            (+
+              function-state-handle.address
+              (comptime
+                (offset-of (type CompilerBackendFunctionStateData) scratch))
+              (comptime (offset-of (type CompilerBackendScratchState) i64s)))
+            : u64)
+          : (Ptr (__tl_dyn-array i64)))))))
+
+(defmacro (compiler-backend-function-state-assignment-index [state : Expr]) : Expr
+  `(let
+    [function-state-handle : CompilerBackendFunctionState ,state]
+    [assignment-indexes : (__tl_dyn-array
+      compiler_regalloc.CompilerRegAssignmentTable)
+      (unsafe
+        (ptr-read
+          (int->ptr
+            (cast
+              (+
+                function-state-handle.address
+                (comptime
+                  (offset-of
+                    (type CompilerBackendFunctionStateData)
+                    assignment-indexes)))
+              : u64)
+            : (Ptr
+              (__tl_dyn-array compiler_regalloc.CompilerRegAssignmentTable)))))]
+    (array-ref assignment-indexes 0)))
+
+(defmacro (compiler-backend-function-state-i64-array
+  [state : Expr]
+  [index : Expr]) : Expr
+  `(let
+    [function-state-handle : CompilerBackendFunctionState ,state]
+    [i64-arrays : (__tl_dyn-array (__tl_dyn-array i64))
+      (unsafe
+        (ptr-read
+          (int->ptr
+            (cast
+              (+
+                function-state-handle.address
+                (comptime
+                  (offset-of (type CompilerBackendFunctionStateData) i64-arrays)))
+              : u64)
+            : (Ptr (__tl_dyn-array (__tl_dyn-array i64))))))]
+    (owned_view.compiler-owned-element-view i64-arrays ,index)))
+
+(defmacro (compiler-backend-function-state-i64 [state : Expr] [index : Expr]) : Expr
+  `(array-ref (compiler-backend-function-state-i64s ,state) ,index))
+
+(defmacro (compiler-backend-function-state-set-i64!
+  [state : Expr]
+  [index : Expr]
+  [value : Expr]) : Expr
+  `(set!
+    (array-ref (compiler-backend-function-state-i64s ,state) ,index)
+    ,value))
+
+(defmacro (compiler-backend-function-state-bool? [state : Expr] [index : Expr]) : Expr
+  `(array-ref (compiler-backend-function-state-bools ,state) ,index))
+
+(defmacro (compiler-backend-function-state-set-bool!
+  [state : Expr]
+  [index : Expr]
+  [value : Expr]) : Expr
+  `(set!
+    (array-ref (compiler-backend-function-state-bools ,state) ,index)
+    ,value))
+
+(defmacro (compiler-backend-function-scratch-i64 [state : Expr] [index : Expr]) : Expr
+  `(array-ref (compiler-backend-function-scratch-i64s ,state) ,index))
+
+(defmacro (compiler-backend-function-scratch-set-i64!
+  [state : Expr]
+  [index : Expr]
+  [value : Expr]) : Expr
+  `(set!
+    (array-ref (compiler-backend-function-scratch-i64s ,state) ,index)
+    ,value))
+
 ;; One borrowed register-sized argument carries the state and source facts used
 ;; while parsing a group.  Keeping the hot parser below six machine arguments
 ;; avoids spilling every line's newline/ownership flags through the stack.
@@ -1614,23 +1761,8 @@
       metric
       value)))
 
-;; Read/write the hottest job-owned scalar without copying the wide opaque
-;; StateData value.  Function emitters ask for their owner at nearly every
-;; operand-home query; materialising all cache arrays just to read this address
-;; would make explicit ownership substantially more expensive.
-(define (compiler-backend-state-function-state-address
-  [state : CompilerBackendState]) : i64
-  (unsafe
-    (ptr-read
-      (int->ptr
-        (cast
-          (+
-            state.address
-            (comptime
-              (offset-of (type CompilerBackendStateData) function-state-address)))
-          : u64)
-        : (Ptr i64)))))
-
+;; Write the hottest job-owned scalar in place; the read side is the
+;; `compiler-backend-state-function-state-address` macro above.
 (define (compiler-backend-state-set-function-state-address!
   [state : CompilerBackendState]
   [address : i64]) : unit
@@ -3058,30 +3190,6 @@
 ;; before selecting one array, which turns every hot i64/bool lookup into a
 ;; large memcpy.  The returned array handles still point at owner storage; only
 ;; their compact descriptor is copied.
-(define (compiler-backend-function-state-i64s
-  [state : CompilerBackendFunctionState]) : (__tl_dyn-array i64)
-  (unsafe
-    (ptr-read
-      (int->ptr
-        (cast
-          (+
-            state.address
-            (comptime (offset-of (type CompilerBackendFunctionStateData) i64s)))
-          : u64)
-        : (Ptr (__tl_dyn-array i64))))))
-
-(define (compiler-backend-function-state-bools
-  [state : CompilerBackendFunctionState]) : (__tl_dyn-array bool)
-  (unsafe
-    (ptr-read
-      (int->ptr
-        (cast
-          (+
-            state.address
-            (comptime (offset-of (type CompilerBackendFunctionStateData) bools)))
-          : u64)
-        : (Ptr (__tl_dyn-array bool))))))
-
 (define (compiler-backend-function-state-modes
   [state : CompilerBackendFunctionState]) : (__tl_dyn-array CompilerBackendMode)
   (unsafe
@@ -3152,20 +3260,6 @@
 
 ;; Hot scratch-lane reads address the nested field directly, avoiding a copy of
 ;; either the wide outer owner or the nominal scratch substate.
-(define (compiler-backend-function-scratch-i64s
-  [state : CompilerBackendFunctionState]) : (__tl_dyn-array i64)
-  (unsafe
-    (ptr-read
-      (int->ptr
-        (cast
-          (+
-            state.address
-            (comptime
-              (offset-of (type CompilerBackendFunctionStateData) scratch))
-            (comptime (offset-of (type CompilerBackendScratchState) i64s)))
-          : u64)
-        : (Ptr (__tl_dyn-array i64))))))
-
 (define (compiler-backend-function-scratch-bools
   [state : CompilerBackendFunctionState]) : (__tl_dyn-array bool)
   (unsafe
@@ -3242,17 +3336,6 @@
               (offset-of (type CompilerBackendScratchState) assignment-indexes)))
           : u64)
         : (Ptr (__tl_dyn-array compiler_regalloc.CompilerRegAssignmentTable))))))
-
-(define (compiler-backend-function-scratch-i64
-  [state : CompilerBackendFunctionState]
-  [index : i64]) : i64
-  (array-ref (compiler-backend-function-scratch-i64s state) index))
-
-(define (compiler-backend-function-scratch-set-i64!
-  [state : CompilerBackendFunctionState]
-  [index : i64]
-  [value : i64]) : unit
-  (set! (array-ref (compiler-backend-function-scratch-i64s state) index) value))
 
 (define (compiler-backend-function-scratch-bool?
   [state : CompilerBackendFunctionState]
@@ -3522,24 +3605,19 @@
       (compiler-backend-function-scratch-initialize! state)
       state)))
 
-(define (compiler-backend-state-function-state
+(define (compiler-backend-state-function-state-create!
   [backend-state : CompilerBackendState]) : CompilerBackendFunctionState
   (let
-    [address : i64
-      (compiler-backend-state-function-state-address backend-state)]
-    (if (= address 0)
-      (let
-        [owner : arena.Arena
-          (unsafe
-            (arena.from-raw-handle
-              (compiler-backend-state-owner-arena backend-state)))]
-        [function-state : CompilerBackendFunctionState
-          (in-arena owner (compiler-backend-function-state-new))]
-        (compiler-backend-state-set-function-state-address!
-          backend-state
-          function-state.address)
-        function-state)
-      (CompilerBackendFunctionState address))))
+    [owner : arena.Arena
+      (unsafe
+        (arena.from-raw-handle
+          (compiler-backend-state-owner-arena backend-state)))]
+    [function-state : CompilerBackendFunctionState
+      (in-arena owner (compiler-backend-function-state-new))]
+    (compiler-backend-state-set-function-state-address!
+      backend-state
+      function-state.address)
+    function-state))
 
 (define (compiler-backend-state-function-state-active?
   [backend-state : CompilerBackendState]) : bool
@@ -3560,17 +3638,6 @@
 (define (compiler-backend-state-retire-function-state!
   [backend-state : CompilerBackendState]) : unit
   (compiler-backend-state-set-function-state-address! backend-state 0))
-
-(define (compiler-backend-function-state-i64
-  [state : CompilerBackendFunctionState]
-  [index : i64]) : i64
-  (array-ref (compiler-backend-function-state-i64s state) index))
-
-(define (compiler-backend-function-state-set-i64!
-  [state : CompilerBackendFunctionState]
-  [index : i64]
-  [value : i64]) : unit
-  (set! (array-ref (compiler-backend-function-state-i64s state) index) value))
 
 (define (compiler-backend-function-state-emit-instr-post-base
   [state : CompilerBackendFunctionState]) : i64
@@ -3622,17 +3689,6 @@
       (compiler-backend-function-state-emit-instr-post-base state)
       (compiler-backend-function-state-emit-current-count state))))
 
-(define (compiler-backend-function-state-bool?
-  [state : CompilerBackendFunctionState]
-  [index : i64]) : bool
-  (array-ref (compiler-backend-function-state-bools state) index))
-
-(define (compiler-backend-function-state-set-bool!
-  [state : CompilerBackendFunctionState]
-  [index : i64]
-  [value : bool]) : unit
-  (set! (array-ref (compiler-backend-function-state-bools state) index) value))
-
 (define (compiler-backend-function-state-current-mode
   [state : CompilerBackendFunctionState]) : CompilerBackendMode
   (array-ref (compiler-backend-function-state-modes state) 0))
@@ -3655,13 +3711,6 @@
   [value : String]) : unit
   (set! (array-ref (compiler-backend-function-state-strings state) index) value))
 
-(define (compiler-backend-function-state-i64-array
-  [state : CompilerBackendFunctionState]
-  [index : i64]) : (__tl_dyn-array i64)
-  (owned_view.compiler-owned-element-view
-    (compiler-backend-function-state-i64-arrays state)
-    index))
-
 (define (compiler-backend-function-state-set-i64-array!
   [state : CompilerBackendFunctionState]
   [index : i64]
@@ -3669,10 +3718,6 @@
   (set!
     (array-ref (compiler-backend-function-state-i64-arrays state) index)
     value))
-
-(define (compiler-backend-function-state-assignment-index
-  [state : CompilerBackendFunctionState]) : compiler_regalloc.CompilerRegAssignmentTable
-  (array-ref (compiler-backend-function-state-assignment-indexes state) 0))
 
 (define (compiler-backend-function-state-set-assignment-index!
   [state : CompilerBackendFunctionState]
@@ -5067,89 +5112,57 @@
         (= after n)
         (compiler-backend-user-symbol-separator? (string.string-ref name after))))))
 
-(define (compiler-backend-user-symbol-body [name : String]) : String
+(define (compiler-backend-asm-buf-push-byte!
+  [buf : (&mut buf CompilerBackendAsmBuf)]
+  [byte : i64]) : unit
   (let
-    [i : i64 0]
-    [n : i64 (string.string-length name)]
-    [run-start : i64 0]
-    [buf : (text_buf_borrowed.TextBufBorrowed name)
-      (text_buf_borrowed.empty-like (& name))]
-    [emitted : bool false]
-    [pending-separator : bool false]
-    (while (< i n)
-      ;; Only a '.' can start a ".tl" extension; test the byte before the run.
-      (if (and
-        (= (string.string-ref name i) '.')
-        (compiler-backend-user-symbol-tl-extension-at? name i))
-        (begin
-          (when
-            (> i run-start)
-            (set!
-              buf
-              (compiler-backend-asm-safe-symbol-flush-run name run-start i buf))
-            (set! emitted true))
-          (+= i 3)
-          (set! run-start i))
-        (let
-          [c : char (string.string-ref name i)]
-          (if (compiler-backend-user-symbol-separator? c)
-            (begin
-              (when
-                (> i run-start)
-                (set!
-                  buf
-                  (compiler-backend-asm-safe-symbol-flush-run
-                    name
-                    run-start
-                    i
-                    buf))
-                (set! emitted true))
-              (if emitted
-                (set! pending-separator true)
-                unit)
-              (+= i 1)
-              (set! run-start i))
-            (if (compiler-backend-symbol-safe-char? c)
-              (begin
-                (when
-                  (and pending-separator (= i run-start))
-                  (set! buf (text_buf_borrowed.append-owned buf "_"))
-                  (set! pending-separator false))
-                (+= i 1))
-              (begin
-                (when
-                  (> i run-start)
-                  (set!
-                    buf
-                    (compiler-backend-asm-safe-symbol-flush-run
-                      name
-                      run-start
-                      i
-                      buf))
-                  (set! emitted true))
-                (when
-                  pending-separator
-                  (set! buf (text_buf_borrowed.append-owned buf "_"))
-                  (set! pending-separator false))
-                (set!
-                  buf
-                  (text_buf_borrowed.append-owned
-                    buf
-                    (compiler-backend-symbol-char name i c)))
-                (set! emitted true)
-                (+= i 1)
-                (set! run-start i)))))))
-    (if (> n run-start)
-      (set!
-        buf
-        (compiler-backend-asm-safe-symbol-flush-run name run-start n buf))
-      unit)
-    (text_buf_borrowed.render buf)))
+    [off : i64 buf.len]
+    (compiler-backend-asm-buf-reserve! buf (+ off 1))
+    (unsafe
+      (ptr-write! (ptr-offset buf.data off) (cast byte : u8)))
+    (set! buf.len (+ off 1))))
 
+;; Stream the assembly-safe spelling of `name` after the `_tl_` prefix: `.tl`
+;; extensions drop, a separator run becomes one `_` before the next emitted
+;; byte (never a leading one), safe bytes copy through, and every other byte
+;; takes its `compiler-backend-symbol-char` spelling.
 (define (compiler-backend-user-symbol-uncached [name : String]) : String
   (if (string.eq name "main")
     "main"
-    (str_cat.str-cat "_tl_" (compiler-backend-user-symbol-body name))))
+    (let
+      [n : i64 (string.string-length name)]
+      [data : (Ptr u8)
+        (unsafe
+          (string-data (& name)))]
+      [buf : CompilerBackendAsmBuf
+        (compiler-backend-asm-buf-with-capacity (+ n 8))]
+      [i : i64 0]
+      [pending-separator : bool false]
+      (compiler-backend-asm-append (&mut buf) "_tl_")
+      (while (< i n)
+        (let
+          [code : i64 (compiler-backend-peephole-byte-at data i)]
+          [c : char (cast code : char)]
+          (cond
+            [(and
+                (= code 46)
+                (compiler-backend-user-symbol-tl-extension-at? name i))
+              (+= i 3)]
+            [(compiler-backend-user-symbol-separator? c)
+              (when (> buf.len 4) (set! pending-separator true))
+              (+= i 1)]
+            [else
+              (when
+                pending-separator
+                (compiler-backend-asm-buf-push-byte! (&mut buf) 95)
+                (set! pending-separator false))
+              (if (compiler-backend-symbol-safe-char? c)
+                (compiler-backend-asm-buf-push-byte! (&mut buf) code)
+                (compiler-backend-asm-append
+                  (&mut buf)
+                  (compiler-backend-symbol-char name i c)))
+              (+= i 1)])))
+      (compiler-backend-asm-buf-finish (& buf)))))
 
 (define (compiler-backend-f64-type? [ty : (& ty compiler_ast_types.AstType)]) : bool
   (match ty

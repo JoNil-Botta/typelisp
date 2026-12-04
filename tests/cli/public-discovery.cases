@@ -239,6 +239,14 @@ stdout empty
 run __complete --prefix=--redundant config show --lint
 stdout contains --redundant-begin
 stdout contains --redundant-function-name
+run __complete --prefix=--manual config show
+stdout empty
+run __complete --prefix=--manual config show --lint
+stdout contains --manual-result-propagation
+run __complete --prefix=--covered config show
+stdout empty
+run __complete --prefix=--covered config show --lint
+stdout contains --covered-match-arm
 run __complete --prefix=-- config show --lint
 stdout contains --check
 stdout contains --name-case

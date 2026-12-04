@@ -363,7 +363,7 @@
             (if (and (string.eq (& command) "config") (not lint-view?))
               (str_cat.str-cat
                 (string.copy (& excluded))
-                " --check --deprecated-string-concat --redundant-function-name --redundant-begin --name-case --generate-baseline --baseline --baseline-ratchet")
+                " --check --deprecated-string-concat --redundant-function-name --redundant-begin --manual-result-propagation --covered-match-arm --name-case --generate-baseline --baseline --baseline-ratchet")
               (string.copy (& excluded)))]
           (when (and (not at-cursor?) (string.eq (& arg) "--")) (return out))
           (when

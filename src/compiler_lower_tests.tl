@@ -20233,3 +20233,246 @@
               (test.assert-true
                 (lower-test-decl-list-defines? (& (deref kept-box)) "main")
                 "entry main must stay kept")])]))))
+
+(test
+  compiler-lower-deferred-hydrated-builders-and-merge-order
+  (let
+    [ext-builder : lower.LowerDeferredHydratedExternBuilder
+      (lower.lower-deferred-hydrated-extern-builder-new)]
+    [type-builder : lower.LowerDeferredHydratedTypeBuilder
+      (lower.lower-deferred-hydrated-type-builder-new)]
+    [idx-builder : lower.LowerDeclIndexBuilder
+      (lower.lower-decl-index-builder-with-capacity 0)]
+    (test.assert-true
+      (and
+        (= ext-builder.len 0)
+        (= (array-length ext-builder.slots) 0)
+        (= type-builder.len 0)
+        (= (array-length type-builder.slots) 0)
+        (= idx-builder.len 0)
+        (= (array-length idx-builder.slots) 0))
+      "builders start empty with zero backing allocation")
+    (for [i (iterator.range 0 200)]
+      (lower.lower-deferred-hydrated-extern-builder-push!
+        (&mut ext-builder)
+        (lower.LowerDeferredHydratedExtern
+          (* i 3)
+          (+ i 10)
+          (lower.LowerDeferredHydratedKind.Extern)
+          (+ i 1000)
+          (+ i 2000))))
+    (for [i (iterator.range 0 100)]
+      (lower.lower-deferred-hydrated-type-builder-push!
+        (&mut type-builder)
+        (lower.LowerDeferredHydratedType (+ i 5) (+ i 500))))
+    (for [i (iterator.range 0 50)]
+      (lower.lower-decl-index-builder-push! (&mut idx-builder) (* i 7)))
+    (test.assert-true
+      (and
+        (= ext-builder.len 200)
+        (= type-builder.len 100)
+        (= idx-builder.len 50))
+      "geometric builders track exact live lengths across doublings")
+    (for [i (iterator.range 0 200)]
+      (let
+        [row : lower.LowerDeferredHydratedExtern
+          (array-ref ext-builder.slots i)]
+        (test.assert-true
+          (and
+            (= row.decl-index (* i 3))
+            (= row.module-id (+ i 10))
+            (= row.symbol-id (+ i 1000))
+            (= row.source-id (+ i 2000)))
+          "deferred extern builder preserves insertion order")))
+    (for [i (iterator.range 0 100)]
+      (let
+        [row : lower.LowerDeferredHydratedType (array-ref type-builder.slots i)]
+        (test.assert-true
+          (and (= row.module-id (+ i 5)) (= row.name-id (+ i 500)))
+          "deferred type builder preserves insertion order")))
+    (for [i (iterator.range 0 50)]
+      (test.assert-true
+        (= (array-ref idx-builder.slots i) (* i 7))
+        "decl index builder preserves insertion order"))
+    (let
+      [eager : ir.CompilerIrExternBuilder
+        (ir.compiler-ir-extern-builder-with-capacity 2)]
+      [eager-idx : lower.LowerDeclIndexBuilder
+        (lower.lower-decl-index-builder-with-capacity 2)]
+      [mat : ir.CompilerIrExternBuilder
+        (ir.compiler-ir-extern-builder-with-capacity 2)]
+      [mat-idx : lower.LowerDeclIndexBuilder
+        (lower.lower-decl-index-builder-with-capacity 2)]
+      [s1 : i64 (ci.intern "ext_first")]
+      [s2 : i64 (ci.intern "ext_second")]
+      [s3 : i64 (ci.intern "ext_third")]
+      [s4 : i64 (ci.intern "ext_fourth")]
+      (ir.compiler-ir-extern-builder-push!
+        (&mut eager)
+        (ir.compiler-ir-extern-default-id s1 "ext_first" (ast.AstType.Unit)))
+      (lower.lower-decl-index-builder-push! (&mut eager-idx) 1)
+      (ir.compiler-ir-extern-builder-push!
+        (&mut eager)
+        (ir.compiler-ir-extern-default-id s3 "ext_third" (ast.AstType.Unit)))
+      (lower.lower-decl-index-builder-push! (&mut eager-idx) 5)
+      (ir.compiler-ir-extern-builder-push!
+        (&mut mat)
+        (ir.compiler-ir-extern-default-id s2 "ext_second" (ast.AstType.Unit)))
+      (lower.lower-decl-index-builder-push! (&mut mat-idx) 3)
+      (ir.compiler-ir-extern-builder-push!
+        (&mut mat)
+        (ir.compiler-ir-extern-default-id s4 "ext_fourth" (ast.AstType.Unit)))
+      (lower.lower-decl-index-builder-push! (&mut mat-idx) 9)
+      (lower.lower-merge-extern-builders!
+        (&mut eager)
+        (& eager-idx)
+        (&mut mat)
+        (& mat-idx))
+      (test.assert-true
+        (= eager.len 4)
+        "merged extern builder contains all eager and materialized rows")
+      (let
+        [names-ok? : bool
+          (and
+            (match (& (array-ref eager.slots 0))
+              [(ir.CompilerIrExtern.Extern _ n _ _ _ _ _ _ _ _ _ _) (= n s1)])
+            (match (& (array-ref eager.slots 1))
+              [(ir.CompilerIrExtern.Extern _ n _ _ _ _ _ _ _ _ _ _) (= n s2)])
+            (match (& (array-ref eager.slots 2))
+              [(ir.CompilerIrExtern.Extern _ n _ _ _ _ _ _ _ _ _ _) (= n s3)])
+            (match (& (array-ref eager.slots 3))
+              [(ir.CompilerIrExtern.Extern _ n _ _ _ _ _ _ _ _ _ _) (= n s4)]))]
+        (test.assert-true
+          names-ok?
+          "merged extern builder preserves declaration order")))))
+
+(define (lower-test-rep-index-matches-expected?
+  [bases : i64]
+  [reps : (& ir.CompilerIrRepresentationIndex)]
+  [outer-id : i64]
+  [group0-id : i64]
+  [group3-id : i64]
+  [mixed-id : i64]) : bool
+  (and
+    (=
+      (ir.compiler-ir-representation-index-stable-mask
+        reps
+        (ast.ast-nominal-name-id-key outer-id))
+      15)
+    (match (ir.compiler-ir-representation-index-kind
+      bases
+      reps
+      (& (ast.AstType.Struct group0-id)))
+      [(RegisterGroup 2 0) true]
+      [_ false])
+    (match (ir.compiler-ir-representation-index-kind
+      bases
+      reps
+      (& (ast.AstType.Struct group3-id)))
+      [(RegisterGroup 2 3) true]
+      [_ false])
+    (match (ir.compiler-ir-representation-index-kind
+      bases
+      reps
+      (& (ast.AstType.Struct mixed-id)))
+      [(KnownOneWord) true]
+      [_ false])))
+
+(test
+  compiler-lower-representation-index-sparse-and-overflow-parity
+  (tc_core.tc-agg-caches-reset!)
+  (match (parser.parse-ast-source (& (compiler-lower-stable-word-mask-source)))
+    [(Err _) (test.assert-true false "stable word mask fixture should parse")]
+    [(Ok program)
+      (let
+        [outer-id : i64 (lower-test-nominal-id (& program) "Outer")]
+        [group0-id : i64 (lower-test-nominal-id (& program) "Group0")]
+        [group3-id : i64 (lower-test-nominal-id (& program) "Group3")]
+        [mixed-id : i64 (lower-test-nominal-id (& program) "MixedWord")]
+        (match (csym.build-compiler-symbols (& program))
+          [(Err _) (test.assert-true false "symbols should build")]
+          [(Ok symbols)
+            (match (csym.build-compiler-registries (& program))
+              [(Err _) (test.assert-true false "registries should build")]
+              [(Ok registries)
+                (let
+                  [ctx : tc_core.TcContext
+                    (tc_core.tc-context-new
+                      program
+                      symbols
+                      registries
+                      ""
+                      cbi.compiler-builtin-id-fix-empty
+                      (ast.ast-node-pool-context-capture-active))]
+                  [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+                  [job : tc_core.TcJobState (tc_core.tc-context-job-state ctx)]
+                  [_w1 (tc_core.tc-inline-aggregate-layout-for-id ctx mixed-id)]
+                  [_w2
+                    (tc_core.tc-inline-aggregate-layout-for-id ctx group3-id)]
+                  [_w3 (tc_core.tc-inline-aggregate-layout-for-id ctx outer-id)]
+                  [_w4
+                    (tc_core.tc-inline-aggregate-layout-for-id ctx group0-id)]
+                  [sparse-reps : ir.CompilerIrRepresentationIndex
+                    (lower.lower-representation-index-from-layouts
+                      bases
+                      job
+                      (ir.compiler-ir-representation-index-empty))]
+                  (test.assert-true
+                    (lower-test-rep-index-matches-expected?
+                      bases
+                      (& sparse-reps)
+                      outer-id
+                      group0-id
+                      group3-id
+                      mixed-id)
+                    "sparse layout journal walk produces expected representation facts")
+                  (let
+                    [state : tc_core.TcAggLayoutCacheState
+                      (tc_core.TcAggLayoutCacheState
+                        (tc_core.tc-job-state-agg-layout-cache-address job))]
+                    [filled : (__tl_dyn-array i64)
+                      (unsafe
+                        (deref (tc_core.tc-agg-layout-cache-state-view state)).agg-layout-filled)]
+                    [orig-count : i64 (array-ref filled 0)]
+                    ;; Inject a duplicate slot and an out-of-range index to verify
+                    ;; deduplication and bounds safety on the sparse path.
+                    (set!
+                      (array-ref filled (+ orig-count 1))
+                      (array-ref filled 1))
+                    (set! (array-ref filled (+ orig-count 2)) -1)
+                    (set! (array-ref filled 0) (+ orig-count 2))
+                    (let
+                      [dedup-reps : ir.CompilerIrRepresentationIndex
+                        (lower.lower-representation-index-from-layouts
+                          bases
+                          job
+                          (ir.compiler-ir-representation-index-empty))]
+                      (test.assert-true
+                        (lower-test-rep-index-matches-expected?
+                          bases
+                          (& dedup-reps)
+                          outer-id
+                          group0-id
+                          group3-id
+                          mixed-id)
+                        "sparse layout walk skips duplicates and invalid indices"))
+                    ;; Simulate journal overflow and verify dense 65,536-slot fallback.
+                    (set!
+                      (array-ref filled 0)
+                      (+ tc_core.tc-agg-layout-cache-log-capacity 1))
+                    (let
+                      [dense-reps : ir.CompilerIrRepresentationIndex
+                        (lower.lower-representation-index-from-layouts
+                          bases
+                          job
+                          (ir.compiler-ir-representation-index-empty))]
+                      (test.assert-true
+                        (lower-test-rep-index-matches-expected?
+                          bases
+                          (& dense-reps)
+                          outer-id
+                          group0-id
+                          group3-id
+                          mixed-id)
+                        "dense fallback on journal overflow matches sparse walk"))
+                    (set! (array-ref filled 0) orig-count)))])]))]))

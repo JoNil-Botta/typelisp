@@ -12791,8 +12791,10 @@
               paths
               (& entry-path)
               (lower-function-decl-count-ref decls))]
+          ;; Reuse the global name cache already published above in the
+          ;; persistent arena; prune-phase readers never mutate it.
           [name-cache : LowerNameCache
-            (lower-name-cache-from-env-ref lower-state (& names))]
+            (compiler-lower-state-active-global-name-cache lower-state)]
           [dispatch-variants : lower_i64_i64_map.Map
             (lower-dispatch-variant-set-from-decls
               decls
@@ -15514,6 +15516,46 @@
           [(DynArray _) 1]
           [_ 0])])))
 
+(define (lower-representation-index-merge-full-layout
+  [type-segment-bases : i64]
+  [state : tc_core.TcAggLayoutCacheState]
+  [index : ir.CompilerIrRepresentationIndex]
+  [name : i64]
+  [layout : (& tc_core.TcInlineAggregateLayout)]) : ir.CompilerIrRepresentationIndex
+  ;; A dependency can supply every value of this nominal type, so no local Pack
+  ;; need exist. Capture the same layout facts used by its body before the
+  ;; typecheck owner is retired.
+  (if (and
+    (= (tc_core.tc-inline-aggregate-layout-size layout) 16)
+    (tc_core.tc-inline-aggregate-layout-register-resident? layout))
+    (set!
+      index
+      (ir.compiler-ir-representation-index-merge-group
+        index
+        (ast.ast-nominal-name-id-key name)
+        2
+        (+
+          (if (lower-register-word-sse-type?
+            (& (lower-register-layout-word-type layout 0)))
+            1
+            0)
+          (if (lower-register-word-sse-type?
+            (& (lower-register-layout-word-type layout 1)))
+            2
+            0))))
+    (set!
+      index
+      (ir.compiler-ir-representation-index-merge-one-word
+        index
+        (ast.ast-nominal-name-id-key name))))
+  (lower-representation-stable-nominal-mask
+    type-segment-bases
+    state
+    (&mut index)
+    name
+    64)
+  index)
+
 (define (lower-representation-index-from-layouts
   [type-segment-bases : i64]
   [job : tc_core.TcJobState]
@@ -15525,45 +15567,74 @@
       (let
         [state : tc_core.TcAggLayoutCacheState
           (tc_core.TcAggLayoutCacheState address)]
+        [data : (Ptr tc_core.TcAggLayoutCacheStateData)
+          (tc_core.tc-agg-layout-cache-state-view state)]
         [slots : (__tl_dyn-array tc_core.TcAggLayoutCacheSlot)
-          (tc_core.tc-agg-layout-cache-slots state)]
-        (for [at (iterator.range 0 (array-length slots))]
-          (match (owned_view.compiler-owned-array-element-shared-view slots at)
-            [(Full name layout)
-              ;; A dependency can supply every value of this nominal type, so
-              ;; no local Pack need exist. Capture the same layout facts used
-              ;; by its body before the typecheck owner is retired.
-              (if (and
-                (= (tc_core.tc-inline-aggregate-layout-size layout) 16)
-                (tc_core.tc-inline-aggregate-layout-register-resident? layout))
-                (set!
-                  index
-                  (ir.compiler-ir-representation-index-merge-group
+          (unsafe
+            (deref data).agg-layout-cache)]
+        [slot-count : i64 (array-length slots)]
+        [filled : (__tl_dyn-array i64)
+          (unsafe
+            (deref data).agg-layout-filled)]
+        [filled-len : i64 (array-length filled)]
+        [logged-count : i64
+          (if (> filled-len 0)
+            (array-ref filled 0)
+            -1)]
+        (cond
+          [(= slot-count 0) unit]
+          [(and
+              (>= logged-count 0)
+              (<= logged-count tc_core.tc-agg-layout-cache-log-capacity)
+              (<= logged-count 256)
+              (< logged-count filled-len))
+            ;; Walk logged occupied slots in ascending slot order so
+            ;; recursive/header-mask memoization matches the dense table scan.
+            (when
+              (> logged-count 0)
+              (let
+                [sorted : (__tl_dyn-array i64)
+                  (__tl_make-array i64 logged-count)]
+                (for [i (iterator.range 0 logged-count)]
+                  (let
+                    [slot : i64 (array-ref filled (+ i 1))]
+                    [j : i64 i]
+                    (while (and (> j 0) (> (array-ref sorted (- j 1)) slot))
+                      (set! (array-ref sorted j) (array-ref sorted (- j 1)))
+                      (-= j 1))
+                    (set! (array-ref sorted j) slot)))
+                (let
+                  [prev-slot : i64 -1]
+                  (for [i (iterator.range 0 logged-count)]
+                    (let
+                      [at : i64 (array-ref sorted i)]
+                      (when
+                        (and (>= at 0) (< at slot-count) (!= at prev-slot))
+                        (set! prev-slot at)
+                        (match (& (array-ref slots at))
+                          [(Full name layout)
+                            (set!
+                              index
+                              (lower-representation-index-merge-full-layout
+                                type-segment-bases
+                                state
+                                index
+                                name
+                                layout))]
+                          [(Empty) unit])))))))]
+          [else
+            (for [at (iterator.range 0 slot-count)]
+              (match (& (array-ref slots at))
+                [(Full name layout)
+                  (set!
                     index
-                    (ast.ast-nominal-name-id-key name)
-                    2
-                    (+
-                      (if (lower-register-word-sse-type?
-                        (& (lower-register-layout-word-type layout 0)))
-                        1
-                        0)
-                      (if (lower-register-word-sse-type?
-                        (& (lower-register-layout-word-type layout 1)))
-                        2
-                        0))))
-                (set!
-                  index
-                  (ir.compiler-ir-representation-index-merge-one-word
-                    index
-                    (ast.ast-nominal-name-id-key name))))
-              (lower-representation-stable-nominal-mask
-                type-segment-bases
-                state
-                (&mut index)
-                name
-                64)
-              unit]
-            [(Empty) unit]))))
+                    (lower-representation-index-merge-full-layout
+                      type-segment-bases
+                      state
+                      index
+                      name
+                      layout))]
+                [(Empty) unit]))])))
     index))
 
 (define (lower-type-align [ctx : tc_core.TcContext] [ty : (& ty ast.AstType)]) : i64
@@ -72086,6 +72157,90 @@
   (module-id i64)
   (name-id i64))
 
+(defstruct LowerDeferredHydratedExternBuilder
+  (slots (__tl_dyn-array LowerDeferredHydratedExtern))
+  (len i64))
+
+(define (lower-deferred-hydrated-extern-builder-new) : LowerDeferredHydratedExternBuilder
+  (LowerDeferredHydratedExternBuilder
+    (__tl_make-array LowerDeferredHydratedExtern 0)
+    0))
+
+(define (lower-deferred-hydrated-extern-builder-push!
+  [builder : (&mut LowerDeferredHydratedExternBuilder)]
+  [item : LowerDeferredHydratedExtern]) : unit
+  (let
+    [cap : i64 (array-length builder.slots)]
+    (when
+      (>= builder.len cap)
+      (let
+        [next-cap : i64
+          (if (< cap 1)
+            64
+            (* cap 2))]
+        [next-slots : (__tl_dyn-array LowerDeferredHydratedExtern)
+          (__tl_make-array LowerDeferredHydratedExtern next-cap)]
+        (for [i (iterator.range 0 builder.len)]
+          (set! (array-ref next-slots i) (array-ref builder.slots i)))
+        (set! builder.slots next-slots)))
+    (set! (array-ref builder.slots builder.len) item)
+    (+= builder.len 1)))
+
+(defstruct LowerDeferredHydratedTypeBuilder
+  (slots (__tl_dyn-array LowerDeferredHydratedType))
+  (len i64))
+
+(define (lower-deferred-hydrated-type-builder-new) : LowerDeferredHydratedTypeBuilder
+  (LowerDeferredHydratedTypeBuilder
+    (__tl_make-array LowerDeferredHydratedType 0)
+    0))
+
+(define (lower-deferred-hydrated-type-builder-push!
+  [builder : (&mut LowerDeferredHydratedTypeBuilder)]
+  [item : LowerDeferredHydratedType]) : unit
+  (let
+    [cap : i64 (array-length builder.slots)]
+    (when
+      (>= builder.len cap)
+      (let
+        [next-cap : i64
+          (if (< cap 1)
+            32
+            (* cap 2))]
+        [next-slots : (__tl_dyn-array LowerDeferredHydratedType)
+          (__tl_make-array LowerDeferredHydratedType next-cap)]
+        (for [i (iterator.range 0 builder.len)]
+          (set! (array-ref next-slots i) (array-ref builder.slots i)))
+        (set! builder.slots next-slots)))
+    (set! (array-ref builder.slots builder.len) item)
+    (+= builder.len 1)))
+
+(defstruct LowerDeclIndexBuilder
+  (slots (__tl_dyn-array i64))
+  (len i64))
+
+(define (lower-decl-index-builder-with-capacity [cap : i64]) : LowerDeclIndexBuilder
+  (LowerDeclIndexBuilder (__tl_make-array i64 cap) 0))
+
+(define (lower-decl-index-builder-push!
+  [builder : (&mut LowerDeclIndexBuilder)]
+  [index : i64]) : unit
+  (let
+    [cap : i64 (array-length builder.slots)]
+    (when
+      (>= builder.len cap)
+      (let
+        [next-cap : i64
+          (if (< cap 1)
+            16
+            (* cap 2))]
+        [next-slots : (__tl_dyn-array i64) (__tl_make-array i64 next-cap)]
+        (for [i (iterator.range 0 builder.len)]
+          (set! (array-ref next-slots i) (array-ref builder.slots i)))
+        (set! builder.slots next-slots)))
+    (set! (array-ref builder.slots builder.len) index)
+    (+= builder.len 1)))
+
 (defenum LowerHydratedDeclPrecheck
   (Eager)
   (Skip)
@@ -72310,9 +72465,9 @@
 
 (define (lower-merge-extern-builders!
   [eager : (&mut ir.CompilerIrExternBuilder)]
-  [eager-indices : (& (__tl_dyn-array i64))]
+  [eager-indices : (& LowerDeclIndexBuilder)]
   [materialized : (&mut ir.CompilerIrExternBuilder)]
-  [materialized-indices : (& (__tl_dyn-array i64))]) : unit
+  [materialized-indices : (& LowerDeclIndexBuilder)]) : unit
   (cond
     [(= materialized.len 0) unit]
     [(= eager.len 0)
@@ -72330,8 +72485,8 @@
         [mi : i64 0]
         (while (and (< ei eager.len) (< mi materialized.len))
           (if (<=
-            (array-ref (deref eager-indices) ei)
-            (array-ref (deref materialized-indices) mi))
+            (array-ref eager-indices.slots ei)
+            (array-ref materialized-indices.slots mi))
             (begin
               (ir.compiler-ir-extern-builder-push!
                 (&mut merged)
@@ -72403,10 +72558,10 @@
 
 (define (lower-warm-deferred-hydrated-type-layouts!
   [ctx : tc_core.TcContext]
-  [deferred-types : (& (__tl_dyn-array LowerDeferredHydratedType))]) : unit
-  (for [ti (iterator.range 0 (array-length (deref deferred-types)))]
+  [deferred-types : (& LowerDeferredHydratedTypeBuilder)]) : unit
+  (for [ti (iterator.range 0 deferred-types.len)]
     (let
-      [item : LowerDeferredHydratedType (array-ref (deref deferred-types) ti)]
+      [item : LowerDeferredHydratedType (array-ref deferred-types.slots ti)]
       [nominal-id : i64
         (csym.compiler-symbol-module-key-id-by-id item.module-id item.name-id)]
       (match (tc_core.tc-inline-aggregate-layout-for-id ctx nominal-id)
@@ -72419,12 +72574,12 @@
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
   [entry-path : (& str)]
-  [deferred : (& (__tl_dyn-array LowerDeferredHydratedExtern))]
-  [deferred-types : (& (__tl_dyn-array LowerDeferredHydratedType))]
+  [deferred : (& LowerDeferredHydratedExternBuilder)]
+  [deferred-types : (& LowerDeferredHydratedTypeBuilder)]
   [cur-globals : (& ir.CompilerIrGlobalBuilder)]
   [cur-functions : (& ir.CompilerIrFunctionBuilder)]
   [cur-externs : (&mut ir.CompilerIrExternBuilder)]
-  [eager-decl-indices : (& (__tl_dyn-array i64))]) : unit
+  [eager-decl-indices : (& LowerDeclIndexBuilder)]) : unit
   (let
     [needed-syms : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 64)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
@@ -72460,11 +72615,12 @@
     (let
       [mat-externs : ir.CompilerIrExternBuilder
         (ir.compiler-ir-extern-builder-with-capacity 8)]
-      [mat-indices : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-      [deferred-len : i64 (array-length (deref deferred))]
+      [mat-indices : LowerDeclIndexBuilder
+        (lower-decl-index-builder-with-capacity 8)]
+      [deferred-len : i64 deferred.len]
       (for [di (iterator.range 0 deferred-len)]
         (let
-          [item : LowerDeferredHydratedExtern (array-ref (deref deferred) di)]
+          [item : LowerDeferredHydratedExtern (array-ref deferred.slots di)]
           (match item.kind
             [(LowerDeferredHydratedKind.Extern)
               (when
@@ -72525,7 +72681,9 @@
                           (&mut mat-externs))
                         (when
                           (> mat-externs.len before-len)
-                          (__tl_array-push! mat-indices item.decl-index)))]
+                          (lower-decl-index-builder-push!
+                            (&mut mat-indices)
+                            item.decl-index)))]
                     [_ unit])))]
             [(or (LowerDeferredHydratedKind.EnumCleanup)
                  (LowerDeferredHydratedKind.StructCleanup))
@@ -72637,14 +72795,16 @@
                               (&mut mat-externs))
                             (when
                               (> mat-externs.len before-len)
-                              (__tl_array-push! mat-indices item.decl-index)))))))))])))
+                              (lower-decl-index-builder-push!
+                                (&mut mat-indices)
+                                item.decl-index)))))))))])))
       (lower-merge-extern-builders!
         cur-externs
         eager-decl-indices
         (&mut mat-externs)
         (& mat-indices))
       (when
-        (> (array-length (deref deferred-types)) 0)
+        (> deferred-types.len 0)
         (let
           [facts-ptr : i64
             (tc_core.tc-job-state-tli-facts-ptr
@@ -72680,12 +72840,12 @@
       (ir.compiler-ir-function-builder-from-seq (& functions))]
     [cur-externs : ir.CompilerIrExternBuilder
       (ir.compiler-ir-extern-builder-from-seq (& externs))]
-    [eager-decl-indices : (__tl_dyn-array i64)
-      (__tl_make-array i64 cur-externs.len)]
-    [deferred-hydrated : (__tl_dyn-array LowerDeferredHydratedExtern)
-      (__tl_make-array LowerDeferredHydratedExtern 0)]
-    [deferred-hydrated-types : (__tl_dyn-array LowerDeferredHydratedType)
-      (__tl_make-array LowerDeferredHydratedType 0)]
+    [eager-decl-indices : LowerDeclIndexBuilder
+      (lower-decl-index-builder-with-capacity cur-externs.len)]
+    [deferred-hydrated : LowerDeferredHydratedExternBuilder
+      (lower-deferred-hydrated-extern-builder-new)]
+    [deferred-hydrated-types : LowerDeferredHydratedTypeBuilder
+      (lower-deferred-hydrated-type-builder-new)]
     [cur-spans : ir.CompilerSourceSpans spans]
     [cur-name-cache : LowerNameCache name-cache]
     [cur-type-cache : LowerTypeCache type-cache]
@@ -72700,7 +72860,7 @@
       (lower-module-view-epochs-new (& decls))]
     [marker-index : i64 0]
     (for [init-idx (iterator.range 0 cur-externs.len)]
-      (set! (array-ref eager-decl-indices init-idx) -1))
+      (lower-decl-index-builder-push! (&mut eager-decl-indices) -1))
     (while (< cursor.index count)
       (match (ast.ast-decl-list-ref-borrowed (& decls) cursor.index)
         [(Module next-module)
@@ -72762,8 +72922,8 @@
                   (ast.ast-decl-list-ref-borrowed (& decls) cursor.index))
                   [(Skip) false]
                   [(Defer defer-kind defer-sym defer-src)
-                    (__tl_array-push!
-                      deferred-hydrated
+                    (lower-deferred-hydrated-extern-builder-push!
+                      (&mut deferred-hydrated)
                       (LowerDeferredHydratedExtern
                         cursor.index
                         cursor.module-id
@@ -72772,16 +72932,16 @@
                         defer-src))
                     false]
                   [(DeferType type-name)
-                    (__tl_array-push!
-                      deferred-hydrated-types
+                    (lower-deferred-hydrated-type-builder-push!
+                      (&mut deferred-hydrated-types)
                       (LowerDeferredHydratedType cursor.module-id type-name))
                     false]
                   [(DeferTypeAndCleanup defer-kind type-name defer-src)
-                    (__tl_array-push!
-                      deferred-hydrated-types
+                    (lower-deferred-hydrated-type-builder-push!
+                      (&mut deferred-hydrated-types)
                       (LowerDeferredHydratedType cursor.module-id type-name))
-                    (__tl_array-push!
-                      deferred-hydrated
+                    (lower-deferred-hydrated-extern-builder-push!
+                      (&mut deferred-hydrated)
                       (LowerDeferredHydratedExtern
                         cursor.index
                         cursor.module-id
@@ -73011,7 +73171,9 @@
                                       (lower-reference-support-message)))))))
                           (when
                             (> cur-externs.len before-len)
-                            (__tl_array-push! eager-decl-indices cursor.index)))]
+                            (lower-decl-index-builder-push!
+                              (&mut eager-decl-indices)
+                              cursor.index)))]
                       [(DefFn decl-meta name params ret body-box metadata)
                         (let
                           [body : ast.AstExpr
@@ -73130,8 +73292,8 @@
                                                 (ir.CompilerIrGlobalStorage.Word)
                                                 (ast.ast-decl-meta-cold?
                                                   (& decl-meta))))
-                                            (__tl_array-push!
-                                              eager-decl-indices
+                                            (lower-decl-index-builder-push!
+                                              (&mut eager-decl-indices)
                                               cursor.index)])]
                                       (begin
                                         (cfg
@@ -73273,8 +73435,8 @@
                                   (&mut cur-externs))
                                 (when
                                   (> cur-externs.len before-len)
-                                  (__tl_array-push!
-                                    eager-decl-indices
+                                  (lower-decl-index-builder-push!
+                                    (&mut eager-decl-indices)
                                     cursor.index)))
                               (match (lower-enum-cleanup-decl
                                 (LowerDeclPassContext
@@ -73332,8 +73494,8 @@
                                 (&mut cur-externs))
                               (when
                                 (> cur-externs.len before-len)
-                                (__tl_array-push!
-                                  eager-decl-indices
+                                (lower-decl-index-builder-push!
+                                  (&mut eager-decl-indices)
                                   cursor.index)))
                             (match (lower-struct-cleanup-decl
                               (LowerDeclPassContext
@@ -73368,9 +73530,7 @@
       (&mut cur-globals)
       (&mut cur-functions))
     (when
-      (or
-        (> (array-length deferred-hydrated) 0)
-        (> (array-length deferred-hydrated-types) 0))
+      (or (> deferred-hydrated.len 0) (> deferred-hydrated-types.len 0))
       (lower-flush-deferred-hydrated-externs!
         lower-state
         pass

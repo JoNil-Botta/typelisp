@@ -2064,8 +2064,8 @@ end
       (owned_view.compiler-owned-reference-shared-view items)]
     (selfhost-lint-package-dead-count-for-source-from path source items 0)))
 
-;; Unreachable match arm fixtures (#9530): `St` carries a local `Src` payload,
-;; so arms enumerating `Src` combine into coverage of a later `_` payload.
+;; Unreachable match arm fixtures (#9530): `St` carries a local `Src` payload.
+;; Only one earlier arm alone can make an arm unreachable.
 (define (selfhost-lint-unreachable-match-arm-enums) : String
   "(defenum Src (Original) (Mated))
 (defenum St (Queenright i64 Src) (Swarm Src Src) (Dead))
@@ -2100,17 +2100,18 @@ end
     [_ 0]))")
           "unreachable match arm: arm 1 (line 5) already matches every value this arm matches"))
       1]
-    ;; r04: the arms before it enumerate every `Src` payload.
+    ;; r04: arms that only together enumerate every `Src` payload are not
+    ;; reported, since that needs the payload's type.
     [(not
-        (string.eq
-          (selfhost-lint-unreachable-match-arm-message
+        (=
+          (selfhost-lint-unreachable-match-arm-count
             "(define (r04 [s : St]) : i64
   (match s
     [(Queenright d (Original)) d]
     [(Queenright d (Mated)) (+ d 1)]
     [(Queenright d _) (+ d 2)]
     [_ 0]))")
-          "unreachable match arm: arms 1 to 2 (through line 6) together match every value this arm matches"))
+          0))
       2]
     ;; Or-patterns: an earlier alternative covers, or every later one is.
     [(not
@@ -2121,7 +2122,7 @@ end
     [(or (Dead) (Queenright _ (Original))) 0]
     [(Queenright 1 (Original)) 1]
     [(Queenright _ (Mated)) 2]
-    [(or (Dead) (Queenright _ _)) 3]
+    [(or (Dead) (Queenright 3 (Original))) 3]
     [_ 4]))")
           2))
       3]
@@ -2135,7 +2136,8 @@ end
     [_ 0]))")
           1))
       4]
-    ;; Nested payloads enumerate slot by slot.
+    ;; Nested payloads compare slot by slot; arm 4 is covered only by the
+    ;; arms before it together, so it is not reported.
     [(not
         (=
           (selfhost-lint-unreachable-match-arm-count
@@ -2147,7 +2149,7 @@ end
     [(Swarm _ _) 4]
     [(Swarm (Mated) _) 5]
     [_ 0]))")
-          2))
+          1))
       5]
     ;; A refutable literal payload covers only that literal.
     [(not
@@ -2214,4 +2216,20 @@ end
     [_ 0]))")
           0))
       10]
+    ;; An unqualified variant name resolves by the scrutinee's type, so a
+    ;; local enum sharing the name says nothing about an imported payload.
+    [(not
+        (=
+          (selfhost-lint-unreachable-match-arm-count
+            "(import other)
+(defenum Tone (Red) (Green))
+(defenum Local (Fill Tone))
+(define (paint [p : other.Paint]) : i64
+  (match p
+    [(Fill (Red)) 1]
+    [(Fill (Green)) 2]
+    [(Fill _) 3]
+    [(Empty) 4]))")
+          0))
+      11]
     [else 42]))

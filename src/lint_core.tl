@@ -9891,49 +9891,13 @@
 
 ;; Unreachable match arms (#9530) -------------------------------------------
 ;;
-;; An arm is unreachable when the arms before it already match every value it
-;; matches. Lint sees one module's syntax, so coverage is proved from pattern
-;; shape only: `_` or a binder in a payload slot matches anything, a variant
-;; needs the same name and arity with covering payloads, a literal covers only
-;; itself, and an or-pattern is the union of its alternatives. Several arms
-;; combine into coverage only at a payload slot whose enum is known: the slot
-;; belongs to a variant that exactly one local `defenum` declares, and its
-;; declared type names a local `defenum`. A top-level scrutinee or an imported
-;; enum is never enumerated, since its variant list is not visible here.
-;; Coverage steps one arm's check may take before it gives up unproven.
-(define lint-unreachable-arm-step-budget : i64
-  4096)
-
-(defstruct LintUnreachableArmBudget
-  (left i64))
-
-;; Pattern vectors still to cover, one per earlier arm or alternative.
-(defstruct LintUnreachableArmRows
-  (slots (__tl_dyn-array ast.AstPatternList))
-  (len i64))
-
-(define (lint-unreachable-arm-rows-empty) : LintUnreachableArmRows
-  (LintUnreachableArmRows (__tl_make-array ast.AstPatternList 4) 0))
-
-(define (lint-unreachable-arm-rows-push
-  [rows : LintUnreachableArmRows]
-  [row : ast.AstPatternList]) : LintUnreachableArmRows
-  (let
-    [cells : (__tl_dyn-array ast.AstPatternList) rows.slots]
-    [n : i64 rows.len]
-    (when
-      (>= n (array-length cells))
-      (let
-        [bigger : (__tl_dyn-array ast.AstPatternList)
-          (__tl_make-array ast.AstPatternList (* n 2))]
-        (for [index (iterator.range 0 n)]
-          (set!
-            (array-ref bigger index)
-            (ast.clone-ast-pattern-list (& (array-ref cells index)))))
-        (set! cells bigger)))
-    (set! (array-ref cells n) row)
-    (LintUnreachableArmRows cells (+ n 1))))
-
+;; An arm is unreachable when one arm before it already matches every value it
+;; matches. Lint sees one module's syntax, so subsumption is proved from
+;; pattern shape only: `_` or a binder in a payload slot matches anything, a
+;; variant needs the same name and arity with covering payloads, a literal
+;; covers only itself, and an or-pattern is the union of its alternatives.
+;; Coverage by several arms together needs the scrutinee's type and is not
+;; checked here.
 (define (lint-unreachable-arm-catch-all? [pattern : (& pattern ast.AstPattern)]) : bool
   (match pattern
     [(or (Wildcard) (Binding _) (Var _ _)) true]
@@ -10038,408 +10002,6 @@
       (return false)))
   true)
 
-;: The patterns of `head` followed by those of `tail` from `from` on.
-(define (lint-unreachable-arm-concat
-  [head : (& head ast.AstPatternList)]
-  [tail : (& tail ast.AstPatternList)]
-  [from : i64]) : ast.AstPatternList
-  (let
-    [out : ast.AstPatternList
-      (ast.ast-pattern-list-with-capacity (+ head.len (- tail.len from)))]
-    (for [index (iterator.range 0 head.len)]
-      (ast.ast-pattern-list-push
-        (&mut out)
-        (ast.clone-ast-pattern (& (array-ref head.slots index)))))
-    (for [index (iterator.range from tail.len)]
-      (ast.ast-pattern-list-push
-        (&mut out)
-        (ast.clone-ast-pattern (& (array-ref tail.slots index)))))
-    out))
-
-(define (lint-unreachable-arm-wildcards [count : i64]) : ast.AstPatternList
-  (let
-    [out : ast.AstPatternList (ast.ast-pattern-list-with-capacity count)]
-    (for [_index (iterator.range 0 count)]
-      (ast.ast-pattern-list-push (&mut out) Wildcard))
-    out))
-
-(define (lint-unreachable-arm-single [pattern : ast.AstPattern]) : ast.AstPatternList
-  (let
-    [out : ast.AstPatternList (ast.ast-pattern-list-with-capacity 1)]
-    (ast.ast-pattern-list-push (&mut out) pattern)
-    out))
-
-;: `head` slot enums followed by those of `tail` after its first slot.
-(define (lint-unreachable-arm-slots-concat
-  [head : (& head (__tl_dyn-array i64))]
-  [tail : (& tail (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
-  (let
-    [head-len : i64 (array-length head)]
-    [tail-len : i64 (array-length tail)]
-    [out : (__tl_dyn-array i64)
-      (__tl_make-array i64 (+ head-len (- tail-len 1)))]
-    (for [index (iterator.range 0 head-len)]
-      (set! (array-ref out index) (array-ref head index)))
-    (for [index (iterator.range 1 tail-len)]
-      (set! (array-ref out (+ head-len (- index 1))) (array-ref tail index)))
-    out))
-
-(define (lint-unreachable-arm-unknown-slots [count : i64]) : (__tl_dyn-array
-    i64)
-  (let
-    [out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    (for [index (iterator.range 0 count)]
-      (set! (array-ref out index) (- 0 1)))
-    out))
-
-;: Index of the local `defenum` named `name` in `decls`, or -1.
-(define (lint-unreachable-arm-enum-decl
-  [decls : (& decls ast.AstDeclList)]
-  [name : i64]) : i64
-  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-    (match (ast.ast-decl-list-ref-borrowed decls index)
-      [(or (DefEnum _ enum-name _ _) (DefEnumLifetimes _ enum-name _ _ _))
-        (when (= (ci.intern-qualified-base-id enum-name) name) (return index))]
-      [_ unit]))
-  (- 0 1))
-
-(define (lint-unreachable-arm-variant-count
-  [variants : (& variants ast.AstVariantDefList)]
-  [name : i64]) : i64
-  (let
-    [count : i64 0]
-    (for [index (iterator.range 0 variants.len)]
-      (match (& (array-ref variants.slots index))
-        [(Def variant-name _ _)
-          (when
-            (lint-unreachable-arm-same-variant? variant-name name)
-            (set! count (+ count 1)))]))
-    count))
-
-;: The local enum declared by each payload type of `variant`'s `arity`
-;: payloads as `defenum` indexes, -1 where unknown. Known only when the bare
-;: variant name belongs to exactly one local enum.
-(define (lint-unreachable-arm-payload-slots
-  [decls : (& decls ast.AstDeclList)]
-  [variant : i64]
-  [arity : i64]) : (__tl_dyn-array i64)
-  (let
-    [out : (__tl_dyn-array i64) (lint-unreachable-arm-unknown-slots arity)]
-    [owner : i64 (- 0 1)]
-    [owners : i64 0]
-    (unless (= (ci.intern-qualified-base-id variant) variant) (return out))
-    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-      (match (ast.ast-decl-list-ref-borrowed decls index)
-        [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
-          (let
-            [count : i64 (lint-unreachable-arm-variant-count variants variant)]
-            (when (> count 0) (set! owner index) (set! owners (+ owners count))))]
-        [_ unit]))
-    (unless (= owners 1) (return out))
-    (match (ast.ast-decl-list-ref-borrowed decls owner)
-      [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
-        (for [index (iterator.range 0 variants.len)]
-          (match (& (array-ref variants.slots index))
-            [(Def variant-name payloads _)
-              (when
-                (and
-                  (lint-unreachable-arm-same-variant? variant-name variant)
-                  (= (ast.ast-type-list-len payloads) arity))
-                (for [slot (iterator.range 0 arity)]
-                  (set!
-                    (array-ref out slot)
-                    (match (ast.ty-node-get
-                      (ast.ast-type-list-get
-                        payloads
-                        slot
-                        (ast.ast-type-id-fallback)))
-                      [(or (Enum name) (Struct name) (Var name))
-                        (lint-unreachable-arm-enum-decl decls name)]
-                      [_ (- 0 1)]))))]))]
-      [_ unit])
-    out))
-
-;: Each row with its first pattern's or-alternatives spread into rows of
-;: their own.
-(define (lint-unreachable-arm-push-alternatives
-  [out : LintUnreachableArmRows]
-  [first : (& first ast.AstPattern)]
-  [row : (& row ast.AstPatternList)]) : LintUnreachableArmRows
-  (match first
-    [(Or alternatives)
-      (let
-        [rows : LintUnreachableArmRows out]
-        (for [index (iterator.range 0 alternatives.len)]
-          (set!
-            rows
-            (lint-unreachable-arm-push-alternatives
-              rows
-              (& (array-ref alternatives.slots index))
-              row)))
-        rows)]
-    [_
-      (lint-unreachable-arm-rows-push
-        out
-        (lint-unreachable-arm-concat
-          (& (lint-unreachable-arm-single (ast.clone-ast-pattern first)))
-          row
-          1))]))
-
-(define (lint-unreachable-arm-rows-expand
-  [rows : (& rows LintUnreachableArmRows)]) : LintUnreachableArmRows
-  (let
-    [out : LintUnreachableArmRows (lint-unreachable-arm-rows-empty)]
-    (for [index (iterator.range 0 rows.len)]
-      (let
-        [row (& (array-ref rows.slots index))]
-        (set!
-          out
-          (lint-unreachable-arm-push-alternatives
-            out
-            (& (array-ref row.slots 0))
-            row))))
-    out))
-
-;: The rows that still apply once the first value is known to match `head`:
-;: a catch-all first pattern stands for `arity` wildcards, a matching
-;: constructor for its payloads, and any other row is dropped.
-(define (lint-unreachable-arm-rows-specialize
-  [rows : (& rows LintUnreachableArmRows)]
-  [head : (& head ast.AstPattern)]
-  [arity : i64]) : LintUnreachableArmRows
-  (let
-    [out : LintUnreachableArmRows (lint-unreachable-arm-rows-empty)]
-    (for [index (iterator.range 0 rows.len)]
-      (let
-        [row (& (array-ref rows.slots index))]
-        [first (& (array-ref row.slots 0))]
-        (cond
-          [(lint-unreachable-arm-catch-all? first)
-            (set!
-              out
-              (lint-unreachable-arm-rows-push
-                out
-                (lint-unreachable-arm-concat
-                  (& (lint-unreachable-arm-wildcards arity))
-                  row
-                  1)))]
-          [else
-            (match (lint-unreachable-arm-head-payloads first head)
-              [(Some payloads)
-                (set!
-                  out
-                  (lint-unreachable-arm-rows-push
-                    out
-                    (lint-unreachable-arm-concat (& payloads) row 1)))]
-              [(No) unit])])))
-    out))
-
-(defenum LintUnreachableArmPayloads
-  (No)
-  (Some ast.AstPatternList))
-
-;: `first`'s payloads when it is the same constructor as `head`.
-(define (lint-unreachable-arm-head-payloads
-  [first : (& first ast.AstPattern)]
-  [head : (& head ast.AstPattern)]) : LintUnreachableArmPayloads
-  (match head
-    [(Variant head-name head-items)
-      (match first
-        [(Variant name items)
-          (if (and
-            (lint-unreachable-arm-same-variant? name head-name)
-            (= items.len head-items.len))
-            (Some (ast.clone-ast-pattern-list items))
-            No)]
-        [_ No])]
-    [(Tuple head-items)
-      (match first
-        [(Tuple items)
-          (if (= items.len head-items.len)
-            (Some (ast.clone-ast-pattern-list items))
-            No)]
-        [_ No])]
-    [(Array head-items)
-      (match first
-        [(Array items)
-          (if (= items.len head-items.len)
-            (Some (ast.clone-ast-pattern-list items))
-            No)]
-        [_ No])]
-    [(Literal head-lit)
-      (match first
-        [(Literal lit)
-          (if (lint-unreachable-arm-literal-eq? lit head-lit)
-            (Some (ast.ast-pattern-list-with-capacity 0))
-            No)]
-        [_ No])]
-    [_ No]))
-
-;: Whether `rows` together match every value vector `q` matches; `slots`
-;: holds, per position of `q`, the local enum to enumerate there or -1.
-(define (lint-unreachable-arm-covered?
-  [decls : (& decls ast.AstDeclList)]
-  [rows : (& rows LintUnreachableArmRows)]
-  [q : (& q ast.AstPatternList)]
-  [slots : (& slots (__tl_dyn-array i64))]
-  [budget : (&mut budget LintUnreachableArmBudget)]) : bool
-  (set! budget.left (- budget.left 1))
-  (when (< budget.left 0) (return false))
-  (when (= q.len 0) (return (> rows.len 0)))
-  (let
-    [expanded : LintUnreachableArmRows (lint-unreachable-arm-rows-expand rows)]
-    (for [index (iterator.range 0 expanded.len)]
-      (when
-        (lint-unreachable-arm-list-subsumes?
-          (& (array-ref expanded.slots index))
-          q)
-        (return true)))
-    (if (= expanded.len 0)
-      false
-      (lint-unreachable-arm-covered-first decls (& expanded) q slots budget))))
-
-(define (lint-unreachable-arm-covered-first
-  [decls : (& decls ast.AstDeclList)]
-  [rows : (& rows LintUnreachableArmRows)]
-  [q : (& q ast.AstPatternList)]
-  [slots : (& slots (__tl_dyn-array i64))]
-  [budget : (&mut budget LintUnreachableArmBudget)]) : bool
-  (let
-    [first (& (array-ref q.slots 0))]
-    (match first
-      [(Or alternatives)
-        (for [index (iterator.range 0 alternatives.len)]
-          (unless
-            (lint-unreachable-arm-covered?
-              decls
-              rows
-              (&
-                (lint-unreachable-arm-concat
-                  (&
-                    (lint-unreachable-arm-single
-                      (ast.clone-ast-pattern
-                        (& (array-ref alternatives.slots index)))))
-                  q
-                  1))
-              slots
-              budget)
-            (return false)))
-        true]
-      [(Variant name items)
-        (lint-unreachable-arm-covered?
-          decls
-          (& (lint-unreachable-arm-rows-specialize rows first items.len))
-          (& (lint-unreachable-arm-concat items q 1))
-          (&
-            (lint-unreachable-arm-slots-concat
-              (& (lint-unreachable-arm-payload-slots decls name items.len))
-              slots))
-          budget)]
-      [(or (Tuple items) (Array items))
-        (lint-unreachable-arm-covered?
-          decls
-          (& (lint-unreachable-arm-rows-specialize rows first items.len))
-          (& (lint-unreachable-arm-concat items q 1))
-          (&
-            (lint-unreachable-arm-slots-concat
-              (& (lint-unreachable-arm-unknown-slots items.len))
-              slots))
-          budget)]
-      [(Literal _)
-        (lint-unreachable-arm-covered?
-          decls
-          (& (lint-unreachable-arm-rows-specialize rows first 0))
-          (&
-            (lint-unreachable-arm-concat
-              (& (ast.ast-pattern-list-with-capacity 0))
-              q
-              1))
-          (&
-            (lint-unreachable-arm-slots-concat
-              (& (lint-unreachable-arm-unknown-slots 0))
-              slots))
-          budget)]
-      [_
-        (if (and
-          (lint-unreachable-arm-catch-all? first)
-          (>= (array-ref slots 0) 0)
-          (lint-unreachable-arm-rows-split? rows))
-          (lint-unreachable-arm-covered-by-variants decls rows q slots budget)
-          (lint-unreachable-arm-covered-by-catch-alls decls rows q slots budget))])))
-
-;: Whether a row starts with a variant, so enumerating the first position can
-;: prove more than the catch-all rows alone; this also bounds the recursion.
-(define (lint-unreachable-arm-rows-split?
-  [rows : (& rows LintUnreachableArmRows)]) : bool
-  (for [index (iterator.range 0 rows.len)]
-    (match (& (array-ref (array-ref rows.slots index).slots 0))
-      [(Variant _ _) (return true)]
-      [_ unit]))
-  false)
-
-;: A catch-all first position nothing enumerates: only the rows whose first
-;: pattern is a catch-all too can cover the rest.
-(define (lint-unreachable-arm-covered-by-catch-alls
-  [decls : (& decls ast.AstDeclList)]
-  [rows : (& rows LintUnreachableArmRows)]
-  [q : (& q ast.AstPatternList)]
-  [slots : (& slots (__tl_dyn-array i64))]
-  [budget : (&mut budget LintUnreachableArmBudget)]) : bool
-  (let
-    [rest : LintUnreachableArmRows (lint-unreachable-arm-rows-empty)]
-    (for [index (iterator.range 0 rows.len)]
-      (let
-        [row (& (array-ref rows.slots index))]
-        (when
-          (lint-unreachable-arm-catch-all? (& (array-ref row.slots 0)))
-          (set!
-            rest
-            (lint-unreachable-arm-rows-push
-              rest
-              (ast.ast-pattern-list-tail row))))))
-    (lint-unreachable-arm-covered?
-      decls
-      (& rest)
-      (& (ast.ast-pattern-list-tail q))
-      (&
-        (lint-unreachable-arm-slots-concat
-          (& (lint-unreachable-arm-unknown-slots 0))
-          slots))
-      budget)))
-
-;: A catch-all first position over a known local enum: covered when every
-;: variant of that enum is.
-(define (lint-unreachable-arm-covered-by-variants
-  [decls : (& decls ast.AstDeclList)]
-  [rows : (& rows LintUnreachableArmRows)]
-  [q : (& q ast.AstPatternList)]
-  [slots : (& slots (__tl_dyn-array i64))]
-  [budget : (&mut budget LintUnreachableArmBudget)]) : bool
-  (match (ast.ast-decl-list-ref-borrowed decls (array-ref slots 0))
-    [(or (DefEnum _ _ _ variants) (DefEnumLifetimes _ _ _ _ variants))
-      (for [index (iterator.range 0 variants.len)]
-        (match (& (array-ref variants.slots index))
-          [(Def name payloads _)
-            (unless
-              (lint-unreachable-arm-covered?
-                decls
-                rows
-                (&
-                  (lint-unreachable-arm-concat
-                    (&
-                      (lint-unreachable-arm-single
-                        (ast.ast-pat-variant-id
-                          name
-                          (lint-unreachable-arm-wildcards
-                            (ast.ast-type-list-len payloads)))))
-                    q
-                    1))
-                slots
-                budget)
-              (return false))]))
-      true]
-    [_ false]))
-
 ;: An arm's pattern as checked here: at the top of an arm a bare name names a
 ;: nullary variant, so it covers only itself.
 (define (lint-unreachable-arm-top-pattern
@@ -10459,56 +10021,30 @@
         (ast.ast-pat-or out))]
     [_ (ast.clone-ast-pattern pattern)]))
 
-;: The earlier arm that alone covers arm `later`, `later` when only the arms
-;: before it cover it together, or -1 when it stays reachable.
+;: The earlier arm that covers arm `later`, or -1 when it stays reachable.
 (define (lint-unreachable-arm-cover
-  [decls : (& decls ast.AstDeclList)]
   [tops : (& tops ast.AstPatternList)]
   [later : i64]) : i64
   (let
     [q (& (array-ref tops.slots later))]
-    [rows : LintUnreachableArmRows (lint-unreachable-arm-rows-empty)]
-    [budget : LintUnreachableArmBudget
-      (LintUnreachableArmBudget lint-unreachable-arm-step-budget)]
     (for [index (iterator.range 0 later)]
       (when
         (lint-unreachable-arm-subsumes? (& (array-ref tops.slots index)) q)
-        (return index))
-      (set!
-        rows
-        (lint-unreachable-arm-rows-push
-          rows
-          (lint-unreachable-arm-single
-            (ast.clone-ast-pattern (& (array-ref tops.slots index)))))))
-    (if (lint-unreachable-arm-covered?
-      decls
-      (& rows)
-      (& (lint-unreachable-arm-single (ast.clone-ast-pattern q)))
-      (& (lint-unreachable-arm-unknown-slots 1))
-      (&mut budget))
-      later
-      (- 0 1))))
+        (return index)))
+    (- 0 1)))
 
 (define (lint-unreachable-match-arm-finding
   [span : ast.AstSourceSpan]
   [cover : i64]
-  [cover-line : i64]
-  [later : i64]) : LintFinding
+  [cover-line : i64]) : LintFinding
   (LintFinding
     ""
-    (if (= cover later)
-      (str_cat.str-cat
-        "unreachable match arm: arms 1 to "
-        (string.int->string later)
-        " (through line "
-        (string.int->string cover-line)
-        ") together match every value this arm matches")
-      (str_cat.str-cat
-        "unreachable match arm: arm "
-        (string.int->string (+ cover 1))
-        " (line "
-        (string.int->string cover-line)
-        ") already matches every value this arm matches"))
+    (str_cat.str-cat
+      "unreachable match arm: arm "
+      (string.int->string (+ cover 1))
+      " (line "
+      (string.int->string cover-line)
+      ") already matches every value this arm matches")
     (lint-rule-unreachable-match-arm-id)
     0
     span
@@ -10519,7 +10055,6 @@
     [(Arm _ body) body]))
 
 (define (lint-unreachable-match-arms-in-match
-  [decls : (& decls ast.AstDeclList)]
   [arms : (& arms ast.AstMatchArmList)]
   [acc : LintFindings]) : LintFindings
   (let
@@ -10539,7 +10074,7 @@
         (when
           (> (ast.ast-source-span-start-line span) 0)
           (let
-            [cover : i64 (lint-unreachable-arm-cover decls (& tops) later)]
+            [cover : i64 (lint-unreachable-arm-cover (& tops) later)]
             (when
               (>= cover 0)
               (set!
@@ -10551,33 +10086,22 @@
                     (ast.ast-source-span-start-line
                       (lint-no-effect-span-id
                         (lint-unreachable-arm-body
-                          (&
-                            (array-ref
-                              arms.slots
-                              (if (= cover later)
-                                (- later 1)
-                                cover))))))
-                    later)
+                          (& (array-ref arms.slots cover))))))
                   out)))))))
     out))
 
-(define (lint-unreachable-match-arms-expr
-  [decls : (& decls ast.AstDeclList)]
-  [node-id : i64]
-  [acc : LintFindings]) : LintFindings
+(define (lint-unreachable-match-arms-expr [node-id : i64] [acc : LintFindings]) : LintFindings
   (match (ast.ast-node-get node-id)
     [(or (Quote _) (Quasiquote _)) acc]
     [(Match match-box)
       (match (__tl-box-place match-box)
         [(Match _ arms)
           (lint-unreachable-match-arms-children
-            decls
             node-id
-            (lint-unreachable-match-arms-in-match decls (& arms) acc))])]
-    [_ (lint-unreachable-match-arms-children decls node-id acc)]))
+            (lint-unreachable-match-arms-in-match (& arms) acc))])]
+    [_ (lint-unreachable-match-arms-children node-id acc)]))
 
 (define (lint-unreachable-match-arms-children
-  [decls : (& decls ast.AstDeclList)]
   [node-id : i64]
   [acc : LintFindings]) : LintFindings
   (let
@@ -10588,20 +10112,18 @@
       (set!
         out
         (lint-unreachable-match-arms-expr
-          decls
           (ast.ast-expr-list-get (& children) index 0)
           out)))
     out))
 
 (define (lint-unreachable-match-arms-in-decl
-  [decls : (& decls ast.AstDeclList)]
   [decl : (& decl ast.AstDecl)]
   [acc : LintFindings]) : LintFindings
   (match decl
     [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body)
          (Test _ body _ _))
-      (lint-unreachable-match-arms-expr decls body acc)]
-    [(Unsafe inner) (lint-unreachable-match-arms-in-decl decls inner acc)]
+      (lint-unreachable-match-arms-expr body acc)]
+    [(Unsafe inner) (lint-unreachable-match-arms-in-decl inner acc)]
     [(ModuleBody _ body) (lint-unreachable-match-arms-in-decl-list body acc)]
     [_ acc]))
 
@@ -10615,7 +10137,6 @@
       (set!
         out
         (lint-unreachable-match-arms-in-decl
-          decls
           (ast.ast-decl-list-ref-borrowed decls index)
           out)))
     out))

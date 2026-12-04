@@ -83861,8 +83861,7 @@
                 (Result func context)
                 (let
                   [next-context : OptCfgContext
-                    (opt-cfg-context-build
-                      (compiler-opt-global-shared-view next-blocks))]
+                    (opt-cfg-context-build-borrowed (& next-blocks))]
                   [next : ir.CompilerIrFunction
                     (opt-function-with-frame-blocks
                       (& func)

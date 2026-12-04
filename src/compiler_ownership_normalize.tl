@@ -5732,6 +5732,8 @@
               value.place
               dest
               (& node.source)))
+          (try
+            (normalize-kill-referents! state value.block dest (& node.source)))
           (unless
             assign?
             (try
@@ -6822,6 +6824,46 @@
               (NormalizeRouteResult.Ok
                 (NormalizePlaceRoute referent loan route.binder false false)))))))))
 
+;; A whole overwrite of `place` (a binder, a field, or a struct holding
+;; references) stores new references in it and in the places under it: each
+;; opaque referent formed through one of them stands for what the new
+;; reference points at from here on, so the loans it had leave the conflict
+;; set, still held by whatever holds them (`own.OwnershipOperation.KillLoans`;
+;; Rust NLL kills the loans of `*P` at an assignment to `P` or a prefix of
+;; it). A referent first formed textually after this point is not killed here
+;; (a loop path back to it keeps its loans: conservative), and neither is one
+;; reached through an element, a view's part or another reference.
+(define (normalize-kill-referents!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [count : i64 (array-length state.opaque-binders)]
+    [index : i64 0]
+    (try (normalize-charge! state 0 count 0))
+    (while (< index count)
+      (let
+        [binder : i64 (array-ref state.opaque-binders index)]
+        ;; Each entry is a distinct referent place.
+        [referent : i64 (array-ref state.opaque-places index)]
+        (when
+          (and
+            (>= binder 0)
+            (!= (array-ref state.opaque-kinds index) 0)
+            (!= (normalize-reference-kind (& state) binder) 0)
+            (not (normalize-i64-member? (& state.frame-view-places) binder))
+            (own.ownership-descendant? (& state.body) binder place))
+          (try
+            (normalize-emit!
+              state
+              block
+              (own.OwnershipOperation.KillLoans
+                (normalize-place-id (& state) referent))
+              source))))
+      (set! index (+ index 1)))
+    (NormalizeUnit.Ok unit)))
+
 ;; The loan a local reference binder was initialized from, or -1.
 (define (normalize-local-referent-loan
   [state : (& state NormalizeState)]
@@ -7769,6 +7811,12 @@
             state
             value.block
             value.place
+            formed.place
+            (& node.source)))
+        (try
+          (normalize-kill-referents!
+            state
+            value.block
             formed.place
             (& node.source))))
       (begin
@@ -18416,6 +18464,7 @@
                      (own.OwnershipOperation.MayUseLoan _ _)
                      (own.OwnershipOperation.AccessThrough _ _ _)
                      (own.OwnershipOperation.EndLoan _)
+                     (own.OwnershipOperation.KillLoans _)
                      (own.OwnershipOperation.Unsupported _))
                   unit]))
             (when

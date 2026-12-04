@@ -1,5 +1,5 @@
-;; #10486 twin: moving part 0 out by projection consumes the box; part 1 is
-;; read from it afterwards.
+;; #9292: moving part 0 out by projection leaves the box partly moved; part 1
+;; is still there to read afterwards (exit 3).
 (define (g) : i32
   (let
     [b (box (tuple (box 1) (box 2)))]

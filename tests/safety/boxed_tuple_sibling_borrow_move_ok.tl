@@ -1,5 +1,5 @@
-;; #10486 twin: part 1 is borrowed; moving part 0 out consumes the whole box,
-;; part 1 with it, while the borrow is still live.
+;; #9292: part 1 is borrowed; the `box` pattern moves only part 0 out, as a
+;; tuple pattern does, so the borrow stays valid (exit 3).
 (define (g) : i32
   (let
     [b (box (tuple (box 1) (box 2)))]

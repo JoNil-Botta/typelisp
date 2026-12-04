@@ -32,7 +32,7 @@ src/compiler_ctfe.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked i
 src/compiler_dependency_trace.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_diagnostic.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_driver_core.tl	stage2-selfhost-compile-manifest,stage2-public-tool-affected-map,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@compiler	Direct tracked input named by its owning verifier or compile manifest. The public-tool runner invokes a structural guard that directly reads this source.
-src/compiler_embedded_stdlib_payload.tl	stage2-selfhost-compile-manifest,embedded-stdlib-build-payload,stage0-size-ratchet	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_embedded_stdlib_payload.tl	stage2-selfhost-compile-manifest,embedded-stdlib-build-payload,stage0-size-ratchet,stage2-safety-corpus	@compiler	The safety corpus uses the payload inventory to stage source-only stdlib modules for the native TLCI route.
 src/compiler_embedded_stdlib.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_float.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_global_effects.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.

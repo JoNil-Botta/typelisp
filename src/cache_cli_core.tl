@@ -4,6 +4,7 @@
 (import cli_option_core as cli)
 (import compiler_load as load)
 (import package_cache_core as cache)
+(import package_cache_inventory as inventory)
 (import package_lock_core as lock)
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha256)
@@ -22,7 +23,10 @@
   "--manifest-path <path>")
 
 (define (cache-command? [name : (& str)]) : bool
-  (or (string.eq name "location") (string.eq name "status")))
+  (or
+    (string.eq name "location")
+    (string.eq name "status")
+    (string.eq name "verify")))
 
 (define (cache-query-error [message : (& str)]) : i64
   (events.report-error message)
@@ -151,6 +155,14 @@
         ""
         (cache-id (& entry.url)))]
     [pin : String (cache-public-pin (& entry.pin-value))]
+    [integrity : String
+      (if (string.eq (& observation.state) "verified")
+        "verified"
+        "unverified")]
+    [detail : String
+      (if (string.eq (& observation.detail) "")
+        ""
+        (events.quoted-cache-path (& observation.detail)))]
     (if (events.machine?)
       (let
         [out : events.EventRecord (events.begin-record (& kind))]
@@ -165,11 +177,13 @@
           (events.string-field (&mut out) "pin_kind" (& pin-kind))
           (cache-text-field (&mut out) "pin_value" (& pin)))
         (events.string-field (&mut out) "state" (& observation.state))
-        (events.string-field (&mut out) "integrity" "unverified")
-        (events.nullable-string-field
+        (events.string-field (&mut out) "integrity" (& integrity))
+        (events.field (&mut out) "detail")
+        (events.append
           (&mut out)
-          "detail"
-          (& observation.detail))
+          (if (string.eq (& detail) "")
+            "null"
+            detail))
         (if (< observation.size-bytes 0)
           (begin
             (events.field (&mut out) "size_bytes")
@@ -187,18 +201,24 @@
             pin-kind
             (cache-quoted (& pin))))
         (io.print-format
-          "{} (slot {}) {} [integrity unverified, size {}]\n"
+          "{} (slot {}) {} [integrity {}, size {}]\n"
           (cache-quoted slot)
           (string.copy slot-id)
           (string.copy (& observation.state))
+          integrity
           (if (< observation.size-bytes 0)
             "unavailable"
             (str_cat.str-cat
               (string.int->string observation.size-bytes)
               " bytes")))
         (unless
-          (string.eq (& observation.detail) "")
-          (io.print-format "  {}\n" (string.copy (& observation.detail))))))))
+          (string.eq (& detail) "")
+          (io.print-format
+            "  {}\n"
+            (string.substring
+              (& detail)
+              1
+              (- (string.string-length (& detail)) 2))))))))
 
 ;; Directory reads and size probes are best-effort observations. Do not follow
 ;; links below the cache root or count special nodes. Negative means unavailable.
@@ -288,9 +308,20 @@
               size)))])
     (match (cache.package-cache-read-entry (& metadata) (& marker) key)
       [(MetadataComplete)
-        (if (cache.package-cache-manifest-regular? path)
-          (CacheObservation "metadata-complete" "" size)
-          (CacheObservation "corrupt" "missing or invalid cached manifest" size))]
+        (match (cache.package-cache-check-regular
+          (& (fs.path-join path "typelisp.pkg"))
+          "typelisp.pkg")
+          [(Ok _) (CacheObservation "metadata-complete" "" size)]
+          [(Err failure)
+            (if failure.unavailable
+              (CacheObservation
+                "unavailable"
+                "could not stat cached manifest"
+                size)
+              (CacheObservation
+                "corrupt"
+                "missing or invalid cached manifest"
+                size))])]
       [(MetadataReadFailure _)
         (CacheObservation "unavailable" "could not read metadata" size)]
       [(MarkerReadFailure _)
@@ -298,12 +329,66 @@
       [(InvalidMetadata)
         (CacheObservation "corrupt" "invalid cache metadata or marker" size)])))
 
+(define (cache-verification-detail [failure : (& inventory.VerificationError)]) : String
+  (if (string.contains
+    (& (events.quoted-cache-path (& failure.path)))
+    "<redacted-remote>")
+    (inventory.verification-message failure "<redacted-remote>")
+    (inventory.verification-message failure (& failure.path))))
+
+(define (cache-verify-directory
+  [path : (& str)]
+  [key : (& cache.PackageCacheKey)]) : CacheObservation
+  ;; Publishers replace a slot via directory renames. Bound the shared proof
+  ;; by the identity of the published directory without acquiring its lock.
+  (let
+    [before
+      (match (fs.file-identity path)
+        [(OkFsFileIdentity identity) identity]
+        [_
+          (return
+            (CacheObservation "unavailable" "could not identify entry" -1))])]
+    [size : i64 (cache-entry-size path 256)]
+    [metadata (cache-observe-metadata path key size)]
+    [observation : CacheObservation
+      (if (string.eq (& metadata.state) "metadata-complete")
+        (let
+          [proof : (Tuple String String)
+            (with-scratch
+              (match (cache.package-cache-verify-entry path key)
+                [(Ok _) (tuple "verified" "")]
+                [(Err failure)
+                  (tuple
+                    (if failure.unavailable
+                      "unavailable"
+                      "corrupt")
+                    (cache-verification-detail (& failure)))]))]
+          (CacheObservation (tuple-ref proof 0) (tuple-ref proof 1) size))
+        metadata)]
+    (match (fs.file-identity path)
+      [(OkFsFileIdentity after)
+        (when
+          (and
+            (= before.device after.device)
+            (= before.file after.file)
+            (match (fs.try-file-kind-no-follow path)
+              [(OkFsFileKind (FsFileDirectory)) true]
+              [_ false]))
+          (return observation))]
+      [_ unit])
+    (CacheObservation
+      "unavailable"
+      "cache entry changed during verification"
+      -1)))
+
 (define (cache-observe-entry
   [path : (& str)]
   [key : (& cache.PackageCacheKey)]
-  [orphan : bool]) : CacheObservation
+  [orphan : bool]
+  [verify : bool]) : CacheObservation
   (match (fs.try-file-kind-no-follow path)
     [(OkFsFileKind (FsFileDirectory))
+      (when verify (return (cache-verify-directory path key)))
       (let
         [size : i64 (cache-entry-size path 256)]
         (cond
@@ -336,7 +421,8 @@
   [root-state : CacheDirectory]
   [git : (& str)]
   [entries : (& refs lock_entries.Vec)]
-  [referenced : (&mut names.Vec)]) : bool
+  [referenced : (&mut names.Vec)]
+  [verify : bool]) : bool
   (let
     [git-state
       (match root-state
@@ -366,7 +452,8 @@
               (cache-observe-entry
                 (& (fs.path-join git (& component)))
                 (& key)
-                false)])]
+                false
+                verify)])]
         (names.push-ref! referenced (string.copy (& component)))
         (cache-observation-report
           (& observation)
@@ -374,7 +461,11 @@
           (& component)
           entry
           false)
-        (when (string.eq (& observation.state) "unavailable") (set! ok false))))
+        (when
+          (or
+            (string.eq (& observation.state) "unavailable")
+            (and verify (not (string.eq (& observation.state) "verified"))))
+          (set! ok false))))
     ok))
 
 (define (cache-slot-bookkeeping? [name : (& str)]) : bool
@@ -422,7 +513,8 @@
                   (let
                     [path (fs.path-join git name)]
                     [key (cache.PackageCacheKey "" "")]
-                    [observation (cache-observe-entry (& path) (& key) true)]
+                    [observation
+                      (cache-observe-entry (& path) (& key) true false)]
                     [entry
                       (lock.PackageLockEntry
                         ""
@@ -460,7 +552,7 @@
         (events.finish-record! out))
       (io.print-format "cache inventory {}\n" name))))
 
-(define (cache-status [root : (& str)] [directory : (& str)]) : i64
+(define (cache-inspect [root : (& str)] [directory : (& str)] [verify : bool]) : i64
   (let
     [path : String (build.build-package-lock-path (string.copy directory))]
     [git : String (fs.path-join root "git")]
@@ -500,7 +592,8 @@
           root-state
           (& git)
           (& entries)
-          (&mut referenced))]
+          (&mut referenced)
+          verify)]
       [inventory-ok : bool
         (match root-state
           [(Missing) true]
@@ -522,7 +615,8 @@
         "")]
     (unless
       (cache-command? (& command))
-      (return (cache-query-error "cache: expected 'location' or 'status'\n")))
+      (return
+        (cache-query-error "cache: expected 'location', 'status' or 'verify'\n")))
     (let
       [args : cli.CliArgs
         (cli.cli-args "cache" (cache-cli-options) (+ start 1) count)]
@@ -585,8 +679,9 @@
                   (if (string.eq (& configured) "")
                     "default"
                     "configured"))
-                (if (string.eq (& command) "status")
-                  (cache-status
+                (if (string.eq (& command) "location")
+                  0
+                  (cache-inspect
                     (& root)
-                    (& (load.compiler-load-dirname (& manifest))))
-                  0)))])))))
+                    (& (load.compiler-load-dirname (& manifest)))
+                    (string.eq (& command) "verify")))))])))))

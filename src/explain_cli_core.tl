@@ -1,3 +1,5 @@
+(import cli_schema as schema)
+
 ;; explain_cli_core.tl - Long-form diagnostic code explanations.
 ;; Published codes and meanings are append-only.
 (import stdlib.iterator)
@@ -10,18 +12,6 @@
 (defenum DiagnosticExplainLookup
   (DiagnosticExplainUnknown)
   (DiagnosticExplainDetailed String))
-
-(define (diagnostic-explain-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp explain <code>
-    typelisp explain --list
-    typelisp explain --search <term>
-
-Summary:
-    Explain, list, or search TypeLisp diagnostic codes. Code lookup is
-    ASCII case-insensitive.
-")
 
 (define (diagnostic-explain-e0100)
   (:cold) : String
@@ -1570,8 +1560,8 @@ See also:
         (if (diagnostic-explain-ascii-case-eq arg "--search")
           (diagnostic-explain-search term)
           (begin
-            (io.print-error (diagnostic-explain-help-text))
+            (io.print-error (schema.command-help "explain"))
             1)))]
     [else
-      (io.print-error (diagnostic-explain-help-text))
+      (io.print-error (schema.command-help "explain"))
       1]))

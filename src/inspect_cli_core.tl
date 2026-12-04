@@ -11,16 +11,6 @@
 (import tli_cli_core as tli_cli)
 (import stdlib.byte_le)
 
-(define (tlci-inspect-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp inspect <file.tli|file.tlci|embedded:stdlib.tlci>
-    typelisp inspect sysroot [--sysroot <dir>] [--no-prebuilt-stdlib] [--target <target>]
-
-Summary:
-    Inspect a TypeLisp module interface or comptime image.
-")
-
 (define (tlci-inspect-classification-name
   [image : (& image tlci_core.TlciImage)])
   (:cold) : String

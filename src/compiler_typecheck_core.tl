@@ -56641,7 +56641,7 @@
         (ast.ast-type-list-push
           out
           (ast.ast-node-pool-reader-type-push
-            (& (tc-resolve-type ctx (tc-macro-signature-type ty)))))])
+            (& (tc-resolve-macro-signature-type ctx ty))))])
     (tc-macro-param-type-list-into ctx params (+ index 1) out)))
 
 (define (tc-macro-param-type-list
@@ -57239,24 +57239,24 @@
               [(and
                   variadic
                   (tc-macro-expr-clause-type?
-                    (tc-resolve-type
+                    (tc-resolve-macro-signature-type
                       ctx
-                      (tc-macro-signature-type (tc-global-shared-view ty)))))
+                      (tc-global-shared-view ty))))
                 (tc-macro-expr-clause-list-type)]
               [(and
                   variadic
                   (tc-macro-expr-binding-clause-type?
-                    (tc-resolve-type
+                    (tc-resolve-macro-signature-type
                       ctx
-                      (tc-macro-signature-type (tc-global-shared-view ty)))))
+                      (tc-global-shared-view ty))))
                 (tc-macro-expr-binding-clause-list-type)]
               [(tc-macro-expr-clause-type?
-                  (tc-resolve-type
+                  (tc-resolve-macro-signature-type
                     ctx
-                    (tc-macro-signature-type (tc-global-shared-view ty))))
+                    (tc-global-shared-view ty)))
                 (tc-macro-expr-clause-type)]
               [(tc-macro-expr-binding-clause-type?
-                  (tc-resolve-type ctx (tc-macro-signature-type ty)))
+                  (tc-resolve-macro-signature-type ctx ty))
                 (tc-macro-expr-binding-clause-type)]
               [variadic (ExprList)]
               [else (Expr)]))
@@ -57295,22 +57295,22 @@
                 [(and
                     variadic
                     (tc-macro-expr-clause-type?
-                      (tc-resolve-type
+                      (tc-resolve-macro-signature-type
                         ctx
-                        (tc-macro-signature-type (tc-global-shared-view ty)))))
+                        (tc-global-shared-view ty))))
                   (ExprClauseList (ast.ast-expr-clause-list-new))]
                 [(and
                     variadic
                     (tc-macro-expr-binding-clause-type?
-                      (tc-resolve-type
+                      (tc-resolve-macro-signature-type
                         ctx
-                        (tc-macro-signature-type (tc-global-shared-view ty)))))
+                        (tc-global-shared-view ty))))
                   (ExprBindingClauseList (ast.ast-expr-binding-clause-list-new))]
                 [variadic (ExprList (ast.ast-expr-list-new))]
                 [(tc-macro-expr-clause-type?
-                    (tc-resolve-type
+                    (tc-resolve-macro-signature-type
                       ctx
-                      (tc-macro-signature-type (tc-global-shared-view ty))))
+                      (tc-global-shared-view ty)))
                   (ExprClause
                     (ast.ast-expr-clause
                       (ast.ast-node-pool-context-expr-push
@@ -57328,9 +57328,9 @@
                               (tc-env-key-name-text name)
                               "$second"))))))]
                 [(tc-macro-expr-binding-clause-type?
-                    (tc-resolve-type
+                    (tc-resolve-macro-signature-type
                       ctx
-                      (tc-macro-signature-type (tc-global-shared-view ty))))
+                      (tc-global-shared-view ty)))
                   (let
                     [unit-expr : i64
                       (ast.ast-node-pool-context-expr-push
@@ -57355,7 +57355,7 @@
                     (ast.ast-node-pool-context-expr-push
                       (tc-context-pools ctx)
                       (Var name))
-                    (tc-resolve-type ctx (tc-macro-signature-type ty)))])))
+                    (tc-resolve-macro-signature-type ctx ty))])))
           params
           (+ index 1))])))
 
@@ -57505,7 +57505,9 @@
           (Err
             (str_cat.str-cat
               "typecheck: unknown defdispatch variant "
-              (ci.intern-str variant-name))))))))
+              (tc-env-key-name-text-for-session
+                (tc-context-structural-session ctx)
+                variant-name))))))))
 
 (define (tc-dispatch-variant-signatures-from
   [ctx : TcContext]
@@ -57836,7 +57838,41 @@
 ;; the function-body 32-bind compaction policy while the spine is still growing
 ;; repeatedly copies the whole prefix (and every cache payload array), turning a
 ;; large package top-env build into quadratic work. Nested module bodies call the
-;; raw list helper and inherit this outer scope.
+;; raw list helper and inherit this outer scope. Every other top-env extension
+;; (a module import marker's unqualified surface) takes the same scope: a
+;; function-body cache left in the top-env spine has no unresolved-signature
+;; tail for `tc-top-env-reresolve-caches!` (#10549).
+(defstruct TcTopEnvExplicitBuild
+  (state TcTopEnvMembershipState)
+  (saved-env-state TcTopEnvMembershipState)
+  (saved bool))
+
+(define (tc-topenv-explicit-build-begin! [ctx : TcContext] [env : TcTypeEnv]) : TcTopEnvExplicitBuild
+  (let
+    [state : TcTopEnvMembershipState
+      (tc-job-state-topenv-membership (tc-context-job-state ctx))]
+    [scope : TcTopEnvExplicitBuild
+      (TcTopEnvExplicitBuild
+        state
+        (tc-type-env-topenv-membership-state env)
+        (tc-topenv-explicit-build-active? state))]
+    (tc-type-env-set-topenv-membership-state! env state)
+    (tc-topenv-membership-set-explicit-build-active! state true)
+    scope))
+
+(define (tc-topenv-explicit-build-end!
+  [scope : TcTopEnvExplicitBuild]
+  [env : TcTypeEnv]
+  [result : ResultTcEnv]) : ResultTcEnv
+  (tc-topenv-membership-set-explicit-build-active! scope.state scope.saved)
+  (match result
+    [(Ok next-env)
+      (tc-type-env-set-topenv-membership-state! next-env scope.saved-env-state)
+      (Ok next-env)]
+    [(Err message)
+      (tc-type-env-set-topenv-membership-state! env scope.saved-env-state)
+      (Err message)]))
+
 (define (tc-build-top-env-list-explicit-in-module
   [ctx : TcContext]
   [decls : (& decls ast.AstDeclList)]
@@ -57844,22 +57880,11 @@
   [module : String]
   [module-id : i64]) : ResultTcEnv
   (let
-    [state : TcTopEnvMembershipState
-      (tc-job-state-topenv-membership (tc-context-job-state ctx))]
-    [saved-env-state : TcTopEnvMembershipState
-      (tc-type-env-topenv-membership-state env)]
-    [saved : bool (tc-topenv-explicit-build-active? state)]
-    (tc-type-env-set-topenv-membership-state! env state)
-    (tc-topenv-membership-set-explicit-build-active! state true)
-    (match (tc-build-top-env-list-in-module ctx decls env module module-id)
-      [(Ok next-env)
-        (tc-topenv-membership-set-explicit-build-active! state saved)
-        (tc-type-env-set-topenv-membership-state! next-env saved-env-state)
-        (Ok next-env)]
-      [(Err message)
-        (tc-topenv-membership-set-explicit-build-active! state saved)
-        (tc-type-env-set-topenv-membership-state! env saved-env-state)
-        (Err message)])))
+    [scope : TcTopEnvExplicitBuild (tc-topenv-explicit-build-begin! ctx env)]
+    (tc-topenv-explicit-build-end!
+      scope
+      env
+      (tc-build-top-env-list-in-module ctx decls env module module-id))))
 
 (define (tc-build-top-env-bind-decl-in-module
   [ctx : TcContext]
@@ -96014,6 +96039,12 @@
             (tc-summary-add-decl summary inner))]
         [_ summary])]))
 
+;; Resolve a macro signature type in `ctx` and normalize a resolved
+;; stdlib.comptime syntax type to its canonical macro operand type.
+(define (tc-resolve-macro-signature-type [ctx : TcContext] [ty : ast.AstType]) : ast.AstType
+  (macro-normalize-signature-syntax-type
+    (tc-resolve-type ctx (tc-macro-signature-type ty))))
+
 (define (tc-macro-signature-type [ty : ast.AstType]) : ast.AstType
   (match (tc-global-shared-view ty)
     [(Var name)
@@ -96052,7 +96083,7 @@
   [ret : ast.AstType]
   [produced : ast.AstType]) : bool
   (let
-    [expected : ast.AstType (tc-resolve-type ctx (tc-macro-signature-type ret))]
+    [expected : ast.AstType (tc-resolve-macro-signature-type ctx ret)]
     (or
       (tc-type-eq (tc-global-shared-view expected) (Expr))
       (tc-type-eq (tc-global-shared-view produced) (Expr))
@@ -115776,6 +115807,19 @@
   [module-id : i64]
   [source-name-id : i64]) : i64
   (let
+    [handle : i64
+      (macro-hygiene-binding-handle symbols module-id source-name-id)]
+    (if (csym.compiler-symbols-handle-found? handle)
+      (csym.compiler-symbol-handle-index handle)
+      -1)))
+
+;; The value, type or macro handle `source-name-id` names in `module-id`, in
+;; that order of preference.
+(define (macro-hygiene-binding-handle
+  [symbols : (& symbols csym.CompilerSymbols)]
+  [module-id : i64]
+  [source-name-id : i64]) : i64
+  (let
     [lookup-module-id : i64 (macro-source-module-id module-id)]
     [value-handle : i64
       (csym.compiler-symbols-lookup-value-in-module-id-or
@@ -115796,13 +115840,9 @@
         source-name-id
         (csym.compiler-symbols-missing-handle))]
     (cond
-      [(csym.compiler-symbols-handle-found? value-handle)
-        (csym.compiler-symbol-handle-index value-handle)]
-      [(csym.compiler-symbols-handle-found? type-handle)
-        (csym.compiler-symbol-handle-index type-handle)]
-      [(csym.compiler-symbols-handle-found? macro-handle)
-        (csym.compiler-symbol-handle-index macro-handle)]
-      [else -1])))
+      [(csym.compiler-symbols-handle-found? value-handle) value-handle]
+      [(csym.compiler-symbols-handle-found? type-handle) type-handle]
+      [else macro-handle])))
 
 ;; A declaration `module-id` itself owns, not one a lookup in it reaches
 ;; through the prelude or an import.
@@ -115850,6 +115890,35 @@
           (ci.intern-generated-id-active? owner-module-id))
           fallback
           owner-module-id)))))
+
+;; A selected import `(import m.item as alias)` binds `alias` to the declaration
+;; of `item` in `m`. A global identity names that declaration in its owner
+;; module, so it carries the declared name rather than the alias spelling.
+(define (macro-hygiene-binding-item-name-id
+  [hygiene : MacroHygieneContext]
+  [module-id : i64]
+  [source-name-id : i64]
+  [owner-module-id : i64]) : i64
+  (let
+    [symbols (macro-hygiene-symbols hygiene)]
+    [handle : i64
+      (macro-hygiene-binding-handle symbols module-id source-name-id)]
+    [item-name-id : i64
+      (if (csym.compiler-symbols-handle-found? handle)
+        (csym.compiler-symbols-decl-name-id-at-index
+          symbols
+          (csym.compiler-symbol-handle-index handle))
+        -1)]
+    ;; Only a name that reaches the same handle in the owner module: a member
+    ;; handle's index is not a declaration index.
+    (if (and
+      (>= item-name-id 0)
+      (!= item-name-id source-name-id)
+      (=
+        (macro-hygiene-binding-handle symbols owner-module-id item-name-id)
+        handle))
+      item-name-id
+      source-name-id)))
 
 ;; A fully qualified value followed by fields uses the same structural global
 ;; identity as an alias-qualified projection. Search proper value prefixes in
@@ -115925,15 +115994,24 @@
             definition-module-id
             source-name-id
             -2)]
-        (if (or legacy? (>= binding-owner-module-id -1))
-          (macro-hygiene-global-id
-            (tc-macro-state-structural-session state)
-            (if legacy?
+        (cond
+          [legacy?
+            (macro-hygiene-global-id
+              (tc-macro-state-structural-session state)
               definition-module-id
-              binding-owner-module-id)
-            source-name-id
-            legacy?)
-          source-name-id))
+              source-name-id
+              true)]
+          [(>= binding-owner-module-id -1)
+            (macro-hygiene-global-id
+              (tc-macro-state-structural-session state)
+              binding-owner-module-id
+              (macro-hygiene-binding-item-name-id
+                hygiene
+                definition-module-id
+                source-name-id
+                binding-owner-module-id)
+              false)]
+          [else source-name-id]))
       (let
         [alias-id : i64 (ci.intern-leading-dot-id source-name-id)]
         [tail-id : i64 (ci.intern-dotted-tail-id source-name-id)]
@@ -115947,20 +116025,24 @@
             lookup-module-id
             alias-id)
             [(Some target-module-id)
-              (let
-                [binding-owner-module-id : i64
-                  (if (< (tc-name-first-dot-id session tail-id) 0)
+              (if (< (tc-name-first-dot-id session tail-id) 0)
+                (let
+                  [binding-owner-module-id : i64
                     (macro-hygiene-binding-owner-module-id-or
                       hygiene
                       target-module-id
                       tail-id
-                      target-module-id)
-                    target-module-id)]
-                (macro-hygiene-global-id
-                  session
-                  binding-owner-module-id
-                  tail-id
-                  false))]
+                      target-module-id)]
+                  (macro-hygiene-global-id
+                    session
+                    binding-owner-module-id
+                    (macro-hygiene-binding-item-name-id
+                      hygiene
+                      target-module-id
+                      tail-id
+                      binding-owner-module-id)
+                    false))
+                (macro-hygiene-global-id session target-module-id tail-id false))]
             [(No)
               (let
                 [full-module-id : i64
@@ -121666,9 +121748,12 @@
     (tc-context-with-module-id ctx fallback-module fallback-module-id)
     ctx))
 
+;; A signature alias resolved in the macro's module can name the nominal
+;; stdlib.comptime declaration (`(Struct ...)`/`(Enum ...)`) instead of the
+;; spelled syntax name; both denote the same macro operand type.
 (define (macro-normalize-signature-syntax-type [ty : ast.AstType]) : ast.AstType
   (match (tc-global-shared-view ty)
-    [(Var name)
+    [(or (Var name) (Struct name) (Enum name))
       (match (tc-stdlib-comptime-syntax-type-id name)
         [(Some syntax-ty) syntax-ty]
         [(No) ty])]
@@ -121686,13 +121771,12 @@
   [fallback-module : String]
   [fallback-module-id : i64]
   [ty : ast.AstType]) : ast.AstType
-  (macro-normalize-signature-syntax-type
-    (tc-resolve-type
-      (macro-signature-resolution-context-id
-        ctx
-        fallback-module
-        fallback-module-id)
-      (tc-macro-signature-type ty))))
+  (tc-resolve-macro-signature-type
+    (macro-signature-resolution-context-id
+      ctx
+      fallback-module
+      fallback-module-id)
+    ty))
 
 (define (macro-check-ordinary-operand
   [ctx : TcContext]
@@ -131253,28 +131337,35 @@
   [_module : String]
   [module-id : i64]) : ResultTcEnv
   ;; The marker publishes an import alias (or the unaliased module surface).
+  ;; The surface extends the top env, so it binds as an explicit top-env build.
   (tc-top-env-resolution-inputs-changed!)
   (match (ast.ast-decl-list-step decls)
     [(Cons decl _)
       (match decl
         [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
           (if (= alias cbi.compiler-builtin-id-fix-empty)
-            (if (macro-segmented-program-active? (tc-context-job-state ctx))
-              (macro-segmented-bind-import-alias-module
-                ctx
+            (let
+              [scope : TcTopEnvExplicitBuild
+                (tc-topenv-explicit-build-begin! ctx top-env)]
+              (tc-topenv-explicit-build-end!
+                scope
                 top-env
-                target-module
-                cbi.compiler-builtin-id-fix-empty
-                module-id
-                true)
-              (tc-bind-import-alias-module
-                ctx
-                all-decls
-                top-env
-                target-module
-                cbi.compiler-builtin-id-fix-empty
-                module-id
-                true))
+                (if (macro-segmented-program-active? (tc-context-job-state ctx))
+                  (macro-segmented-bind-import-alias-module
+                    ctx
+                    top-env
+                    target-module
+                    cbi.compiler-builtin-id-fix-empty
+                    module-id
+                    true)
+                  (tc-bind-import-alias-module
+                    ctx
+                    all-decls
+                    top-env
+                    target-module
+                    cbi.compiler-builtin-id-fix-empty
+                    module-id
+                    true))))
             (begin
               (tc-lazy-import-stub-record-for-job!
                 (tc-context-job-state ctx)
@@ -138189,9 +138280,10 @@
   [owner-name-id : i64]
   [cleanup-name : i64]) : i64
   (let
-    [cleanup-str : String (ci.intern-str cleanup-name)]
     [structural-session : cis.InternStructuralSessionHandle
       (tc-context-structural-session ctx)]
+    [cleanup-str : String
+      (tc-env-key-name-text-for-session structural-session cleanup-name)]
     (if (tc-source-slash-qualified-id?
       structural-session
       cleanup-str

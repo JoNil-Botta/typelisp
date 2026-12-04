@@ -2365,8 +2365,7 @@
           (csym.compiler-symbols-add-macro-alias-key-id
             (& selected)
             (csym.compiler-symbol-name-id-key local-name)
-            foreign
-            false)]
+            foreign)]
         (unless
           (and
             (csym.compiler-symbols-handle-found? foreign)
@@ -2391,9 +2390,98 @@
             "symbols: selected macro alias lost to a foreign bare alias")))]
     [(Err message) (io.panic message)]))
 
+;; A selected value or type binding replaces an earlier bare alias of the
+;; same spelling, here the target module's own declaration named like the alias.
+(define (compiler-symbols-selected-value-type-alias-check!) : unit
+  (match (build-compiler-symbols-from-source
+    "(module provider)
+(define (answer) : i64 42)
+(define (hh) : i64 99)
+(defstruct Answer (x i64))
+(defstruct Hh (x i64))")
+    [(Ok symbols)
+      (let
+        [root : i64 (csym.compiler-symbol-root-module-id)]
+        [provider : i64 (ci.intern "provider")]
+        [value-name : i64 (ci.intern "hh")]
+        [type-name : i64 (ci.intern "Hh")]
+        [missing : i64 (csym.compiler-symbols-missing-handle)]
+        [bare-value : i64
+          (csym.compiler-symbols-lookup-value-in-module-id-or
+            (& symbols)
+            provider
+            value-name
+            missing)]
+        [bare-type : i64
+          (csym.compiler-symbols-lookup-type-in-module-id-or
+            (& symbols)
+            provider
+            type-name
+            missing)]
+        [expected-value : i64
+          (csym.compiler-symbols-lookup-value-in-module-id-or
+            (& symbols)
+            provider
+            (ci.intern "answer")
+            missing)]
+        [expected-type : i64
+          (csym.compiler-symbols-lookup-type-in-module-id-or
+            (& symbols)
+            provider
+            (ci.intern "Answer")
+            missing)]
+        [with-bare-value : csym.CompilerSymbols
+          (csym.compiler-symbols-add-value-alias-key-id
+            (& symbols)
+            (csym.compiler-symbol-module-key-id-by-id root value-name)
+            bare-value)]
+        [with-bare : csym.CompilerSymbols
+          (csym.compiler-symbols-add-type-alias-key-id
+            (& with-bare-value)
+            (csym.compiler-symbol-module-key-id-by-id root type-name)
+            bare-type)]
+        [with-value : csym.CompilerSymbols
+          (csym.compiler-symbols-add-selected-item-alias
+            (& with-bare)
+            provider
+            (ci.intern "answer")
+            root
+            value-name)]
+        [selected : csym.CompilerSymbols
+          (csym.compiler-symbols-add-selected-item-alias
+            (& with-value)
+            provider
+            (ci.intern "Answer")
+            root
+            type-name)]
+        (unless
+          (and
+            (csym.compiler-symbols-handle-found? bare-value)
+            (csym.compiler-symbols-handle-found? bare-type)
+            (csym.compiler-symbols-handle-found? expected-value)
+            (csym.compiler-symbols-handle-found? expected-type)
+            (=
+              (csym.compiler-symbols-lookup-value-in-module-id-or
+                (& selected)
+                root
+                value-name
+                missing)
+              expected-value)
+            (=
+              (csym.compiler-symbols-lookup-type-in-module-id-or
+                (& selected)
+                root
+                type-name
+                missing)
+              expected-type))
+          (io.panic
+            "symbols: selected value or type alias lost to a bare alias")))]
+    [(Err message) (io.panic message)]))
+
 (define (compiler-symbols-self-test) : i64
   (cbi.compiler-builtin-refresh!)
   (compiler-symbols-selected-macro-alias-check!)
+  (compiler-symbols-selected-value-type-alias-check!)
   (match (parser.parse-ast-source
     "(import stdlib.test)
 (defstruct Point (x i64) (y i64))

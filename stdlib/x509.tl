@@ -54,16 +54,19 @@
 (import (vector.vector pem.Block core) as pem_blocks)
 
 ;: Per-certificate DER, serial, extension and name budgets and PEM bundle caps.
+;: `zero-serial` admits a zero certificate serial for trust-anchor inputs only;
+;: several deployed roots carry serial 0, which RFC 5280 asks users to tolerate.
 (defstruct Limits
   (der der.Limits)
   (max-serial-bytes i64)
+  (zero-serial bool)
   (max-extensions i64)
   (max-names i64)
   (pem pem.Limits))
 
 ;: Serial policy is positive, nonzero, at most 20 encoded content octets.
 (define (default-limits) : Limits
-  (Limits (der.default-limits) 20 128 1024 (pem.default-limits)))
+  (Limits (der.default-limits) 20 false 128 1024 (pem.default-limits)))
 
 ;: Validate all budgets before a DER or PEM entry point touches payload storage.
 (define (limits-valid? [limits : Limits]) : bool
@@ -276,12 +279,13 @@
       (set! position (+ position 1)))
     true))
 
-;: Require positive canonical serial contents, including an implicit AKI serial.
+;: Require a positive canonical serial (zero when `zero?`), including AKI serials.
 (define (serial!
   [input : (& input bytes)]
   [state : (&mut state der.Cursor)]
   [value : der.Tlv]
-  [cap : i64]) : der.Range
+  [cap : i64]
+  [zero? : bool]) : der.Range
   (der.integer! input state value)
   (when
     (not state.failed)
@@ -290,6 +294,7 @@
         (> (- value.end value.content) cap)
         (>= (cast (byte_buf.bytes-ref input value.content) : i64) 128)
         (and
+          (not zero?)
           (= (- value.end value.content) 1)
           (= (byte_buf.bytes-ref input value.content) (cast 0 : u8))))
       (der.fail! state (der.InvalidValue) value.content)))
@@ -364,7 +369,7 @@
   [cap : i64]) : der.Range
   (let
     [value : der.Tlv (take! input state position end 0 2 false)]
-    (serial! input state value cap)))
+    (serial! input state value cap false)))
 
 ;: Read the one complete optional parameter value.
 (define (parameter!
@@ -916,7 +921,9 @@
           [(= field.tag 1)
             (set! issuer (general-names! input state field limits.max-names))]
           [(= field.tag 2)
-            (set! serial (serial! input state field limits.max-serial-bytes))]
+            (set!
+              serial
+              (serial! input state field limits.max-serial-bytes false))]
           [else unit])))
     (when
       (or
@@ -1145,12 +1152,14 @@
           input
           state
           (take! input state (&mut position) rsa.end 0 2 false)
-          limits.der.max-bytes)
+          limits.der.max-bytes
+          false)
         (serial!
           input
           state
           (take! input state (&mut position) rsa.end 0 2 false)
-          limits.der.max-bytes)
+          limits.der.max-bytes
+          false)
         (complete! state position rsa.end))]
     [(oid-is? input algorithm.oid "2b6570")
       (when (!= key.length 32) (der.fail! state (der.InvalidValue) key.start))]
@@ -1263,7 +1272,12 @@
     (set! out.version (+ version 1))
     (set!
       out.serial
-      (serial! input (&mut state) serial limits.max-serial-bytes))
+      (serial!
+        input
+        (&mut state)
+        serial
+        limits.max-serial-bytes
+        limits.zero-serial))
     (set! out.tbs (der.encoded tbs))
     (set! out.signature-algorithm signature-algorithm)
     (let

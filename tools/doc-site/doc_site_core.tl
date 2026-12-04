@@ -254,7 +254,7 @@
 
 (define (doc-site-language-guides) : doc_site_guides.Vec
   (let
-    [guides : doc_site_guides.Vec (doc_site_guides.with-capacity 12)]
+    [guides : doc_site_guides.Vec (doc_site_guides.with-capacity 13)]
     (doc_site_guides.push-ref!
       (&mut guides)
       (GuidePage "TypeLisp Overview" "README.md" "readme.html" "Overview"))
@@ -279,6 +279,13 @@
         "docs/memory-model.md"
         "memory-model.html"
         "Memory and ownership"))
+    (doc_site_guides.push-ref!
+      (&mut guides)
+      (GuidePage
+        "Safe-Language Trusted Boundaries"
+        "docs/security-boundary.md"
+        "security-boundary.html"
+        "Trusted boundaries"))
     (doc_site_guides.push-ref!
       (&mut guides)
       (GuidePage
@@ -1656,7 +1663,7 @@ See [the spec](SPEC.md), [the second module](stdlib/second.tl), and [the builder
       (doc-site-vector-core-growth-order?)
       "doc-site: canonical vector core growth/order mismatch")
     (doc-site-require
-      (= (doc-site-guide-page-list-count language-guides) 12)
+      (= (doc-site-guide-page-list-count language-guides) 13)
       "doc-site: language guide inventory mismatch")
     (doc-site-require
       (string.eq

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/verify-process-runtime-linux.sh	stage2-linux-process-failure-boundary	@corpus	Linux-native process syscall, exec-channel, capture, reaping and cleanup checks.

@@ -574,6 +574,13 @@ verify_host_plans() {
     has_gate "$work/$host-docs.ids" stage2-repository-doctests
     if grep -Fx stage2-opt1-opt2-build-invariance "$work/$host-docs.ids" >/dev/null; then fail 'prose selected build invariance'; fi
     cmp "$work/$host-one-source.ids" "$work/$host-many-source.ids" || fail 'large source changes expanded duplicate requests'
+    if [ "$host" = linux ]; then
+        printf 'scripts/verify-process-runtime-linux.sh\n' > "$work/$host-process-runtime.paths"
+        "$selector" --host "$host" --paths "$work/$host-process-runtime.paths" > "$work/$host-process-runtime.ids"
+        has_gate "$work/$host-process-runtime.ids" stage2-linux-process-failure-boundary
+        [ "$(wc -l < "$work/$host-process-runtime.ids")" -lt "$(wc -l < "$work/$host.full")" ] ||
+            fail 'process runtime verifier selected the full table'
+    fi
 }
 
 ( verify_host_plans linux ) > "$work/linux.out" 2> "$work/linux.err" &

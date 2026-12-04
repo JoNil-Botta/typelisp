@@ -1,5 +1,8 @@
 (import stdlib.arena)
+(import cli_event_core as events)
 (import stdlib.fs)
+(import lint_config_core as config)
+(import compiler_ir_types as ir)
 (import stdlib.hash)
 (import stdlib.io)
 (import stdlib.byte_buf)
@@ -70,6 +73,25 @@
     [else (return false)])
   true)
 
+(define (validate-override! [options : (& Options)] [args : (&mut cli.CliArgs)]) : unit
+  (when
+    (and options.generate (not (string.eq (& options.ratchet) "")))
+    (cli.cli-args-fail! args "lint: --baseline-ratchet requires --baseline")))
+
+(define (override [options : (& Options)]) : config.CliBaseline
+  (config.CliBaseline
+    (if (string.eq (& options.path) "")
+      Inherit
+      (Select
+        (if options.generate
+          Generate
+          Check)
+        (string.copy (& options.path))))
+    (cond
+      [(string.eq (& options.ratchet) "stale") Stale]
+      [(string.eq (& options.ratchet) "report") Report]
+      [else Unspecified])))
+
 (defenum Snapshot
   (Missing)
   (Bytes String)
@@ -105,12 +127,19 @@
           (Bytes (text_buf.render out))
           Error))]))
 
+(defstruct Artifact
+  (path String)
+  (package String)
+  (generate bool)
+  (strict bool)
+  (generated strings.Vec))
+
 (defstruct Run
-  (config Options)
+  (config Artifact)
   (initial Snapshot)
   (old strings.Vec)
   (current baseline.Census)
-  (resolution policy.LintPolicyResolution)
+  (bindings identity.Paths)
   (owner i64)
   (seen hints.Map)
   (paths strings.Vec)
@@ -120,8 +149,32 @@
   (Ok Run)
   (Err String))
 
-(define (prepare [config : Options] [resolution : policy.LintPolicyResolution]) : Prepared
+(define (prepare
+  [options : Options]
+  [resolved : (& config.ResolvedLintConfig)]
+  [cwd : (& str)]
+  [root : (& str)]) : Prepared
   (let
+    [config
+      (Artifact
+        (string.copy (& resolved.baseline.bound-path))
+        (string.copy (& resolved.package))
+        (match resolved.baseline.mode
+          [(Generate) true]
+          [_ false])
+        (match resolved.baseline.mode
+          [(Ratchet) true]
+          [_ false])
+        options.generated)]
+    [bindings
+      (identity.paths
+        cwd
+        (if (string.eq (& options.root) "")
+          (string.copy root)
+          (string.copy (& options.root)))
+        (ir.CompilerDebugPathRemap
+          (string.copy (& resolved.remap.from))
+          (string.copy (& resolved.remap.to))))]
     [old (strings.new)]
     [initial (snapshot (& config.path))]
     (unless
@@ -140,7 +193,7 @@
         initial
         old
         (baseline.new)
-        resolution
+        bindings
         (arena.raw-handle (arena.current))
         (hints.new)
         (strings.new)
@@ -152,7 +205,7 @@
   (sites hints.Map)
   (witnesses hints.Map)
   (generated bool)
-  (root String))
+  (paths identity.Paths))
 
 (define (source-stamp [text : (& str)]) : String
   (cat.str-cat
@@ -170,7 +223,7 @@
         (hints.new)
         (hints.new)
         false
-        "")))
+        (identity.paths "." "." (ir.CompilerDebugPathRemap "" "")))))
   (let
     [run
       (unsafe
@@ -178,7 +231,7 @@
     [state
       (unsafe
         (ptr-read (ptr-cast run : (Ptr Run))))]
-    [relative (identity.relative-path (& state.config.root) path)]
+    [relative (identity.relative-path (& state.bindings) path)]
     [generated false]
     (unsafe
       (for [i (iterator.range 0 state.config.generated.len)]
@@ -196,7 +249,9 @@
               [(LookupFound _) true]
               [_ false]))
           (set! state.path-error true))
-        (strings.push-ref! (&mut state.paths) (string.copy (& relative)))
+        (strings.push-ref!
+          (&mut state.paths)
+          (cli.compiler-invocation-path path (& state.bindings.cwd)))
         (hints.insert-ref!
           (&mut state.seen)
           (string.copy (& relative))
@@ -211,7 +266,7 @@
       (hints.new)
       (hints.new)
       generated
-      (string.copy (& state.config.root)))))
+      state.bindings)))
 
 (define (site [span : (& ast.AstSourceSpan)] [rule : (& str)]) : String
   (cat.str-cat
@@ -348,7 +403,7 @@
   [rule : (& str)]
   [fact : (& facts.CompilerSemanticExpressionFact)]
   [owner : (& str)]
-  [root : (& str)]
+  [paths : (& identity.Paths)]
   [value : (& facts.CompilerSemanticFactIdentity)]) : String
   (let
     [form : String ""]
@@ -365,7 +420,7 @@
             (string.eq (& witness) (string.int->string value.local))]
           [_ false])
         (return "")))
-    (identity.semantic-key source rule fact owner root value (& form))))
+    (identity.semantic-key source rule fact owner paths value (& form))))
 
 (define (semantic!
   [file : (&mut File)]
@@ -403,7 +458,7 @@
                             (& rule)
                             fact
                             (& function.identity.name)
-                            (& file.root)
+                            (& file.paths)
                             (& operand.resolved-value))]
                         [_
                           (resolved-key
@@ -412,7 +467,7 @@
                             (& rule)
                             fact
                             (& function.identity.name)
-                            (& file.root)
+                            (& file.paths)
                             (& fact.resolved-value))])))]
                 [_ ""])])]
         (hints.insert-ref! (&mut file.semantic) slot key))]
@@ -458,7 +513,8 @@
 (define (collect!
   [address : i64]
   [file : (& File)]
-  [finding : lint_core.LintFinding]) : unit
+  [finding : lint_core.LintFinding]
+  [decisions : (& policy.LintPolicyDecisions)]) : unit
   (let
     [run
       (unsafe
@@ -466,8 +522,8 @@
     [state
       (unsafe
         (ptr-read (ptr-cast run : (Ptr Run))))]
-    [resolved (policy.lint-policy-resolve-finding (& state.resolution) finding)]
-    [slot (finding-site (& resolved.finding))]
+    [level (policy.lint-policy-rule-level decisions (& finding.rule-id))]
+    [slot (finding-site (& finding))]
     [candidate
       (match (hints.get-borrowed (& file.sites) (& slot))
         [(LookupFound value) value]
@@ -480,9 +536,7 @@
             candidate)]
         [_ candidate])]
     (when
-      (and
-        (string.eq (& key) "")
-        (policy.lint-policy-level-enabled? resolved.decision.level))
+      (and (string.eq (& key) "") (policy.lint-policy-level-enabled? level))
       (cli.cli-tool-write-report
         (cat.str-cat "ambiguous-or-unbaselineable " slot "\n")))
     (unsafe
@@ -491,14 +545,15 @@
         (baseline.record!
           (&mut state.current)
           (string.copy (& key))
-          resolved.decision.level
+          level
           (+
-            (* (cast resolved.finding.span.start-line : i64) 2147483648)
-            (cast resolved.finding.span.start-col : i64))))
+            (* (cast finding.span.start-line : i64) 2147483648)
+            (cast finding.span.start-col : i64))))
       (set! (deref run).current state.current))))
 
 (define (error-status [reason : (& str)]) : i64
-  (io.print-error (cat.str-cat "lint baseline: " (string.copy reason) "\n"))
+  (events.report-error
+    (cat.str-cat "lint baseline: " (string.copy reason) "\n"))
   2)
 
 (define (unchanged? [initial : (& Snapshot)] [path : (& str)]) : bool
@@ -519,8 +574,8 @@
       [ok
         (with-scratch
           (let
-            [relative (string.copy (& (array-ref run.paths.slots i)))]
-            [path (fs.path-join (& run.config.root) (& relative))]
+            [path (string.copy (& (array-ref run.paths.slots i)))]
+            [relative (identity.relative-path (& run.bindings) (& path))]
             (match (hints.get-borrowed (& run.seen) (& relative))
               [(LookupFound stamp)
                 (let
@@ -594,7 +649,7 @@
     (& run.old)
     (& run.config.package)
     run.config.generate
-    (string.eq (& run.config.ratchet) "stale"))
+    run.config.strict)
     [(Err message) (error-status (& message))]
     [(Ok result)
       (for [i (iterator.range 0 result.reports.len)]
@@ -651,7 +706,8 @@
 (define (collect-findings!
   [address : i64]
   [file : (&mut File)]
-  [items : (& lint_core.LintFindings)]) : unit
+  [items : (& lint_core.LintFindings)]
+  [decisions : (& policy.LintPolicyDecisions)]) : unit
   (when
     (> items.len baseline.max-rows)
     (let
@@ -664,4 +720,4 @@
   (for [i (iterator.range 0 items.len)]
     (note-site! file (& (array-ref items.slots i))))
   (for [i (iterator.range 0 items.len)]
-    (collect! address file (lint_core.lint-findings-ref items i))))
+    (collect! address file (lint_core.lint-findings-ref items i) decisions)))

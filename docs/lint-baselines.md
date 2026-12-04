@@ -22,13 +22,23 @@ typelisp lint src/a.tl src/b.tl --baseline-root . --baseline-package my-app --ba
 | `--baseline-package NAME` | Set the portable artifact identity explicitly. |
 | `--baseline-generated PATH` | Mark this checked-in package-relative source as generated. Repeat for more files. |
 
-`--check` keeps its existing all-findings exit behavior. Choose one of `--check`, `--baseline` and `--generate-baseline`. Baseline modes take explicit command inputs. The pure matcher accepts findings at their already-resolved policy levels.
+`--check` keeps its existing all-findings exit behavior. Both `lint` and `config show --lint` reject `--check` when a manifest or CLI flag selects an active baseline. Package lint reads the active project, profile, and target policy. For example, this package generates its baseline in the dev profile and checks it when lint selects the release profile.
+
+```lisp
+(package (name "app") (version "1")
+  (lint (rule unused-variable deny) (baseline generate "debt.jsonl"))
+  (profile release (lint (baseline check "debt.jsonl"))))
+```
+
+From any directory in that package, run `typelisp lint` to generate the file and `typelisp lint --release --baseline-ratchet stale` to check it. A manifest path binds to its declaring file. A CLI baseline path binds to the invocation directory. A ratchet-only flag keeps the configured path. Use `typelisp config show --lint --release --baseline-ratchet stale` to inspect both origins. `--baseline-generated` marks explicit artifact-relative source paths after remapping.
 
 ## Results and exit status
 
-An allowed finding is outside the baseline set. A warning remains visible and permits success. A new deny fails, a matched deny is grandfathered, and a forbid always fails. Each old row can account for one current finding. An ambiguous or unbaselineable finding consumes no row and follows new-finding policy. Generation fails if any enabled finding is unbaselineable or forbidden. A failed generation leaves the previous artifact available.
+An allowed finding is outside the baseline set. A warning remains visible and permits success. A new deny fails, a matched deny is grandfathered, and a forbid always fails. A local `lint-allow` directive can suppress a warning or deny. A forbid remains visible and fails even with that directive. Lint considers the selected cfg branches when collecting findings. Activating a branch can introduce new debt. Each old row can account for one current finding. An ambiguous or unbaselineable finding consumes no row and follows new-finding policy. Generation fails if any enabled finding is unbaselineable or forbidden. A failed generation leaves the previous artifact available.
 
 Exit **0** means generation succeeded or the check passed its ratchet. Exit **1** means lint analysis, finding policy or the stale ratchet failed. Exit **2** reports a baseline usage, validation, limit, read or publication failure.
+
+`lint --message-format json` reports manifest errors as diagnostics with source spans and CLI errors as `command-error` records before the final `command-status`. On success, `config show --lint --format json` prints one settings document. Its error output follows the same event format.
 
 Generators stage output in the destination directory. A generator acquires the sibling directory `FILE.lint-baseline.lock`, checks the destination against the bytes read at startup, and renames the staged file while holding the lock. A busy lock or changed destination yields status 2. If the process is killed during publication, confirm that it has exited before removing its leftover lock directory and retrying.
 

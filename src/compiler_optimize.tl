@@ -6973,14 +6973,17 @@
         [(ExprList) true]
         [_ false])]))
 
-;; `opt-type-eq` of the types two type ids name.
+;; `opt-type-eq` of the types two type ids name. Equal ids name the same type,
+;; so they skip the walk: a tuple DAG reaches one id along exponentially many paths.
 (define (opt-type-ids-eq? [type-segment-bases : i64] [a : i64] [b : i64]) : bool
-  (let
-    [a-arg (ast.ast-type-segment-bases-get type-segment-bases a)]
-    (opt-type-eq
-      type-segment-bases
-      a-arg
-      (& (ast.ast-type-segment-bases-get type-segment-bases b)))))
+  (or
+    (= a b)
+    (let
+      [a-arg (ast.ast-type-segment-bases-get type-segment-bases a)]
+      (opt-type-eq
+        type-segment-bases
+        a-arg
+        (& (ast.ast-type-segment-bases-get type-segment-bases b))))))
 
 (define (opt-symbol-hash [symbol : i64]) : i64
   (let

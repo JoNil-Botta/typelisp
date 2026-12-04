@@ -48,6 +48,30 @@ file aes_audit.tl
     (if ok 42 1)))
 end-file
 
+file ctr_audit.tl
+(import stdlib.byte_buf)
+(import stdlib.crypto_aes256_ctr as ctr)
+(import stdlib.crypto_secret as secret)
+
+;: Actual production decrypt, including any inlined keystream/AES/wipes.
+(define (production [ciphertext : (& ciphertext bytes)]) (:export-symbol "ctr_audit_production") : i64
+  (match (ctr.decrypt
+    (secret.fixed-zero (secret.Secret32))
+    (secret.fixed-zero (secret.Secret16))
+    ciphertext
+    4096
+    ctr.never-cancelled)
+    [(ctr.CtrPlaintextOk plaintext)
+      (with ([owner plaintext secret.close-bytes])
+        (secret.bytes-length (& owner)))]
+    [(ctr.CtrErr _) -1]))
+
+;: Two full blocks and a one-byte partial block.
+(define (main) : i64
+  (let [ciphertext : byte_buf.ByteBuf (byte_buf.append-string (byte_buf.new) "thirty-three bytes of ciphertext!")]
+    (if (= (production (byte_buf.as-bytes (& ciphertext))) 33) 42 1)))
+end-file
+
 case aes-production-shape
 source {{work}}/aes_audit.tl
 # Inspect emitted stdlib AES/GCM bodies at every opt level, not archive calls.
@@ -157,3 +181,72 @@ in file stdlib/crypto_ghash_core.tl
 narrow tl-code
 not-match \(extern|\(import stdlib\.(ffi|runtime)
 not-match \(Array (u8|u64) (128|256|512|1024)\)
+
+# ------------------------------------------------------------- AES-256-CTR
+# OpenSSH aes256-ctr leaf (crypto_aes256_ctr.tl), both targets at opt1/opt2.
+# The 16-byte counter increment visits and stores every byte with no
+# carry-dependent branch, so the loop cannot stop once carry is 0 and no store
+# can be dropped. Keystream XOR is branch-free. At opt2 encrypt-256! and the
+# increment are inlined into apply-keystream! down to the shared cipher body.
+# Gate: --only 'ctr-*'.
+
+case ctr-opt1-shape
+source {{work}}/ctr_audit.tl
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+target linux-x86_64 windows-x86_64
+opt 1
+assemble
+# One conditional branch: the public 16-step index exit, never the carry.
+in fn _tl_stdlib_crypto_aes256_ctr_stdlib_crypto_aes256_ctr_increment_counter_bang
+contains $15
+count = 1 ^[[:space:]]+j(a|ae|b|be|c|e|g|ge|l|le|nc|ne|ns|nz|o|no|p|np|s|z)[[:space:]]
+count = 1 ^[[:space:]]+movb %[a-z0-9]+, (-?[0-9]+)?\(%[a-z0-9]+(,%[a-z0-9]+,1)?\)$
+match ^[[:space:]]+shrl \$8, %[a-z0-9]+$
+metric backward-branches >= 1
+not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+|call|loop[a-z]*)
+not-match \(%rip\)
+in fn _tl_stdlib_crypto_aes256_ctr_stdlib_crypto_aes256_ctr_apply_keystream_bang
+match ^[[:space:]]+call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_encrypt_256_bang$
+match ^[[:space:]]+call _tl_stdlib_crypto_aes256_ctr_stdlib_crypto_aes256_ctr_increment_counter_bang$
+match ^[[:space:]]+call _tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang$
+match ^[[:space:]]+xorb [^,]+, %[a-z0-9]+$
+not-match ^[[:space:]]+cmov[a-z]+
+in fn _tl_stdlib_crypto_aes256_ctr_stdlib_crypto_aes256_ctr_transform
+match ^[[:space:]]+call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_close_256$
+match ^[[:space:]]+call _tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed$
+
+case ctr-opt2-shape
+source {{work}}/ctr_audit.tl
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+target linux-x86_64 windows-x86_64
+opt 2
+assemble
+repeatable
+# encrypt-256!, its preflight, the stream wipe and the increment are inlined;
+# only the shared cipher body and its checks stay calls. The conditional
+# branch count is pinned: a carry-dependent exit or a data-dependent XOR
+# branch adds one.
+in fn _tl_stdlib_crypto_aes256_ctr_stdlib_crypto_aes256_ctr_apply_keystream_bang
+not-match ^[[:space:]]+(call|jmp) (_tl_stdlib_crypto_aes256_ctr_stdlib_crypto_aes256_ctr_increment_counter_bang|_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_encrypt_256_bang|_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_encrypt_checked_bang|_tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang)$
+match ^[[:space:]]+call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang$
+match ^[[:space:]]+call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_check_fixed$
+match ^[[:space:]]+call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_overlap_question$
+not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+)
+count = 24 ^[[:space:]]+j(a|ae|b|be|c|e|g|ge|l|le|nc|ne|ns|nz|o|no|p|np|s|z)[[:space:]]
+metric backward-branches >= 4
+contains $15
+count >= 2 ^[[:space:]]+shrl \$8, %[a-z0-9]+$
+count >= 2 ^[[:space:]]+xorb %[a-z0-9]+, %[a-z0-9]+$
+count >= 4 ^[[:space:]]+movb %[a-z0-9]+, (-?[0-9]+)?\(%[a-z0-9]+,%[a-z0-9]+,1\)$
+match ^[[:space:]]+movq %[a-z0-9]+, \(%[a-z0-9]+,%[a-z0-9]+,8\)$
+
+case ctr-no-escape-surface
+do none
+target -
+opt -
+in file stdlib/crypto_aes256_ctr.tl
+narrow tl-code
+contains (aes.encrypt-256!
+not-match \(extern|\(import stdlib\.(ffi|runtime)
+not-match ^\(define \((to-string|debug|show|format|clone|hash|serialize|to-bytes|as-bytes|to-hex|encrypt)
+not-match ^\(defdispatch

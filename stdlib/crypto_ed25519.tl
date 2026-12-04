@@ -12,14 +12,21 @@
 ;# variable-time double-and-add over public scalars, with a fixed number of
 ;# steps and no allocation. The scalar core (`scalar-reduce-wide!`,
 ;# `scalar-mul-add!`, `scalar-canonical-mask`) is fixed-work, branch-free on
-;# its data and runs in caller-owned words, so a signer can reuse it on
-;# secret storage. See docs/ed25519.md.
+;# its data and runs in caller-owned words, so the signer reuses it on
+;# secret storage.
+;#
+;# Signing (RFC 8032 sections 5.1.5-5.1.6): `signer-from-seed` consumes an
+;# exact 32-byte seed and `signer-from-openssh` OpenSSH's `seed || public`
+;# value; `sign` returns `R || S` only after `verify` accepts it. Secret
+;# work runs in cleanup-owned storage with a fixed schedule and masked table
+;# selection. See docs/ed25519.md.
 ;#
 ;# Usage: `(import stdlib.crypto_ed25519 as ed25519)`
 (import stdlib.byte_buf)
 (import stdlib.crypto_curve25519_field as fe)
 (import stdlib.crypto_secret as secret)
 (import stdlib.crypto_sha512 as sha)
+(import stdlib.crypto_stack_scrub as scrub)
 (import stdlib.iterator)
 (cfg test (import stdlib.test))
 
@@ -561,6 +568,15 @@
             (cast (bit-and parity (cast 0x80 : u64)) : u8))))
       out)))
 
+;: The base point B in extended coordinates with Z = 1.
+(unsafe
+  (define (load-base! [c : Curve] [base : EdPoint]) : unit
+    (unsafe
+      (load-constant! base.x (base-x-bytes))
+      (load-constant! base.y (base-y-bytes))
+      (fe.freeze! base.z c.one)
+      (load-constant! base.t (base-t-bytes)))))
+
 ;: r = [s]p by public double-and-add over all 256 bits. `r` must not
 ;: coincide with `p`.
 (unsafe
@@ -741,10 +757,7 @@
           [(= (point-decode! c minus-a (& job.key)) (cast 0 : u64)) 1]
           [else
             (point-negate! c minus-a minus-a)
-            (load-constant! base.x (base-x-bytes))
-            (load-constant! base.y (base-y-bytes))
-            (fe.freeze! base.z c.one)
-            (load-constant! base.t (base-t-bytes))
+            (load-base! c base)
             (point-double-mul-public! c acc (& job.s) base (& job.k) minus-a)
             (let
               [encoded : (Array u8 32) (point-encode c acc)]
@@ -812,3 +825,721 @@
                     (if (= code (code-valid))
                       (Ed25519Valid)
                       (Ed25519Invalid (rejection code))))])]))))))
+
+;; Pure Ed25519 signing (RFC 8032 sections 5.1.5 and 5.1.6) from an exact
+;; 32-byte seed. Secret work runs in cleanup-owned storage; see the signing
+;; section of docs/ed25519.md for the layout and the fault policy.
+;: A live signer: the clamped scalar s (bytes 0..31) and nonce prefix
+;: (bytes 32..63) of SHA-512(seed), and A = [s]B. Move-only; closing wipes
+;: the expanded key. A pairwise-verification fault closes it early.
+(defstruct Ed25519Signer
+  (:cleanup close-signer)
+  (expanded secret.SecretNominal (:owned) (:opaque))
+  (public (Array u8 32) (:opaque)))
+
+;: Why no signer was constructed. Carries no secret byte.
+(defenum Ed25519SignerError
+  (Ed25519PrivateWrongLength i64)
+  (Ed25519SignerStorage secret.SecretError)
+  (Ed25519SignerHash sha.Sha512Error)
+  (Ed25519InvalidKeyPair))
+
+;: Owns the new signer on success.
+(defenum Ed25519SignerResult
+  (:cleanup close-signer-result)
+  (:must-use)
+  (Ed25519SignerOk Ed25519Signer (:owned))
+  (Ed25519SignerErr Ed25519SignerError))
+
+;: Why no signature was released. After `Ed25519SignFault` the signer is
+;: closed and every later call returns `Ed25519SignerUnusable`.
+(defenum Ed25519SignError
+  (Ed25519SignerUnusable)
+  (Ed25519SignStorage secret.SecretError)
+  (Ed25519SignHash sha.Sha512Error)
+  (Ed25519SignFault))
+
+;: The 64-byte `R || S` signature, or why none was released.
+(defenum Ed25519SignResult
+  (Ed25519Signed (Array u8 64))
+  (Ed25519SignErr Ed25519SignError))
+
+;; Signing scratch payload, after the field area. The kernel uses the
+;; first 2240 bytes: the [0]B..[15]B table (16 entries of X, Y, Z and T
+;; encodings), the selected entry, the scalar and the encoded result.
+;: Bytes of one table entry: X, Y, Z and T encodings.
+(define (table-entry-bytes) : i64
+  128)
+
+;: Payload offset of the selected table entry.
+(define (picked-offset) : i64
+  2048)
+
+;: Payload offset of the kernel's 32-byte input scalar.
+(define (scalar-offset) : i64
+  2176)
+
+;: Payload offset of the kernel's encoded output point.
+(define (point-offset) : i64
+  2208)
+
+;: Payload bytes the fixed-base kernel uses.
+(define (kernel-payload) : i64
+  2240)
+
+;: Payload offset of the 64-byte SHA-512 digest.
+(define (digest-offset) : i64
+  2240)
+
+;: Payload offset of k = SHA-512(R || A || M) mod L.
+(define (challenge-offset) : i64
+  2304)
+
+;: Payload offset of S = r + k s mod L.
+(define (response-offset) : i64
+  2336)
+
+;: Payload offset of the scalar core's scratch words.
+(define (work-offset) : i64
+  2368)
+
+;: Bytes of one signing scratch owner: field area, kernel payload, digest,
+;: k, S and the scalar core's words.
+(define (scratch-bytes) : i64
+  (+ (fe.secret-wide-bytes) (+ (work-offset) (* 8 (scalar-work-words)))))
+
+;: Encode the four coordinates of `p` at `dst`.
+(unsafe
+  (define (store-entry! [c : Curve] [dst : (MutPtr u8)] [p : EdPoint]) : unit
+    (unsafe
+      (fe.encode! (ptr-cast dst : (MutPtr (Array u8 32))) p.x c.work)
+      (fe.encode!
+        (ptr-cast (ptr-offset dst 32) : (MutPtr (Array u8 32)))
+        p.y
+        c.work)
+      (fe.encode!
+        (ptr-cast (ptr-offset dst 64) : (MutPtr (Array u8 32)))
+        p.z
+        c.work)
+      (fe.encode!
+        (ptr-cast (ptr-offset dst 96) : (MutPtr (Array u8 32)))
+        p.t
+        c.work))))
+
+;: Decode four canonical coordinate encodings at `src` into `p`.
+(unsafe
+  (define (load-entry! [p : EdPoint] [src : (MutPtr u8)]) : unit
+    (unsafe
+      (fe.decode-rfc7748! p.x (ptr-cast src : (Ptr (Array u8 32))))
+      (fe.decode-rfc7748!
+        p.y
+        (ptr-cast (ptr-offset src 32) : (Ptr (Array u8 32))))
+      (fe.decode-rfc7748!
+        p.z
+        (ptr-cast (ptr-offset src 64) : (Ptr (Array u8 32))))
+      (fe.decode-rfc7748!
+        p.t
+        (ptr-cast (ptr-offset src 96) : (Ptr (Array u8 32))))
+      unit)))
+
+;: Copy table entry `index` (a secret value below 16) to the picked slot.
+;: Every entry is read in full and combined through a mask, so neither an
+;: address nor a branch depends on `index`.
+(unsafe
+  (define (table-select! [payload : (MutPtr u8)] [index : u64]) : unit
+    (unsafe
+      (let
+        [table (ptr-cast payload : (Ptr u64))]
+        [picked (ptr-cast (ptr-offset payload (picked-offset)) : (MutPtr u64))]
+        (for [w (iterator.range 0 16)]
+          (ptr-write! (ptr-offset picked w) (cast 0 : u64)))
+        (for [j (iterator.range 0 16)]
+          (let
+            [mask : u64
+              (bit-not (secret.nonzero-mask-u64 (bit-xor index (cast j : u64))))]
+            (for [w (iterator.range 0 16)]
+              (ptr-write!
+                (ptr-offset picked w)
+                (bit-or
+                  (ptr-read (ptr-offset picked w))
+                  (bit-and mask (ptr-read (ptr-offset table (+ (* 16 j) w)))))))))))))
+
+;: Four-bit window `window` (0 = least significant) of the scalar.
+(unsafe
+  (define (scalar-window [payload : (MutPtr u8)] [window : i64]) : u64
+    (unsafe
+      (bit-and
+        (shr
+          (cast
+            (ptr-read (ptr-offset payload (+ (scalar-offset) (shr window 1))))
+            : u64)
+          (cast (* 4 (bit-and window 1)) : u64))
+        (cast 15 : u64)))))
+
+;: Secret field callback: the encoding of [n]B for the 32-byte scalar n at
+;: the scalar offset, written at the point offset. Fixed work: the table
+;: [0]B..[15]B is rebuilt, then 64 windows from the top each take four
+;: doublings, one full-table masked select and one complete addition.
+(unsafe
+  (define (fixed-base-callback
+    [work : fe.FieldWorkspace]
+    [extra : (& slots (Array fe.Tight 24))]
+    [payload : (MutPtr u8)]) : unit
+    (unsafe
+      (let
+        [c : Curve (curve-context work extra)]
+        [acc : EdPoint (slot-point extra 0)]
+        [base : EdPoint (slot-point extra 4)]
+        [picked : EdPoint (slot-point extra 8)]
+        (load-base! c base)
+        (point-set-identity! c acc)
+        (for [j (iterator.range 0 16)]
+          (store-entry! c (ptr-offset payload (* j (table-entry-bytes))) acc)
+          (point-add! c acc acc base))
+        (point-set-identity! c acc)
+        (for [step (iterator.range 0 64)]
+          (point-double! c acc acc)
+          (point-double! c acc acc)
+          (point-double! c acc acc)
+          (point-double! c acc acc)
+          (table-select! payload (scalar-window payload (- 63 step)))
+          (load-entry! picked (ptr-offset payload (picked-offset)))
+          (point-add! c acc acc picked))
+        (let
+          [encoded : (Array u8 32) (point-encode c acc)]
+          (for [i (iterator.range 0 32)]
+            (ptr-write!
+              (ptr-offset payload (+ (point-offset) i))
+              (array-ref encoded i))))))))
+
+;: A zeroed signing scratch owner with every byte published.
+(define (scratch-new) : secret.SecretBytesResult
+  (match (secret.bytes-new (scratch-bytes))
+    [(SecretBytesErr error) (secret.SecretBytesErr error)]
+    [(SecretBytesOk owned)
+      (match (unsafe
+        (secret.bytes-set-length! (&mut owned) (scratch-bytes)))
+        [(SecretErr error)
+          (secret.close-bytes owned)
+          (secret.SecretBytesErr error)]
+        [(SecretOk) (secret.SecretBytesOk owned)])]))
+
+;: SHA-512(first || second || message) mod L into the payload at `dst`.
+;: `first` is 32 bytes of secret or unpublished storage, `second` 32 public
+;: bytes or null for none. The state is wiped on every outcome, and the
+;: retired SHA-512 and reduction frames are scrubbed before returning.
+(unsafe
+  (define (hash-scalar!
+    [payload : (MutPtr u8)]
+    [first : (Ptr u8)]
+    [second : (Ptr u8)]
+    [message : (& bytes)]
+    [dst : i64]) : sha.Sha512UpdateResult
+    (let
+      [state : sha.Sha512State (sha.new)]
+      [extra : i64
+        (if (ptr-null? second)
+          0
+          32)]
+      [status : sha.Sha512UpdateResult
+        (match (unsafe
+          (sha.update-from-pointer! (&mut state) first 32))
+          [(Sha512UpdateErr error) (sha.Sha512UpdateErr error)]
+          [(Sha512UpdateOk)
+            (match (unsafe
+              (sha.update-from-pointer! (&mut state) second extra))
+              [(Sha512UpdateErr error) (sha.Sha512UpdateErr error)]
+              [(Sha512UpdateOk) (sha.update! (&mut state) message)])])]
+      [result : sha.Sha512UpdateResult
+        (match status
+          [(Sha512UpdateErr error)
+            (sha.wipe-state! (&mut state))
+            (sha.Sha512UpdateErr error)]
+          [(Sha512UpdateOk)
+            (match (unsafe
+              (sha.consume-finalize-into!
+                (&mut state)
+                (ptr-offset payload (digest-offset))
+                64))
+              [(Sha512FinalizeIntoErr error) (sha.Sha512UpdateErr error)]
+              [(Sha512FinalizeIntoOk)
+                (unsafe
+                  (scalar-reduce-wide!
+                    (ptr-offset payload dst)
+                    (ptr-cast (ptr-offset payload (digest-offset)) : (Ptr u8))
+                    (ptr-cast (ptr-offset payload (work-offset)) : (MutPtr u64))))
+                (sha.Sha512UpdateOk)])])]
+      (scrub.tree!)
+      result)))
+
+;: Encoding of [n]B for the 32 secret bytes already at the payload's scalar
+;: offset, through the scratch owner whose payload starts at `payload`.
+(defenum PointResult
+  (PointOk (Array u8 32))
+  (PointErr secret.SecretError))
+
+(unsafe
+  (define (fixed-base!
+    [scratch : (&mut secret.SecretBytes)]
+    [payload : (MutPtr u8)]) : PointResult
+    (match (unsafe
+      (fe.with-secret-field-wide!
+        scratch
+        (kernel-payload)
+        (lambda ([work : fe.FieldWorkspace]
+          [extra : (& slots (Array fe.Tight 24))]
+          [payload : (MutPtr u8)]) : unit
+          (unsafe
+            (fixed-base-callback work extra payload)))))
+      [(SecretErr error) (PointErr error)]
+      [(SecretOk)
+        (let
+          [out : (Array u8 32) (make-array u8 32)]
+          (for [i (iterator.range 0 32)]
+            (set!
+              (array-ref out i)
+              (unsafe
+                (ptr-read (ptr-offset payload (+ (point-offset) i))))))
+          (PointOk out))])))
+
+;: Hash the 32 seed bytes at `seed` once, clamp the lower half as s, keep
+;: the upper half as the prefix and derive A = [s]B. The expanded key moves
+;: into the signer; every failure wipes it. The retired SHA-512 and
+;: fixed-base frames are scrubbed before returning.
+(unsafe
+  (define (expand-seed [seed : (Ptr u8)]) : Ed25519SignerResult
+    (let
+      [expanded : secret.SecretFixed (secret.fixed-zero (secret.Secret64))]
+      [result : Ed25519SignerResult
+        (match (unsafe
+          (secret.fixed-write-pointer (&mut expanded) 0 64))
+          [(SecretWriteErr error)
+            (secret.close-fixed expanded)
+            (Ed25519SignerErr (Ed25519SignerStorage error))]
+          [(SecretWriteOk key)
+            (let
+              [state : sha.Sha512State (sha.new)]
+              [hashed : sha.Sha512FinalizeIntoResult
+                (match (unsafe
+                  (sha.update-from-pointer! (&mut state) seed 32))
+                  [(Sha512UpdateErr error)
+                    (sha.wipe-state! (&mut state))
+                    (sha.Sha512FinalizeIntoErr error)]
+                  [(Sha512UpdateOk)
+                    (unsafe
+                      (sha.consume-finalize-into! (&mut state) key 64))])]
+              (match hashed
+                [(Sha512FinalizeIntoErr error)
+                  (secret.close-fixed expanded)
+                  (Ed25519SignerErr (Ed25519SignerHash error))]
+                [(Sha512FinalizeIntoOk)
+                  (unsafe
+                    (ptr-write! key (bit-and (ptr-read key) (cast 248 : u8)))
+                    (let
+                      [high (ptr-offset key 31)]
+                      (ptr-write!
+                        high
+                        (bit-or
+                          (bit-and (ptr-read high) (cast 127 : u8))
+                          (cast 64 : u8)))))
+                  (match (scratch-new)
+                    [(SecretBytesErr error)
+                      (secret.close-fixed expanded)
+                      (Ed25519SignerErr (Ed25519SignerStorage error))]
+                    [(SecretBytesOk owned)
+                      (let
+                        [derived : PointResult
+                          (with
+                            ([scratch owned secret.close-bytes])
+                            (match (unsafe
+                              (secret.bytes-write-pointer
+                                (&mut scratch)
+                                0
+                                (scratch-bytes)))
+                              [(SecretWriteErr error) (PointErr error)]
+                              [(SecretWriteOk base)
+                                (let
+                                  [payload
+                                    (unsafe
+                                      (ptr-offset base (fe.secret-wide-bytes)))]
+                                  (unsafe
+                                    (secret.copy-secret-range!
+                                      (ptr-cast key : (Ptr u8))
+                                      (ptr-offset payload (scalar-offset))
+                                      32)
+                                    (fixed-base! (&mut scratch) payload)))]))]
+                        (match derived
+                          [(PointErr error)
+                            (secret.close-fixed expanded)
+                            (Ed25519SignerErr (Ed25519SignerStorage error))]
+                          [(PointOk public)
+                            (match (unsafe
+                              (secret.transfer-fixed expanded (secret.Secret64)))
+                              [(SecretNominalErr error)
+                                (Ed25519SignerErr (Ed25519SignerStorage error))]
+                              [(SecretNominalOk nominal)
+                                (Ed25519SignerOk (Ed25519Signer nominal public))])]))])]))])]
+      (scrub.tree!)
+      result)))
+
+;: Construct a signer by consuming an exact 32-byte seed. The seed owner is
+;: wiped and closed on every outcome; no copy of it is retained.
+(define (signer-from-seed [seed : secret.SecretFixed]) : Ed25519SignerResult
+  (let
+    [result
+      ((lambda ([owned : secret.SecretFixed]) : Ed25519SignerResult
+          (with
+            ([seed owned secret.close-fixed])
+            (let
+              [length (secret.fixed-length (& seed))]
+              (if (!= length 32)
+                (Ed25519SignerErr (Ed25519PrivateWrongLength length))
+                (match (unsafe
+                  (secret.fixed-read-pointer (& seed) 0 32))
+                  [(SecretReadErr error)
+                    (Ed25519SignerErr (Ed25519SignerStorage error))]
+                  [(SecretReadOk data)
+                    (unsafe
+                      (expand-seed data))])))))
+        seed)]
+    (scrub.tree!)
+    result))
+
+;: Construct a signer from OpenSSH's 64-byte `seed || public` private value,
+;: consumed and wiped on every outcome, with the inner and outer public-key
+;: copies from the key file. All three copies and A derived from the seed
+;: are compared in fixed work; any mismatch is `Ed25519InvalidKeyPair` and
+;: leaves no signer.
+(define (signer-from-openssh
+  [private : secret.SecretFixed]
+  [inner : (& inner bytes)]
+  [outer : (& outer bytes)]) : Ed25519SignerResult
+  (let
+    [result
+      ((lambda ([owned : secret.SecretFixed]
+          [inner : (& inner bytes)]
+          [outer : (& outer bytes)]) : Ed25519SignerResult
+          (with
+            ([private owned secret.close-fixed])
+            (let
+              [length (secret.fixed-length (& private))]
+              (cond
+                [(!= length 64)
+                  (Ed25519SignerErr (Ed25519PrivateWrongLength length))]
+                [(or
+                    (!= (byte_buf.bytes-length inner) 32)
+                    (!= (byte_buf.bytes-length outer) 32))
+                  (Ed25519SignerErr (Ed25519InvalidKeyPair))]
+                [else
+                  (match (unsafe
+                    (secret.fixed-read-pointer (& private) 0 64))
+                    [(SecretReadErr error)
+                      (Ed25519SignerErr (Ed25519SignerStorage error))]
+                    [(SecretReadOk data)
+                      (match (unsafe
+                        (expand-seed data))
+                        [(Ed25519SignerErr error) (Ed25519SignerErr error)]
+                        [(Ed25519SignerOk signer)
+                          (let
+                            [derived : (Array u8 32) signer.public]
+                            [a : (Ptr u8)
+                              (unsafe
+                                (ptr-cast (ptr-addr-of derived) : (Ptr u8)))]
+                            [difference : u64
+                              (unsafe
+                                (bit-or
+                                  (secret.difference-bits
+                                    (ptr-offset data 32)
+                                    a
+                                    32)
+                                  (bit-or
+                                    (secret.difference-bits
+                                      (byte_buf.bytes-data inner)
+                                      a
+                                      32)
+                                    (secret.difference-bits
+                                      (byte_buf.bytes-data outer)
+                                      a
+                                      32))))]
+                            (if (= difference (cast 0 : u64))
+                              (Ed25519SignerOk signer)
+                              (begin
+                                (close-signer signer)
+                                (Ed25519SignerErr (Ed25519InvalidKeyPair)))))])])]))))
+        private
+        inner
+        outer)]
+    (scrub.tree!)
+    result))
+
+;: The signer's public key A, valid under strict-v1.
+(define (signer-public-key [signer : (& Ed25519Signer)]) : Ed25519PublicKey
+  (Ed25519PublicKey signer.public))
+
+;: Test-only fault injection: a nonzero value flips that bit of the
+;: candidate before pairwise verification.
+(cfg
+  test
+  (define sign-fault : i64
+    0))
+
+;: The candidate `R || S` for `message`, computed in one scratch owner.
+(unsafe
+  (define (sign-candidate
+    [key : (Ptr u8)]
+    [public : (Array u8 32)]
+    [message : (& bytes)]
+    [candidate : (MutPtr u8)]) : Ed25519SignResult
+    (match (scratch-new)
+      [(SecretBytesErr error) (Ed25519SignErr (Ed25519SignStorage error))]
+      [(SecretBytesOk owned)
+        (with
+          ([scratch owned secret.close-bytes])
+          (match (unsafe
+            (secret.bytes-write-pointer (&mut scratch) 0 (scratch-bytes)))
+            [(SecretWriteErr error) (Ed25519SignErr (Ed25519SignStorage error))]
+            [(SecretWriteOk base)
+              (let
+                [payload
+                  (unsafe
+                    (ptr-offset base (fe.secret-wide-bytes)))]
+                [a : (Array u8 32) public]
+                ; r = SHA-512(prefix || M) mod L.
+                (match (unsafe
+                  (hash-scalar!
+                    payload
+                    (ptr-offset key 32)
+                    (ptr-null : (Ptr u8))
+                    message
+                    (scalar-offset)))
+                  [(Sha512UpdateErr error)
+                    (Ed25519SignErr (Ed25519SignHash error))]
+                  [(Sha512UpdateOk)
+                    ; r is already at the scalar offset.
+                    (match (unsafe
+                      (fixed-base! (&mut scratch) payload))
+                      [(PointErr error)
+                        (Ed25519SignErr (Ed25519SignStorage error))]
+                      [(PointOk _)
+                        ; k = SHA-512(R || A || M) mod L; S = r + k s mod L.
+                        (match (unsafe
+                          (hash-scalar!
+                            payload
+                            (ptr-cast
+                              (ptr-offset payload (point-offset))
+                              : (Ptr u8))
+                            (ptr-cast (ptr-addr-of a) : (Ptr u8))
+                            message
+                            (challenge-offset)))
+                          [(Sha512UpdateErr error)
+                            (Ed25519SignErr (Ed25519SignHash error))]
+                          [(Sha512UpdateOk)
+                            (unsafe
+                              (scalar-mul-add!
+                                (ptr-offset payload (response-offset))
+                                (ptr-cast
+                                  (ptr-offset payload (challenge-offset))
+                                  : (Ptr u8))
+                                key
+                                (ptr-cast
+                                  (ptr-offset payload (scalar-offset))
+                                  : (Ptr u8))
+                                (ptr-cast
+                                  (ptr-offset payload (work-offset))
+                                  : (MutPtr u64)))
+                              (secret.copy-secret-range!
+                                (ptr-cast
+                                  (ptr-offset payload (point-offset))
+                                  : (Ptr u8))
+                                candidate
+                                32)
+                              (secret.copy-secret-range!
+                                (ptr-cast
+                                  (ptr-offset payload (response-offset))
+                                  : (Ptr u8))
+                                (ptr-offset candidate 32)
+                                32))
+                            (Ed25519Signed (make-array u8 64))])])]))]))])))
+
+;: Sign the exact message bytes with pure Ed25519. Deterministic; no RNG.
+;: The completed signature is checked with `verify` against the signer's
+;: key before release. A failed check releases nothing, wipes the
+;: candidate and closes the signer (`Ed25519SignFault`).
+(define (sign [signer : (&mut Ed25519Signer)] [message : (& message bytes)]) : Ed25519SignResult
+  (let
+    [result
+      ((lambda ([signer : (&mut Ed25519Signer)] [message : (& message bytes)]) : Ed25519SignResult
+          (match (unsafe
+            (secret.nominal-read-pointer (& signer.expanded) 0 64))
+            [(SecretReadErr _) (Ed25519SignErr (Ed25519SignerUnusable))]
+            [(SecretReadOk key)
+              (let
+                [candidate : (Array u8 64) (make-array u8 64)]
+                [out : (MutPtr u8)
+                  (unsafe
+                    (ptr-cast (ptr-addr-of candidate) : (MutPtr u8)))]
+                (match (unsafe
+                  (sign-candidate key signer.public message out))
+                  [(Ed25519SignErr error)
+                    (unsafe
+                      (secret.wipe-words! (ptr-cast out : (MutPtr u64)) 8))
+                    (Ed25519SignErr error)]
+                  [(Ed25519Signed _)
+                    (cfg
+                      test
+                      (when
+                        (> sign-fault 0)
+                        (set!
+                          (array-ref candidate (/ sign-fault 8))
+                          (bit-xor
+                            (array-ref candidate (/ sign-fault 8))
+                            (cast (shl 1 (% sign-fault 8)) : u8))))
+                      unit)
+                    (match (verify
+                      (Ed25519PublicKey signer.public)
+                      message
+                      (__tl_bytes-view candidate 0 64))
+                      [(Ed25519Valid) (Ed25519Signed candidate)]
+                      [_
+                        (unsafe
+                          (secret.wipe-words! (ptr-cast out : (MutPtr u64)) 8)
+                          (secret.nominal-handle-close
+                            (secret.SecretNominalHandle
+                              signer.expanded.handle.storage
+                              signer.expanded.handle.generation)))
+                        (Ed25519SignErr (Ed25519SignFault))])]))]))
+        signer
+        message)]
+    (scrub.tree!)
+    result))
+
+(cfg test (import stdlib.io))
+
+;: Assert that `count` bytes at `p`, captured while their owner was live,
+;: now read as zero.
+(cfg
+  test
+  (unsafe
+    (define (check-wiped! [p : (Ptr u8)] [count : i64] [label : String]) : unit
+      (let
+        [bits : i64 0]
+        (for [i (iterator.range 0 count)]
+          (set!
+            bits
+            (bit-or
+              bits
+              (cast
+                (unsafe
+                  (ptr-read (ptr-offset p i)))
+                : i64))))
+        (test.assert-i64-eq bits 0 label)))))
+
+;: A signer from RFC 8032 TEST 1's seed, and the seed's storage.
+(cfg
+  test
+  (unsafe
+    (define (test-signer [seed-wiped : (&mut (Ptr u8))]) : Ed25519SignerResult
+      (let
+        [seed : (Array u8 32)
+          (le-bytes
+            (cast 0x605afdef9db1619d : u64)
+            (cast 0xc42cec92f44a84ba : u64)
+            (cast 0x1969327b69c54944 : u64)
+            (cast 0x607fae1c03ac3b70 : u64))]
+        (match (secret.fixed-from-bytes
+          (secret.Secret32)
+          (__tl_bytes-view seed 0 32))
+          [(SecretFixedErr _) (io.panic "seed owner")]
+          [(SecretFixedOk owned)
+            (match (unsafe
+              (secret.fixed-read-pointer (& owned) 0 32))
+              [(SecretReadErr _)
+                (secret.close-fixed owned)
+                (io.panic "seed range")]
+              [(SecretReadOk data)
+                (set! (deref seed-wiped) data)
+                (signer-from-seed owned)])])))))
+
+;; The seed is wiped once expanded; close and early-return cleanup wipe the
+;; expanded key.
+(test
+  ed25519-signer-wipes
+  (let
+    [seed : (Ptr u8)
+      (unsafe
+        (ptr-null : (Ptr u8)))]
+    [mode : i64 0]
+    (while (< mode 2)
+      (match (unsafe
+        (test-signer (&mut seed)))
+        [(Ed25519SignerErr _) (io.panic "test signer")]
+        [(Ed25519SignerOk signer)
+          (unsafe
+            (check-wiped! seed 32 "consumed seed"))
+          (match (unsafe
+            (secret.nominal-read-pointer (& signer.expanded) 0 64))
+            [(SecretReadErr _)
+              (close-signer signer)
+              (io.panic "expanded range")]
+            [(SecretReadOk expanded)
+              (test.assert-i64-eq
+                (cast
+                  (unsafe
+                    (ptr-read (ptr-offset expanded 31)))
+                  : i64)
+                (cast
+                  (bit-or
+                    (bit-and
+                      (unsafe
+                        (ptr-read (ptr-offset expanded 31)))
+                      (cast 127 : u8))
+                    (cast 64 : u8))
+                  : i64)
+                "clamped high byte")
+              (if (= mode 0)
+                (close-signer signer)
+                (test.assert-i64-eq (abandon-signer signer) 42 "abandoned"))
+              (unsafe
+                (check-wiped! expanded 64 "closed signer"))])])
+      (set! mode (+ mode 1)))))
+
+(cfg
+  test
+  (define (abandon-signer [signer : Ed25519Signer]) : i64
+    (with ([owned signer close-signer]) (return 42))))
+
+;; A candidate that fails pairwise verification is not released and closes
+;; the signer: a flipped R bit (equation mismatch or noncanonical R), a
+;; flipped low S bit (mismatch) and a flipped top S bit (S >= L).
+(test
+  ed25519-sign-fault-poisons
+  (let
+    [seed : (Ptr u8)
+      (unsafe
+        (ptr-null : (Ptr u8)))]
+    [faults : (Array i64 3) (array 3 256 511)]
+    [empty : (Array u8 1) (make-array u8 1)]
+    (for [f (iterator.range 0 3)]
+      (match (unsafe
+        (test-signer (&mut seed)))
+        [(Ed25519SignerErr _) (io.panic "test signer")]
+        [(Ed25519SignerOk signer)
+          (with
+            ([live signer close-signer])
+            (match (unsafe
+              (secret.nominal-read-pointer (& live.expanded) 0 64))
+              [(SecretReadErr _) (io.panic "expanded range")]
+              [(SecretReadOk expanded)
+                (set! sign-fault (array-ref faults f))
+                (let
+                  [first : Ed25519SignResult
+                    (sign (&mut live) (__tl_bytes-view empty 0 0))]
+                  (set! sign-fault 0)
+                  (match first
+                    [(Ed25519SignErr (Ed25519SignFault)) unit]
+                    [_ (io.panic "faulty candidate released")])
+                  (unsafe
+                    (check-wiped! expanded 64 "poisoned signer"))
+                  (match (sign (&mut live) (__tl_bytes-view empty 0 0))
+                    [(Ed25519SignErr (Ed25519SignerUnusable)) unit]
+                    [_ (io.panic "poisoned signer signed")]))]))]))))

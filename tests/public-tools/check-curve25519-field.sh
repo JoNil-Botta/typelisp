@@ -24,7 +24,7 @@ check_api() {
     BEGIN {
         module="stdlib.crypto_curve25519_field"
         aliases[module]=aliases["crypto_curve25519_field"]=1
-        n=split("FieldWorkspace Tight Loose CanonicalAdmission left right result-slot loose-result with-public-field! with-public-field-wide! with-secret-field! with-secret-field-quad! add! subtract! negate! carry! multiply! square! multiply-121665! freeze! select! swap! equal-mask zero-mask parity-mask encode! decode-canonical! canonical-mask decode-rfc7748! invert-or-zero! sqrt-ratio! zero!", names)
+        n=split("FieldWorkspace Tight Loose CanonicalAdmission left right result-slot loose-result with-public-field! with-public-field-wide! with-secret-field! with-secret-field-quad! with-secret-field-wide! secret-wide-bytes add! subtract! negate! carry! multiply! square! multiply-121665! freeze! select! swap! equal-mask zero-mask parity-mask encode! decode-canonical! canonical-mask decode-rfc7748! invert-or-zero! sqrt-ratio! zero!", names)
         for(i=1;i<=n;i++) allowed[names[i]]=1
     }
     # Module imports are formatted on one line. Reject any other bare use

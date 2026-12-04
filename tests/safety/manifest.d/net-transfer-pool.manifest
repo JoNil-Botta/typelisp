@@ -1,0 +1,1 @@
+net_transfer_pool_reject|check-fail|tests/safety/net_transfer_pool_reject.tl|-|cannot initialize stdlib.net/TransferPool with an opaque field outside its module family

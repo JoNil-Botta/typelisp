@@ -10,6 +10,7 @@
 ;#     [(Address endpoint) (if (= (net.socket-addr-port endpoint) 0) 42 1)]
 ;#     [(AddressError _) 1]))
 ;# ```
+(import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.local_ipc)
 (import stdlib.net.ip)
@@ -283,7 +284,7 @@
 ;: Create, accept and duplicate make native handles non-inheritable before
 ;: publication, and close unpublished resources on every failure path.
 ;: Native sockets remain nonblocking; waits <= local_ipc.wait-slice-ms; stream
-;: writes suppress SIGPIPE. No callback retains buffers after returning.
+;: writes suppress SIGPIPE. A callback may keep its owned buffer and return a replacement.
 (defstruct NetAdapter
   (context i64)
   (now-ms (-> i64 i64))
@@ -307,6 +308,201 @@
     stream-transfer-max
     length))
 
+;: Only this module can issue a buffer for exchange-scoped socket state.
+(defstruct Transfer
+  (:opaque)
+  (buffer byte_buf.ByteBuf))
+
+;: A free slot contains one exclusive owner. Moving it out leaves an empty slot.
+(defstruct TransferStack
+  (:opaque)
+  (slots (__tl_dyn-array Transfer))
+  (count i64)
+  (issued i64))
+
+;: Shared staging storage. Its arena and backing allocations live for the program.
+(defstruct TransferBank
+  (:opaque)
+  (streams TransferStack)
+  (datagrams TransferStack))
+
+;: A sealed handle to the permanent bank. The directory lock guards all stack access.
+(defstruct TransferPool
+  (bank (MutPtr TransferBank) (:opaque)))
+
+;: Ordinary sockets do not initialize the bank. Only its handle is published here.
+(defstruct TransferDirectory
+  (:opaque)
+  (pool TransferPool)
+  (home arena.Arena)
+  (lock i64))
+
+;: The first checkout permanently installs the allocation home and bank together.
+(define transfer-directory : TransferDirectory
+  (TransferDirectory
+    (TransferPool (ptr-null : (MutPtr TransferBank)))
+    (arena.current)
+    0))
+
+;: Acquire the bank lock. No user callback runs with the lock held.
+(unsafe
+  (define (lock-transfers!) : unit
+    (while (!=
+      (unsafe
+        (atomic-cas! (ptr-addr-of transfer-directory.lock) 0 1))
+      0)
+      unit)))
+
+;: Release the bank lock after moving an exclusive owner.
+(unsafe
+  (define (unlock-transfers!) : unit
+    (unsafe
+      (atomic-store! (ptr-addr-of transfer-directory.lock) 0))))
+
+;: Construct a seeded stack in the active bank arena.
+(define (seed-transfers [capacity : i64]) : TransferStack
+  (TransferStack
+    (__tl_make-array
+      (Transfer (byte_buf.from-array (__tl_make-array u8 capacity))))
+    1
+    1))
+
+;: Seed the permanent arena once. Only storage allocated inside it supplies the handle.
+(define (transfer-pool) : TransferPool
+  (unsafe
+    (lock-transfers!))
+  (when
+    (ptr-null? transfer-directory.pool.bank)
+    (set! transfer-directory.home (arena.make-atomic))
+    (let
+      [storage
+        (in-arena
+          transfer-directory.home
+          (__tl_make-array
+            (TransferBank
+              (seed-transfers stream-transfer-max)
+              (seed-transfers datagram-max))))]
+      (set!
+        transfer-directory.pool
+        (TransferPool
+          (unsafe
+            (__tl_array-data storage))))))
+  (let
+    [pool transfer-directory.pool]
+    (unsafe
+      (unlock-transfers!))
+    pool))
+
+;: The compile-profile lifetime ledger can snapshot this arena while exchanges are idle.
+(cfg
+  compile-profile
+  (define (transfer-pool-profile-root) : i64
+    (transfer-pool)
+    (in-arena transfer-directory.home (arena.tl_arena_current))))
+
+;: Maximum number of permanent backing allocations per transport kind.
+(define transfer-limit : i64
+  16)
+
+;: A buffer can be unavailable while all issued originals are held or replaced.
+(defenum TransferCheckout
+  (Issued Transfer)
+  (NoTransfer))
+
+;: Reuse an idle owner first. Charge new allocations against the lifetime cap.
+(define (take-transfer! [stack : (&mut TransferStack)] [capacity : i64]) : TransferCheckout
+  (cond
+    [(> stack.count 0)
+      (set! stack.count (- stack.count 1))
+      (Issued
+        (replace!
+          (array-ref stack.slots stack.count)
+          (Transfer (empty-payload))))]
+    [(< stack.issued transfer-limit)
+      (set! stack.issued (+ stack.issued 1))
+      (Issued
+        (in-arena
+          transfer-directory.home
+          (Transfer (byte_buf.from-array (__tl_make-array u8 capacity)))))]
+    [else (NoTransfer)]))
+
+;: Move one permanent owner out of the appropriate stack. Only the lock holder
+;: can access the bank between its typed read and writeback.
+(define (checkout-transfer [pool : TransferPool] [kind : SocketKind]) : TransferCheckout
+  (unsafe
+    (lock-transfers!))
+  (let
+    [bank
+      (unsafe
+        (ptr-read pool.bank))]
+    [transfer
+      (if (= (kind-code kind) 3)
+        (take-transfer! (&mut bank.datagrams) datagram-max)
+        (take-transfer! (&mut bank.streams) stream-transfer-max))]
+    (unsafe
+      (ptr-write! pool.bank bank))
+    (unsafe
+      (unlock-transfers!))
+    transfer))
+
+;: Return an exclusive owner. Grow the free-stack descriptors in the same home.
+(define (push-transfer! [stack : (&mut TransferStack)] [transfer : Transfer]) : unit
+  (if (< stack.count (array-length stack.slots))
+    (set! (array-ref stack.slots stack.count) transfer)
+    (in-arena transfer-directory.home (__tl_array-push! stack.slots transfer)))
+  (set! stack.count (+ stack.count 1)))
+
+;: A receipt identifies the original program-lived backing allocation.
+(defstruct TransferReceipt
+  (:opaque)
+  (pool TransferPool)
+  (base u64)
+  (capacity i64))
+
+;: Ordinary public sockets own their caller-allocated transfer buffer.
+(defenum BufferOrigin
+  (CallerBuffer)
+  (PoolBuffer TransferReceipt))
+
+;: Compare the underlying allocation. An address is never converted back to a pointer.
+(unsafe
+  (define (transfer-id [buffer : (& byte_buf.ByteBuf)]) : u64
+    (unsafe
+      (ptr->int (__tl_array-data buffer.slots)))))
+
+;: No safe constructor accepts an arbitrary ByteBuf for pooling. Only the exact
+;: allocation named by the receipt may return. A replacement belongs to the
+;: exchange. Its adapter may retain the original even after socket cleanup.
+(define (return-transfer!
+  [receipt : TransferReceipt]
+  [buffer : byte_buf.ByteBuf]) : unit
+  (when
+    (and
+      (=
+        receipt.base
+        (unsafe
+          (transfer-id (& buffer))))
+      (= receipt.capacity (array-length buffer.slots)))
+    (set! buffer.len receipt.capacity)
+    (let
+      [index : i64 0]
+      (while (< index receipt.capacity)
+        (set! (array-ref buffer.slots index) (cast 0 : u8))
+        (+= index 1)))
+    (unsafe
+      (lock-transfers!))
+    (let
+      [bank
+        (unsafe
+          (ptr-read receipt.pool.bank))]
+      (if (= receipt.capacity datagram-max)
+        (push-transfer! (&mut bank.datagrams) (Transfer buffer))
+        (push-transfer! (&mut bank.streams) (Transfer buffer)))
+      (unsafe
+        (ptr-write! receipt.pool.bank bank)))
+    (unsafe
+      (unlock-transfers!))))
+
 ;: Private owner storage; kind and adapter identity never come from a wrapper.
 (defstruct SocketState
   (:opaque)
@@ -314,11 +510,18 @@
   (kind SocketKind)
   (family i64)
   (adapter NetAdapter)
+  (transfer-origin BufferOrigin)
   (buffer byte_buf.ByteBuf))
+
+;: Allocate state and its atomic generation together as one initialized element.
+(defstruct SocketCell
+  (:opaque)
+  (state SocketState)
+  (generation i64))
 
 ;: Generation lives after the state. Raw state access requires unsafe.
 (define (state-words) : i64
-  (/ (+ (comptime (size-of (type SocketState))) 7) 8))
+  (/ (comptime (offset-of (type SocketCell) generation)) 8))
 
 (unsafe
   (define (generation-ptr [state : (MutPtr SocketState)]) : (MutPtr i64)
@@ -378,14 +581,21 @@
                 current.kind
                 current.family
                 current.adapter
+                (CallerBuffer)
                 current.buffer)))
           (let
             [reply : NetReply
               (unsafe
                 (dispatch-state state (request (Close) kind token)))]
             [step : NetStep reply.step]
-            (unsafe
-              (restore-buffer state reply.buffer))
+            (match current.transfer-origin
+              [(CallerBuffer)
+                (unsafe
+                  (restore-buffer state reply.buffer))]
+              [(PoolBuffer receipt)
+                (unsafe
+                  (restore-buffer state (empty-payload)))
+                (return-transfer! receipt reply.buffer)])
             (match step
               [(Complete) (Ok)]
               [(Interrupt) (Err (error (Interrupted)))]
@@ -453,24 +663,27 @@
     [family : i64]
     [token : i64]) : SocketOwner
     (let
-      [storage : (__tl_dyn-array u64) (__tl_make-array u64 (+ (state-words) 1))]
-      [state : (MutPtr SocketState)
-        (unsafe
-          (ptr-cast (__tl_array-data storage) : (MutPtr SocketState)))]
       [capacity : i64
         (if (= (kind-code kind) 3)
           datagram-max
           stream-transfer-max)]
-      (unsafe
-        (ptr-write!
-          state
-          (SocketState
-            token
-            kind
-            family
-            adapter
-            (byte_buf.ByteBuf (__tl_make-array u8 capacity) capacity))))
-      (SocketOwner state 0))))
+      [storage
+        (__tl_make-array
+          (SocketCell
+            (SocketState
+              token
+              kind
+              family
+              adapter
+              (CallerBuffer)
+              (if (< token 0)
+                (empty-payload)
+                (byte_buf.ByteBuf (__tl_make-array u8 capacity) capacity)))
+            0))]
+      (SocketOwner
+        (unsafe
+          (ptr-cast (__tl_array-data storage) : (MutPtr SocketState)))
+        0))))
 
 ;: Shared stop precedence before every host dispatch: cancel, deadline, work.
 ;: Negative explicit deadlines/work are invalid before any adapter call.
@@ -583,6 +796,7 @@
             current.kind
             current.family
             current.adapter
+            current.transfer-origin
             buffer))))))
 
 ;: Only duplication and accept may publish a resource after construction.
@@ -773,6 +987,10 @@
   (OwnerOk SocketOwner)
   (OwnerError NetError))
 
+;: Create and abandoned-token close have no payload.
+(define (empty-payload) : byte_buf.ByteBuf
+  (byte_buf.from-array (__tl_make-array u8 0)))
+
 ;: Close a construction-owned token once on every abandoned path.
 (define (abandon [adapter : NetAdapter] [kind : SocketKind] [token : i64]) : unit
   (if (>= token 0)
@@ -780,81 +998,187 @@
       (adapter.dispatch
         adapter.context
         (request (Close) kind token)
-        (byte_buf.new))
+        (empty-payload))
       unit)
     unit))
 
-;: Construction is atomic publicly. Pending streams remain construction-owned
-;: through finish/wait and are closed on cancellation, timeout or any error.
+;: A successful create transfers one token, even while a connect is pending.
+(defstruct Creation
+  (token i64)
+  (pending? bool)
+  (work-left i64))
+
+;: One validated construction token or an error after rollback.
+(defenum CreateResult
+  (NewToken Creation)
+  (CreateError NetError))
+
+;: Validate the request and adapter reply before transferring its token.
+(define (create-token
+  [adapter : NetAdapter]
+  [kind : SocketKind]
+  [address : SocketAddr]
+  [limits : NetLimits]) : CreateResult
+  (unless (limits-valid? limits) (return (CreateError (error (InvalidRange)))))
+  (unless
+    (status-ok? (validate-address address))
+    (return (CreateError (error (InvalidEndpoint)))))
+  (match (stop-reason adapter limits limits.work)
+    [(Err failure) (CreateError failure)]
+    [(Ok)
+      (let
+        [req : NetRequest (request (Create) kind -1)]
+        (set! req.address address)
+        (set! req.value listener-backlog)
+        (set! req.limits limits)
+        (let
+          [reply (adapter.dispatch adapter.context req (empty-payload))]
+          [valid-calls (and (>= reply.calls 0) (<= reply.calls limits.work))]
+          [created? (and valid-calls (> reply.calls 0))]
+          (match reply.step
+            [(Created token)
+              (if (and created? (>= token 0))
+                (NewToken (Creation token false 0))
+                (begin
+                  (abandon adapter kind token)
+                  (CreateError (error (AdapterCorrupt)))))]
+            [(PendingConnect token)
+              (if (and created? (>= token 0) (= (kind-code kind) 1))
+                (NewToken (Creation token true (- limits.work reply.calls)))
+                (begin
+                  (abandon adapter (Stream) token)
+                  (CreateError (error (AdapterCorrupt)))))]
+            [(Failed failure)
+              (CreateError
+                (if valid-calls
+                  (checked-error failure)
+                  (error (AdapterCorrupt))))]
+            [(Interrupt) (CreateError (error (Interrupted)))]
+            [_
+              (abandon-step adapter kind -1 reply.step)
+              (CreateError (error (AdapterCorrupt)))])))]))
+
+;: The installed token belongs to the cell, including during finish/wait.
+(unsafe
+  (define (finish-create!
+    [state : (MutPtr SocketState)]
+    [created : Creation]
+    [limits : NetLimits]) : NetStatus
+    (unless created.pending? (return (Ok)))
+    (let
+      [finished
+        (unsafe
+          (attempt
+            state
+            (request (FinishConnect) (Stream) created.token)
+            limits
+            true
+            created.work-left))]
+      (match (step-status finished.step)
+        [(Ok) (Ok)]
+        [(Err failure)
+          (unsafe
+            (state-close state))
+          (Err failure)]))))
+
+;: Publish the owner after create and complete a pending connect before return.
 (define (construct
   [adapter : NetAdapter]
   [kind : SocketKind]
   [address : SocketAddr]
   [limits : NetLimits]) : OwnerResult
-  (cond
-    [(not (limits-valid? limits)) (OwnerError (error (InvalidRange)))]
-    [(not (status-ok? (validate-address address)))
-      (OwnerError (error (InvalidEndpoint)))]
-    [else
-      (match (stop-reason adapter limits limits.work)
-        [(Err failure) (OwnerError failure)]
-        [(Ok)
-          (let
-            [req : NetRequest (request (Create) kind -1)]
-            (set! req.address address)
-            (set! req.value listener-backlog)
-            (set! req.limits limits)
-            (let
-              [reply : NetReply
-                (adapter.dispatch adapter.context req (byte_buf.new))]
-              [step : NetStep reply.step]
-              [valid-calls : bool
-                (and (>= reply.calls 0) (<= reply.calls limits.work))]
-              (match step
-                [(Created token)
-                  (if (and valid-calls (> reply.calls 0) (>= token 0))
-                    (OwnerOk
-                      (unsafe
-                        (publish adapter kind (address-family address) token)))
-                    (begin
-                      (abandon adapter kind token)
-                      (OwnerError (error (AdapterCorrupt)))))]
-                [(PendingConnect token)
-                  (if (or
-                    (not valid-calls)
-                    (<= reply.calls 0)
-                    (< token 0)
-                    (!= (kind-code kind) 1))
-                    (begin
-                      (abandon adapter (Stream) token)
-                      (OwnerError (error (AdapterCorrupt))))
-                    (let
-                      [owner : SocketOwner
-                        (unsafe
-                          (publish adapter kind (address-family address) token))]
-                      [finished : NetAttempt
-                        (unsafe
-                          (attempt
-                            owner.state
-                            (request (FinishConnect) kind token)
-                            limits
-                            true
-                            (- limits.work reply.calls)))]
-                      (match (step-status finished.step)
-                        [(Ok) (OwnerOk owner)]
-                        [(Err failure)
-                          (unsafe
-                            (owner-cleanup owner))
-                          (OwnerError failure)])))]
-                [(Failed failure)
-                  (OwnerError
-                    (if valid-calls
-                      (checked-error failure)
-                      (error (AdapterCorrupt))))]
-                [(Interrupt) (OwnerError (error (Interrupted)))]
-                [_
-                  (abandon-step adapter kind -1 step)
-                  (OwnerError (error (AdapterCorrupt)))])))])]))
+  (match (create-token adapter kind address limits)
+    [(CreateError failure) (OwnerError failure)]
+    [(NewToken created)
+      (let
+        [owner
+          (unsafe
+            (publish adapter kind (address-family address) created.token))]
+        (match (unsafe
+          (finish-create! owner.state created limits))
+          [(Ok) (OwnerOk owner)]
+          [(Err failure) (OwnerError failure)]))]))
+
+;: Allocate a closed owner in the active arena. Initialization borrows it
+;: once and runs adapter, clock and cancellation callbacks in its caller.
+(define (unopened-stream [adapter : NetAdapter]) : TcpStream
+  (TcpStream
+    (unsafe
+      (publish adapter (Stream) 0 -1))))
+
+;: Allocate a closed datagram owner for a later one-shot bind.
+(define (unopened-datagram [adapter : NetAdapter]) : UdpSocket
+  (UdpSocket
+    (unsafe
+      (publish adapter (Datagram) 0 -1))))
+
+;: Only an unclaimed, closed cell can adopt a new token.
+(define (open-owner!
+  [owner : (&mut SocketOwner)]
+  [kind : SocketKind]
+  [address : SocketAddr]
+  [limits : NetLimits]
+  [pool : TransferPool]) : NetStatus
+  (unless
+    (and
+      (= owner.generation 0)
+      (unsafe
+        (owner-claim (SocketOwner owner.state owner.generation))))
+    (return (Err (error (Closed)))))
+  (set! owner.generation 1)
+  (let
+    [current
+      (unsafe
+        (ptr-read owner.state))]
+    (unless
+      (and (< current.token 0) (= (kind-code current.kind) (kind-code kind)))
+      (return (Err (error (InvalidOption)))))
+    (match (create-token current.adapter kind address limits)
+      [(CreateError failure) (Err failure)]
+      [(NewToken created)
+        (let
+          [issued
+            (match (checkout-transfer pool kind)
+              [(Issued value) value]
+              [(NoTransfer)
+                (abandon current.adapter kind created.token)
+                (return (Err (error (ResourceExhausted))))])]
+          [buffer issued.buffer]
+          [origin
+            (PoolBuffer
+              (TransferReceipt
+                pool
+                (unsafe
+                  (transfer-id (& buffer)))
+                (array-length buffer.slots)))]
+          (unsafe
+            (ptr-write!
+              owner.state
+              (SocketState
+                created.token
+                kind
+                (address-family address)
+                current.adapter
+                origin
+                buffer)))
+          (unsafe
+            (finish-create! owner.state created limits)))])))
+
+;: Connect a fresh unopened stream. Failure leaves it closed.
+(define (open-stream!
+  [stream : (&mut TcpStream)]
+  [address : SocketAddr]
+  [limits : NetLimits]
+  [pool : TransferPool]) : NetStatus
+  (open-owner! (&mut stream.owner) (Stream) address limits pool))
+
+;: Bind a fresh unopened datagram. Failure leaves it closed.
+(define (bind-datagram!
+  [socket : (&mut UdpSocket)]
+  [address : SocketAddr]
+  [limits : NetLimits]
+  [pool : TransferPool]) : NetStatus
+  (open-owner! (&mut socket.owner) (Datagram) address limits pool))
 
 ;: Connected TCP stream or construction error; no half-connected public value.
 (defenum TcpStreamResult

@@ -1,0 +1,9 @@
+path	required	advisory	reason
+stdlib/crypto_aes256_ctr.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus-opt-levels,stage2-crypto-stack-residue,stage2-crypto-aes256-ctr-asm-shape-gate	@stdlib	OpenSSH aes256-ctr leaf: inline vectors/lifecycle, native opt0/1/2 consumer and shared stack-scrub use.
+stdlib/crypto_known_hosts_hmac_sha1.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus-opt-levels,stage2-crypto-stack-residue,stage2-known-hosts-hmac-sha1-asm-shape-gate	@stdlib	Hashed known_hosts HMAC-SHA1 leaf: inline vectors/lifecycle, native opt0/1/2 consumer and shared stack-scrub use.
+stdlib/tests/crypto_aes256_ctr_inline.tl	stage2-inline-typelisp-tests	@stdlib	AES-256-CTR NIST, wrap, OpenSSH payload, cancellation and wipe inline tests.
+stdlib/tests/crypto_known_hosts_hmac_sha1_inline.tl	stage2-inline-typelisp-tests	@stdlib	Known-hosts HMAC-SHA1 RFC 2202, ssh-keygen fixture, boundary and wipe inline tests.
+stdlib/tests/fixtures/openssh-aes256-ctr/*	stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures	@stdlib	Checked-in OpenSSH private-section CTR vectors read by the inline tests.
+stdlib/tests/fixtures/openssh-known-hosts/*	stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures	@stdlib	Checked-in ssh-keygen hashed known_hosts selectors read by the inline tests.
+tests/integration/stdlib_openssh_crypto_leaves.tl	stage2-native-integration-corpus-opt-levels	@corpus	Production-build known_hosts and aes256-ctr vectors at opt0/1/2.
+tests/integration/manifest.d/c140-ssh-crypto-leaves.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the OpenSSH crypto-leaf integration test at all three optimization levels.

@@ -144,19 +144,24 @@ so this section only maps the modules by area. Import a module with
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
   `net/resolver_config_windows`, `net/resolver_hosts_windows`,
   `net/resolver_config/adapters_windows`, `net/resolver_iphelper_windows`,
-  `net/resolver_policy`,
+  `net/resolver`, `net/resolver_policy`, `net/resolver_query`, `net/resolver_cache`,
   `net/tls_transcript`, `tls_schedule`, `tls_record`,
   `net/url`, `net_windows` (Windows x64 TCP/UDP adapter), `net_windows_tcp`
   (stream operations), `net_windows_udp` (UDP entry point),
   `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`, `ssh_wire_core`,
+  `ssh_aes128_gcm` (RFC 5647 packet protection with per-key limits),
   `crypto_sha1_git`,
   `crypto_sha256`, `crypto_sha512`, `crypto_rsa_core`, `crypto_rsa_verify`,
   `crypto_p256`, `crypto_p256_ecdsa`, `crypto_ed25519`, `crypto_secret`, `crypto_aes_core`,
   `crypto_aes128_gcm`, `crypto_ghash_core`, `crypto_hkdf_sha256`,
-  `crypto_hmac_sha256`, `crypto_bcrypt_pbkdf`,
+  `crypto_hmac_sha256`, `crypto_bcrypt_pbkdf`, `crypto_aes256_ctr`, `crypto_known_hosts_hmac_sha1`,
   `x509_time`, `x509` (owned certificate models,
-  exact signed bytes and parsed extensions; no trust/signature decisions).
-  See [certificate parsing](../docs/x509.md) for limits and the supported profile.
+  exact signed bytes and parsed extensions; no trust/signature decisions),
+  `x509_trust` (bounded, deduplicated trust-anchor sets from explicit DER/PEM
+  roots or paths, with store usage restrictions) and `x509_trust_linux` (fixed
+  system bundle discovery; the Windows system store is a follow-up).
+  See [certificate parsing](../docs/x509.md) for limits, the supported profile
+  and trust-anchor sources.
 
 `x509.service-reference` classifies independently supplied strict IPv4/IPv6
 text before DNS and returns `ServiceReference.Ip` or `Dns` over an owned,
@@ -366,6 +371,145 @@ perform no I/O.
                 [_ 1])
               1))]
         [_ 1])]))
+```
+
+`net/resolver` provides the public address lookup over a prepared
+`net/resolver_config` snapshot. Open a Resolver with `resolver.open`, then
+borrow it exclusively for `resolver.resolve!`. Each request supplies a family
+policy, an absolute monotonic millisecond deadline, and a count of permitted
+fresh UDP/TCP exchanges. All candidates, families, retries, downgrades, TCP
+fallbacks, and CNAME follow-ups share that work allowance and deadline. Local
+answers and cache hits spend no exchanges and can use `NoTransport`.
+Use the same monotonic clock for the Resolver runtime and its connected
+adapter, and inject fresh entropy for every DNS exchange.
+
+Each candidate is evaluated in family order. Results from both families must
+agree on the complete CNAME chain, and a family failure discards any
+provisional addresses. NXDOMAIN stops work on that candidate. An NXDOMAIN
+that contradicts known addresses for the candidate returns `ServerFailure`.
+The Resolver publishes cacheable DNS results after a consistent success,
+`NotFound`, or `NoData` for the whole call. The yielded address set owns its
+data independently of the Resolver.
+
+Prepare reloads with the configuration provider, then pass the prepared
+result to `resolver.reload!`. The Resolver increments the generation and
+publishes the new snapshot under the exclusive resolver borrow and empties
+the existing cache in place. A preparation error or generation overflow preserves the previous
+generation and cache.
+
+```lisp
+(import stdlib.byte_buf)
+(import stdlib.net.resolver)
+(import stdlib.net.resolver_config as config)
+(import stdlib.net.resolver_query as query)
+
+(define (now-ms [_context : i64]) : i64 0)
+(define (canceled) : bool false)
+
+(define (main) : i64
+  (match (resolver.open (config.parse-linux
+           (byte_buf.str-as-bytes "192.0.2.7 printer.example\n")
+           (byte_buf.str-as-bytes "")) 0)
+    [(Opened state)
+      (match (resolver.resolve! (&mut state) "printer.example"
+               (resolver.Request (OnlyV4) 1000 0)
+               (query.Runtime 0 now-ms canceled (NoTransport)))
+        [(Resolved addresses) (if (= addresses.len 1) 0 1)]
+        [_ 1])]
+    [_ 1]))
+```
+
+The [public resolver fixture](../tests/integration/net_resolver.tl) supplies
+a connected adapter and exercises multiple calls and snapshot replacement
+with scripted DNS responses.
+
+`net/resolver_query.resolve` resolves one rooted policy name for A (1) or
+AAAA (28) over an injected `net.NetAdapter`. Pass an absolute monotonic
+millisecond deadline from the adapter's clock, a cancellation predicate
+and a callback that draws a fresh unpredictable `u16` from caller-supplied
+entropy. The adapter implements connected UDP delivery and TCP streams. It
+binds UDP port zero to a randomized ephemeral port and delivers packets
+only for the connected remote and assigned local endpoint.
+
+Each exchange releases its private socket state and DNS packet storage on
+close. An adapter receives an owned staging buffer and may retain it and
+return a replacement. The resolver pools only the original allocation when
+the adapter gives it back, clearing it before another exchange uses it.
+The pool starts with one buffer of each kind and issues at most 16 UDP and
+16 TCP buffers over the process lifetime. Returning an original makes it
+available for reuse. If every slot of a kind has been issued and none is
+available, the resolver closes the provisional socket and reports the
+underlying socket error `ResourceExhausted`.
+
+The resolver tries the snapshot's servers in order for up to two rounds.
+EDNS downgrade and TCP fallback share the current server attempt's
+deadline. Following CNAMEs starts a fresh server scan under the original
+caller deadline. A result includes the original question, the terminal
+wire name, each exact CNAME edge, and the endpoints and transport that
+supplied the records. Positive TTL is the minimum over the address set and
+chain. Negative SOA TTL belongs to the terminal, while the CNAME TTL
+belongs to the alias chain. A terminal NXDOMAIN denies the terminal name.
+
+See [the module example](net/resolver_query.tl) for the public call signature.
+
+The in-memory example in
+[`tests/integration/net_resolver_query.tl`](../tests/integration/net_resolver_query.tl)
+constructs a snapshot, injects a connected transport and runs the public
+API with deterministic reference packets.
+
+`net/resolver_cache` stores validated IN/A and IN/AAAA outcomes in one
+caller-owned `Cache`. Use the DNS codec's canonical wire name and question
+values for keys. For a planned candidate, `wire.parse-name (names.text ...)`
+converts its checked policy name to the wire representation. A positive hit
+returns detached, sorted, unique addresses and the ordered CNAME targets.
+The original question supplies the first edge's owner. Its name is also the
+terminal when the chain is empty. Positives use the original question as their
+key. Negatives use the actual terminal name. NODATA is QTYPE-specific, and
+NXDOMAIN covers both address QTYPEs at that exact name.
+
+The caller supplies the minimum validated address/CNAME TTL for a positive,
+and either validated SOA TTL and MINIMUM or `NoSoa` for a negative. The cache
+caps positive TTLs at 86400 seconds and negative TTLs at 3600 seconds. A zero
+TTL, a negative without valid SOA, or an over-limit value returns `Uncached`.
+A cacheable response replaces conflicting exact keys and opposing negatives
+or positives for the same terminal address set. Stage these updates in the
+resolver until the whole resolution is consistent.
+
+Supply nonnegative monotonic milliseconds to every lookup and insertion.
+Hits expire at equality, expiry saturates at the largest `i64`, and a clock
+regression returns `LookupTimeError` or `InsertTimeError` before mutation.
+`clear!` empties the cache and preserves the last accepted timestamp.
+Recency follows successful operation order even when timestamps are equal.
+
+Each resolver reserves 262144 bytes for its cache, including the 16-byte
+array descriptor, 24 bytes of counters, 256 24-byte entries, and 255960
+payload bytes. Compaction, eviction and clear reuse this allocation.
+Positive payloads pack the original name, up to eight length-prefixed CNAME
+targets, and up to 64 addresses of the requested type. Negatives store only the
+terminal name. A full table or slab evicts the least recently used entry
+after purging expired entries.
+
+```lisp
+(import stdlib.net.dns.wire)
+(import stdlib.net.ip)
+(import stdlib.net.resolver_cache as cache)
+
+(define (main) : i64
+  (match (wire.parse-name "www.example.")
+    [(DnsNameErr _) 1]
+    [(DnsNameOk name)
+      (let
+        [state : cache.Cache (cache.empty)]
+        [question : wire.DnsQuestion (wire.DnsQuestion name 1 1)]
+        [targets : (Array wire.DnsName 0) (make-array wire.DnsName 0)]
+        [addresses : (Array ip.IpAddr 1) (array (V4 (ip.ipv4 192 0 2 7)))]
+        (match (cache.insert-positive! (&mut state) (& question) 1000
+                 (& targets) (& addresses) 30)
+          [(Cached)
+            (match (cache.lookup! (&mut state) (& question) 1200)
+              [(PositiveHit answer) (if (= answer.addresses.len 1) 0 1)]
+              [_ 1])]
+          [_ 1]))]))
 ```
 
 `crypto_hkdf_sha256` implements RFC 5869 Extract/Expand over HMAC-SHA-256.
@@ -621,11 +765,12 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `net/tls_transcript.tl` | Public SHA-256 transcript construction, exact held-frame absorption, raw snapshots, finalization and closure allocate nothing. `snapshot-boundary` validates the last message kind and allocates one fixed-size opaque tagged hash in the active arena; its read-only pointer must remain within that arena's lifetime. Consumers accept only that handle and use `boundary-digest` with the expected tag. Frame-body and cumulative SHA-work budgets are checked before mutation. The single atomic HRR replacement allocates a 32-byte digest buffer and a 36-byte synthetic frame through `tls_wire.message-hash-frame`; it retains neither. All hashes are public values, with no secret storage, ordering policy or transport dependency. |
 | `net/url.tl` | Parsing first checks the whole input against `UrlLimits.max-input` and each component against its own limit before copying it; each component is then normalized into one buffer of exactly its input length. Bracketed IPv6 text is copied only after its length is checked against the longest IPv6 spelling. Formatting and the origin, identity and complete keys allocate their returned `String`s and the intermediate component strings they concatenate. Nothing allocates in proportion to a length the input declares. |
 | `ssh_wire_core.tl` | `SshDecoder` reads over the caller's borrowed view and allocates only the exact array of name spans for a `name-list`, after the whole list is validated; `string`, `mpint` and nested blob values are returned as spans into the view, never copied or converted to text. Every length prefix is checked against `SshWireLimits` before anything is taken. `SshIdentReader` and `SshPacketReader` own one buffer each and fill it in place, holding at most one line or one packet; a packet's buffer is reserved only after its length field passed the limit. Encoders append to the caller's `ByteBuf`; `encode-frame` copies the caller's payload and padding once. |
+| `ssh_aes128_gcm.tl` | Move-only `SshSealState`/`SshOpenState` each own one `crypto_aes128_gcm` key context and the 12-byte IV, and reach the AEAD only through `gcm.seal`/`gcm.open`. Preflight (sequence, exact four-byte AAD, 16-byte alignment, configured cap, hard packet/block/wire-byte room) runs before any AES and advances nothing. A successful operation commits counters, the next sequence and the big-endian invocation field before returning output; the final invocation marks the state `Exhausted` instead of wrapping. `RekeyRequired` comes back with successful output, and policy validation reserves headroom for the old-key exchange. Any failure on a complete inbound frame poisons the state. Each seal allocates the 4-byte header, the 16-byte tag and fresh ciphertext; each open allocates fresh authenticated plaintext. The adapter wipes its nonce scratch, wipes plaintext rejected by body validation, and leaves AES/GHASH/tag comparison to the primitive. Rekey consumes and closes the old owner. Built-in `=`/`!=` still accept these owners (#10618). |
 | `crypto_rsa_core.tl` | Key parsing rejects negative, noncanonical, undersized, oversized, or even public values before arithmetic allocation. Limb arrays allocate only at a selected 2048/3072/4096/8192-bit public capacity. Setup retains modulus and `R^2 mod n`; each public exponentiation allocates one exact-width result plus bounded 32-bit-limb results and 64-bit `2n+2` REDC scratch in the active arena. `public-exponentiation-retained-bytes-upper-bound` reports a conservative per-call bound from the checked public class, actual modulus limbs, and at-most-32-bit exponent. No routine accepts secret operands or claims constant-time behavior. |
 | `crypto_rsa_verify.tl` | Both public message verifiers reuse `crypto_rsa_core`'s checked exact-width exponentiation and one SHA-256 digest. PKCS#1 compares the complete fixed DER encoding without another output buffer. PSS bounds its MGF1 mask to the RSA maximum of 1024 bytes before allocation, then retains one mask, one decoded DB, a 72-byte recomputation input, and at most one 36-byte seed/counter input per mask digest block in the active arena. Rejection never publishes a partial result. |
 | `crypto_p256.tl` | Field, scalar and point arithmetic, `public-mul`, `public-double-mul`, inversion and point validation work on fixed eight-limb arrays and a ten-word Montgomery accumulator held by value, and allocate nothing. `field-to-bytes`, `scalar-to-bytes` and `public-point-to-bytes` each allocate one exact 32- or 65-byte `ByteBuf` in the active arena. Parsers reject a wrong length, a non-canonical coordinate or scalar, a wrong SEC1 prefix, an off-curve point and the identity before returning a value. `public-mul` and `public-double-mul` branch on their scalars, and the field and scalar helpers branch on operand values: they are public-input routines with no constant-time claim, and secret scalars must not reach them. |
 | `crypto_p256_ecdsa.tl` | `verify-sha256` takes a validated `crypto_p256.P256PublicPoint`, exact message bytes, and one complete strict DER signature. It returns typed valid/invalid/hash-error/core-error outcomes, hashes the message once with SHA-256, and accepts mathematically valid high-S signatures. Obtain received keys through `public-point-parse` first. The bounded parser rejects nonminimal lengths/INTEGERs, zero/out-of-range scalars, extra elements and trailing bytes before verification. Fixed arrays and borrowed byte views allocate nothing. Verification uses explicitly public, variable-time P-256 arithmetic; no secret scalar, signing or ECDH path enters this module. Stack spills can retain public message/hash/signature intermediates; there is no secret erasure or constant-time claim. |
-| `crypto_ed25519.tl` | `public-key-parse` returns an opaque `Ed25519PublicKey` only for a canonical, non-identity, prime-order 32-byte key; `verify` takes that key, exact borrowed message bytes and one 64-byte `R \|\| S` signature under the named strict-v1 policy (canonical R, S < L, prime-order R with the identity allowed, uncofactored `[S]B = R + [k]A`) and returns a stable public rejection category. Length and S < L are checked before SHA-512 runs once over `R \|\| A \|\| M`. Fixed arrays, the field stack workspace and borrowed views allocate nothing. Point work is variable-time over public inputs; the scalar-mod-L core is fixed-work for a future signer. See [Ed25519](../docs/ed25519.md). |
+| `crypto_ed25519.tl` | `public-key-parse` returns an opaque `Ed25519PublicKey` only for a canonical, non-identity, prime-order 32-byte key; `verify` takes that key, exact borrowed message bytes and one 64-byte `R \|\| S` signature under the named strict-v1 policy (canonical R, S < L, prime-order R with the identity allowed, uncofactored `[S]B = R + [k]A`) and returns a stable public rejection category. Length and S < L are checked before SHA-512 runs once over `R \|\| A \|\| M`. Fixed arrays, the field stack workspace and borrowed views allocate nothing. Point work is variable-time over public inputs. `signer-from-seed` (an exact 32-byte `SecretFixed` seed) and `signer-from-openssh` (`seed \|\| public` plus the inner and outer public copies, compared in fixed work) consume their input and return a cleanup-owned, move-only `Ed25519Signer`; `sign` returns the deterministic RFC 8032 `R \|\| S` only after `verify` accepts it, and a failed check wipes and closes the signer. Secret scalars, nonces and the fixed-base table run in `SecretBytes` scratch with a fixed schedule and masked full-table selection. Not a certified side-channel or fault-resistant implementation. See [Ed25519](../docs/ed25519.md). |
 | `crypto_random.fill-random!` | Fills an exact caller-owned mutable `bytes` view from the operating-system cryptographic source without allocating output storage. Zero-length views succeed without a host call. Linux uses direct x86-64 `getrandom` with flags zero in at most 256-byte requests and checks partial/interrupted results. Windows loads `bcrypt.dll` through kernel32, validates and calls `BCryptGenRandom(NULL, ..., BCRYPT_USE_SYSTEM_PREFERRED_RNG)` through a raw C function pointer while its DLL reference remains live, then unloads it. Every failure is structured and wipes the complete valid view; there is no PRNG, clock, identifier, file, or third-party fallback. `fill-random-with!` is the low-level checked adapter seam for deterministic tests and explicitly injected protocol providers. |
 | `crypto_sha1_git.*` | `new`, `update!`, `finalize!`, `git-digest`, byte access/equality, the raw source seam, and the exact 20-byte consuming sink allocate nothing; a state retains one 64-byte partial block. `to-hex` allocates one exact 40-byte lowercase Git object-ID `String`. The byte counter admits exactly the FIPS SHA-1 domain below 2^64 bits and finalization clears and poisons the state. Compression scratch and explicit state/digest wipe hooks use volatile stores. This allocation behavior does not rehabilitate SHA-1: the API is compatibility-only and forbidden for new security uses. |
 | `crypto_sha256.*` | `new`, `update!`, `finalize!`, `digest`, the unsafe scoped raw-source/exact-sink adapters, digest byte access/equality, and the checked length machinery allocate nothing; a state retains exactly one 64-byte partial block. `to-hex` allocates one exact 64-byte lowercase `String`. The byte counter admits exactly the FIPS SHA-256 domain below 2^64 bits. Compression scratch and explicit consuming state/digest wipe hooks use volatile stores. Digests are ordinary public values; the unsafe adapters preserve caller-owned lifetime, generation, and non-overlap checks, and the wipe hooks are a narrow secret-derived-caller seam rather than a side-channel or whole-machine erasure claim. |
@@ -635,6 +780,8 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `crypto_secret.*` | `fixed-zero`, `fixed-from-bytes`, `bytes-new` and `bytes-from-bytes` allocate one word-backed storage block in the active arena: a 32-byte header and the capacity rounded up to whole words. Capacities are checked before allocation (fixed 16/20/32/48/64 bytes; variable 0..65,536). Comparison, the mask/select/swap helpers and the `unsafe` range accessors allocate nothing. Owners are cleanup-owning and move-only; closing, explicitly or by lexical cleanup, poisons the header, volatile-wipes every data word and marks the block closed, and closing again does nothing. Cleanup receives the storage pointer and generation together in `SecretHandle`; a null, non-live or mismatched handle returns `unit` without mutation or secret reads. Copying a same-generation handle does not create a new storage generation. The storage stays in its arena until the arena is reset. Fixed-work comparison and the select/swap helpers are pinned by the `secret-*` codegen rows; that is a regression boundary, not a side-channel review or certified erasure, and copies in registers, caches, dumps or swap are out of scope. `fixed-copy-range!` (with an exact expected fixed size) and `bytes-copy-range!` validate both live generations, subtraction-checked source/destination bounds and overlap before reading or writing secret bytes; failure preserves all destination bytes and length. Same-storage copies intentionally fail even for disjoint ranges or zero count. Success sets length to exactly `max(previous, destination-offset + count)`, including zero-count writes. These operations allocate nothing and expose no ordinary byte container or safe readable view. The unsafe consuming `transfer-fixed` macro moves one complete exact fixed allocation into `SecretNominal`, allocating only a 32-byte outer state and copying no secret bytes. The inner generation rotates, so pre-transfer handles become stale and their cleanup is a no-op. Failure consumes and cleans the source without allocating outer state. Consumer crypto implementations assert nominal meaning only inside an unsafe call and retain the result inside their own nominal owner. Its backing state is pointer-backed with `(:opaque)` metadata; pointer backing enforces safe construction authority independently of the unfinished provider-isolation work in #6999. Safe code cannot populate the backing allocation or turn an arbitrary fixed owner into live nominal state. `nominal-read-pointer` remains a direct unsafe immediate-call accessor; no raw pointer/context callback is added. Outer cleanup validates its generation, volatile-poisons outer state, invokes inner cleanup once, then marks outer closed. |
 | `crypto_aes128_gcm.*` | Portable `AEAD_AES_128_GCM`. `new` consumes an exact live 16-byte `SecretFixed` key into the shared typed AES-128 schedule and computes H once. A move-only `GcmKey` owns cleanup of both. `nonce-from-bytes`/`tag-from-bytes` require exact public 12/16-byte values. `seal` borrows context/nonce/AAD/plaintext and atomically returns fresh ciphertext plus tag; `open` authenticates all 16 tag bytes with `crypto_secret` before writing fresh authenticated plaintext into preallocated storage. Outputs are ordinary public `ByteBuf` values; there is no in-place/caller-buffer API. `validate-lengths` and `validate-combined-length` enforce P_MAX = 2^36−32, A_MAX = 2^61−1, C_MAX = 2^36−16 without giant allocations. Protocol adapters own nonce uniqueness, usage limits, poisoning and rekey; this primitive does not prevent nonce reuse across calls. Setup allocates a schedule and two exact secret blocks; repeated calls allocate fresh output plus three (seal) or two (open) fixed secret blocks, with no inner-loop allocation. Wiped allocations remain in their arena. All structured paths wipe fixed scratch; nested context cleanup wipes H/schedule. After successful AES(J0) preflight the same exclusively borrowed typed owners make subsequent AES failures unreachable; violation is fatal, with no partial returned value. Synchronous calls have no cancellation point; adapters check cancellation before entry. Fatal OOM/panic/abort and registers/caches/dumps are outside cleanup guarantees. Vectors and code-shape gates are not certification or a completed side-channel audit. See [GCM fixture and assembly review](../tests/fixtures/crypto-gcm/README.md). |
 | `crypto_ghash_core.*` | Unsafe internal GCM component, with no safe hash/MAC or H-export API. Streams AAD, padding, ciphertext, padding and two big-endian bit lengths without concatenation allocation. Two big-endian u64 limbs and exactly 128 masked shift/XOR steps implement SP 800-38D multiplication; secret values select no address, branch or trip count. Local accumulator/product scratch is volatile-wiped. The required `gcm-*` rows inspect complete actual AES/GHASH/GCM bodies on both targets at opt1/opt2, including inlined work and final wipes. |
+| `crypto_aes256_ctr.*` | One-shot **unauthenticated AES-256-CTR**, only for decrypting the encrypted private section of an `openssh-key-v1` (`aes256-ctr`) envelope; not a transport cipher, encryption, streaming or nonce API. `decrypt` consumes an exact live 32-byte key and 16-byte initial-counter `SecretFixed` on every path, borrows the ciphertext, takes a caller limit (at most `crypto_secret.max-capacity`) and a cancellation check, and returns a fresh exact-length `SecretBytes` plaintext or a secret-free `CtrError`. Validation completes before any secret read or allocation; then it allocates the output owner, one `crypto_aes_core` AES-256 schedule and one 16-byte keystream owner, all wiped on every exit. Block j encrypts the big-endian initial counter plus j modulo 2^128 (fixed-work 16-byte increment, wrap allowed); a partial last block uses the leading keystream bytes. Cancellation is checked before each block and wipes partial output. CTR is malleable: OpenSSH checkints/padding are not authentication, and the envelope length rule (at least 16, block-aligned) belongs to the caller. |
+| `crypto_known_hosts_hmac_sha1.*` | Compatibility-only HMAC-SHA1 for one OpenSSH hashed `known_hosts` v1 candidate (decoded salt and hash); no general HMAC, digest or algorithm-selection API, and not for signatures, KEX, packet MACs, TLS, passwords or new protocols. `matches` borrows a typed `ssh_known_hosts_parse` identity and limits, renders the canonical token with `lookup-token` (bounded to 1032 bytes), borrows exact live 20-byte salt and expected-digest `SecretFixed` owners, and returns only a match boolean or a public error, all checked before any scratch exists. It allocates the token `String` plus three secret owners (64-byte pad, inner and computed digests) that are wiped on every exit; both SHA-1 passes finalize straight into them through `crypto_sha1_git`'s raw sink, and all 20 bytes are compared in fixed work. Hashed hostnames stay dictionary-guessable, as OpenSSH documents. |
 | `crypto_aes_core.*` | Internal shared forward AES-128/AES-256 primitive for GCM/CTR consumers. `new-128`/`new-256` consume exact live 16/32-byte `SecretFixed` keys through hygienic nominal owner-transfer macros. Each allocates one `SecretBytes` schedule (176/240 bytes plus the 32-byte storage header), expands in FIPS byte order, then immediately wipes/closes the raw key. Distinct schedule/result types own expanded-key cleanup. Borrowed `encrypt-128!`/`encrypt-256!` calls preflight live generations, exact 16-byte source/destination storage and disjoint backing before reading or mutation, allocate nothing and wipe local scratch with volatile word stores. Rounds run on eight local bit planes through one table-free Boyar-Peralta Boolean S-box circuit, which key expansion also uses for SubWord; secret bytes never select a branch or address. The `aes-*` both-target opt1/opt2 shape pins and paired source-work tests are regression checks, not a timing proof, certification or side-channel audit. Fatal OOM/panic/abort and registers, compiler stack spill slots (the circuit spills secret temporaries at opt1 and opt2), caches and dumps are outside the wipe guarantee. No ECB mode, decryption, AES-192, nonce/counter/tag policy or hardware/provider dependency is exposed. See [AES fixture provenance and shape review](../tests/fixtures/crypto-aes/README.md). |
 | `arena.*` helpers in `arena.tl` | First-class arena control returns typed `Arena` / `ArenaMark` / `ArenaPhase` wrappers around raw runtime handles. `arena.make` creates an independent ordinary arena, `arena.make-atomic` creates an independent atomic arena, `arena.current` observes the active arena, and `arena.mark` observes the current bump mark. `arena.phase` / `arena.rewind-safe!` use checker-proven direct owners; `arena.destroy-safe!` also accepts branded local aggregate owner places and invalidates their same-function brand users. `arena.set!`, `arena.destroy`, and `arena.rewind` can invalidate live heap handles and require `(unsafe ...)`; raw `i64` values do not satisfy those public helper signatures. |
 | `args-*` helpers in `args.tl` | Option specs, parse results, occurrence lists, positional `StringVec` storage, diagnostic payloads, and helper substrings allocate in the active arena. Token classification, option lookup, count/presence checks, and value accessors are non-allocating aside from caller-provided owned strings and existing result storage. |

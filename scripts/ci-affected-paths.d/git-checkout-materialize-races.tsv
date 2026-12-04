@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/git_checkout_materialize_race_tests.tl	stage2-native-integration-corpus-opt-levels	@compiler	Replacement races at every rooted checkout staging boundary.
+tests/integration/git_checkout_materialize_races.tl	stage2-native-integration-corpus-opt-levels	@corpus	Native checkout staging replacement race driver.
+tests/integration/manifest.d/git-checkout-materialize-races.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the checkout staging replacement races on Linux and Windows at all three optimization levels.

@@ -183,6 +183,9 @@ Summary:
     typelisp.pkg from the current directory.
 "
     "    --lint\t                          Explain resolved lint policy and baseline
+    --baseline <file>\t              Explain a baseline check override with --lint
+    --generate-baseline <file>\t     Explain a baseline generation override with --lint
+    --baseline-ratchet <report|stale>\t  Explain a baseline ratchet override with --lint
     --check\t                         Enable legacy enforcement with --lint
     --name-case\t                     Enable name-case warnings with --lint
     --redundant-begin\t               Enable redundant-begin warnings with --lint
@@ -356,6 +359,7 @@ Summary:
     --license 0BSD\t                  Include the Zero-Clause BSD license
     --ci github\t                     Include Linux and Windows GitHub Actions checks
     --no-tests\t                      Omit the sample inline test
+    --lint-policy\t                   Set the project redundant-begin rule to deny
     --dry-run\t                       Preview the planned files without writing them
     --message-format <human|json>\t   Write versioned NDJSON events in json mode
 ")
@@ -410,7 +414,7 @@ Summary:
     "    --message-format <human|json>\t  Write versioned NDJSON events to stdout in json mode
     --generate-baseline <file>\t      Write a baseline artifact for this source set
     --baseline <file>\t               Check findings against a baseline artifact
-    --baseline-ratchet <report|stale>\t  With --baseline, report stale entries (default) or fail on them
+    --baseline-ratchet <report|stale>\t  Report stale entries or fail on them
     --baseline-root <dir>\t           Use this directory as the source path root
     --baseline-package <name>\t       Set the portable package identity
     --baseline-generated <path>\t     Mark a package-relative source as generated (repeatable)

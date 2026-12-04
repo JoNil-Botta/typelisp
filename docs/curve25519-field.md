@@ -105,6 +105,16 @@ receives the workspace, a borrowed array of those 24 handles and the
 caller's borrowed `&mut bytes` context, but no codec ranges. On return
 the adapter wipes all 370 work words and runs the stack scrubber.
 
+`with-secret-field-wide!` provides the same 24 extra operands inside one
+live `SecretBytes` owner, for the Ed25519 signer's secret fixed-base
+multiplication. The first `secret-wide-bytes` (3,056) bytes hold the
+382-word layout. The caller's `payload` bytes follow, and their layout and
+wipe belong to the caller. The adapter checks that the whole range is
+initialized and writable, zeroes the 280 operand and slot words, and calls
+the callback with the workspace, the handles and a pointer to the payload.
+It then volatile-wipes all 370 work and slot words and scrubs the retired
+stack.
+
 ## Verification
 
 Module tests exercise all ordered basis products, exact maximum sums,
@@ -160,4 +170,7 @@ offsets 130, 140, 150 and 160. The callback receives the original three codecs
 and workspace as in `with-secret-field!`. The adapter zeroes the 80 operand
 words before calling it, then volatile-wipes all 170 work words and scrubs the
 retired stack. Only the handles have public stack storage. Their digits remain
-in the borrowed secret owner.
+in the borrowed secret owner. The Ed25519 signer uses `with-secret-field-wide!` in the same way. Its
+adapter shape is pinned in `tests/codegen/asm-shape.d/ed25519-sign.cases`,
+and `tests/public-tools/ed25519-flow.sh` bounds its callback frames, and the
+signer's other retired trees, against the scrubber.

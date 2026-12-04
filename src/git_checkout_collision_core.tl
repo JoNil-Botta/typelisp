@@ -165,6 +165,7 @@
       [(Exceeds class) (Err (git-collision-error class))]
       [(Fits)
         (let
+          ;; Unchecked only for the raw atomic ID counter; no caller code runs.
           [counter : (MutPtr i64)
             (unsafe
               (ptr-addr-of git-collision-ids.last))]

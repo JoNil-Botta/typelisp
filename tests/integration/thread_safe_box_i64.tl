@@ -2,7 +2,7 @@
 (import stdlib.thread)
 
 (define (thread-safe-box-i64-join-code
-  [worker : ThreadBoxI64]
+  [worker : thread.ThreadBoxI64]
   [expected : i64]
   [failure : i64]) : i64
   (match (thread.join-box-i64 worker)

@@ -1110,6 +1110,8 @@
 (define (compiler-typecheck-fixture-nominal-id
   [program : (& program ast.AstProgram)]
   [name : String]) : i64
+  ;; The first nominal named NAME, as its declaring module keys it: bare only
+  ;; for a root declaration, like the types the checker resolves (#10634).
   (let
     [program : ast.AstProgram
       (owned_view.compiler-owned-reference-shared-view program)]
@@ -1119,29 +1121,30 @@
           [decls : ast.AstDeclList
             (ast.ast-decl-list-box-shared-view decls-box)]
           [index : i64 0]
+          [module-id : i64 (csym.compiler-symbol-root-module-id)]
           [name-id : i64 -1]
           (while (and (< name-id 0) (< index decls.len))
             (let
               [decl : ast.AstDecl
                 (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))]
-              (match decl
-                [(DefStruct decl-meta candidate _ _ _)
-                  (if (string.eq (tc_core.tc-env-key-name-text candidate) name)
-                    (set! name-id candidate)
-                    unit)]
-                [(DefStructLifetimes decl-meta candidate _ _ _ _)
-                  (if (string.eq (tc_core.tc-env-key-name-text candidate) name)
-                    (set! name-id candidate)
-                    unit)]
-                [(DefEnum decl-meta candidate _ _)
-                  (if (string.eq (tc_core.tc-env-key-name-text candidate) name)
-                    (set! name-id candidate)
-                    unit)]
-                [(DefEnumLifetimes decl-meta candidate _ _ _)
-                  (if (string.eq (tc_core.tc-env-key-name-text candidate) name)
-                    (set! name-id candidate)
-                    unit)]
-                [_ unit])
+              [candidate : i64
+                (match decl
+                  [(Module next-module)
+                    (set! module-id next-module)
+                    -1]
+                  [(or (DefStruct _ candidate _ _ _)
+                       (DefStructLifetimes _ candidate _ _ _ _)
+                       (DefEnum _ candidate _ _)
+                       (DefEnumLifetimes _ candidate _ _ _))
+                    candidate]
+                  [_ -1])]
+              (when
+                (and
+                  (>= candidate 0)
+                  (string.eq (tc_core.tc-env-key-name-text candidate) name))
+                (set!
+                  name-id
+                  (tc_core.tc-module-name-id-by-id module-id candidate)))
               (+= index 1)))
           name-id)])))
 

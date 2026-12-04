@@ -155,7 +155,7 @@
       (lint_core_tests.lint-rule-default-level
         (lint_core.lint-rule-redundant-begin-id))]
     (lint-policy-test-expect
-      (= (lint_core.lint-rule-list-count rules) 32)
+      (= (lint_core.lint-rule-list-count rules) 34)
       "lint policy: registry count should remain deterministic")
     (for [index (iterator.range 0 (lint_core.lint-rule-list-count rules))]
       (let
@@ -189,10 +189,41 @@
         (lint_core.lint-rule-manual-result-propagation-id))
       "lint policy: manual-result-propagation registry slot should be stable")
     (lint-policy-test-expect
-      (string.eq
-        (lint_core.lint-rule-list-ref rules 31).rule-id
-        (lint_core.lint-rule-covered-match-arm-id))
-      "lint policy: last registry decision should be stable")
+      (and
+        (string.eq
+          (lint_core.lint-rule-list-ref rules 31).rule-id
+          (lint_core.lint-rule-noncanonical-boolean-expression-id))
+        (string.eq
+          (lint_core.lint-rule-list-ref rules 32).rule-id
+          (lint_core.lint-rule-identical-if-branches-id))
+        (string.eq
+          (lint_core.lint-rule-list-ref rules 33).rule-id
+          (lint_core.lint-rule-covered-match-arm-id))
+        (lint_core.lint-rule-in-built-in-group?
+          (& (lint_core.lint-rule-list-ref rules 31))
+          "style")
+        (lint_core.lint-rule-in-built-in-group?
+          (& (lint_core.lint-rule-list-ref rules 32))
+          "correctness")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "noncanonical-boolean-expression"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "identical-if-branches"
+          (Allow)
+          (Builtin)
+          "registry")
+        (lint-policy-test-decision-is?
+          (& resolution)
+          "covered-match-arm"
+          (Allow)
+          (Builtin)
+          "registry"))
+      "lint policy: staged boolean/if and covered-match-arm rules are last and default to allow")
     (lint-policy-test-expect
       (and
         (lint_core.lint-rule-in-built-in-group?
@@ -216,13 +247,13 @@
       "lint policy: existing default lint should remain warn")
     (lint-policy-test-expect
       (and
-        (= resolution.stats.registry-rules 32)
+        (= resolution.stats.registry-rules 34)
         (= resolution.stats.group-definitions 0)
         (= resolution.stats.group-members 0)
         (= resolution.stats.assignments 0)
         (= resolution.stats.expanded-rule-updates 0)
         (= resolution.stats.trace-entries 0)
-        (= (lint-policy-decisions-count resolution.decisions) 32)
+        (= (lint-policy-decisions-count resolution.decisions) 34)
         (= (lint-policy-resolution-diagnostics-count resolution) 0)
         (= (lint-policy-resolution-trace-count resolution) 0))
       "lint policy: disabled policy work must be one fixed registry pass")))
@@ -588,7 +619,9 @@
         false
         false
         false
-        true)]
+        true
+        false
+        false)]
     [dotted-only : policy.LintPolicyResolution
       (policy.lint-policy-legacy-resolution
         false
@@ -597,7 +630,20 @@
         false
         false
         true
+        false
+        false
         false)]
+    [boolean-if : policy.LintPolicyResolution
+      (policy.lint-policy-legacy-resolution
+        false
+        false
+        false
+        false
+        false
+        false
+        false
+        true
+        true)]
     (lint-policy-test-expect
       (lint-policy-test-decision-is?
         floor-resolution
@@ -642,7 +688,29 @@
       (and
         (= dotted-only.stats.assignments 0)
         (= dotted-only.stats.trace-entries 0))
-      "lint policy: removed dotted-field flag must remain a compatibility no-op")))
+      "lint policy: removed dotted-field flag must remain a compatibility no-op")
+    (lint-policy-test-expect
+      (and
+        (= boolean-if.stats.assignments 2)
+        (lint-policy-test-decision-is?
+          boolean-if
+          "noncanonical-boolean-expression"
+          (Warn)
+          (Cli)
+          "legacy-cli")
+        (lint-policy-test-decision-is?
+          boolean-if
+          "identical-if-branches"
+          (Warn)
+          (Cli)
+          "legacy-cli")
+        (not
+          (policy.lint-policy-rule-enabled? (& legacy) "identical-if-branches"))
+        (not
+          (policy.lint-policy-rule-enabled?
+            (& legacy)
+            "noncanonical-boolean-expression")))
+      "lint policy: staged boolean/if flags must enable only their own rules")))
 
 (define (lint-policy-test-resolved-finding) : unit
   (let

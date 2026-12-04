@@ -35,6 +35,7 @@
 (import (vector.vector ast.AstSourceSpan core) as lint_spans)
 (import cli_option_core as cli_option)
 (import lint_core)
+(import compiler_ctfe as ctfe)
 (import lint_manual_result)
 (import lint_match_coverage)
 (import lint_config_core as lint_config)
@@ -90,6 +91,8 @@
       false
       false
       false
+      false
+      false
       false)))
 
 ;: Translate the staged lint switches into the shared typed policy without
@@ -99,7 +102,9 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
-  [name-case : bool]) : lint_policy.LintPolicyResolution
+  [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]) : lint_policy.LintPolicyResolution
   (lint_policy.lint-policy-legacy-resolution
     deprecated-string-concat
     redundant-function-name
@@ -107,7 +112,9 @@
     false
     false
     prefer-dotted-field
-    name-case))
+    name-case
+    noncanonical-boolean-expression
+    identical-if-branches))
 
 (define (selfhost-lint-language-cfgs [invocation : (& SelfhostLintInvocation)]) : sym_i64_env.SymI64Env
   (compiler_load.compiler-pkg-graph-cfgs
@@ -121,7 +128,8 @@
   (str_cat.str-cat
     "--generate-baseline <file> --baseline <file> --baseline-root <dir> --baseline-package <name> --baseline-generated <source> --baseline-ratchet <report|stale> --check --deprecated-string-concat --redundant-function-name
      --redundant-begin --manual-result-propagation --covered-match-arm
-     --prefer-dotted-field --name-case --format <rich|flat> --cfg <name>
+     --prefer-dotted-field --name-case --noncanonical-boolean-expression
+     --identical-if-branches --format <rich|flat> --cfg <name>
      --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
     (cli_option.cli-package-profile-options)))
 
@@ -928,6 +936,12 @@
             (lint_policy.lint-policy-rule-enabled? policy "function-name-case")
             (lint_policy.lint-policy-rule-enabled? policy "local-name-case")
             (lint_policy.lint-policy-rule-enabled? policy "type-name-case"))]
+        [boolean-enabled
+          (lint_policy.lint-policy-rule-enabled?
+            policy
+            "noncanonical-boolean-expression")]
+        [identical-if-enabled
+          (lint_policy.lint-policy-rule-enabled? policy "identical-if-branches")]
         [base : lint_core.LintFindings
           (lint_core.lint-program-with-source-options
             (owned_view.compiler-owned-shared-view source)
@@ -935,13 +949,25 @@
             (lint_core.lint-default-ladder-threshold)
             deprecated-enabled
             name-case-enabled)]
+        [with-if-forms : lint_core.LintFindings
+          (if (or boolean-enabled identical-if-enabled)
+            (lint_core.lint-boolean-if-forms-in-decls
+              (& source)
+              (& decls)
+              (&
+                (lint_core.LintBooleanIfOptions
+                  boolean-enabled
+                  identical-if-enabled
+                  selfhost-lint-if-branches-equal?))
+              base)
+            base)]
         [with-redundant : lint_core.LintFindings
           (if redundant-enabled
             (lint_core.lint-redundant-function-names-in-program
               (owned_view.compiler-owned-shared-view source)
               (ast.ast-program decls)
-              base)
-            base)]
+              with-if-forms)
+            with-if-forms)]
         [with-begin : lint_core.LintFindings
           (if redundant-begin-enabled
             (lint_core.lint-redundant-begin-scan
@@ -953,6 +979,13 @@
             (selfhost-lint-active-findings (& source) cfgs with-begin)
             with-begin)]
         (selfhost-lint-filter-derived-origins policy path source active))]))
+
+;: Structural equality of two `if` branches for `identical-if-branches`:
+;: spans are ignored; names, literals, types and shape must match.
+(define (selfhost-lint-if-branches-equal? [then-id : i64] [else-id : i64]) : bool
+  (ctfe.ctfe-expr-eq
+    (& (ast.ast-node-get then-id))
+    (& (ast.ast-node-get else-id))))
 
 (define (selfhost-lint-findings-append-from
   [src : lint_core.LintFindings]
@@ -1606,7 +1639,15 @@
     cfgs
     track-unsafe?
     track-must-use?
-    (& (selfhost-lint-compatibility-policy false false false false false))
+    (&
+      (selfhost-lint-compatibility-policy
+        false
+        false
+        false
+        false
+        false
+        false
+        false))
     0
     (lint_manual_result.manual-result-scan-disabled)
     (lint_match_coverage.coverage-scan-disabled)))
@@ -1832,7 +1873,9 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
-  [name-case : bool]) : lint_core.LintFindings
+  [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]) : lint_core.LintFindings
   (selfhost-lint-program-and-typed-findings-for-baseline
     path
     source
@@ -1846,7 +1889,9 @@
         redundant-function-name
         redundant-begin
         prefer-dotted-field
-        name-case))
+        name-case
+        noncanonical-boolean-expression
+        identical-if-branches))
     0))
 
 (define (selfhost-lint-program-and-typed-findings-for-baseline
@@ -1961,7 +2006,9 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
-  [name-case : bool]) : lint_core.LintFindings
+  [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]) : lint_core.LintFindings
   ;; LSP/source-mode callers commonly run in a destroyable request arena.
   ;; Never let a prior request's compact cache survive into the next one;
   ;; explicit file/package batches reset once in their outer batch arena.
@@ -1989,7 +2036,9 @@
                     redundant-function-name
                     redundant-begin
                     prefer-dotted-field
-                    name-case)))]
+                    name-case
+                    noncanonical-boolean-expression
+                    identical-if-branches)))]
             (selfhost-lint-findings-append
               ordinary
               (selfhost-lint-source-unused-unsafe-findings
@@ -2014,6 +2063,8 @@
     source
     stdlib-roots
     cfgs
+    false
+    false
     false
     false
     false

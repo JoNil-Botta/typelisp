@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-6791.396	Semantic ELF build IDs and the closed Linux DWARF build/run route. Matched local Cachegrind measured 121861210556 Ir on 91cbfc3c1 and 122694477315 Ir on the simulated #10419 landing 4354f5eb6.

@@ -75,56 +75,42 @@
   [collections : (& collections be_state.CompilerBackendProgramCollections)]) : bool
   collections.uses-avx2-i64-lane-id)
 
-(define (compiler-backend-collect-function-collections
-  [collections : be_state.CompilerBackendProgramCollections]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]) : be_state.CompilerBackendProgramCollections
-  (match (be_facts.compiler-backend-collect-functions-shared
-    (Collections (be_state.compiler-backend-global-shared-view collections))
-    functions)
-    [(Collections out) out]
-    [_ collections]))
-
-(define (compiler-backend-collect-global-collections-from
-  [collections : be_state.CompilerBackendProgramCollections]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
-  [index : i64]) : be_state.CompilerBackendProgramCollections
-  (if (>= index globals.len)
-    collections
-    (match (compiler_ir_types.compiler-ir-global-seq-ref globals index)
+(define (compiler-backend-collect-global-collections!
+  [collections : (&mut be_state.CompilerBackendProgramCollections)]
+  [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]) : unit
+  (for [index (iterator.range 0 globals.len)]
+    (match (compiler_ir_types.compiler-ir-global-seq-borrow globals index)
       [(Global _ _ value _)
-        (compiler-backend-collect-global-collections-from
-          (match value
-            [(Global name)
-              (be_state.compiler-backend-program-collections-add-reference
-                collections
-                name
-                be_state.compiler-backend-reference-address)]
-            [(GlobalAddr name)
-              (be_facts.compiler-backend-collect-global-addr-collections
-                collections
-                name
-                be_state.compiler-backend-reference-address)]
-            [_
-              (be_facts.compiler-backend-collect-value-collections
-                collections
-                value)])
-          globals
-          (+ index 1))])))
-
-(define (compiler-backend-collect-global-collections
-  [collections : be_state.CompilerBackendProgramCollections]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]) : be_state.CompilerBackendProgramCollections
-  (compiler-backend-collect-global-collections-from collections globals 0))
+        (match value
+          [(Global name)
+            (be_state.compiler-backend-program-collections-add-reference!
+              collections
+              name
+              be_state.compiler-backend-reference-address)]
+          [(GlobalAddr name)
+            (be_facts.compiler-backend-collect-global-addr-collections!
+              collections
+              name
+              be_state.compiler-backend-reference-address)]
+          [_
+            (be_facts.compiler-backend-collect-value-collections!
+              collections
+              value)])])))
 
 ;; The one whole-program walk.
 (define (compiler-backend-collect-program-collections
   [globals : compiler_ir_types.CompilerIrGlobalSeq]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]) : be_state.CompilerBackendProgramCollections
-  (compiler-backend-collect-function-collections
-    (compiler-backend-collect-global-collections
-      (be_state.compiler-backend-program-collections-new)
-      globals)
-    functions))
+  (let
+    [collections : be_state.CompilerBackendProgramCollections
+      (be_state.compiler-backend-program-collections-new)]
+    (compiler-backend-collect-global-collections!
+      (&mut collections)
+      (& globals))
+    (be_facts.compiler-backend-collect-functions!
+      (&mut collections)
+      (& functions))
+    collections))
 
 ;; Reverse-byte descending order places every terminated suffix after an
 ;; owner. A suffix of any earlier value is also a suffix of the current owner:
@@ -1655,9 +1641,13 @@
 (define (compiler-backend-runtime-prelude-helper-function?
   [name : String]
   [helper : (& helper str)]) : bool
-  (and
-    (string.eq (be_operand.compiler-backend-symbol-leaf name) helper)
-    (be_operand.compiler-backend-stdlib-runtime-function-name? name)))
+  ;; Compare the leaf in place: equal length, then equal bytes at its start.
+  (let
+    [start : i64 (be_operand.compiler-backend-symbol-leaf-start name)]
+    (and
+      (= (- (string.string-length name) start) (string.string-length helper))
+      (be_operand.compiler-backend-string-prefix-at? name helper start)
+      (be_operand.compiler-backend-stdlib-runtime-function-name? name))))
 
 (define (compiler-backend-function-seq-defines-runtime-prelude-helper?
   [backend-state : be_state.CompilerBackendState]
@@ -1770,53 +1760,36 @@
       index)
     index))
 
+;; The program walk borrows each instruction in place and records call
+;; targets directly in the index's call map.
 (define (compiler-backend-runtime-index-instr
-  [index : be_state.CompilerBackendRuntimeIndex]
-  [instr : compiler_ir_types.CompilerIrInstr]) : be_state.CompilerBackendRuntimeIndex
+  [index : (&mut be_state.CompilerBackendRuntimeIndex)]
+  [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
   (match instr
     [(or (Call _ call-name _ _) (TailCall call-name _ _))
-      (compiler-backend-runtime-index-add-call index call-name)]
-    [(CallCAbiStoreResult payload-box)
-      (let
-        [call-name (deref payload-box).name]
-        (compiler-backend-runtime-index-add-call index call-name))]
-    [(SpmdCall payload-box)
-      (compiler-backend-runtime-index-add-call index (deref payload-box).callee)]
-    [_ index]))
-
-(define (compiler-backend-runtime-index-instr-seq
-  [index : be_state.CompilerBackendRuntimeIndex]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]) : be_state.CompilerBackendRuntimeIndex
-  (let
-    [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
-    [count : i64 instrs.len]
-    [out : be_state.CompilerBackendRuntimeIndex index]
-    (for [i (iterator.range 0 count)]
-      (set!
-        out
-        (compiler-backend-runtime-index-instr
-          out
-          (be_state.compiler-backend-global-array-element-shared-view slots i))))
-    out))
+      (backend_i64_i64_map.insert-ref! (&mut index.calls) call-name 1)]
+    [(CallCAbiStoreResult payload)
+      (backend_i64_i64_map.insert-ref! (&mut index.calls) payload.name 1)]
+    [(SpmdCall payload)
+      (backend_i64_i64_map.insert-ref! (&mut index.calls) payload.callee 1)]
+    [_ unit]))
 
 (define (compiler-backend-runtime-index-blocks
   [index : be_state.CompilerBackendRuntimeIndex]
   [blocks : compiler_ir_types.CompilerIrBlockList]) : be_state.CompilerBackendRuntimeIndex
-  (match blocks
-    [(Array seq) (compiler-backend-runtime-index-block-seq index seq 0)]))
-
-(define (compiler-backend-runtime-index-block-seq
-  [index : be_state.CompilerBackendRuntimeIndex]
-  [blocks : compiler_ir_types.CompilerIrBlockSeq]
-  [seq-index : i64]) : be_state.CompilerBackendRuntimeIndex
-  (if (>= seq-index (compiler_ir_types.compiler-ir-block-seq-count blocks))
-    index
-    (match (compiler_ir_types.compiler-ir-block-seq-ref blocks seq-index)
-      [(Block _ instrs)
-        (compiler-backend-runtime-index-block-seq
-          (compiler-backend-runtime-index-instr-seq index instrs)
-          blocks
-          (+ seq-index 1))])))
+  (let
+    [out : be_state.CompilerBackendRuntimeIndex index]
+    (match (& blocks)
+      [(Array seq)
+        (for [b
+          (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count seq))]
+          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+            [(Block _ instrs)
+              (for [i (iterator.range 0 instrs.len)]
+                (compiler-backend-runtime-index-instr
+                  (&mut out)
+                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)))]))])
+    out))
 
 (define (compiler-backend-runtime-index-functions
   [index : be_state.CompilerBackendRuntimeIndex]

@@ -407,6 +407,52 @@
   [message : Expr]) : Expr
   `(ownership-failure ,kind ,block ,instruction ,place (& ,source) ,message))
 
+;; `ownership-fail` of a resource (`exhausted`) or structural (`malformed`)
+;; failure at a place of the whole body, or at an instruction.
+(defmacro (ownership-exhausted [place : Expr] [source : Expr] [message : Expr]) : Expr
+  `(ownership-failure
+    OwnershipFailureKind.Resource
+    -1
+    -1
+    ,place
+    (& ,source)
+    ,message))
+
+(defmacro (ownership-malformed [place : Expr] [source : Expr] [message : Expr]) : Expr
+  `(ownership-failure
+    OwnershipFailureKind.Structural
+    -1
+    -1
+    ,place
+    (& ,source)
+    ,message))
+
+(defmacro (ownership-step-exhausted
+  [block : Expr]
+  [instruction : Expr]
+  [source : Expr]
+  [message : Expr]) : Expr
+  `(ownership-failure
+    OwnershipFailureKind.Resource
+    ,block
+    ,instruction
+    -1
+    (& ,source)
+    ,message))
+
+(defmacro (ownership-step-malformed
+  [block : Expr]
+  [instruction : Expr]
+  [source : Expr]
+  [message : Expr]) : Expr
+  `(ownership-failure
+    OwnershipFailureKind.Structural
+    ,block
+    ,instruction
+    -1
+    (& ,source)
+    ,message))
+
 (define (ownership-failure
   [kind : OwnershipFailureKind]
   [block : i64]
@@ -709,15 +755,14 @@
   (and
     (ownership-charge! work limit 1)
     (match term
-      [(OwnershipTerminator.Return operands)
-        (ownership-charge! work limit (array-length operands.items))]
-      [(OwnershipTerminator.ReturnOwned operands)
+      [(or (OwnershipTerminator.Return operands)
+           (OwnershipTerminator.ReturnOwned operands))
         (ownership-charge! work limit (array-length operands.items))]
       [(OwnershipTerminator.Unsupported reason)
         (ownership-charge! work limit (string.string-length reason))]
-      [(OwnershipTerminator.Goto _) true]
-      [(OwnershipTerminator.Branch _ _ _) true]
-      [(OwnershipTerminator.Abort) true])))
+      [(or (OwnershipTerminator.Goto _) (OwnershipTerminator.Branch _ _ _)
+           (OwnershipTerminator.Abort))
+        true])))
 
 (define (ownership-terminator-valid?
   [body : (& body OwnershipBody)]
@@ -735,17 +780,8 @@
             (array-ref body.places condition.index).type.index).kind)
           [(OwnershipTypeKind.Boolean) true]
           [_ false]))]
-    [(OwnershipTerminator.Return operands)
-      (let
-        [i : i64 0]
-        [valid? : bool true]
-        (while (and valid? (< i (array-length operands.items)))
-          (set!
-            valid?
-            (ownership-place-id? body (& (array-ref operands.items i))))
-          (set! i (+ i 1)))
-        valid?)]
-    [(OwnershipTerminator.ReturnOwned operands)
+    [(or (OwnershipTerminator.Return operands)
+         (OwnershipTerminator.ReturnOwned operands))
       (let
         [i : i64 0]
         [valid? : bool true]
@@ -849,8 +885,8 @@
 
 (define (ownership-loan-definition [op : (& op OwnershipOperation)]) : i64
   (match op
-    [(OwnershipOperation.Borrow loan) loan.index]
-    [(OwnershipOperation.Reborrow loan) loan.index]
+    [(or (OwnershipOperation.Borrow loan) (OwnershipOperation.Reborrow loan))
+      loan.index]
     [_ -1]))
 
 ;; Called after the place forest is validated. Full definition identities are
@@ -882,10 +918,8 @@
             limits.max-nodes
             (array-length (array-ref body.blocks i).instructions)))
         (return
-          (ownership-fail
-            OwnershipFailureKind.Resource
+          (ownership-step-exhausted
             i
-            -1
             -1
             fallback
             "ownership loan point budget exhausted")))
@@ -917,10 +951,7 @@
         (ownership-charge! (&mut cells) limits.max-state-cells 1)
         (ownership-charge! work limits.max-work cells))
       (return
-        (ownership-fail
-          OwnershipFailureKind.Resource
-          -1
-          -1
+        (ownership-exhausted
           -1
           fallback
           "ownership loan state budget exhausted")))
@@ -931,10 +962,7 @@
         (unless
           (ownership-source-charge! work limits.max-work (& loan.source))
           (return
-            (ownership-fail
-              OwnershipFailureKind.Resource
-              -1
-              -1
+            (ownership-exhausted
               i
               fallback
               "ownership loan validation work exhausted")))
@@ -943,10 +971,7 @@
             (ownership-source-valid? (& loan.source))
             (ownership-place-id? body (& loan.place)))
           (return
-            (ownership-fail
-              OwnershipFailureKind.Structural
-              -1
-              -1
+            (ownership-malformed
               i
               loan.source
               "invalid loan place or provenance")))
@@ -956,10 +981,7 @@
             (unless
               (and (ownership-loan-id? body (& parent)) (< parent.index i))
               (return
-                (ownership-fail
-                  OwnershipFailureKind.Structural
-                  -1
-                  -1
+                (ownership-malformed
                   i
                   loan.source
                   "invalid reborrow parent or place")))
@@ -974,20 +996,14 @@
               (when
                 (< inside 0)
                 (return
-                  (ownership-fail
-                    OwnershipFailureKind.Resource
-                    -1
-                    -1
+                  (ownership-exhausted
                     i
                     loan.source
                     "ownership loan validation work exhausted")))
               (unless
                 (= inside 1)
                 (return
-                  (ownership-fail
-                    OwnershipFailureKind.Structural
-                    -1
-                    -1
+                  (ownership-malformed
                     i
                     loan.source
                     "invalid reborrow parent or place"))))
@@ -998,10 +1014,7 @@
                   (ownership-loan-exclusive?
                     (& (array-ref body.loans parent.index)))))
               (return
-                (ownership-fail
-                  OwnershipFailureKind.Structural
-                  -1
-                  -1
+                (ownership-malformed
                   i
                   loan.source
                   "shared loan cannot grant exclusive authority")))])
@@ -1015,10 +1028,8 @@
           (unless
             (ownership-charge! work limits.max-work 1)
             (return
-              (ownership-fail
-                OwnershipFailureKind.Resource
+              (ownership-step-exhausted
                 b
-                -1
                 -1
                 fallback
                 "ownership loan definition work exhausted")))
@@ -1030,11 +1041,9 @@
               (unless
                 (ownership-charge! work limits.max-work 1)
                 (return
-                  (ownership-fail
-                    OwnershipFailureKind.Resource
+                  (ownership-step-exhausted
                     b
                     j
-                    -1
                     instr.source
                     "ownership loan definition work exhausted")))
               (let
@@ -1062,11 +1071,9 @@
                 (when
                   (= loan-def-status 2)
                   (return
-                    (ownership-fail
-                      OwnershipFailureKind.Structural
+                    (ownership-step-malformed
                       b
                       j
-                      -1
                       instr.source
                       "invalid loan definition identity")))
                 (when
@@ -1089,10 +1096,7 @@
         (unless
           (ownership-charge! work limits.max-work 1)
           (return
-            (ownership-fail
-              OwnershipFailureKind.Resource
-              -1
-              -1
+            (ownership-exhausted
               i
               fallback
               "ownership loan definition work exhausted")))
@@ -1145,13 +1149,7 @@
               blocks
               1))))
       (return
-        (ownership-fail
-          OwnershipFailureKind.Resource
-          -1
-          -1
-          -1
-          fallback
-          "ownership graph exceeds limits")))
+        (ownership-exhausted -1 fallback "ownership graph exceeds limits")))
     (when
       (not
         (and
@@ -1166,13 +1164,7 @@
             places
             3)))
       (return
-        (ownership-fail
-          OwnershipFailureKind.Resource
-          -1
-          -1
-          -1
-          fallback
-          "ownership place index exceeds limits")))
+        (ownership-exhausted -1 fallback "ownership place index exceeds limits")))
     (when
       (not
         (and
@@ -1185,10 +1177,7 @@
             limits.max-work
             (* blocks (ownership-state-words places)))))
       (return
-        (ownership-fail
-          OwnershipFailureKind.Resource
-          -1
-          -1
+        (ownership-exhausted
           -1
           fallback
           "ownership graph initialization work exhausted")))
@@ -1199,73 +1188,46 @@
         (= body.id.revision (cast 0 : u64))
         (not (ownership-block-id? body (& body.entry))))
       (return
-        (ownership-fail
-          OwnershipFailureKind.Structural
-          -1
-          -1
-          -1
-          fallback
-          "invalid body or entry identity")))
+        (ownership-malformed -1 fallback "invalid body or entry identity")))
     ;; Field types precede their product type, making recursion finite without
     ;; relying on the machine stack or trusting an AST pool's numeric ids.
     (while (< i types)
-      (begin
-        (match (& (array-ref body.types i).kind)
-          [(OwnershipTypeKind.Product fields)
-            (let
-              [j : i64 0]
-              (when
-                (> (array-length fields.items) limits.max-nodes)
-                (return
-                  (ownership-fail
-                    OwnershipFailureKind.Resource
-                    -1
-                    -1
-                    -1
-                    fallback
-                    "too many type fields")))
-              (while (< j (array-length fields.items))
-                (let
-                  [field : OwnershipTypeId (array-ref fields.items j)]
-                  (when
-                    (not (ownership-charge! (&mut work) limits.max-work 1))
-                    (return
-                      (ownership-fail
-                        OwnershipFailureKind.Resource
-                        -1
-                        -1
-                        -1
-                        fallback
-                        "ownership validation work exhausted")))
-                  (when
-                    (or
-                      (not (ownership-type-id? body (& field)))
-                      (>= field.index i)
-                      (and
-                        (array-ref body.types i).copy?
-                        (not (array-ref body.types field.index).copy?)))
-                    (return
-                      (ownership-fail
-                        OwnershipFailureKind.Structural
-                        -1
-                        -1
-                        -1
-                        fallback
-                        "invalid product type or Copy classification")))
-                  (set! j (+ j 1)))))]
-          [(OwnershipTypeKind.Scalar) unit]
-          [(OwnershipTypeKind.Boolean)
+      (match (& (array-ref body.types i).kind)
+        [(OwnershipTypeKind.Product fields)
+          (let
+            [j : i64 0]
             (when
-              (not (array-ref body.types i).copy?)
-              (return
-                (ownership-fail
-                  OwnershipFailureKind.Structural
-                  -1
-                  -1
-                  -1
-                  fallback
-                  "boolean must be Copy")))])
-        (set! i (+ i 1))))
+              (> (array-length fields.items) limits.max-nodes)
+              (return (ownership-exhausted -1 fallback "too many type fields")))
+            (while (< j (array-length fields.items))
+              (let
+                [field : OwnershipTypeId (array-ref fields.items j)]
+                (when
+                  (not (ownership-charge! (&mut work) limits.max-work 1))
+                  (return
+                    (ownership-exhausted
+                      -1
+                      fallback
+                      "ownership validation work exhausted")))
+                (when
+                  (or
+                    (not (ownership-type-id? body (& field)))
+                    (>= field.index i)
+                    (and
+                      (array-ref body.types i).copy?
+                      (not (array-ref body.types field.index).copy?)))
+                  (return
+                    (ownership-malformed
+                      -1
+                      fallback
+                      "invalid product type or Copy classification")))
+                (set! j (+ j 1)))))]
+        [(OwnershipTypeKind.Scalar) unit]
+        [(OwnershipTypeKind.Boolean)
+          (when
+            (not (array-ref body.types i).copy?)
+            (return (ownership-malformed -1 fallback "boolean must be Copy")))])
+      (set! i (+ i 1)))
     (set! i 0)
     (while (< i locals)
       (when
@@ -1275,10 +1237,7 @@
             limits.max-work
             (& (array-ref body.locals i).source)))
         (return
-          (ownership-fail
-            OwnershipFailureKind.Resource
-            -1
-            -1
+          (ownership-exhausted
             -1
             fallback
             "ownership provenance work exhausted")))
@@ -1287,13 +1246,7 @@
           (not (ownership-type-id? body (& (array-ref body.locals i).type)))
           (not (ownership-source-valid? (& (array-ref body.locals i).source))))
         (return
-          (ownership-fail
-            OwnershipFailureKind.Structural
-            -1
-            -1
-            -1
-            fallback
-            "invalid local type or source")))
+          (ownership-malformed -1 fallback "invalid local type or source")))
       (set! i (+ i 1)))
     (let
       [roots : (__tl_dyn-array i64) (__tl_make-array i64 locals)]
@@ -1309,10 +1262,7 @@
                 limits.max-work
                 (& place.source)))
             (return
-              (ownership-fail
-                OwnershipFailureKind.Resource
-                -1
-                -1
+              (ownership-exhausted
                 i
                 fallback
                 "ownership provenance work exhausted")))
@@ -1323,10 +1273,7 @@
               (not (ownership-type-id? body (& place.type)))
               (not (ownership-source-valid? (& place.source))))
             (return
-              (ownership-fail
-                OwnershipFailureKind.Structural
-                -1
-                -1
+              (ownership-malformed
                 i
                 fallback
                 "invalid place identity, type, or source")))
@@ -1338,10 +1285,7 @@
                     place.type.index
                     (array-ref body.locals place.local.index).type.index))
                 (return
-                  (ownership-fail
-                    OwnershipFailureKind.Structural
-                    -1
-                    -1
+                  (ownership-malformed
                     i
                     place.source
                     "root type differs from local type")))
@@ -1359,10 +1303,7 @@
                       place.local.index
                       (array-ref body.places parent.index).local.index)))
                 (return
-                  (ownership-fail
-                    OwnershipFailureKind.Structural
-                    -1
-                    -1
+                  (ownership-malformed
                     i
                     place.source
                     "invalid projection parent")))
@@ -1380,19 +1321,13 @@
                           place.type.index
                           (array-ref fields.items ordinal).index)))
                     (return
-                      (ownership-fail
-                        OwnershipFailureKind.Structural
-                        -1
-                        -1
+                      (ownership-malformed
                         i
                         place.source
                         "invalid field ordinal or type")))]
                 [_
                   (return
-                    (ownership-fail
-                      OwnershipFailureKind.Structural
-                      -1
-                      -1
+                    (ownership-malformed
                       i
                       place.source
                       "field projection of non-product"))])])
@@ -1516,33 +1451,23 @@
               limits.max-work
               (& block.source)))
           (return
-            (ownership-fail
-              OwnershipFailureKind.Resource
+            (ownership-step-exhausted
               i
-              -1
               -1
               fallback
               "ownership provenance work exhausted")))
         (when
           (> (array-length block.instructions) limits.max-nodes)
           (return
-            (ownership-fail
-              OwnershipFailureKind.Resource
+            (ownership-step-exhausted
               i
-              -1
               -1
               block.source
               "too many block instructions")))
         (when
           (not (ownership-source-valid? (& block.source)))
           (return
-            (ownership-fail
-              OwnershipFailureKind.Structural
-              i
-              -1
-              -1
-              block.source
-              "invalid block source")))
+            (ownership-step-malformed i -1 block.source "invalid block source")))
         (while (< j (array-length block.instructions))
           (let
             [instr : (& body OwnershipInstruction)
@@ -1554,11 +1479,9 @@
             (when
               (> units (- limits.max-work work))
               (return
-                (ownership-fail
-                  OwnershipFailureKind.Resource
+                (ownership-step-exhausted
                   i
                   j
-                  -1
                   fallback
                   "ownership provenance work exhausted")))
             (set! work (+ work units))
@@ -1574,11 +1497,9 @@
                 (cond
                   [(= op-status 1)
                     (return
-                      (ownership-fail
-                        OwnershipFailureKind.Resource
+                      (ownership-step-exhausted
                         i
                         j
-                        -1
                         instr.source
                         "ownership validation work exhausted"))]
                   [(= op-status 2)
@@ -1595,11 +1516,9 @@
                       [_ unit])]
                   [else
                     (return
-                      (ownership-fail
-                        OwnershipFailureKind.Structural
+                      (ownership-step-malformed
                         i
                         j
-                        -1
                         instr.source
                         "invalid operation operands"))])))
             (when
@@ -1608,11 +1527,9 @@
                 (<= instr.source.line 0)
                 (<= instr.source.column 0))
               (return
-                (ownership-fail
-                  OwnershipFailureKind.Structural
+                (ownership-step-malformed
                   i
                   j
-                  -1
                   instr.source
                   "invalid operation operands")))
             (set! j (+ j 1))))
@@ -1623,11 +1540,9 @@
               limits.max-work
               (& block.terminator)))
           (return
-            (ownership-fail
-              OwnershipFailureKind.Resource
+            (ownership-step-exhausted
               i
               j
-              -1
               block.source
               "ownership terminator work exhausted")))
         (match (& block.terminator)
@@ -1644,22 +1559,18 @@
             (when
               (> (array-length operands.items) limits.max-nodes)
               (return
-                (ownership-fail
-                  OwnershipFailureKind.Resource
+                (ownership-step-exhausted
                   i
                   j
-                  -1
                   block.source
                   "too many return operands")))]
           [_ unit])
         (when
           (not (ownership-terminator-valid? body (& block.terminator)))
           (return
-            (ownership-fail
-              OwnershipFailureKind.Structural
+            (ownership-step-malformed
               i
               j
-              -1
               block.source
               "invalid terminator operands")))
         (set! i (+ i 1))))
@@ -1715,9 +1626,8 @@
       (set! i (+ i 1)))
     (set! i 0)
     (while (< i places)
-      (begin
-        (ownership-state-put! (&mut row) 0 i value)
-        (set! i (+ i 1))))
+      (ownership-state-put! (&mut row) 0 i value)
+      (set! i (+ i 1)))
     row))
 
 (define (ownership-state-readable? [state : i64]) : bool
@@ -1849,10 +1759,11 @@
 
 (define (ownership-loan-used [op : (& op OwnershipOperation)]) : i64
   (match op
-    [(OwnershipOperation.UseLoan loan) loan.index]
-    [(OwnershipOperation.MayUseLoan loan _) loan.index]
-    [(OwnershipOperation.EndLoan loan) loan.index]
-    [(OwnershipOperation.AccessThrough loan _ _) loan.index]
+    [(or (OwnershipOperation.UseLoan loan)
+         (OwnershipOperation.MayUseLoan loan _)
+         (OwnershipOperation.EndLoan loan)
+         (OwnershipOperation.AccessThrough loan _ _))
+      loan.index]
     [_ -1]))
 
 (define (ownership-live-use!
@@ -1913,10 +1824,9 @@
       (if (= edge 0)
         yes.index
         no.index)]
-    [(OwnershipTerminator.Return _) -1]
-    [(OwnershipTerminator.ReturnOwned _) -1]
-    [(OwnershipTerminator.Abort) -1]
-    [(OwnershipTerminator.Unsupported _) -1]))
+    [(or (OwnershipTerminator.Return _) (OwnershipTerminator.ReturnOwned _)
+         (OwnershipTerminator.Abort) (OwnershipTerminator.Unsupported _))
+      -1]))
 
 ;; Whether place `index` is a root place: a local's whole storage.
 (define (ownership-root-place? [body : (& body OwnershipBody)] [index : i64]) : bool
@@ -1942,11 +1852,7 @@
   [body : (& body OwnershipBody)]
   [op : (& op OwnershipOperation)]) : i64
   (match op
-    [(OwnershipOperation.Copy _ dest)
-      (if (ownership-root-place? body dest.index)
-        dest.index
-        -1)]
-    [(OwnershipOperation.Move _ dest)
+    [(or (OwnershipOperation.Copy _ dest) (OwnershipOperation.Move _ dest))
       (if (ownership-root-place? body dest.index)
         dest.index
         -1)]
@@ -1955,8 +1861,8 @@
 ;; The source place of a Copy or Move, or -1.
 (define (ownership-transfer-source [op : (& op OwnershipOperation)]) : i64
   (match op
-    [(OwnershipOperation.Copy source _) source.index]
-    [(OwnershipOperation.Move source _) source.index]
+    [(or (OwnershipOperation.Copy source _) (OwnershipOperation.Move source _))
+      source.index]
     [_ -1]))
 
 ;; Whether each block lies on a cycle of the control-flow graph, by Tarjan's
@@ -2066,10 +1972,11 @@
 ;; or a referent written through a reference. -1 for any other operation.
 (define (ownership-written-place [op : (& op OwnershipOperation)]) : i64
   (match op
-    [(OwnershipOperation.Copy _ dest) dest.index]
-    [(OwnershipOperation.Move _ dest) dest.index]
-    [(OwnershipOperation.Assign place) place.index]
-    [(OwnershipOperation.Initialize place) place.index]
+    [(or (OwnershipOperation.Copy _ dest) (OwnershipOperation.Move _ dest))
+      dest.index]
+    [(or (OwnershipOperation.Assign place)
+         (OwnershipOperation.Initialize place))
+      place.index]
     [(OwnershipOperation.AccessThrough _ place access)
       (match access
         [(OwnershipAccess.Write) place.index]
@@ -3068,16 +2975,6 @@
     (ownership-loan-expire-row! (&mut planes) liveness point)
     (ownership-loan-codes! (& planes) state)))
 
-(define (ownership-loan-ancestor?
-  [body : (& body OwnershipBody)]
-  [ancestor : i64]
-  [loan : i64]) : bool
-  (let
-    [cursor : i64 loan]
-    (while (> cursor ancestor)
-      (set! cursor (ownership-loan-parent (& (array-ref body.loans cursor)))))
-    (and (>= ancestor 0) (= cursor ancestor))))
-
 ;; Charged relations return -1 on exhaustion, never a guessed false answer.
 (define (ownership-descendant-charged
   [body : (& body OwnershipBody)]
@@ -3418,28 +3315,16 @@
           (& instr.source)
           work
           limit)]
-      [(OwnershipOperation.RequireEmpty _) OwnershipResult.Ok]
-      [(OwnershipOperation.BindFresh _) OwnershipResult.Ok]
-      [(OwnershipOperation.BeginConstruction _) OwnershipResult.Ok]
-      [(OwnershipOperation.BindComplete _) OwnershipResult.Ok]
-      [(OwnershipOperation.CleanupPlace _ _) OwnershipResult.Ok]
-      [(OwnershipOperation.CleanupFailure _) OwnershipResult.Ok]
-      [(OwnershipOperation.BindMove _ _) OwnershipResult.Ok]
-      [(OwnershipOperation.Leave _) OwnershipResult.Ok]
-      [(OwnershipOperation.Cleanup _ _) OwnershipResult.Ok]
-      [(OwnershipOperation.Initialize place)
-        (ownership-loan-access
-          body
-          state
-          place.index
-          -1
-          true
-          block
-          index
-          (& instr.source)
-          work
-          limit)]
-      [(OwnershipOperation.Invalidate place)
+      [(or (OwnershipOperation.RequireEmpty _) (OwnershipOperation.BindFresh _)
+           (OwnershipOperation.BeginConstruction _)
+           (OwnershipOperation.BindComplete _)
+           (OwnershipOperation.CleanupPlace _ _)
+           (OwnershipOperation.CleanupFailure _)
+           (OwnershipOperation.BindMove _ _) (OwnershipOperation.Leave _)
+           (OwnershipOperation.Cleanup _ _))
+        OwnershipResult.Ok]
+      [(or (OwnershipOperation.Initialize place)
+           (OwnershipOperation.Invalidate place))
         (ownership-loan-access
           body
           state
@@ -3559,11 +3444,10 @@
               (& instr.source)
               work
               limit)))]
-      [(OwnershipOperation.UseLoan _) OwnershipResult.Ok]
-      [(OwnershipOperation.MayUseLoan _ _) OwnershipResult.Ok]
-      [(OwnershipOperation.Borrow _) OwnershipResult.Ok]
-      [(OwnershipOperation.Reborrow _) OwnershipResult.Ok]
-      [(OwnershipOperation.Unsupported _) OwnershipResult.Ok])))
+      [(or (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
+           (OwnershipOperation.Borrow _) (OwnershipOperation.Reborrow _)
+           (OwnershipOperation.Unsupported _))
+        OwnershipResult.Ok])))
 
 ;; This is the single loan effect implementation used by admission and
 ;; diagnostic fixed-point inspection. The result remains an error even though
@@ -3678,22 +3562,21 @@
     ;; Stackless subtree traversal. Every descent and ascent is bounded by
     ;; the validated tree and charged before touching the corresponding row.
     (while (>= cursor 0)
-      (begin
-        (unless (ownership-charge! work limit 1) (return false))
-        (ownership-state-put! state 0 cursor value)
-        (if (>= (array-ref places.first-child cursor) 0)
-          (set! cursor (array-ref places.first-child cursor))
-          (begin
-            (while (and
-              (!= cursor place)
-              (< (array-ref places.next-sibling cursor) 0))
-              (unless (ownership-charge! work limit 1) (return false))
-              (set! cursor (array-ref places.parent cursor)))
-            (set!
-              cursor
-              (if (= cursor place)
-                -1
-                (array-ref places.next-sibling cursor)))))))
+      (unless (ownership-charge! work limit 1) (return false))
+      (ownership-state-put! state 0 cursor value)
+      (if (>= (array-ref places.first-child cursor) 0)
+        (set! cursor (array-ref places.first-child cursor))
+        (begin
+          (while (and
+            (!= cursor place)
+            (< (array-ref places.next-sibling cursor) 0))
+            (unless (ownership-charge! work limit 1) (return false))
+            (set! cursor (array-ref places.parent cursor)))
+          (set!
+            cursor
+            (if (= cursor place)
+              -1
+              (array-ref places.next-sibling cursor))))))
     (while (>= parent 0)
       (let
         [child : i64 (array-ref places.first-child parent)]
@@ -3794,12 +3677,11 @@
     [empty : bool false]
     [maybe : bool false]
     (while (< index count)
-      (begin
-        (match (& (array-ref body.places index).projection)
-          [(OwnershipProjection.Field parent _)
-            (set! (array-ref parent? parent.index) true)]
-          [_ unit])
-        (set! index (+ index 1))))
+      (match (& (array-ref body.places index).projection)
+        [(OwnershipProjection.Field parent _)
+          (set! (array-ref parent? parent.index) true)]
+        [_ unit])
+      (set! index (+ index 1)))
     (set! index 0)
     (while (< index count)
       (when
@@ -3875,18 +3757,9 @@
         (& instr.source))]
     [(OwnershipOperation.Consume place)
       (ownership-read state (& place) block index (& instr.source))]
-    [(OwnershipOperation.Copy source _)
+    [(or (OwnershipOperation.Copy source _) (OwnershipOperation.Move source _))
       (ownership-read state (& source) block index (& instr.source))]
-    [(OwnershipOperation.Move source _)
-      (ownership-read state (& source) block index (& instr.source))]
-    [(OwnershipOperation.Borrow loan)
-      (ownership-read
-        state
-        (& (array-ref body.loans loan.index).place)
-        block
-        index
-        (& instr.source))]
-    [(OwnershipOperation.Reborrow loan)
+    [(or (OwnershipOperation.Borrow loan) (OwnershipOperation.Reborrow loan))
       (ownership-read
         state
         (& (array-ref body.loans loan.index).place)
@@ -3898,13 +3771,10 @@
         [(OwnershipAccess.Read)
           (ownership-read state (& place) block index (& instr.source))]
         [(OwnershipAccess.Write) OwnershipResult.Ok])]
-    [(OwnershipOperation.BindFresh _)
-      (ownership-unelaborated block index (& instr.source))]
-    [(OwnershipOperation.BeginConstruction _)
-      (ownership-unelaborated block index (& instr.source))]
-    [(OwnershipOperation.BindComplete _)
-      (ownership-unelaborated block index (& instr.source))]
-    [(OwnershipOperation.CleanupPlace _ _)
+    [(or (OwnershipOperation.BindFresh _)
+         (OwnershipOperation.BeginConstruction _)
+         (OwnershipOperation.BindComplete _)
+         (OwnershipOperation.CleanupPlace _ _))
       (ownership-unelaborated block index (& instr.source))]
     [(OwnershipOperation.CleanupFailure _)
       (ownership-fail
@@ -3914,17 +3784,13 @@
         -1
         instr.source
         "invalid cleanup scope or resource transfer")]
-    [(OwnershipOperation.BindMove _ _)
+    [(or (OwnershipOperation.BindMove _ _) (OwnershipOperation.Leave _)
+         (OwnershipOperation.Cleanup _ _))
       (ownership-unelaborated block index (& instr.source))]
-    [(OwnershipOperation.Leave _)
-      (ownership-unelaborated block index (& instr.source))]
-    [(OwnershipOperation.Cleanup _ _)
-      (ownership-unelaborated block index (& instr.source))]
-    [(OwnershipOperation.Assign _) OwnershipResult.Ok]
-    [(OwnershipOperation.Invalidate _) OwnershipResult.Ok]
-    [(OwnershipOperation.UseLoan _) OwnershipResult.Ok]
-    [(OwnershipOperation.MayUseLoan _ _) OwnershipResult.Ok]
-    [(OwnershipOperation.EndLoan _) OwnershipResult.Ok]
+    [(or (OwnershipOperation.Assign _) (OwnershipOperation.Invalidate _)
+         (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
+         (OwnershipOperation.EndLoan _))
+      OwnershipResult.Ok]
     [(OwnershipOperation.Unsupported reason)
       (ownership-fail
         OwnershipFailureKind.Unsupported
@@ -3944,18 +3810,8 @@
   [work : (&mut work i64)]
   [limit : i64]) : OwnershipResult
   (match (& instr.operation)
-    [(OwnershipOperation.Initialize place)
-      (ownership-set-result!
-        places
-        state
-        place.index
-        2
-        work
-        limit
-        block
-        index
-        (& instr.source))]
-    [(OwnershipOperation.Assign place)
+    [(or (OwnershipOperation.Initialize place)
+         (OwnershipOperation.Assign place))
       (ownership-set-result!
         places
         state
@@ -4040,22 +3896,17 @@
             block
             index
             (& instr.source))])]
-    [(OwnershipOperation.Read _) OwnershipResult.Ok]
-    [(OwnershipOperation.RequireEmpty _) OwnershipResult.Ok]
-    [(OwnershipOperation.Borrow _) OwnershipResult.Ok]
-    [(OwnershipOperation.Reborrow _) OwnershipResult.Ok]
-    [(OwnershipOperation.UseLoan _) OwnershipResult.Ok]
-    [(OwnershipOperation.MayUseLoan _ _) OwnershipResult.Ok]
-    [(OwnershipOperation.EndLoan _) OwnershipResult.Ok]
-    [(OwnershipOperation.BindFresh _) OwnershipResult.Ok]
-    [(OwnershipOperation.BeginConstruction _) OwnershipResult.Ok]
-    [(OwnershipOperation.BindComplete _) OwnershipResult.Ok]
-    [(OwnershipOperation.CleanupPlace _ _) OwnershipResult.Ok]
-    [(OwnershipOperation.CleanupFailure _) OwnershipResult.Ok]
-    [(OwnershipOperation.BindMove _ _) OwnershipResult.Ok]
-    [(OwnershipOperation.Leave _) OwnershipResult.Ok]
-    [(OwnershipOperation.Cleanup _ _) OwnershipResult.Ok]
-    [(OwnershipOperation.Unsupported _) OwnershipResult.Ok]))
+    [(or (OwnershipOperation.Read _) (OwnershipOperation.RequireEmpty _)
+         (OwnershipOperation.Borrow _) (OwnershipOperation.Reborrow _)
+         (OwnershipOperation.UseLoan _) (OwnershipOperation.MayUseLoan _ _)
+         (OwnershipOperation.EndLoan _) (OwnershipOperation.BindFresh _)
+         (OwnershipOperation.BeginConstruction _)
+         (OwnershipOperation.BindComplete _)
+         (OwnershipOperation.CleanupPlace _ _)
+         (OwnershipOperation.CleanupFailure _) (OwnershipOperation.BindMove _ _)
+         (OwnershipOperation.Leave _) (OwnershipOperation.Cleanup _ _)
+         (OwnershipOperation.Unsupported _))
+      OwnershipResult.Ok]))
 
 (define (ownership-transfer-indexed!
   [body : (& body OwnershipBody)]
@@ -4110,11 +3961,9 @@
         (array-length body.places)
         6)
       (return
-        (ownership-fail
-          OwnershipFailureKind.Resource
+        (ownership-step-exhausted
           block
           index
-          -1
           instr.source
           "ownership place index work exhausted")))
     ;; The caller's state holds one value per place; the transfer works on
@@ -4130,9 +3979,8 @@
         (set! i (+ i 1)))
       (set! i 0)
       (while (and (< i count) (< i (array-length state)))
-        (begin
-          (ownership-state-put! (&mut packed) 0 i (array-ref state i))
-          (set! i (+ i 1))))
+        (ownership-state-put! (&mut packed) 0 i (array-ref state i))
+        (set! i (+ i 1)))
       (let
         [result : OwnershipResult
           (ownership-transfer-indexed!
@@ -4405,9 +4253,9 @@
       ;; conservative continuation, so the final states (and the `RequireEmpty`
       ;; sweep) are complete; only an inspection keeps per-point tables.
       (if (match error.kind
-        [(OwnershipFailureKind.Loan) true]
-        [(OwnershipFailureKind.Uninitialized) true]
-        [(OwnershipFailureKind.Cleanup) true]
+        [(or (OwnershipFailureKind.Loan) (OwnershipFailureKind.Uninitialized)
+             (OwnershipFailureKind.Cleanup))
+          true]
         [_ false])
         (begin
           (when
@@ -4602,15 +4450,14 @@
         [i : i64 0]
         ;; `__tl_make-array` zero-initializes `inputs`, `reached`, and `queued`.
         (while (< i places)
-          (begin
-            (ownership-state-put!
-              (&mut inputs)
-              (* body.entry.index words)
-              i
-              (if (array-ref body.locals (array-ref body.places i).local.index).parameter?
-                2
-                1))
-            (set! i (+ i 1))))
+          (ownership-state-put!
+            (&mut inputs)
+            (* body.entry.index words)
+            i
+            (if (array-ref body.locals (array-ref body.places i).local.index).parameter?
+              2
+              1))
+          (set! i (+ i 1)))
         (set! (array-ref reached body.entry.index) true)
         (set! i 0)
         (while (< i loans)
@@ -4663,10 +4510,8 @@
                             limits.max-work
                             (& block.terminator))))
                       (return
-                        (ownership-fail
-                          OwnershipFailureKind.Resource
+                        (ownership-step-exhausted
                           block-id
-                          -1
                           -1
                           block.source
                           "ownership solver work exhausted")))
@@ -4729,11 +4574,9 @@
                           (unless
                             (ownership-charge! (&mut work) limits.max-work 1)
                             (return
-                              (ownership-fail
-                                OwnershipFailureKind.Resource
+                              (ownership-step-exhausted
                                 block-id
                                 j
-                                -1
                                 instr.source
                                 "ownership solver work exhausted")))
                           (when
@@ -4749,120 +4592,113 @@
                                 (&mut work)
                                 limits.max-work)
                               (return
-                                (ownership-fail
-                                  OwnershipFailureKind.Resource
+                                (ownership-step-exhausted
                                   block-id
                                   j
-                                  -1
                                   block.source
                                   "ownership observation work exhausted"))))
                           (when
                             (> loans 0)
-                            (begin
-                              ;; `ownership-loan-step-charge!`
+                            ;; `ownership-loan-step-charge!`
+                            (unless
+                              (ownership-charge!
+                                (&mut work)
+                                limits.max-work
+                                loans)
+                              (return
+                                (ownership-step-exhausted
+                                  block-id
+                                  j
+                                  instr.source
+                                  "ownership loan solver work exhausted")))
+                            (if one-loan-word?
+                              (let
+                                [active : i64
+                                  (unsafe
+                                    (ptr-read (ptr-offset loan-state-ptr 1)))]
+                                (when
+                                  (!= active 0)
+                                  (let
+                                    [gone : i64
+                                      (bit-and
+                                        active
+                                        (bit-not
+                                          (unsafe
+                                            (ptr-read
+                                              (ptr-offset
+                                                live-ptr
+                                                (+ block-offset j))))))]
+                                    (when
+                                      (!= gone 0)
+                                      (unsafe
+                                        (ptr-write!
+                                          (ptr-offset loan-state-ptr 1)
+                                          (bit-xor active gone))
+                                        (ptr-write!
+                                          (ptr-offset loan-state-ptr 2)
+                                          (bit-or
+                                            (ptr-read
+                                              (ptr-offset loan-state-ptr 2))
+                                            gone)))))))
+                              (ownership-loan-expire-row!
+                                (&mut loan-state)
+                                (& liveness)
+                                (+ block-offset j)))
+                            (when
+                              obs?
                               (unless
-                                (ownership-charge!
+                                (ownership-observe-row!
+                                  observation
+                                  (& loan-state)
+                                  loans
+                                  block-id
+                                  j
+                                  1
                                   (&mut work)
-                                  limits.max-work
-                                  loans)
+                                  limits.max-work)
                                 (return
-                                  (ownership-fail
-                                    OwnershipFailureKind.Resource
+                                  (ownership-step-exhausted
                                     block-id
                                     j
-                                    -1
-                                    instr.source
-                                    "ownership loan solver work exhausted")))
-                              (if one-loan-word?
-                                (let
-                                  [active : i64
-                                    (unsafe
-                                      (ptr-read (ptr-offset loan-state-ptr 1)))]
-                                  (when
-                                    (!= active 0)
-                                    (let
-                                      [gone : i64
-                                        (bit-and
-                                          active
-                                          (bit-not
-                                            (unsafe
-                                              (ptr-read
-                                                (ptr-offset
-                                                  live-ptr
-                                                  (+ block-offset j))))))]
-                                      (when
-                                        (!= gone 0)
-                                        (unsafe
-                                          (ptr-write!
-                                            (ptr-offset loan-state-ptr 1)
-                                            (bit-xor active gone))
-                                          (ptr-write!
-                                            (ptr-offset loan-state-ptr 2)
-                                            (bit-or
-                                              (ptr-read
-                                                (ptr-offset loan-state-ptr 2))
-                                              gone)))))))
-                                (ownership-loan-expire-row!
-                                  (&mut loan-state)
-                                  (& liveness)
-                                  (+ block-offset j)))
-                              (when
-                                obs?
+                                    block.source
+                                    "ownership observation work exhausted"))))
+                            ;; Deferring and recording an Ok result are no-ops,
+                            ;; and so is the transfer of a MayUseLoan.
+                            (unless
+                              may-use?
+                              (let
+                                [loan-res : OwnershipResult
+                                  (ownership-loan-step!
+                                    body
+                                    (&mut loan-state)
+                                    (& liveness)
+                                    (+ block-offset j 1)
+                                    instr
+                                    block-id
+                                    j
+                                    (&mut work)
+                                    limits.max-work)]
                                 (unless
-                                  (ownership-observe-row!
+                                  (ownership-result-ok? (& loan-res))
+                                  (match (ownership-record-result!
+                                    ;; An Invalidate's conflict is deferred before
+                                    ;; it could be recorded (`ownership-defer-loan!`).
+                                    (ownership-defer-loan!
+                                      loan-res
+                                      deferred
+                                      first-failure
+                                      (ownership-invalidate? instr))
                                     observation
-                                    (& loan-state)
-                                    loans
-                                    block-id
-                                    j
-                                    1
+                                    first-failure
                                     (&mut work)
                                     limits.max-work)
-                                  (return
-                                    (ownership-fail
-                                      OwnershipFailureKind.Resource
-                                      block-id
-                                      j
-                                      -1
-                                      block.source
-                                      "ownership observation work exhausted"))))
-                              ;; Deferring and recording an Ok result are no-ops,
-                              ;; and so is the transfer of a MayUseLoan.
-                              (unless
-                                may-use?
-                                (let
-                                  [loan-res : OwnershipResult
-                                    (ownership-loan-step!
-                                      body
-                                      (&mut loan-state)
-                                      (& liveness)
-                                      (+ block-offset j 1)
-                                      instr
-                                      block-id
-                                      j
-                                      (&mut work)
-                                      limits.max-work)]
-                                  (unless
-                                    (ownership-result-ok? (& loan-res))
-                                    (match (ownership-record-result!
-                                      ;; An Invalidate's conflict is deferred before
-                                      ;; it could be recorded (`ownership-defer-loan!`).
-                                      (ownership-defer-loan!
-                                        loan-res
-                                        deferred
-                                        first-failure
-                                        (ownership-invalidate? instr))
-                                      observation
-                                      first-failure
-                                      (&mut work)
-                                      limits.max-work)
-                                      [(OwnershipResult.Err error)
-                                        (return
-                                          (ownership-prefer-deferred
-                                            body
-                                            error
-                                            deferred))]
-                                      [(OwnershipResult.Ok) unit]))))))
+                                    [(OwnershipResult.Err error)
+                                      (return
+                                        (ownership-prefer-deferred
+                                          body
+                                          error
+                                          deferred))]
+                                    [(OwnershipResult.Ok) unit])))))
                           ;; A `RequireEmpty` has no effect; it is checked once the
                           ;; states are final, so its report says what a place
                           ;; holds on every path rather than on the paths joined so
@@ -4908,11 +4744,9 @@
                                 (&mut work)
                                 limits.max-work)
                               (return
-                                (ownership-fail
-                                  OwnershipFailureKind.Resource
+                                (ownership-step-exhausted
                                   block-id
                                   j
-                                  -1
                                   block.source
                                   "ownership observation work exhausted")))))
                         (set! j (+ j 1))))
@@ -4929,11 +4763,9 @@
                           (&mut work)
                           limits.max-work))
                       (return
-                        (ownership-fail
-                          OwnershipFailureKind.Resource
+                        (ownership-step-exhausted
                           block-id
                           j
-                          -1
                           block.source
                           "ownership observation work exhausted")))
                     (when
@@ -4955,11 +4787,9 @@
                           (&mut work)
                           limits.max-work))
                       (return
-                        (ownership-fail
-                          OwnershipFailureKind.Resource
+                        (ownership-step-exhausted
                           block-id
                           j
-                          -1
                           block.source
                           "ownership observation work exhausted")))
                     (match (& block.terminator)
@@ -4976,11 +4806,9 @@
                                 places
                                 loans)))
                           (return
-                            (ownership-fail
-                              OwnershipFailureKind.Resource
+                            (ownership-step-exhausted
                               block-id
                               j
-                              -1
                               block.source
                               "ownership loan terminator work exhausted")))
                         (match (ownership-record-result!
@@ -5038,11 +4866,9 @@
                                       places
                                       loans)))
                                 (return
-                                  (ownership-fail
-                                    OwnershipFailureKind.Resource
+                                  (ownership-step-exhausted
                                     block-id
                                     j
-                                    -1
                                     block.source
                                     "ownership loan terminator work exhausted")))
                               (match (ownership-record-result!
@@ -5113,11 +4939,9 @@
                           (&mut work)
                           limits.max-work))
                       (return
-                        (ownership-fail
-                          OwnershipFailureKind.Resource
+                        (ownership-step-exhausted
                           block-id
                           j
-                          -1
                           block.source
                           "ownership observation work exhausted")))
                     (set! j 0)
@@ -5279,11 +5103,8 @@
       (while (and scanning (not found) (> index 0))
         (set! index (- index 1))
         (match (& (array-ref instructions index).operation)
-          [(OwnershipOperation.MayUseLoan used _)
-            (when
-              (or (= used.index loan) (= used.index other))
-              (set! found true))]
-          [(OwnershipOperation.UseLoan used)
+          [(or (OwnershipOperation.MayUseLoan used _)
+               (OwnershipOperation.UseLoan used))
             (when
               (or (= used.index loan) (= used.index other))
               (set! found true))]
@@ -5341,10 +5162,8 @@
           (unless
             (ownership-charge! work limit count)
             (return
-              (ownership-fail
-                OwnershipFailureKind.Resource
+              (ownership-step-exhausted
                 block-id
-                -1
                 -1
                 block.source
                 "ownership solver work exhausted")))
@@ -5360,11 +5179,9 @@
               (unless
                 (ownership-charge! work limit 1)
                 (return
-                  (ownership-fail
-                    OwnershipFailureKind.Resource
+                  (ownership-step-exhausted
                     block-id
                     j
-                    -1
                     instr.source
                     "ownership solver work exhausted")))
               (match (if (ownership-require-empty? instr)
@@ -5493,10 +5310,7 @@
         (ownership-charge! work limits.max-work (array-length body.types))
         (ownership-charge! work limits.max-work (array-length body.places)))
       (return
-        (ownership-fail
-          OwnershipFailureKind.Resource
-          -1
-          -1
+        (ownership-exhausted
           -1
           fallback
           "ownership cleanup metadata state budget exhausted")))
@@ -5509,10 +5323,7 @@
     (when
       (or (> count limits.max-nodes) (> owners limits.max-nodes))
       (return
-        (ownership-fail
-          OwnershipFailureKind.Resource
-          -1
-          -1
+        (ownership-exhausted
           -1
           fallback
           "ownership cleanup metadata exceeds limits")))
@@ -5523,10 +5334,7 @@
         (unless
           (ownership-source-charge! work limits.max-work (& cleanup.source))
           (return
-            (ownership-fail
-              OwnershipFailureKind.Resource
-              -1
-              -1
+            (ownership-exhausted
               -1
               fallback
               "ownership cleanup validation work exhausted")))
@@ -5535,10 +5343,7 @@
             (ownership-type-id? body (& cleanup.type))
             (ownership-source-valid? (& cleanup.source)))
           (return
-            (ownership-fail
-              OwnershipFailureKind.Structural
-              -1
-              -1
+            (ownership-malformed
               -1
               cleanup.source
               "invalid cleanup type or source")))
@@ -5549,10 +5354,7 @@
               (array-ref body.types cleanup.type.index).copy?
               (>= (array-ref canonical cleanup.type.index) 0))
             (return
-              (ownership-fail
-                OwnershipFailureKind.Structural
-                -1
-                -1
+              (ownership-malformed
                 -1
                 cleanup.source
                 "type-owned cleanup requires one canonical MoveOnly contract")))
@@ -5560,39 +5362,30 @@
         (set! i (+ i 1))))
     (set! i 0)
     (while (< i (array-length body.types))
-      (begin
-        (match (& (array-ref body.types i).kind)
-          [(OwnershipTypeKind.Product fields)
-            (let
-              [j : i64 0]
-              (while (< j (array-length fields.items))
-                (unless
-                  (ownership-charge! work limits.max-work 1)
-                  (return
-                    (ownership-fail
-                      OwnershipFailureKind.Resource
-                      -1
-                      -1
-                      -1
-                      fallback
-                      "ownership aggregate contract work exhausted")))
-                (when
-                  (and
-                    (>=
-                      (array-ref canonical (array-ref fields.items j).index)
-                      0)
-                    (< (array-ref canonical i) 0))
-                  (return
-                    (ownership-fail
-                      OwnershipFailureKind.Structural
-                      -1
-                      -1
-                      -1
-                      fallback
-                      "ordinary aggregate cannot contain a type-owned field")))
-                (set! j (+ j 1))))]
-          [_ unit])
-        (set! i (+ i 1))))
+      (match (& (array-ref body.types i).kind)
+        [(OwnershipTypeKind.Product fields)
+          (let
+            [j : i64 0]
+            (while (< j (array-length fields.items))
+              (unless
+                (ownership-charge! work limits.max-work 1)
+                (return
+                  (ownership-exhausted
+                    -1
+                    fallback
+                    "ownership aggregate contract work exhausted")))
+              (when
+                (and
+                  (>= (array-ref canonical (array-ref fields.items j).index) 0)
+                  (< (array-ref canonical i) 0))
+                (return
+                  (ownership-malformed
+                    -1
+                    fallback
+                    "ordinary aggregate cannot contain a type-owned field")))
+              (set! j (+ j 1))))]
+        [_ unit])
+      (set! i (+ i 1)))
     (set! i 0)
     (while (< i count)
       (let
@@ -5619,10 +5412,7 @@
                   (when
                     (> (array-length fields.items) limits.max-nodes)
                     (return
-                      (ownership-fail
-                        OwnershipFailureKind.Resource
-                        -1
-                        -1
+                      (ownership-exhausted
                         -1
                         cleanup.source
                         "ownership cleanup field budget exhausted")))
@@ -5633,10 +5423,7 @@
                       (unless
                         (ownership-charge! work limits.max-work 1)
                         (return
-                          (ownership-fail
-                            OwnershipFailureKind.Resource
-                            -1
-                            -1
+                          (ownership-exhausted
                             -1
                             cleanup.source
                             "ownership cleanup validation work exhausted")))
@@ -5651,10 +5438,7 @@
                             (array-ref body.cleanups field.cleanup.index).type.index
                             (array-ref types.items field.ordinal).index))
                         (return
-                          (ownership-fail
-                            OwnershipFailureKind.Structural
-                            -1
-                            -1
+                          (ownership-malformed
                             -1
                             cleanup.source
                             "invalid cleanup field contract or declaration order")))
@@ -5667,10 +5451,7 @@
                       (unless
                         (ownership-charge! work limits.max-work 1)
                         (return
-                          (ownership-fail
-                            OwnershipFailureKind.Resource
-                            -1
-                            -1
+                          (ownership-exhausted
                             -1
                             cleanup.source
                             "ownership cleanup completeness work exhausted")))
@@ -5686,10 +5467,7 @@
                         (when
                           (and (>= required 0) (!= actual required))
                           (return
-                            (ownership-fail
-                              OwnershipFailureKind.Structural
-                              -1
-                              -1
+                            (ownership-malformed
                               -1
                               cleanup.source
                               "product omits or substitutes an owned field cleanup")))
@@ -5697,10 +5475,7 @@
                       (set! j (+ j 1)))))]
               [_
                 (return
-                  (ownership-fail
-                    OwnershipFailureKind.Structural
-                    -1
-                    -1
+                  (ownership-malformed
                     -1
                     cleanup.source
                     "product cleanup requires a product type"))])])
@@ -5713,10 +5488,7 @@
         (unless
           (ownership-source-charge! work limits.max-work (& owner.source))
           (return
-            (ownership-fail
-              OwnershipFailureKind.Resource
-              -1
-              -1
+            (ownership-exhausted
               -1
               fallback
               "ownership obligation validation work exhausted")))
@@ -5740,10 +5512,7 @@
                   (ownership-obligation-id? body (& parent))
                   (!= parent.index i))]))
           (return
-            (ownership-fail
-              OwnershipFailureKind.Structural
-              -1
-              -1
+            (ownership-malformed
               i
               owner.source
               "invalid obligation identity, root, or contract")))
@@ -5760,10 +5529,7 @@
                 (array-ref body.places owner.place.index).type.index)
               owner.cleanup.index))
           (return
-            (ownership-fail
-              OwnershipFailureKind.Structural
-              -1
-              -1
+            (ownership-malformed
               owner.place.index
               owner.source
               "obligation substitutes the type's declared cleanup contract")))
@@ -5785,10 +5551,7 @@
         (when
           (> (array-length owner.retained) limits.max-nodes)
           (return
-            (ownership-fail
-              OwnershipFailureKind.Resource
-              -1
-              -1
+            (ownership-exhausted
               i
               owner.source
               "ownership retained operand budget exhausted")))
@@ -5798,10 +5561,7 @@
             (unless
               (ownership-charge! work limits.max-work 1)
               (return
-                (ownership-fail
-                  OwnershipFailureKind.Resource
-                  -1
-                  -1
+                (ownership-exhausted
                   i
                   owner.source
                   "ownership retained operand work exhausted")))
@@ -5824,19 +5584,13 @@
                       (when
                         (< contained 0)
                         (return
-                          (ownership-fail
-                            OwnershipFailureKind.Resource
-                            -1
-                            -1
+                          (ownership-exhausted
                             i
                             owner.source
                             "ownership retained operand ancestry work exhausted")))
                       (= contained 1)))])
               (return
-                (ownership-fail
-                  OwnershipFailureKind.Structural
-                  -1
-                  -1
+                (ownership-malformed
                   i
                   owner.source
                   "invalid retained cleanup operand")))
@@ -5847,10 +5601,7 @@
       (unless
         (ownership-charge! work limits.max-work 1)
         (return
-          (ownership-fail
-            OwnershipFailureKind.Resource
-            -1
-            -1
+          (ownership-exhausted
             i
             fallback
             "ownership root contract work exhausted")))
@@ -5886,10 +5637,7 @@
         (ownership-charge! work limits.max-work owners)
         (<= owners limits.max-state-cells))
       (return
-        (ownership-fail
-          OwnershipFailureKind.Resource
-          -1
-          -1
+        (ownership-exhausted
           -1
           fallback
           "ownership scope parent budget exhausted")))
@@ -5903,10 +5651,7 @@
             (unless
               (ownership-charge! work limits.max-work 1)
               (return
-                (ownership-fail
-                  OwnershipFailureKind.Resource
-                  -1
-                  -1
+                (ownership-exhausted
                   i
                   fallback
                   "ownership scope parent work exhausted")))
@@ -5930,10 +5675,7 @@
             (unless
               (ownership-charge! work limits.max-work 1)
               (return
-                (ownership-fail
-                  OwnershipFailureKind.Resource
-                  -1
-                  -1
+                (ownership-exhausted
                   i
                   fallback
                   "ownership scope parent work exhausted")))
@@ -6099,10 +5841,8 @@
                   [(OwnershipOperation.BeginConstruction id)
                     (set! owner id.index)
                     (set! action 1)]
-                  [(OwnershipOperation.BindFresh id)
-                    (set! owner id.index)
-                    (set! action 2)]
-                  [(OwnershipOperation.BindMove _ id)
+                  [(or (OwnershipOperation.BindFresh id)
+                       (OwnershipOperation.BindMove _ id))
                     (set! owner id.index)
                     (set! action 2)]
                   [(OwnershipOperation.BindComplete id)
@@ -6700,19 +6440,16 @@
                   [child : i64 (array-ref workspace.places.first-child parent)]
                   [found : i64 -1]
                   (while (>= child 0)
-                    (begin
-                      (unless
-                        (ownership-charge! work limits.max-work 1)
-                        (return false))
-                      (match (& (array-ref body.places child).projection)
-                        [(OwnershipProjection.Field _ ordinal)
-                          (when
-                            (= ordinal (array-ref fields.items i).ordinal)
-                            (set! found child))]
-                        [_ unit])
-                      (set!
-                        child
-                        (array-ref workspace.places.next-sibling child))))
+                    (unless
+                      (ownership-charge! work limits.max-work 1)
+                      (return false))
+                    (match (& (array-ref body.places child).projection)
+                      [(OwnershipProjection.Field _ ordinal)
+                        (when
+                          (= ordinal (array-ref fields.items i).ordinal)
+                          (set! found child))]
+                      [_ unit])
+                    (set! child (array-ref workspace.places.next-sibling child)))
                   (unless
                     (and
                       (>= found 0)
@@ -7046,18 +6783,12 @@
         (ownership-cleanup-emit!
           output
           (match (& instr.operation)
-            [(OwnershipOperation.BindFresh _)
-              (OwnershipOperation.CleanupFailure 0)]
-            [(OwnershipOperation.BindMove _ _)
-              (OwnershipOperation.CleanupFailure 0)]
-            [(OwnershipOperation.BeginConstruction _)
-              (OwnershipOperation.CleanupFailure 0)]
-            [(OwnershipOperation.BindComplete _)
-              (OwnershipOperation.CleanupFailure 0)]
-            [(OwnershipOperation.Leave _) (OwnershipOperation.CleanupFailure 0)]
-            [(OwnershipOperation.Cleanup _ _)
-              (OwnershipOperation.CleanupFailure 0)]
-            [(OwnershipOperation.CleanupPlace _ _)
+            [(or (OwnershipOperation.BindFresh _)
+                 (OwnershipOperation.BindMove _ _)
+                 (OwnershipOperation.BeginConstruction _)
+                 (OwnershipOperation.BindComplete _)
+                 (OwnershipOperation.Leave _) (OwnershipOperation.Cleanup _ _)
+                 (OwnershipOperation.CleanupPlace _ _))
               (OwnershipOperation.CleanupFailure 0)]
             [_ (ownership-operation-copy (& instr.operation))])
           (& instr.source)
@@ -7264,9 +6995,10 @@
         (let
           [write : i64
             (match (& instr.operation)
-              [(OwnershipOperation.Initialize place) place.index]
-              [(OwnershipOperation.Assign place) place.index]
-              [(OwnershipOperation.Copy _ place) place.index]
+              [(or (OwnershipOperation.Initialize place)
+                   (OwnershipOperation.Assign place)
+                   (OwnershipOperation.Copy _ place))
+                place.index]
               [(OwnershipOperation.AccessThrough _ place access)
                 (match access
                   [(OwnershipAccess.Write) place.index]
@@ -7533,10 +7265,7 @@
         (ownership-place-id-copy place)
         (ownership-block-id-copy yes)
         (ownership-block-id-copy no))]
-    [(OwnershipTerminator.Return _)
-      (OwnershipTerminator.Return
-        (OwnershipPlaceIds (__tl_make-array OwnershipPlaceId 0)))]
-    [(OwnershipTerminator.ReturnOwned _)
+    [(or (OwnershipTerminator.Return _) (OwnershipTerminator.ReturnOwned _))
       (OwnershipTerminator.Return
         (OwnershipPlaceIds (__tl_make-array OwnershipPlaceId 0)))]
     [(OwnershipTerminator.Abort) OwnershipTerminator.Abort]
@@ -7909,10 +7638,7 @@
   [source : (& source OwnershipSource)]) : OwnershipCleanupChecked
   (OwnershipCleanupChecked
     (OwnershipInspection
-      (ownership-fail
-        OwnershipFailureKind.Resource
-        -1
-        -1
+      (ownership-exhausted
         -1
         source
         "ownership cleanup observation budget exhausted")

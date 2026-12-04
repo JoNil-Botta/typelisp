@@ -1,0 +1,2 @@
+git_pack_state_opaque_reject|check-fail|tests/safety/git_pack_state_opaque_reject.tl|-|cannot access a private field of git_pack_core/GitPackReader with an opaque field outside its module family
+git_pack_store_opaque_reject|check-fail|tests/safety/git_pack_store_opaque_reject.tl|-|cannot access a private field of git_pack_core/GitPackStore with an opaque field outside its module family

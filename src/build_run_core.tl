@@ -2053,13 +2053,23 @@
         (Err "Error: combined archive objects exceed archive resource limits")))
     (Ok member)))
 
+(defenum ResultSourceToolArchiveMembers
+  (Ok cli_svec.Vec)
+  (Err String))
+
+(define (clone-result-source-tool-archive-members
+  [value : (& ResultSourceToolArchiveMembers)]) : ResultSourceToolArchiveMembers
+  (match value
+    [(Ok names) (Ok (cli_svec.clone-vec names))]
+    [(Err message) (Err (string.copy message))]))
+
 (define (source-tool-assemble-module-archive-staged
   [target : be_state.CompilerBackendTarget]
   [asm-dir : (& dir str)]
   [asm-files : (& files (__tl_dyn-array String))]
   [empty-name : String]
   [archive-path : (& path str)])
-  (:cold) : SourceToolCommandStatus
+  (:cold) : ResultSourceToolArchiveMembers
   (let
     [count (array-length asm-files)]
     (when
@@ -2102,7 +2112,14 @@
             (-= symbols-left member.object.exports.symbols.len)
             (-= names-left member.object.exports.name-bytes)
             (set! (array-ref members i) member))))
-      (source-tool-write-owned-archive target members archive-path))))
+      (let
+        [names : cli_svec.Vec (cli_svec.with-capacity (array-length members))]
+        (for [i (iterator.range 0 (array-length members))]
+          (cli_svec.push-ref!
+            (&mut names)
+            (string.copy (& (array-ref members i).name))))
+        (try (source-tool-write-owned-archive target members archive-path))
+        (Ok names)))))
 
 (define (source-tool-assemble-module-archive
   [target : be_state.CompilerBackendTarget]
@@ -2110,7 +2127,7 @@
   [asm-files : (& files (__tl_dyn-array String))]
   [empty-name : String]
   [archive-path : (& path str)])
-  (:cold) : SourceToolCommandStatus
+  (:cold) : ResultSourceToolArchiveMembers
   (with-scratch
     (source-tool-assemble-module-archive-staged
       target

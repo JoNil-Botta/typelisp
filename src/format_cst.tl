@@ -28,10 +28,6 @@
   (slots (__tl_dyn-array FormatCst))
   (len i64))
 
-(defenum FormatCstListStep
-  (Empty)
-  (Item FormatCst FormatCstList))
-
 (defenum FormatParsedCst
   (Parsed FormatCst i64))
 
@@ -94,48 +90,13 @@
     (set! (array-ref v.slots index) value)
     (set! v.len (+ index 1))))
 
-(define (fmt-cst-list-nil)
-  (:cold) : FormatCstList
-  (FormatCstList (__tl_make-array FormatCst 0) 0 0))
-
 (define (fmt-cst-list-from-vec [items : FormatCstVec])
   (:cold) : FormatCstList
   (FormatCstList items.slots 0 items.len))
 
-(define (fmt-cst-vec-push-list!
-  [v : (&mut v FormatCstVec)]
-  [items : FormatCstList])
-  (:cold) : unit
-  (match (fmt-cst-list-step items)
-    [(Empty) unit]
-    [(Item node rest)
-      (format-cst-vec-push! v node)
-      (fmt-cst-vec-push-list! v rest)]))
-
-(define (fmt-cst-list-cons [head : FormatCst] [rest : FormatCstList])
-  (:cold) : FormatCstList
-  (let
-    [out : FormatCstVec (format-cst-vec-new)]
-    (format-cst-vec-push! (&mut out) head)
-    (fmt-cst-vec-push-list! (&mut out) rest)
-    (fmt-cst-list-from-vec out)))
-
-(define (fmt-cst-list-step [items : (& items FormatCstList)])
-  (:cold) : FormatCstListStep
-  (let
-    [items : FormatCstList
-      (owned_view.compiler-owned-reference-shared-view items)]
-    [start : i64 items.start]
-    [count : i64 items.len]
-    (if (<= count 0)
-      (Empty)
-      (Item
-        (owned_view.compiler-owned-array-element-shared-view items.slots start)
-        (FormatCstList items.slots (+ start 1) (- count 1))))))
-
-(define (fmt-cst-list-empty? [items : (& items FormatCstList)])
-  (:cold) : bool
-  (<= items.len 0))
+(define (fmt-cst-list-view [items : (& items FormatCstList)])
+  (:cold) : (& items (Slice FormatCst))
+  (slice-view items.slots items.start items.len))
 
 (define (fmt-unexpected-closing [tag : i64])
   (:cold) : bool
@@ -150,7 +111,7 @@
     (= tag (tokens.fmt-tag-comma-at))))
 
 (define (fmt-parse-seq-into-result
-  [stream : tokens.FormatTokenStream]
+  [stream : (& tokens.FormatTokenStream)]
   [idx : i64]
   [stop-tag : i64]
   [items : (&mut items FormatCstVec)])
@@ -173,61 +134,24 @@
             (tokens.format-token-span stream idx)))]
       [else
         (let
-          [parsed
-            (try
-              (fmt-parse-one-result
-                (owned_view.compiler-owned-shared-view stream)
-                idx))]
+          [parsed (try (fmt-parse-one-result stream idx))]
           (match parsed
             [(Parsed node next)
               (format-cst-vec-push! items node)
               (fmt-parse-seq-into-result stream next stop-tag items)]))])))
 
 (define (fmt-parse-seq-result
-  [stream : tokens.FormatTokenStream]
+  [stream : (& tokens.FormatTokenStream)]
   [idx : i64]
   [stop-tag : i64])
   (:cold) : ResultFormatParsedCstList
   (let
-    [tag : i64 (tokens.format-token-tag (tokens.format-token-at stream idx))]
-    (cond
-      [(= tag (tokens.fmt-tag-end))
-        (if (= stop-tag 0)
-          (Ok (ParsedList (fmt-cst-list-nil) idx))
-          (Err
-            (tokens.FormatSourceError
-              "format cst: unclosed delimiter"
-              (tokens.format-token-span stream idx))))]
-      [(and (!= stop-tag 0) (= tag stop-tag))
-        (Ok (ParsedList (fmt-cst-list-nil) (+ idx 1)))]
-      [(fmt-unexpected-closing tag)
-        (Err
-          (tokens.FormatSourceError
-            "format cst: unexpected closing delimiter"
-            (tokens.format-token-span stream idx)))]
-      [else
-        (let
-          [items : FormatCstVec (format-cst-vec-new)]
-          [parsed
-            (try
-              (fmt-parse-one-result
-                (owned_view.compiler-owned-shared-view stream)
-                idx))]
-          (match parsed
-            [(Parsed node next)
-              (format-cst-vec-push! (&mut items) node)
-              (let
-                [final
-                  (try
-                    (fmt-parse-seq-into-result
-                      stream
-                      next
-                      stop-tag
-                      (&mut items)))]
-                (Ok (ParsedList (fmt-cst-list-from-vec items) final)))]))])))
+    [items : FormatCstVec (FormatCstVec (__tl_make-array FormatCst 0) 0)]
+    [next (try (fmt-parse-seq-into-result stream idx stop-tag (&mut items)))]
+    (Ok (ParsedList (fmt-cst-list-from-vec items) next))))
 
 (define (fmt-parse-one-primary-result
-  [stream : tokens.FormatTokenStream]
+  [stream : (& tokens.FormatTokenStream)]
   [idx : i64])
   (:cold) : ResultFormatParsedCst
   (let
@@ -281,7 +205,7 @@
             (tokens.format-token-span stream idx)))]
       [else (Ok (Parsed (Atom tok) (+ idx 1)))])))
 
-(define (fmt-token-end [stream : tokens.FormatTokenStream] [idx : i64])
+(define (fmt-token-end [stream : (& tokens.FormatTokenStream)] [idx : i64])
   (:cold) : i64
   (+
     (tokens.format-token-start stream idx)
@@ -289,29 +213,24 @@
       (tokens.format-token-text (tokens.format-token-at stream idx)))))
 
 (define (fmt-tokens-adjacent?
-  [stream : tokens.FormatTokenStream]
+  [stream : (& tokens.FormatTokenStream)]
   [left : i64]
   [right : i64])
   (:cold) : bool
-  (=
-    (fmt-token-end (owned_view.compiler-owned-shared-view stream) left)
-    (tokens.format-token-start stream right)))
+  (= (fmt-token-end stream left) (tokens.format-token-start stream right)))
 
 (define (fmt-parse-projection-suffix-result
-  [stream : tokens.FormatTokenStream]
+  [stream : (& tokens.FormatTokenStream)]
   [parsed : FormatParsedCst])
   (:cold) : ResultFormatParsedCst
-  (match (owned_view.compiler-owned-shared-view parsed)
+  (match parsed
     [(Parsed node next)
       (let
         [dot : tokens.FormatToken (tokens.format-token-at stream next)]
         (if (and
           (> next 0)
           (= (tokens.format-token-tag dot) (tokens.fmt-tag-dot))
-          (fmt-tokens-adjacent?
-            (owned_view.compiler-owned-shared-view stream)
-            (- next 1)
-            next))
+          (fmt-tokens-adjacent? stream (- next 1) next))
           (let
             [field-index : i64 (+ next 1)]
             [field : tokens.FormatToken
@@ -319,31 +238,26 @@
             (if (and
               (=
                 (tokens.format-token-tag
-                  (owned_view.compiler-owned-shared-view field))
+                  (tokens.format-token-at stream field-index))
                 (tokens.fmt-tag-symbol))
-              (fmt-tokens-adjacent?
-                (owned_view.compiler-owned-shared-view stream)
-                next
-                field-index))
+              (fmt-tokens-adjacent? stream next field-index))
               (fmt-parse-projection-suffix-result
                 stream
                 (Parsed
                   (Projection (box node) (tokens.format-token-text field))
                   (+ field-index 1)))
-              (Ok parsed)))
-          (Ok parsed)))]))
+              (Ok (Parsed node next))))
+          (Ok (Parsed node next))))]))
 
-(define (fmt-parse-one-result [stream : tokens.FormatTokenStream] [idx : i64])
+(define (fmt-parse-one-result
+  [stream : (& tokens.FormatTokenStream)]
+  [idx : i64])
   (:cold) : ResultFormatParsedCst
   (let
-    [parsed
-      (try
-        (fmt-parse-one-primary-result
-          (owned_view.compiler-owned-shared-view stream)
-          idx))]
+    [parsed (try (fmt-parse-one-primary-result stream idx))]
     (fmt-parse-projection-suffix-result stream parsed)))
 
-(define (parse-format-tokens-result [stream : tokens.FormatTokenStream])
+(define (parse-format-tokens-result [stream : (& tokens.FormatTokenStream)])
   (:cold) : ResultFormatCst
   (let
     [parsed (try (fmt-parse-seq-result stream 0 0))]

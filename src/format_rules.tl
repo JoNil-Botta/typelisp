@@ -10,79 +10,87 @@
 (import format_cst as cst)
 (import format_render_buf as fmt_buf)
 (import stdlib.string)
-(import compiler_owned_view as owned_view)
+
+(defstruct FormatLayout
+  (emit bool)
+  (width i64)
+  (flat bool)
+  (limit i64))
 
 (defenum ResultFormatString
   (Ok String)
   (Err tokens.FormatSourceError))
 
-(define (format-rules-node-colon? [node : (& cst.FormatCst)])
+(define (format-rules-node-colon? [node : (& node cst.FormatCst)])
   (:cold) : bool
   (match node
     [(Atom (Colon)) true]
     [_ false]))
 
-(define (format-rules-node-symbol-name [node : cst.FormatCst])
+(define (format-rules-node-symbol-name [node : (& node cst.FormatCst)])
   (:cold) : String
   (match node
     [(Atom tok)
       (match tok
-        [(Symbol name) name]
+        [(Symbol name) (string.copy name)]
         [_ ""])]
     [_ ""]))
 
-(define (format-rules-node-comment? [node : cst.FormatCst])
+(define (format-rules-node-comment? [node : (& node cst.FormatCst)])
   (:cold) : bool
   (match node
     [(Comment _ _) true]
     [_ false]))
 
-(define (format-rules-node-colon-list? [node : (& cst.FormatCst)])
+(define (format-rules-node-colon-list? [node : (& node cst.FormatCst)])
   (:cold) : bool
   (match node
     [(List items)
-      (match (cst.fmt-cst-list-step (deref items))
-        [(Item head _) (format-rules-node-colon? head)]
+      (match (cst.fmt-cst-list-view items)
+        [(slice head & _) (format-rules-node-colon? head)]
         [_ false])]
     [_ false]))
 
-(define (format-rules-node-spmd-callable? [node : (& cst.FormatCst)])
+(define (format-rules-node-spmd-callable? [node : (& node cst.FormatCst)])
   (:cold) : bool
   (match node
     [(List items)
-      (match (cst.fmt-cst-list-step (deref items))
-        [(Item colon rest)
+      (match (cst.fmt-cst-list-view items)
+        [(slice colon & rest)
           (and
             (format-rules-node-colon? colon)
-            (match (cst.fmt-cst-list-step rest)
-              [(Item key _)
+            (match rest
+              [(slice key & _)
                 (string.eq (format-rules-node-symbol-name key) "spmd-callable")]
               [_ false]))]
         [_ false])]
     [_ false]))
 
-(define (format-rules-define-value-rest? [rest : cst.FormatCstList])
+(define (format-rules-define-value-rest?
+  [rest : (& rest (Slice cst.FormatCst))])
   (:cold) : bool
-  (match (cst.fmt-cst-list-step rest)
-    [(Item target _)
+  (match rest
+    [(slice target & _)
       (match target
         [(List _) false]
         [_ true])]
     [_ false]))
 
-(define (format-rules-cfg-top-form-family [rest : cst.FormatCstList])
+(define (format-rules-cfg-top-form-family
+  [rest : (& rest (Slice cst.FormatCst))])
   (:cold) : String
-  (match (cst.fmt-cst-list-step rest)
-    [(Item _ after-predicate)
-      (match (cst.fmt-cst-list-step after-predicate)
-        [(Item inner _) (format-rules-top-form-family inner)]
+  (match rest
+    [(slice _ & after-predicate)
+      (match after-predicate
+        [(slice inner & _) (format-rules-top-form-family inner)]
         [_ ""])]
     [_ ""]))
 
-(define (format-rules-top-form-family-list [items : cst.FormatCstList])
+(define (format-rules-top-form-family-list
+  [items : (& items (Slice cst.FormatCst))])
   (:cold) : String
-  (match (cst.fmt-cst-list-step items)
-    [(Item head rest)
+  (match items
+    [(slice head & rest)
       (let
         [head-name : String (format-rules-node-symbol-name head)]
         (cond
@@ -97,72 +105,37 @@
           [else ""]))]
     [_ ""]))
 
-(define (format-rules-top-form-family [node : cst.FormatCst])
+(define (format-rules-top-form-family [node : (& node cst.FormatCst)])
   (:cold) : String
   (match node
-    [(List items) (format-rules-top-form-family-list (deref items))]
+    [(List items)
+      (format-rules-top-form-family-list (cst.fmt-cst-list-view items))]
     [_ ""]))
 
-(define (format-rules-list-append
-  [left : cst.FormatCstList]
-  [right : cst.FormatCstList])
-  (:cold) : cst.FormatCstList
+(define (format-rules-bracket-bindings?
+  [items : (& items (Slice cst.FormatCst))])
+  (:cold) : bool
   (let
-    [out : cst.FormatCstVec (cst.format-cst-vec-new)]
-    (cst.fmt-cst-vec-push-list! (&mut out) left)
-    (cst.fmt-cst-vec-push-list! (&mut out) right)
-    (cst.fmt-cst-list-from-vec out)))
-
-(define (format-rules-bracket-binding-items?
-  [items : cst.FormatCstList]
-  [seen : bool])
-  (:cold) : bool
-  (match (cst.fmt-cst-list-step items)
-    [(Empty) seen]
-    [(Item node rest)
+    [seen : bool false]
+    (for [node items]
       (match node
-        [(Comment _ _) (format-rules-bracket-binding-items? rest seen)]
-        [(BracketList _) (format-rules-bracket-binding-items? rest true)]
-        [_ false])]))
-
-(define (format-rules-bracket-binding-list? [items : cst.FormatCstList])
-  (:cold) : bool
-  (format-rules-bracket-binding-items? items false))
-
-(define (format-rules-let-rest [rest : cst.FormatCstList])
-  (:cold) : cst.FormatCstList
-  (match (cst.fmt-cst-list-step rest)
-    [(Item first tail)
-      (match first
-        [(List bindings)
-          (match (cst.fmt-cst-list-step (deref bindings))
-            [(Empty)
-              (cst.fmt-cst-list-cons
-                (BracketList (box (cst.fmt-cst-list-nil)))
-                tail)]
-            [_
-              (if (format-rules-bracket-binding-list?
-                (owned_view.compiler-owned-box-shared-view bindings))
-                (format-rules-list-append (deref bindings) tail)
-                rest)])]
-        [_ rest])]
-    [_ rest]))
+        [(Comment _ _) unit]
+        [(BracketList _) (set! seen true)]
+        [_ (return false)]))
+    seen))
 
 ;; Direct CST layout interpreter for the normal `fmt`/LSP path. `emit=false`
 ;; computes the flat width of a fragment, capped at `limit`; `emit=true` writes
 ;; its bytes. Keeping both modes in one set of rule walkers keeps the grouping
 ;; decisions in one place without allocating per-form document trees.
 (define (format-rules-layout-text
-  [text : String]
-  [emit : bool]
-  [_width : i64]
+  [text : (& str)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [_flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if emit
+  (if layout.emit
     (let
       [text-width : i64 (string.string-length text)]
       (when
@@ -172,413 +145,289 @@
         (set! col indent))
       (fmt_buf.fmt-render-buf-append buf text)
       (+ col text-width))
-    (if (> col limit)
+    (if (> col layout.limit)
       col
       (+ col (string.string-length text)))))
 
 (define (format-rules-layout-soft-line
-  [emit : bool]
-  [_width : i64]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if emit
-    (if (and flat (not buf.line-comment))
+  (if layout.emit
+    (if (and layout.flat (not buf.line-comment))
       (begin
         (fmt_buf.fmt-render-buf-append buf " ")
         (+ col 1))
       (begin
         (fmt_buf.render-newline-into! buf indent)
         indent))
-    (if (> col limit)
+    (if (> col layout.limit)
       col
       (+ col 1))))
 
 (define (format-rules-layout-hard-line
-  [emit : bool]
-  [_width : i64]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [_flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if emit
+  (if layout.emit
     (begin
       (fmt_buf.render-newline-into! buf indent)
       indent)
-    (if (> col limit)
+    (if (> col layout.limit)
       col
       (+ col 1000000))))
 
-(define (format-rules-layout-cst
-  [node : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+(define (format-rules-layout-token
+  [tok : (& tokens.FormatToken)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
+  [buf : (&mut fmt_buf.FmtRenderBuf)])
+  (:cold) : i64
+  (match tok
+    [(or (Int text) (Symbol text) (String text) (Char text) (Comment text))
+      (format-rules-layout-text text layout indent col buf)]
+    [_
+      (format-rules-layout-text
+        (& (tokens.format-token-fixed-text tok))
+        layout
+        indent
+        col
+        buf)]))
+
+(define (format-rules-layout-cst
+  [node : (& node cst.FormatCst)]
+  [layout : FormatLayout]
+  [indent : i64]
+  [col : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (match node
-    [(Atom tok)
-      (format-rules-layout-text
-        (tokens.format-token-text tok)
-        emit
-        width
-        indent
-        col
-        flat
-        limit
-        buf)]
+    [(Atom tok) (format-rules-layout-token tok layout indent col buf)]
     [(Comment text trailing)
-      (if emit
+      (if layout.emit
         (fmt_buf.render-comment-into! buf text trailing indent col)
-        (format-rules-layout-hard-line false width indent col flat limit buf))]
-    [(Prefix tok child)
-      (format-rules-layout-cst
-        (deref child)
-        emit
-        width
-        indent
-        (format-rules-layout-text
-          (tokens.format-token-text tok)
-          emit
-          width
+        (format-rules-layout-hard-line
+          (FormatLayout false layout.width layout.flat layout.limit)
           indent
           col
-          flat
-          limit
-          buf)
-        flat
-        limit
+          buf))]
+    [(Prefix tok child)
+      (format-rules-layout-cst
+        child
+        layout
+        indent
+        (format-rules-layout-token tok layout indent col buf)
         buf)]
     [(Projection child field)
       (format-rules-layout-text
         field
-        emit
-        width
+        layout
         indent
         (format-rules-layout-text
           "."
-          emit
-          width
+          layout
           indent
-          (format-rules-layout-cst
-            (deref child)
-            emit
-            width
-            indent
-            col
-            flat
-            limit
-            buf)
-          flat
-          limit
+          (format-rules-layout-cst child layout indent col buf)
           buf)
-        flat
-        limit
         buf)]
     [(List items)
       (format-rules-layout-list
-        (deref items)
-        emit
-        width
+        (cst.fmt-cst-list-view items)
+        layout
         indent
         col
-        flat
-        limit
         buf)]
     [(BracketList items)
       (format-rules-layout-delimited
         "["
-        (deref items)
+        (cst.fmt-cst-list-view items)
         "]"
-        emit
-        width
+        layout
         indent
         col
-        flat
-        limit
         buf)]
     [(Forms items)
       (format-rules-layout-forms
-        (deref items)
-        emit
-        width
+        (cst.fmt-cst-list-view items)
+        layout
         indent
         col
-        flat
-        limit
         buf)]))
 
 (define (format-rules-layout-space-cst
-  [node : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [node : (& node cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-cst
     node
-    emit
-    width
+    layout
     indent
-    (format-rules-layout-text " " emit width indent col flat limit buf)
-    flat
-    limit
+    (format-rules-layout-text " " layout indent col buf)
     buf))
 
 (define (format-rules-layout-colon-pair
-  [colon : cst.FormatCst]
-  [next : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [colon : (& cst.FormatCst)]
+  [next : (& cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-space-cst
     next
-    emit
-    width
+    layout
     indent
-    (format-rules-layout-cst colon emit width indent col flat limit buf)
-    flat
-    limit
+    (format-rules-layout-cst colon layout indent col buf)
     buf))
 
 (define (format-rules-layout-return-type-tail
-  [colon : cst.FormatCst]
-  [typ : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [colon : (& cst.FormatCst)]
+  [typ : (& cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-colon-pair
     colon
     typ
-    emit
-    width
+    layout
     indent
-    (format-rules-layout-text " " emit width indent col flat limit buf)
-    flat
-    limit
+    (format-rules-layout-text " " layout indent col buf)
     buf))
 
 (define (format-rules-layout-return-type-breakable-tail-inner
-  [colon : cst.FormatCst]
-  [typ : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [colon : (& cst.FormatCst)]
+  [typ : (& cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-colon-pair
     colon
     typ
-    emit
-    width
+    layout
     indent
-    (format-rules-layout-soft-line emit width indent col flat limit buf)
-    flat
-    limit
+    (format-rules-layout-soft-line layout indent col buf)
     buf))
 
 (define (format-rules-layout-return-type-breakable-tail
-  [colon : cst.FormatCst]
-  [typ : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [colon : (& cst.FormatCst)]
+  [typ : (& cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if emit
+  (if layout.emit
     (let
-      [remaining : i64 (- width col)]
+      [remaining : i64 (- layout.width col)]
       [flat-width : i64
         (format-rules-layout-return-type-breakable-tail-inner
-          (owned_view.compiler-owned-shared-view colon)
-          (owned_view.compiler-owned-shared-view typ)
-          false
-          width
+          colon
+          typ
+          (FormatLayout false layout.width false remaining)
           indent
           0
-          false
-          remaining
           buf)]
       (format-rules-layout-return-type-breakable-tail-inner
         colon
         typ
-        true
-        width
+        (FormatLayout true layout.width (<= flat-width remaining) layout.limit)
         indent
         col
-        (<= flat-width remaining)
-        limit
         buf))
     (format-rules-layout-return-type-breakable-tail-inner
       colon
       typ
-      false
-      width
+      (FormatLayout false layout.width layout.flat layout.limit)
       indent
       col
-      flat
-      limit
       buf)))
 
 (define (format-rules-layout-metadata-return-type-tail
   [spmd-callable? : bool]
-  [colon : cst.FormatCst]
-  [typ : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [colon : (& cst.FormatCst)]
+  [typ : (& cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (if spmd-callable?
     (format-rules-layout-colon-pair
       colon
       typ
-      emit
-      width
+      layout
       indent
-      (format-rules-layout-hard-line emit width indent col flat limit buf)
-      flat
-      limit
+      (format-rules-layout-hard-line layout indent col buf)
       buf)
     (format-rules-layout-return-type-breakable-tail
       colon
       typ
-      emit
-      width
+      layout
       indent
       col
-      flat
-      limit
       buf)))
 
-(define (format-rules-layout-inline-tail-dense
-  [slots : (__tl_dyn-array cst.FormatCst)]
-  [start : i64]
-  [count : i64]
-  [emit : bool]
-  [width : i64]
+(define (format-rules-layout-inline-tail
+  [slots : (& slots (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (let
-    [end : i64 (+ start count)]
+    [end : i64 (length slots)]
     [out : i64 col]
-    (for [index (iterator.range start end)]
+    (for [index (iterator.range 0 end)]
       (set!
         out
         (format-rules-layout-space-cst
-          (owned_view.compiler-owned-array-element-shared-view slots index)
-          emit
-          width
+          (& (array-ref slots index))
+          layout
           indent
           out
-          flat
-          limit
           buf)))
     out))
 
-(define (format-rules-layout-inline-tail
-  [items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
-  [indent : i64]
-  [col : i64]
-  [flat : bool]
-  [limit : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (format-rules-layout-inline-tail-dense
-    items.slots
-    items.start
-    items.len
-    emit
-    width
-    indent
-    col
-    flat
-    limit
-    buf))
-
-(define (format-rules-layout-hard-tail-dense
-  [slots : (__tl_dyn-array cst.FormatCst)]
-  [start : i64]
-  [count : i64]
+(define (format-rules-layout-hard-tail
+  [slots : (& slots (Slice cst.FormatCst))]
   [arms : bool]
   [or-arms : bool]
-  [emit : bool]
-  [width : i64]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (let
-    [index : i64 start]
-    [end : i64 (+ start count)]
+    [index : i64 0]
+    [end : i64 (length slots)]
     [out : i64 col]
     [last-comment : bool false]
     (while (< index end)
       (let
-        [node : cst.FormatCst
-          (owned_view.compiler-owned-array-element-shared-view slots index)]
-        [after-line : i64
-          (format-rules-layout-hard-line emit width indent out flat limit buf)]
-        (if (if (format-rules-node-colon? (& node))
+        [node : (& slots cst.FormatCst) (& (array-ref slots index))]
+        [after-line : i64 (format-rules-layout-hard-line layout indent out buf)]
+        (if (if (format-rules-node-colon? node)
           (< (+ index 1) end)
           false)
           (let
-            [next : cst.FormatCst
-              (owned_view.compiler-owned-array-element-shared-view
-                slots
-                (+ index 1))]
-            (if (format-rules-node-comment?
-              (owned_view.compiler-owned-shared-view next))
+            [next : (& slots cst.FormatCst) (& (array-ref slots (+ index 1)))]
+            (if (format-rules-node-comment? next)
               (begin
                 (set!
                   out
-                  (format-rules-layout-cst
-                    node
-                    emit
-                    width
-                    indent
-                    after-line
-                    flat
-                    limit
-                    buf))
+                  (format-rules-layout-cst node layout indent after-line buf))
                 (set! last-comment false)
                 (+= index 1))
               (begin
@@ -586,13 +435,10 @@
                   out
                   (format-rules-layout-colon-pair
                     node
-                    (owned_view.compiler-owned-shared-view next)
-                    emit
-                    width
+                    next
+                    layout
                     indent
                     after-line
-                    flat
-                    limit
                     buf))
                 (set! last-comment (format-rules-node-comment? next))
                 (+= index 2))))
@@ -601,327 +447,205 @@
               out
               (if arms
                 (format-rules-layout-arm-cst
-                  (owned_view.compiler-owned-shared-view node)
+                  node
                   or-arms
-                  emit
-                  width
+                  layout
                   indent
                   after-line
-                  flat
-                  limit
                   buf)
-                (format-rules-layout-cst
-                  (owned_view.compiler-owned-shared-view node)
-                  emit
-                  width
-                  indent
-                  after-line
-                  flat
-                  limit
-                  buf)))
+                (format-rules-layout-cst node layout indent after-line buf)))
             (set! last-comment (format-rules-node-comment? node))
             (+= index 1)))))
     (if last-comment
-      (format-rules-layout-hard-line emit width indent out flat limit buf)
+      (format-rules-layout-hard-line layout indent out buf)
       out)))
-
-(define (format-rules-layout-hard-tail
-  [items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
-  [indent : i64]
-  [col : i64]
-  [flat : bool]
-  [limit : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (format-rules-layout-hard-tail-dense
-    items.slots
-    items.start
-    items.len
-    false
-    false
-    emit
-    width
-    indent
-    col
-    flat
-    limit
-    buf))
 
 ;; Match and cond arms: a bracket arm with two or more body forms is laid out
 ;; like a `begin` body, its head on the bracket's line and one form per line.
-(define (format-rules-arm-form-count [items : (& items cst.FormatCstList)])
+(define (format-rules-arm-form-count [items : (& items (Slice cst.FormatCst))])
   (:cold) : i64
   (let
     [count : i64 0]
-    (for [index (iterator.range 0 items.len)]
+    (for [index (iterator.range 0 (length items))]
       (unless
-        (format-rules-node-comment?
-          (owned_view.compiler-owned-array-element-shared-view
-            items.slots
-            (+ items.start index)))
+        (format-rules-node-comment? (& (array-ref items index)))
         (+= count 1)))
     count))
 
 ;; A `:` after the head marks a parameter or binding clause such as
 ;; `[arms : ExprClause ...]` in a `(cond ...)` macro signature, never an arm.
-(define (format-rules-arm-sequence? [node : cst.FormatCst])
+(define (format-rules-arm-sequence? [node : (& node cst.FormatCst)])
   (:cold) : bool
   (match node
     [(BracketList items)
-      (match (cst.fmt-cst-list-step (deref items))
-        [(Item head rest)
+      (match (cst.fmt-cst-list-view items)
+        [(slice head & rest)
           (and
             (not (format-rules-node-comment? head))
-            (match (cst.fmt-cst-list-step rest)
-              [(Item second _) (not (format-rules-node-colon? second))]
-              [(Empty) false])
-            (> (format-rules-arm-form-count (& (deref items))) 2))]
-        [(Empty) false])]
+            (match rest
+              [(slice second & _) (not (format-rules-node-colon? second))]
+              [(slice) false])
+            (> (format-rules-arm-form-count (cst.fmt-cst-list-view items)) 2))]
+        [(slice) false])]
     [_ false]))
 
-(define (format-rules-arms-have-sequence? [items : (& items cst.FormatCstList)])
+(define (format-rules-arms-have-sequence?
+  [items : (& items (Slice cst.FormatCst))])
   (:cold) : bool
   (let
     [index : i64 0]
     [found : bool false]
-    (while (and (not found) (< index items.len))
-      (set!
-        found
-        (format-rules-arm-sequence?
-          (owned_view.compiler-owned-array-element-shared-view
-            items.slots
-            (+ items.start index))))
+    (while (and (not found) (< index (length items)))
+      (set! found (format-rules-arm-sequence? (& (array-ref items index))))
       (+= index 1))
     found))
 
 (define (format-rules-layout-arm-cst
-  [node : cst.FormatCst]
+  [node : (& node cst.FormatCst)]
   [or-arms : bool]
-  [emit : bool]
-  [width : i64]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (cond
-    [(and
-        or-arms
-        (format-rules-arm-or-pattern?
-          (owned_view.compiler-owned-shared-view node)))
-      (format-rules-layout-or-arm node emit width indent col flat limit buf)]
-    [(format-rules-arm-sequence? (owned_view.compiler-owned-shared-view node))
+    [(and or-arms (format-rules-arm-or-pattern? node))
+      (format-rules-layout-or-arm node layout indent col buf)]
+    [(format-rules-arm-sequence? node)
       (match node
         [(BracketList items)
-          (match (cst.fmt-cst-list-step (deref items))
-            [(Item head body)
+          (match (cst.fmt-cst-list-view items)
+            [(slice head & body)
               (format-rules-layout-text
                 "]"
-                emit
-                width
+                layout
                 indent
                 (format-rules-layout-arm-hard-tail
                   false
                   false
                   body
-                  emit
-                  width
+                  layout
                   (+ indent 2)
                   (format-rules-layout-cst
                     head
-                    emit
-                    width
+                    layout
                     indent
-                    (format-rules-layout-text
-                      "["
-                      emit
-                      width
-                      indent
-                      col
-                      flat
-                      limit
-                      buf)
-                    flat
-                    limit
+                    (format-rules-layout-text "[" layout indent col buf)
                     buf)
-                  flat
-                  limit
                   buf)
-                flat
-                limit
                 buf)]
-            [(Empty) col])]
+            [(slice) col])]
         [_ col])]
-    [else (format-rules-layout-cst node emit width indent col flat limit buf)]))
+    [else (format-rules-layout-cst node layout indent col buf)]))
 
 (define (format-rules-layout-arm-hard-tail
   [arms : bool]
   [or-arms : bool]
-  [items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [items : (& items (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (format-rules-layout-hard-tail-dense
-    items.slots
-    items.start
-    items.len
-    arms
-    or-arms
-    emit
-    width
-    indent
-    col
-    flat
-    limit
-    buf))
+  (format-rules-layout-hard-tail items arms or-arms layout indent col buf))
 
 ;; `(head first arm...)` for match, or `(head arm...)` for a cond that has a
 ;; multi-form arm, with every arm on its own line. A match arm whose pattern
 ;; is `(or ...)` fills its alternatives (`format-rules-layout-or-arm`).
 (define (format-rules-layout-arms-form
-  [head : String]
-  [rest : cst.FormatCstList]
+  [head : (& str)]
+  [rest : (& rest (Slice cst.FormatCst))]
   [skip-first : bool]
-  [emit : bool]
-  [width : i64]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (let
     [after-head : i64
       (format-rules-layout-text
         head
-        emit
-        width
+        layout
         indent
-        (format-rules-layout-text "(" emit width indent col flat limit buf)
-        flat
-        limit
+        (format-rules-layout-text "(" layout indent col buf)
         buf)]
     (format-rules-layout-text
       ")"
-      emit
-      width
+      layout
       indent
-      (match (cst.fmt-cst-list-step rest)
-        [(Item first arms)
+      (match rest
+        [(slice first & arms)
           (if skip-first
             (format-rules-layout-arm-hard-tail
               true
               true
               arms
-              emit
-              width
+              layout
               (+ indent 2)
-              (format-rules-layout-space-cst
-                first
-                emit
-                width
-                indent
-                after-head
-                flat
-                limit
-                buf)
-              flat
-              limit
+              (format-rules-layout-space-cst first layout indent after-head buf)
               buf)
             (format-rules-layout-arm-hard-tail
               true
               false
               rest
-              emit
-              width
+              layout
               (+ indent 2)
               after-head
-              flat
-              limit
               buf))]
-        [(Empty) after-head])
-      flat
-      limit
+        [(slice) after-head])
       buf)))
 
 (define (format-rules-layout-tail-separator
   [previous-comment : bool]
-  [node : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [node : (& node cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (if (or previous-comment (format-rules-node-comment? node))
-    (format-rules-layout-hard-line emit width indent col flat limit buf)
-    (format-rules-layout-soft-line emit width indent col flat limit buf)))
+    (format-rules-layout-hard-line layout indent col buf)
+    (format-rules-layout-soft-line layout indent col buf)))
 
 (define (format-rules-layout-list-tail-dense
   [previous-comment : bool]
-  [slots : (__tl_dyn-array cst.FormatCst)]
-  [start : i64]
-  [count : i64]
-  [emit : bool]
-  [width : i64]
+  [slots : (& slots (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (let
-    [index : i64 start]
-    [end : i64 (+ start count)]
+    [index : i64 0]
+    [end : i64 (length slots)]
     [out : i64 col]
     [prev-comment : bool previous-comment]
     [last-comment : bool false]
     (while (< index end)
       (let
-        [node : cst.FormatCst
-          (owned_view.compiler-owned-array-element-shared-view slots index)]
+        [node : (& slots cst.FormatCst) (& (array-ref slots index))]
         [after-separator : i64
           (format-rules-layout-tail-separator
             prev-comment
-            (owned_view.compiler-owned-shared-view node)
-            emit
-            width
+            node
+            layout
             indent
             out
-            flat
-            limit
             buf)]
-        (if (if (format-rules-node-colon? (& node))
+        (if (if (format-rules-node-colon? node)
           (< (+ index 1) end)
           false)
           (let
-            [next : cst.FormatCst
-              (owned_view.compiler-owned-array-element-shared-view
-                slots
-                (+ index 1))]
-            (if (format-rules-node-comment?
-              (owned_view.compiler-owned-shared-view next))
+            [next : (& slots cst.FormatCst) (& (array-ref slots (+ index 1)))]
+            (if (format-rules-node-comment? next)
               (begin
                 (set!
                   out
                   (format-rules-layout-cst
                     node
-                    emit
-                    width
+                    layout
                     indent
                     after-separator
-                    flat
-                    limit
                     buf))
                 (set! prev-comment false)
                 (set! last-comment false)
@@ -931,912 +655,635 @@
                   out
                   (format-rules-layout-colon-pair
                     node
-                    (owned_view.compiler-owned-shared-view next)
-                    emit
-                    width
+                    next
+                    layout
                     indent
                     after-separator
-                    flat
-                    limit
                     buf))
-                (set!
-                  prev-comment
-                  (format-rules-node-comment?
-                    (owned_view.compiler-owned-shared-view next)))
+                (set! prev-comment (format-rules-node-comment? next))
                 (set! last-comment (format-rules-node-comment? next))
                 (+= index 2))))
           (begin
             (set!
               out
-              (format-rules-layout-cst
-                (owned_view.compiler-owned-shared-view node)
-                emit
-                width
-                indent
-                after-separator
-                flat
-                limit
-                buf))
+              (format-rules-layout-cst node layout indent after-separator buf))
             (set! prev-comment (format-rules-node-comment? node))
             (set! last-comment prev-comment)
             (+= index 1)))))
     (if last-comment
-      (format-rules-layout-hard-line emit width indent out flat limit buf)
+      (format-rules-layout-hard-line layout indent out buf)
       out)))
 
-(define (format-rules-layout-list-items-dense
-  [slots : (__tl_dyn-array cst.FormatCst)]
-  [start : i64]
-  [count : i64]
-  [emit : bool]
-  [width : i64]
+(define (format-rules-layout-list-items
+  [slots : (& slots (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if (<= count 0)
+  (if (= (length slots) 0)
     col
     (let
-      [first : cst.FormatCst
-        (owned_view.compiler-owned-array-element-shared-view slots start)]
-      [after-first : i64
-        (format-rules-layout-cst
-          (owned_view.compiler-owned-shared-view first)
-          emit
-          width
-          indent
-          col
-          flat
-          limit
-          buf)]
-      (if (<= count 1)
+      [first : (& slots cst.FormatCst) (& (array-ref slots 0))]
+      [after-first : i64 (format-rules-layout-cst first layout indent col buf)]
+      (if (<= (length slots) 1)
         (if (format-rules-node-comment? first)
-          (format-rules-layout-hard-line
-            emit
-            width
-            indent
-            after-first
-            flat
-            limit
-            buf)
+          (format-rules-layout-hard-line layout indent after-first buf)
           after-first)
         (format-rules-layout-list-tail-dense
           (format-rules-node-comment? first)
-          slots
-          (+ start 1)
-          (- count 1)
-          emit
-          width
+          (slice-view slots 1 (- (length slots) 1))
+          layout
           indent
           after-first
-          flat
-          limit
           buf)))))
 
-(define (format-rules-layout-list-items
-  [items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
-  [indent : i64]
-  [col : i64]
-  [flat : bool]
-  [limit : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (format-rules-layout-list-items-dense
-    items.slots
-    items.start
-    items.len
-    emit
-    width
-    indent
-    col
-    flat
-    limit
-    buf))
-
 (define (format-rules-layout-delimited-inner
-  [open : String]
-  [items : cst.FormatCstList]
-  [close : String]
-  [emit : bool]
-  [width : i64]
+  [open : (& str)]
+  [items : (& items (Slice cst.FormatCst))]
+  [close : (& str)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-text
     close
-    emit
-    width
+    layout
     indent
     (format-rules-layout-list-items
       items
-      emit
-      width
+      layout
       (+ indent 2)
-      (format-rules-layout-text open emit width indent col flat limit buf)
-      flat
-      limit
+      (format-rules-layout-text open layout indent col buf)
       buf)
-    flat
-    limit
     buf))
 
 (define (format-rules-layout-delimited
-  [open : String]
-  [items : cst.FormatCstList]
-  [close : String]
-  [emit : bool]
-  [width : i64]
+  [open : (& str)]
+  [items : (& items (Slice cst.FormatCst))]
+  [close : (& str)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if emit
+  (if layout.emit
     (let
-      [remaining : i64 (- width col)]
+      [remaining : i64 (- layout.width col)]
       [flat-width : i64
         (format-rules-layout-delimited-inner
-          (owned_view.compiler-owned-shared-view open)
-          (owned_view.compiler-owned-shared-view items)
-          (owned_view.compiler-owned-shared-view close)
-          false
-          width
+          open
+          items
+          close
+          (FormatLayout false layout.width false remaining)
           indent
           0
-          false
-          remaining
           buf)]
       (format-rules-layout-delimited-inner
         open
         items
         close
-        true
-        width
+        (FormatLayout true layout.width (<= flat-width remaining) layout.limit)
         indent
         col
-        (<= flat-width remaining)
-        limit
         buf))
     (format-rules-layout-delimited-inner
       open
       items
       close
-      false
-      width
+      (FormatLayout false layout.width layout.flat layout.limit)
       indent
       col
-      flat
-      limit
       buf)))
 
 (define (format-rules-layout-inline-form-inner
-  [head : String]
-  [rest : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [head : (& str)]
+  [rest : (& rest (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-text
     ")"
-    emit
-    width
+    layout
     indent
     (format-rules-layout-inline-tail
       rest
-      emit
-      width
+      layout
       indent
       (format-rules-layout-text
         head
-        emit
-        width
+        layout
         indent
-        (format-rules-layout-text "(" emit width indent col flat limit buf)
-        flat
-        limit
+        (format-rules-layout-text "(" layout indent col buf)
         buf)
-      flat
-      limit
       buf)
-    flat
-    limit
     buf))
 
 (define (format-rules-layout-inline-form
-  [head : String]
-  [rest : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [head : (& str)]
+  [rest : (& rest (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if emit
+  (if layout.emit
     (let
-      [remaining : i64 (- width col)]
+      [remaining : i64 (- layout.width col)]
       [flat-width : i64
         (format-rules-layout-inline-form-inner
-          (owned_view.compiler-owned-shared-view head)
-          (owned_view.compiler-owned-shared-view rest)
-          false
-          width
+          head
+          rest
+          (FormatLayout false layout.width false remaining)
           indent
           0
-          false
-          remaining
           buf)]
       (format-rules-layout-inline-form-inner
         head
         rest
-        true
-        width
+        (FormatLayout true layout.width (<= flat-width remaining) layout.limit)
         indent
         col
-        (<= flat-width remaining)
-        limit
         buf))
     (format-rules-layout-inline-form-inner
       head
       rest
-      false
-      width
+      (FormatLayout false layout.width layout.flat layout.limit)
       indent
       col
-      flat
-      limit
       buf)))
 
 (define (format-rules-layout-line-form
-  [head : String]
-  [rest : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [head : (& str)]
+  [rest : (& rest (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-text
     ")"
-    emit
-    width
+    layout
     indent
     (format-rules-layout-hard-tail
       rest
-      emit
-      width
+      false
+      false
+      layout
       (+ indent 2)
       (format-rules-layout-text
         head
-        emit
-        width
+        layout
         indent
-        (format-rules-layout-text "(" emit width indent col flat limit buf)
-        flat
-        limit
+        (format-rules-layout-text "(" layout indent col buf)
         buf)
-      flat
-      limit
       buf)
-    flat
-    limit
     buf))
 
 (define (format-rules-layout-first-line-form
-  [head : String]
-  [first : cst.FormatCst]
-  [rest : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [head : (& str)]
+  [first : (& cst.FormatCst)]
+  [rest : (& rest (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-text
     ")"
-    emit
-    width
+    layout
     indent
     (format-rules-layout-hard-tail
       rest
-      emit
-      width
+      false
+      false
+      layout
       (+ indent 2)
       (format-rules-layout-space-cst
         first
-        emit
-        width
+        layout
         indent
         (format-rules-layout-text
           head
-          emit
-          width
+          layout
           indent
-          (format-rules-layout-text "(" emit width indent col flat limit buf)
-          flat
-          limit
+          (format-rules-layout-text "(" layout indent col buf)
           buf)
-        flat
-        limit
         buf)
-      flat
-      limit
       buf)
-    flat
-    limit
     buf))
 
 (define (format-rules-layout-first-or-line-form
-  [head : String]
-  [rest : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [head : (& str)]
+  [rest : (& rest (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (match (cst.fmt-cst-list-step rest)
-    [(Empty)
-      (format-rules-layout-inline-form
-        head
-        rest
-        emit
-        width
-        indent
-        col
-        flat
-        limit
-        buf)]
-    [(Item first tail)
+  (match rest
+    [(slice) (format-rules-layout-inline-form head rest layout indent col buf)]
+    [(slice first & tail)
       (format-rules-layout-first-line-form
         head
         first
         tail
-        emit
-        width
+        layout
         indent
         col
-        flat
-        limit
         buf)]))
 
 (define (format-rules-layout-let-binding-annotated-inner
-  [name : cst.FormatCst]
-  [colon : cst.FormatCst]
-  [typ : cst.FormatCst]
-  [init : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [name : (& cst.FormatCst)]
+  [colon : (& cst.FormatCst)]
+  [typ : (& cst.FormatCst)]
+  [init : (& cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-text
     "]"
-    emit
-    width
+    layout
     indent
     (format-rules-layout-cst
       init
-      emit
-      width
+      layout
       (+ indent 2)
       (format-rules-layout-soft-line
-        emit
-        width
+        layout
         (+ indent 2)
         (format-rules-layout-space-cst
           typ
-          emit
-          width
+          layout
           indent
           (format-rules-layout-space-cst
             colon
-            emit
-            width
+            layout
             indent
             (format-rules-layout-cst
               name
-              emit
-              width
+              layout
               indent
-              (format-rules-layout-text
-                "["
-                emit
-                width
-                indent
-                col
-                flat
-                limit
-                buf)
-              flat
-              limit
+              (format-rules-layout-text "[" layout indent col buf)
               buf)
-            flat
-            limit
             buf)
-          flat
-          limit
           buf)
-        flat
-        limit
         buf)
-      flat
-      limit
       buf)
-    flat
-    limit
     buf))
 
 (define (format-rules-layout-let-binding-annotated
-  [name : cst.FormatCst]
-  [colon : cst.FormatCst]
-  [typ : cst.FormatCst]
-  [init : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [name : (& cst.FormatCst)]
+  [colon : (& cst.FormatCst)]
+  [typ : (& cst.FormatCst)]
+  [init : (& cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if emit
+  (if layout.emit
     (let
-      [remaining : i64 (- width col)]
+      [remaining : i64 (- layout.width col)]
       [flat-width : i64
         (format-rules-layout-let-binding-annotated-inner
-          (owned_view.compiler-owned-shared-view name)
-          (owned_view.compiler-owned-shared-view colon)
-          (owned_view.compiler-owned-shared-view typ)
-          (owned_view.compiler-owned-shared-view init)
-          false
-          width
+          name
+          colon
+          typ
+          init
+          (FormatLayout false layout.width false remaining)
           indent
           0
-          false
-          remaining
           buf)]
       (format-rules-layout-let-binding-annotated-inner
         name
         colon
         typ
         init
-        true
-        width
+        (FormatLayout true layout.width (<= flat-width remaining) layout.limit)
         indent
         col
-        (<= flat-width remaining)
-        limit
         buf))
     (format-rules-layout-let-binding-annotated-inner
       name
       colon
       typ
       init
-      false
-      width
+      (FormatLayout false layout.width layout.flat layout.limit)
       indent
       col
-      flat
-      limit
       buf)))
 
 (define (format-rules-layout-let-binding-unannotated-inner
-  [name : cst.FormatCst]
-  [init : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [name : (& cst.FormatCst)]
+  [init : (& cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-text
     "]"
-    emit
-    width
+    layout
     indent
     (format-rules-layout-cst
       init
-      emit
-      width
+      layout
       (+ indent 2)
       (format-rules-layout-soft-line
-        emit
-        width
+        layout
         (+ indent 2)
         (format-rules-layout-cst
           name
-          emit
-          width
+          layout
           indent
-          (format-rules-layout-text "[" emit width indent col flat limit buf)
-          flat
-          limit
+          (format-rules-layout-text "[" layout indent col buf)
           buf)
-        flat
-        limit
         buf)
-      flat
-      limit
       buf)
-    flat
-    limit
     buf))
 
 (define (format-rules-layout-let-binding-unannotated
-  [name : cst.FormatCst]
-  [init : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [name : (& cst.FormatCst)]
+  [init : (& cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if emit
+  (if layout.emit
     (let
-      [remaining : i64 (- width col)]
+      [remaining : i64 (- layout.width col)]
       [flat-width : i64
         (format-rules-layout-let-binding-unannotated-inner
-          (owned_view.compiler-owned-shared-view name)
-          (owned_view.compiler-owned-shared-view init)
-          false
-          width
+          name
+          init
+          (FormatLayout false layout.width false remaining)
           indent
           0
-          false
-          remaining
           buf)]
       (format-rules-layout-let-binding-unannotated-inner
         name
         init
-        true
-        width
+        (FormatLayout true layout.width (<= flat-width remaining) layout.limit)
         indent
         col
-        (<= flat-width remaining)
-        limit
         buf))
     (format-rules-layout-let-binding-unannotated-inner
       name
       init
-      false
-      width
+      (FormatLayout false layout.width layout.flat layout.limit)
       indent
       col
-      flat
-      limit
       buf)))
 
 (define (format-rules-layout-let-item-list
-  [items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [items : (& items (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (match (cst.fmt-cst-list-step items)
-    [(Item name after-name)
-      (match (cst.fmt-cst-list-step after-name)
-        [(Item second after-second)
-          (match (cst.fmt-cst-list-step after-second)
-            [(Empty)
+  (match items
+    [(slice name & after-name)
+      (match after-name
+        [(slice second & after-second)
+          (match after-second
+            [(slice)
               (format-rules-layout-let-binding-unannotated
                 name
                 second
-                emit
-                width
+                layout
                 indent
                 col
-                flat
-                limit
                 buf)]
-            [(Item typ after-typ)
-              (match (cst.fmt-cst-list-step after-typ)
-                [(Item init after-init)
-                  (if (cst.fmt-cst-list-empty? after-init)
+            [(slice typ & after-typ)
+              (match after-typ
+                [(slice init & after-init)
+                  (if (= (length after-init) 0)
                     (if (format-rules-node-colon? (& second))
                       (format-rules-layout-let-binding-annotated
                         name
                         second
                         typ
                         init
-                        emit
-                        width
+                        layout
                         indent
                         col
-                        flat
-                        limit
                         buf)
                       (format-rules-layout-delimited
                         "["
                         items
                         "]"
-                        emit
-                        width
+                        layout
                         indent
                         col
-                        flat
-                        limit
                         buf))
                     (format-rules-layout-delimited
                       "["
                       items
                       "]"
-                      emit
-                      width
+                      layout
                       indent
                       col
-                      flat
-                      limit
                       buf))]
                 [_
                   (format-rules-layout-delimited
                     "["
                     items
                     "]"
-                    emit
-                    width
+                    layout
                     indent
                     col
-                    flat
-                    limit
                     buf)])]
             [_
               (format-rules-layout-delimited
                 "["
                 items
                 "]"
-                emit
-                width
+                layout
                 indent
                 col
-                flat
-                limit
                 buf)])]
-        [_
-          (format-rules-layout-delimited
-            "["
-            items
-            "]"
-            emit
-            width
-            indent
-            col
-            flat
-            limit
-            buf)])]
-    [_
-      (format-rules-layout-delimited
-        "["
-        items
-        "]"
-        emit
-        width
-        indent
-        col
-        flat
-        limit
-        buf)]))
+        [_ (format-rules-layout-delimited "[" items "]" layout indent col buf)])]
+    [_ (format-rules-layout-delimited "[" items "]" layout indent col buf)]))
 
 (define (format-rules-layout-let-item
-  [node : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [node : (& node cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (match (owned_view.compiler-owned-shared-view node)
+  (match node
     [(BracketList items)
       (format-rules-layout-let-item-list
-        (deref items)
-        emit
-        width
+        (cst.fmt-cst-list-view items)
+        layout
         indent
         col
-        flat
-        limit
         buf)]
-    [_ (format-rules-layout-cst node emit width indent col flat limit buf)]))
+    [_ (format-rules-layout-cst node layout indent col buf)]))
 
-(define (format-rules-layout-let-tail-dense
-  [slots : (__tl_dyn-array cst.FormatCst)]
-  [start : i64]
-  [count : i64]
-  [emit : bool]
-  [width : i64]
-  [indent : i64]
-  [col : i64]
-  [flat : bool]
-  [limit : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (let
-    [end : i64 (+ start count)]
-    [out : i64 col]
-    [last-comment : bool false]
-    (for [index (iterator.range start end)]
-      (let
-        [node : cst.FormatCst
-          (owned_view.compiler-owned-array-element-shared-view slots index)]
-        ;; Flattening a legacy binding list may remove the delimiter between
-        ;; two comments. Keep the second comment on a separate line.
-        (when
-          last-comment
-          (match node
-            [(Comment text true) (set! node (Comment text false))]
-            [_ unit]))
-        (set!
-          out
-          (format-rules-layout-let-item
-            (owned_view.compiler-owned-shared-view node)
-            emit
-            width
-            indent
-            (format-rules-layout-hard-line emit width indent out flat limit buf)
-            flat
-            limit
-            buf))
-        (set! last-comment (format-rules-node-comment? node))))
-    (if last-comment
-      (format-rules-layout-hard-line emit width indent out flat limit buf)
-      out)))
+(defstruct FormatLetTail
+  (col i64)
+  (last-comment bool))
 
-(define (format-rules-layout-let-tail
-  [items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+(define (format-rules-layout-let-items
+  [items : (& items (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
-  [col : i64]
-  [flat : bool]
-  [limit : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (format-rules-layout-let-tail-dense
-    items.slots
-    items.start
-    items.len
-    emit
-    width
-    indent
-    col
-    flat
-    limit
-    buf))
+  [state : FormatLetTail]
+  [buf : (&mut fmt_buf.FmtRenderBuf)])
+  (:cold) : FormatLetTail
+  (for [index (iterator.range 0 (length items))]
+    (let
+      [node : (& items cst.FormatCst) (& (array-ref items index))]
+      [col : i64 (format-rules-layout-hard-line layout indent state.col buf)]
+      (set!
+        state
+        (match node
+          [(Comment text trailing)
+            (FormatLetTail
+              (if layout.emit
+                (fmt_buf.render-comment-into!
+                  buf
+                  text
+                  (and trailing (not state.last-comment))
+                  indent
+                  col)
+                (format-rules-layout-hard-line layout indent col buf))
+              true)]
+          [_
+            (FormatLetTail
+              (format-rules-layout-let-item node layout indent col buf)
+              false)]))))
+  state)
 
 (define (format-rules-layout-let
-  [rest : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [rest : (& rest (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
+  [buf : (&mut fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (format-rules-layout-text
-    ")"
-    emit
-    width
-    indent
-    (format-rules-layout-let-tail
-      (format-rules-let-rest rest)
-      emit
-      width
-      (+ indent 2)
-      (format-rules-layout-text
-        "let"
-        emit
-        width
-        indent
-        (format-rules-layout-text "(" emit width indent col flat limit buf)
-        flat
-        limit
-        buf)
-      flat
-      limit
-      buf)
-    flat
-    limit
-    buf))
+  (let
+    [start : FormatLetTail
+      (FormatLetTail
+        (format-rules-layout-text
+          "let"
+          layout
+          indent
+          (format-rules-layout-text "(" layout indent col buf)
+          buf)
+        false)]
+    [body-indent : i64 (+ indent 2)]
+    [tail : FormatLetTail
+      (match rest
+        [(slice (List boxed) & body)
+          (let
+            [bindings : (& rest (Slice cst.FormatCst))
+              (cst.fmt-cst-list-view boxed)]
+            (cond
+              [(= (length bindings) 0)
+                (format-rules-layout-let-items
+                  body
+                  layout
+                  body-indent
+                  (FormatLetTail
+                    (format-rules-layout-text
+                      "[]"
+                      layout
+                      body-indent
+                      (format-rules-layout-hard-line
+                        layout
+                        body-indent
+                        start.col
+                        buf)
+                      buf)
+                    false)
+                  buf)]
+              [(format-rules-bracket-bindings? bindings)
+                (format-rules-layout-let-items
+                  body
+                  layout
+                  body-indent
+                  (format-rules-layout-let-items
+                    bindings
+                    layout
+                    body-indent
+                    start
+                    buf)
+                  buf)]
+              [else
+                (format-rules-layout-let-items
+                  rest
+                  layout
+                  body-indent
+                  start
+                  buf)]))]
+        [_ (format-rules-layout-let-items rest layout body-indent start buf)])]
+    (format-rules-layout-text
+      ")"
+      layout
+      indent
+      (if tail.last-comment
+        (format-rules-layout-hard-line layout body-indent tail.col buf)
+        tail.col)
+      buf)))
 
 (define (format-rules-layout-signature-annotated
-  [head : String]
-  [target : cst.FormatCst]
-  [colon : cst.FormatCst]
-  [typ : cst.FormatCst]
-  [body-items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [head : (& str)]
+  [target : (& cst.FormatCst)]
+  [colon : (& cst.FormatCst)]
+  [typ : (& cst.FormatCst)]
+  [body-items : (& (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-text
     ")"
-    emit
-    width
+    layout
     indent
     (format-rules-layout-hard-tail
       body-items
-      emit
-      width
+      false
+      false
+      layout
       (+ indent 2)
       (format-rules-layout-return-type-tail
         colon
         typ
-        emit
-        width
+        layout
         (+ indent 2)
         (format-rules-layout-space-cst
           target
-          emit
-          width
+          layout
           indent
           (format-rules-layout-text
             head
-            emit
-            width
+            layout
             indent
-            (format-rules-layout-text "(" emit width indent col flat limit buf)
-            flat
-            limit
+            (format-rules-layout-text "(" layout indent col buf)
             buf)
-          flat
-          limit
           buf)
-        flat
-        limit
         buf)
-      flat
-      limit
       buf)
-    flat
-    limit
     buf))
 
 (define (format-rules-layout-define-metadata-tail
-  [metadata : cst.FormatCst]
-  [rest : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [metadata : (& cst.FormatCst)]
+  [rest : (& rest (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (let
@@ -1844,190 +1291,144 @@
     [next-col : i64
       (format-rules-layout-cst
         metadata
-        emit
-        width
+        layout
         indent
-        (format-rules-layout-hard-line emit width indent col flat limit buf)
-        flat
-        limit
+        (format-rules-layout-hard-line layout indent col buf)
         buf)]
-    (match (cst.fmt-cst-list-step rest)
-      [(Item next tail)
+    (match rest
+      [(slice next & tail)
         (cond
           [(format-rules-node-colon-list? (& next))
             (format-rules-layout-define-metadata-tail
               next
               tail
-              emit
-              width
+              layout
               indent
               next-col
-              flat
-              limit
               buf)]
           [(format-rules-node-colon? (& next))
-            (match (cst.fmt-cst-list-step tail)
-              [(Item typ body)
+            (match tail
+              [(slice typ & body)
                 (format-rules-layout-hard-tail
                   body
-                  emit
-                  width
+                  false
+                  false
+                  layout
                   indent
                   (format-rules-layout-metadata-return-type-tail
                     spmd-callable?
                     next
                     typ
-                    emit
-                    width
+                    layout
                     indent
                     next-col
-                    flat
-                    limit
                     buf)
-                  flat
-                  limit
                   buf)]
               [_
                 (format-rules-layout-hard-tail
                   rest
-                  emit
-                  width
+                  false
+                  false
+                  layout
                   indent
                   next-col
-                  flat
-                  limit
                   buf)])]
           [else
             (format-rules-layout-hard-tail
               rest
-              emit
-              width
+              false
+              false
+              layout
               indent
               next-col
-              flat
-              limit
               buf)])]
       [_ next-col])))
 
 (define (format-rules-layout-define-metadata
-  [target : cst.FormatCst]
-  [metadata : cst.FormatCst]
-  [rest : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [target : (& cst.FormatCst)]
+  [metadata : (& cst.FormatCst)]
+  [rest : (& rest (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-text
     ")"
-    emit
-    width
+    layout
     indent
     (format-rules-layout-define-metadata-tail
       metadata
       rest
-      emit
-      width
+      layout
       (+ indent 2)
       (format-rules-layout-space-cst
         target
-        emit
-        width
+        layout
         indent
         (format-rules-layout-text
           "define"
-          emit
-          width
+          layout
           indent
-          (format-rules-layout-text "(" emit width indent col flat limit buf)
-          flat
-          limit
+          (format-rules-layout-text "(" layout indent col buf)
           buf)
-        flat
-        limit
         buf)
-      flat
-      limit
       buf)
-    flat
-    limit
     buf))
 
 (define (format-rules-layout-define-body
-  [target : cst.FormatCst]
-  [body-items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [target : (& cst.FormatCst)]
+  [body-items : (& (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (format-rules-layout-text
     ")"
-    emit
-    width
+    layout
     indent
     (format-rules-layout-hard-tail
       body-items
-      emit
-      width
+      false
+      false
+      layout
       (+ indent 2)
       (format-rules-layout-space-cst
         target
-        emit
-        width
+        layout
         indent
         (format-rules-layout-text
           "define"
-          emit
-          width
+          layout
           indent
-          (format-rules-layout-text "(" emit width indent col flat limit buf)
-          flat
-          limit
+          (format-rules-layout-text "(" layout indent col buf)
           buf)
-        flat
-        limit
         buf)
-      flat
-      limit
       buf)
-    flat
-    limit
     buf))
 
 (define (format-rules-layout-define
-  [rest : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [rest : (& rest (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (match (cst.fmt-cst-list-step rest)
-    [(Item target after-target)
-      (match (cst.fmt-cst-list-step after-target)
-        [(Item second after-second)
+  (match rest
+    [(slice target & after-target)
+      (match after-target
+        [(slice second & after-second)
           (if (format-rules-node-colon? (& second))
-            (match (cst.fmt-cst-list-step after-second)
-              [(Item typ body)
-                (if (cst.fmt-cst-list-empty? body)
+            (match after-second
+              [(slice typ & body)
+                (if (= (length body) 0)
                   (format-rules-layout-first-or-line-form
                     "define"
                     rest
-                    emit
-                    width
+                    layout
                     indent
                     col
-                    flat
-                    limit
                     buf)
                   (format-rules-layout-signature-annotated
                     "define"
@@ -2035,250 +1436,88 @@
                     second
                     typ
                     body
-                    emit
-                    width
+                    layout
                     indent
                     col
-                    flat
-                    limit
                     buf))]
               [_
                 (format-rules-layout-first-or-line-form
                   "define"
                   rest
-                  emit
-                  width
+                  layout
                   indent
                   col
-                  flat
-                  limit
                   buf)])
             (if (format-rules-node-colon-list? (& second))
               (format-rules-layout-define-metadata
                 target
                 second
                 after-second
-                emit
-                width
+                layout
                 indent
                 col
-                flat
-                limit
                 buf)
               (format-rules-layout-define-body
                 target
                 after-target
-                emit
-                width
+                layout
                 indent
                 col
-                flat
-                limit
                 buf)))]
         [_
           (format-rules-layout-first-or-line-form
             "define"
             rest
-            emit
-            width
+            layout
             indent
             col
-            flat
-            limit
             buf)])]
     [_
       (format-rules-layout-first-or-line-form
         "define"
         rest
-        emit
-        width
+        layout
         indent
         col
-        flat
-        limit
         buf)]))
 
-(define (format-rules-layout-defmacro
-  [rest : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+(define (format-rules-layout-callable
+  [head : (& str)]
+  [rest : (& (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
+  [buf : (&mut fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (match (cst.fmt-cst-list-step rest)
-    [(Item target after-target)
-      (match (cst.fmt-cst-list-step after-target)
-        [(Item colon after-colon)
-          (if (format-rules-node-colon? (& colon))
-            (match (cst.fmt-cst-list-step after-colon)
-              [(Item typ body)
-                (if (cst.fmt-cst-list-empty? body)
-                  (format-rules-layout-first-or-line-form
-                    "defmacro"
-                    rest
-                    emit
-                    width
-                    indent
-                    col
-                    flat
-                    limit
-                    buf)
-                  (format-rules-layout-signature-annotated
-                    "defmacro"
-                    target
-                    colon
-                    typ
-                    body
-                    emit
-                    width
-                    indent
-                    col
-                    flat
-                    limit
-                    buf))]
-              [_
-                (format-rules-layout-first-or-line-form
-                  "defmacro"
-                  rest
-                  emit
-                  width
-                  indent
-                  col
-                  flat
-                  limit
-                  buf)])
-            (format-rules-layout-first-or-line-form
-              "defmacro"
-              rest
-              emit
-              width
-              indent
-              col
-              flat
-              limit
-              buf))]
-        [_
-          (format-rules-layout-first-or-line-form
-            "defmacro"
-            rest
-            emit
-            width
+  (match rest
+    [(slice target colon typ & body)
+      (when
+        (and (format-rules-node-colon? colon) (> (length body) 0))
+        (return
+          (format-rules-layout-signature-annotated
+            head
+            target
+            colon
+            typ
+            body
+            layout
             indent
             col
-            flat
-            limit
-            buf)])]
-    [_
-      (format-rules-layout-first-or-line-form
-        "defmacro"
-        rest
-        emit
-        width
-        indent
-        col
-        flat
-        limit
-        buf)]))
-
-(define (format-rules-layout-lambda
-  [rest : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
-  [indent : i64]
-  [col : i64]
-  [flat : bool]
-  [limit : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (match (cst.fmt-cst-list-step rest)
-    [(Item target after-target)
-      (match (cst.fmt-cst-list-step after-target)
-        [(Item colon after-colon)
-          (if (format-rules-node-colon? (& colon))
-            (match (cst.fmt-cst-list-step after-colon)
-              [(Item typ body)
-                (if (cst.fmt-cst-list-empty? body)
-                  (format-rules-layout-first-or-line-form
-                    "lambda"
-                    rest
-                    emit
-                    width
-                    indent
-                    col
-                    flat
-                    limit
-                    buf)
-                  (format-rules-layout-signature-annotated
-                    "lambda"
-                    target
-                    colon
-                    typ
-                    body
-                    emit
-                    width
-                    indent
-                    col
-                    flat
-                    limit
-                    buf))]
-              [_
-                (format-rules-layout-first-or-line-form
-                  "lambda"
-                  rest
-                  emit
-                  width
-                  indent
-                  col
-                  flat
-                  limit
-                  buf)])
-            (format-rules-layout-first-or-line-form
-              "lambda"
-              rest
-              emit
-              width
-              indent
-              col
-              flat
-              limit
-              buf))]
-        [_
-          (format-rules-layout-first-or-line-form
-            "lambda"
-            rest
-            emit
-            width
-            indent
-            col
-            flat
-            limit
-            buf)])]
-    [_
-      (format-rules-layout-first-or-line-form
-        "lambda"
-        rest
-        emit
-        width
-        indent
-        col
-        flat
-        limit
-        buf)]))
+            buf)))]
+    [_ unit])
+  (format-rules-layout-first-or-line-form head rest layout indent col buf))
 
 ;; A loop ends with a body expression after its bracketed binding clauses. A
 ;; signature that only declares bracketed parameters, such as the prelude's own
 ;; `(defmacro (for [bindings : ExprBindingClause ...] [body : Expr ...]) ...)`,
 ;; keeps the ordinary call layout. Trailing comments do not decide.
 (define (format-rules-loop-form-from?
-  [items : (& items cst.FormatCstList)]
+  [items : (& items (Slice cst.FormatCst))]
   [ends-in-body : bool])
   (:cold) : bool
-  (match (cst.fmt-cst-list-step items)
-    [(cst.FormatCstListStep.Empty) ends-in-body]
-    [(cst.FormatCstListStep.Item node tail)
+  (match items
+    [(slice) ends-in-body]
+    [(slice node & tail)
       (format-rules-loop-form-from?
         tail
         (match node
@@ -2286,22 +1525,22 @@
           [(cst.FormatCst.Comment _ _) ends-in-body]
           [_ true]))]))
 
-(define (format-rules-node-or-list? [node : cst.FormatCst])
+(define (format-rules-node-or-list? [node : (& node cst.FormatCst)])
   (:cold) : bool
   (match node
     [(List items)
-      (match (cst.fmt-cst-list-step (deref items))
-        [(Item head _) (string.eq (format-rules-node-symbol-name head) "or")]
+      (match (cst.fmt-cst-list-view items)
+        [(slice head & _) (string.eq (format-rules-node-symbol-name head) "or")]
         [_ false])]
     [_ false]))
 
 ;; Whether `node` is a `[pattern body...]` arm whose pattern is `(or ...)`.
-(define (format-rules-arm-or-pattern? [node : cst.FormatCst])
+(define (format-rules-arm-or-pattern? [node : (& node cst.FormatCst)])
   (:cold) : bool
   (match node
     [(BracketList items)
-      (match (cst.fmt-cst-list-step (deref items))
-        [(Item pattern _) (format-rules-node-or-list? pattern)]
+      (match (cst.fmt-cst-list-view items)
+        [(slice pattern & _) (format-rules-node-or-list? pattern)]
         [_ false])]
     [_ false]))
 
@@ -2309,208 +1548,181 @@
 ;; pattern fills its alternatives. The emitting pass first measures whether
 ;; the whole arm fits flat on its line.
 (define (format-rules-layout-or-arm
-  [node : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [node : (& node cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (match (owned_view.compiler-owned-shared-view node)
+  (match node
     [(BracketList items)
-      (if emit
+      (if layout.emit
         (let
-          [remaining : i64 (- width col)]
+          [remaining : i64 (- layout.width col)]
           [flat-width : i64
             (format-rules-layout-or-arm-inner
-              (owned_view.compiler-owned-box-shared-view items)
-              false
-              width
+              (cst.fmt-cst-list-view items)
+              (FormatLayout false layout.width false remaining)
               indent
               0
-              false
-              remaining
               buf)]
           (format-rules-layout-or-arm-inner
-            (owned_view.compiler-owned-box-shared-view items)
-            true
-            width
+            (cst.fmt-cst-list-view items)
+            (FormatLayout
+              true
+              layout.width
+              (<= flat-width remaining)
+              layout.limit)
             indent
             col
-            (<= flat-width remaining)
-            limit
             buf))
         (format-rules-layout-or-arm-inner
-          (owned_view.compiler-owned-box-shared-view items)
-          false
-          width
+          (cst.fmt-cst-list-view items)
+          (FormatLayout false layout.width layout.flat layout.limit)
           indent
           col
-          flat
-          limit
           buf))]
-    [_ (format-rules-layout-cst node emit width indent col flat limit buf)]))
+    [_ (format-rules-layout-cst node layout indent col buf)]))
 
 (define (format-rules-layout-or-arm-inner
-  [items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [items : (& items (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (let
-    [pattern : cst.FormatCst
-      (owned_view.compiler-owned-array-element-shared-view
-        items.slots
-        items.start)]
+    [pattern : (& items cst.FormatCst) (& (array-ref items 0))]
     [after-pattern : i64
       (format-rules-layout-or-fill
-        (owned_view.compiler-owned-shared-view pattern)
-        emit
-        width
+        pattern
+        layout
         (+ indent 2)
-        (format-rules-layout-text "[" emit width indent col flat limit buf)
-        flat
-        limit
+        (format-rules-layout-text "[" layout indent col buf)
         buf)]
     (format-rules-layout-text
       "]"
-      emit
-      width
+      layout
       indent
       (cond
-        [(<= items.len 1) after-pattern]
-        [(> (format-rules-arm-form-count (& items)) 2)
-          (format-rules-layout-hard-tail-dense
-            items.slots
-            (+ items.start 1)
-            (- items.len 1)
+        [(<= (length items) 1) after-pattern]
+        [(> (format-rules-arm-form-count items) 2)
+          (format-rules-layout-hard-tail
+            (slice-view items 1 (- (length items) 1))
             false
             false
-            emit
-            width
+            layout
             (+ indent 2)
             after-pattern
-            flat
-            limit
             buf)]
         [else
           (format-rules-layout-list-tail-dense
             (format-rules-node-comment? pattern)
-            items.slots
-            (+ items.start 1)
-            (- items.len 1)
-            emit
-            width
+            (slice-view items 1 (- (length items) 1))
+            layout
             (+ indent 2)
             after-pattern
-            flat
-            limit
             buf)])
-      flat
-      limit
       buf)))
 
 ;; An `(or ...)` pattern that does not fit on its line packs as many
 ;; alternatives per line as fit, each continuation line aligned under the first
 ;; alternative. A comment between alternatives stays on its own line.
 (define (format-rules-layout-or-fill
-  [node : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [node : (& node cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if (not emit)
-    (format-rules-layout-cst node false width indent col flat limit buf)
+  (if (not layout.emit)
+    (format-rules-layout-cst
+      node
+      (FormatLayout false layout.width layout.flat layout.limit)
+      indent
+      col
+      buf)
     (let
-      [remaining : i64 (- width col)]
+      [remaining : i64 (- layout.width col)]
       [flat-width : i64
         (format-rules-layout-cst
-          (owned_view.compiler-owned-shared-view node)
-          false
-          width
+          node
+          (FormatLayout false layout.width false remaining)
           indent
           0
-          false
-          remaining
           buf)]
       (if (<= flat-width remaining)
-        (format-rules-layout-cst node true width indent col true limit buf)
-        (match (owned_view.compiler-owned-shared-view node)
+        (format-rules-layout-cst
+          node
+          (FormatLayout true layout.width true layout.limit)
+          indent
+          col
+          buf)
+        (match node
           [(cst.FormatCst.List boxed)
             (let
-              [items : cst.FormatCstList (deref boxed)]
+              [items : (& node (Slice cst.FormatCst))
+                (cst.fmt-cst-list-view boxed)]
               [align : i64 (+ col 4)]
-              [end : i64 (+ items.start items.len)]
+              [end : i64 (length items)]
               [out : i64
                 (format-rules-layout-text
                   "(or"
-                  true
-                  width
+                  (FormatLayout true layout.width layout.flat layout.limit)
                   indent
                   col
-                  flat
-                  limit
                   buf)]
               [first : bool true]
               [break-next : bool false]
-              (for [index (iterator.range (+ items.start 1) end)]
+              (for [index (iterator.range 1 end)]
                 (let
-                  [alternative : cst.FormatCst
-                    (owned_view.compiler-owned-array-element-shared-view
-                      items.slots
-                      index)]
-                  (if (format-rules-node-comment?
-                    (owned_view.compiler-owned-shared-view alternative))
+                  [alternative : (& items cst.FormatCst)
+                    (& (array-ref items index))]
+                  (if (format-rules-node-comment? alternative)
                     (begin
                       (set!
                         out
                         (format-rules-layout-cst
-                          (owned_view.compiler-owned-shared-view alternative)
-                          true
-                          width
+                          alternative
+                          (FormatLayout
+                            true
+                            layout.width
+                            layout.flat
+                            layout.limit)
                           align
                           (if first
                             (format-rules-layout-text
                               " "
-                              true
-                              width
+                              (FormatLayout
+                                true
+                                layout.width
+                                layout.flat
+                                layout.limit)
                               align
                               out
-                              flat
-                              limit
                               buf)
                             (format-rules-layout-hard-line
-                              true
-                              width
+                              (FormatLayout
+                                true
+                                layout.width
+                                layout.flat
+                                layout.limit)
                               align
                               out
-                              flat
-                              limit
                               buf))
-                          flat
-                          limit
                           buf))
                       (set! break-next true))
                     (let
                       [alternative-width : i64
                         (format-rules-layout-cst
-                          (owned_view.compiler-owned-shared-view alternative)
-                          false
-                          width
+                          alternative
+                          (FormatLayout
+                            false
+                            layout.width
+                            false
+                            (- layout.width align))
                           align
                           0
-                          false
-                          (- width align)
                           buf)]
                       ;; The last alternative also needs room for `)`.
                       [needed : i64
@@ -2524,153 +1736,115 @@
                       (set!
                         out
                         (format-rules-layout-cst
-                          (owned_view.compiler-owned-shared-view alternative)
-                          true
-                          width
+                          alternative
+                          (FormatLayout
+                            true
+                            layout.width
+                            layout.flat
+                            layout.limit)
                           align
-                          (if (or break-next (and (not first) (> needed width)))
+                          (if (or
+                            break-next
+                            (and (not first) (> needed layout.width)))
                             (format-rules-layout-hard-line
-                              true
-                              width
+                              (FormatLayout
+                                true
+                                layout.width
+                                layout.flat
+                                layout.limit)
                               align
                               out
-                              flat
-                              limit
                               buf)
                             (format-rules-layout-text
                               " "
-                              true
-                              width
+                              (FormatLayout
+                                true
+                                layout.width
+                                layout.flat
+                                layout.limit)
                               align
                               out
-                              flat
-                              limit
                               buf))
-                          flat
-                          limit
                           buf))
                       (set! break-next false)))
                   (set! first false)))
               (format-rules-layout-text
                 ")"
-                true
-                width
+                (FormatLayout true layout.width layout.flat layout.limit)
                 indent
                 (if break-next
                   (format-rules-layout-hard-line
-                    true
-                    width
+                    (FormatLayout true layout.width layout.flat layout.limit)
                     align
                     out
-                    flat
-                    limit
                     buf)
                   out)
-                flat
-                limit
                 buf))]
           [_
-            (format-rules-layout-cst node true width indent col flat limit buf)])))))
+            (format-rules-layout-cst
+              node
+              (FormatLayout true layout.width layout.flat layout.limit)
+              indent
+              col
+              buf)])))))
 
 (define (format-rules-layout-special-list
-  [head : cst.FormatCst]
-  [rest : cst.FormatCstList]
-  [items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [head : (& head cst.FormatCst)]
+  [rest : (& rest (Slice cst.FormatCst))]
+  [items : (& items (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (let
     [head-name : String (format-rules-node-symbol-name head)]
     (cond
       [(string.eq head-name "import")
-        (format-rules-layout-inline-form
-          "import"
-          rest
-          emit
-          width
-          indent
-          col
-          flat
-          limit
-          buf)]
+        (format-rules-layout-inline-form "import" rest layout indent col buf)]
       [(string.eq head-name "include-str")
         (format-rules-layout-inline-form
           "include-str"
           rest
-          emit
-          width
+          layout
           indent
           col
-          flat
-          limit
           buf)]
       [(string.eq head-name "extern")
-        (format-rules-layout-inline-form
-          "extern"
-          rest
-          emit
-          width
-          indent
-          col
-          flat
-          limit
-          buf)]
+        (format-rules-layout-inline-form "extern" rest layout indent col buf)]
       [(string.eq head-name "define")
-        (format-rules-layout-define rest emit width indent col flat limit buf)]
+        (format-rules-layout-define rest layout indent col buf)]
       [(string.eq head-name "defmacro")
-        (format-rules-layout-defmacro rest emit width indent col flat limit buf)]
+        (format-rules-layout-callable "defmacro" rest layout indent col buf)]
       [(string.eq head-name "defenum")
         (format-rules-layout-first-or-line-form
           "defenum"
           rest
-          emit
-          width
+          layout
           indent
           col
-          flat
-          limit
           buf)]
       [(string.eq head-name "defstruct")
         (format-rules-layout-first-or-line-form
           "defstruct"
           rest
-          emit
-          width
+          layout
           indent
           col
-          flat
-          limit
           buf)]
       [(string.eq head-name "lambda")
-        (format-rules-layout-lambda rest emit width indent col flat limit buf)]
+        (format-rules-layout-callable "lambda" rest layout indent col buf)]
       [(string.eq head-name "let")
-        (format-rules-layout-let rest emit width indent col flat limit buf)]
+        (format-rules-layout-let rest layout indent col buf)]
       [(string.eq head-name "if")
-        (format-rules-layout-first-or-line-form
-          "if"
-          rest
-          emit
-          width
-          indent
-          col
-          flat
-          limit
-          buf)]
+        (format-rules-layout-first-or-line-form "if" rest layout indent col buf)]
       [(string.eq head-name "while")
         (format-rules-layout-first-or-line-form
           "while"
           rest
-          emit
-          width
+          layout
           indent
           col
-          flat
-          limit
           buf)]
       ;; The prelude loops keep their first binding clause beside the head and
       ;; their body below it, like `while`.
@@ -2683,111 +1857,51 @@
         (format-rules-layout-first-or-line-form
           head-name
           rest
-          emit
-          width
+          layout
           indent
           col
-          flat
-          limit
           buf)]
       [(string.eq head-name "begin")
-        (format-rules-layout-line-form
-          "begin"
-          rest
-          emit
-          width
-          indent
-          col
-          flat
-          limit
-          buf)]
+        (format-rules-layout-line-form "begin" rest layout indent col buf)]
       [(string.eq head-name "unsafe")
-        (format-rules-layout-line-form
-          "unsafe"
-          rest
-          emit
-          width
-          indent
-          col
-          flat
-          limit
-          buf)]
+        (format-rules-layout-line-form "unsafe" rest layout indent col buf)]
       [(string.eq head-name "match")
-        (match (cst.fmt-cst-list-step rest)
-          [(Empty)
-            (format-rules-layout-inline-form
-              "match"
-              rest
-              emit
-              width
-              indent
-              col
-              flat
-              limit
-              buf)]
-          [(Item _ _)
+        (match rest
+          [(slice)
+            (format-rules-layout-inline-form "match" rest layout indent col buf)]
+          [(slice _ & _)
             (format-rules-layout-arms-form
               "match"
               rest
               true
-              emit
-              width
+              layout
               indent
               col
-              flat
-              limit
               buf)])]
       [(and
           (string.eq head-name "cond")
           (format-rules-arms-have-sequence? (& rest)))
-        (format-rules-layout-arms-form
-          "cond"
-          rest
-          false
-          emit
-          width
-          indent
-          col
-          flat
-          limit
-          buf)]
+        (format-rules-layout-arms-form "cond" rest false layout indent col buf)]
       [(string.eq head-name "specialization")
         (format-rules-layout-line-form
           "specialization"
           rest
-          emit
-          width
+          layout
           indent
           col
-          flat
-          limit
           buf)]
-      [else
-        (format-rules-layout-delimited
-          "("
-          items
-          ")"
-          emit
-          width
-          indent
-          col
-          flat
-          limit
-          buf)])))
+      [else (format-rules-layout-delimited "(" items ")" layout indent col buf)])))
 
 (define (format-rules-layout-colon-list
-  [rest : cst.FormatCstList]
-  [items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [rest : (& rest (Slice cst.FormatCst))]
+  [items : (& items (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (match (cst.fmt-cst-list-step rest)
-    [(Item key tail)
+  (match rest
+    [(slice key & tail)
       (let
         [name : String (format-rules-node-symbol-name key)]
         (if (> (string.string-length name) 0)
@@ -2795,211 +1909,97 @@
             (format-rules-layout-line-form
               ":spmd-callable"
               tail
-              emit
-              width
+              layout
               indent
               col
-              flat
-              limit
               buf)
             (format-rules-layout-inline-form
               (str_cat.str-cat ":" name)
               tail
-              emit
-              width
+              layout
               indent
               col
-              flat
-              limit
               buf))
-          (format-rules-layout-delimited
-            "("
-            items
-            ")"
-            emit
-            width
-            indent
-            col
-            flat
-            limit
-            buf)))]
-    [_
-      (format-rules-layout-delimited
-        "("
-        items
-        ")"
-        emit
-        width
-        indent
-        col
-        flat
-        limit
-        buf)]))
+          (format-rules-layout-delimited "(" items ")" layout indent col buf)))]
+    [_ (format-rules-layout-delimited "(" items ")" layout indent col buf)]))
 
 (define (format-rules-layout-list
-  [items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
+  [items : (& items (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (match (cst.fmt-cst-list-step items)
-    [(Empty)
-      (format-rules-layout-delimited
-        "("
-        items
-        ")"
-        emit
-        width
-        indent
-        col
-        flat
-        limit
-        buf)]
-    [(Item head rest)
+  (match items
+    [(slice)
+      (format-rules-layout-delimited "(" items ")" layout indent col buf)]
+    [(slice head & rest)
       (if (format-rules-node-colon? (& head))
-        (format-rules-layout-colon-list
-          rest
-          items
-          emit
-          width
-          indent
-          col
-          flat
-          limit
-          buf)
-        (format-rules-layout-special-list
-          head
-          rest
-          items
-          emit
-          width
-          indent
-          col
-          flat
-          limit
-          buf))]))
+        (format-rules-layout-colon-list rest items layout indent col buf)
+        (format-rules-layout-special-list head rest items layout indent col buf))]))
 
 (define (format-rules-layout-forms-separator-state
   [previous-comment : bool]
   [previous-family : (& previous-family str)]
-  [node : cst.FormatCst]
-  [emit : bool]
-  [width : i64]
+  [node : (& node cst.FormatCst)]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (if previous-comment
-    (format-rules-layout-hard-line emit width indent col flat limit buf)
+    (format-rules-layout-hard-line layout indent col buf)
     (let
       [node-family : String (format-rules-top-form-family node)]
       (if (and
         (> (string.string-length previous-family) 0)
         (string.eq previous-family node-family))
-        (format-rules-layout-hard-line emit width indent col flat limit buf)
+        (format-rules-layout-hard-line layout indent col buf)
         (format-rules-layout-hard-line
-          emit
-          width
+          layout
           indent
-          (format-rules-layout-hard-line emit width indent col flat limit buf)
-          flat
-          limit
+          (format-rules-layout-hard-line layout indent col buf)
           buf)))))
 
-(define (format-rules-layout-forms-dense
-  [slots : (__tl_dyn-array cst.FormatCst)]
-  [start : i64]
-  [count : i64]
-  [emit : bool]
-  [width : i64]
+(define (format-rules-layout-forms
+  [slots : (& slots (Slice cst.FormatCst))]
+  [layout : FormatLayout]
   [indent : i64]
   [col : i64]
-  [flat : bool]
-  [limit : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if (<= count 0)
+  (if (= (length slots) 0)
     col
     (let
-      [first : cst.FormatCst
-        (owned_view.compiler-owned-array-element-shared-view slots start)]
-      [end : i64 (+ start count)]
-      [out : i64
-        (format-rules-layout-cst
-          (owned_view.compiler-owned-shared-view first)
-          emit
-          width
-          indent
-          col
-          flat
-          limit
-          buf)]
-      [previous-comment : bool
-        (format-rules-node-comment?
-          (owned_view.compiler-owned-shared-view first))]
+      [first : (& slots cst.FormatCst) (& (array-ref slots 0))]
+      [end : i64 (length slots)]
+      [out : i64 (format-rules-layout-cst first layout indent col buf)]
+      [previous-comment : bool (format-rules-node-comment? first)]
       [previous-family : String (format-rules-top-form-family first)]
-      (for [index (iterator.range (+ start 1) end)]
+      (for [index (iterator.range 1 end)]
         (let
-          [node : cst.FormatCst
-            (owned_view.compiler-owned-array-element-shared-view slots index)]
+          [node : (& slots cst.FormatCst) (& (array-ref slots index))]
           (set!
             out
             (format-rules-layout-cst
-              (owned_view.compiler-owned-shared-view node)
-              emit
-              width
+              node
+              layout
               indent
               (format-rules-layout-forms-separator-state
                 previous-comment
                 previous-family
-                (owned_view.compiler-owned-shared-view node)
-                emit
-                width
+                node
+                layout
                 indent
                 out
-                flat
-                limit
                 buf)
-              flat
-              limit
               buf))
-          (match (& node)
+          (match node
             [(Comment _ true) unit]
             [_
-              (set!
-                previous-comment
-                (format-rules-node-comment?
-                  (owned_view.compiler-owned-shared-view node)))
+              (set! previous-comment (format-rules-node-comment? node))
               (set! previous-family (format-rules-top-form-family node))])))
       out)))
-
-(define (format-rules-layout-forms
-  [items : cst.FormatCstList]
-  [emit : bool]
-  [width : i64]
-  [indent : i64]
-  [col : i64]
-  [flat : bool]
-  [limit : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (format-rules-layout-forms-dense
-    items.slots
-    items.start
-    items.len
-    emit
-    width
-    indent
-    col
-    flat
-    limit
-    buf))
 
 (define (format-rules-render-hard-line-into
   [indent : i64]
@@ -3019,7 +2019,7 @@
 (define (format-rules-render-forms-separator-state-into
   [previous-comment : bool]
   [previous-family : (& previous-family str)]
-  [node : cst.FormatCst]
+  [node : (& node cst.FormatCst)]
   [indent : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
@@ -3034,92 +2034,74 @@
         (format-rules-render-gap-into indent buf)))))
 
 (define (format-rules-render-node-fragment-into
-  [node : cst.FormatCst]
+  [node : (& node cst.FormatCst)]
   [width : i64]
   [indent : i64]
   [col : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (format-rules-layout-cst node true width indent col false 0 buf))
+  (format-rules-layout-cst
+    node
+    (FormatLayout true width false 0)
+    indent
+    col
+    buf))
 
-(define (format-rules-render-forms-into-dense
-  [slots : (__tl_dyn-array cst.FormatCst)]
-  [start : i64]
-  [count : i64]
+(define (format-rules-render-forms-into
+  [slots : (& slots (Slice cst.FormatCst))]
   [width : i64]
   [indent : i64]
   [col : i64]
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
-  (if (<= count 0)
+  (if (= (length slots) 0)
     col
     (let
-      [first : cst.FormatCst
-        (owned_view.compiler-owned-array-element-shared-view slots start)]
-      [end : i64 (+ start count)]
+      [first : (& slots cst.FormatCst) (& (array-ref slots 0))]
+      [end : i64 (length slots)]
       [out : i64
-        (format-rules-render-node-fragment-into
-          (owned_view.compiler-owned-shared-view first)
-          width
-          indent
-          col
-          buf)]
-      [previous-comment : bool
-        (format-rules-node-comment?
-          (owned_view.compiler-owned-shared-view first))]
+        (format-rules-render-node-fragment-into first width indent col buf)]
+      [previous-comment : bool (format-rules-node-comment? first)]
       [previous-family : String (format-rules-top-form-family first)]
-      (for [index (iterator.range (+ start 1) end)]
+      (for [index (iterator.range 1 end)]
         (let
-          [node : cst.FormatCst
-            (owned_view.compiler-owned-array-element-shared-view slots index)]
+          [node : (& slots cst.FormatCst) (& (array-ref slots index))]
           [after-separator : i64
             (format-rules-render-forms-separator-state-into
               previous-comment
               previous-family
-              (owned_view.compiler-owned-shared-view node)
+              node
               indent
               buf)]
           (set!
             out
             (format-rules-render-node-fragment-into
-              (owned_view.compiler-owned-shared-view node)
+              node
               width
               indent
               after-separator
               buf))
-          (match (& node)
+          (match node
             [(Comment _ true) unit]
             [_
-              (set!
-                previous-comment
-                (format-rules-node-comment?
-                  (owned_view.compiler-owned-shared-view node)))
+              (set! previous-comment (format-rules-node-comment? node))
               (set! previous-family (format-rules-top-form-family node))])))
       out)))
 
-(define (format-rules-render-forms-into
-  [items : cst.FormatCstList]
-  [width : i64]
-  [indent : i64]
-  [col : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (format-rules-render-forms-into-dense
-    items.slots
-    items.start
-    items.len
-    width
-    indent
-    col
-    buf))
-
-(define (format-rules-render-cst-width [node : cst.FormatCst] [width : i64])
+(define (format-rules-render-cst-width
+  [node : (& node cst.FormatCst)]
+  [width : i64])
   (:cold) : String
   (let
     [buf : fmt_buf.FmtRenderBuf (fmt_buf.fmt-render-buf-new)]
-    (match (owned_view.compiler-owned-shared-view node)
+    (match node
       [(Forms items)
-        (format-rules-render-forms-into (deref items) width 0 0 (&mut buf))]
+        (format-rules-render-forms-into
+          (cst.fmt-cst-list-view items)
+          width
+          0
+          0
+          (&mut buf))]
       [_ (format-rules-render-node-fragment-into node width 0 0 (&mut buf))])
     (fmt_buf.fmt-render-buf-string buf)))
 

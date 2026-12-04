@@ -1000,12 +1000,15 @@
     (__tl_array-push! fields int-type.handle.index)
     (__tl_array-push! names -1)
     (__tl_array-push! names -2)
-    (__tl_array-push! products (norm.OwnershipNormalizeProduct fields names))
+    (__tl_array-push!
+      products
+      (norm.OwnershipNormalizeProduct fields names false))
     (__tl_array-push!
       products
       (norm.OwnershipNormalizeProduct
         (__tl_make-array i64 0)
-        (__tl_make-array i64 0)))
+        (__tl_make-array i64 0)
+        false))
     (while (<= index pair-type.handle.index)
       (let
         [class : norm.OwnershipNormalizeTypeClass

@@ -481,6 +481,14 @@ exercise_sampled_backend() {
             fail "sampled workload exit 2 lost command-failure classification"
         }
     done
+    # A sampler that exits before recording completion supplies no workload status.
+    _sampled_status=0
+    TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE="$_sampled_prefix.unconfirmed.metrics" \
+        linux_memory_limit_run_sampled 33554432 sh -c 'exit 2' \
+        > "$_sampled_prefix.stdout" 2> "$_sampled_prefix.stderr" || _sampled_status=$?
+    [ "$_sampled_status" -eq 2 ] && [ "$LINUX_MEMORY_LIMIT_REASON" = wrapper-failure ] &&
+        [ "$(cat "$_sampled_prefix.unconfirmed.metrics")" = 0 ] ||
+        fail 'missing sampler completion accepted a workload status or peak'
     "$ROOT/scripts/run-memory-bounded.sh" --limit-mib 32 \
         --report "$_sampled_prefix.containment" -- sh -c '
             while read -r line; do

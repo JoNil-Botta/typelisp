@@ -280,10 +280,16 @@ linux_memory_limit_finish() {
     fi
     if [ "$_linux_memory_limit_oom" -eq 0 ] &&
         [ "$_linux_memory_limit_sampled" -eq 1 ] &&
-        grep -Fxq wrapper-failure "$_linux_memory_limit_sampler_result"; then
-        # Launcher memory cannot stand in for a failed workload sample.
-        _linux_memory_limit_peak_bytes=0
-        _linux_memory_limit_terminal_invalid=1
+        [ "$_linux_memory_limit_finish_status" -ne 124 ] &&
+        [ "$_linux_memory_limit_finish_status" -ne 137 ]; then
+        if ! IFS= read -r _linux_memory_limit_completion < "$_linux_memory_limit_sampler_result" ||
+            [ "$_linux_memory_limit_completion" != "completed $_linux_memory_limit_finish_status" ]; then
+            # The launcher's peak is not a measurement of a completed workload.
+            echo "process-group sampler did not record workload completion" >&2
+            _linux_memory_limit_peak_bytes=0
+            _linux_memory_limit_terminal_invalid=1
+            [ "$_linux_memory_limit_finish_status" -ne 0 ] || _linux_memory_limit_finish_status=2
+        fi
     fi
     if [ -n "${TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE:-}" ]; then
         printf '%s\n' "$_linux_memory_limit_peak_bytes" \
@@ -1153,9 +1159,13 @@ linux_memory_limit_sample_process_group() {
     _linux_memory_limit_sampler_failed=1
     _linux_memory_limit_measure_status=0
     linux_memory_limit_sample_workload "$@" || _linux_memory_limit_measure_status=$?
-    if [ "$_linux_memory_limit_sampler_failed" -eq 1 ] &&
+    case $_linux_memory_limit_measure_status in
+        124 | 137) return "$_linux_memory_limit_measure_status" ;;
+    esac
+    if [ "$_linux_memory_limit_sampler_failed" -eq 0 ] &&
         [ -n "${TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT:-}" ]; then
-        printf 'wrapper-failure\n' > "$TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT" || return 2
+        printf 'completed %s\n' "$_linux_memory_limit_measure_status" \
+            > "$TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT" || return 2
     fi
     return "$_linux_memory_limit_measure_status"
 }
@@ -1383,7 +1393,7 @@ linux_memory_limit_run_sampled() {
         return $?
     fi
     _linux_memory_limit_sampler_result_parent=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P) || return 2
-    # The sampler records failures here even when peak reporting is disabled.
+    # The sampler confirms workload completion even when peak reporting is disabled.
     _linux_memory_limit_sampler_result=$(mktemp \
         "$_linux_memory_limit_sampler_result_parent/typelisp-memory-sampler-result.XXXXXX") || {
         echo "Linux memory limiting failed to create sampler result evidence" >&2

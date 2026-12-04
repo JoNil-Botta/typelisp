@@ -28,6 +28,11 @@
 (import stdlib.io)
 (import stdlib.arena)
 (import compiler_owned_view as owned_view)
+(import compiler_tli_types as tli)
+(import compiler_tli_codec as tli_codec)
+(import compiler_tli_hydrate as tli_hydrate)
+(import compiler_tli_compact_ir as tli_compact_ir)
+(import tlci_core as tlci)
 
 (test
   compiler-lower-aligned-inline-storage-slot-count
@@ -19277,3 +19282,846 @@
   (test.assert-true
     (compiler-lower-global-init-cold-ok?)
     "generated __global_init_* functions are lowered with cold? = true while main stays warm"))
+
+(define (lower-test-tli-fn-decl
+  [name : String]
+  [mod-name : String]
+  [link-symbol : String]
+  [abi : i64]
+  [is-extern : bool]
+  [link-inputs : (__tl_dyn-array tli.TliExternLinkInput)]
+  [params : (__tl_dyn-array tli.TliParam)]
+  [ret : tli.TliType]
+  [effect-flags : i64]) : tli.TliFnDecl
+  (tli.TliFnDecl
+    name
+    mod-name
+    link-symbol
+    abi
+    0
+    ""
+    is-extern
+    0
+    link-inputs
+    params
+    ret
+    (tli.TliFnSummary
+      effect-flags
+      0
+      (__tl_make-array i64 0)
+      (__tl_make-array tli.TliGlobalWrite 0)
+      -1
+      (cast 0 : u8)
+      0
+      0
+      0
+      (make-array u8 32))))
+
+(define (lower-test-hydrated-bundle-wire [cfg-digest : (Array u8 32)]) : (__tl_dyn-array
+    u8)
+  (let
+    [mod-name : String "hyd_lib"]
+    [big-ty : tli.TliType (tli.TliType.Struct "hyd_lib/BigTriple")]
+    [big-fields : (__tl_dyn-array tli.TliField)
+      (__tl_make-array
+        (tli.TliField "a" (tli.TliType.I64) (tli.TliCleanup.No) 0 0 false)
+        (tli.TliField "b" (tli.TliType.I64) (tli.TliCleanup.No) 8 0 false)
+        (tli.TliField "c" (tli.TliType.I64) (tli.TliCleanup.No) 16 0 false))]
+    [big-type : tli.TliTypeDecl
+      (tli.TliTypeDecl
+        "BigTriple"
+        (string.copy (& mod-name))
+        0
+        24
+        8
+        0
+        0
+        (tli.TliCleanup.No)
+        ""
+        (__tl_make-array String 0)
+        (tli.TliTypeBody.Struct big-fields))]
+    [used-res-type : tli.TliTypeDecl
+      (tli.TliTypeDecl
+        "UsedRes"
+        (string.copy (& mod-name))
+        tli.tli-type-has-cleanup
+        8
+        8
+        0
+        0
+        (tli.TliCleanup.Fn "used-cleanup")
+        "_tl_hyd_lib_used_cleanup"
+        (__tl_make-array String 0)
+        (tli.TliTypeBody.Struct
+          (__tl_make-array
+            (tli.TliField "fd" (tli.TliType.I64) (tli.TliCleanup.No) 0 0 false))))]
+    [unused-res-type : tli.TliTypeDecl
+      (tli.TliTypeDecl
+        "UnusedRes"
+        (string.copy (& mod-name))
+        tli.tli-type-has-cleanup
+        8
+        8
+        0
+        0
+        (tli.TliCleanup.Fn "unused-cleanup")
+        "_tl_hyd_lib_unused_cleanup"
+        (__tl_make-array String 0)
+        (tli.TliTypeBody.Struct
+          (__tl_make-array
+            (tli.TliField "fd" (tli.TliType.I64) (tli.TliCleanup.No) 0 0 false))))]
+    [i64-param : (__tl_dyn-array tli.TliParam)
+      (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))]
+    [compact-leaf-link : String
+      (tli_hydrate.tli-hydrate-archive-qualified-symbol
+        "hyd_lib.tl"
+        "hyd_lib"
+        "compact-leaf")]
+    [fns : (__tl_dyn-array tli.TliFnDecl)
+      (__tl_make-array
+        (lower-test-tli-fn-decl
+          "used-direct"
+          (string.copy (& mod-name))
+          "used-direct"
+          0
+          false
+          (__tl_make-array tli.TliExternLinkInput 0)
+          (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))
+          (tli.TliType.I64)
+          0)
+        (lower-test-tli-fn-decl
+          "used-indirect"
+          (string.copy (& mod-name))
+          "used-indirect"
+          0
+          false
+          (__tl_make-array tli.TliExternLinkInput 0)
+          (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))
+          (tli.TliType.I64)
+          0)
+        (lower-test-tli-fn-decl
+          "unused-fn"
+          (string.copy (& mod-name))
+          "unused-fn"
+          0
+          false
+          (__tl_make-array tli.TliExternLinkInput 0)
+          (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))
+          (tli.TliType.I64)
+          0)
+        (lower-test-tli-fn-decl
+          "collide-fn"
+          (string.copy (& mod-name))
+          "collide-fn"
+          0
+          false
+          (__tl_make-array tli.TliExternLinkInput 0)
+          (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))
+          (tli.TliType.I64)
+          0)
+        (lower-test-tli-fn-decl
+          "big-ret"
+          (string.copy (& mod-name))
+          "big-ret"
+          0
+          false
+          (__tl_make-array tli.TliExternLinkInput 0)
+          (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))
+          (tli.TliType.Struct "hyd_lib/BigTriple")
+          0)
+        (lower-test-tli-fn-decl
+          "compact-inline"
+          (string.copy (& mod-name))
+          "compact-inline"
+          0
+          false
+          (__tl_make-array tli.TliExternLinkInput 0)
+          (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))
+          (tli.TliType.I64)
+          tli.tli-fn-has-inline-ir)
+        (lower-test-tli-fn-decl
+          "compact-leaf"
+          (string.copy (& mod-name))
+          "compact-leaf"
+          0
+          false
+          (__tl_make-array tli.TliExternLinkInput 0)
+          i64-param
+          (tli.TliType.I64)
+          0)
+        (lower-test-tli-fn-decl
+          "c-foreign-linked"
+          (string.copy (& mod-name))
+          "c_foreign_linked"
+          1
+          true
+          (__tl_make-array (tli.TliExternLinkInput 0 "m"))
+          (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))
+          (tli.TliType.I64)
+          0))]
+    [vals : (__tl_dyn-array tli.TliValueDecl)
+      (__tl_make-array
+        (tli.TliValueDecl
+          "used-cell"
+          (string.copy (& mod-name))
+          "used-cell"
+          big-ty
+          4
+          false
+          (__tl_make-array tli.TliExternLinkInput 0)
+          (tli.TliConst.None))
+        (tli.TliValueDecl
+          "unused-cell"
+          (string.copy (& mod-name))
+          "unused-cell"
+          (tli.TliType.Struct "hyd_lib/BigTriple")
+          4
+          false
+          (__tl_make-array tli.TliExternLinkInput 0)
+          (tli.TliConst.None)))]
+    [compact-body : tli.TliCompactIrBody
+      (tli.TliCompactIrBody
+        0
+        2
+        (__tl_make-array (tli.TliCompactParam "x" (tli.TliType.I64) 0))
+        (tli.TliType.I64)
+        2
+        (__tl_make-array
+          (tli.TliCompactBlock
+            0
+            (__tl_make-array
+              (tli.TliCompactInstr.Call
+                1
+                (string.copy (& compact-leaf-link))
+                (tli.TliCompactCallArgs
+                  (__tl_make-array (tli.TliCompactValue.Var 0))
+                  0)
+                (tli.TliType.I64))
+              (tli.TliCompactInstr.Return true (tli.TliCompactValue.Var 1)))))
+        (tli.TliCompactReturnStorage.None)
+        (__tl_make-array
+          (tli.TliCompactExternRef
+            (string.copy (& compact-leaf-link))
+            0
+            compact-leaf-link
+            (tli.TliType.Func
+              (__tl_make-array (tli.TliType.I64))
+              (box (tli.TliType.I64)))
+            (tli.TliCompactReturnStorage.None)
+            false)))]
+    [compact-entry : tli.TliCompactBodyEntry
+      (tli.TliCompactBodyEntry
+        (string.copy (& mod-name))
+        "compact-inline"
+        "compact-inline"
+        (tli.TliCompactBody
+          tli.tli-compact-body-has-ir
+          compact-body
+          (tli.tli-spmd-expr-empty)))]
+    [record : tli.TliModuleRecord
+      (tli.TliModuleRecord
+        mod-name
+        "hyd_lib.tl"
+        (make-array u8 32)
+        cfg-digest
+        1
+        (__tl_make-array tli.TliImport 0)
+        (__tl_make-array "__tl_mod_init_hyd_lib")
+        (__tl_make-array big-type unused-res-type used-res-type)
+        fns
+        vals
+        (__tl_make-array tli.TliMacroHandle 0)
+        (__tl_make-array tli.TliDispatchDecl 0)
+        (tli.tli-template-payload-empty))]
+    [bundle : tli.TliBundle
+      (tli.TliBundle
+        (bit-or tli.tli-is-stdlib-bundle tli.tli-has-compact-ir)
+        "test-build"
+        "x86_64-unknown-linux-gnu"
+        (__tl_make-array record)
+        (__tl_make-array tli.TliCompactGlobal 0)
+        (__tl_make-array compact-entry))]
+    (tli_codec.tli-encode-bundle (& bundle))))
+
+(define (lower-test-hydrated-spmd-pkg-wire [cfg-digest : (Array u8 32)]) : (__tl_dyn-array
+    u8)
+  (let
+    [mod-name : String "spmd_pkg_lib"]
+    [record : tli.TliModuleRecord
+      (tli.TliModuleRecord
+        (string.copy (& mod-name))
+        "spmd_pkg/src/lib.tl"
+        (make-array u8 32)
+        cfg-digest
+        0
+        (__tl_make-array tli.TliImport 0)
+        (__tl_make-array String 0)
+        (__tl_make-array tli.TliTypeDecl 0)
+        (__tl_make-array
+          (lower-test-tli-fn-decl
+            "spmd-pkg-fn"
+            mod-name
+            "_tl_spmd_pkg_lib_spmd_pkg_fn"
+            0
+            false
+            (__tl_make-array tli.TliExternLinkInput 0)
+            (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))
+            (tli.TliType.I64)
+            0))
+        (__tl_make-array tli.TliValueDecl 0)
+        (__tl_make-array tli.TliMacroHandle 0)
+        (__tl_make-array tli.TliDispatchDecl 0)
+        (tli.tli-template-payload-empty))]
+    [bundle : tli.TliBundle
+      (tli.TliBundle
+        0
+        "test-build"
+        "x86_64-unknown-linux-gnu"
+        (__tl_make-array record)
+        (__tl_make-array tli.TliCompactGlobal 0)
+        (__tl_make-array tli.TliCompactBodyEntry 0))]
+    (tli_codec.tli-encode-bundle (& bundle))))
+
+(define (lower-test-externs-has-link-symbol?
+  [externs : (& ir.CompilerIrExternSeq)]
+  [wanted : (& str)]) : bool
+  (for [i (iterator.range 0 externs.len)]
+    (match (ir.compiler-ir-extern-seq-borrow externs i)
+      [(ir.CompilerIrExtern.Extern _ _ _ _ _ link-id _ _ _ _ _ _)
+        (when (string.eq (ci.intern-str link-id) wanted) (return true))]))
+  false)
+
+(define (lower-test-externs-link-storage-kind
+  [externs : (& ir.CompilerIrExternSeq)]
+  [wanted : (& str)]) : String
+  (for [i (iterator.range 0 externs.len)]
+    (match (ir.compiler-ir-extern-seq-borrow externs i)
+      [(ir.CompilerIrExtern.Extern _ _ _ _ _ link-id _ _ _ _ cell _)
+        (when
+          (string.eq (ci.intern-str link-id) wanted)
+          (return
+            (match cell
+              [(ir.CompilerIrGlobalStorage.Word) "word"]
+              [(ir.CompilerIrGlobalStorage.Inline size align)
+                (str_cat.str-cat
+                  "inline:"
+                  (string.int->string size)
+                  ":"
+                  (string.int->string align))])))]))
+  "missing")
+
+(define (lower-test-externs-has-return-storage?
+  [externs : (& ir.CompilerIrExternSeq)]
+  [wanted : (& str)]) : bool
+  (for [i (iterator.range 0 externs.len)]
+    (match (ir.compiler-ir-extern-seq-borrow externs i)
+      [(ir.CompilerIrExtern.Extern _ _ _ _ _ link-id _ _ storage _ _ _)
+        (when
+          (string.eq (ci.intern-str link-id) wanted)
+          (return
+            (match storage
+              [(ir.CompilerIrReturnStorage.Some _) true]
+              [(ir.CompilerIrReturnStorage.None) false])))]))
+  false)
+
+(define (lower-test-externs-has-link-inputs?
+  [externs : (& ir.CompilerIrExternSeq)]
+  [wanted : (& str)]) : bool
+  (for [i (iterator.range 0 externs.len)]
+    (match (ir.compiler-ir-extern-seq-borrow externs i)
+      [(ir.CompilerIrExtern.Extern _ _ _ _ _ link-id inputs _ _ _ _ _)
+        (when
+          (string.eq (ci.intern-str link-id) wanted)
+          (return (> inputs.len 0)))]))
+  false)
+
+(define (lower-test-hydrated-compile-and-check
+  [src : (& str)]
+  [mode : lower.CompilerLowerMode]
+  [opt-level : i64]
+  [attach-spmd-pkg? : bool]) : (Tuple
+    bool
+    bool
+    bool
+    bool
+    bool
+    bool
+    bool
+    bool
+    bool
+    bool
+    bool)
+  (load.compiler-load-default-session-use!)
+  (load.compiler-load-tli-release!)
+  (load.compiler-load-session-reset-pools!)
+  (load.compiler-load-session-reset-interns!)
+  (tc_core.compiler-typecheck-reset-intern-owned-state!)
+  (cbi.compiler-builtin-reset!)
+  (ctfe.ctfe-builtin-reset!)
+  (tc_core.compiler-typecheck-reset-file-state!)
+  (lower.lower-reset-file-state!)
+  (let
+    [cfg-digest : (Array u8 32) (make-array u8 32)]
+    [wire : (__tl_dyn-array u8) (lower-test-hydrated-bundle-wire cfg-digest)]
+    [cat : tli_hydrate.TliCatalog
+      (match (tli_hydrate.tli-catalog-open-lazy
+        (& wire)
+        "test-build"
+        "x86_64-unknown-linux-gnu"
+        (& cfg-digest))
+        [(Ok c) c]
+        [(Err f) (io.panic f.message)])]
+    [lower-owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [cfgs : sym_i64_env.SymI64Env (lower.lower-source-language-cfgs)]
+    (match (load.compiler-load-session-state-tli-attach-bundle!
+      (& (load.compiler-load-serial-test-session-state))
+      0
+      true
+      ""
+      ""
+      ""
+      "libhyd_lib.a"
+      (tlci.tlci-spmd-callables-empty)
+      cat.directory
+      (& cfg-digest)
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _) unit]
+      [(Err m) (io.panic m)])
+    (when
+      attach-spmd-pkg?
+      (let
+        [pkg-wire : (__tl_dyn-array u8)
+          (lower-test-hydrated-spmd-pkg-wire cfg-digest)]
+        [pkg-cat : tli_hydrate.TliCatalog
+          (match (tli_hydrate.tli-catalog-open-lazy
+            (& pkg-wire)
+            "test-build"
+            "x86_64-unknown-linux-gnu"
+            (& cfg-digest))
+            [(Ok c) c]
+            [(Err f) (io.panic f.message)])]
+        [spmd-specs : tlci.TlciSpmdSpecializations
+          (tlci.tlci-spmd-specializations-empty)]
+        [spmd-callables : tlci.TlciSpmdCallables
+          (tlci.tlci-spmd-callables-empty)]
+        [spmd-callable : tlci.TlciSpmdCallable
+          (tlci.TlciSpmdCallable
+            "spmd_pkg_lib/spmd-pkg-fn"
+            "(-> i64 i64)"
+            spmd-specs)]
+        (tlci.tlci-spmd-callables-push! (&mut spmd-callables) (& spmd-callable))
+        (match (load.compiler-load-session-state-tli-attach-bundle!
+          (& (load.compiler-load-serial-test-session-state))
+          0
+          false
+          "spmd_pkg"
+          "1.0.0"
+          "/spmd_pkg"
+          "/spmd_pkg/libspmd_pkg.a"
+          spmd-callables
+          pkg-cat.directory
+          (& cfg-digest)
+          (sym_i64_env.sym-i64-empty))
+          [(Ok _) unit]
+          [(Err m) (io.panic m)])))
+    (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
+      (load.compiler-load-serial-test-session-state)
+      "<hydrated-test>"
+      src
+      (sym_i64_env.sym-i64-empty)
+      (& (svec.new))
+      (ast.AstMaybeModuleName.No)
+      cfgs
+      pools)
+      [(Err message)
+        (load.compiler-load-tli-release!)
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        (io.panic (cdiag.compiler-diagnostic-message (deref message)))]
+      [(Ok decls paths _modules _seen)
+        (let
+          [interns : ci.InternCompatState
+            (ci.intern-compat-state-capture-active)]
+          [result : lower.ResultCompilerLower
+            (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
+              lower-owner
+              (load.compiler-load-serial-test-session-state)
+              (tc_core.tc-prefix-snapshot-cache-state-new)
+              (tc_core.tc-job-state-new)
+              "<hydrated-test>"
+              (ast.ast-program decls)
+              paths
+              mode
+              (svec.new)
+              (lower.lower-source-language-cfgs)
+              (tc_core.tc-prefix-default-cache-scope)
+              pools
+              (ci.intern-source-name-session-capture-active-handle)
+              interns
+              (cbi.state-capture))]
+          (match result
+            [(Err message)
+              (load.compiler-load-tli-release!)
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas lower-owner))
+              (io.panic (cdiag.compiler-diagnostic-message (deref message)))]
+            [(Ok program _ owner-out)
+              (let
+                [hydrated : tli_compact_ir.TliHydratedCompactProgram
+                  (if (> opt-level 0)
+                    (tli_compact_ir.tli-hydrate-compact-ir-from-ptrs!
+                      (load.compiler-load-session-state-tli-catalog-ptr
+                        (& (load.compiler-load-serial-test-session-state)))
+                      (load.compiler-load-tli-facts-ptr)
+                      pools
+                      program
+                      opt-level)
+                    (tli_compact_ir.TliHydratedCompactProgram
+                      program
+                      (optimize.opt-external-summaries-empty)
+                      (tli_compact_ir.tli-startup-init-plan-empty)))]
+                [startup-ok? : bool
+                  (if (= opt-level 1)
+                    (and
+                      (> (array-length hydrated.startup-plan.init-symbols) 0)
+                      (string.eq
+                        (& (array-ref hydrated.startup-plan.init-symbols 0))
+                        "_tl___tl_mod_init_hyd_lib")
+                      (> (array-length hydrated.startup-plan.deps) 0))
+                    true)]
+                [final-prog : ir.CompilerIrProgram hydrated.program]
+                [flags : (Tuple
+                  bool
+                  bool
+                  bool
+                  bool
+                  bool
+                  bool
+                  bool
+                  bool
+                  bool
+                  bool
+                  bool)
+                  (match (& final-prog)
+                    [(ir.CompilerIrProgram.Program _ _ exs _)
+                      (let
+                        [sym-direct : String
+                          (tli_hydrate.tli-hydrate-archive-qualified-symbol
+                            "hyd_lib.tl"
+                            "hyd_lib"
+                            "used-direct")]
+                        [sym-indirect : String
+                          (tli_hydrate.tli-hydrate-archive-qualified-symbol
+                            "hyd_lib.tl"
+                            "hyd_lib"
+                            "used-indirect")]
+                        [sym-unused : String
+                          (tli_hydrate.tli-hydrate-archive-qualified-symbol
+                            "hyd_lib.tl"
+                            "hyd_lib"
+                            "unused-fn")]
+                        [sym-collide : String
+                          (tli_hydrate.tli-hydrate-archive-qualified-symbol
+                            "hyd_lib.tl"
+                            "hyd_lib"
+                            "collide-fn")]
+                        [sym-used-cell : String
+                          (tli_hydrate.tli-hydrate-archive-qualified-symbol
+                            "hyd_lib.tl"
+                            "hyd_lib"
+                            "used-cell")]
+                        [sym-unused-cell : String
+                          (tli_hydrate.tli-hydrate-archive-qualified-symbol
+                            "hyd_lib.tl"
+                            "hyd_lib"
+                            "unused-cell")]
+                        [sym-compact-leaf : String
+                          (tli_hydrate.tli-hydrate-archive-qualified-symbol
+                            "hyd_lib.tl"
+                            "hyd_lib"
+                            "compact-leaf")]
+                        [sym-big-ret : String
+                          (tli_hydrate.tli-hydrate-archive-qualified-symbol
+                            "hyd_lib.tl"
+                            "hyd_lib"
+                            "big-ret")]
+                        (tuple
+                          (lower-test-externs-has-link-symbol?
+                            exs
+                            (& sym-direct))
+                          (lower-test-externs-has-link-symbol?
+                            exs
+                            (& sym-indirect))
+                          (lower-test-externs-has-link-symbol?
+                            exs
+                            (& sym-unused))
+                          (lower-test-externs-has-link-symbol?
+                            exs
+                            (& sym-collide))
+                          (and
+                            (lower-test-externs-has-link-symbol?
+                              exs
+                              "c_foreign_linked")
+                            (lower-test-externs-has-link-inputs?
+                              exs
+                              "c_foreign_linked"))
+                          (string.eq
+                            (lower-test-externs-link-storage-kind
+                              exs
+                              (& sym-used-cell))
+                            "inline:24:8")
+                          (lower-test-externs-has-link-symbol?
+                            exs
+                            (& sym-unused-cell))
+                          (lower-test-externs-has-link-symbol?
+                            exs
+                            "_tl_hyd_lib_used_cleanup")
+                          (lower-test-externs-has-link-symbol?
+                            exs
+                            "_tl_hyd_lib_unused_cleanup")
+                          (and
+                            startup-ok?
+                            (or
+                              (not (= opt-level 2))
+                              (lower-test-externs-has-link-symbol?
+                                exs
+                                (& sym-compact-leaf)))
+                            (or
+                              (not attach-spmd-pkg?)
+                              (lower-test-externs-has-link-symbol?
+                                exs
+                                "_tl_spmd_pkg_lib_spmd_pkg_fn")))
+                          (lower-test-externs-has-return-storage?
+                            exs
+                            (& sym-big-ret))))])]
+                (load.compiler-load-tli-release!)
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner-out))
+                flags)]))])))
+
+(define (compiler-lower-lazy-hydrated-windows-ok?) : bool
+  (let
+    [win-mode : lower.CompilerLowerMode (lower.CompilerLowerMode.WindowsScalar)]
+    [r
+      (lower-test-hydrated-compile-and-check
+        "(import hyd_lib)
+(define (main) : i64
+  (let [t : hyd_lib.BigTriple (hyd_lib.big-ret 9)]
+    (+ t.a t.c)))"
+        win-mode
+        0
+        false)]
+    (and
+      (tuple-ref r 10)
+      (not (tuple-ref r 2))
+      (not (tuple-ref r 6))
+      (not (tuple-ref r 8)))))
+
+(test
+  compiler-lower-lazy-hydrated-direct-and-indirect-refs
+  (let
+    [r
+      (lower-test-hydrated-compile-and-check
+        "(import hyd_lib)
+(define (apply-fn [f : (-> i64 i64)] [x : i64]) : i64 (f x))
+(define (main) : i64
+  (+ (hyd_lib.used-direct 1) (apply-fn hyd_lib.used-indirect 2)))"
+        (lower.CompilerLowerMode.Scalar)
+        0
+        false)]
+    (test.assert-true
+      (and
+        (tuple-ref r 0)
+        (tuple-ref r 1)
+        (not (tuple-ref r 2))
+        (not (tuple-ref r 6))
+        (not (tuple-ref r 8)))
+      "direct and function-value hydrated extern refs materialize while unused hydrated externs stay omitted")))
+
+(test
+  compiler-lower-lazy-hydrated-c-extern-link-and-collision
+  (let
+    [collide-sym : String
+      (tli_hydrate.tli-hydrate-archive-qualified-symbol
+        "hyd_lib.tl"
+        "hyd_lib"
+        "collide-fn")]
+    [src : String
+      (str_cat.str-cat
+        "(import hyd_lib)\n(define (evil) (:export-symbol \""
+        collide-sym
+        "\") : i64 7)\n(define (main) : i64 (evil))")]
+    [r
+      (lower-test-hydrated-compile-and-check
+        (& src)
+        (lower.CompilerLowerMode.Scalar)
+        0
+        false)]
+    (test.assert-true
+      (and (tuple-ref r 3) (tuple-ref r 4) (not (tuple-ref r 2)))
+      "C externs with link metadata stay eager and export-colliding hydrated externs still materialize")))
+
+(test
+  compiler-lower-lazy-hydrated-global-cells
+  (let
+    [r
+      (lower-test-hydrated-compile-and-check
+        "(import hyd_lib)
+(define (main) : i64 (+ hyd_lib.used-cell.a hyd_lib.used-cell.b))"
+        (lower.CompilerLowerMode.Scalar)
+        0
+        false)]
+    (test.assert-true
+      (and (tuple-ref r 5) (not (tuple-ref r 6)) (not (tuple-ref r 2)))
+      "referenced imported runtime-cell global materializes inline storage while unused cell stays omitted")))
+
+(test
+  compiler-lower-lazy-hydrated-cleanup-and-startup
+  (let
+    [r
+      (lower-test-hydrated-compile-and-check
+        "(import hyd_lib)
+(define (make-res [n : i64]) : hyd_lib.UsedRes (hyd_lib.UsedRes n))
+(define (main) : i64
+  (with ([res (make-res 42) hyd_lib.used-cleanup])
+    (hyd_lib.used-direct res.fd)))"
+        (lower.CompilerLowerMode.Scalar)
+        1
+        false)]
+    (test.assert-true
+      (tuple-ref r 7)
+      "referenced hydrated cleanup extern must materialize")
+    (test.assert-true
+      (not (tuple-ref r 8))
+      "unreferenced hydrated cleanup extern must stay omitted")
+    (test.assert-true
+      (tuple-ref r 9)
+      "archive startup dependency plan must retain hyd_lib module init")
+    (test.assert-true
+      (not (tuple-ref r 2))
+      "unreferenced hydrated function must stay omitted")))
+
+(test
+  compiler-lower-lazy-hydrated-o2-compact-ir-and-spmd
+  (let
+    [r
+      (lower-test-hydrated-compile-and-check
+        "(import hyd_lib)
+(import spmd_pkg_lib)
+(define (main) : i64 (hyd_lib.compact-inline 5))"
+        (lower.CompilerLowerMode.Scalar)
+        2
+        true)]
+    (test.assert-true
+      (and (tuple-ref r 9) (not (tuple-ref r 2)))
+      "O2 compact-IR transitive callees and package SPMD hydrated externs stay intact")))
+
+(test
+  compiler-lower-lazy-hydrated-windows-target
+  (test.assert-true
+    (compiler-lower-lazy-hydrated-windows-ok?)
+    "Windows target lowering materializes referenced hydrated sret externs and omits unused ones"))
+
+(define (lower-test-parse-decls-or-panic [src : (& str)]) : ast.AstDeclList
+  (match (parser.parse-ast-source src)
+    [(Err _) (io.panic "fixture should parse")]
+    [(Ok prog)
+      (match prog
+        [(ast.AstProgram.Program decls-box) (deref decls-box)])]))
+
+(test
+  compiler-lower-reach-global-decls-unsafe-and-cross-module
+  (let
+    [d1 : ast.AstDeclList
+      (lower-test-parse-decls-or-panic
+        "(module empty_mod)\n(define (unused-helper) : i64 0)")]
+    [d2 : ast.AstDeclList
+      (lower-test-parse-decls-or-panic
+        "(module alias_target)\n(define (aliased-helper) : i64 33)")]
+    [d3 : ast.AstDeclList
+      (lower-test-parse-decls-or-panic
+        "(module init_mod)
+(import alias_target as at)
+(define (helper-a) : i64 11)
+(define (helper-b) : i64 22)
+(define g-safe : i64 (+ (helper-a) (at.aliased-helper)))")]
+    [d3u : ast.AstDeclList
+      (lower-test-parse-decls-or-panic "(define g-unsafe : i64 (helper-b))")]
+    [d4 : ast.AstDeclList
+      (lower-test-parse-decls-or-panic "(define (main) : i64 0)")]
+    [def-decl : ast.AstDecl
+      (ast.AstDecl.Def
+        (ast.AstDeclMeta (box (ast.AstDeclMetaValue.Runtime 0)))
+        (ci.intern "g-test")
+        (ast.AstMaybeType.No)
+        77)]
+    [unsafe-once : ast.AstDecl (ast.ast-decl-unsafe def-decl)]
+    [unsafe-twice : ast.AstDecl (ast.ast-decl-unsafe unsafe-once)]
+    [mod-decl : ast.AstDecl (ast.ast-decl-module-id (ci.intern "empty_mod"))]
+    [wrapped : ast.AstDeclList (ast.ast-decl-list-new)]
+    [main-marker : ast.AstDeclList (ast.ast-decl-list-new)]
+    (test.assert-true
+      (= (lower.lower-reach-global-decl-expr-box (& unsafe-twice)) 77)
+      "lower-reach-global-decl-expr-box unwraps nested Unsafe Def")
+    (test.assert-true
+      (= (lower.lower-reach-global-decl-expr-box (& mod-decl)) -1)
+      "lower-reach-global-decl-expr-box ignores non-Def declarations")
+    (match (ast.ast-decl-list-step (& d3u))
+      [(Cons udecl _)
+        (ast.ast-decl-list-push (&mut wrapped) (ast.ast-decl-unsafe udecl))]
+      [(Nil) unit])
+    (ast.ast-decl-list-push
+      (&mut main-marker)
+      (ast.ast-decl-module-id (ci.intern "main")))
+    (let
+      [d12 : ast.AstDeclList
+        (load.compiler-load-decl-list-append (& d1) (& d2))]
+      [d123 : ast.AstDeclList
+        (load.compiler-load-decl-list-append (& d12) (& d3))]
+      [d123u : ast.AstDeclList
+        (load.compiler-load-decl-list-append (& d123) (& wrapped))]
+      [d123um : ast.AstDeclList
+        (load.compiler-load-decl-list-append (& d123u) (& main-marker))]
+      [all-decls : ast.AstDeclList
+        (load.compiler-load-decl-list-append (& d123um) (& d4))]
+      [all-decls-for-names : ast.AstDeclList
+        (load.compiler-load-decl-list-append
+          (& all-decls)
+          (& (ast.ast-decl-list-new)))]
+      [names : lower.LowerNameEnv
+        (lower-name-env-from-decls
+          all-decls-for-names
+          (ast.ast-decl-path-list-new)
+          "entry.tl"
+          Nil)]
+      [pruned : LowerPrunedProgram
+        (lower-test-prune-unreachable-functions
+          "entry.tl"
+          (ast.ast-program all-decls)
+          (ast.ast-decl-path-list-new)
+          names)]
+      (match pruned
+        [(Program kept-prog _)
+          (match kept-prog
+            [(ast.AstProgram.Program kept-box)
+              (test.assert-true
+                (lower-test-decl-list-defines? (& (deref kept-box)) "helper-a")
+                "Def initializer must reach local helper-a")
+              (test.assert-true
+                (lower-test-decl-list-defines?
+                  (& (deref kept-box))
+                  "aliased-helper")
+                "lazy module overlay must resolve import alias in Def initializer")
+              (test.assert-true
+                (lower-test-decl-list-defines? (& (deref kept-box)) "helper-b")
+                "Unsafe-wrapped Def initializer must reach helper-b")
+              (test.assert-true
+                (not
+                  (lower-test-decl-list-defines?
+                    (& (deref kept-box))
+                    "unused-helper"))
+                "empty_mod without Def must stay pruned")
+              (test.assert-true
+                (lower-test-decl-list-defines? (& (deref kept-box)) "main")
+                "entry main must stay kept")])]))))

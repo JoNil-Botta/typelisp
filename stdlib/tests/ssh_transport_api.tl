@@ -43,6 +43,8 @@
   false)
 (define peer-eof : bool
   false)
+(define stalled : bool
+  false)
 (define fills : i64
   0)
 
@@ -56,7 +58,12 @@
   (set! write-max w)
   (set! closes 0)
   (set! canceled false)
-  (set! peer-eof false))
+  (set! peer-eof false)
+  (set! stalled false))
+
+; Refuse every write with WouldBlock while on.
+(define (stall-writes! [on : bool]) : unit
+  (set! stalled on))
 
 (define (min2 [a : i64] [b : i64]) : i64
   (if (< a b)
@@ -78,6 +85,7 @@
         (tr.Progress n)))))
 
 (define (fake-write [_context : i64] [data : (& buffer bytes)]) : tr.Io
+  (when stalled (return (tr.WouldBlock)))
   (let
     [n : i64 (min2 write-max (buf.bytes-length data))]
     (for [i (iterator.range 0 n)]

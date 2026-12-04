@@ -134,8 +134,8 @@
 (test
   compile-cli-batch-entry-rejects-invalid-fields
   (let
-    [path-prefix : ByteBuf (byte_buf.from-string "src.tl|asm.s")]
-    [with-nul : ByteBuf (byte_buf.push path-prefix (cast 0 : u8))]
+    [path-prefix : byte_buf.ByteBuf (byte_buf.from-string "src.tl|asm.s")]
+    [with-nul : byte_buf.ByteBuf (byte_buf.push path-prefix (cast 0 : u8))]
     [nul-row : String
       (byte_buf.to-string (byte_buf.append-string with-nul "suffix"))]
     (unless

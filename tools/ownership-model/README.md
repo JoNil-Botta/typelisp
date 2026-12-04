@@ -209,7 +209,23 @@ adapter enumerates 54 concrete paths, including zero through three loop
 iterations, and never filters a rejected path. These bounded loop executions
 are evidence for the authored graphs, not an exhaustive argument about all
 loops. Success is exactly
-`ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=17 paths=54 passed`.
+`ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=17 paths=54 kill=17280 passed`.
+
+The two cells are one reference's referent. A `Kill` event overwrites that
+reference (production `KillLoans`, #10397): each token records the referent
+generation it reaches (a direct borrow the current one, a reborrow its
+parent token's) and a kill starts a new generation. A token of an earlier
+generation is killed: it still serves its holders, but conflicts only with a
+plain access of the cells and with an access or issue through a token it
+actually depends on. The 17,280 kill cases are every three-loan configuration
+and retention mask with the kill after the first, second or third issue and
+one of twelve actions (the eight above, writes through each loan and a read
+through loan 0), compared exactly, including the killed state code (8) on
+every prefix. The traces never issue a loan again after a kill; the
+reissue of a killed direct loan on a loop path is witnessed by the safety
+fixtures `nll_kill_loop_*`. Four core mutations (`kill-noop`,
+`killed-descendants`, `killed-child`, `direct-issue`) are each detected by
+this family.
 
 The traces have no reference values: a Keep or MayKeep names a static loan
 slot, and a later issue of that loan takes the slot over. So the model cannot

@@ -44,16 +44,16 @@
     (integration-write-i64! out-addr 0 sum)
     sum))
 
-(define (integration-join-code [result : ThreadJoinResult]) : i64
+(define (integration-join-code [result : thread.ThreadJoinResult]) : i64
   (match result
     [(ThreadJoinOk code) code]
     [(ThreadJoinErr _) -1]))
 
 (define (integration-finish-run
-  [a : Thread]
-  [b : Thread]
-  [c : Thread]
-  [d : Thread]
+  [a : thread.Thread]
+  [b : thread.Thread]
+  [c : thread.Thread]
+  [d : thread.Thread]
   [out-a : (__tl_dyn-array i64)]
   [out-b : (__tl_dyn-array i64)]
   [out-c : (__tl_dyn-array i64)]

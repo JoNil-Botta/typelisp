@@ -1387,18 +1387,15 @@
   [module-id : i64]
   [name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
-  (let
-    [key-id : i64 (compiler-symbol-module-key-id-by-id module-id name-id)]
-    [next
-      (try
-        (compiler-symbols-add-type-id symbols key-id module-id name-id handle))]
-    (if (compiler-symbols-comptime-module-id? module-id)
-      (Ok next)
-      (Ok
-        (compiler-symbols-add-type-alias-key-id
-          (& next)
-          (compiler-symbol-name-id-key name-id)
-          handle)))))
+  ;; A type is keyed by its own module only. Its bare name is visible where an
+  ;; unaliased import binds it under the importer's key (bare for the entry
+  ;; module), never globally (#10634).
+  (compiler-symbols-add-type-id
+    symbols
+    (compiler-symbol-module-key-id-by-id module-id name-id)
+    module-id
+    name-id
+    handle))
 
 (define (compiler-symbols-add-variant-value-key-in-module-id
   [symbols : (& CompilerSymbols)]
@@ -2423,6 +2420,34 @@
   (if (= alias cbi.compiler-builtin-id-fix-empty)
     importer-module
     alias))
+
+;; Publish an unaliased import of an already-present module (a generated-import
+;; marker) the way a whole-program alias rebuild would: every declaration the
+;; target owns gains its alias under the importer's key (#10634).
+(define (compiler-symbols-replay-module-import
+  [symbols : CompilerSymbols]
+  [target-module-id : i64]
+  [importer-module-id : i64]) : CompilerSymbols
+  (let
+    [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls (& symbols))]
+    [count : i64 (compiler-symbols-decl-count (& symbols))]
+    [cur-symbols : CompilerSymbols symbols]
+    (for [index (iterator.range 0 count)]
+      (when
+        (=
+          (compiler-symbols-owner-module-id-at-index-or
+            (& cur-symbols)
+            index
+            -1)
+          target-module-id)
+        (set!
+          cur-symbols
+          (compiler-symbols-add-decl-alias-in-module
+            cur-symbols
+            importer-module-id
+            (& (array-ref decls index))
+            index))))
+    cur-symbols))
 
 ;; Replay a retained module import over just the appended handles. Bare
 ;; cleanup is handle-specific, so it cannot erase a different provider's

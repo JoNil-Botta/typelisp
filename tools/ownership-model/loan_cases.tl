@@ -118,6 +118,51 @@
           (set! index (+ index 1))))
       out)))
 
+;; `trace` with the referent's reference overwritten (`Kill`) after the
+;; first AT issues (1..3), and four more actions through each loan's own
+;; cell: 8 writes through loan 0, 9 through loan 1, 10 reads through loan 0,
+;; 11 writes through loan 2.
+(define (kill-trace
+  [loans : (& loans (Array model.Loan 3))]
+  [retained : i64]
+  [action : i64]
+  [at : i64]) : (__tl_dyn-array model.Event)
+  (let
+    [base : (__tl_dyn-array model.Event)
+      (trace
+        loans
+        retained
+        (if (< action 8)
+          action
+          7))]
+    [out : (__tl_dyn-array model.Event)
+      (__tl_make-array model.Event (+ (array-length base) 1))]
+    [from : i64 0]
+    [to : i64 0]
+    (begin
+      (while (<= from (array-length base))
+        (begin
+          (when
+            (= from at)
+            (begin
+              (set! (array-ref out to) model.Event.Kill)
+              (set! to (+ to 1))))
+          (when
+            (< from (array-length base))
+            (begin
+              (set!
+                (array-ref out to)
+                (if (and (= from 3) (>= action 8))
+                  (match action
+                    [8 (model.Event.WriteThrough 0 (array-ref loans 0).cell)]
+                    [9 (model.Event.WriteThrough 1 (array-ref loans 1).cell)]
+                    [10 (model.Event.ReadThrough 0 (array-ref loans 0).cell)]
+                    [_ (model.Event.WriteThrough 2 (array-ref loans 2).cell)])
+                  (array-ref base from)))
+              (set! to (+ to 1))))
+          (set! from (+ from 1))))
+      out)))
+
 (define (witness-loans [mode : i64]) : (Array model.Loan 3)
   (cond
     [(< mode 2) (configuration 48)]

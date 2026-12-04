@@ -51,6 +51,10 @@ prepare_tools() {
     gate_compiler
     gate_compiler_absolute
     gate_require_compiler
+    "$COMPILER" inspect embedded:stdlib.tlci > "$WORKDIR/embedded-stdlib.inspect" ||
+        fail "cannot inspect the compiler's embedded stdlib TLCI image"
+    grep -Eq '^image-classification: code-bearing[[:space:]]*$' "$WORKDIR/embedded-stdlib.inspect" ||
+        fail "the safety corpus requires a code-bearing embedded stdlib TLCI image"
     # Run jobs fork from this shell and inherit the resolved archive path.
     stdlib_archive_resolve_triple "$STDLIB_ARCHIVE_TRIPLE" "$COMPILER"
     if [ "$HOST_OS" = linux ]; then
@@ -104,6 +108,38 @@ host_path() {
     fi
 }
 
+DIAGNOSTIC_PATH_AWK='
+    function rewrite_diagnostic_path(line, prefix, replacement,    slashed, search, at, next_byte, result) {
+        slashed = line
+        gsub(/\\/, "/", slashed)
+        search = slashed
+        if (prefix ~ /^[A-Za-z]:\//) {
+            prefix = tolower(prefix)
+            search = tolower(search)
+        }
+        while ((at = index(search, prefix)) > 0) {
+            next_byte = at + length(prefix)
+            match(substr(slashed, next_byte), /^[[:alnum:]_./-]*/)
+            result = result substr(line, 1, at - 1) replacement substr(slashed, next_byte, RLENGTH)
+            next_byte += RLENGTH
+            line = substr(line, next_byte)
+            slashed = substr(slashed, next_byte)
+            search = substr(search, next_byte)
+        }
+        return result line
+    }
+    function normalize_diagnostic_paths(line) {
+        if (line ~ /^  --> /) gsub(/\\/, "/", line)
+        if (work_root != "") {
+            line = rewrite_diagnostic_path(line, work_root "/source-only-stdlib/", "stdlib/")
+            line = rewrite_diagnostic_path(line, work_root "/source-stdlib-cwd/stdlib/", "stdlib/")
+            line = rewrite_diagnostic_path(line, work_root "/fixtures/tests/integration/", "tests/integration/")
+        }
+        if (repo_root != "") line = rewrite_diagnostic_path(line, repo_root "/", "")
+        return line
+    }
+'
+
 assert_contains() {
     file=$1
     needle=$2
@@ -145,6 +181,7 @@ classify_check_batch_stream() {
     _ccb_route=$5
     _ccb_rej=$6
     _ccb_label=$7
+    _ccb_parity=${8:-}
 
     _ccb_status=$(classify_check_status "$_ccb_rc")
     if [ "$_ccb_status" != normal ]; then
@@ -165,10 +202,16 @@ classify_check_batch_stream() {
     fi
 
     : > "$_ccb_rej"
+    if [ -n "$_ccb_parity" ]; then
+        : > "$_ccb_parity"
+    fi
     awk -v meta_file="$_ccb_meta" \
         -v route="$_ccb_route" \
         -v rej_file="$_ccb_rej" \
-        -v label="$_ccb_label" '
+        -v parity_file="$_ccb_parity" \
+        -v label="$_ccb_label" \
+        -v repo_root="${ROOT_HOST:-}" \
+        -v work_root="${WORKDIR_HOST:-}" "$DIAGNOSTIC_PATH_AWK"'
         function fail_entry(msg, out_n, err_n,    k) {
             if (rej_file != "") close(rej_file)
             if (out_n > 0) {
@@ -271,6 +314,22 @@ classify_check_batch_stream() {
                     fail_entry(case_label " rendered an internal typecheck error transport instead of decoding it", out_n, err_n)
             }
         }
+        # Arena brands and unsupported CTFE call symbols have per-compilation
+        # IDs. Preserve names, kinds and equality by numbering on first use.
+        function normalize_diagnostic_ids(line,    pattern, id, kind, normalized) {
+            pattern = "arena-brand/(ordinary|atomic)#[0-9]+"
+            if (line ~ /^error\[E0506\]: unsupported compile-time call .* resolved as /)
+                pattern = "#[0-9]+"
+            while (match(line, pattern)) {
+                id = substr(line, RSTART, RLENGTH)
+                kind = id
+                sub(/#[0-9]+$/, "#", kind)
+                if (!(id in diagnostic_ids)) diagnostic_ids[id] = ++diagnostic_id_count
+                normalized = normalized substr(line, 1, RSTART - 1) kind diagnostic_ids[id]
+                line = substr(line, RSTART + RLENGTH)
+            }
+            return normalized line
+        }
         BEGIN {
             total = 0
             while ((getline mline < meta_file) > 0) {
@@ -324,7 +383,7 @@ classify_check_batch_stream() {
                     if ((getline line) <= 0)
                         fail_entry(m_id[i] " truncated batch stderr", out_n, k - 1)
                     sub(/\r$/, "", line)
-                    err_buf[k] = line
+                    err_buf[k] = normalize_diagnostic_paths(line)
                 }
 
                 cid = m_id[i]
@@ -368,6 +427,25 @@ classify_check_batch_stream() {
                 } else {
                     fail_entry(cid " unexpected mode in check batch: " mode, out_n, err_n)
                 }
+                if (parity_file != "") {
+                    printf "%s|exit|%d\n", cid, code >> parity_file
+                    delete diagnostic_ids
+                    diagnostic_id_count = 0
+                    primary = 1
+                    for (k = 1; k <= err_n; k++) {
+                        line = err_buf[k]
+                        # The excerpt and unlabelled caret are presentation.
+                        # Keep every location and every text-bearing line.
+                        if (line ~ /^ *[0-9]+ *\|/ || line ~ /^ *\|[ ^~]*$/) continue
+                        if (line ~ /^(error|warning|note)(\[[A-Z][0-9]+\])?: /) primary = 1
+                        kind = "stderr"
+                        if (line ~ /^  --> / && primary) {
+                            kind = "primary"
+                            primary = 0
+                        }
+                        printf "%s|%s|%s\n", cid, kind, normalize_diagnostic_ids(line) >> parity_file
+                    }
+                }
             }
 
             if ((getline end_line) <= 0)
@@ -378,9 +456,38 @@ classify_check_batch_stream() {
             if ((getline trailing) > 0)
                 fail_entry(label " unexpected trailing line after CHECK_BATCH_END: " trailing, 0, 0)
             close(rej_file)
+            if (parity_file != "") close(parity_file)
             exit 0
         }
     ' < "$_ccb_out"
+}
+
+require_check_parity() {
+    awk -v label="$1" -v host_file="$2" '
+        function mismatch(host, embedded) {
+            print "FAIL: " label " host-embedded differs from interpreted host" > "/dev/stderr"
+            print "  host:          " host > "/dev/stderr"
+            print "  host-embedded: " embedded > "/dev/stderr"
+            failed = 1
+            exit 1
+        }
+        function improved_primary(host, embedded) {
+            if (host !~ /^[^|]+\|primary\|  --> .+:1:1$/ ||
+                embedded !~ /^[^|]+\|primary\|  --> .+:[1-9][0-9]*:[1-9][0-9]*$/ ||
+                embedded ~ /:1:1$/) return 0
+            sub(/:[0-9]+:[0-9]+$/, "", host)
+            sub(/:[0-9]+:[0-9]+$/, "", embedded)
+            return host == embedded
+        }
+        {
+            if ((getline host < host_file) != 1) mismatch("<missing record>", $0)
+            if (host != $0 && !improved_primary(host, $0)) mismatch(host, $0)
+        }
+        END {
+            if (failed) exit 1
+            if ((getline host < host_file) != 0) mismatch(host, "<missing record>")
+        }
+    ' < "$3"
 }
 
 run_case() {
@@ -560,7 +667,7 @@ batch_framing_self_test() {
     # header inside echoed source code (must be consumed as payload, not header).
     printf '1|ok_case|check-ok|ok.tl|ok.tl|-\n2|fail_case|check-fail|fail.tl|fail.tl:3:1|intended move\n' > "$bf_meta"
     printf 'CHECK_BATCH_ENTRY|0|0|1|0|ok.tl\r\nType checking passed!\r\nCHECK_BATCH_ENTRY|1|1|0|4|fail.tl\r\nerror[E0214]: intended move\r\n  --> C:\\repo\\fail.tl:3:1\r\n 3 | CHECK_BATCH_ENTRY|0|0|0|0|spoof.tl\r\n   | ^\r\nCHECK_BATCH_END|2\r\n' > "$bf_out"
-    classify_check_batch_stream "$bf_meta" "$bf_out" "$bf_err" 0 host "$bf_rej" "self-test-crlf" ||
+    classify_check_batch_stream "$bf_meta" "$bf_out" "$bf_err" 0 host "$bf_rej" "self-test-crlf" "$bf_dir/host.parity" ||
         fail "batch framing self-test rejected valid CRLF framed stream"
     grep -Fq 'fail_case	1	rejected-invalid' "$bf_rej" ||
         fail "batch framing self-test did not record rejection row"
@@ -600,7 +707,38 @@ batch_framing_self_test() {
     grep -Fq 'warning: unnecessary unsafe block' "$bf_dir/adv.diag" ||
         fail "batch framing self-test did not preserve framed doctest advisory text"
 
-    echo "safety batch framing self-test passed (CRLF + 5 mutations)"
+    # Both rejections satisfy the manifest oracle. The native-only message
+    # change must still fail the production parity comparison.
+    sed 's/intended move/intended move (native mutation)/' "$bf_out" > "$bf_dir/native.out"
+    classify_check_batch_stream "$bf_meta" "$bf_dir/native.out" "$bf_err" 0 host-embedded \
+        "$bf_rej" "self-test-parity" "$bf_dir/native.parity" ||
+        fail "parity mutation failed the manifest oracle before comparison"
+    if require_check_parity fail_case "$bf_dir/host.parity" "$bf_dir/native.parity" > "$bf_dir/parity.diff" 2>&1; then
+        fail "batch framing self-test accepted native-only diagnostic divergence"
+    fi
+    assert_contains "$bf_dir/parity.diff" 'FAIL: fail_case host-embedded differs from interpreted host'
+
+    # Both spans satisfy the file-only oracle. The Windows spelling of the
+    # same repo-relative path must agree in the header and both locations.
+    printf '1|span_case|check-fail|tests/fail.tl|stdlib/fail.tl|cannot read import tests/fail.tl\n' > "$bf_dir/span.meta"
+    printf 'CHECK_BATCH_ENTRY|0|1|0|5|tests/fail.tl\r\nerror[E0301]: cannot read import tests/fail.tl\r\n  --> stdlib/fail.tl:1:1\r\n   | ^\r\n  --> tests/fail.tl:9:9\r\n   |         ^ in expansion of macro `example` invoked here\r\nCHECK_BATCH_END|1\r\n' > "$bf_dir/span-host.out"
+    printf 'CHECK_BATCH_ENTRY|0|1|0|5|tests/fail.tl\nerror[E0301]: cannot read import c:\\repo\\tests\\fail.tl\n  --> c:\\repo\\scratch\\source-only-stdlib\\fail.tl:9:9\n   |         ^^^^^^\n  --> c:\\repo\\tests\\fail.tl:9:9\n   |         ^ in expansion of macro `example` invoked here\nCHECK_BATCH_END|1\n' > "$bf_dir/span-native.out"
+    (
+        ROOT_HOST=C:/repo
+        WORKDIR_HOST=C:/repo/scratch
+        classify_check_batch_stream "$bf_dir/span.meta" "$bf_dir/span-host.out" "$bf_err" 0 host \
+            "$bf_rej" self-test-span "$bf_dir/span-host.parity" &&
+        classify_check_batch_stream "$bf_dir/span.meta" "$bf_dir/span-native.out" "$bf_err" 0 host-embedded \
+            "$bf_rej" self-test-span "$bf_dir/span-native.parity"
+    ) || fail "parity span control failed the manifest oracle before comparison"
+    require_check_parity span_case "$bf_dir/span-host.parity" "$bf_dir/span-native.parity" ||
+        fail "batch framing self-test rejected primary span improvement"
+    if require_check_parity span_case "$bf_dir/span-native.parity" "$bf_dir/span-host.parity" > "$bf_dir/span.diff" 2>&1; then
+        fail "batch framing self-test accepted native-only primary span degradation"
+    fi
+    assert_contains "$bf_dir/span.diff" 'FAIL: span_case host-embedded differs from interpreted host'
+
+    echo "safety batch framing self-test passed (CRLF + 7 mutations)"
 }
 
 count_and_validate_manifest() {
@@ -706,7 +844,8 @@ manifest_dir_self_test() {
 plan_safety_pool() {
     JOBS_DIR="$WORKDIR/jobs"
     RUN_DIR="$WORKDIR/run"
-    mkdir -p "$JOBS_DIR" "$RUN_DIR" "$WORKDIR_ABS/embedded-stdlib-cwd"
+    mkdir -p "$JOBS_DIR" "$RUN_DIR" "$WORKDIR_ABS/run-embedded" \
+        "$WORKDIR_ABS/embedded-stdlib-cwd" "$WORKDIR_ABS/source-stdlib-cwd/stdlib"
     POOL_QUEUE="$JOBS_DIR/pool.queue"
     : > "$POOL_QUEUE"
 
@@ -764,13 +903,16 @@ plan_safety_pool() {
     done < "$NORMALIZED_MANIFEST"
 
     ROOT_HOST=$(host_path "$ROOT")
+    WORKDIR_HOST=$(host_path "$WORKDIR_ABS")
     RUN_DIR_HOST=$(host_path "$WORKDIR_ABS/run")
+    EMBEDDED_RUN_DIR_HOST=$(host_path "$WORKDIR_ABS/run-embedded")
     JOBS_DIR_HOST=$(host_path "$WORKDIR_ABS/jobs")
 
     awk -F '|' \
         -v jobs_dir="$JOBS_DIR" \
         -v root_host="$ROOT_HOST" \
         -v run_dir_host="$RUN_DIR_HOST" \
+        -v embedded_run_dir_host="$EMBEDDED_RUN_DIR_HOST" \
         -v build_target="$BUILD_TARGET" \
         -v check_chunk_size="$SAFETY_CHECK_CHUNK_SIZE" \
         -v run_chunk_size="$SAFETY_RUN_CHUNK_SIZE" \
@@ -822,7 +964,7 @@ plan_safety_pool() {
             for (i = 1; i <= depth_n; i++) {
                 job = sprintf("check-depth-%02d", i)
                 print depth_rows[i] > (jobs_dir "/" job ".meta")
-                print depth_srcs[i] > (jobs_dir "/" job ".list")
+                print root_host "/" depth_srcs[i] > (jobs_dir "/" job ".list")
                 close(jobs_dir "/" job ".meta")
                 close(jobs_dir "/" job ".list")
                 emit_job(job, "-")
@@ -838,16 +980,20 @@ plan_safety_pool() {
                 if (end > run_n) end = run_n
                 for (i = start; i <= end; i++) {
                     sname = safe_name(run_ids[i])
-                    # Preserve the same native path spelling in both lists.
+                    src = root_host "/" run_srcs[i]
                     stem = run_dir_host "/" sname
+                    embedded_stem = embedded_run_dir_host "/" sname
                     if (build_target == "windows-x86_64") {
-                        print run_srcs[i] "|" stem ".obj|" stem ".s" > (jobs_dir "/" cjob ".list")
+                        print src "|" stem ".obj|" stem ".s" > (jobs_dir "/" cjob ".list")
+                        print src "|" embedded_stem ".obj|" embedded_stem ".s" > (jobs_dir "/" cjob ".embedded.list")
                     } else {
-                        print run_srcs[i] "|" stem ".s" > (jobs_dir "/" cjob ".list")
+                        print src "|" stem ".s" > (jobs_dir "/" cjob ".list")
+                        print src "|" embedded_stem ".s" > (jobs_dir "/" cjob ".embedded.list")
                     }
                     print run_ids[i] "|" run_modes[i] "|" stem "|" run_codes[i] "|" run_needles[i] > (jobs_dir "/" ejob ".meta")
                 }
                 close(jobs_dir "/" cjob ".list")
+                close(jobs_dir "/" cjob ".embedded.list")
                 close(jobs_dir "/" ejob ".meta")
                 emit_job(cjob, "-")
                 emit_job(ejob, cjob)
@@ -882,7 +1028,7 @@ plan_safety_pool() {
                 w = 0
                 for (i = start; i <= end; i++) {
                     print host_rows[i] > (jobs_dir "/" job ".meta")
-                    print host_srcs[i] > (jobs_dir "/" job ".list")
+                    print root_host "/" host_srcs[i] > (jobs_dir "/" job ".list")
                     src_file = host_srcs[i]
                     while ((getline fline < src_file) > 0) {
                         w += length(fline) + 1
@@ -920,23 +1066,93 @@ plan_safety_pool() {
     ' "$RESOLVED_MANIFEST"
 }
 
+prepare_interpreted_stdlib() (
+    # Byte-equivalent source modules can use the embedded catalog (#8765).
+    # The trailing non-prose comment keeps this scratch copy on the interpreter.
+    cd "$ROOT/stdlib"
+    find . -name '*.tl' -type f -exec sh -e -c '
+        destination=$1
+        shift
+        for source do
+            mkdir -p "$destination/${source%/*}"
+            { cat "$source" && printf "\n;; safety corpus interpreter control\n"; } > "$destination/$source"
+        done
+    ' sh "$WORKDIR_ABS/source-stdlib-cwd/stdlib" {} +
+)
+
+prepare_integration_root() (
+    # --stdlib-root resolves both fixture imports and stdlib suffixes.
+    # Keep names such as process_runtime.tl from shadowing the embedded copy.
+    mkdir -p "$WORKDIR_ABS/fixtures/tests"
+    cp -R "$ROOT/tests/integration" "$WORKDIR_ABS/fixtures/tests"
+    cd "$ROOT/stdlib"
+    find . -name '*.tl' -type f -exec sh -e -c '
+        destination=$1
+        shift
+        for source do
+            if [ -f "$destination/$source" ]; then
+                rm "$destination/$source"
+            fi
+        done
+    ' sh "$WORKDIR_ABS/fixtures/tests/integration" {} +
+)
+
+prepare_source_only_stdlib() (
+    # Some corpus fixtures import modules the standalone payload omits. Give
+    # the native route only those disk sources, without shadowing the payload.
+    mkdir -p "$WORKDIR_ABS/source-only-stdlib"
+    sed -n 's,.*"\.\./stdlib/\([^"]*\.tl\)".*,\1,p' \
+        "$ROOT/src/compiler_embedded_stdlib_payload.tl" |
+        LC_ALL=C sort > "$WORKDIR_ABS/embedded-sources"
+    grep -Fxq core_macros.tl "$WORKDIR_ABS/embedded-sources" ||
+        fail "cannot identify the embedded stdlib source inventory"
+    cd "$ROOT/stdlib"
+    find . -name '*.tl' -type f | sed 's,^\./,,' |
+        LC_ALL=C sort > "$WORKDIR_ABS/stdlib-sources"
+    LC_ALL=C comm -23 "$WORKDIR_ABS/stdlib-sources" "$WORKDIR_ABS/embedded-sources" > "$WORKDIR_ABS/source-only-sources"
+    while IFS= read -r source; do
+        destination="$WORKDIR_ABS/source-only-stdlib/$source"
+        mkdir -p "$(dirname -- "$destination")"
+        cp "$source" "$destination"
+    done < "$WORKDIR_ABS/source-only-sources"
+)
+
+run_host_batch() (
+    route=$1
+    command=$2
+    list=$3
+    shift 3
+    unset TYPELISP_STDLIB_ROOT
+    if [ "$route" = host ]; then
+        cd "$WORKDIR_ABS/source-stdlib-cwd" || exit 1
+        set -- --stdlib-root "$WORKDIR_ABS/source-stdlib-cwd/stdlib" "$@"
+    else
+        cd "$WORKDIR_ABS/embedded-stdlib-cwd" || exit 1
+        set -- --stdlib-root "$WORKDIR_ABS/source-only-stdlib" "$@"
+    fi
+    exec "$COMPILER" "$command" --batch "$list" --no-prebuilt-stdlib \
+        --stdlib-root "$ROOT/src" --stdlib-root "$WORKDIR_ABS/fixtures/tests/integration" "$@"
+)
+
 run_check_batch_job() {
     _job=$1
     _route=$2
     _meta="$JOBS_DIR/$_job.meta"
-    _out="$JOBS_DIR/$_job.stdout"
-    _err="$JOBS_DIR/$_job.stderr"
-    _rej="$JOBS_DIR/$_job.rejections.tsv"
+    _stem="$JOBS_DIR/$_job"
+    if [ "$_route" = host-embedded ]; then
+        _stem="$_stem.embedded"
+    fi
+    _out="$_stem.stdout"
+    _err="$_stem.stderr"
+    _rej="$_stem.rejections"
+    _parity=
     _list_host="$JOBS_DIR_HOST/$_job.list"
     _rc=0
     set +e
     case "$_route" in
-        host)
-            "$COMPILER" check --batch "$_list_host" \
-                --stdlib-root "$ROOT/stdlib" \
-                --stdlib-root "$ROOT/src" \
-                --stdlib-root "$ROOT/tests/integration" \
-                < /dev/null > "$_out" 2> "$_err"
+        host | host-embedded)
+            _parity="$_stem.parity"
+            run_host_batch "$_route" check "$_list_host" < /dev/null > "$_out" 2> "$_err"
             _rc=$?
             ;;
         source)
@@ -962,30 +1178,37 @@ run_check_batch_job() {
             ;;
     esac
     set -e
-    classify_check_batch_stream "$_meta" "$_out" "$_err" "$_rc" "$_route" "$_rej" "$_job" || return 1
+    classify_check_batch_stream "$_meta" "$_out" "$_err" "$_rc" "$_route" "$_rej" "$_job ($_route)" "$_parity" || return 1
+    if [ "$_route" = host-embedded ]; then
+        require_check_parity "$_job" "$JOBS_DIR/$_job.parity" "$_parity" || return 1
+    else
+        mv "$_rej" "$JOBS_DIR/$_job.rejections.tsv"
+    fi
     _count=$(wc -l < "$_meta" | tr -d ' ')
     printf '%s\n' "$_count" > "$JOBS_DIR/$_job.checked"
 }
 
 run_compile_batch_job() {
     _job=$1
-    _out="$JOBS_DIR/$_job.stdout"
-    _err="$JOBS_DIR/$_job.stderr"
-    _list_host="$JOBS_DIR_HOST/$_job.list"
+    _route=$2
+    _name=$_job
+    if [ "$_route" = host-embedded ]; then
+        _name="$_job.embedded"
+    fi
+    _out="$JOBS_DIR/$_name.stdout"
+    _err="$JOBS_DIR/$_name.stderr"
+    _list_host="$JOBS_DIR_HOST/$_name.list"
     if [ "$BUILD_TARGET" = windows-x86_64 ]; then
-        set -- --windows-coff-plan "$JOBS_DIR_HOST/$_job.plan"
+        set -- --windows-coff-plan "$JOBS_DIR_HOST/$_name.plan"
     else
         set --
     fi
     set +e
     # shellcheck disable=SC2086
-    "$COMPILER" compile --batch "$_list_host" \
+    run_host_batch "$_route" compile "$_list_host" \
         "$@" \
         --target "$BUILD_TARGET" \
         $TARGET_CFG_ARGS \
-        --stdlib-root "$ROOT/stdlib" \
-        --stdlib-root "$ROOT/src" \
-        --stdlib-root "$ROOT/tests/integration" \
         --stdlib-root "$ROOT/tests/safety" \
         < /dev/null > "$_out" 2> "$_err"
     _rc=$?
@@ -993,15 +1216,47 @@ run_compile_batch_job() {
     if [ "$_rc" -ne 0 ]; then
         show_stream_if_nonempty stdout "$_out"
         show_stream_if_nonempty stderr "$_err"
-        echo "FAIL: $_job compile --batch failed with exit $_rc" >&2
+        echo "FAIL: $_job ($_route) compile --batch failed with exit $_rc" >&2
         return 1
     fi
     if [ "$BUILD_TARGET" = windows-x86_64 ]; then
         # Publish one validated artifact row per runtime row for the dependent job.
         awk -f "$ROOT/scripts/validate-windows-coff-plan.awk" \
-            "$JOBS_DIR/$_job.list" "$JOBS_DIR/$_job.plan" > "$JOBS_DIR/$_job.artifacts" ||
-            fail "$_job produced an invalid Windows COFF batch plan"
+            "$JOBS_DIR/$_name.list" "$JOBS_DIR/$_name.plan" > "$JOBS_DIR/$_name.artifacts" ||
+            fail "$_job ($_route) produced an invalid Windows COFF batch plan"
     fi
+}
+
+verify_run_compile_parity() {
+    _compile_job=$1
+    _compile_stem="$JOBS_DIR/$_compile_job"
+    for _suffix in '' .embedded; do
+        awk -v repo_root="$ROOT_HOST" -v work_root="$WORKDIR_HOST" "$DIAGNOSTIC_PATH_AWK"'
+            { sub(/\r$/, ""); print normalize_diagnostic_paths($0) }
+        ' "$_compile_stem$_suffix.stderr" > "$_compile_stem$_suffix.compile-diagnostics" || return 1
+    done
+    if ! diff -u "$_compile_stem.compile-diagnostics" "$_compile_stem.embedded.compile-diagnostics"; then
+        fail "$_compile_job host-embedded compile diagnostics differ from interpreted host"
+    fi
+    if [ "$BUILD_TARGET" = windows-x86_64 ]; then
+        _source_outputs="$_compile_stem.artifacts"
+        _embedded_outputs="$_compile_stem.embedded.artifacts"
+    else
+        _source_outputs="$_compile_stem.list"
+        _embedded_outputs="$_compile_stem.embedded.list"
+    fi
+    while IFS='|' read -r _src _first _rest; do
+        IFS='|' read -r _embedded_src _embedded_first _embedded_rest <&3 ||
+            fail "$_compile_job missing host-embedded compile output for $_src"
+        if [ "$BUILD_TARGET" = windows-x86_64 ]; then
+            [ "$_first" = "$_embedded_first" ] ||
+                fail "$_src host-embedded selected $_embedded_first, expected $_first"
+            _first=${_rest%%|*}
+            _embedded_first=${_embedded_rest%%|*}
+        fi
+        [ "$_src" = "$_embedded_src" ] && [ -s "$_first" ] && [ -s "$_embedded_first" ] ||
+            fail "$_src missing a compile output ($_first, $_embedded_first)"
+    done < "$_source_outputs" 3< "$_embedded_outputs"
 }
 
 run_exec_chunk_job() {
@@ -1016,7 +1271,8 @@ bounded_pool_run_job() {
     _bp_job=$1
     case "$_bp_job" in
         check-depth-* | check-host-*)
-            run_check_batch_job "$_bp_job" host
+            run_check_batch_job "$_bp_job" host &&
+                run_check_batch_job "$_bp_job" host-embedded
             ;;
         check-win-src-*)
             run_check_batch_job "$_bp_job" source
@@ -1025,7 +1281,9 @@ bounded_pool_run_job() {
             run_check_batch_job "$_bp_job" embedded
             ;;
         run-compile-*)
-            run_compile_batch_job "$_bp_job"
+            run_compile_batch_job "$_bp_job" host &&
+                run_compile_batch_job "$_bp_job" host-embedded &&
+                verify_run_compile_parity "$_bp_job"
             ;;
         run-exec-*)
             run_exec_chunk_job "$_bp_job"
@@ -1077,6 +1335,9 @@ if ci_local_scope_active &&
 fi
 
 plan_safety_pool
+prepare_interpreted_stdlib
+prepare_integration_root
+prepare_source_only_stdlib
 POOL_DIR="$WORKDIR/pool"
 bounded_pool_init "$POOL_DIR" "$SAFETY_POOL_BUDGET_MIB" "$POOL_QUEUE" ||
     fail "infrastructure-resource-failure: failed to initialize safety worker pool"
@@ -1135,4 +1396,4 @@ if [ "$BUILD_TARGET" = windows-x86_64 ] && [ -f "$JOBS_DIR/run-compile-01.artifa
     ' "$JOBS_DIR"/run-compile-*.artifacts
 fi
 
-echo "safety corpus verification passed for $checked case(s)"
+echo "safety corpus verification passed for $checked case(s), with interpreted and host-embedded parity"

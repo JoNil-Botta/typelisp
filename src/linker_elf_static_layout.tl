@@ -1,5 +1,6 @@
 ;; Layout and relocate the selected graph for TypeLisp's non-PIE syscall ABI.
 (import linker_static_graph as graph)
+(import linker_elf_static_build_id as build_id)
 (import linker_elf_static_input as input)
 (import compiler_object_layout as layout)
 (import stdlib.iterator)
@@ -11,7 +12,7 @@
 (define page : i64
   4096)
 (define max-image : i64
-  268435456)
+  build_id.max-image)
 
 (defstruct Range
   (start i64)

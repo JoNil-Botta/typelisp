@@ -1,0 +1,4 @@
+# Native integration cases: a selected alias of an imported enum (and of stdlib.comptime.Expr) normalizes to the nominal declaration (#10609).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+selected_enum_alias|all|-,0,2|tests/integration/selected_enum_alias.tl|42|-|-|selected_enum_alias_defs.tl stdlib/comptime.tl|-
+selected_enum_alias_local_shadow|all|-,0,2|tests/integration/selected_enum_alias_local_shadow.tl|42|-|-|selected_enum_alias_local_shadow_defs.tl|-

@@ -1,0 +1,4 @@
+# Struct pattern heads through a selected type alias (#10636).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+struct_alias_pattern_head|all|0,1,2|tests/integration/struct_alias_pattern_head/main.tl|42|-|-|sdefs.tl|-

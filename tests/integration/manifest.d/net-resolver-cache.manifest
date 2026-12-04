@@ -1,0 +1,2 @@
+# Pure resolver cache with explicit timestamps and normalized DNS fixtures.
+net_resolver_cache|all|0,2|tests/integration/net_resolver_cache.tl|42|-|-|stdlib/net/resolver_cache.tl|stage-stdlib

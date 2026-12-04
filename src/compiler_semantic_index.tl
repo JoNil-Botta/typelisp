@@ -5917,6 +5917,7 @@
         [cached-embedded? : bool false]
         [cached-omissions : ces.CompilerEmbeddedStdlibTestRanges (Unscannable)]
         [form-search-start : i64 0]
+        [module-id : i64 cbi.compiler-builtin-id-fix-empty]
         (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
           (let
             [decl : ast.AstDecl
@@ -5926,11 +5927,12 @@
                 (& paths)
                 index
                 (string.copy entry-path))]
-            [module-id : i64
-              (ast.ast-decl-path-list-owner-id
-                (& paths)
-                index
-                cbi.compiler-builtin-id-fix-empty)]
+            ;; Path owners identify loaded files, including moduleless package
+            ;; files. The checker enters lexical modules from these markers.
+            [_enter-module : unit
+              (match (& decl)
+                [(Module next-module) (set! module-id next-module)]
+                [_ unit])]
             [decl-ctx : tc.TcContext
               (if (= module-id cbi.compiler-builtin-id-fix-empty)
                 (tc.tc-context-with-module-id

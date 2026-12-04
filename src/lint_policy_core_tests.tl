@@ -155,7 +155,7 @@
       (lint_core_tests.lint-rule-default-level
         (lint_core.lint-rule-redundant-begin-id))]
     (lint-policy-test-expect
-      (= (lint_core.lint-rule-list-count rules) 30)
+      (= (lint_core.lint-rule-list-count rules) 31)
       "lint policy: registry count should remain deterministic")
     (for [index (iterator.range 0 (lint_core.lint-rule-list-count rules))]
       (let
@@ -177,6 +177,16 @@
       (string.eq
         (lint_core.lint-rule-list-ref rules 28).rule-id
         (lint_core.lint-rule-unused-must-use-value-id))
+      "lint policy: unused-must-use-value registry slot should be stable")
+    (lint-policy-test-expect
+      (string.eq
+        (lint_core.lint-rule-list-ref rules 29).rule-id
+        (lint_core.lint-rule-unreachable-match-arm-id))
+      "lint policy: unreachable-match-arm registry slot should be stable")
+    (lint-policy-test-expect
+      (string.eq
+        (lint_core.lint-rule-list-ref rules 30).rule-id
+        (lint_core.lint-rule-manual-result-propagation-id))
       "lint policy: last registry decision should be stable")
     (lint-policy-test-expect
       (and
@@ -201,13 +211,13 @@
       "lint policy: existing default lint should remain warn")
     (lint-policy-test-expect
       (and
-        (= resolution.stats.registry-rules 30)
+        (= resolution.stats.registry-rules 31)
         (= resolution.stats.group-definitions 0)
         (= resolution.stats.group-members 0)
         (= resolution.stats.assignments 0)
         (= resolution.stats.expanded-rule-updates 0)
         (= resolution.stats.trace-entries 0)
-        (= (lint-policy-decisions-count resolution.decisions) 30)
+        (= (lint-policy-decisions-count resolution.decisions) 31)
         (= (lint-policy-resolution-diagnostics-count resolution) 0)
         (= (lint-policy-resolution-trace-count resolution) 0))
       "lint policy: disabled policy work must be one fixed registry pass")))

@@ -1304,4 +1304,35 @@ stderr empty
 stdout contains unused variable: unused is never used
 stdout contains signature_comment.tl:3:4
 stdout not-contains signature_comment.tl:2:
+
+# An arm one earlier arm already covers is a correctness warning (#9530): a
+# duplicate covering arm (r05). Arms that cover a payload enum only together
+# (r04) are not reported; other variants and a top-level fallback stay reachable.
+case lint-unreachable-match-arm
+file unreachable_arm.tl
+(defenum Src (Original) (Mated))
+(defenum St (Queenright i64 Src) (Dead))
+
+(define (r04 [s : St]) : i64
+  (match s
+    [(Queenright d (Original)) d]
+    [(Queenright d (Mated)) (+ d 1)]
+    [(Queenright d _) (+ d 2)]
+    [(Dead) 0]))
+
+(define (r05 [s : St]) : i64
+  (match s
+    [(Queenright d _) d]
+    [(Queenright d _) (+ d 1)]
+    [_ 0]))
+end-file
+step check
+run check "{{dir}}/unreachable_arm.tl"
+stderr empty
+stdout contains Type checking passed!
+step lint
+run lint --format flat "{{dir}}/unreachable_arm.tl"
+stderr empty
+stdout not-contains unreachable_arm.tl:8:
+stdout contains unreachable_arm.tl:14:6: unreachable match arm: arm 1 (line 13) already matches every value this arm matches
 stdout contains lint: 1 finding(s)

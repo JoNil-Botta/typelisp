@@ -1,0 +1,6 @@
+path	required	advisory	reason
+stdlib/soa.tl	stage2-native-integration-corpus-opt-levels,stage2-safety-corpus,stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@stdlib	Generates SoA modules whose records, views, traps and SIMD loop plan the c147 corpus rows pin.
+tests/integration/c147_soa_*.tl	stage2-native-integration-corpus-opt-levels,stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	SoA integration fixtures run at each optimization level; the SIMD plan fixture is also the simd.d source.
+tests/integration/manifest.d/c147-soa.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the SoA integration fixtures with the staged source stdlib.
+tests/safety/manifest.d/c147-soa.manifest	stage2-safety-corpus	@corpus	Pins SoA expansion diagnostics, live-view borrow rejections and record bounds traps.
+tests/spmd/simd.d/c147-soa.cases	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Runs the SoA plan fixture in every SIMD mode and compares generated and hand-written AVX2 loops.

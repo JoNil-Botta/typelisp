@@ -130,7 +130,8 @@
     [(ConfigAdapterInvalidParameter) 18]
     [(ConfigAdapterOutOfMemory) 19]
     [(ConfigAdapterLimit) 20]
-    [(ConfigMalformedAdapter) 21]))
+    [(ConfigMalformedAdapter) 21]
+    [(ConfigUnspecifiedServer) 22]))
 
 (define (expect-host-error [source : String] [kind : i64] [line : i64]) : unit
   (match (config.parse-hosts (byte_buf.str-as-bytes (& source)))

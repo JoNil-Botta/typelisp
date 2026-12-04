@@ -72082,14 +72082,22 @@
   (symbol-id i64)
   (source-id i64))
 
+(defstruct LowerDeferredHydratedType
+  (module-id i64)
+  (name-id i64))
+
 (defenum LowerHydratedDeclPrecheck
   (Eager)
   (Skip)
-  (Defer LowerDeferredHydratedKind i64 i64))
+  (Defer LowerDeferredHydratedKind i64 i64)
+  (DeferType i64)
+  (DeferTypeAndCleanup LowerDeferredHydratedKind i64 i64))
 
 ;; Hydrated TypeLisp externs without link inputs or package/inline SPMD
 ;; metadata, plus hydrated cleanup hooks, are materialized only when actually
 ;; referenced (or potentially colliding with a defined/exported symbol).
+;; Runtime nominal type declarations are recorded so their aggregate layouts can
+;; be warmed if any referenced hydrated extern carries O2 compact inline IR.
 (define (lower-hydrated-decl-precheck [decl : (& ast.AstDecl)]) : LowerHydratedDeclPrecheck
   (match decl
     [(Unsafe inner) (lower-hydrated-decl-precheck inner)]
@@ -72107,22 +72115,47 @@
               (ci.intern-id-value symbol-id)
               name)
             (Eager))])]
-    [(or (DefEnum _ _ cleanup _) (DefEnumLifetimes _ _ _ cleanup _))
-      (match cleanup
-        [(No) (Skip)]
-        [(Fn cleanup-name)
-          (Defer
-            (LowerDeferredHydratedKind.EnumCleanup)
-            -1
-            (ci.intern-syntax-id-value cleanup-name))])]
-    [(or (DefStruct _ _ _ cleanup _) (DefStructLifetimes _ _ _ _ cleanup _))
-      (match cleanup
-        [(No) (Skip)]
-        [(Fn cleanup-name)
-          (Defer
-            (LowerDeferredHydratedKind.StructCleanup)
-            -1
-            (ci.intern-syntax-id-value cleanup-name))])]
+    [(or (DefEnum meta name cleanup _) (DefEnumLifetimes meta name _ cleanup _))
+      (let
+        [comptime-only? : bool
+          (match (& (deref meta.value))
+            [(ast.AstDeclMetaValue.Comptime _ _) true]
+            [(ast.AstDeclMetaValue.Runtime _) false])]
+        (match cleanup
+          [(No)
+            (if comptime-only?
+              (Skip)
+              (DeferType name))]
+          [(Fn cleanup-name)
+            (let
+              [cleanup-id : i64 (ci.intern-syntax-id-value cleanup-name)]
+              (if comptime-only?
+                (Defer (LowerDeferredHydratedKind.EnumCleanup) -1 cleanup-id)
+                (DeferTypeAndCleanup
+                  (LowerDeferredHydratedKind.EnumCleanup)
+                  name
+                  cleanup-id)))]))]
+    [(or (DefStruct meta name _ cleanup _)
+         (DefStructLifetimes meta name _ _ cleanup _))
+      (let
+        [comptime-only? : bool
+          (match (& (deref meta.value))
+            [(ast.AstDeclMetaValue.Comptime _ _) true]
+            [(ast.AstDeclMetaValue.Runtime _) false])]
+        (match cleanup
+          [(No)
+            (if comptime-only?
+              (Skip)
+              (DeferType name))]
+          [(Fn cleanup-name)
+            (let
+              [cleanup-id : i64 (ci.intern-syntax-id-value cleanup-name)]
+              (if comptime-only?
+                (Defer (LowerDeferredHydratedKind.StructCleanup) -1 cleanup-id)
+                (DeferTypeAndCleanup
+                  (LowerDeferredHydratedKind.StructCleanup)
+                  name
+                  cleanup-id)))]))]
     [(or (ModuleBody _ _) (DefMacro _ _ _ _ _) (Import _ _) (IncludeStr _ _)
          (IncludeStrComptime _ _) (IncludeStrLzss _ _) (IncludeBin _ _)
          (Test _ _ _ _))
@@ -72326,6 +72359,60 @@
         (set! eager.slots merged.slots)
         (set! eager.len merged.len))]))
 
+(define (lower-any-referenced-extern-has-inline-ir?
+  [facts-ptr : i64]
+  [needed-syms : (& lower_i64_i64_map.Map)]
+  [cur-externs : (& ir.CompilerIrExternBuilder)]) : bool
+  (if (= facts-ptr 0)
+    false
+    (unsafe
+      (let
+        [facts : tli_hydrate.TliHydratedFacts
+          (ptr-read
+            (int->ptr
+              (cast facts-ptr : u64)
+              : (Ptr tli_hydrate.TliHydratedFacts)))]
+        (for [ei (iterator.range 0 cur-externs.len)]
+          (match (& (array-ref cur-externs.slots ei))
+            [(ir.CompilerIrExtern.Extern ename _ _ _ _ elink _ provided _ _ _ _)
+              (when
+                (and
+                  (not provided)
+                  (>= elink 0)
+                  (lower_i64_i64_map.contains?
+                    needed-syms
+                    (ir.compiler-ir-symbol-id ename)))
+                (let
+                  [slot : i64
+                    (tli_hydrate.tli-hydrated-facts-fn-summary-slot-by-link
+                      (& facts)
+                      elink)]
+                  (when
+                    (>= slot 0)
+                    (let
+                      [eflags : i64
+                        (array-ref facts.fn-summaries.slots slot).effect-flags]
+                      [ir-len : i64
+                        (array-ref facts.fn-summaries.slots slot).inline-ir-len]
+                      (when
+                        (and
+                          (!= (bit-and eflags tli.tli-fn-has-inline-ir) 0)
+                          (> ir-len 0))
+                        (return true))))))]))
+        false))))
+
+(define (lower-warm-deferred-hydrated-type-layouts!
+  [ctx : tc_core.TcContext]
+  [deferred-types : (& (__tl_dyn-array LowerDeferredHydratedType))]) : unit
+  (for [ti (iterator.range 0 (array-length (deref deferred-types)))]
+    (let
+      [item : LowerDeferredHydratedType (array-ref (deref deferred-types) ti)]
+      [nominal-id : i64
+        (csym.compiler-symbol-module-key-id-by-id item.module-id item.name-id)]
+      (match (tc_core.tc-inline-aggregate-layout-for-id ctx nominal-id)
+        [(Ok _) unit]
+        [(Err _) unit]))))
+
 (define (lower-flush-deferred-hydrated-externs!
   [lower-state : CompilerLowerState]
   [pass : LowerDeclPassContext]
@@ -72333,6 +72420,7 @@
   [paths : (& ast.AstDeclPathList)]
   [entry-path : (& str)]
   [deferred : (& (__tl_dyn-array LowerDeferredHydratedExtern))]
+  [deferred-types : (& (__tl_dyn-array LowerDeferredHydratedType))]
   [cur-globals : (& ir.CompilerIrGlobalBuilder)]
   [cur-functions : (& ir.CompilerIrFunctionBuilder)]
   [cur-externs : (&mut ir.CompilerIrExternBuilder)]
@@ -72554,7 +72642,19 @@
         cur-externs
         eager-decl-indices
         (&mut mat-externs)
-        (& mat-indices)))))
+        (& mat-indices))
+      (when
+        (> (array-length (deref deferred-types)) 0)
+        (let
+          [facts-ptr : i64
+            (tc_core.tc-job-state-tli-facts-ptr
+              (tc_core.tc-context-job-state pass.ctx))]
+          (when
+            (lower-any-referenced-extern-has-inline-ir?
+              facts-ptr
+              (& needed-syms)
+              (& (deref cur-externs)))
+            (lower-warm-deferred-hydrated-type-layouts! pass.ctx deferred-types)))))))
 
 (define (lower-decls-in-module
   [pass : LowerDeclPassContext]
@@ -72584,6 +72684,8 @@
       (__tl_make-array i64 cur-externs.len)]
     [deferred-hydrated : (__tl_dyn-array LowerDeferredHydratedExtern)
       (__tl_make-array LowerDeferredHydratedExtern 0)]
+    [deferred-hydrated-types : (__tl_dyn-array LowerDeferredHydratedType)
+      (__tl_make-array LowerDeferredHydratedType 0)]
     [cur-spans : ir.CompilerSourceSpans spans]
     [cur-name-cache : LowerNameCache name-cache]
     [cur-type-cache : LowerTypeCache type-cache]
@@ -72667,6 +72769,24 @@
                         cursor.module-id
                         defer-kind
                         defer-sym
+                        defer-src))
+                    false]
+                  [(DeferType type-name)
+                    (__tl_array-push!
+                      deferred-hydrated-types
+                      (LowerDeferredHydratedType cursor.module-id type-name))
+                    false]
+                  [(DeferTypeAndCleanup defer-kind type-name defer-src)
+                    (__tl_array-push!
+                      deferred-hydrated-types
+                      (LowerDeferredHydratedType cursor.module-id type-name))
+                    (__tl_array-push!
+                      deferred-hydrated
+                      (LowerDeferredHydratedExtern
+                        cursor.index
+                        cursor.module-id
+                        defer-kind
+                        -1
                         defer-src))
                     false]
                   [(Eager) true])
@@ -73248,7 +73368,9 @@
       (&mut cur-globals)
       (&mut cur-functions))
     (when
-      (> (array-length deferred-hydrated) 0)
+      (or
+        (> (array-length deferred-hydrated) 0)
+        (> (array-length deferred-hydrated-types) 0))
       (lower-flush-deferred-hydrated-externs!
         lower-state
         pass
@@ -73256,6 +73378,7 @@
         (& paths)
         (& entry-path)
         (& deferred-hydrated)
+        (& deferred-hydrated-types)
         (& cur-globals)
         (& cur-functions)
         (&mut cur-externs)

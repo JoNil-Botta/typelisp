@@ -19370,6 +19370,41 @@
         (tli.TliTypeBody.Struct
           (__tl_make-array
             (tli.TliField "fd" (tli.TliType.I64) (tli.TliCleanup.No) 0 0 false))))]
+    [compact-pair-type : tli.TliTypeDecl
+      (tli.TliTypeDecl
+        "CompactPair"
+        (string.copy (& mod-name))
+        0
+        16
+        8
+        0
+        0
+        (tli.TliCleanup.No)
+        ""
+        (__tl_make-array String 0)
+        (tli.TliTypeBody.Struct
+          (__tl_make-array
+            (tli.TliField "lo" (tli.TliType.I64) (tli.TliCleanup.No) 0 0 false)
+            (tli.TliField "hi" (tli.TliType.I64) (tli.TliCleanup.No) 8 0 false))))]
+    [compact-maybe-f64-type : tli.TliTypeDecl
+      (tli.TliTypeDecl
+        "CompactMaybeF64"
+        (string.copy (& mod-name))
+        0
+        0
+        0
+        0
+        0
+        (tli.TliCleanup.No)
+        ""
+        (__tl_make-array String 0)
+        (tli.TliTypeBody.Enum
+          (__tl_make-array
+            (tli.TliVariant "CompactNoF64" (__tl_make-array tli.TliPayload 0))
+            (tli.TliVariant
+              "CompactSomeF64"
+              (__tl_make-array
+                (tli.TliPayload (tli.TliType.F64) (tli.TliCleanup.No)))))))]
     [i64-param : (__tl_dyn-array tli.TliParam)
       (__tl_make-array (tli.TliParam "x" (tli.TliType.I64) false))]
     [compact-leaf-link : String
@@ -19377,6 +19412,11 @@
         "hyd_lib.tl"
         "hyd_lib"
         "compact-leaf")]
+    [compact-agg-leaf-link : String
+      (tli_hydrate.tli-hydrate-archive-qualified-symbol
+        "hyd_lib.tl"
+        "hyd_lib"
+        "compact-agg-leaf")]
     [fns : (__tl_dyn-array tli.TliFnDecl)
       (__tl_make-array
         (lower-test-tli-fn-decl
@@ -19450,6 +19490,17 @@
           (tli.TliType.I64)
           0)
         (lower-test-tli-fn-decl
+          "compact-agg-leaf"
+          (string.copy (& mod-name))
+          "compact-agg-leaf"
+          0
+          false
+          (__tl_make-array tli.TliExternLinkInput 0)
+          (__tl_make-array
+            (tli.TliParam "p" (tli.TliType.Struct "hyd_lib/CompactPair") false))
+          (tli.TliType.Enum "hyd_lib/CompactMaybeF64")
+          0)
+        (lower-test-tli-fn-decl
           "c-foreign-linked"
           (string.copy (& mod-name))
           "c_foreign_linked"
@@ -19508,6 +19559,15 @@
               (__tl_make-array (tli.TliType.I64))
               (box (tli.TliType.I64)))
             (tli.TliCompactReturnStorage.None)
+            false)
+          (tli.TliCompactExternRef
+            (string.copy (& compact-agg-leaf-link))
+            0
+            compact-agg-leaf-link
+            (tli.TliType.Func
+              (__tl_make-array (tli.TliType.Struct "hyd_lib/CompactPair"))
+              (box (tli.TliType.Enum "hyd_lib/CompactMaybeF64")))
+            (tli.TliCompactReturnStorage.None)
             false)))]
     [compact-entry : tli.TliCompactBodyEntry
       (tli.TliCompactBodyEntry
@@ -19527,7 +19587,12 @@
         1
         (__tl_make-array tli.TliImport 0)
         (__tl_make-array "__tl_mod_init_hyd_lib")
-        (__tl_make-array big-type unused-res-type used-res-type)
+        (__tl_make-array
+          big-type
+          unused-res-type
+          used-res-type
+          compact-pair-type
+          compact-maybe-f64-type)
         fns
         vals
         (__tl_make-array tli.TliMacroHandle 0)
@@ -19743,12 +19808,13 @@
         (let
           [interns : ci.InternCompatState
             (ci.intern-compat-state-capture-active)]
+          [tc-job : tc_core.TcJobState (tc_core.tc-job-state-new)]
           [result : lower.ResultCompilerLower
             (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
               lower-owner
               (load.compiler-load-serial-test-session-state)
               (tc_core.tc-prefix-snapshot-cache-state-new)
-              (tc_core.tc-job-state-new)
+              tc-job
               "<hydrated-test>"
               (ast.ast-program decls)
               paths
@@ -19791,6 +19857,47 @@
                       (> (array-length hydrated.startup-plan.deps) 0))
                     true)]
                 [final-prog : ir.CompilerIrProgram hydrated.program]
+                [o2-agg-layouts-ok? : bool
+                  (if (= opt-level 2)
+                    (let
+                      [bases : i64
+                        (ast.ast-node-pool-context-type-segment-bases pools)]
+                      [rep-interns : ci.InternCompatState
+                        (ci.intern-compat-state-capture-active)]
+                      [reps : ir.CompilerIrRepresentationIndex
+                        (ir.compiler-ir-representation-index-with-authority
+                          pools
+                          (& rep-interns)
+                          -1
+                          (& final-prog)
+                          (lower.lower-representation-index-from-layouts
+                            bases
+                            tc-job
+                            (ir.compiler-ir-representation-index-empty)))]
+                      [pair-ok? : bool
+                        (match (ir.compiler-ir-representation-index-kind
+                          bases
+                          (& reps)
+                          (&
+                            (ast.AstType.Struct
+                              (ast.ast-nominal-name-id-key
+                                (ci.intern "hyd_lib/CompactPair")))))
+                          [(ir.CompilerIrRepresentationKind.RegisterGroup 2 0)
+                            true]
+                          [_ false])]
+                      [enum-ok? : bool
+                        (match (ir.compiler-ir-representation-index-kind
+                          bases
+                          (& reps)
+                          (&
+                            (ast.AstType.Enum
+                              (ast.ast-nominal-name-id-key
+                                (ci.intern "hyd_lib/CompactMaybeF64")))))
+                          [(ir.CompilerIrRepresentationKind.RegisterGroup 2 2)
+                            true]
+                          [_ false])]
+                      (and pair-ok? enum-ok?))
+                    true)]
                 [flags : (Tuple
                   bool
                   bool
@@ -19882,6 +19989,7 @@
                             "_tl_hyd_lib_unused_cleanup")
                           (and
                             startup-ok?
+                            o2-agg-layouts-ok?
                             (or
                               (not (= opt-level 2))
                               (lower-test-externs-has-link-symbol?

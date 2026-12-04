@@ -2053,6 +2053,13 @@
   ;; empty at entry, set when a value of the owner's region crosses threads.
   (thread-owners (__tl_dyn-array i64))
   (thread-markers (__tl_dyn-array i64))
+  ;; Places of structs discharged only whole that a part moved out of, each
+  ;; with a scalar local, empty at entry, set by such a part move and cleared
+  ;; when the struct (or a place holding it) moves out whole: moving every
+  ;; part out leaves the struct as empty as a whole move, but its hook never
+  ;; ran (`normalize-whole-parts!`).
+  (whole-places (__tl_dyn-array i64))
+  (whole-markers (__tl_dyn-array i64))
   ;; The places the tails of the control-flow store receiver being walked
   ;; selected (form 150), formed but not yet borrowed (see
   ;; `normalize-receiver-store!`), and how many such receivers are open.
@@ -2687,6 +2694,14 @@
           source.index]
         [(own.OwnershipOperation.Consume place) place.index]
         [_ -1])]
+    ;; A move out leaves the structs discharged only whole that held it
+    ;; partly moved (`normalize-whole-parts!`).
+    [moved : i64
+      (match (& operation)
+        [(or (own.OwnershipOperation.Move source _)
+             (own.OwnershipOperation.Consume source))
+          source.index]
+        [_ -1])]
     [flowed : i64
       (match (& operation)
         [(or (own.OwnershipOperation.Copy _ dest)
@@ -2712,7 +2727,9 @@
           (array-ref (array-ref state.body.blocks block).instructions index)
           (own.OwnershipInstruction operation copy))))
     (set! (array-ref state.instruction-counts block) (+ index 1))
-    (NormalizeUnit.Ok unit)))
+    (if (>= moved 0)
+      (normalize-whole-parts! state block moved source)
+      (NormalizeUnit.Ok unit))))
 
 ;; `normalize-emit!` of a one-place operation, failing out of the caller.
 (defmacro (normalize-emit-read!
@@ -4271,15 +4288,35 @@
   [block : i64]
   [place : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
-  (normalize-exit-check!
-    state
-    block
-    place
-    place
-    0
-    8
-    (own.OwnershipOperation.RequireEmpty (normalize-place-id (& state) place))
-    source))
+  (try
+    (normalize-exit-check!
+      state
+      block
+      place
+      place
+      0
+      8
+      (own.OwnershipOperation.RequireEmpty (normalize-place-id (& state) place))
+      source))
+  ;; Nor may it hold a struct discharged only whole that its parts left.
+  (let
+    [index : i64 0]
+    (while (< index (array-length state.whole-places))
+      (when
+        (normalize-place-within?
+          (& state)
+          (array-ref state.whole-places index)
+          place)
+        (try
+          (normalize-whole-check!
+            state
+            block
+            place
+            (array-ref state.whole-places index)
+            8
+            source)))
+      (set! index (+ index 1)))
+    (NormalizeUnit.Ok unit)))
 
 (define (normalize-exit-check!
   [state : (&mut state NormalizeState)]
@@ -4467,6 +4504,76 @@
         (set! index (- index 1))))
     (NormalizeUnit.Ok unit)))
 
+;; Whether `place` is `outer` or a part of it.
+(define (normalize-place-within?
+  [state : (& state NormalizeState)]
+  [place : i64]
+  [outer : i64]) : bool
+  (let
+    [current : i64 place]
+    (while (and (>= current 0) (!= current outer))
+      (set!
+        current
+        (own.ownership-parent (& (array-ref state.body.places current)))))
+    (= current outer)))
+
+;; The partly-moved marker of struct place `place` (`whole-places`), or -1.
+(define (normalize-whole-marker
+  [state : (& state NormalizeState)]
+  [place : i64]) : i64
+  (let
+    [index : i64 0]
+    [found : i64 -1]
+    (while (and (< found 0) (< index (array-length state.whole-places)))
+      (when
+        (= (array-ref state.whole-places index) place)
+        (set! found (array-ref state.whole-markers index)))
+      (set! index (+ index 1)))
+    found))
+
+;; `place` moved out at `block`. Each struct discharged only whole that holds
+;; it as a part is left partly moved: its marker is set, made on first use (a
+;; local is empty at entry, so a later-made marker is no weaker). The marker
+;; of every such struct within `place` clears, since it moved out whole.
+(define (normalize-whole-parts!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [index : i64 0]
+    [outer : i64 (own.ownership-parent (& (array-ref state.body.places place)))]
+    (while (< index (array-length state.whole-places))
+      (when
+        (normalize-place-within?
+          (& state)
+          (array-ref state.whole-places index)
+          place)
+        (normalize-emit-invalidate!
+          state
+          block
+          (array-ref state.whole-markers index)
+          source))
+      (set! index (+ index 1)))
+    (while (>= outer 0)
+      (when
+        (normalize-whole-cleanup-type?
+          (& state)
+          (array-ref state.body.places outer).type.index)
+        (let
+          [marker : i64 (normalize-whole-marker (& state) outer)]
+          (when
+            (< marker 0)
+            (set! marker (try (normalize-local! state 1 false source)))
+            (try (normalize-charge! state 0 2 0))
+            (normalize-push! state.whole-places outer)
+            (normalize-push! state.whole-markers marker))
+          (normalize-emit-assign! state block marker source)))
+      (set!
+        outer
+        (own.ownership-parent (& (array-ref state.body.places outer)))))
+    (NormalizeUnit.Ok unit)))
+
 ;; At an exit of kind `exit` leaving box, array or tuple owner `owner`, the
 ;; parts of `place` (within it) that carry a cleanup obligation must have
 ;; moved out; a part without one, such as a Copy tuple slot, may stay. A
@@ -4507,15 +4614,44 @@
               (normalize-exit-owning-parts! state block owner field exit source))))
         (set! ordinal (+ ordinal 1)))
       (NormalizeUnit.Ok unit))
-    (normalize-exit-check!
-      state
-      block
-      owner
-      place
-      0
-      exit
-      (own.OwnershipOperation.RequireEmpty (normalize-place-id (& state) place))
-      source)))
+    (begin
+      (try
+        (normalize-exit-check!
+          state
+          block
+          owner
+          place
+          0
+          exit
+          (own.OwnershipOperation.RequireEmpty
+            (normalize-place-id (& state) place))
+          source))
+      (normalize-whole-check! state block owner place exit source))))
+
+;; A struct discharged only whole at `place` must not be left partly moved
+;; (its marker set, `normalize-whole-parts!`) at an exit of kind `exit` of
+;; `owner`: emptied part by part, it never ran its hook.
+(define (normalize-whole-check!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [owner : i64]
+  [place : i64]
+  [exit : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [marker : i64 (normalize-whole-marker (& state) place)]
+    (if (< marker 0)
+      (NormalizeUnit.Ok unit)
+      (normalize-exit-check!
+        state
+        block
+        owner
+        marker
+        1
+        exit
+        (own.OwnershipOperation.RequireEmpty
+          (normalize-place-id (& state) marker))
+        source))))
 
 ;; Where an edge leaves the scope of binder `place`, its storage ends. The
 ;; retirement is recorded among the loan uses (`normalize-record-use!`) and
@@ -20874,6 +21010,8 @@
           (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-sources)
+          (normalize-no-i64s)
+          (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)

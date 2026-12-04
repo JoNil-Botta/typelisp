@@ -321,3 +321,34 @@
       ;; Every loan has one definition.
       (unless (or over? late?) (__tl_array-push! out (issue loans 1)))
       out)))
+
+;; Two reborrows interleaved as a store `*O = &mut *X` emits them: X (holder 2)
+;; holds loan 0 and is read, loan 1 is issued, then the empty reference O
+;; (holder 1) is read with a use naming loan 2, loan 1 is used, and loan 2 is
+;; issued and stored into T (holder 3). T holds X's loan and both issues, so
+;; T's uses name loans 0, 1 and 2. The window after O's read is not O's
+;; reborrow: T's demands of loans 0 and 1 must not end at T's store. ACTION
+;; (`holder-action!`) runs at POSITION 0 (before X's read), 1 (between the two
+;; reads) or 2 (before T's uses).
+(define (interleaved-trace
+  [loans : (& loans (Array model.Loan 3))]
+  [action : i64]
+  [position : i64]) : (__tl_dyn-array model.Event)
+  (let
+    [out : (__tl_dyn-array model.Event) (__tl_make-array model.Event 0)]
+    (begin
+      (store-issue! (&mut out) loans 0 0 2)
+      (__tl_array-push! out (model.Event.StoreRef 1))
+      (when (= position 0) (holder-action! (&mut out) action))
+      (__tl_array-push! out (model.Event.KeepVia 0 2))
+      (__tl_array-push! out (model.Event.ReadRef 2))
+      (__tl_array-push! out (issue loans 1))
+      (when (= position 1) (holder-action! (&mut out) action))
+      (__tl_array-push! out (model.Event.KeepVia 2 1))
+      (__tl_array-push! out (model.Event.ReadRef 1))
+      (__tl_array-push! out (model.Event.Keep 1))
+      (__tl_array-push! out (issue loans 2))
+      (__tl_array-push! out (model.Event.StoreRef 3))
+      (when (= position 2) (holder-action! (&mut out) action))
+      (holder-uses! (&mut out) true 3)
+      out)))

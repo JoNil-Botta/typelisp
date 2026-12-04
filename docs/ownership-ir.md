@@ -1244,8 +1244,10 @@ issue), which follow a Read of a place under another root, which follows a
 MayUseLoan run naming that root. Each Reborrow between the Read and the Assign
 must also be held by T, and each UseLoan there must name a loan issued there:
 a store `(set! (deref out) (&mut (deref x)))` reads `out` between `x`'s Read
-and `x`'s reborrow, and that window is not `out`'s. Any other shape keeps the
-plain demands. The run is complete for the read value as it is before a
+and `x`'s reborrow, and that window is not `out`'s (the model's interleaved
+cases and the `window-own` mutation; typing keeps every loan of `x`'s row in
+`out`'s, so no source program needs it). Any other shape keeps the plain
+demands. The run is complete for the read value as it is before a
 transfer, since it is that read's own use demand: a use's loans are the rows of
 the definitions reaching it (`normalize-split-place!`), and a binding is split
 only when every flow into it is a whole definition, so one written through a

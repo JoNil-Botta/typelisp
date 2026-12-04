@@ -58,9 +58,10 @@
   (generation i64)
   ;; Per holder and slot (holder * 3 + slot), the token it holds, or 0.
   (held (Array i64 15))
-  ;; The reference read since the last store or move, or -1, and the tokens
-  ;; issued since then per slot.
-  (reader i64)
+  ;; The references read since the last store or move (bit H for holder H),
+  ;; and the tokens issued since then per slot. A store reads several when
+  ;; another reference is read between its source's read and its store.
+  (readers i64)
   (fresh (Array i64 3)))
 
 (define (holders) : i64
@@ -76,8 +77,22 @@
     (array 0 0 0)
     0
     (array 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
-    (- 0 1)
+    0
     (array 0 0 0)))
+
+;; The token of SLOT a reference read since the last store holds, or 0.
+(define (read-token [memory : (& memory Memory)] [slot : i64]) : i64
+  (let
+    [read : i64 0]
+    [token : i64 0]
+    (begin
+      (while (< read (holders))
+        (begin
+          (when
+            (and (= token 0) (!= (bit-and memory.readers (shl 1 read)) 0))
+            (set! token (array-ref memory.held (+ (* read 3) slot))))
+          (set! read (+ read 1))))
+      token)))
 
 (define (killed? [memory : (& memory Memory)] [slot : i64]) : bool
   (and
@@ -217,7 +232,7 @@
         false
         false)]
     [fresh : (Array bool 3) (array false false false)]
-    [reader : i64 memory.reader]
+    [readers : i64 memory.readers]
     [index : i64 0]
     (begin
       (when (= token 0) (return false))
@@ -261,7 +276,8 @@
                   (return true))
                 (set! (array-ref carries id) false)
                 (set! (array-ref fresh id) false))]
-            [(Event.ReadRef holder) (set! reader holder)]
+            [(Event.ReadRef holder)
+              (set! readers (bit-or readers (shl 1 holder)))]
             [(Event.StoreRef holder)
               (let
                 [slot : i64 0]
@@ -272,12 +288,22 @@
                         (array-ref holds (+ (* holder 3) slot))
                         (or
                           (array-ref fresh slot)
-                          (and
-                            (>= reader 0)
-                            (array-ref holds (+ (* reader 3) slot)))))
+                          (let
+                            [read : i64 0]
+                            [found : bool false]
+                            (begin
+                              (while (< read (holders))
+                                (begin
+                                  (when
+                                    (and
+                                      (!= (bit-and readers (shl 1 read)) 0)
+                                      (array-ref holds (+ (* read 3) slot)))
+                                    (set! found true))
+                                  (set! read (+ read 1))))
+                              found))))
                       (set! (array-ref fresh slot) false)
                       (set! slot (+ slot 1))))
-                  (set! reader (- 0 1))))]
+                  (set! readers 0)))]
             [(Event.MoveRef from to)
               (let
                 [slot : i64 0]
@@ -290,7 +316,7 @@
                       (set! (array-ref holds (+ (* from 3) slot)) false)
                       (set! (array-ref fresh slot) false)
                       (set! slot (+ slot 1))))
-                  (set! reader (- 0 1))))]
+                  (set! readers 0)))]
             [(Event.KeepVia id holder)
               (when (array-ref holds (+ (* holder 3) id)) (return true))]
             [(Event.Keep id) (when (array-ref carries id) (return true))]
@@ -556,7 +582,7 @@
         true)]
     [(Event.ReadRef holder)
       (begin
-        (set! memory.reader holder)
+        (set! memory.readers (bit-or memory.readers (shl 1 holder)))
         true)]
     [(Event.StoreRef holder)
       (let
@@ -569,12 +595,10 @@
                 (cond
                   [(> (array-ref memory.fresh slot) 0)
                     (array-ref memory.fresh slot)]
-                  [(>= memory.reader 0)
-                    (array-ref memory.held (+ (* memory.reader 3) slot))]
-                  [else 0]))
+                  [else (read-token (& memory) slot)]))
               (set! (array-ref memory.fresh slot) 0)
               (set! slot (+ slot 1))))
-          (set! memory.reader (- 0 1))
+          (set! memory.readers 0)
           true))]
     [(Event.MoveRef from to)
       (let
@@ -588,7 +612,7 @@
               (set! (array-ref memory.held (+ (* from 3) slot)) 0)
               (set! (array-ref memory.fresh slot) 0)
               (set! slot (+ slot 1))))
-          (set! memory.reader (- 0 1))
+          (set! memory.readers 0)
           true))]
     [(Event.KeepVia _ _) true]
     [(Event.ReadThrough id cell)

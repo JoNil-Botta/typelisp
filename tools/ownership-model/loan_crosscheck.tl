@@ -1266,6 +1266,32 @@
         (set! mode (+ mode 1)))
       true)))
 
+;; 1,080 cases: two reborrows interleaved as a store emits them
+;; (`cases.interleaved-trace`) for every three-loan configuration and one
+;; action before, between or after them. The temporary's window is not the
+;; last-read reference's reborrow, so its demands stay plain.
+(define (loan-cross-interleaved?) : bool
+  (let
+    [mode : i64 0]
+    (begin
+      (while (< mode 1080)
+        (let
+          [position : i64 (% mode 3)]
+          [action : i64 (% (/ mode 3) 6)]
+          [configuration : i64 (/ mode 18)]
+          [loans : (Array model.Loan 3) (cases.configuration configuration)]
+          [trace : (__tl_dyn-array model.Event)
+            (cases.interleaved-trace (& loans) action position)]
+          (unless
+            (with-arena scratch (loan-cross-linear? (& loans) 3 (& trace) 3))
+            (begin
+              (io.println
+                "ownership-loan-crosscheck interleaved mismatch: mode={}"
+                mode)
+              (return false))))
+        (set! mode (+ mode 1)))
+      true)))
+
 (define (main) : i64
   (if (and
     (loan-cross-direct?)
@@ -1274,9 +1300,10 @@
     (loan-cross-three?)
     (loan-cross-graphs?)
     (loan-cross-kill?)
-    (loan-cross-holders?))
+    (loan-cross-holders?)
+    (loan-cross-interleaved?))
     (begin
       (io.println
-        "ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=18 paths=58 kill=17280 holders=6480 passed")
+        "ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=18 paths=58 kill=17280 holders=6480 interleaved=1080 passed")
       0)
     1))

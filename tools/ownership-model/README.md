@@ -211,7 +211,7 @@ adapter enumerates 58 concrete paths, including zero through three loop
 iterations, and never filters a rejected path. These bounded loop executions
 are evidence for the authored graphs, not an exhaustive argument about all
 loops. Success is exactly
-`ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=18 paths=58 kill=17280 holders=6480 passed`.
+`ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=18 paths=58 kill=17280 holders=6480 interleaved=1080 passed`.
 
 The two cells are one reference's referent. A `Kill` event overwrites that
 reference (production `KillLoans`, #10397): each token records the referent
@@ -230,9 +230,8 @@ fixtures `nll_kill_loop_*`. Four core mutations (`kill-noop`,
 this family.
 
 Five references (holders) hold tokens as values. `StoreRef H` stores a new
-value into H: the tokens issued since the last store or move and, when a
-reference was read since then (`ReadRef`, a reborrow through it), the tokens
-that reference holds. `MoveRef` moves one holder's value into another, and
+value into H: the tokens issued since the last store or move and the tokens
+held by each reference read since then (`ReadRef`, a reborrow through it). `MoveRef` moves one holder's value into another, and
 `KeepVia L H`, a use of H that may carry loan L, keeps exactly the token of L
 that H holds, or a token that one it holds depends on. Production maps them to
 Read, Assign, Move and MayUseLoan of the holder's place. The 6,480 holder
@@ -244,9 +243,21 @@ last use, compared exactly. T's uses name every loan H held before the
 reborrow, as a reference's origin does: those H no longer holds are dead at
 the reborrow (#10397). Four core mutations are each detected: `window-issue`
 by these cases, and `lender-end`, `lender-bridge` and `holder-ancestors` by
-the loop graph, which runs first. The core's check that a reborrow's window
-is its own (`ownership-reborrow-window`) only makes temporaries fall back to
-plain demands; no trace interleaves two reborrows, so no case reaches it.
+the loop graph, which runs first.
+
+A store reads every reference read since the last store or move, so two
+reborrows can interleave as a store `*O = &mut *X` emits them: X's read and
+issue, then O's read, then the rest of X's reborrow. The 1,080 interleaved
+cases (`cases.interleaved-trace`) store that value into T for every
+three-loan configuration and one action before, between or after the reads,
+compared exactly. T holds X's loan, but the last Read before T's store is
+O's: the core's check that the window after it is O's own reborrow
+(`ownership-reborrow-window`) keeps T's demands plain. The core mutation
+`window-own`, which drops the check so X's loan ends at T's store, is
+detected by these cases. No safety fixture reaches the check: typing admits
+`(set! (deref out) (&mut (deref x)))` only when `out`'s type names `x`'s
+region, so every loan of `x`'s row is in `out`'s, and a misattributed run
+still finds it.
 
 `Keep` and `MayKeep` name a static loan slot, and a later issue of that loan
 takes the slot over. So the model cannot express a reference that still holds

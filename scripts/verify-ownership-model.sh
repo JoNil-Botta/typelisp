@@ -176,7 +176,7 @@ rm -rf "$UNITS_DIR"
 mkdir -p "$UNITS_DIR"
 UNIT_COUNT=0
 
-# Register one independent (build, run, output-verify) unit. All 100 units are
+# Register one independent (build, run, output-verify) unit. All 101 units are
 # prepared up front and executed in parallel with isolated per-phase limits.
 register_unit() {
     _ru_phase=$1
@@ -251,7 +251,7 @@ for opt in 0 1 2; do
         fi
         if [ "$program" = loan-crosscheck ]; then
             source=$SOURCE_LOAN_COMPARE
-            expected='ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=18 paths=58 kill=17280 holders=6480 passed'
+            expected='ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=18 paths=58 kill=17280 holders=6480 interleaved=1080 passed'
         fi
         if [ "$program" = loan-mutation-controls ]; then
             source=$SOURCE_LOAN_MUTATION
@@ -408,7 +408,7 @@ for mutation in move join cleanup backedge; do
         "$phase failed without its specified semantic witness" "$phase detected"
 done
 
-for mutation in parent-retention shared-write end-demand loan-join second-successor backedge issue-conflict ancestor-retention grant-ancestors definition-retention parent-reissue kill-noop killed-descendants killed-child direct-issue lender-end lender-bridge window-issue holder-ancestors; do
+for mutation in parent-retention shared-write end-demand loan-join second-successor backedge issue-conflict ancestor-retention grant-ancestors definition-retention parent-reissue kill-noop killed-descendants killed-child direct-issue lender-end lender-bridge window-issue holder-ancestors window-own; do
     mutant_dir="$WORKDIR/loan-mutation-$mutation"
     mkdir -p "$mutant_dir"
     copy_core_dependencies "$mutant_dir"
@@ -568,6 +568,12 @@ for mutation in parent-retention shared-write end-demand loan-join second-succes
                             (ownership-loan-parent'
             obligation='A holder keeps the ancestors of a loan live only while it may hold that loan'
             expected='ownership-loan-crosscheck graph mismatch: mode=17 expected=true'
+            ;;
+        window-own)
+            original='(when (= verdict 0) (set! (array-ref point-run point) -1))'
+            replacement='(when false (set! (array-ref point-run point) -1))'
+            obligation='A reborrow temporary whose window is not its lender'"'"'s reborrow keeps plain demands'
+            expected='ownership-loan-crosscheck interleaved mismatch: mode=0'
             ;;
     esac
     mutate_literal "$SOURCE_CORE" "$mutant_dir/compiler_ownership_core.tl" "$original" "$replacement"

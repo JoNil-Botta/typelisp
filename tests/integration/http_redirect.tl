@@ -3,6 +3,7 @@
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.net.http_head_codec as codec)
+(import stdlib.net.http_body_source as source)
 (import stdlib.net.http_redirect as redirect)
 (import stdlib.net.http_types as http)
 (import stdlib.net.url)
@@ -166,7 +167,9 @@
                         [(HttpRedirectBodyEmptyFixed)
                           (test.assert-true
                             (and (not drops) (= body 1))
-                            "fixed-zero action")])
+                            "fixed-zero action")]
+                        [(HttpRedirectBodyReplay _)
+                          (io.panic "unexpected replay approval")])
                       (match exchange.head.body-plan
                         [(HttpRequestPlanFixed 0)
                           (test.assert-true
@@ -805,8 +808,92 @@
           (HttpRedirectRemovedConnection))
         "nomination in second Connection field is audited"))))
 
+(define (check-replay-approval) : unit
+  (let
+    [request
+      (plain-request
+        "https://example.test/submit"
+        "POST"
+        (HttpRequestBodyFixed 5))]
+    [other
+      (plain-request
+        "https://example.test/submit"
+        "POST"
+        (HttpRequestBodyFixed 4))]
+    [hop (checked-response 307 "Location: /copy\r\n")]
+    [rewrite (checked-response 303 "Location: /done\r\n")]
+    [history (redirect.redirect-history-empty)]
+    [policy (redirect.default-redirect-policy)]
+    [payload : String "hello"]
+    [limits (source.default-source-limits)]
+    (set! policy.unsafe-mode (HttpRedirectAllowUnsafeMethods))
+    (match (source.body-bytes-factory
+      (byte_buf.str-as-bytes (& payload))
+      limits
+      (HttpHeaderPublic)
+      1)
+      [(HttpBodyFactoryReady factory capability)
+        (let
+          [token (source.body-factory-token (& factory))]
+          [approved
+            (fresh
+              (redirect.plan-redirect-with-body
+                (& request)
+                (& capability)
+                (& hop)
+                (& policy)
+                (& history)))]
+          (test.assert-owned-string-eq
+            (wire-head (& approved.head))
+            "POST /copy HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\n"
+            "regenerated fixed framing")
+          (match (& approved.body-action)
+            [(HttpRedirectBodyReplay replay)
+              (test.assert-true
+                (source.body-replay-token-eq? replay token)
+                "factory-bound approval")]
+            [_ (io.panic "replay action required")])
+          (test.assert-true
+            (redirect.redirect-approval-matches? (& approved))
+            "intact replay approval")
+          (set! approved.request.body-plan (HttpRequestPlanFixed 4))
+          (test.assert-true
+            (not (redirect.redirect-approval-matches? (& approved)))
+            "approval pins exact length")
+          (match (redirect.plan-redirect-with-body
+            (& other)
+            (& capability)
+            (& hop)
+            (& policy)
+            (& history))
+            [(HttpRedirectRejected (HttpRedirectInvalidRequest)) unit]
+            [_ (io.panic "factory descriptor must match the request")])
+          (let
+            [dropped
+              (fresh
+                (redirect.plan-redirect-with-body
+                  (& request)
+                  (& capability)
+                  (& rewrite)
+                  (& policy)
+                  (& history)))]
+            (test.assert-true
+              (match dropped.body-action
+                [(HttpRedirectBodyDrop) true]
+                [_ false])
+              "rewrite releases replay obligation"))
+          (test.assert-i64-eq
+            (source.body-factory-creates (& factory))
+            0
+            "planning creates no source")
+          (let
+            [_closed (source.body-factory-close factory)]
+            unit))]
+      [_ (io.panic "fixed factory fixture")])))
+
 (define (main) : i64
   (check-method-matrix)
+  (check-replay-approval)
   (check-reference-and-history)
   (check-refusals)
   (check-headers)

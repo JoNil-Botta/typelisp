@@ -1,0 +1,6 @@
+# c147: scalar f32/f64 floor, ceil, trunc and round (#8347) match libm bit for
+# bit over signed zeros, half-integers, 2^52/2^23 boundaries, subnormals,
+# infinities and NaN payloads.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+stdlib_math_rounding|all|-,0,1,2|tests/integration/stdlib_math_rounding.tl|42|-|-|stdlib/math.tl|-

@@ -12,6 +12,7 @@
 ;# Usage: `(import stdlib.net.http_redirect)`.
 (import stdlib.byte_buf)
 (import stdlib.iterator)
+(import stdlib.net.http_body_source as source)
 (import stdlib.net.http_head_codec as codec)
 (import stdlib.net.http_types as http)
 (import stdlib.net.url)
@@ -118,11 +119,87 @@
 (define (redirect-count [history : (& HttpRedirectHistory)]) : i64
   (length history.identities))
 
-;: Body handling for a follow-up that can be issued without a replay factory.
+;: Body handling for a follow-up. Replay names the factory that must create
+;: a fresh attempt after approval.
 (defenum HttpRedirectBodyAction
   (HttpRedirectBodyNone)
   (HttpRedirectBodyDrop)
-  (HttpRedirectBodyEmptyFixed))
+  (HttpRedirectBodyEmptyFixed)
+  (HttpRedirectBodyReplay source.HttpBodyReplayToken))
+
+;: Compare actions, including the issuing factory generation when replaying.
+(define (same-body-action?
+  [a : (& HttpRedirectBodyAction)]
+  [b : (& HttpRedirectBodyAction)]) : bool
+  (match a
+    [(HttpRedirectBodyReplay token)
+      (match b
+        [(HttpRedirectBodyReplay other)
+          (source.body-replay-token-eq? token other)]
+        [_ false])]
+    [(HttpRedirectBodyNone)
+      (match b
+        [(HttpRedirectBodyNone) true]
+        [_ false])]
+    [(HttpRedirectBodyDrop)
+      (match b
+        [(HttpRedirectBodyDrop) true]
+        [_ false])]
+    [(HttpRedirectBodyEmptyFixed)
+      (match b
+        [(HttpRedirectBodyEmptyFixed) true]
+        [_ false])]))
+
+;: Describe a request whose bytes are offered once by the caller.
+(define (manual-body-capability [plan : (& input http.HttpRequestBodyPlan)]) : (source.HttpBodyCapability
+    input)
+  (source.body-one-shot
+    (source.body-descriptor
+      plan
+      (source.HttpBodySourceLimits
+        9223372036854775807
+        1
+        1
+        (http.default-head-limits))
+      (http.HttpHeaderPublic))))
+
+;: Check policy evidence against the actual checked framing.
+(define (capability-matches-plan?
+  [body : (& (source.HttpBodyCapability input))]
+  [plan : (& http.HttpRequestBodyPlan)]) : bool
+  (match body
+    [(HttpBodyNoBody)
+      (match plan
+        [(HttpRequestPlanNone) true]
+        [_ false])]
+    [(HttpBodyTrivialZero)
+      (match plan
+        [(HttpRequestPlanFixed 0) true]
+        [_ false])]
+    [(HttpBodyOneShot descriptor)
+      (and
+        (source.body-requires-producer? descriptor)
+        (source.body-matches-plan? descriptor plan))]
+    [(HttpBodyReplay replay)
+      (let
+        [descriptor (source.body-replay-descriptor replay)]
+        (source.body-matches-plan? (& descriptor) plan))]))
+
+;: Compare exact lengths and normalized trailer declarations.
+(define (same-body-plan?
+  [a : (& a http.HttpRequestBodyPlan)]
+  [b : (& http.HttpRequestBodyPlan)]) : bool
+  (let
+    [capability (manual-body-capability a)]
+    (capability-matches-plan? (& capability) b)))
+
+;: Select the original body's checked framing or remove it completely.
+(define (body-intent [plan : (& http.HttpRequestBodyPlan)]) : http.HttpRequestBodyIntent
+  (match plan
+    [(HttpRequestPlanNone) (http.HttpRequestBodyNone)]
+    [(HttpRequestPlanFixed size) (http.HttpRequestBodyFixed size)]
+    [(HttpRequestPlanChunked permission _)
+      (http.HttpRequestBodyChunked permission)]))
 
 ;: Reason for removing, regenerating or retaining a checked field.
 (defenum HttpRedirectHeaderDecision
@@ -154,6 +231,7 @@
 ;: plan-redirect. Only the planner can issue it.
 (defstruct HttpRedirectApproval
   (identity String (:opaque))
+  (body-plan http.HttpRequestBodyPlan (:opaque))
   (action HttpRedirectBodyAction (:opaque)))
 
 ;: A fresh HTTP/1.1 exchange and the state for subsequent decisions.
@@ -171,16 +249,8 @@
 ;: edits a public plan field.
 (define (redirect-approval-matches? [plan : (& HttpRedirectExchange)]) : bool
   (and
-    (= plan.body-action plan.approval.action)
-    (match plan.body-action
-      [(HttpRedirectBodyEmptyFixed)
-        (match (& plan.request.body-plan)
-          [(HttpRequestPlanFixed 0) true]
-          [_ false])]
-      [_
-        (match (& plan.request.body-plan)
-          [(HttpRequestPlanNone) true]
-          [_ false])])
+    (same-body-action? (& plan.body-action) (& plan.approval.action))
+    (same-body-plan? (& plan.request.body-plan) (& plan.approval.body-plan))
     (string.eq
       plan.approval.identity
       (redirect-identity (& plan.request.method) (& plan.request.url)))))
@@ -461,44 +531,69 @@
           [else (HttpRedirectRemove (HttpRedirectRemovedCrossOrigin))])]
       [else (HttpRedirectKeep)])))
 
-;: Rebuild the ordered fields and the codec's authoritative wire framing.
+;: Insert a regenerated field and record its checked name in the audit.
+(define (redirect-add-generated!
+  [headers : (&mut http.HttpHeaders)]
+  [provenance : (&mut (__tl_dyn-array HttpRedirectProvenance))]
+  [audit : (&mut HttpRedirectAudit)]
+  [field : http.HttpHeaderField]) : unit
+  (set!
+    (array-ref audit.records audit.len)
+    (HttpRedirectAuditRecord
+      (http.clone-http-header-name (& field.name))
+      (HttpRedirectGenerated)
+      (HttpRedirectRecomputed)))
+  (+= audit.len 1)
+  (set!
+    (array-ref provenance (http.headers-len headers))
+    (HttpRedirectProvenance (HttpRedirectGenerated) false false))
+  (http.headers-push! headers field))
+
+;: Destination, method and body action checked together by the planner.
+(defstruct HttpRedirectCheckedDestination
+  (destination url.HttpUrl (:opaque))
+  (method http.HttpMethod (:opaque))
+  (action HttpRedirectBodyAction (:opaque)))
+
+;: Checked wire head and the metadata needed to finish the redirect decision.
+(defenum HttpRedirectRebuild
+  (HttpRedirectRebuilt
+    http.HttpHeaders
+    (__tl_dyn-array HttpRedirectProvenance)
+    http.HttpRequestTarget
+    http.HttpSerializedRequestHead
+    url.HttpOrigin
+    HttpRedirectAudit)
+  (HttpRedirectRebuildRejected HttpRedirectError))
+
+;: Rebuild ordered fields and authoritative framing for a planner-checked target.
 (define (redirect-build-exchange
   [request : (& request HttpRedirectRequest)]
-  [destination : url.HttpUrl]
-  [method : http.HttpMethod]
-  [approval : HttpRedirectApproval]
-  [policy : (& HttpRedirectPolicy)]
-  [history : HttpRedirectHistory]) : HttpRedirectResult
+  [checked : (& checked HttpRedirectCheckedDestination)]
+  [policy : (& HttpRedirectPolicy)]) : HttpRedirectRebuild
   (let
-    [body-action : HttpRedirectBodyAction approval.action]
     [from-origin : url.HttpOrigin (url.http-url-origin (& request.url))]
-    [to-origin : url.HttpOrigin (url.http-url-origin (& destination))]
+    [to-origin : url.HttpOrigin (url.http-url-origin (& checked.destination))]
     [from-key : String (url.http-origin-key (& from-origin))]
     [to-key : String (url.http-origin-key (& to-origin))]
     [same-origin : bool (string.eq from-key to-key)]
     [count : i64 (http.headers-len (& request.headers))]
     [headers : http.HttpHeaders (http.headers-empty)]
     [provenance : (__tl_dyn-array HttpRedirectProvenance)
-      (__tl_make-array HttpRedirectProvenance (+ count 2))]
-    [generated : HttpRedirectProvenance
-      (HttpRedirectProvenance (HttpRedirectGenerated) false false)]
+      (__tl_make-array HttpRedirectProvenance (+ count 3))]
     [audit : HttpRedirectAudit
       (HttpRedirectAudit
         from-key
         to-key
-        (__tl_make-array HttpRedirectAuditRecord (+ count 3))
+        (__tl_make-array HttpRedirectAuditRecord (+ count 6))
         0)]
     [connection-fields : (__tl_dyn-array bool)
       (redirect-connection-fields (& request.headers))]
     [drop-body : bool
-      (match body-action
+      (match checked.action
         [(HttpRedirectBodyDrop) true]
         [_ false])]
-    [fixed-empty : bool
-      (match body-action
-        [(HttpRedirectBodyEmptyFixed) true]
-        [_ false])]
-    [target-text : String (url.http-url-request-target (& destination))]
+    [target-text : String (url.http-url-request-target (& checked.destination))]
     [target : http.HttpRequestTarget
       (http.HttpRequestTarget (byte_buf.from-string target-text))]
     (for [index (iterator.range 0 count)]
@@ -559,40 +654,83 @@
             (HttpRedirectGenerated)
             (HttpRedirectRemovedRebuilt)))
         (set! audit.len (+ audit.len 1))))
-    (let
-      [host : http.HttpHeaderField
-        (redirect-generated-field "Host" (redirect-host-value (& destination)))]
-      (set!
-        (array-ref audit.records audit.len)
-        (HttpRedirectAuditRecord
-          (http.clone-http-header-name (& host.name))
-          (HttpRedirectGenerated)
-          (HttpRedirectRecomputed)))
-      (set! audit.len (+ audit.len 1))
-      (set! (array-ref provenance (http.headers-len (& headers))) generated)
-      (http.headers-push! (&mut headers) host))
-    (when
-      fixed-empty
-      (let
-        [length-field : http.HttpHeaderField
-          (redirect-generated-field "Content-Length" "0")]
-        (set!
-          (array-ref audit.records audit.len)
-          (HttpRedirectAuditRecord
-            (http.clone-http-header-name (& length-field.name))
-            (HttpRedirectGenerated)
-            (HttpRedirectRecomputed)))
-        (set! audit.len (+ audit.len 1))
-        (set! (array-ref provenance (http.headers-len (& headers))) generated)
-        (http.headers-push! (&mut headers) length-field)))
+    (redirect-add-generated!
+      (&mut headers)
+      (&mut provenance)
+      (&mut audit)
+      (redirect-generated-field
+        "Host"
+        (redirect-host-value (& checked.destination))))
+    (unless
+      drop-body
+      (match (& request.body-plan)
+        [(HttpRequestPlanFixed size)
+          (redirect-add-generated!
+            (&mut headers)
+            (&mut provenance)
+            (&mut audit)
+            (redirect-generated-field
+              "Content-Length"
+              (string.int->string size)))]
+        [(HttpRequestPlanChunked _ _)
+          (redirect-add-generated!
+            (&mut headers)
+            (&mut provenance)
+            (&mut audit)
+            (redirect-generated-field "Transfer-Encoding" "chunked"))]
+        [_ unit]))
+    (unless
+      drop-body
+      (match (& request.body-plan)
+        [(HttpRequestPlanChunked _ names)
+          (when
+            (> names.len 0)
+            (let
+              [value (byte_buf.with-capacity 0)]
+              [limit policy.head-limits.max-value-bytes]
+              (for [index (iterator.range 0 names.len)]
+                (let
+                  [name (http.header-name-set-ref names index)]
+                  [separator : i64
+                    (if (> index 0)
+                      2
+                      0)]
+                  (when
+                    (<
+                      (codec.bounded-length-add
+                        (codec.bounded-length-add
+                          (byte_buf.len (& value))
+                          separator
+                          limit)
+                        (byte_buf.bytes-length name)
+                        limit)
+                      0)
+                    (return
+                      (HttpRedirectRebuildRejected
+                        (HttpRedirectInvalidHead
+                          (http.local-error (http.HttpValueTooLong) 0)))))
+                  (when
+                    (> separator 0)
+                    (set! value (byte_buf.append-string value ", ")))
+                  (set! value (byte_buf.append-bytes value name))))
+              (redirect-add-generated!
+                (&mut headers)
+                (&mut provenance)
+                (&mut audit)
+                (http.HttpHeaderField
+                  (http.HttpHeaderName (byte_buf.from-string "Trailer"))
+                  (http.HttpHeaderValue value)
+                  (http.HttpHeaderPublic)))))]
+        [_ unit]))
     (match (codec.serialize-request-head
-      (http.HttpMethod (byte_buf.from-bytes (http.method-bytes (& method))))
+      (http.HttpMethod
+        (byte_buf.from-bytes (http.method-bytes (& checked.method))))
       (http.HttpRequestTarget
         (byte_buf.from-bytes (http.request-target-bytes (& target))))
       (http.clone-http-headers (& headers))
-      (if fixed-empty
-        (HttpRequestBodyFixed 0)
-        (HttpRequestBodyNone))
+      (if drop-body
+        (http.HttpRequestBodyNone)
+        (body-intent (& request.body-plan)))
       (http.HttpHeadLimits
         policy.head-limits.max-total-bytes
         policy.head-limits.max-line-bytes
@@ -600,30 +738,20 @@
         policy.head-limits.max-name-bytes
         policy.head-limits.max-value-bytes))
       [(HttpRequestSerializeErr error)
-        (HttpRedirectRejected (HttpRedirectInvalidHead error))]
+        (HttpRedirectRebuildRejected (HttpRedirectInvalidHead error))]
       [(HttpRequestSerializeOk head)
-        (HttpRedirectFreshExchange
-          (HttpRedirectExchange
-            (HttpRedirectRequest
-              destination
-              method
-              (if fixed-empty
-                (HttpRequestPlanFixed 0)
-                (HttpRequestPlanNone))
-              headers
-              provenance)
-            to-origin
-            target
-            head
-            body-action
-            history
-            audit
-            approval))])))
+        (unless
+          (or
+            drop-body
+            (same-body-plan? (& head.body-plan) (& request.body-plan)))
+          (return (HttpRedirectRebuildRejected (HttpRedirectInvalidRequest))))
+        (HttpRedirectRebuilt headers provenance target head to-origin audit)])))
 
 ;: Evaluate one final response. A method-preserving redirect with a
 ;: nonempty or unknown-length body requires a structural replay factory.
-(define (plan-redirect
+(define (plan-redirect-with-body
   [request : (& request HttpRedirectRequest)]
+  [body : (& (source.HttpBodyCapability input))]
   [response : (& response http.HttpResponseHead)]
   [policy : (& HttpRedirectPolicy)]
   [history : (& HttpRedirectHistory)]) : HttpRedirectResult
@@ -649,7 +777,7 @@
       (or
         (< request.headers.len 0)
         (> request.headers.len (length request.headers.slots))
-        (> request.headers.len (- 9223372036854775807 3))
+        (> request.headers.len (- 9223372036854775807 6))
         (< (length request.provenance) request.headers.len))
       (return (HttpRedirectRejected (HttpRedirectInvalidRequest))))
     (let
@@ -737,14 +865,20 @@
                     (any? [index (iterator.range 0 (redirect-count history))]
                       (string.eq (array-ref history.identities index) next-key)))
                   (return (HttpRedirectRejected (HttpRedirectLoop))))
+                (unless
+                  (capability-matches-plan? body (& request.body-plan))
+                  (return (HttpRedirectRejected (HttpRedirectInvalidRequest))))
                 (let
                   [action : HttpRedirectBodyAction
                     (if drop-body
                       (HttpRedirectBodyDrop)
-                      (match request.body-plan
-                        [(HttpRequestPlanNone) (HttpRedirectBodyNone)]
-                        [(HttpRequestPlanFixed 0) (HttpRedirectBodyEmptyFixed)]
-                        [_
+                      (match body
+                        [(HttpBodyNoBody) (HttpRedirectBodyNone)]
+                        [(HttpBodyTrivialZero) (HttpRedirectBodyEmptyFixed)]
+                        [(HttpBodyReplay replay)
+                          (HttpRedirectBodyReplay
+                            (source.body-replay-token replay))]
+                        [(HttpBodyOneShot _)
                           (return
                             (HttpRedirectRejected (HttpRedirectReplayRequired)))]))]
                   [count : i64 (redirect-count history)]
@@ -755,10 +889,49 @@
                       (array-ref identities index)
                       (string.copy (array-ref history.identities index))))
                   (set! (array-ref identities count) current-key)
-                  (redirect-build-exchange
-                    request
-                    destination
-                    method
-                    (HttpRedirectApproval next-key action)
-                    policy
-                    (HttpRedirectHistory identities))))]))))))
+                  (let
+                    [checked
+                      (HttpRedirectCheckedDestination destination method action)]
+                    (match (redirect-build-exchange request (& checked) policy)
+                      [(HttpRedirectRebuildRejected error)
+                        (HttpRedirectRejected error)]
+                      [(HttpRedirectRebuilt
+                          headers
+                          provenance
+                          target
+                          head
+                          origin
+                          audit)
+                        (let
+                          [authority
+                            (HttpRedirectApproval
+                              next-key
+                              (http.clone-http-request-body-plan
+                                (& head.body-plan))
+                              action)]
+                          (HttpRedirectFreshExchange
+                            (HttpRedirectExchange
+                              (HttpRedirectRequest
+                                checked.destination
+                                checked.method
+                                (http.clone-http-request-body-plan
+                                  (& head.body-plan))
+                                headers
+                                provenance)
+                              origin
+                              target
+                              head
+                              action
+                              (HttpRedirectHistory identities)
+                              audit
+                              authority)))]))))]))))))
+
+;: Plan a redirect for a request with no reusable body owner.
+(define (plan-redirect
+  [request : (& request HttpRedirectRequest)]
+  [response : (& response http.HttpResponseHead)]
+  [policy : (& HttpRedirectPolicy)]
+  [history : (& HttpRedirectHistory)]) : HttpRedirectResult
+  (let
+    [body (manual-body-capability (& request.body-plan))]
+    (plan-redirect-with-body request (& body) response policy history)))

@@ -1,0 +1,242 @@
+# The same candidate protocol powers all four generated shell adapters.
+do none
+target -
+opt -
+
+case discovery-reference
+sh bash "{{root}}/tests/public-tools/check-discovery.sh" "{{compiler}}" "{{root}}" "{{dir}}"
+run reference man
+stdout contains .TH TYPELISP 1
+stdout contains .SH compile
+stdout contains --backend-mode
+stdout contains --baseline-ratchet
+stdout contains --suite-timeout-ms
+
+case discovery-shells
+each bash zsh fish powershell
+run completions {{each}}
+stdout contains typelisp __complete
+stderr empty
+
+case discovery-root
+run __complete --prefix=che
+stdout contains check
+stdout not-contains clean
+run __complete --prefix= cache
+stdout contains status
+stdout contains location
+stdout not-contains --manifest-path
+run __complete --prefix= inspect sysroot
+stdout contains --sysroot
+run __complete --prefix= completions
+stdout contains powershell
+run __complete --prefix= config show --format
+stdout contains human
+stdout contains json
+stdout not-contains rich
+run __complete --prefix= lint --format
+stdout contains rich
+stdout not-contains json
+run __complete --prefix=av build --backend-mode
+stdout contains avx2
+stdout contains avx512
+stdout not-contains scalar
+run __complete --prefix= check --message-format
+stdout contains json-telemetry
+run __complete --prefix= clean --message-format
+stdout not-contains json-telemetry
+
+case discovery-manifests
+sh mkdir -p "{{dir}}/pkgs/leaf" "{{dir}}/pkgs/.hidden" "{{dir}}/pkgs/absent" && touch "{{dir}}/pkgs/leaf/typelisp.pkg" "{{dir}}/pkgs/.hidden/typelisp.pkg" "{{dir}}/pkgs/typelisp.pkg"
+sh cd "{{dir}}/pkgs" && "{{compiler}}" __complete --prefix= build --manifest-path > manifests && printf 'typelisp.pkg\nleaf/typelisp.pkg\n' > expected && cmp expected manifests
+
+case discovery-lint-baseline
+run lint --help
+stderr contains --generate-baseline <file>
+stderr contains --baseline <file>
+stderr contains --baseline-ratchet <report|stale>
+stderr contains --baseline-root <dir>
+stderr contains --baseline-package <name>
+stderr contains --baseline-generated <path>
+run __complete --prefix= lint sample.tl --baseline debt.jsonl --baseline-ratchet
+stdout contains report
+stdout contains stale
+run __complete --prefix=-- lint --baseline debt.jsonl
+stdout contains --baseline-ratchet
+stdout not-contains --generate-baseline
+stdout not-contains --check
+run lint --baseline debt.jsonl --generate-baselin
+exit nonzero
+stderr not-contains Did you mean
+run __complete --prefix=-- lint --generate-baseline debt.jsonl --baseline-generated first.tl
+stdout contains --baseline-generated
+stdout not-contains --baseline-ratchet
+stdout not-contains --check
+run __complete --prefix=--baseline lint --check
+stdout empty
+run __complete --prefix=--baseline config show
+stdout empty
+
+case discovery-test-execution
+run test --help
+stderr contains --isolation <process|in-process>
+stderr contains --timeout-ms <N>
+stderr contains --suite-timeout-ms <N>
+stderr contains --show-output <failures|all|none>
+stderr contains --fail-fast
+run __complete --prefix=in test --isolation
+stdout contains in-process
+run __complete --prefix=fail test --show-output
+stdout contains failures
+
+case discovery-boundaries
+run __complete --prefix=-- run file.tl
+stdout contains --link-arg
+stdout not-contains --manifest-path
+run __complete --prefix= run file.tl child --target
+stdout empty
+run __complete --prefix= run file.tl --release
+stdout empty
+run __complete --prefix= run --manifest-path typelisp.pkg --
+stdout empty
+run __complete --prefix= build src.tl --link-arg --target
+stdout contains --cfg
+stdout not-contains linux-x86_64
+run __complete --prefix= compile --batch files.list
+stdout contains --windows-coff-plan
+stdout not-contains --emit-tli
+stdout not-contains --dump-ir
+run __complete --prefix= assemble file.s
+stdout contains -o
+stdout not-contains --target
+run __complete --prefix= doc --load --target
+stdout empty
+
+case discovery-modes
+run __complete --prefix= check --cfg example file.tl
+stdout contains --target
+stdout not-contains --manifest-path
+stdout not-contains --batch
+stdout not-contains --release
+run __complete --prefix= test --list --batch inputs
+stdout contains --filter
+stdout not-contains --combined
+stdout not-contains --check
+stdout not-contains --prefix-cache-stats
+run __complete --prefix=--comb test --batch inputs
+stdout contains --combined
+run __complete --prefix= run --manifest-path --
+stdout empty
+run __complete --prefix= run --manifest-path -- --targte
+stdout empty
+run run --manifest-path -- --targte
+exit nonzero
+stderr contains --manifest-path requires a value
+stderr not-contains Did you mean
+run check file.tl --manifest-pat
+exit nonzero
+stderr contains unknown flag --manifest-pat
+stderr not-contains Did you mean
+run test --list --combine
+exit nonzero
+stderr not-contains Did you mean
+
+case discovery-build-synopsis
+cwd .
+file typelisp.pkg
+(package (name "discovery") (version "0.1.0") (kind "bin") (entry "main.tl"))
+end-file
+file main.tl
+(define (main) : i64 0)
+end-file
+run build --help
+stderr contains typelisp build [--deps-only] [--manifest-path <typelisp.pkg>]
+run build --deps-only --manifest-path typelisp.pkg
+run build --manifest-path typelisp.pkg
+
+case discovery-typos
+run buidl
+exit nonzero
+stderr contains unknown subcommand buidl
+stderr contains Did you mean 'build'?
+run check --targte
+exit nonzero
+stderr contains unknown flag --targte
+stderr contains Did you mean '--target'?
+run build --hlep
+exit nonzero
+stderr contains Did you mean '--help'?
+run clean --targte
+exit nonzero
+stderr not-contains Did you mean
+run cache statsu
+exit nonzero
+stderr contains expected 'location' or 'status'
+stderr contains Did you mean 'status'?
+run help borrowing
+stderr contains SPEC.md
+stderr contains typelisp explain E0207
+run help E0207
+stderr contains E0207: borrow violation
+
+case discovery-program-status
+sh printf '%s\n' '(import stdlib.io)' '(define (main) : i64 (io.print-format "{}" (io.arg 1)) 7)' > "{{dir}}/child.tl"
+run run "{{dir}}/child.tl" --targte
+exit 7
+stdout contains --targte
+stderr not-contains Did you mean
+run clean --dry-rnu --message-format json
+exit nonzero
+stdout contains "command-error"
+stderr empty
+
+case discovery-scaffold-options
+run __complete --prefix=-- new destination
+stdout contains --name
+stdout not-contains --lint-policy
+stdout not-contains --resume
+run __complete --prefix=-- init project
+stdout contains --resume
+stdout not-contains --name
+run __complete --prefix=-- new --name project destination
+stdout not-contains --name
+run __complete --prefix= init --layout
+stdout contains flat
+stdout contains src
+run __complete --prefix= new destination --ci
+stdout contains github
+run __complete --prefix= init --license
+stdout contains 0BSD
+run __complete --prefix= new --message-format
+stdout contains human
+stdout contains json
+stdout not-contains json-telemetry
+run new destination --resuem
+exit 2
+stderr not-contains Did you mean
+run init project --resuem
+exit 2
+stderr contains Did you mean '--resume'?
+run new destination --resume
+exit 2
+stderr contains --resume requires init
+
+case discovery-config-lint-options
+run __complete --prefix=--lin config
+stdout empty
+run __complete --prefix=--lin config show
+stdout contains --lint
+run __complete --prefix=--redundant config show
+stdout empty
+run __complete --prefix=--redundant config show --lint
+stdout contains --redundant-begin
+stdout contains --redundant-function-name
+run __complete --prefix=-- config show --lint
+stdout contains --check
+stdout contains --name-case
+stdout contains --deprecated-string-concat
+stdout not-contains --baseline
+stdout not-contains --generate-baseline
+run config show --lint --redundant-begn
+exit nonzero
+stderr contains Did you mean '--redundant-begin'?

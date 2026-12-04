@@ -1,0 +1,2 @@
+predicate	stdlib/crypto_sha256.tl	test	evidence
+source	stdlib/crypto_sha256.tl

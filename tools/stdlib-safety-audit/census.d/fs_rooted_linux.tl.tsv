@@ -1,0 +1,4 @@
+predicate	stdlib/fs_rooted_linux.tl	fs-rooted-linux-test-hooks	evidence
+predicate	stdlib/fs_rooted_linux.tl	test	evidence
+predicate	stdlib/fs_rooted_linux.tl	windows	target
+source	stdlib/fs_rooted_linux.tl

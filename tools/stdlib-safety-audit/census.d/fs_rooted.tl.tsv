@@ -1,0 +1,4 @@
+predicate	stdlib/fs_rooted.tl	linux	target
+predicate	stdlib/fs_rooted.tl	test	evidence
+predicate	stdlib/fs_rooted.tl	windows	target
+source	stdlib/fs_rooted.tl

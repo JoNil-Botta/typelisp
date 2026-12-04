@@ -17,7 +17,6 @@
 ;;   typelisp doc --test --batch inputs.txt
 ;;   typelisp doc --load input.tl output.md [--stdlib-root <dir>...]
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -223,77 +222,45 @@
       [(Ok) (Ok modules)]
       [(Err message) (Err message)])))
 
-(define (doc-generated-modules-from-source-paths-into
-  [load-state : compiler_load.CompilerLoadSessionState]
-  [job-state : tc.TcJobState]
-  [pools : ast.AstNodePoolContext]
-  [intern-state : ci.InternCompatState]
-  [paths : ast.AstDeclPathList]
-  [seen : (&mut seen doc_path_map.Map)]
-  [stdlib-roots : doc_svec.Vec])
-  (:cold) : doc_expand.ResultDocSourceExpansion
-  (match (ast.ast-decl-path-list-step paths)
-    [(Nil) (Ok (doc_module_vec.new))]
-    [(Cons path rest)
-      (let
-        [rest : ast.AstDeclPathList rest]
-        (if (doc_path_map.insert-if-absent-ref!
-          seen
-          (owned_view.compiler-owned-shared-view path)
-          1)
-          (let
-            [docs : doc_extract.DocExtraction
-              (match (doc-extract-loaded-file (& path))
-                [(Ok docs) docs]
-                [(Err message) (return (Err (ReadError message)))])]
-            [head-modules
-              (try
-                (doc_expand.doc-expanded-generated-modules-from-source-docs-with-state-and-pools-and-intern-state
-                  (owned_view.compiler-owned-shared-view load-state)
-                  job-state
-                  path
-                  docs
-                  (owned_view.compiler-owned-shared-view stdlib-roots)
-                  pools
-                  (owned_view.compiler-owned-shared-view intern-state)))]
-            [tail-modules
-              (try
-                (doc-generated-modules-from-source-paths-into
-                  load-state
-                  job-state
-                  pools
-                  intern-state
-                  rest
-                  seen
-                  stdlib-roots))]
-            (Ok (doc_render.doc-module-list-append head-modules tail-modules)))
-          (doc-generated-modules-from-source-paths-into
-            load-state
-            job-state
-            pools
-            intern-state
-            rest
-            seen
-            stdlib-roots)))]))
-
 (define (doc-generated-modules-from-source-paths
-  [load-state : compiler_load.CompilerLoadSessionState]
+  [load-state : (& compiler_load.CompilerLoadSessionState)]
   [job-state : tc.TcJobState]
   [pools : ast.AstNodePoolContext]
-  [intern-state : ci.InternCompatState]
   [paths : ast.AstDeclPathList]
-  [stdlib-roots : doc_svec.Vec])
+  [stdlib-roots : (& doc_svec.Vec)])
   (:cold) : doc_expand.ResultDocSourceExpansion
   (let
     [seen : doc_path_map.Map (doc-path-set-new)]
-    (doc-generated-modules-from-source-paths-into
-      load-state
-      job-state
-      pools
-      intern-state
-      paths
-      (&mut seen)
-      stdlib-roots)))
+    [modules : doc_module_vec.Vec (doc_module_vec.new)]
+    (while true
+      (match (ast.ast-decl-path-list-step paths)
+        [(Nil) (break)]
+        [(Cons path rest)
+          (when
+            (doc_path_map.insert-if-absent-ref!
+              (&mut seen)
+              (string.copy (& path))
+              1)
+            (let
+              [docs : doc_extract.DocExtraction
+                (match (doc-extract-loaded-file path)
+                  [(Ok docs) docs]
+                  [(Err message) (return (Err (ReadError message)))])]
+              [generated
+                (try
+                  (doc_expand.doc-expanded-generated-modules-from-source-docs-with-state-and-pools
+                    load-state
+                    job-state
+                    path
+                    docs
+                    stdlib-roots
+                    pools))]
+              (for [module (doc_module_vec.view (& generated))]
+                (doc_module_vec.push-ref!
+                  (&mut modules)
+                  (doc_render.doc-module-copy module)))))
+          (set! paths rest)]))
+    (Ok modules)))
 
 (define (doc-render-loaded-markdown
   [input-path : String]
@@ -318,17 +285,18 @@
 ;; closure, so temporarily make this loader session eager and restore its prior
 ;; mode before rendering or reporting a diagnostic.
 (define (doc-load-file-with-all-import-paths
-  [load-state : compiler_load.CompilerLoadSessionState]
+  [load-state : (& compiler_load.CompilerLoadSessionState)]
   [pools : ast.AstNodePoolContext]
   [intern-state : ci.InternCompatState]
   [input-path : (& input-path str)]
-  [stdlib-roots : doc_svec.Vec])
+  [stdlib-roots : (& doc_svec.Vec)])
   (:cold) : compiler_load.ResultCompilerLoadWithPaths
+  (compiler_load.compiler-load-session-state-use-with-intern-state!
+    load-state
+    intern-state)
   (let
-    [intern-state : ci.InternCompatState intern-state]
-    (compiler_load.compiler-load-session-state-use-with-intern-state!
-      load-state
-      (owned_view.compiler-owned-shared-view intern-state))
+    [intern-state : ci.InternCompatState
+      (compiler_load.compiler-load-session-state-interns load-state)]
     (unsafe
       (ast.ast-node-pool-context-install! pools))
     (ci.intern-compat-state-install! intern-state)
@@ -338,14 +306,14 @@
           (& load-state))]
       [_eager : unit
         (compiler_load.compiler-load-session-state-lazy-import-mode-set-enabled!
-          (owned_view.compiler-owned-shared-view load-state)
+          (compiler_load.compiler-load-serial-test-session-state)
           false)]
       [loaded : compiler_load.ResultCompilerLoadWithPaths
         (compiler_load.compiler-load-file-with-paths-and-roots-cfg-with-pools
-          (owned_view.compiler-owned-shared-view load-state)
+          (compiler_load.compiler-load-serial-test-session-state)
           input-path
           (sym_i64_env.sym-i64-empty)
-          (& stdlib-roots)
+          stdlib-roots
           (compiler_check_core.compiler-check-language-cfgs)
           pools)]
       [_publish : unit
@@ -358,7 +326,7 @@
           (ci.intern-compat-state-capture-from-globals! (&mut intern-state)))]
       [_restore : unit
         (compiler_load.compiler-load-session-state-lazy-import-mode-set-enabled!
-          load-state
+          (compiler_load.compiler-load-serial-test-session-state)
           lazy-mode)]
       loaded)))
 
@@ -375,36 +343,37 @@
     [intern-state : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
     (match (doc-load-file-with-all-import-paths
-      (owned_view.compiler-owned-shared-view load-state)
+      load-state
       pools
-      (owned_view.compiler-owned-shared-view intern-state)
+      intern-state
       input-path
-      (owned_view.compiler-owned-shared-view stdlib-roots))
+      stdlib-roots)
       [(Ok decls paths _ _)
         (match (doc-generated-modules-from-source-paths
-          (owned_view.compiler-owned-shared-view load-state)
+          load-state
           job-state
           pools
-          (owned_view.compiler-owned-shared-view intern-state)
           (ast.ast-decl-root-path-cons
-            (owned_view.compiler-owned-shared-view input-path)
-            (owned_view.compiler-owned-shared-view paths))
-          (owned_view.compiler-owned-shared-view stdlib-roots))
+            (string.copy (& input-path))
+            (ast.clone-ast-decl-path-list paths))
+          stdlib-roots)
           [(Ok source-generated-modules)
             (let
               ;; Expansion from public source docs is authoritative and errors
               ;; above fail the command. Loaded graph expansion is best-effort:
               ;; synthetic graph docs can combine helper declarations from many
               ;; modules in ways normal source builds never do.
+              [expand-interns : ci.InternCompatState
+                (compiler_load.compiler-load-session-state-interns load-state)]
               [generated-modules : doc_module_vec.Vec
                 (match (doc_expand.doc-expanded-generated-modules-from-loaded-decls-with-state-and-pools-and-intern-state
                   load-state
                   job-state
                   decls
-                  (owned_view.compiler-owned-shared-view paths)
+                  (ast.clone-ast-decl-path-list paths)
                   stdlib-roots
                   pools
-                  intern-state)
+                  expand-interns)
                   [(Ok modules) modules]
                   [(Err _) (doc_module_vec.new)])]
               (match (doc-render-loaded-markdown
@@ -602,30 +571,30 @@
       (fs.path-join (& prefix) relative-index-path))))
 
 (define (doc-generate-package-local-site
-  [source-set : package_source_core.PackageSourceSet]
+  [source-set : (& source-set package_source_core.PackageSourceSet)]
   [viewer : DocViewer]
   [has-manifest : bool]
   [cwd : (& str)]
   [_no-deps? : bool])
   (:cold) : i64
-  (match (package_source_core.package-source-set-digest
-    (owned_view.compiler-owned-shared-view source-set))
+  (match (package_source_core.package-source-files-digest
+    (& source-set.manifest-path)
+    (& source-set.manifest-dir)
+    (& source-set.sources))
     [(Err message)
       (events.report-error
         (cdiag.compiler-diagnostic-tool-message
           (ToolRead)
-          (str_cat.str-cat "doc: " message "\n")))
+          (str_cat.str-cat
+            "doc: "
+            (package_source_core.package-source-render-digest-failure message)
+            "\n")))
       1]
     [(Ok source-digest)
       (let
         [target-dir : String
-          (fs.path-join-owned-pair
-            (owned_view.compiler-owned-shared-view source-set.manifest-dir)
-            "target")]
-        [output-dir : String
-          (fs.path-join-owned-pair
-            (owned_view.compiler-owned-shared-view target-dir)
-            "doc")]
+          (fs.path-join (& source-set.manifest-dir) "target")]
+        [output-dir : String (fs.path-join (& target-dir) "doc")]
         [relative-index-path : String
           (fs.path-join-many "target" "doc" "index.html")]
         [index-path : String
@@ -637,26 +606,18 @@
             (& source-set.manifest-dir)
             has-manifest
             cwd)]
-        [css-path : String
-          (fs.path-join-owned-pair
-            (owned_view.compiler-owned-shared-view output-dir)
-            "typelisp-docs.css")]
-        [client-path : String
-          (fs.path-join-owned-pair
-            (owned_view.compiler-owned-shared-view output-dir)
-            "typelisp-docs.js")]
+        [css-path : String (fs.path-join (& output-dir) "typelisp-docs.css")]
+        [client-path : String (fs.path-join (& output-dir) "typelisp-docs.js")]
         [search-path : String
-          (fs.path-join-owned-pair
-            (owned_view.compiler-owned-shared-view output-dir)
-            "typelisp-docs-search-index.js")]
-        [manifest : compiler_load.CompilerPkgManifest
-          (owned_view.compiler-owned-shared-view source-set.manifest)]
+          (fs.path-join (& output-dir) "typelisp-docs-search-index.js")]
+        [manifest : (& source-set compiler_load.CompilerPkgManifest)
+          (& source-set.manifest)]
         [package-identity : String
           (doc_local_site.doc-local-site-package-identity
-            (owned_view.compiler-owned-shared-view manifest.name)
+            (& manifest.name)
             manifest.version)]
         [compiler-identity : String
-          (build_identity.compiler-build-git-hash-shared-view)]
+          (string.copy (& build_identity.compiler-build-git-hash))]
         [source-identity : String
           (doc_local_site.doc-local-site-source-identity source-digest)]
         [package : String (string.copy (& manifest.name))]
@@ -698,7 +659,7 @@
                 compiler-identity
                 source-identity
                 package-identity
-                (owned_view.compiler-owned-shared-view modules))
+                modules)
               "search-index"
               (& package))]
           (unless (= status 0) (return status)))
@@ -707,7 +668,7 @@
             (doc-write-text
               (& index-path)
               (doc_local_site.doc-local-site-render-index
-                manifest.name
+                (& manifest.name)
                 compiler-identity
                 source-identity
                 package-identity
@@ -809,18 +770,17 @@
   (let
     [advisories : String (doc_test.doc-test-run-report-advisories (& report))]
     (when
-      (> (string.string-length (& advisories)) 0)
+      (> (string.string-length advisories) 0)
       (build_run_core.source-tool-stderr-write advisories))
-    (if (doc_test.doc-test-run-report-ok? (& report))
-      (cli_option.cli-tool-write-report
-        (str_cat.str-cat
-          (doc_test.doc-test-run-report-render
-            (owned_view.compiler-owned-shared-view report))
-          "\n"))
-      (build_run_core.source-tool-stderr-write
-        (doc_test.doc-test-run-report-render
-          (owned_view.compiler-owned-shared-view report))))
-    (doc_test.doc-test-run-report-status report)))
+    (if (doc_test.doc-test-run-report-ok? report)
+      (begin
+        (cli_option.cli-tool-write-report
+          (str_cat.str-cat (doc_test.doc-test-run-report-render report) "\n"))
+        0)
+      (begin
+        (build_run_core.source-tool-stderr-write
+          (doc_test.doc-test-run-report-render report))
+        1))))
 
 (define (doc-generate-module-graph-from-input-paths [paths : doc_svec.Vec])
   (:cold) : i64
@@ -986,14 +946,9 @@
         (begin
           (if print-headers
             (cli_option.cli-tool-write-report
-              (str_cat.str-cat
-                "--- "
-                (owned_view.compiler-owned-shared-view input-path)
-                "\n"))
+              (string.concat3-borrowed "--- " input-path "\n"))
             unit)
-          (doc-test-file
-            input-path
-            (owned_view.compiler-owned-shared-view stdlib-roots)))]
+          (doc-test-file input-path (doc_svec.clone-vec stdlib-roots)))]
       (set!
         status
         (if (= status 0)

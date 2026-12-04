@@ -13,6 +13,7 @@
 (import compiler_diagnostic as cdiag)
 (import compiler_lzss as lzss)
 (import stdlib.byte_buf_core)
+(cfg test (import stdlib.io))
 (import stdlib.string)
 
 (define (ctfe-reflect-info-must-use? [info : (& ctfe.CtfeReflectInfo)]) : bool
@@ -4748,6 +4749,43 @@
       (begin
         (/ 1 0)
         unit))))
+
+(cfg
+  test
+  (test
+    compiler-ctfe-fuel-follows-operand-order
+    (let
+      [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+      [left (ast.ast-node-push (Literal (Int 19 "")))]
+      [right (ast.ast-node-push (Literal (Int 23 "")))]
+      [expr : ast.AstExpr
+        (Binary
+          (Add)
+          (ast.ast-expr-spanned left (ast.ast-source-span 2 3 2 5))
+          (ast.ast-expr-spanned right (ast.ast-source-span 2 6 2 8)))]
+      (match (ctfe.compiler-ctfe-eval (& expr) (& env) 6)
+        [(Ok (I64 value) fuel)
+          (unless
+            (and (= value 42) (= fuel 1))
+            (io.panic "CTFE binary evaluation returned the wrong value or fuel"))]
+        [_ (io.panic "CTFE binary evaluation should succeed")])
+      (match (ctfe.compiler-ctfe-eval (& expr) (& env) 3)
+        [(Err diag)
+          (let
+            [span
+              (cdiag.compiler-diagnostic-primary-span (__tl-box-place diag))]
+            (unless
+              (and
+                (string.eq
+                  (cdiag.compiler-diagnostic-code-or-empty
+                    (__tl-box-place diag))
+                  "E0507")
+                (= span.start-line 2)
+                (= span.start-col 6)
+                (= span.end-line 2)
+                (= span.end-col 8))
+              (io.panic "CTFE fuel exhaustion should report the right operand")))]
+        [(Ok _ _) (io.panic "CTFE binary evaluation should exhaust its fuel")]))))
 
 (define (compiler-ctfe-self-test) : i64
   (begin

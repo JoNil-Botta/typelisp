@@ -4,6 +4,7 @@ set -eu
 TL=$1
 RUN=$2
 ORACLE="$RUN/oracle.exe"
+. "$(dirname -- "$0")/lib-pe-debug-directory.sh"
 
 # Translate LLVM's C13 rows to the same fields as the projection. End PCs use
 # the next row of the contribution, including across file blocks.
@@ -154,9 +155,10 @@ check_pair() (
     "$ORACLE" --check-pair pair/image.exe "pair/$name"
     llvm-readobj --coff-debug-directory pair/image.exe > pair/debug-entry
     llvm-pdbutil dump -summary "pair/$name" > pair/summary
-    guid=$(awk '$1 == "GUID:" {print $2}' pair/summary)
+    guid=$(awk '$1 == "GUID:" {print toupper($2)}' pair/summary)
     test -n "$guid"
-    grep -F "PDBGUID: $guid" pair/debug-entry >/dev/null
+    image_guid=$(pe_debug_guid pair/debug-entry) || { cat pair/debug-entry >&2; return 1; }
+    [ "$image_guid" = "$guid" ] || { echo "image GUID $image_guid, $name GUID $guid" >&2; return 1; }
     grep -F "PDBFileName: $name" pair/debug-entry >/dev/null
     grep -F 'PDBAge: 1' pair/debug-entry >/dev/null
     check_pdb "pair/$name" "$projection"

@@ -181,22 +181,29 @@ for previous in old ''; do
         exit 1
     fi
     if [ -n "$previous" ]; then
-        [ "$(cat "$RUN/blocked/app.pdb")" = "$previous" ]
+        [ "$(cat "$RUN/blocked/app.pdb")" = "$previous" ] ||
+            { cat "$RUN/blocked.log" >&2; echo 'blocked debug build did not restore the previous PDB' >&2; exit 1; }
     else
-        test ! -e "$RUN/blocked/app.pdb"
+        test ! -e "$RUN/blocked/app.pdb" ||
+            { cat "$RUN/blocked.log" >&2; echo 'blocked debug build left a new PDB' >&2; exit 1; }
     fi
-    if ls -A "$RUN/blocked" | grep -F .typelisp-link; then exit 1; fi
+    if ls -A "$RUN/blocked" | grep -F .typelisp-link; then
+        echo 'blocked debug build left link temporaries' >&2
+        exit 1
+    fi
 done
 execute "$RUN/debug-a/app.exe"
 execute "$RUN/debug-o2/app.exe"
 execute "$RUN/pkgd/target/release/pe_app.exe"
 llvm-readobj --file-headers --unwind --coff-imports --coff-resources "$RUN/main.exe" > "$RUN/readobj"
-grep -F 'RuntimeFunction {' "$RUN/readobj" >/dev/null
-grep -F 'Name: kernel32.dll' "$RUN/readobj" >/dev/null
-grep -F 'Symbol: ExitProcess' "$RUN/readobj" >/dev/null
-grep -F 'Total Number of Resources: 1' "$RUN/readobj" >/dev/null
-grep -F 'IMAGE_DLL_CHARACTERISTICS_NX_COMPAT' "$RUN/readobj" >/dev/null
-if grep -E 'DYNAMIC_BASE|HIGH_ENTROPY_VA|GUARD_CF' "$RUN/readobj"; then exit 1; fi
+for expected in 'RuntimeFunction {' 'Name: kernel32.dll' 'Symbol: ExitProcess' 'Total Number of Resources: 1' \
+    IMAGE_DLL_CHARACTERISTICS_NX_COMPAT; do
+    grep -F "$expected" "$RUN/readobj" >/dev/null || { echo "main.exe lacks '$expected' in llvm-readobj" >&2; exit 1; }
+done
+if grep -E 'DYNAMIC_BASE|HIGH_ENTROPY_VA|GUARD_CF' "$RUN/readobj"; then
+    echo 'main.exe sets a DLL characteristic the static image must not claim' >&2
+    exit 1
+fi
 
 # Root the process runtime through a bounded capture of a real contained child.
 cat > "$RUN/process.tl" <<'SRC'

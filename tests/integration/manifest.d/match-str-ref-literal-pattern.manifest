@@ -1,0 +1,4 @@
+# Native integration cases: string literal patterns on a borrowed `(& str)` scrutinee (#9524).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+match_str_ref_literal_pattern|all|0,1,2|tests/integration/match_str_ref_literal_pattern.tl|2|-|-|-|-

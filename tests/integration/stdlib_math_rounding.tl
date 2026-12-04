@@ -1,0 +1,356 @@
+;; Scalar floor, ceil, trunc and round (#8347). Every expected value below is
+;; the bit pattern glibc libm floor/ceil/trunc/round (and the f variants)
+;; return for the input. The stdlib implementation is integer arithmetic on
+;; the IEEE bits, so both hosts and all optimization levels must produce these
+;; bits exactly, including the sign of zero.
+(import stdlib.math)
+
+;; Check one binary64 input against its floor, ceil, trunc and round bits.
+(define (f64-cases?
+  [input : u64]
+  [floor : u64]
+  [ceil : u64]
+  [trunc : u64]
+  [round : u64]) : bool
+  (let
+    [x : f64 (math.f64-from-bits input)]
+    (and
+      (= (math.f64-to-bits (math.f64-floor x)) floor)
+      (= (math.f64-to-bits (math.f64-ceil x)) ceil)
+      (= (math.f64-to-bits (math.f64-trunc x)) trunc)
+      (= (math.f64-to-bits (math.f64-round x)) round))))
+
+;; Check one binary32 input against its floor, ceil, trunc and round bits.
+(define (f32-cases?
+  [input : u32]
+  [floor : u32]
+  [ceil : u32]
+  [trunc : u32]
+  [round : u32]) : bool
+  (let
+    [x : f32 (math.f32-from-bits input)]
+    (and
+      (= (math.f32-to-bits (math.f32-floor x)) floor)
+      (= (math.f32-to-bits (math.f32-ceil x)) ceil)
+      (= (math.f32-to-bits (math.f32-trunc x)) trunc)
+      (= (math.f32-to-bits (math.f32-round x)) round))))
+
+;; A NaN is returned with its sign and payload by every mode.
+(define (f64-nan-kept? [input : u64]) : bool
+  (f64-cases? input input input input input))
+
+(define (f32-nan-kept? [input : u32]) : bool
+  (f32-cases? input input input input input))
+
+;; Signed zeros, halves, neighbours of half-integers, the largest non-integral
+;; values, 2^52 and 2^53, subnormals, the largest finite value and infinity,
+;; each with both signs.
+(define (f64-ok?) : bool
+  (and
+    (f64-cases?
+      0x0000000000000000
+      0x0000000000000000
+      0x0000000000000000
+      0x0000000000000000
+      0x0000000000000000) ; 0
+    (f64-cases?
+      0x3fe0000000000000
+      0x0000000000000000
+      0x3ff0000000000000
+      0x0000000000000000
+      0x3ff0000000000000) ; 0.5
+    (f64-cases?
+      0x3ff8000000000000
+      0x3ff0000000000000
+      0x4000000000000000
+      0x3ff0000000000000
+      0x4000000000000000) ; 1.5
+    (f64-cases?
+      0x4004000000000000
+      0x4000000000000000
+      0x4008000000000000
+      0x4000000000000000
+      0x4008000000000000) ; 2.5
+    (f64-cases?
+      0x3fdfffffffffffff
+      0x0000000000000000
+      0x3ff0000000000000
+      0x0000000000000000
+      0x0000000000000000) ; 0.49999999999999994
+    (f64-cases?
+      0x3fe0000000000001
+      0x0000000000000000
+      0x3ff0000000000000
+      0x0000000000000000
+      0x3ff0000000000000) ; 0.50000000000000011
+    (f64-cases?
+      0x3ff7ffffffffffff
+      0x3ff0000000000000
+      0x4000000000000000
+      0x3ff0000000000000
+      0x3ff0000000000000) ; 1.4999999999999998
+    (f64-cases?
+      0x3ff8000000000001
+      0x3ff0000000000000
+      0x4000000000000000
+      0x3ff0000000000000
+      0x4000000000000000) ; 1.5000000000000002
+    (f64-cases?
+      0x4003ffffffffffff
+      0x4000000000000000
+      0x4008000000000000
+      0x4000000000000000
+      0x4000000000000000) ; 2.4999999999999996
+    (f64-cases?
+      0x4004000000000001
+      0x4000000000000000
+      0x4008000000000000
+      0x4000000000000000
+      0x4008000000000000) ; 2.5000000000000004
+    (f64-cases?
+      0x3fe6666666666666
+      0x0000000000000000
+      0x3ff0000000000000
+      0x0000000000000000
+      0x3ff0000000000000) ; 0.69999999999999996
+    (f64-cases?
+      0x3fd999999999999a
+      0x0000000000000000
+      0x3ff0000000000000
+      0x0000000000000000
+      0x0000000000000000) ; 0.40000000000000002
+    (f64-cases?
+      0x432fffffffffffff
+      0x432ffffffffffffe
+      0x4330000000000000
+      0x432ffffffffffffe
+      0x4330000000000000) ; 4503599627370495.5
+    (f64-cases?
+      0x433fffffffffffff
+      0x433fffffffffffff
+      0x433fffffffffffff
+      0x433fffffffffffff
+      0x433fffffffffffff) ; 9007199254740991
+    (f64-cases?
+      0x4330000000000000
+      0x4330000000000000
+      0x4330000000000000
+      0x4330000000000000
+      0x4330000000000000) ; 4503599627370496
+    (f64-cases?
+      0x4330000000000001
+      0x4330000000000001
+      0x4330000000000001
+      0x4330000000000001
+      0x4330000000000001) ; 4503599627370497
+    (f64-cases?
+      0x4340000000000000
+      0x4340000000000000
+      0x4340000000000000
+      0x4340000000000000
+      0x4340000000000000) ; 9007199254740992
+    (f64-cases?
+      0x0000000000000001
+      0x0000000000000000
+      0x3ff0000000000000
+      0x0000000000000000
+      0x0000000000000000) ; 4.9406564584124654e-324
+    (f64-cases?
+      0x000fffffffffffff
+      0x0000000000000000
+      0x3ff0000000000000
+      0x0000000000000000
+      0x0000000000000000) ; 2.2250738585072009e-308
+    (f64-cases?
+      0x7fefffffffffffff
+      0x7fefffffffffffff
+      0x7fefffffffffffff
+      0x7fefffffffffffff
+      0x7fefffffffffffff) ; 1.7976931348623157e+308
+    (f64-cases?
+      0x7ff0000000000000
+      0x7ff0000000000000
+      0x7ff0000000000000
+      0x7ff0000000000000
+      0x7ff0000000000000) ; inf
+    (f64-cases?
+      0x8000000000000000
+      0x8000000000000000
+      0x8000000000000000
+      0x8000000000000000
+      0x8000000000000000) ; -0
+    (f64-cases?
+      0xbfe0000000000000
+      0xbff0000000000000
+      0x8000000000000000
+      0x8000000000000000
+      0xbff0000000000000) ; -0.5
+    (f64-cases?
+      0xbff8000000000000
+      0xc000000000000000
+      0xbff0000000000000
+      0xbff0000000000000
+      0xc000000000000000) ; -1.5
+    (f64-cases?
+      0xc004000000000000
+      0xc008000000000000
+      0xc000000000000000
+      0xc000000000000000
+      0xc008000000000000) ; -2.5
+    (f64-cases?
+      0xbfdfffffffffffff
+      0xbff0000000000000
+      0x8000000000000000
+      0x8000000000000000
+      0x8000000000000000) ; -0.49999999999999994
+    (f64-cases?
+      0xbfe0000000000001
+      0xbff0000000000000
+      0x8000000000000000
+      0x8000000000000000
+      0xbff0000000000000) ; -0.50000000000000011
+    (f64-cases?
+      0xbff7ffffffffffff
+      0xc000000000000000
+      0xbff0000000000000
+      0xbff0000000000000
+      0xbff0000000000000) ; -1.4999999999999998
+    (f64-cases?
+      0xbff8000000000001
+      0xc000000000000000
+      0xbff0000000000000
+      0xbff0000000000000
+      0xc000000000000000) ; -1.5000000000000002
+    (f64-cases?
+      0xc003ffffffffffff
+      0xc008000000000000
+      0xc000000000000000
+      0xc000000000000000
+      0xc000000000000000) ; -2.4999999999999996
+    (f64-cases?
+      0xc004000000000001
+      0xc008000000000000
+      0xc000000000000000
+      0xc000000000000000
+      0xc008000000000000) ; -2.5000000000000004
+    (f64-cases?
+      0xbfe6666666666666
+      0xbff0000000000000
+      0x8000000000000000
+      0x8000000000000000
+      0xbff0000000000000) ; -0.69999999999999996
+    (f64-cases?
+      0xbfd999999999999a
+      0xbff0000000000000
+      0x8000000000000000
+      0x8000000000000000
+      0x8000000000000000) ; -0.40000000000000002
+    (f64-cases?
+      0xc32fffffffffffff
+      0xc330000000000000
+      0xc32ffffffffffffe
+      0xc32ffffffffffffe
+      0xc330000000000000) ; -4503599627370495.5
+    (f64-cases?
+      0xc33fffffffffffff
+      0xc33fffffffffffff
+      0xc33fffffffffffff
+      0xc33fffffffffffff
+      0xc33fffffffffffff) ; -9007199254740991
+    (f64-cases?
+      0xc330000000000000
+      0xc330000000000000
+      0xc330000000000000
+      0xc330000000000000
+      0xc330000000000000) ; -4503599627370496
+    (f64-cases?
+      0xc330000000000001
+      0xc330000000000001
+      0xc330000000000001
+      0xc330000000000001
+      0xc330000000000001) ; -4503599627370497
+    (f64-cases?
+      0xc340000000000000
+      0xc340000000000000
+      0xc340000000000000
+      0xc340000000000000
+      0xc340000000000000) ; -9007199254740992
+    (f64-cases?
+      0x8000000000000001
+      0xbff0000000000000
+      0x8000000000000000
+      0x8000000000000000
+      0x8000000000000000) ; -4.9406564584124654e-324
+    (f64-cases?
+      0x800fffffffffffff
+      0xbff0000000000000
+      0x8000000000000000
+      0x8000000000000000
+      0x8000000000000000) ; -2.2250738585072009e-308
+    (f64-cases?
+      0xffefffffffffffff
+      0xffefffffffffffff
+      0xffefffffffffffff
+      0xffefffffffffffff
+      0xffefffffffffffff) ; -1.7976931348623157e+308
+    (f64-cases?
+      0xfff0000000000000
+      0xfff0000000000000
+      0xfff0000000000000
+      0xfff0000000000000
+      0xfff0000000000000) ; -inf
+    (f64-nan-kept? 0x7ff8000000000000)
+    (f64-nan-kept? 0x7ff8000000000123)
+    (f64-nan-kept? 0xfff8dead00000001)))
+
+;; The binary32 counterparts, with 2^23 and 2^24.
+(define (f32-ok?) : bool
+  (and
+    (f32-cases? 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000) ; 0
+    (f32-cases? 0x3f000000 0x00000000 0x3f800000 0x00000000 0x3f800000) ; 0.5
+    (f32-cases? 0x3fc00000 0x3f800000 0x40000000 0x3f800000 0x40000000) ; 1.5
+    (f32-cases? 0x40200000 0x40000000 0x40400000 0x40000000 0x40400000) ; 2.5
+    (f32-cases? 0x3effffff 0x00000000 0x3f800000 0x00000000 0x00000000) ; 0.49999997
+    (f32-cases? 0x3f000001 0x00000000 0x3f800000 0x00000000 0x3f800000) ; 0.50000006
+    (f32-cases? 0x3fbfffff 0x3f800000 0x40000000 0x3f800000 0x3f800000) ; 1.49999988
+    (f32-cases? 0x3fc00001 0x3f800000 0x40000000 0x3f800000 0x40000000) ; 1.50000012
+    (f32-cases? 0x401fffff 0x40000000 0x40400000 0x40000000 0x40000000) ; 2.49999976
+    (f32-cases? 0x40200001 0x40000000 0x40400000 0x40000000 0x40400000) ; 2.50000024
+    (f32-cases? 0x3f333333 0x00000000 0x3f800000 0x00000000 0x3f800000) ; 0.699999988
+    (f32-cases? 0x3ecccccd 0x00000000 0x3f800000 0x00000000 0x00000000) ; 0.400000006
+    (f32-cases? 0x4affffff 0x4afffffe 0x4b000000 0x4afffffe 0x4b000000) ; 8388607.5
+    (f32-cases? 0x4b7fffff 0x4b7fffff 0x4b7fffff 0x4b7fffff 0x4b7fffff) ; 16777215
+    (f32-cases? 0x4b000000 0x4b000000 0x4b000000 0x4b000000 0x4b000000) ; 8388608
+    (f32-cases? 0x4b000001 0x4b000001 0x4b000001 0x4b000001 0x4b000001) ; 8388609
+    (f32-cases? 0x4b800000 0x4b800000 0x4b800000 0x4b800000 0x4b800000) ; 16777216
+    (f32-cases? 0x00000001 0x00000000 0x3f800000 0x00000000 0x00000000) ; 1.40129846e-45
+    (f32-cases? 0x007fffff 0x00000000 0x3f800000 0x00000000 0x00000000) ; 1.17549421e-38
+    (f32-cases? 0x7f7fffff 0x7f7fffff 0x7f7fffff 0x7f7fffff 0x7f7fffff) ; 3.40282347e+38
+    (f32-cases? 0x7f800000 0x7f800000 0x7f800000 0x7f800000 0x7f800000) ; inf
+    (f32-cases? 0x80000000 0x80000000 0x80000000 0x80000000 0x80000000) ; -0
+    (f32-cases? 0xbf000000 0xbf800000 0x80000000 0x80000000 0xbf800000) ; -0.5
+    (f32-cases? 0xbfc00000 0xc0000000 0xbf800000 0xbf800000 0xc0000000) ; -1.5
+    (f32-cases? 0xc0200000 0xc0400000 0xc0000000 0xc0000000 0xc0400000) ; -2.5
+    (f32-cases? 0xbeffffff 0xbf800000 0x80000000 0x80000000 0x80000000) ; -0.49999997
+    (f32-cases? 0xbf000001 0xbf800000 0x80000000 0x80000000 0xbf800000) ; -0.50000006
+    (f32-cases? 0xbfbfffff 0xc0000000 0xbf800000 0xbf800000 0xbf800000) ; -1.49999988
+    (f32-cases? 0xbfc00001 0xc0000000 0xbf800000 0xbf800000 0xc0000000) ; -1.50000012
+    (f32-cases? 0xc01fffff 0xc0400000 0xc0000000 0xc0000000 0xc0000000) ; -2.49999976
+    (f32-cases? 0xc0200001 0xc0400000 0xc0000000 0xc0000000 0xc0400000) ; -2.50000024
+    (f32-cases? 0xbf333333 0xbf800000 0x80000000 0x80000000 0xbf800000) ; -0.699999988
+    (f32-cases? 0xbecccccd 0xbf800000 0x80000000 0x80000000 0x80000000) ; -0.400000006
+    (f32-cases? 0xcaffffff 0xcb000000 0xcafffffe 0xcafffffe 0xcb000000) ; -8388607.5
+    (f32-cases? 0xcb7fffff 0xcb7fffff 0xcb7fffff 0xcb7fffff 0xcb7fffff) ; -16777215
+    (f32-cases? 0xcb000000 0xcb000000 0xcb000000 0xcb000000 0xcb000000) ; -8388608
+    (f32-cases? 0xcb000001 0xcb000001 0xcb000001 0xcb000001 0xcb000001) ; -8388609
+    (f32-cases? 0xcb800000 0xcb800000 0xcb800000 0xcb800000 0xcb800000) ; -16777216
+    (f32-cases? 0x80000001 0xbf800000 0x80000000 0x80000000 0x80000000) ; -1.40129846e-45
+    (f32-cases? 0x807fffff 0xbf800000 0x80000000 0x80000000 0x80000000) ; -1.17549421e-38
+    (f32-cases? 0xff7fffff 0xff7fffff 0xff7fffff 0xff7fffff 0xff7fffff) ; -3.40282347e+38
+    (f32-cases? 0xff800000 0xff800000 0xff800000 0xff800000 0xff800000) ; -inf
+    (f32-nan-kept? 0x7fc00000)
+    (f32-nan-kept? 0x7fc01234)
+    (f32-nan-kept? 0xffc00001)))
+
+(define (main) : i64
+  (cond [(not (f64-ok?)) 1] [(not (f32-ok?)) 2] [else 42]))

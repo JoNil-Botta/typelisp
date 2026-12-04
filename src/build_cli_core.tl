@@ -39,6 +39,7 @@
 (import tli_cli_core as tli_cli)
 (import compiler_target_cfg_core as target_cfg)
 (import build_run_core)
+(import compiler_archive as archive)
 (import compiler_ast_types as ast)
 (import compiler_load as load)
 (import compiler_symbols as csym)
@@ -4492,30 +4493,31 @@
       [(OkIoBytes contents) (string.eq (byte_buf.to-string contents) expected)]
       [(ErrIoBytes _) false])))
 
+(define (build-package-content-digest [bytes : (& bytes)])
+  (:cold) : String
+  (let
+    [count (byte_buf.bytes-length bytes)]
+    [a (package_source_core.package-source-binding-hash-u64 17 count)]
+    [b (package_source_core.package-source-binding-hash-u64 97 count)]
+    (for [i (iterator.range 0 count)]
+      (let
+        [v (cast (byte_buf.bytes-ref bytes i) : i64)]
+        (set! a (package_source_core.package-source-binding-hash-byte a v))
+        (set! b (package_source_core.package-source-binding-hash-byte b v))))
+    (str_cat.str-cat
+      (string.int->string count)
+      ":"
+      (string.int->string a)
+      ":"
+      (string.int->string b))))
+
 (define (build-package-file-digest [path : (& path str)] [context : String])
   (:cold) : ResultBuildPackageFileDigest
   (match (io.try-read-file path)
     [(ErrIoBytes error)
       (Err (str_cat.str-cat context ": " (io.error-message error)))]
     [(OkIoBytes contents)
-      (let
-        [bytes : (__tl_dyn-array u8) (byte_buf.to-array contents)]
-        [count : i64 (array-length bytes)]
-        [hash-a : i64
-          (package_source_core.package-source-binding-hash-bytes
-            (package_source_core.package-source-binding-hash-u64 17 count)
-            (owned_view.compiler-owned-shared-view bytes))]
-        [hash-b : i64
-          (package_source_core.package-source-binding-hash-bytes
-            (package_source_core.package-source-binding-hash-u64 97 count)
-            bytes)]
-        (Ok
-          (str_cat.str-cat
-            (string.int->string count)
-            ":"
-            (string.int->string hash-a)
-            ":"
-            (string.int->string hash-b))))]))
+      (Ok (build-package-content-digest (byte_buf.as-bytes (& contents))))]))
 
 (define (build-package-sampled-file-digest-text
   [size : i64]
@@ -5248,7 +5250,7 @@
   [input-transcript : String]
   [tli-path : (& str)]
   [asm-path : (& str)]
-  [artifact-path : (& str)]
+  [artifact-digest : String]
   [tlci-path : (& str)])
   (:cold) : ResultBuildPackageLibFingerprint
   (let
@@ -5262,11 +5264,6 @@
         (build-package-file-digest
           asm-path
           "build: cannot fingerprint package assembly"))]
-    [artifact-digest
-      (try
-        (build-package-file-digest
-          artifact-path
-          "build: cannot fingerprint package runtime artifact"))]
     [tlci-digest : String
       (if (string.eq tlci-path "")
         "none"
@@ -5322,34 +5319,77 @@
             [_ unit])))
       (text_buf.render buf))))
 
-(define (build-package-lib-fresh-archive-digest
+(define (build-package-lib-member-transcript [members : (& cli_svec.Vec)])
+  (:cold) : String
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    [count : i64 (cli_svec.len members)]
+    (for [i (iterator.range 0 count)]
+      (set!
+        out
+        (text_buf.append
+          out
+          (build-package-transcript-field
+            "archive-member"
+            (cli_svec.get members i "")))))
+    (text_buf.render
+      (text_buf.append
+        out
+        (build-package-transcript-field
+          "archive-member-count"
+          (string.int->string count))))))
+
+(defenum BuildPackageArchiveFreshness
+  (Fresh String cli_svec.Vec)
+  (Stale))
+
+(define (build-package-lib-fresh-archive
   [input-transcript : String]
   [tli-path : (& str)]
   [asm-path : (& str)]
   [artifact-path : (& str)]
   [tlci-path : (& str)]
-  [fingerprint-path : (& str)])
-  (:cold) : String
-  (if (not
+  [fingerprint-path : (& str)]
+  [windows? : bool])
+  (:cold) : BuildPackageArchiveFreshness
+  (unless
     (and
       (build-package-file-regular? (string.copy tli-path))
       (build-package-file-regular? (string.copy asm-path))
       (build-package-file-regular? (string.copy artifact-path))
-      (build-package-file-regular? (string.copy fingerprint-path))))
-    ""
-    (match (build-package-lib-output-fingerprint
-      input-transcript
-      tli-path
-      asm-path
-      artifact-path
-      tlci-path)
-      [(Err _) ""]
-      [(Ok expected digest)
-        (if (build-package-file-text-eq?
-          (string.copy fingerprint-path)
-          expected)
+      (build-package-file-regular? (string.copy fingerprint-path))
+      (<= (fs.file-size artifact-path) archive.max-archive-bytes))
+    (return (Stale)))
+  (match (io.try-read-file artifact-path)
+    [(ErrIoBytes _) (Stale)]
+    [(OkIoBytes contents)
+      (let
+        [archive-bytes (byte_buf.as-bytes (& contents))]
+        [digest (build-package-content-digest archive-bytes)]
+        (match (build-package-lib-output-fingerprint
+          input-transcript
+          tli-path
+          asm-path
           digest
-          "")])))
+          tlci-path)
+          [(Err _) (Stale)]
+          [(Ok prefix digest)
+            (let
+              [members (archive.inventory archive-bytes windows?)]
+              [expected
+                (str_cat.str-cat
+                  prefix
+                  (build-package-lib-member-transcript (& members)))]
+              (if (and
+                (> (cli_svec.len (& members)) 0)
+                (=
+                  (fs.file-size fingerprint-path)
+                  (string.string-length (& expected)))
+                (build-package-file-text-eq?
+                  (string.copy fingerprint-path)
+                  expected))
+                (Fresh digest members)
+                (Stale)))]))]))
 
 (define (build-package-runtime-output-fingerprint
   [input-transcript : String]
@@ -7183,6 +7223,7 @@
     [stage : (& BuildPackageStagePaths)]
     [input-transcript : String]
     [fingerprint-path : (& str)]
+    [members : (& cli_svec.Vec)]
     [tlci-text : String]
     [has-tlci : bool])
     (:cold) : ResultBuildPackageLibraryPlan
@@ -7225,7 +7266,10 @@
           input-transcript
           (& stage.tli)
           (& stage.asm)
-          (& stage.artifact)
+          (try
+            (build-package-file-digest
+              (& stage.artifact)
+              "build: cannot fingerprint package runtime artifact"))
           (&
             (cond
               [tlci-dirty (string.copy (& stage.tlci))]
@@ -7235,7 +7279,10 @@
           [(Ok text digest)
             (match (build_run_core.source-tool-write-file
               (& stage.fingerprint)
-              (& text)
+              (&
+                (str_cat.str-cat
+                  text
+                  (build-package-lib-member-transcript members)))
               "build: failed to stage package runtime fingerprint")
               [(Err message) (Err message)]
               [(Ok)
@@ -7258,6 +7305,7 @@
     [stage : BuildPackageStagePaths]
     [input-transcript : String]
     [fingerprint-path : (& str)]
+    [members : (& cli_svec.Vec)]
     [tlci-text : String]
     [has-tlci : bool]
     [cancel-mask : i64])
@@ -7267,6 +7315,7 @@
       (& stage)
       input-transcript
       fingerprint-path
+      members
       tlci-text
       has-tlci)
       [(Err message)
@@ -7297,6 +7346,7 @@
     [stage : BuildPackageStagePaths]
     [input-transcript : String]
     [fingerprint-path : (& str)]
+    [members : (& cli_svec.Vec)]
     [tlci-text : String]
     [has-tlci : bool])
     (:cold) : i64
@@ -7319,6 +7369,7 @@
             stage
             input-transcript
             fingerprint-path
+            members
             tlci-text
             has-tlci
             cancel-mask))]
@@ -7340,6 +7391,7 @@
             (build-package-library-artifacts!
               request
               (& digest)
+              members
               archive?
               true
               has-tlci
@@ -7418,13 +7470,14 @@
         (build-package-clean-stage stage)
         (events.report-error message)
         1]
-      [(Ok)
+      [(Ok members)
         (build-package-lib-clean-mods-dir! (& mods-dir))
         (build-package-lib-publish-staged!
           request
           stage
           input-transcript
           (& fingerprint-path)
+          (& members)
           tlci-text
           has-tlci)])))
 
@@ -7763,6 +7816,7 @@
                               stage
                               ""
                               ""
+                              (& (cli_svec.new))
                               tlci-text
                               has-tlci)]))]))))])))))
 
@@ -7882,6 +7936,7 @@
   (define (build-package-library-artifacts!
     [request : (& BuildPackageEmitRequest)]
     [archive-digest : (& str)]
+    [members : (& cli_svec.Vec)]
     [runtime-dirty : bool]
     [tli-dirty : bool]
     [has-tlci : bool]
@@ -7907,7 +7962,8 @@
             (&
               (build_run_core.source-tool-archive-profile
                 (be_state.clone-compiler-backend-target (& request.target))))
-            archive-digest)
+            archive-digest
+            members)
           (build-artifact!
             (& identity)
             "assembly"
@@ -8170,14 +8226,14 @@
               (load.compiler-load-session-state-tli-stdlib-hydrated?
                 (& scope.state.load-session)))
             (let
-              [archive-digest : String
+              [archive : BuildPackageArchiveFreshness
                 (if (and
                   capture-inputs
                   (not verify-lib-deps?)
                   (> (string.string-length (& input-transcript)) 0))
                   (let
-                    [digest : String
-                      (build-package-lib-fresh-archive-digest
+                    [freshness : BuildPackageArchiveFreshness
+                      (build-package-lib-fresh-archive
                         (string.copy (& input-transcript))
                         (& request.tli-path)
                         (& request.asm-path)
@@ -8185,34 +8241,41 @@
                         (& request.tlci-path)
                         (&
                           (build-package-runtime-fingerprint-path
-                            (string.copy (& request.artifact-path)))))]
+                            (string.copy (& request.artifact-path))))
+                        (match (& request.target)
+                          [(Windows) true]
+                          [(Linux) false]))]
                     (events.compiler-cache-lookup!
                       "package-library"
                       (& request.artifact-path)
-                      (not (string.eq (& digest) "")))
-                    digest)
-                  "")]
-              (when
-                (not (string.eq (& archive-digest) ""))
-                (build-package-library-artifacts!
-                  request
-                  (& archive-digest)
-                  false
-                  false
-                  (build-package-file-regular?
-                    (string.copy (& request.tlci-path)))
-                  false)
-                (return
-                  (Finished
-                    (build-package-announce-freshness
-                      (string.copy (& request.artifact-path))
-                      (if (build-package-file-regular?
-                        (string.copy (& request.tlci-path)))
-                        (string.copy (& request.tlci-path))
-                        "")
-                      false
-                      false
-                      request.announce)))))
+                      (match (& freshness)
+                        [(Fresh _ _) true]
+                        [(Stale) false]))
+                    freshness)
+                  (Stale))]
+              (match archive
+                [(Fresh digest members)
+                  (build-package-library-artifacts!
+                    request
+                    (& digest)
+                    (& members)
+                    false
+                    false
+                    (build-package-file-regular?
+                      (string.copy (& request.tlci-path)))
+                    false)
+                  (return
+                    (Finished
+                      (build-package-announce-freshness
+                        (string.copy (& request.artifact-path))
+                        (if (build-package-file-regular?
+                          (string.copy (& request.tlci-path)))
+                          (string.copy (& request.tlci-path))
+                          "")
+                        false
+                        false
+                        request.announce)))]
+                [(Stale) unit]))
             (when
               check-closure
               (let

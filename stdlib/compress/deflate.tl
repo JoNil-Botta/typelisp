@@ -112,6 +112,11 @@
   (DeflateNewOk Decoder)
   (DeflateNewErr DeflateError))
 
+;: Reset result; a rejected reset leaves the decoder unchanged.
+(defenum DeflateResetResult
+  (DeflateResetOk)
+  (DeflateResetErr DeflateError))
+
 ;: Outcome of an incremental call. A terminal outcome is repeated unchanged.
 (defenum DeflateStatus
   (NeedInput)
@@ -140,61 +145,101 @@
   (input i64)
   (output i64))
 
-;: Construct fixed workspace after validating limits and its initial work cost.
-;: Initial work is 721 integer workspace cells plus the history byte capacity.
-(define (decoder-new [limits : (& limits DeflateLimits)]) : DeflateNewResult
+;: The constructor's checks, made before any allocation: invalid limits, then
+;: too little work for the initial charge.
+(define (deflate-limits-check [limits : (& limits DeflateLimits)]) : DeflateResetResult
   (cond
     [(not (limits-valid? limits))
-      (DeflateNewErr (DeflateError (InvalidLimits) 0 0))]
+      (DeflateResetErr (DeflateError (InvalidLimits) 0 0))]
     [(< limits.max-work (+ 721 limits.window-bytes))
-      (DeflateNewErr (DeflateError (WorkLimit) 0 0))]
+      (DeflateResetErr (DeflateError (WorkLimit) 0 0))]
+    [else (DeflateResetOk)]))
+
+;: Fresh workspace for `limits` around the existing history, whose capacity is
+;: `limits.window-bytes`. Initial work is 721 integer workspace cells plus the
+;: history byte capacity. Old history bytes stay but are unreachable: a
+;: distance may reach only bytes this member has written or preset.
+(define (deflate-start!
+  [state : (&mut state Decoder)]
+  [limits : (& limits DeflateLimits)]) : unit
+  (set!
+    state.limits
+    (DeflateLimits
+      limits.max-input
+      limits.max-output
+      limits.window-bytes
+      limits.max-work
+      limits.ratio
+      limits.startup-bytes))
+  (set! state.phase 0)
+  (set! state.final false)
+  (set! state.fixed false)
+  (set! state.fixed-charged false)
+  (set! state.bits 0)
+  (set! state.bit-count 0)
+  (set! state.field-value 0)
+  (set! state.field-read 0)
+  (set! state.symbol-code 0)
+  (set! state.symbol-length 1)
+  (set! state.symbol-first 0)
+  (set! state.symbol-index 0)
+  (set! state.literal-count 257)
+  (set! state.distance-count 1)
+  (set! state.code-count 4)
+  (set! state.length-index 0)
+  (set! state.repeat-value 0)
+  (set! state.repeat-base 0)
+  (set! state.repeat-extra 0)
+  (set! state.pending-value 0)
+  (set! state.pending-length 0)
+  (set! state.pending-distance 0)
+  (set! state.after-literal 11)
+  (set! state.stored-left 0)
+  (set! state.total-input 0)
+  (set! state.total-output 0)
+  (set! state.work (+ 721 limits.window-bytes))
+  (set! state.history-position 0)
+  (set! state.preset 0)
+  (set! state.lengths (make-array i64 318))
+  (set! state.offsets (make-array i64 16))
+  (set! state.tree-counts (make-array i64 48))
+  (set! state.tree-symbols (make-array i64 339))
+  (set! state.failure (DeflateError (InvalidState) 0 0)))
+
+;: Construct fixed workspace after validating limits and its initial work cost.
+(define (decoder-new [limits : (& limits DeflateLimits)]) : DeflateNewResult
+  (match (deflate-limits-check limits)
+    [(DeflateResetErr error) (DeflateNewErr error)]
+    [(DeflateResetOk)
+      (let
+        [state : Decoder (array-ref (make-array Decoder 1) 0)]
+        (set!
+          state.history
+          (byte_buf.from-array (__tl_make-array u8 limits.window-bytes)))
+        (deflate-start! (&mut state) limits)
+        (DeflateNewOk state))]))
+
+;: Prepare a decoder that reported `Done` for the next member under that
+;: member's limits, as `decoder-new` would, but reusing the history allocation:
+;: the window must equal the current one. A rejection changes nothing.
+(define (decoder-reset!
+  [state : (&mut state Decoder)]
+  [limits : (& limits DeflateLimits)]) : DeflateResetResult
+  (cond
+    [(not (and (deflate-state-valid? state) (= state.phase 17)))
+      (DeflateResetErr
+        (DeflateError (InvalidState) state.total-input state.total-output))]
+    [(and
+        (limits-valid? limits)
+        (!= limits.window-bytes state.limits.window-bytes))
+      (DeflateResetErr (DeflateError (InvalidLimits) 0 0))]
     [else
       (let
-        [window : i64 limits.window-bytes]
-        (DeflateNewOk
-          (Decoder
-            (DeflateLimits
-              limits.max-input
-              limits.max-output
-              limits.window-bytes
-              limits.max-work
-              limits.ratio
-              limits.startup-bytes)
-            0
-            false
-            false
-            false
-            0
-            0
-            0
-            0
-            0
-            1
-            0
-            0
-            257
-            1
-            4
-            0
-            0
-            0
-            0
-            0
-            0
-            0
-            11
-            0
-            0
-            0
-            (+ 721 window)
-            0
-            0
-            (byte_buf.from-array (__tl_make-array u8 window))
-            (make-array i64 318)
-            (make-array i64 16)
-            (make-array i64 48)
-            (make-array i64 339)
-            (DeflateError (InvalidState) 0 0))))]))
+        [checked : DeflateResetResult (deflate-limits-check limits)]
+        (match checked
+          [(DeflateResetOk) (deflate-start! state limits)]
+          [(DeflateResetErr _) unit])
+        checked)]))
 
 ;: Copy a failure without retaining any caller storage.
 (define (deflate-error-copy [error : (& error DeflateError)]) : DeflateError

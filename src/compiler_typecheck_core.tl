@@ -131551,15 +131551,17 @@
               [state : TcMacroState (tc-context-macro-state ctx)]
               [scope : TcTopEnvExplicitBuild
                 (tc-topenv-explicit-build-begin! ctx top-env)]
+              ;; The target existed before this import, so no generated delta
+              ;; aliased its declarations (types and macros among them) for
+              ;; this importer; publish them under the importer's key in one
+              ;; pass (#10604, #10634).
               (tc-macro-walk-set!
                 state
                 macro-live-symbols-value
-                (csym.compiler-symbols-replay-module-macro-import
+                (csym.compiler-symbols-replay-module-import
                   (tc-macro-walk-field state macro-live-symbols-value)
-                  0
                   target-module
-                  module-id
-                  false))
+                  alias-key))
               (tc-topenv-explicit-build-end!
                 scope
                 top-env

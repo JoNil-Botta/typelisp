@@ -23,7 +23,7 @@
     sum))
 
 (define (thread-safe-i64-vec-join-code
-  [worker : ThreadI64Vec]
+  [worker : thread.ThreadI64Vec]
   [expected : i64]
   [failure : i64]) : i64
   (match (thread.join-i64-vec worker)

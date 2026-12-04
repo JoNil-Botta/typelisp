@@ -510,10 +510,10 @@ inline_test_plan_chunks() {
                     #   examples/arena_lifetimes.tl or
                     #   tests/inline/process_borrowed_imported_layout.tl its
                     #   prebuilt push! fails with a stale-image E0502.
-                    # - vector_macro_mixed_generated_imports.tl: after
-                    #   vector_core_capabilities.tl (also on main, order
-                    #   dependent) its bare Vec resolves to another i64
-                    #   vector instance (E0206).
+                    # - vector_macro_mixed_generated_imports.tl: its bare
+                    #   Vec no longer leaks (#10634), but combined it hits
+                    #   the same stale-image E0502 on prebuilt push! as
+                    #   vector_macro_i64.tl (#10633).
                     plain_combined_files[++nplain_combined] = f
                 } else {
                     plain_files[++nplain] = f

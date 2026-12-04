@@ -284,7 +284,7 @@
 
 (define (transaction-read-file [path : String]) : String
   (let
-    [content : ByteBuf (io.read-file path)]
+    [content : byte_buf.ByteBuf (io.read-file path)]
     (byte_buf.bytes-to-string (byte_buf.as-bytes (& content)))))
 
 (define repair-quarantine-started : bool

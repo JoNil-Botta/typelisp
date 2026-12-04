@@ -1,0 +1,4 @@
+# Pin the primary and expansion-note locations on both stdlib routes.
+ctfe_serialize_missing_object_hook_spans|check-fail|tests/safety/serialize_missing_object_hook_reject.tl|tests/safety/serialize_missing_object_hook_reject.tl:9:9|tests/safety/serialize_missing_object_hook_reject.tl:9:9
+ctfe_serialize_missing_extra_decls_hook_spans|check-fail|tests/safety/serialize_missing_extra_decls_hook_reject.tl|tests/safety/serialize_missing_extra_decls_hook_reject.tl:9:9|tests/safety/serialize_missing_extra_decls_hook_reject.tl:9:9
+ctfe_serialize_unsupported_char_root_spans|check-fail|tests/safety/serialize_unsupported_char_root_reject.tl|tests/safety/serialize_unsupported_char_root_reject.tl:5:9|tests/safety/serialize_unsupported_char_root_reject.tl:5:9

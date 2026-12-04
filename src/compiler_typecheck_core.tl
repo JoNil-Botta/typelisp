@@ -66240,13 +66240,13 @@
                   arg
                   message))]))))))
 
-;; A constructor's lifetime formals are inference variables of its declaration,
-;; not names at the call site. A formal spelled like a binding there infers
-;; under a hidden name, so an argument checked against its field type cannot
-;; coerce to that binding's lifetime and pin the formal to it (#8998). The
-;; inferred substitution is restated over the declared formals; when the hidden
-;; inference fails, the call infers as declared instead. Any other call, and a
-;; constructor whose formals no binding spells, infers as declared.
+;; A callee's lifetime formals are inference variables of its declaration, not
+;; names at the call site. A formal spelled like a binding there infers under a
+;; hidden name, so an argument checked against its parameter or field type
+;; cannot coerce to that binding's lifetime and pin the formal to it (#8998,
+;; #9600). The inferred substitution is restated over the declared formals;
+;; when the hidden inference fails, the call infers as declared instead. A call
+;; whose formals no binding spells infers as declared.
 (define (tc-infer-call-or-constructor-lifetime-subst
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -66260,9 +66260,7 @@
   [evidence : (&mut evidence TcCallEvidence)]) : ResultTcLifetimeSubst
   (let
     [hidden : TcLifetimeSubst
-      (if constructor?
-        (tc-constructor-bound-formal-subst env (& lifetimes) 0 Nil)
-        TcLifetimeSubst.Nil)]
+      (tc-constructor-bound-formal-subst env (& lifetimes) 0 Nil)]
     (match hidden
       [(Nil)
         (tc-infer-call-lifetime-subst
@@ -66306,14 +66304,14 @@
                   (& (tc-lifetime-subst-type hidden (ast.clone-ast-type ret)))
                   expected
                   evidence
-                  true)]
+                  constructor?)]
               (set! tc-constructor-hidden-formals outer)
               inferred))
             [(Ok inferred)
               (Ok
                 (tc-constructor-formal-subst-restore
                   ctx
-                  (ast.ast-expr-list-empty? (& args))
+                  (and constructor? (ast.ast-expr-list-empty? (& args)))
                   ret
                   hidden
                   (& lifetimes)
@@ -66330,9 +66328,9 @@
                 ret
                 expected
                 evidence
-                true)]))])))
+                constructor?)]))])))
 
-;; The hidden formals a constructor's hidden inference is running with,
+;; The hidden formals a call's hidden inference is running with,
 ;; innermost first; an argument may hold a nested constructor call.
 (define tc-constructor-hidden-formals : TcNameIdList
   TcNameIdList.Nil)
@@ -86963,7 +86961,22 @@
     [lit-ty : ast.AstType (tc-literal-type (tc-global-shared-view lit))]
     (match lit
       [(Int _ _) (tc-integer-type? scrut-ty)]
+      ;; A string literal compares contents with any string handle: an owned
+      ;; `String` or a borrowed `(& str)`, as `lower-literal-payload-eq` does.
+      [(String _) (tc-string-handle-type? scrut-ty)]
       [_ (tc-type-eq lit-ty scrut-ty)])))
+
+(define (tc-literal-pattern-mismatch-message
+  [lit : ast.AstLiteral]
+  [scrut-ty : ast.AstType])
+  (:cold) : String
+  (tc-kind-message
+    (TypeMismatch)
+    (str_cat.str-cat
+      "typecheck: literal pattern type mismatch: scrutinee has type "
+      (tc-type-render (tc-type-without-regions scrut-ty))
+      ", pattern has type "
+      (tc-type-render (tc-literal-type lit)))))
 
 (define (tc-bind-literal-pattern
   [env : TcTypeEnv]
@@ -86971,12 +86984,11 @@
   [scrut-ty : ast.AstType]) : ResultTcEnv
   (let
     [_ (try (tc-literal-type-checked (tc-global-shared-view lit)))]
-    (if (tc-literal-pattern-compatible? lit scrut-ty)
+    (if (tc-literal-pattern-compatible?
+      (ast.clone-ast-literal (& lit))
+      (ast.clone-ast-type (& scrut-ty)))
       (Ok env)
-      (Err
-        (tc-kind-message
-          (TypeMismatch)
-          "typecheck: literal pattern type mismatch")))))
+      (Err (tc-literal-pattern-mismatch-message lit scrut-ty)))))
 
 (define (tc-bind-scalar-match-pattern
   [env : TcTypeEnv]

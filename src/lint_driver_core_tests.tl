@@ -2063,3 +2063,155 @@ end
     [items : lint_driver.SelfhostLintDeadDecls
       (owned_view.compiler-owned-reference-shared-view items)]
     (selfhost-lint-package-dead-count-for-source-from path source items 0)))
+
+;; Unreachable match arm fixtures (#9530): `St` carries a local `Src` payload,
+;; so arms enumerating `Src` combine into coverage of a later `_` payload.
+(define (selfhost-lint-unreachable-match-arm-enums) : String
+  "(defenum Src (Original) (Mated))
+(defenum St (Queenright i64 Src) (Swarm Src Src) (Dead))
+")
+
+(define (selfhost-lint-unreachable-match-arm-count [body : String]) : i64
+  (selfhost-lint-source-rule-count
+    (str_cat.str-cat (selfhost-lint-unreachable-match-arm-enums) body)
+    (lint_core.lint-rule-unreachable-match-arm-id)))
+
+(define (selfhost-lint-unreachable-match-arm-message [body : String]) : String
+  (let
+    [findings : lint_core.LintFindings
+      (selfhost-lint-source-with-roots
+        "lint_driver_self_test.tl"
+        (str_cat.str-cat (selfhost-lint-unreachable-match-arm-enums) body)
+        (lint_svec.new))]
+    (match (lint_core_tests.lint-findings-get findings 0)
+      [(Some finding) (string.copy (& finding.message))]
+      [(No) ""])))
+
+(define (selfhost-lint-unreachable-match-arm-self-test) : i64
+  (cond
+    ;; r05: an exact duplicate of an earlier covering arm.
+    [(not
+        (string.eq
+          (selfhost-lint-unreachable-match-arm-message
+            "(define (r05 [s : St]) : i64
+  (match s
+    [(Queenright d _) d]
+    [(Queenright d _) (+ d 1)]
+    [_ 0]))")
+          "unreachable match arm: arm 1 (line 5) already matches every value this arm matches"))
+      1]
+    ;; r04: the arms before it enumerate every `Src` payload.
+    [(not
+        (string.eq
+          (selfhost-lint-unreachable-match-arm-message
+            "(define (r04 [s : St]) : i64
+  (match s
+    [(Queenright d (Original)) d]
+    [(Queenright d (Mated)) (+ d 1)]
+    [(Queenright d _) (+ d 2)]
+    [_ 0]))")
+          "unreachable match arm: arms 1 to 2 (through line 6) together match every value this arm matches"))
+      2]
+    ;; Or-patterns: an earlier alternative covers, or every later one is.
+    [(not
+        (=
+          (selfhost-lint-unreachable-match-arm-count
+            "(define (alternatives [s : St]) : i64
+  (match s
+    [(or (Dead) (Queenright _ (Original))) 0]
+    [(Queenright 1 (Original)) 1]
+    [(Queenright _ (Mated)) 2]
+    [(or (Dead) (Queenright _ _)) 3]
+    [_ 4]))")
+          2))
+      3]
+    [(not
+        (=
+          (selfhost-lint-unreachable-match-arm-count
+            "(define (alternatives [s : St]) : i64
+  (match s
+    [(Queenright d (or (Original) (Mated))) d]
+    [(Queenright d (Mated)) (+ d 1)]
+    [_ 0]))")
+          1))
+      4]
+    ;; Nested payloads enumerate slot by slot.
+    [(not
+        (=
+          (selfhost-lint-unreachable-match-arm-count
+            "(define (nested [s : St]) : i64
+  (match s
+    [(Swarm (Original) _) 1]
+    [(Swarm (Mated) (Original)) 2]
+    [(Swarm (Mated) (Mated)) 3]
+    [(Swarm _ _) 4]
+    [(Swarm (Mated) _) 5]
+    [_ 0]))")
+          2))
+      5]
+    ;; A refutable literal payload covers only that literal.
+    [(not
+        (=
+          (selfhost-lint-unreachable-match-arm-count
+            "(define (literal [s : St]) : i64
+  (match s
+    [(Queenright 1 _) 1]
+    [(Queenright 2 (Original)) 2]
+    [(Queenright d _) d]
+    [(Queenright 1 (Mated)) 3]
+    [_ 0]))")
+          1))
+      6]
+    ;; Distinct variants and partial enumerations stay reachable.
+    [(not
+        (=
+          (selfhost-lint-unreachable-match-arm-count
+            "(define (distinct [s : St]) : i64
+  (match s
+    [(Queenright d (Original)) d]
+    [(Swarm _ _) 1]
+    [(Queenright d _) d]
+    [(Dead) 0]))")
+          0))
+      7]
+    ;; A top-level scrutinee's enum is never enumerated: only a payload slot's
+    ;; declared type tells which enum's variant list applies.
+    [(not
+        (=
+          (selfhost-lint-unreachable-match-arm-count
+            "(define (top [s : Src]) : i64
+  (match s
+    [(Original) 0]
+    [(Mated) 1]
+    [_ 2]))")
+          0))
+      8]
+    ;; A non-enum scrutinee: a literal covers only itself.
+    [(not
+        (=
+          (selfhost-lint-unreachable-match-arm-count
+            "(define (ints [x : i64]) : i64
+  (match x
+    [1 1]
+    [2 2]
+    [_ 0]))
+(define (repeated [x : i64]) : i64
+  (match x
+    [1 1]
+    [2 2]
+    [1 3]
+    [_ 0]))")
+          1))
+      9]
+    [(not
+        (=
+          (selfhost-lint-unreachable-match-arm-count
+            "(define (suppressed [s : St]) : i64
+  (match s
+    [(Queenright d _) d]
+    ;; lint-allow: unreachable-match-arm
+    [(Queenright d _) (+ d 1)]
+    [_ 0]))")
+          0))
+      10]
+    [else 42]))

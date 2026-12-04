@@ -1002,3 +1002,35 @@ stdout contains dotted_assignment.tl:7:
 stdout not-contains dotted_assignment.tl:8:
 stdout contains unused variable: rebound is never used
 stdout contains lint: 2 finding(s)
+
+# An enum arm the earlier arms already cover is a correctness warning (#9530):
+# a duplicate covering arm (r05), and an arm whose payload enum the earlier arms
+# enumerate (r04). Other variants and a top-level fallback stay reachable.
+case lint-unreachable-match-arm
+file unreachable_arm.tl
+(defenum Src (Original) (Mated))
+(defenum St (Queenright i64 Src) (Dead))
+
+(define (r04 [s : St]) : i64
+  (match s
+    [(Queenright d (Original)) d]
+    [(Queenright d (Mated)) (+ d 1)]
+    [(Queenright d _) (+ d 2)]
+    [(Dead) 0]))
+
+(define (r05 [s : St]) : i64
+  (match s
+    [(Queenright d _) d]
+    [(Queenright d _) (+ d 1)]
+    [_ 0]))
+end-file
+step check
+run check "{{dir}}/unreachable_arm.tl"
+stderr empty
+stdout contains Type checking passed!
+step lint
+run lint --format flat "{{dir}}/unreachable_arm.tl"
+stderr empty
+stdout contains unreachable_arm.tl:8:6: unreachable match arm: arms 1 to 2 (through line 7) together match every value this arm matches
+stdout contains unreachable_arm.tl:14:6: unreachable match arm: arm 1 (line 13) already matches every value this arm matches
+stdout contains lint: 2 finding(s)

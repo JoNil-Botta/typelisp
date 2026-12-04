@@ -2706,18 +2706,15 @@
         [(Ok _ unexpected)
           (sem.compiler-semantic-source-index-release! (&mut unexpected))
           (lsp-analyze-validation-error uri text version line col msg ctx)]
-        [(Err diagnostics)
-          ;; Recovery returns Fatal when the limit is reached, even at EOF.
-          (if (>=
-            (cdiag.compiler-diagnostic-list-count (deref diagnostics))
-            sem.compiler-semantic-index-parse-error-limit)
+        [(Err failure)
+          (if failure.parser-budget-exhausted
             (lsp-analyze-diagnostic-result
               uri
               path
               text
               version
               (json.list-empty)
-              diagnostics
+              failure.diagnostics
               (sem.compiler-semantic-source-index-empty)
               false)
             (lsp-analyze-validation-error uri text version line col msg ctx))])]
@@ -2753,14 +2750,14 @@
               diag
               semantic-index
               true)]
-          [(Err diag)
+          [(Err failure)
             (lsp-analyze-diagnostic-result
               uri
               path
               text
               version
               lint-diags
-              diag
+              failure.diagnostics
               (sem.compiler-semantic-source-index-empty)
               false)]))]))
 

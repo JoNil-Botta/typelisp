@@ -270,10 +270,14 @@
   (top-visible-bindings (__tl_dyn-array CompilerSemanticVisibleBinding))
   (top-candidate-len i64))
 
+(defstruct CompilerSemanticCheckFailure
+  (diagnostics (Box cdiag.CompilerDiagnosticList))
+  (parser-budget-exhausted bool))
+
 (defenum ResultCompilerCheckWithSemanticIndex
   (Ok tc.CompilerTypecheckSummary CompilerSemanticSourceIndex)
   (Partial (Box cdiag.CompilerDiagnosticList) CompilerSemanticSourceIndex)
-  (Err (Box cdiag.CompilerDiagnosticList)))
+  (Err CompilerSemanticCheckFailure))
 
 (defenum CompilerSemanticMaybeDecl
   (Some i64 CompilerSemanticSymbolKind)
@@ -6350,10 +6354,12 @@
                 (begin
                   (compiler-semantic-source-index-release! (&mut index))
                   (Err
-                    (box
-                      (cdiag.compiler-diagnostic-list-single
-                        (tc.tc-diag-at-start
-                          "semantic index: missing or inconsistent retained checked let-binding fact"))))))))]
+                    (CompilerSemanticCheckFailure
+                      (box
+                        (cdiag.compiler-diagnostic-list-single
+                          (tc.tc-diag-at-start
+                            "semantic index: missing or inconsistent retained checked let-binding fact")))
+                      false))))))]
         [(Partial diag ctx env checked-paths)
           (let
             [_let-check-count-before : i64
@@ -6389,10 +6395,12 @@
             (tc.tc-macro-call-site-state-set-enabled! macro-sites false)
             (tc.tc-checked-let-binding-facts-finish! let-facts)
             (Err
-              (box
-                (check_core.compiler-check-diagnostics-with-fallback-path
-                  (deref diag)
-                  path))))]))))
+              (CompilerSemanticCheckFailure
+                (box
+                  (check_core.compiler-check-diagnostics-with-fallback-path
+                    (deref diag)
+                    path))
+                false)))]))))
 
 (define (compiler-check-loaded-with-prelude-index-cache
   [path : String]
@@ -6476,11 +6484,11 @@
             (deref semantic-diagnostics)
             (&mut owned-parse))
           (Partial (box owned-parse) source-index)]
-        [(Err semantic-diagnostics)
+        [(Err failure)
           (check_core.compiler-check-diagnostic-list-insert-all-source-order
-            (deref semantic-diagnostics)
+            (deref failure.diagnostics)
             (&mut owned-parse))
-          (Err (box owned-parse))]))))
+          (Err (CompilerSemanticCheckFailure (box owned-parse) false))]))))
 
 (define compiler-semantic-index-parse-error-limit : i64
   100)
@@ -6502,9 +6510,15 @@
     cfgs
     compiler-semantic-index-parse-error-limit)
     [(Fatal diagnostics)
-      (begin
+      ;; Fatal also covers reader failures. The parser stops at the limit
+      ;; even at EOF, where it omits the truncation summary.
+      (let
+        [parser-budget-exhausted : bool
+          (>=
+            (cdiag.compiler-diagnostic-list-count (deref diagnostics))
+            compiler-semantic-index-parse-error-limit)]
         (cfg compile-profile (check_core.compiler-check-profile-finish "load"))
-        (Err diagnostics))]
+        (Err (CompilerSemanticCheckFailure diagnostics parser-budget-exhausted)))]
     [(Parsed program diagnostics)
       (let
         [parse-identity : cload.CompilerLoadParseIdentity
@@ -6592,7 +6606,10 @@
           (cfg
             compile-profile
             (check_core.compiler-check-profile-finish "load"))
-          (Err (cdiag.compiler-diagnostic-list-box-single diag))])]
+          (Err
+            (CompilerSemanticCheckFailure
+              (cdiag.compiler-diagnostic-list-box-single diag)
+              false))])]
     (check_core.compiler-check-source-project-finish! scope)
     result))
 

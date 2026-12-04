@@ -806,6 +806,40 @@
     (tr.close t)
     (close-peer p)))
 
+; Message 60 is PK_OK only while the userauth layer expects it: otherwise
+; it is answered with UNIMPLEMENTED and never queued.
+(define (pk-ok-hex) : String
+  "3c0000000b7373682d65643235353139000000330000000b7373682d65643235353139000000200101010101010101010101010101010101010101010101010101010101010101")
+
+(define (check-pk-ok-context) : unit
+  (reset! 4096 4096)
+  (let
+    [p (new-peer)]
+    [t (establish 64 (tr.key-policy 1024 4))]
+    (peer-send! (&mut p) (pk-ok-hex))
+    (release!)
+    (set! t (expect t 0 0 "reply written"))
+    (expect-sealed!
+      (&mut p)
+      "0300000000"
+      "PK_OK outside a probe is UNIMPLEMENTED")
+    (test.assert-i64-eq
+      (tuple-ref (tr.inbound-queued (& t)) 0)
+      0
+      "rejected PK_OK is not queued")
+    (tr.expect-pk-ok! (&mut t) true)
+    (peer-send! (&mut p) (pk-ok-hex))
+    (release!)
+    (set! t (expect t 0 6 "PK_OK queued"))
+    (expect-packet! (&mut t) 1 (pk-ok-hex) "PK_OK delivered at sequence 1")
+    (test.assert-i64-eq sink-pos sink-len "no reply to an expected PK_OK")
+    (test.assert-i64-eq
+      (tr.configured-limits (& t)).read-chunk
+      64
+      "configured limits readable")
+    (tr.close t)
+    (close-peer p)))
+
 ; Peer DISCONNECT, an unknown message, and cancellation.
 (define (check-control) : unit
   (reset! 4096 4096)
@@ -1046,6 +1080,7 @@
   (check-soft-rekey)
   (check-hard-limit)
   (check-first-unknown)
+  (check-pk-ok-context)
   (check-control)
   (check-session-mismatch)
   (check-streaming)

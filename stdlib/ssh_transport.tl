@@ -364,7 +364,8 @@
   (noted bool (:opaque))
   (failure Failure (:opaque))
   (failed bool (:opaque))
-  (released bool (:opaque)))
+  (released bool (:opaque))
+  (probe bool (:opaque)))
 
 ;: Construction result. A rejected configuration closes the stream.
 (defenum Start
@@ -459,6 +460,7 @@
         0
         false
         (ProtocolViolation)
+        false
         false
         false))))
 
@@ -566,6 +568,10 @@
 ;: The unread input suffix and whether a partial frame is buffered.
 (define (unread [t : (& Transport)]) : (Tuple i64 bool)
   (tuple (- t.in-end t.in-pos) (wire.packet-reader-mid-packet? (& t.reader))))
+
+;: The limits the transport was started with.
+(define (configured-limits [t : (& Transport)]) : (& Limits)
+  (& t.limits))
 
 ;: Queue an engine-generated payload ahead of application data, failing on overflow.
 (define (push-control! [t : (&mut Transport)] [payload : (& bytes)]) : unit
@@ -1029,7 +1035,7 @@
       (and (= number (cast 20 : u8)) t.established (not t.kex-active))
       (unless (begin-rekey! t) (fail! t (ProtocolViolation)) (return unit)))
     (let
-      [ctx (policy.context (& t.policy) false)]
+      [ctx (policy.context (& t.policy) t.probe)]
       [result
         (codec.decode (buf.as-bytes (& t.work)) (& ctx) (& t.limits.wire))]
       [code : i64
@@ -1341,6 +1347,11 @@
       (not (ring-push! (&mut t.app) (cast 0 : u32) payload)))
       (Backpressure)
       (Queued))))
+
+;: Decode method-specific message 60 as PK_OK while the userauth layer has a
+;: public-key probe outstanding. Otherwise 60 is answered with UNIMPLEMENTED.
+(define (expect-pk-ok! [t : (&mut Transport)] [on : bool]) : unit
+  (set! t.probe on))
 
 ;: Copy the oldest authenticated packet into out and wipe its queued bytes.
 ;: out allocates only while its capacity is below the packet length.

@@ -248,6 +248,7 @@ ssh_session.tl
 ssh_transport.tl
 ssh_transport_policy.tl
 ssh_userauth.tl
+ssh_userauth_client.tl
 ssh_wire_core.tl
 json.tl
 local_ipc.tl
@@ -389,6 +390,8 @@ stdlib/tests/ssh_credentials_api.tl|42|-|-|-
 stdlib/tests/ssh_transport_policy_api.tl|42|-|-|-
 stdlib/tests/ssh_transport_api.tl|42|-|-|-
 stdlib/tests/ssh_kex_exchange_api.tl|42|-|-|-
+stdlib/tests/ssh_credentials_api.tl|42|-|-|-
+stdlib/tests/ssh_userauth_client_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
 stdlib/tests/ssh_session_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-

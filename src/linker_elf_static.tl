@@ -9,6 +9,7 @@
 (import native_link_manifest_builder as builder)
 (import native_link_manifest_core as manifest)
 (import native_link_manifest_records as records)
+(import stdlib.arena)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
 (import stdlib.fs)
@@ -139,15 +140,16 @@
       (> (fs.file-size-status object) input.max-input)
       (return
         (Err (graph.capacity! g "static ELF input exceeds reader capacity"))))
-    (match (io.try-read-file object)
-      [(ErrIoBytes e) (return (Err (io.error-message e)))]
-      [(OkIoBytes contents)
-        (try
-          (input.add-object!
-            g
-            (&mut groups)
-            (& (byte_buf.to-array contents))
-            strip-debug))])
+    ;; Input bytes live in a scratch arena; the graph keeps copies only.
+    (with
+      ([scratch (arena.make) arena.destroy-safe!])
+      (match (in-arena scratch (io.try-read-file object))
+        [(ErrIoBytes _) (return (Err (input.read-failure object)))]
+        [(OkIoBytes contents)
+          (let
+            [_ (in-arena scratch (input.whole-file! (&mut contents)))]
+            (try
+              (input.add-object! g (&mut groups) (& contents.slots) strip-debug)))]))
     (when
       (and require-dwarf? (not (input.has-dwarf-cu? g)))
       (return (Err "DwarfDebug requires a compiler DWARF compilation unit")))
@@ -159,15 +161,19 @@
           (graph.capacity!
             g
             (ar.diagnostic archive -1 -1 0 "archive exceeds input limit")))))
-    (match (io.try-read-file archive)
-      [(ErrIoBytes e) (Err (io.error-message e))]
-      [(OkIoBytes contents)
-        (input.extract!
-          g
-          (&mut groups)
-          archive
-          (& (byte_buf.to-string contents))
-          strip-debug)])))
+    (with
+      ([scratch (arena.make) arena.destroy-safe!])
+      (match (in-arena scratch (io.try-read-file archive))
+        [(ErrIoBytes _) (Err (input.read-failure archive))]
+        [(OkIoBytes contents)
+          (let
+            ;; `text` aliases `contents`; both die with `scratch`.
+            [text
+              (in-arena
+                scratch
+                (unsafe
+                  (input.file-text (& contents))))]
+            (input.extract! g (&mut groups) archive (& text) strip-debug))]))))
 
 (define (closed-profile [dwarf? : bool]) : native.NativeToolchainProfile
   (if dwarf?

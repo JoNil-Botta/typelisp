@@ -29,6 +29,7 @@
     [(core.OwnershipOperation.MayUseLoan _ _) false]
     [(core.OwnershipOperation.AccessThrough _ _ _) false]
     [(core.OwnershipOperation.EndLoan _) false]
+    [(core.OwnershipOperation.KillLoans _) false]
     [(core.OwnershipOperation.Unsupported _) false]))
 
 (define (owner-valid?

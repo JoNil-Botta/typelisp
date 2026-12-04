@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/package_cache_transaction.tl	stage2-cli-build-run-and-chooser-smoke,stage2-native-integration-corpus,package-native-tlci-dependency-macros	@compiler	Owned package checkout staging, repair, and winner admission feed Git-backed builds and the standalone cache fixture.

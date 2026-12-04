@@ -237,9 +237,9 @@ ssh_auth_policy.tl
 ssh_channel_bodies.tl
 ssh_client_transport.tl
 ssh_codec.tl
+ssh_credentials.tl
 ssh_exec.tl
 ssh_extensions.tl
-ssh_credentials.tl
 ssh_kex.tl
 ssh_kex_exchange.tl
 ssh_key_blob.tl
@@ -249,8 +249,8 @@ ssh_proposal.tl
 ssh_session.tl
 ssh_transport.tl
 ssh_transport_policy.tl
-ssh_userauth.tl
 ssh_userauth_client.tl
+ssh_userauth.tl
 ssh_wire_core.tl
 json.tl
 local_ipc.tl

@@ -8,6 +8,7 @@
 (import (vector.vector String) as roots)
 (import compiler_check_core as check)
 (import compiler_semantic_lint_facts as facts)
+(import compiler_intern as ci)
 (import compiler_typecheck_core as tc)
 (import compiler_typecheck_api as tc_api)
 (import compiler_load as load)
@@ -266,7 +267,7 @@
         (and (>= fact.function 0) (not fact.early-exit-allowed))
         (+= semantic-facts-test-forbidden 1))
       (match fact.try-fact
-        [(facts.CompilerSemanticTryFact.Compatible)
+        [(facts.CompilerSemanticTryFact.Compatible _ _)
           (+= semantic-facts-test-compatible-try 1)]
         [_ unit])
       (match fact.provenance
@@ -376,6 +377,7 @@
             (arena.from-raw-handle (arena.raw-handle owner)))
           false
           false
+          (__tl_make-array i64 0)
           0
           consumer))]
     (arena.destroy-safe! owner)
@@ -538,6 +540,7 @@
             (arena.from-raw-handle (arena.raw-handle owner)))
           false
           false
+          (__tl_make-array i64 0)
           0
           semantic-facts-test-consumer))]
     [file-count : i64 semantic-facts-test-expression-count]
@@ -559,6 +562,7 @@
             (arena.from-raw-handle (arena.raw-handle package-owner)))
           false
           false
+          (__tl_make-array i64 0)
           0
           semantic-facts-test-consumer))]
     (arena.destroy-safe! package-owner)
@@ -618,6 +622,95 @@
   (test.assert-true
     (> semantic-facts-test-forbidden 0)
     "foreach cannot return or propagate"))
+
+;; Compatible try facts whose operand is a Result carrier with `Ok`/`Err`
+;; variants and whose enclosing carrier rebuilds `Err`.
+(define semantic-facts-test-result-carriers : i64
+  0)
+
+(define (semantic-facts-test-carrier-consumer
+  [_context : i64]
+  [snapshot : (& snapshot facts.CompilerSemanticFacts)]) : unit
+  (for [index
+    (iterator.range 0 (facts.compiler-semantic-facts-expression-count snapshot))]
+    (match (facts.compiler-semantic-facts-expression-at snapshot index)
+      [(facts.CompilerSemanticFactLookup.Found fact)
+        (match (& fact.try-fact)
+          [(facts.CompilerSemanticTryFact.Compatible operand enclosing)
+            (when
+              (and
+                (match (& operand.kind)
+                  [(Result) true]
+                  [(Option) false])
+                (string.eq (ci.intern-str operand.success-variant) "Ok")
+                (string.eq (ci.intern-str operand.residual-variant) "Err")
+                (string.eq (ci.intern-str enclosing.residual-variant) "Err"))
+              (+= semantic-facts-test-result-carriers 1))]
+          [_ unit])]
+      [(facts.CompilerSemanticFactLookup.Missing) unit])))
+
+(define (semantic-facts-test-propagation-source
+  [source : String]
+  [propagation-facts : bool]) : bool
+  (set! semantic-facts-test-result-carriers 0)
+  (let
+    [owner : arena.Arena (arena.make)]
+    [_next-job : unit (check.compiler-check-reset-interns!)]
+    [result : check.ResultCompilerCheck
+      (facts.compiler-check-semantic-request
+        (facts.CompilerSemanticCheckRequest
+          (check.CompilerSemanticCheckInput.Source
+            "semantic_facts_propagation_test.tl"
+            source)
+          (roots.new)
+          (check.compiler-check-language-cfgs)
+          (tc.tc-serial-job-state)
+          ;; The request borrows the facts arena destroyed after it.
+          (unsafe
+            (arena.from-raw-handle (arena.raw-handle owner)))
+          false
+          ;; The lint's mode: must-use-only plus the candidate ranges. The
+          ;; default request records everything but never queries a match.
+          propagation-facts
+          (if propagation-facts
+            ;; One packed range covering the whole source.
+            (let
+              [ranges : (__tl_dyn-array i64) (__tl_make-array i64 2)]
+              (set! (array-ref ranges 1) (* 1048576 1048576))
+              ranges)
+            (__tl_make-array i64 0))
+          0
+          semantic-facts-test-carrier-consumer))]
+    (arena.destroy-safe! owner)
+    (tc.compiler-typecheck-reset-file-state!)
+    (match result
+      [(check.ResultCompilerCheck.Ok _ _) true]
+      [(check.ResultCompilerCheck.Err _ _) false])))
+
+(test
+  semantic-facts-match-scrutinee-try-query-is-opt-in
+  (let
+    [source : String
+      "(defenum Inner (Ok i64) (Err i64))
+(defenum Outer (Ok bool) (Err i64))
+(define (inner [n : i64]) : Inner (Ok n))
+(define (outer [n : i64]) : Outer
+  (match (inner n)
+    [(Ok v) (Ok (> v 0))]
+    [(Err e) (Err e)]))"]
+    (test.assert-true
+      (semantic-facts-test-propagation-source (string.copy (& source)) false)
+      "default check")
+    (test.assert-i64-eq
+      semantic-facts-test-result-carriers
+      0
+      "a match scrutinee is not queried by default")
+    (test.assert-true
+      (semantic-facts-test-propagation-source source true)
+      "propagation check")
+    (test.assert-true
+      (> semantic-facts-test-result-carriers 0)
+      "the match scrutinee records its Result carrier against the enclosing return")))
 
 (test
   semantic-facts-exact-macro-argument-and-synthetic-expansion
@@ -769,6 +862,7 @@
                     (arena.from-raw-handle (arena.raw-handle owner)))
                   generated
                   false
+                  (__tl_make-array i64 0)
                   (arena.raw-handle home)
                   semantic-facts-test-consumer-in-owner)))
               [(check.ResultCompilerCheck.Ok _ _) true]
@@ -1014,7 +1108,11 @@
       [inner : tc.TcJobState (tc.tc-job-state-new)]
       [observer : tc.TcSemanticObserver
         (facts.compiler-semantic-fact-recorder-observer
-          (facts.compiler-semantic-fact-recorder-new "nested.tl" false false))]
+          (facts.compiler-semantic-fact-recorder-new
+            "nested.tl"
+            false
+            false
+            (& (__tl_make-array i64 0))))]
       (tc.tc-job-state-set-semantic-observer! outer observer)
       (tc.tc-job-state-set-semantic-observer! inner (tc.TcSemanticObserver 0))
       (tc.tc-job-state-set-semantic-observer! outer observer)

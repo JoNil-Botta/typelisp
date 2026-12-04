@@ -10,7 +10,7 @@
 (import lsp_frame_core_tests as lsp_tests)
 (import format_tests)
 (import lsp_vector_families as lvf)
-(import (vector.vector LspDeclEntry core) as lsp_decl_vec)
+(import (vector.vector lvf.LspDeclEntry core) as lsp_decl_vec)
 
 ;; --------------------------------------------------------------------------
 ;; lsp-find-form-at-offset / lsp-find-form-end-at-offset
@@ -115,9 +115,9 @@
     [baz-idx : i64 (lsp.lsp-decl-list-find-name decls "baz")]
     (if (and (= foo-idx 0) (= baz-idx 2))
       (let
-        [foo-entry : LspDeclEntry
+        [foo-entry : lvf.LspDeclEntry
           (lvf.lsp-decl-vec-get (& decls) foo-idx (lsp.lsp-decl-entry-fallback))]
-        [baz-entry : LspDeclEntry
+        [baz-entry : lvf.LspDeclEntry
           (lvf.lsp-decl-vec-get (& decls) baz-idx (lsp.lsp-decl-entry-fallback))]
         [moved : String
           (format_tests.format-rules-render-source-width

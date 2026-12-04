@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/package_cache_fetch_smoke.tl	stage2-cli-build-run-and-chooser-smoke	@compiler	Git-free package fetch cancellation and fault fixture built and run by the native CLI smoke.

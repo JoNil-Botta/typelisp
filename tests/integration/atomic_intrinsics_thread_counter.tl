@@ -39,7 +39,7 @@
       (set! i (+ i 1)))
     0))
 
-(define (atomic-counter-join-code [result : ThreadJoinResult]) : i64
+(define (atomic-counter-join-code [result : thread.ThreadJoinResult]) : i64
   (match result
     [(ThreadJoinOk code) code]
     [(ThreadJoinErr _) -1]))
@@ -50,8 +50,8 @@
 
 (define (atomic-counter-finish
   [counter : (__tl_dyn-array i64)]
-  [a : Thread]
-  [b : Thread]) : i64
+  [a : thread.Thread]
+  [b : thread.Thread]) : i64
   (let
     [a-code : i64
       (atomic-counter-join-code

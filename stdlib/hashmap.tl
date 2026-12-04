@@ -8,9 +8,10 @@
 ;# `hash.string-key`/`hash.key-string-eq?` rules. i64 keys hash to themselves
 ;# and use scalar equality; `slot-index` multiplies the bits under the capacity
 ;# mask and folds a multiply of the bits above it into the home slot, so dense
-;# ids stay collision-free and keys that differ only above the mask still
-;# spread. Every insert, lookup, removal and rehash path finds its home slot
-;# through that one helper. Other cloneable keys use the `(hash.hash K)`
+;# ids stay collision-free and keys that differ only in bits [s, 32 + s)
+;# (s = log2 of the capacity) still spread; keys that differ only in higher
+;# bits share a home slot. Every insert, lookup, removal and rehash path finds
+;# its home slot through that one helper. Other cloneable keys use the `(hash.hash K)`
 ;# and `(eq.eq K)` adapters through shared borrows; a nominal key (or one that
 ;# holds a nominal) needs its owner's `(eq.gen K)`/`(hash.gen K)` hooks or
 ;# hand-written `eq-<kebab-name>`/`hash-<kebab-name>` hooks, and its fields are
@@ -224,8 +225,10 @@
     ;; capacity keep a collision-free permutation, and the bits above the mask
     ;; are multiplied and folded down: a bare odd multiply never carries high
     ;; key bits into low bucket bits, so keys that differ only there
-    ;; (`source * places + target`, #9555) would share one probe chain. String
-    ;; and adapter hashes are already reduced modulo a prime.
+    ;; (`source * places + target`, #9555) would share one probe chain. The
+    ;; fold's top half only sees key bits [s, 32 + s) (s = log2 of the
+    ;; capacity), so keys that differ only in higher bits still collide.
+    ;; String and adapter hashes are already reduced modulo a prime.
     [slot-index-body : comptime.Expr
       (if (string.eq key-kind "i64")
         `(bit-and

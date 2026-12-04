@@ -1,0 +1,12 @@
+usage	predicate
+production	compiler-backtrace
+production	compile-profile
+production	stage0-seed-bootstrap
+production	compiler-build-identity
+production	embedded-stdlib-tlci
+production	compiler-arena-debug
+evidence	test
+evidence	fs-rooted-linux-test-hooks
+evidence	process-linux-test-hooks
+evidence	process-windows-test-hooks
+evidence	rooted-windows-test

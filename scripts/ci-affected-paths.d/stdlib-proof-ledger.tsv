@@ -1,0 +1,9 @@
+path	required	advisory	reason
+tools/stdlib-safety-audit/*	stdlib-proof-ledger	@compiler	Checked wrapper inventory, proof records, evidence and deterministic graph verifier.
+scripts/verify-stdlib-proof-ledger.sh	stdlib-proof-ledger	-	Offline ledger regeneration and optional authority join.
+scripts/lib-stdlib-proof-ledger-tests.sh	stdlib-proof-ledger	-	Synthetic checker and drift fixtures.
+tests/integration/*.tl	stdlib-proof-ledger	@corpus	The proof evidence resolver admits named integration fixture anchors.
+tests/safety/*.tl	stdlib-proof-ledger	@corpus	The proof evidence resolver admits named safety fixture anchors.
+stdlib/*.*	stdlib-proof-ledger	@stdlib	Census production module files and observe changes in the checked import closure.
+src/compiler_*.tl	stdlib-proof-ledger	@compiler	The standalone observer uses the compiler checker, declaration identities, and builtin registry.
+tools/public-language-surface/policy.tsv	stdlib-proof-ledger	@compiler	Check the available canonical boundary policy against observed operation IDs.

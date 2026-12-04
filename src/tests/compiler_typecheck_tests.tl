@@ -6574,7 +6574,9 @@
 (define (main [n : u8]) : i64 (narrow-u8 n))")
     (compiler-typecheck-error-ok?
       "(define (main [n : u8]) : i64 (match n [true 1] [_ 0]))"
-      "typecheck: literal pattern type mismatch")
+      "typecheck: literal pattern type mismatch: scrutinee has type u8, pattern has type bool")
+    (compiler-typecheck-ok?
+      "(define (main [text : (& str)]) : i64 (match text [\"a\" 1] [_ 0]))")
     (compiler-typecheck-ok?
       "(defstruct Color (r u8) (g u8) (b u8) (a u8))
 (defenum Tone (Tone u8) (Silent))
@@ -6948,7 +6950,7 @@
 (defenum Sexpr (SAtom SexprAtom) (SCons SexprAtom SexprAtom))
 (define (main [s : Sexpr]) : i64
   (match s [(SCons (SInt true) rest) 1] [_ 0]))"
-      "typecheck: literal pattern type mismatch")
+      "typecheck: literal pattern type mismatch: scrutinee has type i64, pattern has type bool")
     (compiler-typecheck-error-ok?
       "(defenum Sexpr (SInt i64) (SSym String) (SNil) (SCons i64 i64))
 (define (main [s : Sexpr]) : i64
@@ -6985,7 +6987,7 @@
       "typecheck: non-exhaustive match")
     (compiler-typecheck-error-ok?
       "(define (main [n : i64]) : i64 (match n [true 1] [_ 0]))"
-      "typecheck: literal pattern type mismatch")
+      "typecheck: literal pattern type mismatch: scrutinee has type i64, pattern has type bool")
     (compiler-typecheck-error-ok?
       "(define (main [n : i64]) : i64 (match n [0 1] [_ true]))"
       "typecheck: match arm result type mismatch: expected i64, found bool")
@@ -8300,6 +8302,32 @@
 (define (main) : i64 (bytes Missing))"
       "typecheck: unknown type Missing; TypeLisp has no source-level type parameters; use comptime-generated concrete declarations instead")))
 
+;; Typecheck `src` with every top-level `defmacro` rebuilt by its AST
+;; constructor, as a generator or an API client builds one without the parser
+;; (#9639). The rebuilt declaration carries no parser metadata, like a macro
+;; hydrated from a surface image (#9640).
+(define (compiler-typecheck-ast-built-macros-ok? [src : String]) : bool
+  (match (parser.parse-ast-source (& src))
+    [(Ok (Program decls-box))
+      (let
+        [decls : ast.AstDeclList (deref decls-box)]
+        [rebuilt : ast.AstDeclList (ast.ast-decl-list-new)]
+        (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
+          (ast.ast-decl-list-push
+            (&mut rebuilt)
+            (match (ast.ast-decl-list-get
+              (& decls)
+              index
+              (ast.ast-decl-fallback))
+              [(DefMacro _ name params ret body)
+                (ast.ast-decl-def-macro-id name params ret body)]
+              [_
+                (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))])))
+        (match (tc_api.typecheck-compiler-program (ast.ast-program rebuilt))
+          [(Ok _) true]
+          [(Err _) false]))]
+    [(Err _) false]))
+
 ;; Any compile-time type value in a transformer body takes a layout query
 ;; directly, with the wrapped form giving the same answer (#9634, D-C127): a
 ;; `(type T)` literal and a type returned by reflection, from a literal or from
@@ -8356,6 +8384,29 @@
 (define (b) : (Array i64 8) (make-array i64 (module-offset)))
 (define (c) : (Array i64 8) (make-array i64 (alias-align)))
 (define (d) : (Array i64 1) (make-array i64 (other-size)))
+(define (main) : i64 0)")
+    ;; A `defmacro` built without the parser resolves its imported literals
+    ;; in its defining module too; `g` names a different `Point` at the use.
+    (compiler-typecheck-ast-built-macros-ok?
+      "(module wide)
+(defstruct Point (x i64) (y i64))
+(module narrow)
+(defstruct Point (x i8))
+(module macros)
+(import wide as g)
+(import narrow)
+(defmacro (wide-size) : i64 (expr-int (comptime (size-of (type g.Point)))))
+(defmacro (narrow-size) : i64 (expr-int (size-of (type narrow.Point))))
+(defmacro (two-form-align) : i64
+  (size-of (type i64))
+  (expr-int (align-of (type g.Point))))
+(module app)
+(import narrow as g)
+(import macros as m)
+(define (a) : (Array i64 16) (make-array i64 (m.wide-size)))
+(define (b) : (Array i64 1) (make-array i64 (m.narrow-size)))
+(define (c) : (Array i64 8) (make-array i64 (m.two-form-align)))
+(define (d) : (Array i64 1) (make-array i64 (comptime (size-of (type g.Point)))))
 (define (main) : i64 0)")
     ;; Leaving a querying transformer restores the runtime rejection: an
     ;; `Expr` parameter and a literal are runtime values again.

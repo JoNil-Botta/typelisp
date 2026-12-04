@@ -168,6 +168,7 @@
   (base-id String)
   (inflated i64)
   (inflate-work i64)
+  (member-setup i64)
   (member zlib.Decoder)
   (body builder.ByteBufBuilder)
   (output bytes.ByteBuf)
@@ -200,7 +201,7 @@
     16777216
     134217728
     134217728
-    268435456
+    1073741824
     (deflate.DeflateLimits 33554432 33554432 32768 268435456 2048 1024)
     (delta.GitDeltaLimits
       33554432
@@ -243,6 +244,7 @@
         0
         -1
         ""
+        0
         0
         0
         (array-ref (make-array zlib.Decoder 1) 0)
@@ -325,10 +327,14 @@
       (fail! reader (ObjectLimit))
       (return unit))
     (when (< max-member-input 8) (fail! reader (PackLimit)) (return unit))
+    ;; The codec charges 721 workspace cells plus the history capacity when a
+    ;; decoder starts or resets. That setup is bounded per entry by
+    ;; max-entries, so the aggregate budget covers only data-dependent work.
     (let
+      [setup (+ 721 policy.window-bytes)]
       [work
-        (if (< work-left policy.max-work)
-          work-left
+        (if (< work-left (- policy.max-work setup))
+          (+ setup work-left)
           policy.max-work)]
       [limits : deflate.DeflateLimits
         (deflate.DeflateLimits
@@ -352,6 +358,7 @@
           (& (zlib.ForbidDictionary)))
           [(ZlibResetOk) unit]
           [(ZlibResetErr error) (return (fail! reader (Inflater error)))]))
+      (set! reader.member-setup (zlib.work-total (& reader.member)))
       ;; Geometric growth only for bytes emitted, with capacity reused
       ;; across members. Completion copies each live body once.
       (set! reader.body.len 0)
@@ -465,7 +472,19 @@
     (set! (array-ref reader.entries reader.count) entry)
     (+= reader.count 1)
     (+= reader.inflated reader.size)
-    (+= reader.inflate-work (zlib.work-total (& reader.member)))
+    (let
+      [work (- (zlib.work-total (& reader.member)) reader.member-setup)]
+      (when
+        (> work (- reader.limits.max-inflate-work reader.inflate-work))
+        (fail!
+          reader
+          (Inflater
+            (zlib.ZlibError
+              (WorkLimit)
+              (zlib.input-total (& reader.member))
+              (zlib.output-total (& reader.member)))))
+        (return unit))
+      (+= reader.inflate-work work))
     (set!
       reader.phase
       (if (= reader.count (array-length reader.entries))

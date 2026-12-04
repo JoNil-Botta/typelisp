@@ -44993,6 +44993,240 @@ exit:
     42
     "invariant-offset Gep splitting hoists one derived base per (base, type), gates on all-uses and register pressure, synthesizes a missing preheader, and is idempotent"))
 
+;; --- invariant-offset Gep splitting: constant-offset neighbours --------------
+;; `a[start + i - 1]`, `a[start + i]`, `a[start + i + 1]` in one counted loop:
+;; the neighbour indices are constant offsets `X = A -/+ 1` of the split Add
+;; `A = start + i`. The variant selector:
+;;   0  every use of both neighbours is a Gep on the same base: all three
+;;      accesses adopt one derived base, and each neighbour's Gep indexes a
+;;      fresh `i -/+ 1` emitted next to it (the neighbour itself is unchanged
+;;      and left for DCE)
+;;   1  the `+ 1` neighbour is also STORED (a non-Gep use): rewriting it would
+;;      change the stored value, so it stays; the Add then keeps a non-address
+;;      use and the base's other accesses stay too
+;;   2  the `+ 1` neighbour also indexes a base the loop defines, which no plan
+;;      can claim: that neighbour and both of its Geps stay as they are, while
+;;      the `- 1` neighbour and the plain access still split
+;;   3  the `+ 1` neighbour feeds a DEAD Gep and a live store: the census
+;;      discounts the dead use, so a dead Gep can stand in for the store and
+;;      the neighbour is admitted; its Gep moves, but the store must still
+;;      write `start + i + 1`
+(define (opt-gep-offset-nb-test-blocks [variant : i64]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:\njump loop\n"
+      "loop:\n%10 = phi [0, entry], [%15, body] : i64\n%11 = lt %10, %2 : bool\nbranch %11, body, exit\n"
+      "body:\n%12 = add %3, %10 : i64\n%13 = gep %0, %12 : i64\n%14 = load %13 : i64\n"
+      "%16 = sub %12, 1 : i64\n%17 = gep %0, %16 : i64\n%18 = load %17 : i64\n"
+      "%19 = add %12, 1 : i64\n"
+      (cond
+        [(= variant 2)
+          "%20 = gep %1, %19 : i64\n%21 = load %20 : i64\n%22 = mul %1, %10 : i64\n%23 = gep %22, %19 : i64\n%24 = load %23 : i64\n"]
+        [(= variant 3) "%20 = gep %0, %19 : i64\n"]
+        [else "%20 = gep %0, %19 : i64\n%21 = load %20 : i64\n"])
+      (if (or (= variant 1) (= variant 3))
+        "store_ptr %13, %19 : i64\n"
+        "")
+      "%15 = add %10, 1 : i64\njump loop\n"
+      "exit:\nreturn 0")))
+
+(define (opt-gep-offset-nb-test-run [variant : i64]) : ir.CompilerIrFunction
+  (opt-gep-offset-function
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (Function
+      (opt-test-symbol "gep_offset_neighbour")
+      (opt-gep-offset-test-params)
+      (I64)
+      25
+      (opt-gep-offset-nb-test-blocks variant)
+      Ordinary
+      false)))
+
+;; The body holds an instruction equal to `expected`.
+(define (opt-gep-offset-nb-test-has?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [expected : String]) : bool
+  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "body"))
+    [(No) false]
+    [(Some block)
+      (match block
+        [(Block _ instrs)
+          (let
+            [want : ir.CompilerIrInstr (irt.instr expected)]
+            (for [index
+              (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+              (when
+                (opt.opt-instr-eq
+                  (ast.ast-node-pool-reader-type-segment-bases)
+                  (ir.compiler-ir-instr-seq-borrow instrs index)
+                  (& want))
+                (return true)))
+            false)])]))
+
+;; The body instruction defining `dst` equals `expected`.
+(define (opt-gep-offset-nb-test-def-is?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [dst : i64]
+  [expected : String]) : bool
+  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "body"))
+    [(No) false]
+    [(Some block)
+      (match block
+        [(Block _ instrs)
+          (let
+            [want : ir.CompilerIrInstr (irt.instr expected)]
+            (for [index
+              (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+              (let
+                [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+                (match (opt.opt-instr-def-var instr)
+                  [(Some d)
+                    (when
+                      (= d dst)
+                      (return
+                        (opt.opt-instr-eq
+                          (ast.ast-node-pool-reader-type-segment-bases)
+                          instr
+                          (& want))))]
+                  [(None) unit])))
+            false)])]))
+
+(define (opt-gep-offset-nb-test-unchanged? [variant : i64]) : bool
+  (let
+    [func (opt-gep-offset-nb-test-run variant)]
+    [a (opt.opt-function-blocks func)]
+    [b (opt-gep-offset-nb-test-blocks variant)]
+    (opt.opt-block-list-eq (ast.ast-node-pool-reader-type-segment-bases) a b)))
+
+(define (compiler-optimize-gep-offset-neighbour-self-test) : i64
+  (let
+    [split : ir.CompilerIrFunction (opt-gep-offset-nb-test-run 0)]
+    [split-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks split)]
+    [kept : ir.CompilerIrFunction (opt-gep-offset-nb-test-run 2)]
+    [kept-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks kept)]
+    [stored : ir.CompilerIrFunction (opt-gep-offset-nb-test-run 3)]
+    [stored-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks stored)]
+    (cond
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& split))))) 1]
+      ;; one derived base for the one (base, addend) family
+      [(not
+          (=
+            (opt-gep-offset-test-geps-in
+              split-blocks
+              (ir.compiler-ir-label "entry"))
+            1))
+        2]
+      ;; the derived base %25 and the two fresh offsets %26 / %27
+      [(not (= (opt.opt-function-frame split) 28)) 3]
+      ;; the neighbours keep their definitions; fresh offsets of the counter
+      ;; follow them, and all three Geps use the derived base
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            26
+            "%26 = sub %10, 1 : i64"))
+        4]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            27
+            "%27 = add %10, 1 : i64"))
+        5]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            13
+            "%13 = gep %25, %10 : i64"))
+        6]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            17
+            "%17 = gep %25, %26 : i64"))
+        7]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            20
+            "%20 = gep %25, %27 : i64"))
+        8]
+      ;; a stored neighbour is not an address: nothing moves
+      [(not (opt-gep-offset-nb-test-unchanged? 1)) 9]
+      ;; a neighbour with a Gep no plan can claim keeps its definition and
+      ;; both Geps; its sibling still splits
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& kept))))) 10]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& kept-blocks)
+            19
+            "%19 = add %12, 1 : i64"))
+        11]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& kept-blocks)
+            20
+            "%20 = gep %1, %19 : i64"))
+        12]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& kept-blocks)
+            23
+            "%23 = gep %22, %19 : i64"))
+        13]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& kept-blocks)
+            26
+            "%26 = sub %10, 1 : i64"))
+        14]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& kept-blocks)
+            17
+            "%17 = gep %25, %26 : i64"))
+        15]
+      ;; the neighbours themselves are untouched
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            16
+            "%16 = sub %12, 1 : i64"))
+        16]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& split-blocks)
+            19
+            "%19 = add %12, 1 : i64"))
+        17]
+      ;; a dead Gep standing in for a live store: the Gep moves, the store
+      ;; still writes the unchanged `start + i + 1`
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& stored))))) 18]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& stored-blocks)
+            19
+            "%19 = add %12, 1 : i64"))
+        19]
+      [(not
+          (opt-gep-offset-nb-test-has?
+            (& stored-blocks)
+            "store_ptr %13, %19 : i64"))
+        20]
+      [(not
+          (opt-gep-offset-nb-test-def-is?
+            (& stored-blocks)
+            20
+            "%20 = gep %25, %27 : i64"))
+        21]
+      [else 42])))
+
+(test
+  gep-offset-constant-offset-neighbours
+  (test.assert-i64-eq
+    (compiler-optimize-gep-offset-neighbour-self-test)
+    42
+    "constant-offset neighbours of a split Add join its derived base only when every use is a Gep this plan claims"))
+
 ;; --- invariant-offset Gep splitting: the nested / unrolled shapes ------------
 ;; `liveness_storage/recompute!`'s inner scan, which is how every 2-D walk in
 ;; the corpus indexes: an OUTER loop derives the row base in its landing block
@@ -46602,6 +46836,216 @@ exit:
     (compiler-optimize-flag-exit-general-self-test)
     42
     "a gate whose exit arm carries phis and a second predecessor converts, the redirected edge carries the value the skipped run would have delivered, a Branch clear edge moves only its own arm, a spacer holding only dead pure code still collapses, and a value the run cannot name still refuses"))
+
+;; --- a done flag behind the counter test: dead `and` answers on both exits ---
+;; `while (and (< p n) (not done))` lowers with the counter test in the header
+;; and the flag gate below it; the `and`'s answer is still materialised as a
+;; dead `mov false` on BOTH exit arms (`gexit`, `cexit`) when flag_exit runs, a
+;; round before DCE. `stop` clears the flag. The redirect makes `stop` leave
+;; straight for the exit, and `cexit`, the counter's alternate exit, still
+;; lands on the same merge `out` with nothing to reconcile.
+;;   0  converts.
+;;   1  `out` reads the flag. The read gets a phi: `false` on the counter's
+;;      exit, `true` on the redirected edge.
+;;   2  the latch loads: the skipped run is not pure, so the loop is refused.
+;;   3  `out` has a phi whose gate and counter arrivals differ: a cleared run
+;;      may leave through either, so no single value names it. Refused.
+;;   4  the clear sits in the latch itself (via a copy, so the latch is the
+;;      clearing predecessor): redirecting the back edge would dissolve the
+;;      loop under the loop analyses, so P = latch is refused outright.
+;; Every fixture and every result passes the IR verifier.
+(define (opt-flag-exit-and-out-text [variant : i64]) : String
+  (cond
+    [(= variant 1)
+      "out:
+         %13 = cast %4 : bool to i64
+         return %13"]
+    [(= variant 3)
+      "out:
+         %16 = phi [1, gexit], [2, cexit] : i64
+         return %16"]
+    [else "out:
+         return %3"]))
+
+(define (opt-flag-exit-and-blocks [variant : i64]) : ir.CompilerIrBlockList
+  (cond
+    [(= variant 2)
+      (irt.blocks
+        "entry:
+           jump head
+         head:
+           %3 = phi [%0, entry], [%9, latch] : i64
+           %4 = phi [false, entry], [%10, latch] : bool
+           %5 = lt %3, %1 : i64
+           branch %5, gate, cexit
+         gate:
+           %6 = not %4 : bool
+           branch %6, body, gexit
+         gexit:
+           %7 = mov false : bool
+           jump out
+         cexit:
+           %8 = mov false : bool
+           jump out
+         body:
+           %11 = eq %3, 32 : i64
+           branch %11, adv, stop
+         adv:
+           %12 = add %3, 1 : i64
+           jump latch
+         stop:
+           jump latch
+         latch:
+           %9 = phi [%12, adv], [%3, stop] : i64
+           %10 = phi [%4, adv], [true, stop] : bool
+           %14 = load %2 : i64
+           jump head
+         out:
+           return %3")]
+    [(= variant 4)
+      (irt.blocks
+        "entry:
+           jump head
+         head:
+           %3 = phi [%0, entry], [%9, latch] : i64
+           %4 = phi [false, entry], [%10, latch] : bool
+           %5 = lt %3, %1 : i64
+           branch %5, gate, cexit
+         gate:
+           %6 = not %4 : bool
+           branch %6, body, gexit
+         gexit:
+           %7 = mov false : bool
+           jump out
+         cexit:
+           %8 = mov false : bool
+           jump out
+         body:
+           %11 = eq %3, 32 : i64
+           branch %11, adv, latch
+         adv:
+           %12 = add %3, 1 : i64
+           jump latch
+         latch:
+           %9 = phi [%12, adv], [%3, body] : i64
+           %15 = mov true : bool
+           %10 = mov %15 : bool
+           jump head
+         out:
+           return %3")]
+    [else
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:
+             jump head
+           head:
+             %3 = phi [%0, entry], [%9, latch] : i64
+             %4 = phi [false, entry], [%10, latch] : bool
+             %5 = lt %3, %1 : i64
+             branch %5, gate, cexit
+           gate:
+             %6 = not %4 : bool
+             branch %6, body, gexit
+           gexit:
+             %7 = mov false : bool
+             jump out
+           cexit:
+             %8 = mov false : bool
+             jump out
+           body:
+             %11 = eq %3, 32 : i64
+             branch %11, adv, stop
+           adv:
+             %12 = add %3, 1 : i64
+             jump latch
+           stop:
+             jump latch
+           latch:
+             %9 = phi [%12, adv], [%3, stop] : i64
+             %10 = phi [%4, adv], [true, stop] : bool
+             jump head
+           "
+          (opt-flag-exit-and-out-text variant)))]))
+
+(define (opt-flag-exit-and-function [variant : i64]) : ir.CompilerIrFunction
+  (Function
+    (opt-test-symbol "flag_exit_and")
+    (irt.params "p=%0:i64, n=%1:i64, src=%2:u64")
+    (I64)
+    17
+    (opt-flag-exit-and-blocks variant)
+    Ordinary
+    false))
+
+(define (opt-flag-exit-and-run [variant : i64]) : ir.CompilerIrFunction
+  (opt.opt-flag-exit-function (& (opt-flag-exit-and-function variant))))
+
+(define (opt-flag-exit-and-verified? [func : (& ir.CompilerIrFunction)]) : bool
+  (opt.opt-verify-ok? (& (opt.opt-verify-function func))))
+
+;; The fixture verifies, the pass returns it unchanged, and the result verifies.
+(define (opt-flag-exit-and-rejects? [variant : i64]) : bool
+  (let
+    [input : ir.CompilerIrFunction (opt-flag-exit-and-function variant)]
+    [output : ir.CompilerIrFunction (opt-flag-exit-and-run variant)]
+    [a : ir.CompilerIrBlockList (opt.opt-function-blocks output)]
+    [b : ir.CompilerIrBlockList (opt-flag-exit-and-blocks variant)]
+    (and
+      (opt-flag-exit-and-verified? (& input))
+      (opt-flag-exit-and-verified? (& output))
+      (opt.opt-block-list-eq (ast.ast-node-pool-reader-type-segment-bases) a b))))
+
+;; Variant 1: `out`'s cast reads a phi of `out` that carries `true` from `stop`
+;; (the redirected run cleared the flag) and the flag itself from `cexit`.
+(define (opt-flag-exit-and-read-ok?
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label "out"))
+    [(No) false]
+    [(Some block)
+      (match block
+        [(Block _ instrs)
+          (for [pos (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+            (match (ir.compiler-ir-instr-seq-ref instrs pos)
+              [(Cast 13 (Var read) _ _)
+                (return
+                  (and
+                    (= (opt-flag-exit-test-phi-bool blocks "out" read "stop") 1)
+                    (= (opt-flag-exit-test-phi-var blocks "out" read "cexit") 4)))]
+              [_ unit]))
+          false])]))
+
+(define (compiler-optimize-flag-exit-and-self-test) : i64
+  (let
+    [converted : ir.CompilerIrFunction (opt-flag-exit-and-run 0)]
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks converted)]
+    [read : ir.CompilerIrFunction (opt-flag-exit-and-run 1)]
+    [read-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks read)]
+    (cond
+      [(not (opt-flag-exit-and-verified? (& (opt-flag-exit-and-function 0)))) 1]
+      [(not (opt-flag-exit-and-verified? (& converted))) 2]
+      ;; the clear site leaves directly, the gate no longer tests the flag
+      [(not (opt-flag-exit-test-jumps-to? blocks "stop" "out")) 3]
+      [(not (opt-flag-exit-test-jumps-to? blocks "gate" "body")) 4]
+      ;; the clear edge is gone from the latch phis, and the flag is pinned
+      [(not (= (opt-flag-exit-test-phi-input-count blocks "latch" 9) 1)) 5]
+      [(not (= (opt-flag-exit-test-phi-bool blocks "head" 4 "latch") 0)) 6]
+      ;; the counter's exit is untouched
+      [(not (opt-flag-exit-test-jumps-to? blocks "cexit" "out")) 7]
+      ;; 1: converts, and the read after the loop sees the flag each path left
+      [(not (opt-flag-exit-and-verified? (& read))) 8]
+      [(not (opt-flag-exit-test-jumps-to? read-blocks "stop" "out")) 9]
+      [(not (opt-flag-exit-and-read-ok? (& read-blocks))) 10]
+      [(not (opt-flag-exit-and-rejects? 2)) 11]
+      [(not (opt-flag-exit-and-rejects? 3)) 12]
+      [(not (opt-flag-exit-and-rejects? 4)) 13]
+      [else 42])))
+
+(test
+  flag-exit-and-gate-dead-exit-answers
+  (test.assert-i64-eq
+    (compiler-optimize-flag-exit-and-self-test)
+    42
+    "a done flag tested after the counter converts although both exit arms still hold the lowered `and`'s dead answer, a read of the flag after the loop sees the value each path left, and an impure skipped run, disagreeing exit arrivals and a clear in the latch are refused"))
 
 ;; --- dead phi elimination self-tests ------------------------------------------
 ;; The fixture is the shape SSA construction produces for a mutable local whose
@@ -85265,6 +85709,10 @@ done:
     42
     "compiler-optimize-gep-offset-nested-self-test")
   (test.assert-i64-eq
+    (compiler-optimize-gep-offset-neighbour-self-test)
+    42
+    "compiler-optimize-gep-offset-neighbour-self-test")
+  (test.assert-i64-eq
     (compiler-optimize-gep-offset-starved-self-test)
     42
     "compiler-optimize-gep-offset-starved-self-test")
@@ -85280,6 +85728,10 @@ done:
     (compiler-optimize-flag-exit-general-self-test)
     42
     "compiler-optimize-flag-exit-general-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-flag-exit-and-self-test)
+    42
+    "compiler-optimize-flag-exit-and-self-test")
   (test.assert-i64-eq
     (compiler-optimize-dead-phi-self-test)
     42
@@ -89863,3 +90315,68 @@ inl.entry.0.cont:
         (array-ref remaining 4)
         2
         "retire both dead Pack operands"))))
+
+;; bounds_group's single-exit test: an edge into a block that ends in a
+;; never-typed runtime abort (lowering's slice/shift check failure, which used
+;; to jump back into the loop) is not an exit, while an edge into a block that
+;; ends in a never-typed `panic` call is. The loop below has the header's exit
+;; and the panic edge: two exits, three if the abort counted.
+(define (opt-bg-exit-count-abort-test) : i64
+  (let
+    [builder (ir.compiler-ir-block-builder-new)]
+    (ir.compiler-ir-block-builder-append-list!
+      (&mut builder)
+      (irt.blocks
+        "entry:
+           jump head
+         head:
+           %1 = lt %0, 10 : bool
+           branch %1, body, exit
+         body:
+           %2 = lt %0, 5 : bool
+           branch %2, check, trap
+         check:
+           %3 = lt %0, 7 : bool
+           branch %3, latch, die
+         die:
+           %5 = call stdlib/io.tl::stdlib.io/panic() : never
+         latch:
+           %6 = add %0, 1 : i64
+           jump head
+         exit:
+           return"))
+    ;; IR-text symbols get their own identities, so the abort is built with the
+    ;; builtin id the lowering emits.
+    (ir.compiler-ir-block-builder-push!
+      (&mut builder)
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "trap")
+        (ir.compiler-ir-instr-seq1
+          (ir.CompilerIrInstr.Call
+            4
+            cbi.compiler-builtin-id-tl-oob-abort
+            (ir.CompilerIrCallArgs.Nil)
+            (ast.AstType.Never)))))
+    (let
+      [blocks : ir.CompilerIrBlockList
+        (ir.compiler-ir-block-builder-to-list builder)]
+      [context : opt.OptCfgContext
+        (opt.opt-cfg-context-build-borrowed (& blocks))]
+      [loops : opt_natural_loop_vec.Vec
+        (opt.opt-cfg-natural-loops-with-context (& blocks) context)]
+      (match (opt.opt-natural-loop-find
+        (opt_natural_loop_vec.view loops)
+        (ir.compiler-ir-label "head")
+        (ir.compiler-ir-label "latch"))
+        [(No) -1]
+        [(Some loop)
+          (let
+            [body : opt.OptLoopBody (opt.opt-natural-loop-body-info loop)]
+            (opt.opt-bg-loop-exit-count (& blocks) (& context.index) (& body)))]))))
+
+(test
+  bounds-group-exit-count-skips-runtime-abort
+  (test.assert-i64-eq
+    (opt-bg-exit-count-abort-test)
+    2
+    "abort block is not a loop exit; panic block is"))

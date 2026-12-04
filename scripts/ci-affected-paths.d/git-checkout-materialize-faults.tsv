@@ -1,0 +1,4 @@
+path	required	advisory	reason
+tests/integration/git_checkout_materialize_faults.tl	stage2-native-integration-corpus-opt-levels	@corpus	Runs one fault-enabled fixture with the integration compiler.
+tests/integration/git_checkout_materialize_fault_payload.tl	stage2-native-integration-corpus-opt-levels	@corpus	Requires the native rooted fault cfg and executes the injected I/O cases.
+tests/integration/manifest.d/git-checkout-materialize-faults.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the checkout staging fault tests on both native hosts.

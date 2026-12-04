@@ -572,6 +572,33 @@
           (ptr-cast (ptr-addr-of storage) : (MutPtr u64))
           action)))))
 
+;: Public callbacks with 24 more disjoint tight operands at work words
+;: 130..369 and no codec ranges. The borrowed `context` is passed through
+;: so the callback needs no captures. No handle may outlive this call.
+(unsafe
+  (define (with-public-field-wide!
+    [context : (&mut bytes)]
+    [action
+      : (-> FieldWorkspace (& slots (Array Tight 24)) (&mut job bytes) unit)]) : unit
+    (let
+      [storage : (Array u64 382) (make-array u64 382)]
+      [base : (MutPtr u64)
+        (unsafe
+          (ptr-cast (ptr-addr-of storage) : (MutPtr u64)))]
+      [extra : (Array Tight 24) (make-array Tight 24)]
+      [i : i64 0]
+      ; Fresh zeroed storage meets every digit bound on callback entry.
+      (while (< i 24)
+        (set!
+          (array-ref extra i)
+          (unsafe
+            (Tight (ptr-offset base (+ 142 (* 10 i))))))
+        (set! i (+ i 1)))
+      (unsafe
+        (action (FieldWorkspace (ptr-offset base 12)) (& extra) context)
+        (secret.wipe-words! (ptr-offset base 12) 370))
+      (scrub.tree!))))
+
 (unsafe
   (define (left [work : FieldWorkspace]) : Tight
     (unsafe

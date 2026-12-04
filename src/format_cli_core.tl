@@ -3,7 +3,6 @@
 ;; The formatter CLI logic, main-free so the unified `main.tl` dispatcher and
 ;; the formatter tests can run the `fmt` command without duplicating a `main`.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -57,9 +56,7 @@
   [err : tokens.FormatSourceError])
   (:cold) : String
   (let
-    [span : tokens.FormatSourceSpan
-      (tokens.format-source-error-span
-        (owned_view.compiler-owned-shared-view err))]
+    [span : tokens.FormatSourceSpan (tokens.format-source-error-span err)]
     (cdiag.compiler-diagnostic-render-tool-source
       (&
         (cdiag.compiler-diagnostic-tool
@@ -134,7 +131,7 @@
   (let
     [source : String (cli_option.cli-tool-read-source (& path))]
     (match (format_rules.format-rules-render-source-width-result
-      (owned_view.compiler-owned-shared-view source)
+      (string.copy (& source))
       80)
       [(Ok formatted)
         (if check

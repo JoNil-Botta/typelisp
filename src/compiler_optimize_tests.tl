@@ -90077,3 +90077,68 @@ inl.entry.0.cont:
         (array-ref remaining 4)
         2
         "retire both dead Pack operands"))))
+
+;; bounds_group's single-exit test: an edge into a block that ends in a
+;; never-typed runtime abort (lowering's slice/shift check failure, which used
+;; to jump back into the loop) is not an exit, while an edge into a block that
+;; ends in a never-typed `panic` call is. The loop below has the header's exit
+;; and the panic edge: two exits, three if the abort counted.
+(define (opt-bg-exit-count-abort-test) : i64
+  (let
+    [builder (ir.compiler-ir-block-builder-new)]
+    (ir.compiler-ir-block-builder-append-list!
+      (&mut builder)
+      (irt.blocks
+        "entry:
+           jump head
+         head:
+           %1 = lt %0, 10 : bool
+           branch %1, body, exit
+         body:
+           %2 = lt %0, 5 : bool
+           branch %2, check, trap
+         check:
+           %3 = lt %0, 7 : bool
+           branch %3, latch, die
+         die:
+           %5 = call stdlib/io.tl::stdlib.io/panic() : never
+         latch:
+           %6 = add %0, 1 : i64
+           jump head
+         exit:
+           return"))
+    ;; IR-text symbols get their own identities, so the abort is built with the
+    ;; builtin id the lowering emits.
+    (ir.compiler-ir-block-builder-push!
+      (&mut builder)
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "trap")
+        (ir.compiler-ir-instr-seq1
+          (ir.CompilerIrInstr.Call
+            4
+            cbi.compiler-builtin-id-tl-oob-abort
+            (ir.CompilerIrCallArgs.Nil)
+            (ast.AstType.Never)))))
+    (let
+      [blocks : ir.CompilerIrBlockList
+        (ir.compiler-ir-block-builder-to-list builder)]
+      [context : opt.OptCfgContext
+        (opt.opt-cfg-context-build-borrowed (& blocks))]
+      [loops : opt_natural_loop_vec.Vec
+        (opt.opt-cfg-natural-loops-with-context (& blocks) context)]
+      (match (opt.opt-natural-loop-find
+        (opt_natural_loop_vec.view loops)
+        (ir.compiler-ir-label "head")
+        (ir.compiler-ir-label "latch"))
+        [(No) -1]
+        [(Some loop)
+          (let
+            [body : opt.OptLoopBody (opt.opt-natural-loop-body-info loop)]
+            (opt.opt-bg-loop-exit-count (& blocks) (& context.index) (& body)))]))))
+
+(test
+  bounds-group-exit-count-skips-runtime-abort
+  (test.assert-i64-eq
+    (opt-bg-exit-count-abort-test)
+    2
+    "abort block is not a loop exit; panic block is"))

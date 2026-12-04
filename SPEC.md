@@ -8834,6 +8834,19 @@ an add; the two expressions round differently:
       1)))
 ```
 
+`stdlib.math.f64-floor`, `f64-ceil`, `f64-trunc` and `f64-round`, and the
+binary32 `f32-floor`, `f32-ceil`, `f32-trunc` and `f32-round`, round to an
+integral value of the same type: down, up, toward zero, and to nearest with
+halfway cases away from zero (C `round`, not ties to even). A result of zero
+keeps the sign of the input, so `(f64-ceil -0.5)`, `(f64-trunc -0.7)` and
+`(f64-round -0.4)` are negative zero. NaN inputs are returned with their sign
+and payload, infinities are unchanged, and values of magnitude at least 2^52
+(binary64) or 2^23 (binary32) are already integral and are returned as they
+are. The functions are defined on the IEEE bits by integer arithmetic, so
+every target, backend mode and optimization level returns the same bits; they
+need only scalar SSE2, never convert through an integer type, and raise no
+floating exception.
+
 **Array and borrowed-Slice element operations.** The public `Array` type is the
 fixed `(Array T N)` form. Core element operations also accept the immediate
 borrowed Slice reference forms described in section 3.2:
@@ -9651,6 +9664,26 @@ The accepted safe spawn shape is closure based:
   poll. Every result leaves the handle available for another wait and for
   exactly one later join. Readiness alone does not establish the joined
   lifetime/cleanup proof below.
+- Typed task handles (the generated `(thread.handle T)` `Handle`,
+  `ThreadString`, `ThreadI64Vec`, and `ThreadBoxI64`) are move-only values
+  that carry only a plain registry token for their task. The native handle,
+  completion cell, and result cell live only in the task's row of the shared
+  concurrency registry. Because safe code can copy or invent a token, every
+  wait and join validates it by table lookup (slot, generation, family, and
+  task kind) under the registry lock before any native state is used; a
+  forged, stale, other-kind, or already-joined token fails with
+  `thread: invalid task handle`. A wait leases the row while it observes
+  completion. Join leases the row while it waits, then marks it closing so no
+  new lease starts, and detaches it once the earlier leases have drained, so
+  exactly one join of a task succeeds, no wait observes released state, and
+  waits on a copy cannot starve the join.
+- Spawn reserves the task's registry row before the native thread starts and
+  publishes it only after the thread and result cell exist. When all 1024
+  registry resource rows are in use, spawn fails with
+  `thread: task registry full` before any task code runs. Dropping a typed
+  handle without joining detaches its task: the worker runs to completion,
+  and its native state, result cell, and registry row stay reserved for the
+  life of the process.
 - Joining a worker is also the proof that the worker no longer allocates
   into, mutates through, or holds values from any atomic arena whose
   lifetime depended on that worker. Resetting or destroying such an arena

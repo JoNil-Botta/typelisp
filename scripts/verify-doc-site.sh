@@ -378,6 +378,10 @@ grep -q "href=\"https://github.com/JoNil-Botta/typelisp/blob/$TYPELISP_DOC_SOURC
     || fail "readme.html did not rewrite repository source links to GitHub"
 grep -q "href=\"https://github.com/JoNil-Botta/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/docs/compiler-x64-executable-templates.md\"" "$SITE/compiler-architecture.html" \
     || fail "compiler-architecture.html lost its guide-relative template link"
+grep -q 'href="command-reference.html"' "$SITE/compiler-invariants.html" ||
+    fail "compiler-invariants.html lost the generated command reference"
+grep -q -- '--backend-mode' "$SITE/command-reference.html" ||
+    fail "command-reference.html lost the CLI options"
 grep -q 'href="compiler-invariants.html#cli"' "$SITE/compiler-architecture.html" \
     || fail "compiler-architecture.html did not preserve its mapped CLI fragment"
 

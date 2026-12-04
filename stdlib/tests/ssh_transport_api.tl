@@ -12,6 +12,8 @@
 (import stdlib.ssh_wire_core as wire)
 (import stdlib.ssh_aes128_gcm as gcm)
 (import stdlib.ssh_transport as tr)
+(import stdlib.ssh_transport_policy as policy)
+(import stdlib.ssh_extensions as ext)
 (import stdlib.tests.ssh_wire_core_api as fx)
 (import stdlib.tests.ssh_transport_policy_api as pt)
 (import stdlib.tests.crypto_aes_core_inline as vectors)
@@ -469,6 +471,47 @@
 
 ; Full initial exchange with EXT_INFO in both directions, an absorbed IGNORE,
 ; and one service exchange, under the given read and write splits.
+; KEXINIT (20) and EXT_INFO (7) are dispatched outside the rewound
+; per-packet regions: their retained copies must still hold every byte.
+(define (server-kex-of [t : (& s tr.Transport)]) : (& s bytes)
+  (let
+    [x : (& s policy.Transcript) (tr.transcript t)]
+    (buf.as-bytes (& x.server-kex))))
+
+(define (client-kex-of [t : (& s tr.Transport)]) : (& s bytes)
+  (let
+    [x : (& s policy.Transcript) (tr.transcript t)]
+    (buf.as-bytes (& x.client-kex))))
+
+(define (ext-raw-of [t : (& s tr.Transport)]) : (& s bytes)
+  (let
+    [x : (& s ext.Snapshot) (tr.extensions t)]
+    (buf.as-bytes (& x.raw))))
+
+(define (check-server-kex
+  [t : (& tr.Transport)]
+  [offer : (& bytes)]
+  [message : String]) : unit
+  (test.assert-true
+    (and
+      (= (cast (buf.bytes-ref (server-kex-of t) 0) : i64) 20)
+      (fx.bytes-eq? (server-kex-of t) offer))
+    message))
+
+; The snapshot of server-ext: generation 1 offering only ssh-ed25519.
+(define (check-server-ext [t : (& tr.Transport)] [message : String]) : unit
+  (let
+    [names (fx.hex "7373682d65643235353139")]
+    (test.assert-true
+      (and
+        (= (tr.extensions t).generation 1)
+        (tr.extensions t).present
+        (fx.bytes-eq? (ext-raw-of t) (buf.as-bytes (& names)))
+        (tr.extensions t).ed25519
+        (not (tr.extensions t).rsa-sha2-256)
+        (not (tr.extensions t).rsa-sha2-512))
+      message)))
+
 (define (check-initial [r : i64] [w : i64] [chunk : i64]) : unit
   (reset! r w)
   (let
@@ -506,6 +549,17 @@
         "050000000c7373682d7573657261757468"
         "service request")
       (set! t (expect t 0 0 "drained"))
+      (let
+        [offer (pt.ordinary true)]
+        (check-server-kex
+          (& t)
+          (buf.as-bytes (& offer))
+          "initial server KEXINIT retained"))
+      (test.assert-i64-eq
+        (cast (buf.bytes-ref (client-kex-of (& t)) 0) : i64)
+        20
+        "initial client KEXINIT retained")
+      (check-server-ext (& t) "server EXT_INFO retained")
       (check-client-initial!)
       (test.assert-i64-eq
         (first-byte (& (client-sealed (&mut p))))
@@ -639,19 +693,23 @@
   (let
     [p (new-peer)]
     [t (establish 64 (tr.key-policy 1024 4))]
+    ; A fresh cookie byte tells the rekey KEXINIT from the initial one.
+    [offer (pt.ordinary false)]
+    (buf.bytes-set! (buf.as-mut-bytes (&mut offer)) 1 (cast 170 : u8))
     (send-hex! (&mut t) (data-hex 0) "old-key send")
     (set! t (expect t 0 0 "old-key packet written"))
+    (peer-send! (&mut p) (server-ext))
     (peer-send! (&mut p) (data-hex 1))
-    (let
-      [offer (pt.ordinary false)]
-      (peer-send-bytes! (&mut p) (buf.as-bytes (& offer))))
+    (peer-send-bytes! (&mut p) (buf.as-bytes (& offer)))
     (peer-send! (&mut p) (reply-hex))
     (peer-send! (&mut p) "15")
     (set! p (peer-rekey-seal p 1))
     (peer-send! (&mut p) (data-hex 2))
     (release!)
     (set! t (expect t 1 6 "old-key inbound packet first"))
-    (expect-packet! (&mut t) 0 (data-hex 1) "pre-KEXINIT packet in order")
+    (expect-packet! (&mut t) 0 (server-ext) "server EXT_INFO first")
+    (set! t (expect t 1 6 "old-key data after EXT_INFO"))
+    (expect-packet! (&mut t) 1 (data-hex 1) "pre-KEXINIT packet in order")
     (let
       [s (pump t 1 true)]
       [u s.transport]
@@ -689,11 +747,18 @@
         "rekey completed with new-key traffic"))
     (set! t (expect t 1 0 "drained"))
     (test.assert-true (session-is? (& t) 0) "session ID survives rekey")
+    (check-server-kex
+      (& t)
+      (buf.as-bytes (& offer))
+      "rekey server KEXINIT retained")
+    (check-server-ext (& t) "EXT_INFO retained across the rekey")
     (expect-sealed! (&mut p) (data-hex 0) "old-key application packet")
-    (test.assert-i64-eq
-      (first-byte (& (client-sealed (&mut p))))
-      20
-      "client KEXINIT")
+    (let
+      [sent (client-sealed (&mut p))]
+      (test.assert-i64-eq (first-byte (& sent)) 20 "client KEXINIT")
+      (test.assert-true
+        (fx.bytes-eq? (client-kex-of (& t)) (buf.as-bytes (& sent)))
+        "rekey client KEXINIT retained"))
     (test.assert-i64-eq
       (first-byte (& (client-sealed (&mut p))))
       30

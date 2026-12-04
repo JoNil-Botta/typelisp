@@ -209,13 +209,16 @@ net/idna_punycode.tl
 net/idna_rules.tl
 net/ip.tl
 net/dns_name.tl
+net/resolver.tl
 net/resolver_config/adapters_windows.tl
 net/resolver_config.tl
 net/resolver_config_linux.tl
+net/resolver_cache.tl
 net/resolver_config_windows.tl
 net/resolver_hosts_windows.tl
 net/resolver_iphelper_windows.tl
 net/resolver_policy.tl
+net/resolver_query.tl
 net/tls_transcript.tl
 net/tls_wire.tl
 tls_record.tl
@@ -230,6 +233,7 @@ net_windows_udp.tl
 net_windows_winsock.tl
 ssh_private_key_format.tl
 ssh_aes128_gcm.tl
+ssh_auth_policy.tl
 ssh_channel_bodies.tl
 ssh_codec.tl
 ssh_extensions.tl
@@ -374,6 +378,8 @@ stdlib/tests/ssh_private_key_format_api.tl|42|-|-|-
 stdlib/tests/ssh_private_key_format_bounds.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_api.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_profile.tl|42|-|-|-
+stdlib/tests/ssh_auth_policy_api.tl|42|-|-|-
+stdlib/tests/ssh_auth_policy_reference.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
 stdlib/tests/ssh_transport_policy_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-

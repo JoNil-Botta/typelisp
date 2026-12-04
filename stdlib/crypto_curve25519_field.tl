@@ -561,6 +561,49 @@
             (scrub.tree!)
             (secret.SecretOk)])])))
 
+;: Bytes of one live owner that `with-secret-field-wide!` reserves before
+;: the caller's payload: 12 codec words, the 130-word workspace and 24
+;: ten-word tight slots.
+(define (secret-wide-bytes) : i64
+  3056)
+
+;: Like with-public-field-wide!, inside one live owner. Slots are zeroed on
+;: entry and the workspace and slots are wiped on exit. The callback also
+;: receives the `payload` bytes at offset `secret-wide-bytes`, which must be
+;: initialized; the caller owns their layout and their wipe.
+(unsafe
+  (define (with-secret-field-wide!
+    [owner : (&mut secret.SecretBytes)]
+    [payload : i64]
+    [action : (-> FieldWorkspace (& slots (Array Tight 24)) (MutPtr u8) unit)]) : secret.SecretStatus
+    (match (unsafe
+      (secret.bytes-read-pointer owner 0 (+ (secret-wide-bytes) payload)))
+      [(secret.SecretReadErr error) (secret.SecretErr error)]
+      [(secret.SecretReadOk _)
+        (match (unsafe
+          (secret.bytes-write-pointer owner 0 (+ (secret-wide-bytes) payload)))
+          [(secret.SecretWriteErr error) (secret.SecretErr error)]
+          [(secret.SecretWriteOk base)
+            (unsafe
+              (let
+                [words (ptr-cast base : (MutPtr u64))]
+                [extra : (Array Tight 24) (make-array Tight 24)]
+                [i : i64 0]
+                (while (< i 24)
+                  (set!
+                    (array-ref extra i)
+                    (Tight (ptr-offset words (+ 142 (* 10 i)))))
+                  (set! i (+ i 1)))
+                ; Operand words 90..129 and every slot start at zero.
+                (secret.wipe-words! (ptr-offset words 102) 280)
+                (action
+                  (FieldWorkspace (ptr-offset words 12))
+                  (& extra)
+                  (ptr-offset base (secret-wide-bytes)))
+                (secret.wipe-words! (ptr-offset words 12) 370)))
+            (scrub.tree!)
+            (secret.SecretOk)])])))
+
 ;: Public callbacks receive the same layout in an aligned stack array.
 (unsafe
   (define (with-public-field!

@@ -1341,7 +1341,7 @@ BADSH
     build_summary_tsv_and_md
 
     echo "[benchmark-linker] self-test 7/7: verify phase-profile phases & summary tables"
-    for _st_phase in io_read_objs elf_parse_objs graph_consume_objs io_read_archives extract_archives gc_select layout_plan tables_build render_total verify_structure build_id_verify publish_write; do
+    for _st_phase in io_read_objs elf_parse_objs graph_consume_objs io_read_archives extract_archives gc_select layout_plan tables_build render_total verify_structure build_id_write publish_write; do
         awk -F '\t' -v p="$_st_phase" '
             $1 == "synth_smoke" && $3 == p && $4 ~ /^[0-9]+\.[0-9]{3}$/ { found = 1 }
             END { exit found ? 0 : 1 }

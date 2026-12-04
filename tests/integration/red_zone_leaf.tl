@@ -51,6 +51,10 @@
     [v10 : i64 (+ seed 11)]
     [v11 : i64 (+ seed 12)]
     [acc : i64 1]
+    ;; A second accumulator live across the whole loop next to `acc` and `n`:
+    ;; three values that really are live at once, so the frame needs three
+    ;; distinct slots however aggressively copies share one.
+    [acc2 : i64 7]
     [i : i64 0]
     (while (< i n)
       (set! acc (+ acc (* v0 i)))
@@ -68,6 +72,7 @@
       (set! acc (+ acc (* (+ v0 v1) (+ v2 v3))))
       (set! acc (+ acc (* (+ v2 v3) (+ v4 v5))))
       (set! acc (+ acc (* (+ v4 v5) (+ v6 v7))))
+      (set! acc2 (+ acc2 (* acc 3)))
       (set! v0 (+ v0 1))
       (set! v1 (+ v1 1))
       (set! v2 (+ v2 1))
@@ -82,12 +87,14 @@
       (set! v11 (+ v11 1))
       (set! i (+ i 1)))
     (+
-      acc
+      acc2
       (+
+        acc
         (+
-          (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9)
-          v10)
-        v11))))
+          (+
+            (+ (+ (+ (+ (+ (+ (+ (+ (+ v0 v1) v2) v3) v4) v5) v6) v7) v8) v9)
+            v10)
+          v11)))))
 
 (define (rzl-big [n : i64] [seed : i64])
   (:export-symbol "tl_rzl_big") : i64
@@ -300,6 +307,6 @@
     [bg : i64 (rzl-big (+ v 3) v)]
     [c : i64 (rzl-call v 1)]
     [ab : i64 (rzl-abort xs (+ v 2) v (+ v 2))]
-    (if (and (= s 3339) (= bg 5193) (= c 87) (= ab 2073))
+    (if (and (= s 22948) (= bg 5193) (= c 87) (= ab 2073))
       42
       1)))

@@ -1,0 +1,2 @@
+# Public resolver search, family, cache transactions and reload with injected I/O.
+net_resolver|all|0,2|tests/integration/net_resolver.tl|42|-|-|stdlib/net/resolver.tl|stage-stdlib

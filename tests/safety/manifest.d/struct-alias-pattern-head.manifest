@@ -1,0 +1,6 @@
+# Struct pattern heads through a selected type alias (#10636).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+struct_alias_pattern_head_local_shadow_reject|check-fail|tests/safety/struct_alias_pattern_head/local_shadow_reject.tl|-|struct pattern head Pt does not match struct sdefs/Pt
+struct_alias_pattern_head_local_enum_reject|check-fail|tests/safety/struct_alias_pattern_head/local_enum_reject.tl|-|struct pattern head Pt does not match struct sdefs/Pt
+struct_alias_pattern_head_enum_alias_reject|check-fail|tests/safety/struct_alias_pattern_head/enum_alias_reject.tl|-|struct pattern head Pt does not match struct sdefs/Pt

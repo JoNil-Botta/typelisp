@@ -54,10 +54,10 @@
       (bytes.bytes-to-string (bytes.as-bytes (& out))))))
 
 ;; The caller's `lookup` and `cancel` run inside the writer's scratch scopes.
-;; Each entry scope calls them by name outside `unsafe`, and every call that
-;; passes them on is outside `unsafe`, so the checker proves at each call of
-;; `materialize` that neither callback stores an allocation where it would
-;; outlive an arena scope. That also covers their calls from rooted
+;; Each entry scope calls them by name outside `unsafe`, and `materialize`
+;; passes them to the walk outside `unsafe`, so the checker proves at each
+;; call of `materialize` that neither callback stores an allocation where it
+;; would outlive an arena scope. That also covers their calls from rooted
 ;; operations and from the recursive walk below.
 (defenum Step
   (:must-use)
@@ -125,11 +125,14 @@
           (return (Err (InvalidParent index))))
         (let
           [subtree-end (plan.entry-subtree-end row)]
-          [kind : i64
+          [directory : bool
             (match (plan.entry-kind row)
-              [(Directory) 0]
-              [(Regular) 1]
-              [(Executable) 2])]
+              [(Directory) true]
+              [_ false])]
+          [executable : bool
+            (match (plan.entry-kind row)
+              [(Executable) true]
+              [_ false])]
           (try
             (with-scratch
               ;; Rooted operations allocate only in this scope. The borrowed
@@ -139,7 +142,7 @@
               ;; check reports as a store through that argument.
               (cond
                 [(cancel) (Step.Err (Cancelled index))]
-                [(= kind 0)
+                [directory
                   (unsafe
                     (stage-directory
                       parent
@@ -167,7 +170,7 @@
                         digest
                         cancel
                         options
-                        (= kind 2))))])))
+                        executable)))])))
           (set!
             index
             (if (< subtree-end 0)

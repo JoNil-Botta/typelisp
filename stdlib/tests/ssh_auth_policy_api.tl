@@ -477,8 +477,13 @@
             label))))))
 
 (define (initial-extension-after-service-request) : unit
-  (match (auth.configure (config) (auth.Extensions 0 (auth.Unadvertised)) true 0)
-    [(ConfigError _) (test.assert-true false "configure before initial EXT_INFO")]
+  (match (auth.configure
+    (config)
+    (auth.Extensions 0 (auth.Unadvertised))
+    true
+    0)
+    [(ConfigError _)
+      (test.assert-true false "configure before initial EXT_INFO")]
     [(ConfiguredAuth s)
       (expect (auth.command! (&mut s) (auth.Start) 1) "service")
       (expect
@@ -489,13 +494,20 @@
             (auth.Extensions 1 (auth.Advertised false false true)))
           2)
         "waiting")
-      (expect (auth.peer! (&mut s) (auth.ServiceAccepted "ssh-userauth") 3) "identities")
+      (expect
+        (auth.peer! (&mut s) (auth.ServiceAccepted "ssh-userauth") 3)
+        "identities")
       (let
         [keys (array (rsa 12 3 (caps-rsa)))]
-        (match (auth.command! (&mut s) (auth.Identities (auth.identity-snapshot (& keys))) 4)
+        (match (auth.command!
+          (&mut s)
+          (auth.Identities (auth.identity-snapshot (& keys)))
+          4)
           [(Probe req)
             (test.assert-owned-string-eq
-              (auth.algorithm-name req.algorithm) "rsa-sha2-256" "first EXT_INFO filters probe")]
+              (auth.algorithm-name req.algorithm)
+              "rsa-sha2-256"
+              "first EXT_INFO filters probe")]
           [_ (test.assert-true false "expected an RSA probe")]))
       (expect
         (auth.peer!

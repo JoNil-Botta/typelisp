@@ -12,9 +12,16 @@
 (import compiler_intern_state as cis)
 (import compiler_diagnostic as cdiag)
 (import compiler_lzss as lzss)
+(import compiler_parse_core as parser)
+(import stdlib.byte_buf)
 (import stdlib.byte_buf_core)
-(cfg test (import stdlib.io))
+(import stdlib.io)
+(import stdlib.str_cat)
 (import stdlib.string)
+(cfg test (import lint_core))
+(cfg test (import lint_driver_core as lint_driver))
+(cfg test (import stdlib.vector))
+(cfg test (import (vector.vector String) as lint_roots))
 
 (define (ctfe-reflect-info-must-use? [info : (& ctfe.CtfeReflectInfo)]) : bool
   (match info
@@ -4787,6 +4794,136 @@
               (io.panic "CTFE fuel exhaustion should report the right operand")))]
         [(Ok _ _) (io.panic "CTFE binary evaluation should exhaust its fuel")]))))
 
+;; See tests/tlci/must-use-inventory.md for the decisions.
+(define (compiler-ctfe-check-must-use-inventory!) : unit
+  (let
+    [expected
+      (array
+        ;; Evaluation
+        "ResultCtfe"
+        "ResultCtfeUnit"
+        "ResultCtfeIfOperand"
+        ;; Quote and construction
+        "ResultCtfeQuoteExpr"
+        "ResultCtfeQuoteExprList"
+        "ResultCtfeQuoteType"
+        "ResultCtfeQuoteTypeList"
+        "ResultCtfeQuoteLifetimeList"
+        "ResultCtfeQuoteMaybeType"
+        "ResultCtfeQuotePattern"
+        "ResultCtfeQuotePatternList"
+        "ResultCtfeQuotePatternBuild"
+        "ResultCtfeQuoteParams"
+        "ResultCtfeQuoteParamsBuild"
+        "ResultCtfeQuoteLetBindings"
+        "ResultCtfeQuoteLetBindingsBuild"
+        "ResultCtfeQuoteResourceBindings"
+        "ResultCtfeQuoteResourceBindingsBuild"
+        "CtfeBuilt"
+        ;; Reflection lookup
+        "ResultCtfeNameLookup"
+        "ResultCtfeTypeLookup"
+        "ResultCtfeTypeListLookup"
+        ;; Argument validation
+        "ResultCtfeTypeArg"
+        "ResultCtfeStringArg"
+        "ResultCtfeNameArg")]
+    [seen (__tl_make-array bool (array-length expected))]
+    [source (byte_buf.to-string (io.read-file "src/compiler_ctfe.tl"))]
+    [pools (ast.ast-node-pool-context-new-with-capacities 16 16)]
+    [program
+      (match (parser.parse-ast-source-with-cfg-and-pools
+        (& source)
+        (parser.compiler-cfg-empty)
+        pools)
+        [(Err message) (io.panic message)]
+        [(Ok parsed) parsed])]
+    (match program
+      [(Program boxed-decls)
+        (let
+          [decls (& (deref boxed-decls))]
+          (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+            (let
+              [decl (ast.ast-decl-list-ref-borrowed decls index)]
+              (when
+                (ast.ast-decl-must-use? decl)
+                (let
+                  [name
+                    (match decl
+                      [(or (DefEnum _ id _ _) (DefEnumLifetimes _ id _ _ _)
+                           (DefStruct _ id _ _ _)
+                           (DefStructLifetimes _ id _ _ _ _))
+                        (ci.intern-str id)]
+                      [_
+                        (io.panic
+                          "CTFE must-use marker on a non-aggregate declaration")])]
+                  [slot : i64 -1]
+                  (for [candidate (iterator.range 0 (array-length expected))]
+                    (when
+                      (string.eq (& name) (& (array-ref expected candidate)))
+                      (set! slot candidate)
+                      (break)))
+                  (when
+                    (< slot 0)
+                    (io.panic
+                      (str_cat.str-cat
+                        "CTFE must-use inventory has no entry for "
+                        name)))
+                  (when
+                    (array-ref seen slot)
+                    (io.panic
+                      (str_cat.str-cat
+                        "Duplicate CTFE must-use declaration "
+                        name)))
+                  (set! (array-ref seen slot) true))))))])
+    (ast.ast-node-pool-context-destroy-storage! pools)
+    (for [index (iterator.range 0 (array-length expected))]
+      (unless
+        (array-ref seen index)
+        (io.panic
+          (str_cat.str-cat
+            "CTFE must-use declaration missing or unmarked: "
+            (string.copy (& (array-ref expected index)))))))))
+
+(cfg
+  test
+  (test
+    compiler-ctfe-must-use-lint
+    (let
+      [roots (lint_roots.new)]
+      [source : String
+        "(import compiler_ctfe as ctfe)
+(define (probe [eval : (-> ctfe.ResultCtfe)] [observe : (-> ctfe.CtfePatternMatch)])
+  (eval)
+  (observe)
+  (let [_eval-result (eval)] unit))
+"]
+      (lint_roots.push-ref! (&mut roots) "src")
+      (let
+        [findings
+          (lint_driver.selfhost-lint-typed-findings
+            "ctfe_must_use_probe.tl"
+            source
+            roots
+            (& (lint_driver.FileContext))
+            (parser.compiler-cfg-empty)
+            false
+            true)]
+        (unless
+          (= findings.len 1)
+          (io.panic "Expected one finding for the discarded CTFE result"))
+        (let
+          [finding (lint_core.lint-findings-ref (& findings) 0)]
+          (unless
+            (and
+              (string.eq
+                (& finding.rule-id)
+                (lint_core.lint-rule-unused-must-use-value-id))
+              (string.contains (& finding.message) "ResultCtfe")
+              (= (ast.ast-source-span-start-line finding.span) 3))
+            (io.panic
+              "Expected the must-use finding on the unacknowledged CTFE result")))))))
+
 (define (compiler-ctfe-self-test) : i64
   (begin
     (cbi.compiler-builtin-initialize-for-parse!)
@@ -4830,6 +4967,7 @@
       test
       (unless (compiler-ctfe-comptime-structural-fields-ok?) (return 1))
       unit)
+    (compiler-ctfe-check-must-use-inventory!)
     42))
 
 (cfg

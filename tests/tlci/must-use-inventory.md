@@ -6,14 +6,18 @@ carriers in the owned CTFE and TLCI modules at `c0c01648b`.
 
 ## CTFE (#7591)
 
-Mark 25 declarations in `src/compiler_ctfe.tl`.
+Mark 25 declarations in `src/compiler_ctfe.tl`. The name inventory lives in
+`compiler-ctfe-check-must-use-inventory!` in
+[`src/compiler_ctfe_tests.tl`](../../src/compiler_ctfe_tests.tl). The CTFE
+self-test parses the production source and checks that each inventoried name
+is marked exactly once and every marked name has an inventory entry.
 
-| Role | Count | Declarations | Rationale |
-| --- | ---: | --- | --- |
-| Evaluation | 3 | `ResultCtfe`, `ResultCtfeUnit`, `ResultCtfeIfOperand` | Preserve diagnostics and carry forward the value, syntax pools or remaining fuel where applicable. |
-| Quote and construction | 16 | `ResultCtfeQuoteExpr`, `ResultCtfeQuoteExprList`, `ResultCtfeQuoteType`, `ResultCtfeQuoteTypeList`, `ResultCtfeQuoteLifetimeList`, `ResultCtfeQuoteMaybeType`, `ResultCtfeQuotePattern`, `ResultCtfeQuotePatternList`, `ResultCtfeQuotePatternBuild`, `ResultCtfeQuoteParams`, `ResultCtfeQuoteParamsBuild`, `ResultCtfeQuoteLetBindings`, `ResultCtfeQuoteLetBindingsBuild`, `ResultCtfeQuoteResourceBindings`, `ResultCtfeQuoteResourceBindingsBuild`, `CtfeBuilt` | Preserve the first construction diagnostic and any syntax or fuel carried by success. `CtfeBuilt` carries authored errors across both the interpreted evaluator and native callbacks. |
-| Reflection lookup | 3 | `ResultCtfeNameLookup`, `ResultCtfeTypeLookup`, `ResultCtfeTypeListLookup` | Preserve lookup failures, including invalid indices. |
-| Argument validation | 3 | `ResultCtfeTypeArg`, `ResultCtfeStringArg`, `ResultCtfeNameArg` | Preserve validation diagnostics and carry forward remaining fuel. |
+| Role | Count | Rationale |
+| --- | ---: | --- |
+| Evaluation | 3 | Preserve diagnostics and carry forward the value, syntax pools or remaining fuel where applicable. |
+| Quote and construction | 16 | Preserve the first construction diagnostic and any syntax or fuel carried by success. `CtfeBuilt` carries authored errors across both the interpreted evaluator and native callbacks. |
+| Reflection lookup | 3 | Preserve lookup failures, including invalid indices. |
+| Argument validation | 3 | Preserve validation diagnostics and carry forward remaining fuel. |
 
 `ResultCtfeQuoteArms` and `ResultCtfeQuoteArmsBuild` were removed in
 `09290b21f`. Pattern quotation adds three live carriers, and evaluation,
@@ -73,8 +77,11 @@ The replacement embedded codec has five live candidates outside this rollout:
 `ResultCompilerEmbeddedStdlibTlciFramesBuild`. The remaining #7460 work
 includes those candidates, the nine declarations above and marker parity
 for their generated and native paths. Generated Result declaration templates
-belong to #7361. Wiring a CTFE inventory-drift gate also requires changes
-outside these modules and their fixtures.
+belong to #7361.
+
+The `compiler-ctfe-must-use-lint` inline test checks a discarded result, an
+explicit acknowledgement and the excluded pattern observation through the
+typed lint collector.
 
 Run the dedicated lint transcript with
 `TYPELISP_BIN=target/bootstrap-fixpoint/stage3 scripts/verify-codegen-cases.sh tests/tlci/must-use.cases`.

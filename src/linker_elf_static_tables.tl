@@ -44,7 +44,7 @@
     (when
       (or
         (string.eq (& sym.name) "")
-        (and sym.global (!= (graph.winner g i) i)))
+        (and sym.global (!= (graph.resolved g i) i)))
       (return unit))
     (cond
       [(>= section 0)
@@ -72,6 +72,7 @@
       (le.push-u64! (&mut t.symbols) sym.size))))
 
 (define (build [g : (&mut graph.Graph)] [p : (& p layout.Plan)]) : ResultTables
+  (unless g.winners-current (return (Err "stale static ELF symbol winners")))
   (let
     [t : Tables
       (Tables
@@ -212,30 +213,25 @@
       (let
         [part : (& p layout.DebugSection) (& (array-ref p.debug i))]
         [n (array-length part.bytes)]
-        (buf.byte-buf-builder-copy-array-range-into
-          out
-          cursor
-          (& part.bytes)
-          0
-          n)
+        (obj.compiler-object-layout-copy-bytes! out cursor (& part.bytes) 0 n)
         (+= cursor n))))
   (le.set-u64! out 40 t.sh-off)
   (le.set-u16! out 58 64)
   (le.set-u16! out 60 (/ t.headers.len 64))
   (le.set-u16! out 62 (- (/ t.headers.len 64) 1))
-  (buf.byte-buf-builder-copy-array-range-into
+  (obj.compiler-object-layout-copy-bytes!
     out
     t.sym-off
     (& t.symbols.slots)
     0
     t.symbols.len)
-  (buf.byte-buf-builder-copy-array-range-into
+  (obj.compiler-object-layout-copy-bytes!
     out
     t.str-off
     (& t.names.slots)
     0
     t.names.len)
-  (buf.byte-buf-builder-copy-array-range-into
+  (obj.compiler-object-layout-copy-bytes!
     out
     t.sh-off
     (& t.headers.slots)

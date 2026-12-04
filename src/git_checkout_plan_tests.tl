@@ -113,10 +113,20 @@
             (return (Ok (record-copy record))))))
       (Missing))))
 
+(defstruct Source
+  (lookup (-> String i64 plan.SourceResult))
+  (digest (-> String String)))
+
+(define (build-plan
+  [commit : (& git.GitVerifiedCommit)]
+  [limits : plan.Limits]
+  [source : (& Source)]) : plan.ResultPlan
+  (plan.build-plan commit limits source.lookup source.digest))
+
 (define (fixture-source
   [lookup : (-> String git.ResultGitObjectRecord)]
-  [digest : (-> String String)]) : plan.Source
-  (plan.Source
+  [digest : (-> String String)]) : Source
+  (Source
     (lambda ([hex : String] [limit : i64]) : plan.SourceResult
       (match (lookup hex)
         [(Missing) (Missing)]
@@ -353,10 +363,10 @@
     [digest : (-> String String) (fixture-digest format profile)]
     [lookup : (-> String git.ResultGitObjectRecord)
       (fixture-lookup format profile)]
-    [source : plan.Source (fixture-source lookup digest)]
+    [source : Source (fixture-source lookup digest)]
     [commit : git.GitVerifiedCommit
       (resolve (& (array-ref records 0).id) lookup digest)]
-    (match (plan.build-plan (& commit) (plan.v1-limits) (& source))
+    (match (build-plan (& commit) (plan.v1-limits) (& source))
       [(Err _) (io.panic "golden plan rejected")]
       [(Ok result)
         (assert-round-trip (& result) hex)
@@ -403,10 +413,10 @@
     [digest : (-> String String) (fixture-digest format profile)]
     [lookup : (-> String git.ResultGitObjectRecord)
       (fixture-lookup format profile)]
-    [source : plan.Source (fixture-source lookup digest)]
+    [source : Source (fixture-source lookup digest)]
     [commit : git.GitVerifiedCommit
       (resolve (& (array-ref records 0).id) lookup digest)]
-    (match (plan.build-plan (& commit) (plan.v1-limits) (& source))
+    (match (build-plan (& commit) (plan.v1-limits) (& source))
       [(Err _) (io.panic "shared graph rejected")]
       [(Ok result)
         (assert-shared (& result))
@@ -415,7 +425,7 @@
 
 (define (test-exact
   [commit : (& git.GitVerifiedCommit)]
-  [source : (& plan.Source)]
+  [source : (& Source)]
   [original : (& planned plan.Plan)]) : unit
   (let
     [used : (& planned plan.Usage) (plan.plan-usage original)]
@@ -434,7 +444,7 @@
     (set! limits.key-bytes used.collision-key-bytes)
     (set! limits.frozen-bytes used.frozen-bytes)
     (set! limits.work used.work)
-    (match (plan.build-plan commit limits source)
+    (match (build-plan commit limits source)
       [(Err _) (io.panic "exact limits rejected")]
       [(Ok tight)
         (check
@@ -461,7 +471,7 @@
           [11 (-= low.key-bytes 1)]
           [12 (-= low.frozen-bytes 1)]
           [_ (-= low.work 1)])
-        (match (plan.build-plan commit low source)
+        (match (build-plan commit low source)
           [(Err failure)
             (when
               (= i 12)
@@ -474,27 +484,24 @@
 
 (define (test-mutation
   [result : (& planned plan.Plan)]
-  [source : (& plan.Source)]
+  [source : (& Source)]
   [digest : (-> String String)]) : unit
   (let
     [row : (& planned plan.Entry) (plan.entry result 4)]
-    [changed : plan.Source
-      (plan.Source
-        (lambda ([_hex : String] [_limit : i64]) : plan.SourceResult
-          (Object
-            (git.GitObjectRecord
-              (fixture-id (git.Sha256) 128)
-              (git.Blob)
-              "bad!")
-            4))
-        digest)]
-    (match (plan.verify-planned-blob row source)
+    [id (plan.entry-id row)]
+    [fresh
+      (source.lookup (string.copy (& id.hex)) (plan.entry-blob-length row))]
+    [changed : plan.SourceResult
+      (Object
+        (git.GitObjectRecord (fixture-id (git.Sha256) 128) (git.Blob) "bad!")
+        4)]
+    (match (plan.verify-planned-blob row fresh digest)
       [(Ok bytes)
         (check
           (string.eq (& bytes) "run\n")
           "fresh read returned different bytes")]
       [(Err _) (io.panic "fresh read rejected")])
-    (match (plan.verify-planned-blob row (& changed))
+    (match (plan.verify-planned-blob row changed digest)
       [(Err (ObjectIdentity)) unit]
       [_ (io.panic "changed blob returned usable data")])))
 
@@ -505,10 +512,10 @@
     [digest : (-> String String) (fixture-digest format profile)]
     [lookup : (-> String git.ResultGitObjectRecord)
       (fixture-lookup format profile)]
-    [source : plan.Source (fixture-source lookup digest)]
+    [source : Source (fixture-source lookup digest)]
     [commit : git.GitVerifiedCommit
       (resolve (& (array-ref records 0).id) lookup digest)]
-    (match (plan.build-plan (& commit) (plan.v1-limits) (& source))
+    (match (build-plan (& commit) (plan.v1-limits) (& source))
       [(Ok _) (io.panic "invalid tree yielded a plan")]
       [(Err failure)
         (check
@@ -558,8 +565,8 @@
     [lookup : (-> String git.ResultGitObjectRecord) (fixture-lookup format 1)]
     [id : git.GitObjectId (fixture-id format 0)]
     [commit : git.GitVerifiedCommit (resolve (& id) lookup digest)]
-    [bad : plan.Source
-      (plan.Source
+    [bad : Source
+      (Source
         (lambda ([_hex : String] [_limit : i64]) : plan.SourceResult
           (let
             [id : git.GitObjectId (fixture-id (git.Sha1) 32)]
@@ -581,7 +588,7 @@
                   0)]
               [_ (Object (git.GitObjectRecord id (git.Tree) "a") 1)])))
         digest)]
-    (match (plan.build-plan (& commit) (plan.v1-limits) (& bad))
+    (match (build-plan (& commit) (plan.v1-limits) (& bad))
       [(Ok _) (io.panic "invalid callback produced a plan")]
       [(Err failure)
         (check
@@ -604,13 +611,13 @@
     [id : git.GitObjectId (fixture-id format 0)]
     [commit : git.GitVerifiedCommit (resolve (& id) lookup digest)]
     [limits : plan.Limits (plan.v1-limits)]
-    [source : plan.Source
-      (plan.Source
+    [source : Source
+      (Source
         (lambda ([_hex : String] [_limit : i64]) : plan.SourceResult
           (io.panic "planner invoked lookup across a checked limit"))
         digest)]
     (set! limits.lookups 0)
-    (match (plan.build-plan (& commit) limits (& source))
+    (match (build-plan (& commit) limits (& source))
       [(Err failure)
         (check
           (match (& failure.class)
@@ -621,7 +628,7 @@
     (let
       [raised : plan.Limits (plan.v1-limits)]
       (set! raised.entries 9223372036854775807)
-      (match (plan.build-plan (& commit) raised (& source))
+      (match (build-plan (& commit) raised (& source))
         [(Err failure)
           (check
             (match (& failure.class)
@@ -637,14 +644,14 @@
     [lookup : (-> String git.ResultGitObjectRecord) (fixture-lookup format 0)]
     [id : git.GitObjectId (fixture-id format 0)]
     [commit : git.GitVerifiedCommit (resolve (& id) lookup digest)]
-    [source : plan.Source
-      (plan.Source
+    [source : Source
+      (Source
         (lambda ([_hex : String] [_limit : i64]) : plan.SourceResult
           (Missing))
         digest)]
     [before : arena.ArenaMark (arena.mark)]
     (for [_ (iterator.range 0 128)]
-      (match (plan.build-plan (& commit) (plan.v1-limits) (& source))
+      (match (build-plan (& commit) (plan.v1-limits) (& source))
         [(Err failure)
           (check
             (match (& failure.class)
@@ -662,10 +669,10 @@
     [digest : (-> String String) (fixture-digest format depth)]
     [lookup : (-> String git.ResultGitObjectRecord)
       (fixture-lookup format depth)]
-    [source : plan.Source (fixture-source lookup digest)]
+    [source : Source (fixture-source lookup digest)]
     [id : git.GitObjectId (fixture-id format 0)]
     [commit : git.GitVerifiedCommit (resolve (& id) lookup digest)]
-    (match (plan.build-plan (& commit) (plan.v1-limits) (& source))
+    (match (build-plan (& commit) (plan.v1-limits) (& source))
       [(Err failure)
         (check
           (and
@@ -707,12 +714,12 @@
           (Missing)))]
     [id : git.GitObjectId (fixture-id format 0)]
     [commit : git.GitVerifiedCommit (resolve (& id) permuted digest)]
-    [first : plan.Source (fixture-source lookup digest)]
-    [second : plan.Source (fixture-source permuted digest)]
-    (match (plan.build-plan (& commit) (plan.v1-limits) (& first))
+    [first : Source (fixture-source lookup digest)]
+    [second : Source (fixture-source permuted digest)]
+    (match (build-plan (& commit) (plan.v1-limits) (& first))
       [(Err _) (io.panic "source order baseline failed")]
       [(Ok baseline)
-        (match (plan.build-plan (& commit) (plan.v1-limits) (& second))
+        (match (build-plan (& commit) (plan.v1-limits) (& second))
           [(Err _) (io.panic "source order permutation failed")]
           [(Ok result)
             (assert-shared (& result))
@@ -733,7 +740,7 @@
     [digest : (-> String String) (fixture-digest format profile)]
     [lookup : (-> String git.ResultGitObjectRecord)
       (fixture-lookup format profile)]
-    [source : plan.Source (fixture-source lookup digest)]
+    [source : Source (fixture-source lookup digest)]
     [id : git.GitObjectId (fixture-id format 0)]
     [commit : git.GitVerifiedCommit (resolve (& id) lookup digest)]
     [limits : plan.Limits (plan.v1-limits)]
@@ -742,7 +749,7 @@
       (if (= profile 20)
         3
         33))
-    (match (plan.build-plan (& commit) limits (& source))
+    (match (build-plan (& commit) limits (& source))
       [(Err _) (io.panic "admitted key fixture failed")]
       [(Ok walk)
         (if (= profile 20)
@@ -769,7 +776,7 @@
         (if (= profile 20)
           2
           32))
-      (match (plan.build-plan (& commit) one-past (& source))
+      (match (build-plan (& commit) one-past (& source))
         [(Err failure)
           (check
             (match (& failure.class)

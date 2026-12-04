@@ -1639,14 +1639,12 @@
 
 (define (source-tool-static-elf?
   [target : be_state.CompilerBackendTarget]
-  [inputs : (& SourceToolLinkInputs)]
-  [debug? : bool])
+  [inputs : (& SourceToolLinkInputs)])
   (:cold) : bool
   (and
     (match target
       [(Linux) true]
       [(Windows) false])
-    (not debug?)
     (not (source-tool-linux-crt-entry? target inputs))
     (let
       [count : i64 (process.args-count inputs.archives)]
@@ -1710,19 +1708,21 @@
       (let
         [capacity : String ""]
         (when
-          (source-tool-static-elf? target (& link-inputs) debug?)
+          (source-tool-static-elf? target (& link-inputs))
           (let
             [archive : String
               (if (= (process.args-count link-inputs.archives) 1)
                 (process.args-ref link-inputs.archives 0)
                 "")]
             (match (with-scratch
-              (static_elf.link
+              (static_elf.link-with-debug-sections
                 (& obj-path)
                 (& archive)
                 (& bin-path)
                 (static_elf.compiler-link-origins)
-                false))
+                (if debug?
+                  (static_elf.RequireDwarf)
+                  (static_elf.Preserve))))
               [(Linked)
                 (source-tool-native-event!
                   "linker"
@@ -1739,6 +1739,18 @@
                 (return
                   (Err (str_cat.str-cat "Error: static ELF link: " message)))]
               [(Capacity reason)
+                (when
+                  debug?
+                  (source-tool-native-event!
+                    "linker"
+                    target
+                    "typelisp-static-elf-v1"
+                    1)
+                  (return
+                    (Err
+                      (str_cat.str-cat
+                        "Error: static ELF link capacity: "
+                        reason))))
                 (set! capacity reason)
                 (set! (deref external-fallback) true)])))
         (match (source-tool-run-command-for

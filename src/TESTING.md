@@ -1799,8 +1799,27 @@ malformed-output, compiler-crash, or infrastructure-resource-failure. A kill
 status alone cannot distinguish OOM from an external kill, so both remain
 resource failures. Empty, duplicate and incompletely executed manifests fail.
 
+On Linux and Windows, every host check row runs against both interpreted
+stdlib source and the compiler's embedded TLCI catalog. Both routes must
+satisfy the manifest and agree on each row's status and rendered diagnostics,
+including codes, messages, labels and locations. The comparison omits source
+excerpts and unlabelled carets, uses repository-relative paths, and renumbers
+generated arena brand and CTFE symbol IDs within each row. If interpretation
+reports a primary span at `1:1`, native TLCI may supply a more precise span in
+the same file. All secondary locations and all other primary locations must
+match. An inert comment in a scratch stdlib copy forces interpretation. The
+embedded route runs from a working directory
+without stdlib source and disables prebuilt stdlib discovery. Its fallback
+root contains only modules absent from the embedded payload, such as
+`stdlib.crypto_x25519`. The host routes share a scratch integration fixture
+root that excludes filenames that would shadow a stdlib module.
+
+Run rows must produce an artifact on both routes with matching compiler
+diagnostics. The interpreted artifacts are linked and executed once.
+
 The gate always runs planted outcome and diagnostic mutations, including a
-child that emits the expected diagnostic and then aborts. Run
+child that emits the expected diagnostic and then aborts and a native-only
+message change that still matches the manifest expectation. Run
 `scripts/verify-safety-corpus.sh --self-test` for those fast oracle tests without
 building a compiler. These tests validate the harness; they do not establish
 coverage of compiler ownership obligations.

@@ -233,6 +233,7 @@ net_windows_udp.tl
 net_windows_winsock.tl
 ssh_private_key_format.tl
 ssh_aes128_gcm.tl
+ssh_auth_policy.tl
 ssh_channel_bodies.tl
 ssh_codec.tl
 ssh_extensions.tl
@@ -243,6 +244,7 @@ ssh_known_hosts_parse.tl
 ssh_message_fields.tl
 ssh_proposal.tl
 ssh_session.tl
+ssh_transport.tl
 ssh_transport_policy.tl
 ssh_userauth.tl
 ssh_wire_core.tl
@@ -285,6 +287,7 @@ time.tl
 text_buf.tl
 text_buf_borrowed.tl
 text_buf_family.tl
+soa.tl
 vector.tl
 x509.tl
 x509_time.tl
@@ -378,8 +381,11 @@ stdlib/tests/ssh_private_key_format_api.tl|42|-|-|-
 stdlib/tests/ssh_private_key_format_bounds.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_api.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_profile.tl|42|-|-|-
+stdlib/tests/ssh_auth_policy_api.tl|42|-|-|-
+stdlib/tests/ssh_auth_policy_reference.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
 stdlib/tests/ssh_transport_policy_api.tl|42|-|-|-
+stdlib/tests/ssh_transport_api.tl|42|-|-|-
 stdlib/tests/ssh_kex_exchange_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
 stdlib/tests/ssh_session_api.tl|42|-|-|-

@@ -48288,12 +48288,23 @@
                             (ci.intern-str base-id))]
                         [lookup-id : i64
                           (tc-qualified-name-key-id target-module-id base-id)]
+                        [variant-key-id : i64
+                          (tc-selected-enum-alias-variant-key-id
+                            ctx
+                            current-module-id
+                            alias-id
+                            base-id)]
                         (tc-context-source-dotted-alias-key-cache-put!
                           ctx
                           current-module-id
                           name-id
-                          lookup-id)
-                        (Some lookup-name)))]
+                          (if (>= variant-key-id 0)
+                            variant-key-id
+                            lookup-id))
+                        (Some
+                          (if (>= variant-key-id 0)
+                            (tc-nominal-name-id-display variant-key-id)
+                            lookup-name))))]
                   [(No)
                     (tc-context-source-dotted-alias-key-cache-put!
                       ctx
@@ -48304,6 +48315,52 @@
           (if (< cached 0)
             (No)
             (Some (tc-nominal-name-id-display cached))))))))
+
+;; `Sh.Sq` where `Sh` is a selected alias of an enum
+;; (`(import lib.dep.Shape as Sh)`) names the variant the enum's declaring
+;; module registers, `lib.dep/Shape.Sq`, not an item of a module `lib.dep.Shape`.
+;; An enum the current module declares itself never takes this path, so a
+;; module alias next to a same-named local enum still names the module's items.
+;; The registry key, or -1 when `alias-id` selects no enum with that variant.
+(define (tc-selected-enum-alias-variant-key-id
+  [ctx : TcContext]
+  [module-id : i64]
+  [alias-id : i64]
+  [variant-id : i64]) : i64
+  (let
+    [symbols (tc-context-symbols ctx)]
+    [handle : i64
+      (csym.compiler-symbols-lookup-type-in-module-id-or
+        symbols
+        module-id
+        alias-id
+        (csym.compiler-symbols-missing-handle))]
+    (if (and
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-defenum))
+      (not (tc-current-module-handle? ctx handle)))
+      (let
+        [enum-id : i64
+          (csym.compiler-symbols-owner-id-at-index-or
+            symbols
+            (csym.compiler-symbol-handle-index handle)
+            -1)]
+        [key-id : i64
+          (if (< enum-id 0)
+            -1
+            (tc-qualified-variant-key-id-by-id enum-id variant-id))]
+        (if (and
+          (>= key-id 0)
+          (csym.compiler-symbols-handle-found?
+            (csym.compiler-registries-lookup-variant-key-id-or
+              (tc-context-registries ctx)
+              key-id
+              (csym.compiler-symbols-missing-handle))))
+          key-id
+          -1))
+      -1)))
 
 (define (tc-source-alias-display-key
   [ctx : TcContext]
@@ -49162,6 +49219,17 @@
     (tc-nominal-name-id-display name-id))
     [(Ok _) true]
     [(Err _) false]))
+
+;; Whether the type handle's declaration belongs to the module being checked.
+;; A selected alias (`(import lib.dep.Shape as Sh)`) binds a current-module
+;; key to another module's declaration, which keeps its own nominal.
+(define (tc-current-module-handle? [ctx : TcContext] [handle : i64]) : bool
+  (=
+    (csym.compiler-symbols-owner-module-id-at-index-or
+      (tc-context-symbols ctx)
+      (csym.compiler-symbol-handle-index handle)
+      -1)
+    (tc-context-module-id ctx)))
 
 (define (tc-nominal-owner-id-or
   [ctx : TcContext]
@@ -50049,7 +50117,8 @@
     (if (csym.compiler-symbols-handle-found? handle)
       (if (and
         (tc-name-qualified-id? (tc-context-structural-session ctx) lookup-id)
-        (= (tc-qualified-name-module-id lookup-id) module-id))
+        (= (tc-qualified-name-module-id lookup-id) module-id)
+        (tc-current-module-handle? ctx handle))
         (match (tc-stdlib-comptime-syntax-type-id lookup-id)
           [(Some syntax-ty) syntax-ty]
           [(No)
@@ -50851,7 +50920,8 @@
     (if (csym.compiler-symbols-handle-found? handle)
       (if (and
         (tc-name-qualified-id? (tc-context-structural-session ctx) lookup-id)
-        (= (tc-qualified-name-module-id lookup-id) module-id))
+        (= (tc-qualified-name-module-id lookup-id) module-id)
+        (tc-current-module-handle? ctx handle))
         (match (tc-stdlib-comptime-syntax-type-id lookup-id)
           [(Some syntax-ty) syntax-ty]
           [(No)
@@ -88150,18 +88220,33 @@
               (tc-env-key-name-text-for-session session target-module-id)
               (tc-env-key-name-text-for-session session base-id))))]
       [else
-        (match (tc-source-type-name-lookup-from-id
-          ctx
-          pattern-name
-          pattern-name-id)
-          [(Ok lookup-name lookup-id)
-            (Ok
-              (tc-struct-pattern-name-in-scrut-module
-                session
-                struct-name
-                lookup-name
-                lookup-id))]
-          [(Err message) (Err message)])])))
+        ;; Resolve the head the way a type name is resolved, so a selected
+        ;; alias names its struct and a local struct is never mistaken for a
+        ;; same-named struct of the scrutinee's module.
+        (let
+          [resolved : ast.AstType
+            (tc-resolve-type-name
+              ctx
+              (tc-env-key-name-text-for-session session pattern-name-id)
+              pattern-name-id)]
+          (match (& resolved)
+            [(or (Struct resolved-id) (StructArgs resolved-id _))
+              (Ok (tc-nominal-name-id-display-for-session session resolved-id))]
+            [(or (Var _) (VarArgs _ _))
+              (match (tc-source-type-name-lookup-from-id
+                ctx
+                pattern-name
+                pattern-name-id)
+                [(Ok lookup-name lookup-id)
+                  (Ok
+                    (tc-struct-pattern-name-in-scrut-module
+                      session
+                      struct-name
+                      lookup-name
+                      lookup-id))]
+                [(Err message) (Err message)])]
+            ;; A head naming a type other than a struct matches no struct.
+            [_ (Ok (tc-type-render resolved))]))])))
 
 (define (tc-struct-pattern-name-matches?
   [ctx : TcContext]

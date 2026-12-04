@@ -1,0 +1,14 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"${{TMP_URI}}/root"}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl","languageId":"typelisp","version":1,"text":"(import support.shared)\n(define (number) : i64 (shared.bonus))\n(define (main) : i64 (number))\n"}}},
+  {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl","version":2},"contentChanges":[{"text":"(import support.shared)\n(define (number) : i64 (shared.bonus))\n(define (main) : i64\n  (number))\n"}]}},
+  {"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":1,"character":10},"context":{"includeDeclaration":true}}},
+  {"jsonrpc":"2.0","id":3,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":1,"character":10}}},
+  {"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":1,"character":10},"newName":"amount"}},
+  {"jsonrpc":"2.0","id":5,"method":"textDocument/references","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":3,"character":4},"context":{"includeDeclaration":true}}},
+  {"jsonrpc":"2.0","id":6,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":3,"character":4}}},
+  {"jsonrpc":"2.0","id":7,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":3,"character":4},"newName":"amount"}},
+  {"jsonrpc":"2.0","id":8,"method":"textDocument/rename","params":{"textDocument":{"uri":"${{TMP_URI}}/root/main.tl"},"position":{"line":1,"character":31},"newName":"extra"}},
+  {"jsonrpc":"2.0","id":9,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit"}
+]

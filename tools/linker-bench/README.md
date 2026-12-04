@@ -13,12 +13,12 @@ multi-threaded).
   `--gc-sections`, `-z start-stop-gc`, `-z noexecstack`, `-S`/`--strip-debug`,
   `--build-id=sha256`, `-o <out>`, `@response.rsp`, and ordered `.o`/`.a`
   inputs, failing closed on any unknown or unsupported flag. Normal mode calls
-  `linker.link-graph` for one object and an optional archive, or uses multi-input graph assembly
+  `linker.link` for one object and an optional archive, or uses multi-input graph assembly
   with zero instrumentation overhead. `--phase-profile` emits a per-phase
   monotonic millisecond TSV to stderr (`io_read_objs`, `elf_parse_objs`,
   `graph_consume_objs`, `io_read_archives`, `extract_archives`, `gc_select`,
   `layout_plan`, `tables_build`, `emit_and_patch`, `verify_structure`,
-  `build_id_write`, `build_id_verify`, `render_total`, `publish_write`,
+  `build_id_write`, `render_total`, `publish_write`,
   `total`).
 - `tools/linker-bench/gen.tl` — pure TypeLisp deterministic ELF64 x86-64 `.o`
   and indexed GNU `.a` generator. Emits freestanding x86-64 executables that

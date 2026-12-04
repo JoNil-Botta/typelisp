@@ -670,8 +670,9 @@ run_expect guard-try-after-exit 42 "$GUARD_BIN" try "$GUARD_SHARED"
 assert_mode "$GUARD_SHARED/shared-lock" 600
 
 # Exercise in-process assembly with an external assembler blocked.
-# Check the staged assembly at the external linker boundary; --debug selects
-# that route instead of the in-process static ELF linker.
+# Check the staged assembly at the external linker boundary; an explicit C
+# library selects the configured CRT driver instead of the in-process static
+# ELF linker.
 DIRECT_SOURCE="$ROOT/tests/integration/fs_rooted_linux_direct.tl"
 DIRECT_MARKER="$WORKDIR/direct-handoff.marker"
 DIRECT_SHIM="$WORKDIR/no-assembler-bin"
@@ -680,7 +681,7 @@ printf '%s\n' \
     '#!/usr/bin/env sh' \
     'echo "unexpected external assembler for rooted fixture" >&2' \
     'exit 97' > "$DIRECT_SHIM/as"
-cat > "$DIRECT_SHIM/ld" <<'SHIM'
+cat > "$DIRECT_SHIM/cc" <<'SHIM'
 #!/usr/bin/env sh
 for arg do
     case "$arg" in
@@ -690,7 +691,7 @@ for arg do
                     printf '%s\n' "$arg" > "$TL_TEST_ASSEMBLY_MARKER"
                 fi
                 PATH=${PATH#*:}
-                exec ld "$@"
+                exec cc "$@"
             fi
             break
             ;;
@@ -699,17 +700,18 @@ done
 echo "expected rooted fixture assembly beside the object at link time" >&2
 exit 97
 SHIM
-chmod +x "$DIRECT_SHIM/as" "$DIRECT_SHIM/ld"
+chmod +x "$DIRECT_SHIM/as" "$DIRECT_SHIM/cc"
 
 rm -f "$DIRECT_MARKER"
 set +e
 (cd "$WORKDIR/direct-run" && \
     PATH="$DIRECT_SHIM:$PATH" \
+    TYPELISP_LINUX_CC="$DIRECT_SHIM/cc" \
     TL_TEST_ASSEMBLY_MARKER="$DIRECT_MARKER" \
     "$COMPILER" run "$DIRECT_SOURCE" \
         --target linux-x86_64 --backend-mode scalar \
         --cfg fs-rooted-linux-test-hooks \
-        --stdlib-root "$ROOT/stdlib" --debug) \
+        --stdlib-root "$ROOT/stdlib" --debug --link-lib c) \
         > "$WORKDIR/direct-build.stdout" 2> "$WORKDIR/direct-build.stderr"
 DIRECT_RUN_STATUS=$?
 set -e

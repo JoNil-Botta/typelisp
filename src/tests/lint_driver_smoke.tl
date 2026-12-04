@@ -1196,6 +1196,8 @@
         false
         false
         false
+        false
+        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [safe-parses : i64
       (driver_tests.selfhost-lint-unsafe-surface-cache-parse-count)]
@@ -1207,6 +1209,8 @@
       (lint_driver.selfhost-lint-run-file-in-scratch
         "target/lint_unsafe_surface/shadow.tl"
         (lint_svec.new)
+        false
+        false
         false
         false
         false
@@ -1228,6 +1232,8 @@
         false
         false
         false
+        false
+        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [macro-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
@@ -1243,6 +1249,8 @@
         false
         false
         false
+        false
+        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [local-value-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
@@ -1252,6 +1260,8 @@
       (lint_driver.selfhost-lint-run-file-in-scratch
         "target/lint_unsafe_surface/callable_value.tl"
         (lint_svec.new)
+        false
+        false
         false
         false
         false
@@ -1273,6 +1283,8 @@
         false
         false
         false
+        false
+        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [dotted-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
@@ -1283,6 +1295,8 @@
         "target/lint_unsafe_surface/raw_field.tl"
         (lint_svec.new)
         true
+        false
+        false
         false
         false
         false
@@ -1326,6 +1340,8 @@
         false
         false
         false
+        false
+        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [batch-macro-status : i64
       (let
@@ -1334,6 +1350,8 @@
           smoke-paths
           (lint_svec.new)
           true
+          false
+          false
           false
           false
           false
@@ -1350,6 +1368,8 @@
           (lint_svec.new)
           (& (lint_driver.SelfhostLintCheckContext.FileContext))
           true
+          false
+          false
           false
           false
           false
@@ -1372,6 +1392,8 @@
           false
           false
           false
+          false
+          false
           0
           (& (lint_driver.selfhost-lint-default-invocation true))))]
     [package-error-status : i64
@@ -1381,6 +1403,8 @@
           smoke-paths
           (lint_svec.new)
           (& (lint_driver.SelfhostLintCheckContext.FileContext))
+          false
+          false
           false
           false
           false
@@ -1397,6 +1421,8 @@
         (lint_driver.selfhost-lint-files
           smoke-paths
           (lint_svec.new)
+          false
+          false
           false
           false
           false
@@ -1507,12 +1533,16 @@
         false
         false
         false
+        false
+        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [required-again : i64
       (lint_driver.selfhost-lint-run-file-in-scratch
         "target/lint_unsafe_surface/arena_effect_again.tl"
         (lint_svec.new)
         true
+        false
+        false
         false
         false
         false
@@ -1535,12 +1565,16 @@
         false
         false
         false
+        false
+        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [local : i64
       (lint_driver.selfhost-lint-run-file-in-scratch
         "target/lint_unsafe_surface/arena_local.tl"
         (lint_svec.new)
         true
+        false
+        false
         false
         false
         false
@@ -1554,6 +1588,8 @@
         "target/lint_unsafe_surface/arena_moduleless.tl"
         (lint_svec.new)
         true
+        false
+        false
         false
         false
         false
@@ -2101,6 +2137,8 @@
                   false
                   false
                   false
+                  false
+                  false
                   false)]
               (ci.intern-pool-len))]
           [(Err _) -1])]
@@ -2142,6 +2180,8 @@
                     false
                     false
                     false
+                    false
+                    false
                     false)]
                 (lint_core.lint-findings-count findings))]
             [(Err _) -1])]
@@ -2176,6 +2216,8 @@
                     false
                     false
                     false
+                    false
+                    false
                     false)]
                 (ci.intern-pool-len))]
             [(Err _) -2])]
@@ -2191,6 +2233,163 @@
           [(not (> hits-after hits-before)) 223]
           [(not (= cold-len warm-len)) 224]
           [else 42])))))
+
+;; Staged boolean/if rules: one line per finding of either rule, as
+;; `line:col rule message` plus the machine-applicable edit, if any.
+(define (lint-driver-smoke-boolean-if-summary
+  [findings : lint_core.LintFindings]) : String
+  (let
+    [out : String ""]
+    (for [index (iterator.range 0 findings.len)]
+      (let
+        [finding : lint_core.LintFinding
+          (lint_core.lint-findings-ref findings index)]
+        (when
+          (or
+            (string.eq
+              finding.rule-id
+              (lint_core.lint-rule-noncanonical-boolean-expression-id))
+            (string.eq
+              finding.rule-id
+              (lint_core.lint-rule-identical-if-branches-id)))
+          (set!
+            out
+            (str_cat.str-cat
+              out
+              (string.int->string (ast.ast-source-span-start-line finding.span))
+              ":"
+              (string.int->string (ast.ast-source-span-start-col finding.span))
+              " "
+              finding.rule-id
+              " "
+              finding.message
+              (match (& finding.fix)
+                [(LintFixAvailable fix)
+                  (let
+                    [edit (array-ref fix.edits.slots 0)]
+                    (str_cat.str-cat
+                      " fix "
+                      (string.int->string edit.span.start-line)
+                      ":"
+                      (string.int->string edit.span.start-col)
+                      "-"
+                      (string.int->string edit.span.end-line)
+                      ":"
+                      (string.int->string edit.span.end-col)
+                      "="
+                      (string.copy (& edit.replacement))))]
+                [(LintFixUnavailable reason _)
+                  (str_cat.str-cat " nofix " (string.copy reason))])
+              "\n")))))
+    out))
+
+(define (lint-driver-smoke-boolean-if-source) : String
+  "(defstruct Ops (not (-> bool bool)))
+(defmacro (gen-if [c : Expr]) : Expr
+  `(if ,c true false))
+(defmacro (gen-not [a : Expr] [b : Expr]) : Expr
+  `(not (= ,a ,b)))
+(defmacro (quoted) : Expr
+  '(if (not (!= 1 2)) false true))
+(define (canonical [a : i64] [b : i64] [c : bool]) : bool
+  (and (not (= a b)) (not (!= a b)) (if c true false) (if c false true)))
+(define (nested [a : i64] [b : i64]) : bool
+  (if (not (= a b)) true false))
+(define (commented [a : i64] [b : i64]) : bool
+  (not ; keep this comment
+    (= a b)))
+(define (local-head [not : (-> bool bool)] [a : i64]) : bool
+  (not (= a 1)))
+(define (negatives [ops : Ops] [a : i64] [b : i64] [c : bool]) : bool
+  (and
+    (not (< a b))
+    (ops.not (= a b))
+    (gen-if c)
+    (gen-not a b)
+    (and c true)
+    (or c false)
+    (cond
+      [c true]
+      [else false])
+    (string.eq \"(not (= a b)) (if c true false)\" \"\")))
+(define (same [c : bool] [x : i64]) : i64
+  (if c
+    (+ x 1)
+    (+ x 1)))
+(define (same-let [c : bool] [x : i64]) : i64
+  (if (= x 0)
+    (let [y : i64 x] (+ y 1))
+    (let [y : i64 x] (+ y 1))))
+(define (differ [c : bool] [x : i64] [y : i64]) : i64
+  (+
+    (if c 1 2)
+    (if c x y)
+    (if c (- x y) (- y x))
+    (cond
+      [c 1]
+      [else 1])))
+(define (guard [c : bool]) : unit
+  (when c unit))")
+
+(define (lint-driver-smoke-boolean-if-expected) : (__tl_dyn-array String)
+  (__tl_make-array
+    "9:8 noncanonical-boolean-expression noncanonical boolean expression: replace with (!= a b) fix 9:8-9:21=(!= a b)\n"
+    "9:22 noncanonical-boolean-expression noncanonical boolean expression: replace with (= a b) fix 9:22-9:36=(= a b)\n"
+    "9:37 noncanonical-boolean-expression noncanonical boolean expression: replace with c fix 9:37-9:54=c\n"
+    "9:55 noncanonical-boolean-expression noncanonical boolean expression: replace with (not c) fix 9:55-9:72=(not c)\n"
+    "11:3 noncanonical-boolean-expression noncanonical boolean expression: replace with (not (= a b)) fix 11:3-11:32=(not (= a b))\n"
+    "11:7 noncanonical-boolean-expression noncanonical boolean expression: replace with (!= a b) fix 11:7-11:20=(!= a b)\n"
+    "13:3 noncanonical-boolean-expression noncanonical boolean expression: replace with (!= a b) nofix comment-in-replaced-region\n"
+    "16:3 noncanonical-boolean-expression noncanonical boolean expression: replace with (!= a 1) fix 16:3-16:16=(!= a 1)\n"
+    "30:3 identical-if-branches identical if branches: both branches are identical; the condition is still evaluated nofix condition-still-evaluated\n"
+    "34:3 identical-if-branches identical if branches: both branches are identical; the condition is still evaluated nofix condition-still-evaluated\n"))
+
+;; Every expected summary line occurs, and nothing else was reported.
+(define (lint-driver-smoke-boolean-if-summary-ok? [summary : (& summary str)]) : bool
+  (let
+    [expected : (__tl_dyn-array String) (lint-driver-smoke-boolean-if-expected)]
+    [total : i64 0]
+    (for [index (iterator.range 0 (array-length expected))]
+      (let
+        [line (& (array-ref expected index))]
+        (unless (string.contains summary line) (return false))
+        (+= total (string.string-length line))))
+    (= total (string.string-length summary))))
+
+;; The staged rules report exactly the core spellings, render the replacement,
+;; offer one edit only when no comment is replaced, and stay off by default.
+(define (lint-driver-smoke-boolean-if-self-test) : i64
+  (let
+    [enabled : String
+      (lint-driver-smoke-boolean-if-summary
+        (driver_tests.selfhost-lint-source-with-boolean-if-options
+          "lint_driver_smoke_test.tl"
+          (lint-driver-smoke-boolean-if-source)
+          true
+          true))]
+    [boolean-only : String
+      (lint-driver-smoke-boolean-if-summary
+        (driver_tests.selfhost-lint-source-with-boolean-if-options
+          "lint_driver_smoke_test.tl"
+          (lint-driver-smoke-boolean-if-source)
+          true
+          false))]
+    [default : String
+      (lint-driver-smoke-boolean-if-summary
+        (driver_tests.selfhost-lint-source-with-roots
+          "lint_driver_smoke_test.tl"
+          (lint-driver-smoke-boolean-if-source)
+          (lint_svec.new)))]
+    (cond
+      [(not (lint-driver-smoke-boolean-if-summary-ok? (& enabled)))
+        (io.print-error enabled)
+        210]
+      [(or
+          (string.contains (& boolean-only) "identical-if-branches")
+          (not (string.contains (& boolean-only) "noncanonical")))
+        211]
+      [(not (string.eq (& default) "")) 212]
+      [else 42])))
 
 (define (main) : i64
   ;; This smoke's manifest intentionally covers the stable machine-readable
@@ -2220,6 +2419,7 @@
       (driver_tests.selfhost-lint-dynamic-array-literal-self-test)]
     [concat-result : i64 (lint-driver-smoke-deprecated-string-concat-self-test)]
     [redundant-begin-result : i64 (lint-driver-smoke-redundant-begin-self-test)]
+    [boolean-if-result : i64 (lint-driver-smoke-boolean-if-self-test)]
     [no-effect-result : i64 (lint-driver-smoke-no-effect-self-test)]
     [unreachable-result : i64 (lint-driver-smoke-unreachable-self-test)]
     [divergence-result : i64 (lint-driver-smoke-divergence-padding-self-test)]
@@ -2248,6 +2448,7 @@
       [(not (= dynamic-array-literal-result 42)) dynamic-array-literal-result]
       [(not (= concat-result 42)) concat-result]
       [(not (= redundant-begin-result 42)) redundant-begin-result]
+      [(not (= boolean-if-result 42)) boolean-if-result]
       [(not (= no-effect-result 42)) no-effect-result]
       [(not (= unreachable-result 42)) unreachable-result]
       [(not (= divergence-result 42)) divergence-result]

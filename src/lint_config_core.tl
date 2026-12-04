@@ -32,6 +32,8 @@
   (redundant-function-name bool)
   (redundant-begin bool)
   (name-case bool)
+  (noncanonical-boolean-expression bool)
+  (identical-if-branches bool)
   (check bool)
   (baseline CliBaseline))
 
@@ -189,7 +191,9 @@
         (and root flags.redundant-function-name)
         (and root flags.redundant-begin)
         false
-        (and root flags.name-case))]
+        (and root flags.name-case)
+        (and root flags.noncanonical-boolean-expression)
+        (and root flags.identical-if-branches))]
     [slots : policy.LintPolicyAssignments
       (policy.LintPolicyAssignments
         (__tl_make-array
@@ -396,6 +400,8 @@
         false
         false
         false
+        false
+        false
         true
         (CliBaseline (Select Generate "root.jsonl") Unspecified))]
     [settings : load.CompilerPkgSettings (load.compiler-pkg-settings-empty)]
@@ -443,6 +449,8 @@
       (let
         [flags : LintCompatibility
           (LintCompatibility
+            false
+            false
             false
             false
             false

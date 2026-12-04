@@ -54,11 +54,15 @@
     bool
     bool
     bool
+    bool
+    bool
     bool)
   (Package
     String
     bool
     cli_option.CliCompileOptions
+    bool
+    bool
     bool
     bool
     bool
@@ -93,13 +97,17 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
-  [name-case : bool]) : lint_policy.LintPolicyResolution
+  [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]) : lint_policy.LintPolicyResolution
   (lint_policy.lint-policy-legacy-resolution
     deprecated-string-concat
     redundant-function-name
     redundant-begin
     prefer-dotted-field
-    name-case))
+    name-case
+    noncanonical-boolean-expression
+    identical-if-branches))
 
 (define (selfhost-lint-language-cfgs [invocation : (& SelfhostLintInvocation)]) : sym_i64_env.SymI64Env
   (compiler_load.compiler-pkg-graph-cfgs
@@ -113,7 +121,8 @@
   (str_cat.str-cat
     "--generate-baseline <file> --baseline <file> --baseline-root <dir> --baseline-package <name> --baseline-generated <source> --baseline-ratchet <report|stale> --check --deprecated-string-concat --redundant-function-name
      --redundant-begin
-     --prefer-dotted-field --name-case --format <rich|flat> --cfg <name>
+     --prefer-dotted-field --name-case --noncanonical-boolean-expression
+     --identical-if-branches --format <rich|flat> --cfg <name>
      --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
     (cli_option.cli-package-profile-options)))
 
@@ -132,6 +141,8 @@
     [redundant-begin : bool false]
     [prefer-dotted-field : bool false]
     [name-case : bool false]
+    [noncanonical-boolean-expression : bool false]
+    [identical-if-branches : bool false]
     [flat-output : bool false]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
@@ -153,6 +164,10 @@
         [(string.eq args.name "--prefer-dotted-field")
           (set! prefer-dotted-field true)]
         [(string.eq args.name "--name-case") (set! name-case true)]
+        [(string.eq args.name "--noncanonical-boolean-expression")
+          (set! noncanonical-boolean-expression true)]
+        [(string.eq args.name "--identical-if-branches")
+          (set! identical-if-branches true)]
         [(string.eq args.name "--format")
           (let
             [format : String (cli_option.cli-args-value (& args))]
@@ -211,6 +226,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
+            noncanonical-boolean-expression
+            identical-if-branches
             flat-output)
           baseline-options)]
       [options.has-profile
@@ -228,6 +245,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
+            noncanonical-boolean-expression
+            identical-if-branches
             flat-output)
           baseline-options)])))
 
@@ -828,7 +847,9 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
-  [name-case : bool]) : lint_core.LintFindings
+  [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]) : lint_core.LintFindings
   (match (selfhost-lint-program-with-selected-items path stdlib-roots parsed)
     [(Program decls-box)
       (let
@@ -840,7 +861,9 @@
             deprecated-string-concat
             redundant-function-name
             redundant-begin
-            name-case))
+            name-case
+            noncanonical-boolean-expression
+            identical-if-branches))
           (selfhost-lint-filter-derived-origins
             path
             (owned_view.compiler-owned-shared-view source)
@@ -857,7 +880,9 @@
                 redundant-function-name
                 redundant-begin
                 prefer-dotted-field
-                name-case)]
+                name-case
+                noncanonical-boolean-expression
+                identical-if-branches)]
             [deprecated-enabled : bool
               (lint_policy.lint-policy-rule-enabled?
                 compatibility-policy
@@ -874,6 +899,14 @@
               (lint_policy.lint-policy-rule-enabled?
                 compatibility-policy
                 "global-name-case")]
+            [boolean-enabled : bool
+              (lint_policy.lint-policy-rule-enabled?
+                compatibility-policy
+                "noncanonical-boolean-expression")]
+            [identical-if-enabled : bool
+              (lint_policy.lint-policy-rule-enabled?
+                compatibility-policy
+                "identical-if-branches")]
             [base : lint_core.LintFindings
               (lint_core.lint-program-with-source-options
                 (owned_view.compiler-owned-shared-view source)
@@ -881,13 +914,22 @@
                 (lint_core.lint-default-ladder-threshold)
                 deprecated-enabled
                 name-case-enabled)]
+            [with-if-forms : lint_core.LintFindings
+              (if (or boolean-enabled identical-if-enabled)
+                (lint_core.lint-boolean-if-forms-in-decls
+                  (& source)
+                  (& decls)
+                  boolean-enabled
+                  identical-if-enabled
+                  base)
+                base)]
             [with-redundant : lint_core.LintFindings
               (if redundant-enabled
                 (lint_core.lint-redundant-function-names-in-program
                   (owned_view.compiler-owned-shared-view source)
                   (ast.ast-program decls)
-                  base)
-                base)]
+                  with-if-forms)
+                with-if-forms)]
             [with-begin : lint_core.LintFindings
               (if redundant-begin-enabled
                 (lint_core.lint-redundant-begin-scan
@@ -1740,7 +1782,9 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
-  [name-case : bool]) : lint_core.LintFindings
+  [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]) : lint_core.LintFindings
   (selfhost-lint-program-and-typed-findings-for-baseline
     path
     source
@@ -1753,6 +1797,8 @@
     redundant-begin
     prefer-dotted-field
     name-case
+    noncanonical-boolean-expression
+    identical-if-branches
     0))
 
 (define (selfhost-lint-program-and-typed-findings-for-baseline
@@ -1767,6 +1813,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]
   [baseline-file : i64]) : lint_core.LintFindings
   (set! selfhost-lint-typed-error "")
   (selfhost-lint-unsafe-surface-prepare!
@@ -1789,7 +1837,9 @@
         redundant-function-name
         redundant-begin
         prefer-dotted-field
-        name-case)]
+        name-case
+        noncanonical-boolean-expression
+        identical-if-branches)]
     [unknown-count : i64
       (lint_core.lint-unused-unsafe-classifier-unknown-count)]
     [required-count : i64
@@ -1803,7 +1853,9 @@
             redundant-function-name
             redundant-begin
             prefer-dotted-field
-            name-case))
+            name-case
+            noncanonical-boolean-expression
+            identical-if-branches))
         "unused-must-use-value")]
     [typed : lint_core.LintFindings
       (if (or must-use? (> unknown-count 0))
@@ -1854,7 +1906,9 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
-  [name-case : bool]) : lint_core.LintFindings
+  [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]) : lint_core.LintFindings
   ;; LSP/source-mode callers commonly run in a destroyable request arena.
   ;; Never let a prior request's compact cache survive into the next one;
   ;; explicit file/package batches reset once in their outer batch arena.
@@ -1879,7 +1933,9 @@
                 redundant-function-name
                 redundant-begin
                 prefer-dotted-field
-                name-case)]
+                name-case
+                noncanonical-boolean-expression
+                identical-if-branches)]
             (selfhost-lint-findings-append
               ordinary
               (selfhost-lint-source-unused-unsafe-findings
@@ -1904,6 +1960,8 @@
     source
     stdlib-roots
     cfgs
+    false
+    false
     false
     false
     false
@@ -3944,6 +4002,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
     ;; Keep each input file's parse/typecheck work in a destroyable arena so a
@@ -3973,6 +4033,8 @@
                 redundant-begin
                 prefer-dotted-field
                 name-case
+                noncanonical-boolean-expression
+                identical-if-branches
                 invocation))]
           ;; Without an explicit batch reset, the unsafe-surface cache was
           ;; ensured into this file scratch. Release it before with-scratch
@@ -4010,6 +4072,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]
   [dead-decls : SelfhostLintDeadDecls]
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
@@ -4039,6 +4103,8 @@
                 redundant-begin
                 prefer-dotted-field
                 name-case
+                noncanonical-boolean-expression
+                identical-if-branches
                 dead-decls
                 invocation))]
           (if (arena.eq?
@@ -4072,6 +4138,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
     [source : String
@@ -4116,6 +4184,8 @@
               redundant-begin
               prefer-dotted-field
               name-case
+              noncanonical-boolean-expression
+              identical-if-branches
               file)]
           (when
             (!= file 0)
@@ -4163,6 +4233,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]
   [dead-decls : SelfhostLintDeadDecls]
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
@@ -4208,6 +4280,8 @@
               redundant-begin
               prefer-dotted-field
               name-case
+              noncanonical-boolean-expression
+              identical-if-branches
               file)]
           (when
             (!= file 0)
@@ -4259,6 +4333,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]
   [print-headers : bool]
   [status : i64]
   [invocation : (& SelfhostLintInvocation)]) : i64
@@ -4283,6 +4359,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
+            noncanonical-boolean-expression
+            identical-if-branches
             invocation))]
       (set!
         status
@@ -4300,6 +4378,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]
   [print-headers : bool]
   [status : i64]
   [invocation : (& SelfhostLintInvocation)]) : i64
@@ -4316,6 +4396,8 @@
         redundant-begin
         prefer-dotted-field
         name-case
+        noncanonical-boolean-expression
+        identical-if-branches
         print-headers
         status
         invocation)]
@@ -4332,6 +4414,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]
   [dead-decls : SelfhostLintDeadDecls]
   [print-headers : bool]
   [status : i64]
@@ -4358,6 +4442,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
+            noncanonical-boolean-expression
+            identical-if-branches
             (owned_view.compiler-owned-shared-view dead-decls)
             invocation))]
       (set!
@@ -4377,6 +4463,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]
   [dead-decls : SelfhostLintDeadDecls]
   [print-headers : bool]
   [status : i64]
@@ -4395,6 +4483,8 @@
         redundant-begin
         prefer-dotted-field
         name-case
+        noncanonical-boolean-expression
+        identical-if-branches
         dead-decls
         print-headers
         status
@@ -4412,6 +4502,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]
   [flat-output : bool]
   [baseline-options : baseline.Options]) : i64
   (match (package_source_core.package-source-discover-diagnostic-for
@@ -4437,6 +4529,8 @@
           redundant-begin
           prefer-dotted-field
           name-case
+          noncanonical-boolean-expression
+          identical-if-branches
           flat-output
           baseline-options))]))
 
@@ -4449,6 +4543,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]
   [flat-output : bool]
   [baseline-options : baseline.Options]) : i64
   (let
@@ -4480,7 +4576,9 @@
             redundant-function-name
             redundant-begin
             prefer-dotted-field
-            name-case))
+            name-case
+            noncanonical-boolean-expression
+            identical-if-branches))
           [(Err reason) (return (baseline.error-status (& reason)))]
           [(Ok run)
             (set! (array-ref storage 0) run)
@@ -4558,6 +4656,8 @@
                 redundant-begin
                 prefer-dotted-field
                 name-case
+                noncanonical-boolean-expression
+                identical-if-branches
                 dead-decls
                 (> (lint_svec.len (& sources)) 1)
                 0
@@ -4581,6 +4681,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
+            noncanonical-boolean-expression
+            identical-if-branches
             flat-output)
           (let
             [resolved : compiler_load.ResolvedCompilerConfig
@@ -4606,7 +4708,9 @@
                     redundant-function-name
                     redundant-begin
                     prefer-dotted-field
-                    name-case))
+                    name-case
+                    noncanonical-boolean-expression
+                    identical-if-branches))
                   [(Err reason) (return (baseline.error-status (& reason)))]
                   [(Ok run)
                     (set! (array-ref storage 0) run)
@@ -4634,6 +4738,8 @@
                     redundant-begin
                     prefer-dotted-field
                     name-case
+                    noncanonical-boolean-expression
+                    identical-if-branches
                     (> (lint_svec.len (& input-paths)) 1)
                     0
                     (& invocation))]
@@ -4650,6 +4756,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
+            noncanonical-boolean-expression
+            identical-if-branches
             flat-output)
           (selfhost-lint-package
             manifest-path
@@ -4661,6 +4769,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
+            noncanonical-boolean-expression
+            identical-if-branches
             flat-output
             baseline-options)])]
     [(Err message)

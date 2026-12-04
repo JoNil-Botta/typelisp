@@ -181,6 +181,8 @@ Options:
     --lint                          Explain resolved lint policy and baseline
     --check                         Enable legacy enforcement with --lint
     --name-case                     Enable name-case warnings with --lint
+    --noncanonical-boolean-expression  Enable noncanonical-boolean-expression warnings with --lint
+    --identical-if-branches         Enable identical-if-branches warnings with --lint
     --redundant-begin               Enable redundant-begin warnings with --lint
     --redundant-function-name       Enable redundant-function-name warnings with --lint
     --deprecated-string-concat      Enable string-concat warnings with --lint
@@ -376,7 +378,7 @@ Options:
 
 ```text
 Usage:
-    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case] [--noncanonical-boolean-expression] [--identical-if-branches] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
 
 Summary:
     Lint source files or every source in a package.
@@ -396,6 +398,8 @@ Options:
     --redundant-begin              Enable staged redundant begin lint
     --prefer-dotted-field          Deprecated compatibility flag; dotted fields are required
     --name-case                    Enable staged declaration/binder casing lints
+    --noncanonical-boolean-expression  Enable staged canonical boolean expression lint
+    --identical-if-branches        Enable staged identical if branches lint
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward
     --profile dev|release          Package dependency profile (default dev)
     --release                      Alias for --profile release

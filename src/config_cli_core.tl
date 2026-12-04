@@ -1078,7 +1078,7 @@
           (build.build-package-cli-options)
           " "
           (build.build-link-cli-options)
-          " --format <human|json> --verbose --deps-only --lint --deprecated-string-concat --redundant-function-name --redundant-begin --name-case --check")
+          " --format <human|json> --verbose --deps-only --lint --deprecated-string-concat --redundant-function-name --redundant-begin --name-case --noncanonical-boolean-expression --identical-if-branches --check")
         (+ start 1)
         count)]
     [options : cli.CliCompileOptions (cli.cli-compile-options)]
@@ -1091,6 +1091,8 @@
     [lint : bool false]
     [flags : lint_config.LintCompatibility
       (lint_config.LintCompatibility
+        false
+        false
         false
         false
         false
@@ -1123,6 +1125,10 @@
         [(string.eq (& args.name) "--redundant-begin")
           (set! flags.redundant-begin true)]
         [(string.eq (& args.name) "--name-case") (set! flags.name-case true)]
+        [(string.eq (& args.name) "--noncanonical-boolean-expression")
+          (set! flags.noncanonical-boolean-expression true)]
+        [(string.eq (& args.name) "--identical-if-branches")
+          (set! flags.identical-if-branches true)]
         [(string.eq (& args.name) "--check") (set! flags.check true)]
         [(string.eq (& args.name) "--verbose") (set! verbose true)]
         [(string.eq (& args.name) "--deps-only") (set! deps-only true)]
@@ -1164,6 +1170,8 @@
           flags.redundant-function-name
           flags.redundant-begin
           flags.name-case
+          flags.noncanonical-boolean-expression
+          flags.identical-if-branches
           flags.check))
       (cli.cli-args-fail! (&mut args) "lint options require --lint"))
     (when args.failed (io.print-error args.error) (return 1))

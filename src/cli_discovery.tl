@@ -354,7 +354,7 @@
             (if (and (string.eq (& command) "config") (not lint-view?))
               (str_cat.str-cat
                 (string.copy (& excluded))
-                " --check --deprecated-string-concat --redundant-function-name --redundant-begin --name-case")
+                " --check --deprecated-string-concat --redundant-function-name --redundant-begin --name-case --noncanonical-boolean-expression --identical-if-branches")
               (string.copy (& excluded)))]
           (when (and (not at-cursor?) (string.eq (& arg) "--")) (return out))
           (when

@@ -352,6 +352,14 @@ jobs:
           path: target/tlci-native-route-stress/**
           if-no-files-found: ignore
 
+      - name: Upload Windows memory limit verifier evidence
+        if: always() && runner.os == 'Windows' && contains(format(',{0},', steps.plan.outputs.gates), ',windows-job-object-memory-limit-helper-self-tests,')
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-memory-limit-verify-${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
+          path: target/windows-memory-limit-verify/**
+          if-no-files-found: ignore
+
       - name: Collect application workflow corpus evidence
         id: app_corpus
         if: always() && contains(format(',{0},', steps.plan.outputs.gates), ',stage2-app-workflow-corpus,')
@@ -547,10 +555,12 @@ jobs:
         run: |
           out=target/ci-lane-aggregate
           mkdir -p "$out" target/ci-timing
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
-            --jq '.jobs[]' | jq -s '{jobs: .}' > "$out/jobs.json"
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
-            --jq '.artifacts[]' | jq -s '{artifacts: .}' > "$out/artifacts.json"
+          scripts/ci-lane.sh fetch-api \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
+            "$out/jobs.json" '{jobs: [.[].jobs[]]}'
+          scripts/ci-lane.sh fetch-api \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            "$out/artifacts.json" '{artifacts: [.[].artifacts[]]}'
           printf 'linux-1\t%s\nlinux-2\t%s\nwindows-1\t%s\nwindows-2\t%s\n' \
             "$LINUX_1" "$LINUX_2" "$WINDOWS_1" "$WINDOWS_2" > "$out/digests.tsv"
           scripts/ci-lane.sh aggregate "$HOST_ID" "$LANES_RESULT" "$PWD/target/ci-lane-envelopes" \

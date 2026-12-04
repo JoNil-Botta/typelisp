@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+4370	stdlib/hashmap i64 slot-index folds a multiply of the key bits above the mask into the home slot (#9555); the compiler's i64 maps pay two extra ops per probe start plus ordinary collisions that the old low-bit hash avoided on dense ids: local same-host M(head)-M(base) +0.437% opt1, +0.52% opt2

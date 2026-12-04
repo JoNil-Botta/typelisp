@@ -191,8 +191,6 @@
 
 (defstruct TlTestStaging
   (active bool)
-  (discovering bool)
-  (discovered i64)
   (owner arena.Arena)
   (limits TlTestStageLimits)
   (bytes i64)
@@ -232,8 +230,6 @@
     (TestExecutionSettings false false 0 0 0 false Failures false false 0 false)
     (TlTestStaging
       false
-      false
-      0
       (arena.current)
       (TlTestStageLimits 0 0 1)
       0
@@ -4825,14 +4821,6 @@
   [invocation : (&mut TestInvocation)])
   (:cold) : i64
   (when
-    invocation.staging.discovering
-    (+=
-      invocation.staging.discovered
-      (if inline-harness
-        (tltest-count-runnable tests)
-        1))
-    (return 0))
-  (when
     (and
       invocation.staging.active
       (>=
@@ -5748,9 +5736,7 @@
       (compiler_load.compiler-load-serial-test-session-state)
       profile)
     (unless
-      (or
-        invocation.tool.list-only
-        (and invocation.staging.active (not invocation.staging.discovering)))
+      invocation.tool.list-only
       (match (build_run_core.source-tool-build-package-deps-only!
         (& source-set.manifest-path)
         (target_cfg.clone-compiler-target-cfg (& effective.target))
@@ -7191,17 +7177,12 @@
         invocation.staging.active
         (set! invocation.staging.target backend-target)
         (set! invocation.staging.limits (tltest-stage-limits-v1 backend-target)))
-      (if (and
-        invocation.tool.prefix-cache-stats
-        (not invocation.staging.discovering))
+      (if invocation.tool.prefix-cache-stats
         (tc_core.tc-prefix-snapshot-cache-clear!)
         unit)
       (let
         [status : i64
-          (if (and
-            (not checking?)
-            invocation.tool.combined
-            (not invocation.staging.discovering))
+          (if (and (not checking?) invocation.tool.combined)
             (tltest-run-batch-run-paths-combined
               paths
               target
@@ -7219,9 +7200,7 @@
               backend-target
               checking?
               invocation))]
-        (if (and
-          invocation.tool.prefix-cache-stats
-          (not invocation.staging.discovering))
+        (if invocation.tool.prefix-cache-stats
           (tc_core.tc-prefix-snapshot-cache-print-stats
             (if checking?
               "test-check-batch"
@@ -7403,30 +7382,18 @@
       (tltest-host-isa-permits? backend-mode test-mode invocation)]
     [(Package _ _ _ _) true]))
 
-(define (tltest-clone-config [config : (& TestConfig)]) : TestConfig
-  (match config
-    [(File source target mode roots opt-level test-mode)
-      (File
-        (string.copy source)
-        (string.copy target)
-        (be_state.clone-compiler-backend-mode (& mode))
-        (cli_svec.clone-vec roots)
-        opt-level
-        test-mode)]
-    [(Batch paths target mode roots opt-level test-mode)
-      (Batch
-        (cli_svec.clone-vec paths)
-        (string.copy target)
-        (be_state.clone-compiler-backend-mode (& mode))
-        (cli_svec.clone-vec roots)
-        opt-level
-        test-mode)]
-    [(Package manifest explicit options test-mode)
-      (Package
-        (string.copy manifest)
-        explicit
-        (cli_option.clone-cli-compile-options options)
-        test-mode)]))
+(define (tltest-staged-runnable-count [stage : (& stage TlTestStaging)]) : i64
+  (let
+    [runnable : i64 0]
+    (for [file (iterator.range 0 (array-length stage.groups))]
+      (let
+        [group : (& stage TlTestStagedGroup) (& (array-ref stage.groups file))]
+        (+=
+          runnable
+          (if group.integration
+            1
+            (tltest-count-runnable (& group.tests))))))
+    runnable))
 
 (defenum TlTestSuiteMode
   (SingleFile)
@@ -7567,21 +7534,6 @@
       (or (< jobs 0) (> jobs (/ coordinator-limit slot-bytes)))
       (io.print-error "test: jobs exceed the coordinator result budget\n")
       (return 1))
-    (let
-      [runnable : i64 0]
-      (for [file (iterator.range 0 (array-length stage.groups))]
-        (let
-          [group : (& stage TlTestStagedGroup)
-            (& (array-ref stage.groups file))]
-          (+=
-            runnable
-            (if group.integration
-              1
-              (tltest-count-runnable (& group.tests))))))
-      (unless
-        (= runnable stage.discovered)
-        (io.print-error "test: runnable selection changed during staging\n")
-        (return 1)))
     (match (process.capture-limits
       tltest-stream-limit
       tltest-stream-limit
@@ -7659,13 +7611,9 @@
     [suite-mode : TlTestSuiteMode (tltest-suite-mode (& config))]
     (set! invocation.staging.owner (arena.current))
     (set! invocation.staging.active true)
-    (set! invocation.staging.discovering true)
     (let
-      [discovery-status : i64
-        (tltest-run-config-ready (tltest-clone-config (& config)) invocation)]
-      (unless (= discovery-status 0) (return discovery-status)))
-    (set! invocation.staging.discovering false)
-    (let
+      [staged : i64 (tltest-run-config-ready config invocation)]
+      [runnable : i64 (tltest-staged-runnable-count (& invocation.staging))]
       [workers : i64
         (if (or
           (= invocation.execution.jobs -1)
@@ -7675,56 +7623,53 @@
       [jobs : i64
         (tltest-effective-jobs
           invocation.execution.jobs
-          invocation.staging.discovered
+          runnable
           workers
           invocation.staging.limits.auto-jobs)]
-      (when
-        (and invocation.execution.in-process (> jobs 1))
-        (io.print-error
-          "test: --jobs greater than 1 requires process isolation\n")
-        (return 1))
-      (let
-        [staged : i64 (tltest-run-config-ready config invocation)]
-        (when
-          invocation.execution.jobs-verbose
-          (let
-            [limits : (& invocation TlTestStageLimits)
-              (& invocation.staging.limits)]
+      [write-status : i64 0]
+      [status : i64
+        (cond
+          [(not (= staged 0)) staged]
+          [(and invocation.execution.in-process (> jobs 1))
             (io.print-error
-              (str_cat.str-cat
-                "test: effective jobs "
-                (string.int->string jobs)
-                "; runnable "
-                (string.int->string invocation.staging.discovered)
-                "; workers "
-                (string.int->string workers)
-                "; v1 auto ceiling "
-                (string.int->string limits.auto-jobs)
-                "; staged "
-                (string.int->string (array-length invocation.staging.files))
-                "/"
-                (string.int->string limits.executables)
-                " executables, "
-                (string.int->string invocation.staging.bytes)
-                "/"
-                (string.int->string limits.bytes)
-                " bytes\n"))))
-        (let
-          [write-status : i64 0]
-          [status : i64
-            (if (= staged 0)
-              (tltest-run-staged
-                (& invocation.staging)
-                suite-mode
-                jobs
-                (&mut invocation.execution)
-                (&mut write-status))
-              staged)]
-          (unless
-            (tltest-stage-clean! (& invocation.staging))
-            (when (= status 0) (set! status 1)))
-          (cli_option.cli-tool-check-stdout write-status)
-          status)))))
+              "test: --jobs greater than 1 requires process isolation\n")
+            1]
+          [else
+            (when
+              invocation.execution.jobs-verbose
+              (let
+                [limits : (& invocation TlTestStageLimits)
+                  (& invocation.staging.limits)]
+                (io.print-error
+                  (str_cat.str-cat
+                    "test: effective jobs "
+                    (string.int->string jobs)
+                    "; runnable "
+                    (string.int->string runnable)
+                    "; workers "
+                    (string.int->string workers)
+                    "; v1 auto ceiling "
+                    (string.int->string limits.auto-jobs)
+                    "; staged "
+                    (string.int->string (array-length invocation.staging.files))
+                    "/"
+                    (string.int->string limits.executables)
+                    " executables, "
+                    (string.int->string invocation.staging.bytes)
+                    "/"
+                    (string.int->string limits.bytes)
+                    " bytes\n"))))
+            (tltest-run-staged
+              (& invocation.staging)
+              suite-mode
+              jobs
+              (&mut invocation.execution)
+              (&mut write-status))])]
+      (unless
+        (tltest-stage-clean! (& invocation.staging))
+        (when (= status 0) (set! status 1)))
+      (cli_option.cli-tool-check-stdout write-status)
+      status)))
 
 (define (tltest-run-config
   [config : TestConfig]

@@ -1130,7 +1130,9 @@
     42
     "a loan issued again in a loop stays live while a reference holds its earlier issue"))
 
-;; Preserve the two charged directional queries as the reference scan.
+;; Preserve the two charged directional queries as the reference scan. The
+;; states have no killed loans (`KillLoans`): planes 1 (active) and 4
+;; (exclusive) of `own.ownership-loan-plane-count`.
 (define (loan-test-reference-conflict
   [body : (& body own.OwnershipBody)]
   [state : (& state (__tl_dyn-array i64))]
@@ -1140,7 +1142,7 @@
   [work : (&mut work i64)]
   [limit : i64]) : i64
   (let
-    [words : i64 (/ (array-length state) 4)]
+    [words : i64 (/ (array-length state) own.ownership-loan-plane-count)]
     [w : i64 0]
     [scanned : i64 0]
     [units : i64 0]
@@ -1150,7 +1152,7 @@
         [i : i64 (* w 64)]
         (unless
           write?
-          (set! rest (bit-and rest (array-ref state (+ (* 3 words) w)))))
+          (set! rest (bit-and rest (array-ref state (+ (* 4 words) w)))))
         (while (!= rest 0)
           (if (= (bit-and rest 255) 0)
             (begin
@@ -1206,7 +1208,8 @@
   (let
     [body : own.OwnershipBody
       (fixture.ownership-test-body (__tl_make-array own.OwnershipBlock 0))]
-    [state : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [state : (__tl_dyn-array i64)
+      (__tl_make-array i64 (* 2 own.ownership-loan-plane-count))]
     [i : i64 0]
     [checked : i64 0]
     (set! body.loans (__tl_make-array own.OwnershipLoan 128))
@@ -1253,8 +1256,8 @@
               [(= i 130) 3]
               [(= i 131) -6148914691236517206]
               [else -9223372036854775807])))
-        (set! (array-ref state 6) -6148914691236517206)
-        (set! (array-ref state 7) 6148914691236517205)
+        (set! (array-ref state 8) -6148914691236517206)
+        (set! (array-ref state 9) 6148914691236517205)
         (while (< place 7)
           (let
             [grant : i64 -1]
@@ -1316,3 +1319,72 @@
     (loan-test-conflict-charge-cases)
     720594
     "the fused conflict scan matches the reference result and work at budget boundaries"))
+
+(define (loan-test-kill [place : i64]) : own.OwnershipInstruction
+  (own.OwnershipInstruction
+    (own.OwnershipOperation.KillLoans (fixture.ownership-test-place-id place))
+    (fixture.ownership-test-source 30)))
+
+;; `KillLoans` (#10397): mode 0 overwrites the reference after reborrowing
+;; its referent, so a direct loan issued afterwards and a write through it do
+;; not conflict with the held reborrow (1 without the kill); mode 2 reborrows
+;; the killed reborrow and holds that while writing through its parent, a
+;; conflict the kill leaves in place; mode 3 writes the referent plainly
+;; while a killed loan is held, also a conflict. Every loan has its one
+;; static issue.
+(define (loan-test-kill-body [mode : i64]) : own.OwnershipBody
+  (loan-test-body
+    (__tl_make-array
+      (loan-test-loan 3 true -1)
+      (loan-test-loan 3 true 0)
+      (loan-test-loan
+        3
+        true
+        (if (= mode 2)
+          1
+          -1)))
+    (match mode
+      [0
+        (__tl_make-array
+          (loan-test-op 0 0 0)
+          (loan-test-op 1 1 0)
+          (loan-test-kill 3)
+          (loan-test-op 0 2 0)
+          (loan-test-op 5 2 3)
+          (loan-test-op 5 1 3))]
+      [1
+        (__tl_make-array
+          (loan-test-op 0 0 0)
+          (loan-test-op 1 1 0)
+          (loan-test-op 0 2 0)
+          (loan-test-op 5 2 3)
+          (loan-test-op 5 1 3))]
+      [2
+        (__tl_make-array
+          (loan-test-op 0 0 0)
+          (loan-test-op 1 1 0)
+          (loan-test-kill 3)
+          (loan-test-op 1 2 0)
+          (loan-test-op 5 1 3)
+          (loan-test-op 2 2 0))]
+      [_
+        (__tl_make-array
+          (loan-test-op 0 0 0)
+          (loan-test-op 1 1 0)
+          (loan-test-kill 3)
+          (loan-test-op 7 0 3)
+          (loan-test-op 2 1 0)
+          (loan-test-op 0 2 0))])))
+
+(test
+  ownership-loan-kill
+  (test.assert-i64-eq
+    (+
+      (* 1000 (loan-test-result (loan-test-kill-body 0)))
+      (+
+        (* 100 (loan-test-result (loan-test-kill-body 1)))
+        (+
+          (* 10 (loan-test-result (loan-test-kill-body 2)))
+          (loan-test-result (loan-test-kill-body 3)))))
+    42111
+    "a killed loan stays held, outside the conflict set of direct loans"))

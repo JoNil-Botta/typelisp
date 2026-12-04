@@ -9,13 +9,13 @@
 (import native_link_manifest_binary as binary)
 (import native_link_manifest_budget as budget)
 (import stdlib.clone)
+(import native_link_manifest_encoder as encoder)
 (import stdlib.comptime)
-(import stdlib.serialize)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.byte_buf)
-(import (serialize.serialize wire n.NativeToolchainProfile) as profile_codec)
+(import (encoder.encoder n.NativeToolchainProfile) as profile_encoder)
 
 (defenum NativeCodecError
   (InputBudgetExceeded)
@@ -204,24 +204,44 @@
     (when (not check.ok) (return (NativeEncodeFailed (InputBudgetExceeded))))
     (let
       [tree : wire.Value
-        (profile_codec.encode (normalize-profile (clone.deep (deref value))))]
+        (profile_encoder.encode (normalize-profile (clone.deep (deref value))))]
       (match (binary.encode (& tree) (binary.ProfileDocument) limits)
         [(binary.Encoded data) (NativeBytes data)]
         [(binary.EncodeFailed error) (NativeEncodeFailed (WireError error))]))))
 
+(define (digest-frame [frame : (& bytes)]) : NativeDigestResult
+  (match (sha.digest frame)
+    [(sha.Sha256FinalizeOk digest)
+      (NativeDigest
+        (n.ContentIdentity (cast 1 : u32) (sha.digest-bytes (& digest))))]
+    [_ (NativeDigestFailed (InputBudgetExceeded))]))
+
 (define (digest-bytes [data : (__tl_dyn-array u8)]) : NativeDigestResult
   (let
-    [count : i64 (array-length data)]
-    [bytes : byte_buf.ByteBuf (byte_buf.ByteBuf data count)]
-    (match (sha.digest (byte_buf.as-bytes (& bytes)))
-      [(sha.Sha256FinalizeOk digest)
-        (NativeDigest
-          (n.ContentIdentity (cast 1 : u32) (sha.digest-bytes (& digest))))]
-      [_ (NativeDigestFailed (InputBudgetExceeded))])))
+    [frame (byte_buf.from-array data)]
+    (digest-frame (byte_buf.as-bytes (& frame)))))
+
+(defenum ProfileFrameOutput
+  (:lifetimes r)
+  (DiscardProfileFrame)
+  (RetainProfileFrame (&mut r byte_buf.ByteBuf)))
+
+(define (profile-identity-into!
+  [profile : (& p n.NativeToolchainProfile)]
+  [limits : (& l binary.Limits)]
+  [output : (ProfileFrameOutput r)]) : NativeDigestResult
+  (match (encode-profile-record profile limits)
+    [(NativeEncodeFailed error) (NativeDigestFailed error)]
+    [(NativeBytes data)
+      (let
+        [frame (byte_buf.from-array data)]
+        [identity (digest-frame (byte_buf.as-bytes (& frame)))]
+        (match output
+          [(RetainProfileFrame slot) (set! (deref slot) frame)]
+          [(DiscardProfileFrame) unit])
+        identity)]))
 
 (define (profile-identity
   [profile : (& p n.NativeToolchainProfile)]
   [limits : (& l binary.Limits)]) : NativeDigestResult
-  (match (encode-profile-record profile limits)
-    [(NativeEncodeFailed error) (NativeDigestFailed error)]
-    [(NativeBytes data) (digest-bytes data)]))
+  (profile-identity-into! profile limits (DiscardProfileFrame)))

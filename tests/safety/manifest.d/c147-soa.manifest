@@ -1,0 +1,12 @@
+# Safety corpus cases: generated structure-of-arrays modules (#7015) reject
+# non-Copy records and live field views, and trap out-of-range record access.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c147_soa_non_copy_reject|check-fail|tests/safety/c147_soa_non_copy_reject.tl|-|soa: field `Named.name` has unsupported type kind `string`
+c147_soa_nested_reject|check-fail|tests/safety/c147_soa_nested_reject.tl|-|soa: field `Outer.inner` has unsupported type kind `struct`
+c147_soa_cleanup_reject|check-fail|tests/safety/c147_soa_cleanup_reject.tl|-|soa: record `Handle` is not a Copy record: it declares cleanup
+c147_soa_view_push_live_reject|check-fail|tests/safety/c147_soa_view_push_live_reject.tl|-|cannot mutably borrow borrowed place `points`
+c147_soa_view_mut_set_live_reject|check-fail|tests/safety/c147_soa_view_mut_set_live_reject.tl|-|cannot mutably borrow borrowed place `points`
+c147_soa_get_oob_trap|run-trap|tests/safety/c147_soa_get_oob_trap.tl|134|array index out of bounds
+c147_soa_set_oob_trap|run-trap|tests/safety/c147_soa_set_oob_trap.tl|134|array index out of bounds
+c147_soa_copy_length_trap|run-trap|tests/safety/c147_soa_copy_length_trap.tl|134|array index out of bounds

@@ -5,7 +5,7 @@
 (import stdlib.string)
 
 ;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
-(define stdlib-kernel-functions : (Array String 85)
+(define stdlib-kernel-functions : (Array String 88)
   (array
     "AreFileApisANSI"
     "CloseHandle"
@@ -39,8 +39,10 @@
     "GetFileAttributesA"
     "GetFileAttributesExA"
     "GetFileInformationByHandle"
+    "GetFileInformationByHandleEx"
     "GetFileSizeEx"
     "GetFileType"
+    "GetFinalPathNameByHandleW"
     "GetFullPathNameW"
     "GetHandleInformation"
     "GetModuleFileNameW"
@@ -51,6 +53,7 @@
     "GetTempFileNameA"
     "GetTempPathA"
     "GetTickCount64"
+    "GetVolumeInformationByHandleW"
     "HeapAlloc"
     "HeapFree"
     "InitializeProcThreadAttributeList"
@@ -108,7 +111,7 @@
     n.SystemImport)
   (let
     [length (string.string-length text)]
-    [count (+ (array-length stdlib-kernel-functions) 1)]
+    [count (+ (array-length stdlib-kernel-functions) 2)]
     [at : i64 0]
     (while (< at length)
       (let
@@ -140,8 +143,11 @@
             (string.copy (& (array-ref stdlib-kernel-functions i)))
             "kernel32.dll")))
       (set!
-        (array-ref imports (- count 1))
+        (array-ref imports (- count 2))
         (n.SystemImport "NtMapViewOfSection" "ntdll.dll"))
+      (set!
+        (array-ref imports (- count 1))
+        (n.SystemImport "NtSetInformationFile" "ntdll.dll"))
       imports)))
 
 (define (windows-system-imports) : (__tl_dyn-array n.SystemImport)

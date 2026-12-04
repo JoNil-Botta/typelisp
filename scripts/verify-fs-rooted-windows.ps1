@@ -72,6 +72,7 @@ if ($Scenario -eq 'directory') {
         if ((Get-Item -LiteralPath (Join-Path $moved $entry)).Length -ne 0) { throw "Portable $entry should be empty" }
     }
     if (Test-Path -LiteralPath (Join-Path $moved 'leaf')) { throw 'Invalid component was created' }
+    Write-Output "Verified retained-directory publication and peer cleanup with exits $(($codes | Sort-Object) -join ',') in $Executable"
     return
 }
 if ((Test-Path (Join-Path $root 'child')) -or (Test-Path (Join-Path $root 'stream'))) {

@@ -1,0 +1,24 @@
+# Safety corpus cases: overwriting a reference, or a field or struct holding one, kills the loans of its opaque referent for later accesses through it while their holders keep them (Rust NLL's kill, #10397); conditional and loop overwrites kill only on their paths.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+nll_kill_after_reassign_reject|check-fail|tests/safety/nll_kill_after_reassign_reject.tl|tests/safety/nll_kill_after_reassign_reject.tl:18:24|error[E0207]: typecheck: cannot assign to borrowed place `h`
+nll_kill_alias_after_kill_ok|check-ok|tests/safety/nll_kill_alias_after_kill_ok.tl|-|-
+nll_kill_alias_after_kill_reject|check-fail|tests/safety/nll_kill_alias_after_kill_reject.tl|tests/safety/nll_kill_alias_after_kill_reject.tl:22:20|error[E0207]: typecheck: cannot assign to borrowed place `h`
+nll_kill_alias_into_field_reject|check-fail|tests/safety/nll_kill_alias_into_field_reject.tl|tests/safety/nll_kill_alias_into_field_reject.tl:17:20|error[E0207]: typecheck: cannot assign to borrowed place `h`
+nll_kill_cond_reject|check-fail|tests/safety/nll_kill_cond_reject.tl|tests/safety/nll_kill_cond_reject.tl:18:20|error[E0207]: typecheck: cannot assign to borrowed place `h`
+nll_kill_local_cond_reject|check-fail|tests/safety/nll_kill_local_cond_reject.tl|tests/safety/nll_kill_local_cond_reject.tl:16:20|error[E0207]: typecheck: cannot assign to borrowed place `cur`
+nll_kill_local_ok|check-ok|tests/safety/nll_kill_local_ok.tl|-|-
+nll_kill_loop_cur_ok|check-ok|tests/safety/nll_kill_loop_cur_ok.tl|-|-
+nll_kill_loop_inner_reject|check-fail|tests/safety/nll_kill_loop_inner_reject.tl|tests/safety/nll_kill_loop_inner_reject.tl:18:23|error[E0207]: typecheck: cannot mutably borrow borrowed place `h`
+nll_kill_loop_keep_reject|check-fail|tests/safety/nll_kill_loop_keep_reject.tl|tests/safety/nll_kill_loop_keep_reject.tl:24:21|error[E0207]: typecheck: cannot mutably borrow borrowed place `cur`
+nll_kill_loop_n_ok|check-ok|tests/safety/nll_kill_loop_n_ok.tl|-|-
+nll_kill_match_arm_reject|check-fail|tests/safety/nll_kill_match_arm_reject.tl|tests/safety/nll_kill_match_arm_reject.tl:23:20|error[E0207]: typecheck: cannot assign to borrowed place `h`
+nll_kill_moved_field_holder_reject|check-fail|tests/safety/nll_kill_moved_field_holder_reject.tl|tests/safety/nll_kill_moved_field_holder_reject.tl:16:20|error[E0207]: typecheck: cannot move borrowed place `n`
+nll_kill_moved_field_shared_reject|check-fail|tests/safety/nll_kill_moved_field_shared_reject.tl|tests/safety/nll_kill_moved_field_shared_reject.tl:16:20|error[E0207]: typecheck: cannot move borrowed place `n`
+nll_kill_moved_holder_reject|check-fail|tests/safety/nll_kill_moved_holder_reject.tl|tests/safety/nll_kill_moved_holder_reject.tl:16:17|error[E0207]: typecheck: cannot move borrowed place `n`
+nll_kill_moved_shared_reject|check-fail|tests/safety/nll_kill_moved_shared_reject.tl|tests/safety/nll_kill_moved_shared_reject.tl:16:17|error[E0207]: typecheck: cannot move borrowed place `n`
+nll_kill_noreassign_reject|check-fail|tests/safety/nll_kill_noreassign_reject.tl|tests/safety/nll_kill_noreassign_reject.tl:15:20|error[E0207]: typecheck: cannot assign to borrowed place `h`
+nll_kill_reborrow_kept_reassign_reject|check-fail|tests/safety/nll_kill_reborrow_kept_reassign_reject.tl|-|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+nll_kill_sibling_field_reject|check-fail|tests/safety/nll_kill_sibling_field_reject.tl|tests/safety/nll_kill_sibling_field_reject.tl:13:20|error[E0207]: typecheck: cannot assign to borrowed place `t`
+nll_kill_slot_ok|check-ok|tests/safety/nll_kill_slot_ok.tl|-|-
+nll_kill_whole_ok|check-ok|tests/safety/nll_kill_whole_ok.tl|-|-

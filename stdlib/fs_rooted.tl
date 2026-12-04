@@ -10,6 +10,7 @@
 ;#       42
 ;#       1)))
 ;# ```
+(import stdlib.fs)
 (cfg linux (import stdlib.byte_buf))
 (cfg linux (import stdlib.fs_rooted_linux as native))
 (cfg linux (import stdlib.string))
@@ -229,6 +230,42 @@
             native.LinuxRootedInvalidComponent))
         validation))))
 
+;: Exclusively claim a staging directory for an external process to populate.
+;: Use publish-directory! or remove-owned-tree! to finish the claim.
+(define (create-population-directory
+  [parent : (& Directory)]
+  [name : (& str)]
+  [_rollback : (&mut Outcome)]
+  [cancel : (-> bool)]) : Directory
+  (cfg
+    windows
+    (Directory
+      (native.create-population-directory (& parent.owner) name 255 cancel))
+    (let
+      [validation : Outcome (linux-component-outcome name)]
+      [claimed : bool false]
+      [dir : Directory
+        (Directory
+          (if (ok? validation)
+            (native.linux-rooted-claim-directory
+              (& parent.owner)
+              name
+              (&mut claimed)
+              cancel)
+            (native.linux-rooted-failed-directory
+              native.LinuxRootedInvalidComponent))
+          validation)]
+      (when
+        (and claimed (not (ok? (directory-status (& dir)).operation)))
+        (set!
+          (deref _rollback)
+          (linux-outcome
+            (native.linux-rooted-remove-empty-directory
+              (& parent.owner)
+              name
+              never-cancelled))))
+      dir)))
+
 ;: Exclusively create one UTF-8 regular file relative to the retained parent.
 ;: Allocates owner state and a bounded native name buffer in the active arena.
 (define (create-file
@@ -245,6 +282,134 @@
           (native.linux-rooted-create-file (& parent.owner) name cancel)
           (native.linux-rooted-failed-file native.LinuxRootedInvalidComponent))
         validation))))
+
+;: Open an existing physical directory relative to the retained parent.
+(define (reopen-directory [parent : (& Directory)] [name : (& str)]) : Directory
+  (cfg
+    windows
+    (Directory
+      (native.reopen-directory (& parent.owner) name 255 never-cancelled))
+    (let
+      [validation : Outcome (linux-component-outcome name)]
+      (Directory
+        (if (ok? validation)
+          (native.linux-rooted-reopen-directory
+            (& parent.owner)
+            name
+            never-cancelled)
+          (native.linux-rooted-failed-directory
+            native.LinuxRootedInvalidComponent))
+        validation))))
+
+;: Linux name mutations require a directory controlled by the effective user.
+;: Windows callers choose a cache root with a trusted ACL.
+(define (directory-control [dir : (& Directory)]) : Outcome
+  (cfg
+    windows
+    (directory-status dir).operation
+    (linux-outcome (native.linux-rooted-directory-control (& dir.owner)))))
+
+;: Closed means no flush or close was attempted, respectively.
+(defstruct Mutation
+  (operation Outcome)
+  (flush Outcome)
+  (close Outcome))
+
+(cfg
+  windows
+  (define (windows-mutation [result : native.Publication] [close : Outcome]) : Mutation
+    (Mutation
+      (windows-outcome result.operation)
+      (match result.flush
+        [(NotAttempted) Closed]
+        [_ (windows-outcome result.flush)])
+      close)))
+
+;: Move the acquired staging directory into an empty destination name.
+;: Linux callers must exclude other mutations of the source name.
+(define (publish-directory!
+  [_parent : (& Directory)]
+  [_name : (& str)]
+  [dir : (&mut Directory)]
+  [destination : (& Directory)]
+  [target : (& str)]
+  [cancel : (-> bool)]) : Mutation
+  (cfg
+    windows
+    (let
+      [result : (Tuple native.Publication native.Outcome)
+        (native.publish-owned-directory!
+          (& dir.owner)
+          (& destination.owner)
+          target
+          cancel)]
+      (windows-mutation
+        (tuple-ref result 0)
+        (windows-outcome (tuple-ref result 1))))
+    (let
+      [current : native.FsLinuxRootedFinishResult
+        (native.linux-rooted-directory-at (& _parent.owner) _name (& dir.owner))]
+      (Mutation
+        (if (native.linux-rooted-finish-ok? current)
+          (linux-outcome
+            (native.linux-rooted-rename-no-replace
+              (& _parent.owner)
+              _name
+              (& destination.owner)
+              target
+              cancel))
+          (if (native.linux-rooted-result-ok? current.operation)
+            IoFailure
+            (linux-outcome current.operation)))
+        Closed
+        (linux-outcome current.close)))))
+
+;: Move the currently named entry under the caller's coordination guard.
+(define (quarantine-entry
+  [parent : (& Directory)]
+  [name : (& str)]
+  [target : (& str)]) : Mutation
+  (cfg
+    windows
+    (let
+      [result : (Tuple native.Publication native.Outcome)
+        (native.rename-entry-no-replace
+          (& parent.owner)
+          name
+          (& parent.owner)
+          target)]
+      (windows-mutation
+        (tuple-ref result 0)
+        (windows-outcome (tuple-ref result 1))))
+    (Mutation
+      (linux-outcome
+        (native.linux-rooted-rename-no-replace
+          (& parent.owner)
+          name
+          (& parent.owner)
+          target
+          never-cancelled))
+      Closed
+      Closed)))
+
+;: Dispose of an exclusively controlled stage, retaining an independent
+;: operation and close outcome. Links are leaves, and walks are bounded.
+(define (remove-owned-tree!
+  [_parent : (& Directory)]
+  [_name : (& str)]
+  [dir : (&mut Directory)]) : Status
+  (cfg
+    windows
+    (windows-status
+      (native.remove-owned-tree! (& dir.owner) (+ fs.owned-tree-max-depth 1)))
+    (let
+      [result : native.FsLinuxRootedFinishResult
+        (native.linux-rooted-remove-owned-tree
+          (& _parent.owner)
+          _name
+          (&mut dir.owner)
+          (+ fs.owned-tree-max-depth 1))]
+      (Status (linux-outcome result.operation) (linux-outcome result.close)))))
 
 ;: Close a directory once. A second call returns Closed.
 (define (close-directory! [dir : (&mut Directory)]) : Outcome

@@ -10876,23 +10876,11 @@
                 (ast.ast-expr-list-get (& children) index -1)))))
         reached)]))
 
-(define (lower-reach-global-decl
-  [pools : (& pools ast.AstNodePoolContext)]
-  [all-functions : (& all-functions lower_i64_i64_map.Map)]
-  [names : (& LowerNameCache)]
-  [state : LowerReachState]
-  [decl : ast.AstDecl]) : LowerReachState
+(define (lower-reach-global-decl-expr-box [decl : (& ast.AstDecl)]) : i64
   (match decl
-    [(Def decl-meta _ _ expr-box)
-      (let
-        [expr : ast.AstExpr (ast.ast-node-pool-context-expr-get pools expr-box)]
-        (lower-reach-expr pools all-functions names state expr))]
-    [(DefMacro decl-meta _ _ _ _) state]
-    [(Unsafe inner-box)
-      (let
-        [inner : ast.AstDecl (deref inner-box)]
-        (lower-reach-global-decl pools all-functions names state inner))]
-    [_ state]))
+    [(Def _ _ _ expr-box) expr-box]
+    [(Unsafe inner) (lower-reach-global-decl-expr-box inner)]
+    [_ -1]))
 
 (define (lower-reach-global-decls
   [pools : (& pools ast.AstNodePoolContext)]
@@ -10907,37 +10895,54 @@
     [cursor : LowerDeclCursor (LowerDeclCursor 0 module-id)]
     [current : LowerReachState state]
     [module-cache : LowerNameCache (lower-name-cache-active-global (& names))]
-    (while (< cursor.index (ast.ast-decl-list-len decls))
-      (let
-        [decl : ast.AstDecl (lower-decl-cursor-row decls cursor)]
-        [path : String (lower-decl-cursor-path paths cursor entry-path)]
-        [owner : i64
-          (lower-decl-owner-module-id
-            (lower-reach-state-owner current)
-            paths
-            cursor.index
-            entry-path
-            (& path)
-            cursor.module-id)]
-        [decl-names : LowerNameCache
-          (lower-name-cache-with-module-id
-            (lower-global-shared-view module-cache)
-            owner)]
-        (match (& decl)
-          [(Module next)
-            (set! cursor.module-id next)
-            (set!
-              module-cache
-              (lower-reach-name-cache-for-module decls (& names) next))]
-          [_
-            (set!
-              current
-              (lower-reach-global-decl
-                pools
-                all-functions
-                (& decl-names)
-                current
-                decl))]))
+    ;; Build a module's alias overlay lazily on its first Def initializer.
+    [module-cache-ready : bool true]
+    [decl-count : i64 (ast.ast-decl-list-len decls)]
+    (while (< cursor.index decl-count)
+      (match (ast.ast-decl-list-ref-borrowed decls cursor.index)
+        [(Module next)
+          (set! cursor.module-id next)
+          (set! module-cache-ready false)]
+        [_
+          (let
+            [expr-box : i64
+              (lower-reach-global-decl-expr-box
+                (ast.ast-decl-list-ref-borrowed decls cursor.index))]
+            (when
+              (>= expr-box 0)
+              (unless
+                module-cache-ready
+                (set!
+                  module-cache
+                  (lower-reach-name-cache-for-module
+                    decls
+                    (& names)
+                    cursor.module-id))
+                (set! module-cache-ready true))
+              (let
+                [path : String (lower-decl-cursor-path paths cursor entry-path)]
+                [owner : i64
+                  (lower-decl-owner-module-id
+                    (lower-reach-state-owner current)
+                    paths
+                    cursor.index
+                    entry-path
+                    (& path)
+                    cursor.module-id)]
+                [decl-names : LowerNameCache
+                  (lower-name-cache-with-module-id
+                    (lower-global-shared-view module-cache)
+                    owner)]
+                [expr : ast.AstExpr
+                  (ast.ast-node-pool-context-expr-get pools expr-box)]
+                (set!
+                  current
+                  (lower-reach-expr
+                    pools
+                    all-functions
+                    (& decl-names)
+                    current
+                    expr)))))])
       (+= cursor.index 1))
     current))
 
@@ -12786,8 +12791,10 @@
               paths
               (& entry-path)
               (lower-function-decl-count-ref decls))]
+          ;; Reuse the global name cache already published above in the
+          ;; persistent arena; prune-phase readers never mutate it.
           [name-cache : LowerNameCache
-            (lower-name-cache-from-env-ref lower-state (& names))]
+            (compiler-lower-state-active-global-name-cache lower-state)]
           [dispatch-variants : lower_i64_i64_map.Map
             (lower-dispatch-variant-set-from-decls
               decls
@@ -15509,6 +15516,46 @@
           [(DynArray _) 1]
           [_ 0])])))
 
+(define (lower-representation-index-merge-full-layout
+  [type-segment-bases : i64]
+  [state : tc_core.TcAggLayoutCacheState]
+  [index : ir.CompilerIrRepresentationIndex]
+  [name : i64]
+  [layout : (& tc_core.TcInlineAggregateLayout)]) : ir.CompilerIrRepresentationIndex
+  ;; A dependency can supply every value of this nominal type, so no local Pack
+  ;; need exist. Capture the same layout facts used by its body before the
+  ;; typecheck owner is retired.
+  (if (and
+    (= (tc_core.tc-inline-aggregate-layout-size layout) 16)
+    (tc_core.tc-inline-aggregate-layout-register-resident? layout))
+    (set!
+      index
+      (ir.compiler-ir-representation-index-merge-group
+        index
+        (ast.ast-nominal-name-id-key name)
+        2
+        (+
+          (if (lower-register-word-sse-type?
+            (& (lower-register-layout-word-type layout 0)))
+            1
+            0)
+          (if (lower-register-word-sse-type?
+            (& (lower-register-layout-word-type layout 1)))
+            2
+            0))))
+    (set!
+      index
+      (ir.compiler-ir-representation-index-merge-one-word
+        index
+        (ast.ast-nominal-name-id-key name))))
+  (lower-representation-stable-nominal-mask
+    type-segment-bases
+    state
+    (&mut index)
+    name
+    64)
+  index)
+
 (define (lower-representation-index-from-layouts
   [type-segment-bases : i64]
   [job : tc_core.TcJobState]
@@ -15520,45 +15567,74 @@
       (let
         [state : tc_core.TcAggLayoutCacheState
           (tc_core.TcAggLayoutCacheState address)]
+        [data : (Ptr tc_core.TcAggLayoutCacheStateData)
+          (tc_core.tc-agg-layout-cache-state-view state)]
         [slots : (__tl_dyn-array tc_core.TcAggLayoutCacheSlot)
-          (tc_core.tc-agg-layout-cache-slots state)]
-        (for [at (iterator.range 0 (array-length slots))]
-          (match (owned_view.compiler-owned-array-element-shared-view slots at)
-            [(Full name layout)
-              ;; A dependency can supply every value of this nominal type, so
-              ;; no local Pack need exist. Capture the same layout facts used
-              ;; by its body before the typecheck owner is retired.
-              (if (and
-                (= (tc_core.tc-inline-aggregate-layout-size layout) 16)
-                (tc_core.tc-inline-aggregate-layout-register-resident? layout))
-                (set!
-                  index
-                  (ir.compiler-ir-representation-index-merge-group
+          (unsafe
+            (deref data).agg-layout-cache)]
+        [slot-count : i64 (array-length slots)]
+        [filled : (__tl_dyn-array i64)
+          (unsafe
+            (deref data).agg-layout-filled)]
+        [filled-len : i64 (array-length filled)]
+        [logged-count : i64
+          (if (> filled-len 0)
+            (array-ref filled 0)
+            -1)]
+        (cond
+          [(= slot-count 0) unit]
+          [(and
+              (>= logged-count 0)
+              (<= logged-count tc_core.tc-agg-layout-cache-log-capacity)
+              (<= logged-count 256)
+              (< logged-count filled-len))
+            ;; Walk logged occupied slots in ascending slot order so
+            ;; recursive/header-mask memoization matches the dense table scan.
+            (when
+              (> logged-count 0)
+              (let
+                [sorted : (__tl_dyn-array i64)
+                  (__tl_make-array i64 logged-count)]
+                (for [i (iterator.range 0 logged-count)]
+                  (let
+                    [slot : i64 (array-ref filled (+ i 1))]
+                    [j : i64 i]
+                    (while (and (> j 0) (> (array-ref sorted (- j 1)) slot))
+                      (set! (array-ref sorted j) (array-ref sorted (- j 1)))
+                      (-= j 1))
+                    (set! (array-ref sorted j) slot)))
+                (let
+                  [prev-slot : i64 -1]
+                  (for [i (iterator.range 0 logged-count)]
+                    (let
+                      [at : i64 (array-ref sorted i)]
+                      (when
+                        (and (>= at 0) (< at slot-count) (!= at prev-slot))
+                        (set! prev-slot at)
+                        (match (& (array-ref slots at))
+                          [(Full name layout)
+                            (set!
+                              index
+                              (lower-representation-index-merge-full-layout
+                                type-segment-bases
+                                state
+                                index
+                                name
+                                layout))]
+                          [(Empty) unit])))))))]
+          [else
+            (for [at (iterator.range 0 slot-count)]
+              (match (& (array-ref slots at))
+                [(Full name layout)
+                  (set!
                     index
-                    (ast.ast-nominal-name-id-key name)
-                    2
-                    (+
-                      (if (lower-register-word-sse-type?
-                        (& (lower-register-layout-word-type layout 0)))
-                        1
-                        0)
-                      (if (lower-register-word-sse-type?
-                        (& (lower-register-layout-word-type layout 1)))
-                        2
-                        0))))
-                (set!
-                  index
-                  (ir.compiler-ir-representation-index-merge-one-word
-                    index
-                    (ast.ast-nominal-name-id-key name))))
-              (lower-representation-stable-nominal-mask
-                type-segment-bases
-                state
-                (&mut index)
-                name
-                64)
-              unit]
-            [(Empty) unit]))))
+                    (lower-representation-index-merge-full-layout
+                      type-segment-bases
+                      state
+                      index
+                      name
+                      layout))]
+                [(Empty) unit]))])))
     index))
 
 (define (lower-type-align [ctx : tc_core.TcContext] [ty : (& ty ast.AstType)]) : i64
@@ -72057,6 +72133,681 @@
           (lower-name-id-text lower-state cleanup-name-id)
           cleanup-name-id)))))
 
+(defenum LowerDeferredHydratedKind
+  (Extern)
+  (EnumCleanup)
+  (StructCleanup))
+
+(defstruct LowerDeferredHydratedExtern
+  (decl-index i64)
+  (module-id i64)
+  (kind LowerDeferredHydratedKind)
+  (symbol-id i64)
+  (source-id i64))
+
+(defstruct LowerDeferredHydratedType
+  (module-id i64)
+  (name-id i64))
+
+(defstruct LowerDeferredHydratedExternBuilder
+  (slots (__tl_dyn-array LowerDeferredHydratedExtern))
+  (len i64))
+
+(define (lower-deferred-hydrated-extern-builder-new) : LowerDeferredHydratedExternBuilder
+  (LowerDeferredHydratedExternBuilder
+    (__tl_make-array LowerDeferredHydratedExtern 0)
+    0))
+
+(define (lower-deferred-hydrated-extern-builder-push!
+  [builder : (&mut LowerDeferredHydratedExternBuilder)]
+  [item : LowerDeferredHydratedExtern]) : unit
+  (let
+    [cap : i64 (array-length builder.slots)]
+    (when
+      (>= builder.len cap)
+      (let
+        [next-cap : i64
+          (if (< cap 1)
+            64
+            (* cap 2))]
+        [next-slots : (__tl_dyn-array LowerDeferredHydratedExtern)
+          (__tl_make-array LowerDeferredHydratedExtern next-cap)]
+        (for [i (iterator.range 0 builder.len)]
+          (set! (array-ref next-slots i) (array-ref builder.slots i)))
+        (set! builder.slots next-slots)))
+    (set! (array-ref builder.slots builder.len) item)
+    (+= builder.len 1)))
+
+(defstruct LowerDeferredHydratedTypeBuilder
+  (slots (__tl_dyn-array LowerDeferredHydratedType))
+  (len i64))
+
+(define (lower-deferred-hydrated-type-builder-new) : LowerDeferredHydratedTypeBuilder
+  (LowerDeferredHydratedTypeBuilder
+    (__tl_make-array LowerDeferredHydratedType 0)
+    0))
+
+(define (lower-deferred-hydrated-type-builder-push!
+  [builder : (&mut LowerDeferredHydratedTypeBuilder)]
+  [item : LowerDeferredHydratedType]) : unit
+  (let
+    [cap : i64 (array-length builder.slots)]
+    (when
+      (>= builder.len cap)
+      (let
+        [next-cap : i64
+          (if (< cap 1)
+            32
+            (* cap 2))]
+        [next-slots : (__tl_dyn-array LowerDeferredHydratedType)
+          (__tl_make-array LowerDeferredHydratedType next-cap)]
+        (for [i (iterator.range 0 builder.len)]
+          (set! (array-ref next-slots i) (array-ref builder.slots i)))
+        (set! builder.slots next-slots)))
+    (set! (array-ref builder.slots builder.len) item)
+    (+= builder.len 1)))
+
+(defstruct LowerDeclIndexBuilder
+  (slots (__tl_dyn-array i64))
+  (len i64))
+
+(define (lower-decl-index-builder-with-capacity [cap : i64]) : LowerDeclIndexBuilder
+  (LowerDeclIndexBuilder (__tl_make-array i64 cap) 0))
+
+(define (lower-decl-index-builder-push!
+  [builder : (&mut LowerDeclIndexBuilder)]
+  [index : i64]) : unit
+  (let
+    [cap : i64 (array-length builder.slots)]
+    (when
+      (>= builder.len cap)
+      (let
+        [next-cap : i64
+          (if (< cap 1)
+            16
+            (* cap 2))]
+        [next-slots : (__tl_dyn-array i64) (__tl_make-array i64 next-cap)]
+        (for [i (iterator.range 0 builder.len)]
+          (set! (array-ref next-slots i) (array-ref builder.slots i)))
+        (set! builder.slots next-slots)))
+    (set! (array-ref builder.slots builder.len) index)
+    (+= builder.len 1)))
+
+(defenum LowerHydratedDeclPrecheck
+  (Eager)
+  (Skip)
+  (Defer LowerDeferredHydratedKind i64 i64)
+  (DeferType i64)
+  (DeferTypeAndCleanup LowerDeferredHydratedKind i64 i64))
+
+;; Hydrated TypeLisp externs without link inputs or package/inline SPMD
+;; metadata, plus hydrated cleanup hooks, are materialized only when actually
+;; referenced (or potentially colliding with a defined/exported symbol).
+;; Runtime nominal type declarations are recorded so their aggregate layouts can
+;; be warmed if any referenced hydrated extern carries O2 compact inline IR.
+(define (lower-hydrated-decl-precheck [decl : (& ast.AstDecl)]) : LowerHydratedDeclPrecheck
+  (match decl
+    [(Unsafe inner) (lower-hydrated-decl-precheck inner)]
+    [(Extern _ name _ metadata _)
+      (match metadata
+        [(Metadata abi symbol-id link-inputs _ spmd)
+          (if (and
+            (not (ast.ast-extern-abi-c? abi))
+            (= link-inputs.len 0)
+            (match spmd
+              [(No) true]
+              [_ false]))
+            (Defer
+              (LowerDeferredHydratedKind.Extern)
+              (ci.intern-id-value symbol-id)
+              name)
+            (Eager))])]
+    [(or (DefEnum meta name cleanup _) (DefEnumLifetimes meta name _ cleanup _))
+      (let
+        [comptime-only? : bool
+          (match (& (deref meta.value))
+            [(ast.AstDeclMetaValue.Comptime _ _) true]
+            [(ast.AstDeclMetaValue.Runtime _) false])]
+        (match cleanup
+          [(No)
+            (if comptime-only?
+              (Skip)
+              (DeferType name))]
+          [(Fn cleanup-name)
+            (let
+              [cleanup-id : i64 (ci.intern-syntax-id-value cleanup-name)]
+              (if comptime-only?
+                (Defer (LowerDeferredHydratedKind.EnumCleanup) -1 cleanup-id)
+                (DeferTypeAndCleanup
+                  (LowerDeferredHydratedKind.EnumCleanup)
+                  name
+                  cleanup-id)))]))]
+    [(or (DefStruct meta name _ cleanup _)
+         (DefStructLifetimes meta name _ _ cleanup _))
+      (let
+        [comptime-only? : bool
+          (match (& (deref meta.value))
+            [(ast.AstDeclMetaValue.Comptime _ _) true]
+            [(ast.AstDeclMetaValue.Runtime _) false])]
+        (match cleanup
+          [(No)
+            (if comptime-only?
+              (Skip)
+              (DeferType name))]
+          [(Fn cleanup-name)
+            (let
+              [cleanup-id : i64 (ci.intern-syntax-id-value cleanup-name)]
+              (if comptime-only?
+                (Defer (LowerDeferredHydratedKind.StructCleanup) -1 cleanup-id)
+                (DeferTypeAndCleanup
+                  (LowerDeferredHydratedKind.StructCleanup)
+                  name
+                  cleanup-id)))]))]
+    [(or (ModuleBody _ _) (DefMacro _ _ _ _ _) (Import _ _) (IncludeStr _ _)
+         (IncludeStrComptime _ _) (IncludeStrLzss _ _) (IncludeBin _ _)
+         (Test _ _ _ _))
+      (Skip)]
+    [_ (Eager)]))
+
+(define (lower-decl-extern-only? [decl : (& ast.AstDecl)]) : bool
+  (match decl
+    [(Unsafe inner) (lower-decl-extern-only? inner)]
+    [(Extern _ _ _ _ _) true]
+    [_ false]))
+
+(define (lower-extern-decl-into!
+  [lower-state : CompilerLowerState]
+  [decl-ctx : tc_core.TcContext]
+  [mode : CompilerLowerMode]
+  [decl-name-cache : LowerNameCache]
+  [logical-module : String]
+  [logical-module-id : i64]
+  [decl-meta : ast.AstDeclMeta]
+  [name : i64]
+  [kind : ast.AstExternKind]
+  [metadata : (Box ast.AstExternMetadata)]
+  [ty : ast.AstType]
+  [cur-externs : (&mut ir.CompilerIrExternBuilder)]) : bool
+  (let
+    [resolved-ty : ast.AstType (tc_core.tc-resolve-type decl-ctx ty)]
+    [logical-name : String
+      (lower-current-decl-logical-name-cache-id
+        decl-name-cache
+        logical-module
+        (lower-name-id-text lower-state name)
+        name)]
+    [logical-key-id : i64
+      (lower-module-name-key-id-by-id logical-module-id name)]
+    [logical-id : i64
+      (lower-name-cache-lookup-logical-id
+        (& decl-name-cache)
+        logical-key-id
+        logical-key-id)]
+    [abi : ast.AstExternAbi
+      (ast.ast-extern-metadata-abi (lower-box-shared-view metadata))]
+    [c-abi? : bool (ast.ast-extern-abi-c? (& abi))]
+    (if (and
+      c-abi?
+      (tc_core.tc-type-contains-reference? (& resolved-ty))
+      (not
+        (lower-supported-reference-extern?
+          decl-ctx
+          name
+          (ast.clone-ast-type (& resolved-ty)))))
+      false
+      (let
+        ;; A C extern's return storage comes from its source signature; a
+        ;; TypeLisp extern's hidden result pointer is part of its internal
+        ;; physical type (#8532).
+        [storage : ir.CompilerIrReturnStorage
+          (lower-return-storage-extern
+            decl-ctx
+            mode
+            (&
+              (tc_core.tc-type-without-regions
+                (ast.clone-ast-type (& resolved-ty))))
+            (ir.clone-ast-extern-abi (& abi)))]
+        ;; Another TypeLisp object's runtime-initialized global: a memory-class
+        ;; value is that object's inline cell.
+        [cell : ir.CompilerIrGlobalStorage
+          (if (and
+            (not c-abi?)
+            (match (& kind)
+              [(Value) true]
+              [(Function) false])
+            (ast.ast-extern-metadata-runtime-cell? (& (deref metadata))))
+            (lower-runtime-global-storage
+              decl-ctx
+              (tc_core.tc-type-without-regions
+                (ast.clone-ast-type (& resolved-ty))))
+            (ir.CompilerIrGlobalStorage.Word))]
+        (ir.compiler-ir-extern-builder-push!
+          cur-externs
+          (ir.CompilerIrExtern.Extern
+            (lower-extern-logical-symbol-id
+              lower-state
+              logical-id
+              (lower-global-shared-view logical-name)
+              name
+              (lower-box-shared-view metadata))
+            name
+            logical-name
+            (if c-abi?
+              (tc_core.tc-type-without-regions resolved-ty)
+              (lower-internal-extern-type decl-ctx mode resolved-ty))
+            abi
+            (ci.intern-id-value
+              (ast.ast-extern-metadata-symbol-id (& (deref metadata))))
+            (ast.ast-extern-metadata-link-inputs
+              (lower-box-shared-view metadata))
+            false
+            storage
+            false
+            cell
+            (ast.ast-decl-meta-cold? (& decl-meta))))
+        true))))
+
+(define (lower-collect-needed-sym!
+  [syms : (&mut lower_i64_i64_map.Map)]
+  [sym-id : i64]) : unit
+  (when
+    (>= sym-id 0)
+    (let
+      [id : i64 (ir.compiler-ir-symbol-id sym-id)]
+      (unless
+        (lower_i64_i64_map.contains? syms id)
+        (lower_i64_i64_map.insert-ref! syms id 1)))))
+
+(define (lower-collect-needed-value-sym!
+  [syms : (&mut lower_i64_i64_map.Map)]
+  [val : (& ir.CompilerIrValue)]) : unit
+  (match val
+    [(or (ir.CompilerIrValue.Function sym) (ir.CompilerIrValue.Global sym)
+         (ir.CompilerIrValue.GlobalAddr sym)
+         (ir.CompilerIrValue.RuntimeGlobal sym))
+      (lower-collect-needed-sym! syms sym)]
+    [_ unit]))
+
+(define (lower-collect-needed-instr-syms!
+  [syms : (&mut lower_i64_i64_map.Map)]
+  [instr : (& ir.CompilerIrInstr)]
+  [uses : (&mut uses ir.CompilerIrUseList)]) : unit
+  (match instr
+    [(or (ir.CompilerIrInstr.Call _ callee _ _)
+         (ir.CompilerIrInstr.TailCall callee _ _)
+         (ir.CompilerIrInstr.Store callee _ _))
+      (lower-collect-needed-sym! syms callee)]
+    [(ir.CompilerIrInstr.CallCAbiStoreResult payload)
+      (lower-collect-needed-sym! syms payload.name)]
+    [(ir.CompilerIrInstr.SpmdCall payload)
+      (lower-collect-needed-sym! syms payload.callee)]
+    [_ unit])
+  (set! uses.len 0)
+  (ir.compiler-ir-instr-symbol-uses-into! instr uses)
+  (for [use (& uses)]
+    (match use.kind
+      [(or (ir.CompilerIrUseKind.FunctionUse) (ir.CompilerIrUseKind.GlobalUse)
+           (ir.CompilerIrUseKind.GlobalAddrUse)
+           (ir.CompilerIrUseKind.RuntimeGlobalUse))
+        (lower-collect-needed-sym! syms use.id)]
+      [_ unit])))
+
+(define (lower-extern-placeholder) : ir.CompilerIrExtern
+  (ir.compiler-ir-extern-default-id 0 "" (ast.AstType.Unit)))
+
+(define (lower-merge-extern-builders!
+  [eager : (&mut ir.CompilerIrExternBuilder)]
+  [eager-indices : (& LowerDeclIndexBuilder)]
+  [materialized : (&mut ir.CompilerIrExternBuilder)]
+  [materialized-indices : (& LowerDeclIndexBuilder)]) : unit
+  (cond
+    [(= materialized.len 0) unit]
+    [(= eager.len 0)
+      (set!
+        eager.slots
+        (replace! materialized.slots (__tl_make-array ir.CompilerIrExtern 0)))
+      (set! eager.len materialized.len)
+      (set! materialized.len 0)]
+    [else
+      (let
+        [total : i64 (+ eager.len materialized.len)]
+        [merged : ir.CompilerIrExternBuilder
+          (ir.compiler-ir-extern-builder-with-capacity total)]
+        [ei : i64 0]
+        [mi : i64 0]
+        (while (and (< ei eager.len) (< mi materialized.len))
+          (if (<=
+            (array-ref eager-indices.slots ei)
+            (array-ref materialized-indices.slots mi))
+            (begin
+              (ir.compiler-ir-extern-builder-push!
+                (&mut merged)
+                (replace! (array-ref eager.slots ei) (lower-extern-placeholder)))
+              (+= ei 1))
+            (begin
+              (ir.compiler-ir-extern-builder-push!
+                (&mut merged)
+                (replace!
+                  (array-ref materialized.slots mi)
+                  (lower-extern-placeholder)))
+              (+= mi 1))))
+        (while (< ei eager.len)
+          (ir.compiler-ir-extern-builder-push!
+            (&mut merged)
+            (replace! (array-ref eager.slots ei) (lower-extern-placeholder)))
+          (+= ei 1))
+        (while (< mi materialized.len)
+          (ir.compiler-ir-extern-builder-push!
+            (&mut merged)
+            (replace!
+              (array-ref materialized.slots mi)
+              (lower-extern-placeholder)))
+          (+= mi 1))
+        (set! eager.slots merged.slots)
+        (set! eager.len merged.len))]))
+
+(define (lower-any-referenced-extern-has-inline-ir?
+  [facts-ptr : i64]
+  [needed-syms : (& lower_i64_i64_map.Map)]
+  [cur-externs : (& ir.CompilerIrExternBuilder)]) : bool
+  (if (= facts-ptr 0)
+    false
+    (unsafe
+      (let
+        [facts : tli_hydrate.TliHydratedFacts
+          (ptr-read
+            (int->ptr
+              (cast facts-ptr : u64)
+              : (Ptr tli_hydrate.TliHydratedFacts)))]
+        (for [ei (iterator.range 0 cur-externs.len)]
+          (match (& (array-ref cur-externs.slots ei))
+            [(ir.CompilerIrExtern.Extern ename _ _ _ _ elink _ provided _ _ _ _)
+              (when
+                (and
+                  (not provided)
+                  (>= elink 0)
+                  (lower_i64_i64_map.contains?
+                    needed-syms
+                    (ir.compiler-ir-symbol-id ename)))
+                (let
+                  [slot : i64
+                    (tli_hydrate.tli-hydrated-facts-fn-summary-slot-by-link
+                      (& facts)
+                      elink)]
+                  (when
+                    (>= slot 0)
+                    (let
+                      [eflags : i64
+                        (array-ref facts.fn-summaries.slots slot).effect-flags]
+                      [ir-len : i64
+                        (array-ref facts.fn-summaries.slots slot).inline-ir-len]
+                      (when
+                        (and
+                          (!= (bit-and eflags tli.tli-fn-has-inline-ir) 0)
+                          (> ir-len 0))
+                        (return true))))))]))
+        false))))
+
+(define (lower-warm-deferred-hydrated-type-layouts!
+  [ctx : tc_core.TcContext]
+  [deferred-types : (& LowerDeferredHydratedTypeBuilder)]) : unit
+  (for [ti (iterator.range 0 deferred-types.len)]
+    (let
+      [item : LowerDeferredHydratedType (array-ref deferred-types.slots ti)]
+      [nominal-id : i64
+        (csym.compiler-symbol-module-key-id-by-id item.module-id item.name-id)]
+      (match (tc_core.tc-inline-aggregate-layout-for-id ctx nominal-id)
+        [(Ok _) unit]
+        [(Err _) unit]))))
+
+(define (lower-flush-deferred-hydrated-externs!
+  [lower-state : CompilerLowerState]
+  [pass : LowerDeclPassContext]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
+  [entry-path : (& str)]
+  [deferred : (& LowerDeferredHydratedExternBuilder)]
+  [deferred-types : (& LowerDeferredHydratedTypeBuilder)]
+  [cur-globals : (& ir.CompilerIrGlobalBuilder)]
+  [cur-functions : (& ir.CompilerIrFunctionBuilder)]
+  [cur-externs : (&mut ir.CompilerIrExternBuilder)]
+  [eager-decl-indices : (& LowerDeclIndexBuilder)]) : unit
+  (let
+    [needed-syms : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 64)]
+    [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
+    [has-provided-exports? : bool false]
+    (for [gi (iterator.range 0 cur-globals.len)]
+      (match (& (array-ref cur-globals.slots gi))
+        [(ir.CompilerIrGlobal.Global gname _ ginit _)
+          (lower-collect-needed-sym! (&mut needed-syms) gname)
+          (lower-collect-needed-value-sym! (&mut needed-syms) ginit)]))
+    (for [fi (iterator.range 0 cur-functions.len)]
+      (match (& (array-ref cur-functions.slots fi))
+        [(ir.CompilerIrFunction.Function fname _ _ _ blocks _ _)
+          (lower-collect-needed-sym! (&mut needed-syms) fname)
+          (match blocks
+            [(ir.CompilerIrBlockList.Array bseq)
+              (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count bseq))]
+                (match (ir.compiler-ir-block-seq-borrow bseq bi)
+                  [(ir.CompilerIrBlock.Block _ iseq)
+                    (for [ii
+                      (iterator.range 0 (ir.compiler-ir-instr-seq-count iseq))]
+                      (lower-collect-needed-instr-syms!
+                        (&mut needed-syms)
+                        (ir.compiler-ir-instr-seq-borrow iseq ii)
+                        (&mut uses)))]))])]))
+    (for [ei (iterator.range 0 cur-externs.len)]
+      (match (& (array-ref cur-externs.slots ei))
+        [(ir.CompilerIrExtern.Extern ename _ _ _ _ elink _ provided _ _ _ _)
+          (when
+            provided
+            (set! has-provided-exports? true)
+            (lower-collect-needed-sym! (&mut needed-syms) ename)
+            (lower-collect-needed-sym! (&mut needed-syms) elink))]))
+    (let
+      [mat-externs : ir.CompilerIrExternBuilder
+        (ir.compiler-ir-extern-builder-with-capacity 8)]
+      [mat-indices : LowerDeclIndexBuilder
+        (lower-decl-index-builder-with-capacity 8)]
+      [deferred-len : i64 deferred.len]
+      (for [di (iterator.range 0 deferred-len)]
+        (let
+          [item : LowerDeferredHydratedExtern (array-ref deferred.slots di)]
+          (match item.kind
+            [(LowerDeferredHydratedKind.Extern)
+              (when
+                (or
+                  (lower_i64_i64_map.contains?
+                    (& needed-syms)
+                    (ir.compiler-ir-symbol-id item.symbol-id))
+                  (lower_i64_i64_map.contains?
+                    (& needed-syms)
+                    (ir.compiler-ir-symbol-id item.source-id)))
+                (let
+                  [item-cursor : LowerDeclCursor
+                    (LowerDeclCursor item.decl-index item.module-id)]
+                  [decl : ast.AstDecl (lower-decl-cursor-row decls item-cursor)]
+                  [decl-path : String
+                    (lower-decl-cursor-path paths item-cursor entry-path)]
+                  [logical-module-id : i64
+                    (lower-decl-owner-module-id
+                      lower-state
+                      paths
+                      item.decl-index
+                      entry-path
+                      (& decl-path)
+                      item.module-id)]
+                  [logical-module : String
+                    (lower-decl-owner-module-name
+                      lower-state
+                      item.module-id
+                      logical-module-id)]
+                  [module-str : String
+                    (lower-name-id-text lower-state item.module-id)]
+                  [decl-ctx : tc_core.TcContext
+                    (tc_core.tc-context-with-module-id
+                      pass.ctx
+                      (& module-str)
+                      item.module-id)]
+                  [decl-name-cache : LowerNameCache
+                    (lower-name-cache-with-module-id
+                      (compiler-lower-state-active-global-name-cache
+                        lower-state)
+                      logical-module-id)]
+                  (match (ast.ast-decl-unwrapped (& decl))
+                    [(Extern decl-meta name kind metadata ty)
+                      (let
+                        [before-len : i64 mat-externs.len]
+                        (lower-extern-decl-into!
+                          lower-state
+                          decl-ctx
+                          pass.mode
+                          decl-name-cache
+                          logical-module
+                          logical-module-id
+                          decl-meta
+                          name
+                          kind
+                          metadata
+                          ty
+                          (&mut mat-externs))
+                        (when
+                          (> mat-externs.len before-len)
+                          (lower-decl-index-builder-push!
+                            (&mut mat-indices)
+                            item.decl-index)))]
+                    [_ unit])))]
+            [(or (LowerDeferredHydratedKind.EnumCleanup)
+                 (LowerDeferredHydratedKind.StructCleanup))
+              (let
+                [item-cursor : LowerDeclCursor
+                  (LowerDeclCursor item.decl-index item.module-id)]
+                [decl : ast.AstDecl (lower-decl-cursor-row decls item-cursor)]
+                [decl-path : String
+                  (lower-decl-cursor-path paths item-cursor entry-path)]
+                [logical-module-id : i64
+                  (lower-decl-owner-module-id
+                    lower-state
+                    paths
+                    item.decl-index
+                    entry-path
+                    (& decl-path)
+                    item.module-id)]
+                [logical-module : String
+                  (lower-decl-owner-module-name
+                    lower-state
+                    item.module-id
+                    logical-module-id)]
+                [decl-name-cache : LowerNameCache
+                  (lower-name-cache-with-module-id
+                    (compiler-lower-state-active-global-name-cache lower-state)
+                    logical-module-id)]
+                [logical-name : i64
+                  (lower-decl-cleanup-logical-name
+                    lower-state
+                    (& decl-name-cache)
+                    (& logical-module)
+                    logical-module-id
+                    item.source-id)]
+                (when
+                  (>= logical-name 0)
+                  (let
+                    [direct-hit? : bool
+                      (or
+                        (lower_i64_i64_map.contains?
+                          (& needed-syms)
+                          (ir.compiler-ir-symbol-id logical-name))
+                        (lower_i64_i64_map.contains?
+                          (& needed-syms)
+                          (ir.compiler-ir-symbol-id item.source-id)))]
+                    (when
+                      (or direct-hit? has-provided-exports?)
+                      (let
+                        [module-str : String
+                          (lower-name-id-text lower-state item.module-id)]
+                        [decl-ctx : tc_core.TcContext
+                          (tc_core.tc-context-with-module-id
+                            pass.ctx
+                            (& module-str)
+                            item.module-id)]
+                        [arg-ty : ast.AstType
+                          (match (ast.ast-decl-unwrapped (& decl))
+                            [(DefEnum _ name _ _)
+                              (Enum
+                                (csym.compiler-symbol-module-key-id-by-id
+                                  item.module-id
+                                  name))]
+                            [(DefEnumLifetimes _ name lifetimes _ _)
+                              (ast.ast-ty-enum-args
+                                (csym.compiler-symbol-module-key-id-by-id
+                                  item.module-id
+                                  name)
+                                lifetimes)]
+                            [(DefStruct _ name _ _ _)
+                              (Struct
+                                (csym.compiler-symbol-module-key-id-by-id
+                                  item.module-id
+                                  name))]
+                            [(DefStructLifetimes _ name lifetimes _ _ _)
+                              (ast.ast-ty-struct-args
+                                (csym.compiler-symbol-module-key-id-by-id
+                                  item.module-id
+                                  name)
+                                lifetimes)]
+                            [_ (ast.AstType.Unit)])]
+                        [needed? : bool
+                          (if direct-hit?
+                            true
+                            (let
+                              [package-symbol : i64
+                                (tc_core.tc-tli-cleanup-link-symbol
+                                  decl-ctx
+                                  (& arg-ty))]
+                              [archive-sym-id : i64
+                                (if (>= package-symbol 0)
+                                  package-symbol
+                                  (let
+                                    [logical-text : String
+                                      (ir.compiler-ir-symbol-text logical-name)]
+                                    (ci.intern
+                                      (tli_hydrate.tli-hydrate-archive-user-symbol
+                                        (& logical-text)))))]
+                              (lower_i64_i64_map.contains?
+                                (& needed-syms)
+                                (ir.compiler-ir-symbol-id archive-sym-id))))]
+                        (when
+                          needed?
+                          (let
+                            [before-len : i64 mat-externs.len]
+                            (lower-hydrated-cleanup-extern!
+                              decl-ctx
+                              pass.mode
+                              logical-name
+                              arg-ty
+                              (&mut mat-externs))
+                            (when
+                              (> mat-externs.len before-len)
+                              (lower-decl-index-builder-push!
+                                (&mut mat-indices)
+                                item.decl-index)))))))))])))
+      (lower-merge-extern-builders!
+        cur-externs
+        eager-decl-indices
+        (&mut mat-externs)
+        (& mat-indices))
+      (when
+        (> deferred-types.len 0)
+        (let
+          [facts-ptr : i64
+            (tc_core.tc-job-state-tli-facts-ptr
+              (tc_core.tc-context-job-state pass.ctx))]
+          (when
+            (lower-any-referenced-extern-has-inline-ir?
+              facts-ptr
+              (& needed-syms)
+              (& (deref cur-externs)))
+            (lower-warm-deferred-hydrated-type-layouts! pass.ctx deferred-types)))))))
+
 (define (lower-decls-in-module
   [pass : LowerDeclPassContext]
   [local-top-env : tc_core.TcTypeEnv]
@@ -72081,6 +72832,12 @@
       (ir.compiler-ir-function-builder-from-seq (& functions))]
     [cur-externs : ir.CompilerIrExternBuilder
       (ir.compiler-ir-extern-builder-from-seq (& externs))]
+    [eager-decl-indices : LowerDeclIndexBuilder
+      (lower-decl-index-builder-with-capacity cur-externs.len)]
+    [deferred-hydrated : LowerDeferredHydratedExternBuilder
+      (lower-deferred-hydrated-extern-builder-new)]
+    [deferred-hydrated-types : LowerDeferredHydratedTypeBuilder
+      (lower-deferred-hydrated-type-builder-new)]
     [cur-spans : ir.CompilerSourceSpans spans]
     [cur-name-cache : LowerNameCache name-cache]
     [cur-type-cache : LowerTypeCache type-cache]
@@ -72088,633 +72845,696 @@
     [cursor : LowerDeclCursor (LowerDeclCursor 0 module-id)]
     [count : i64 (ast.ast-decl-list-len (& decls))]
     [skip-runtime : bool false]
+    [cur-hydrated-module? : bool
+      (tc_core.tc-tli-hydrated-module? pass.ctx module-id)]
+    [cur-module-view-ready? : bool true]
     [view-epochs : LowerModuleViewEpochs
       (lower-module-view-epochs-new (& decls))]
     [marker-index : i64 0]
+    (for [init-idx (iterator.range 0 cur-externs.len)]
+      (lower-decl-index-builder-push! (&mut eager-decl-indices) -1))
     (while (< cursor.index count)
-      (let
-        [decl : ast.AstDecl (lower-decl-cursor-row (& decls) cursor)]
-        (when
-          (or
-            (not skip-runtime)
-            (match (& decl)
-              [(Module _) true]
-              [_ (lower-type-decl-ref? (& decl))]))
+      (match (ast.ast-decl-list-ref-borrowed (& decls) cursor.index)
+        [(Module next-module)
           (let
-            [let-facts : tc_core.TcCheckedLetBindingFactState
-              (tc_core.tc-job-state-checked-let-binding-facts
-                (tc_core.tc-context-job-state pass.ctx))]
-            [_select-checked-let-declaration : unit
-              (tc_core.tc-checked-let-binding-facts-set-current-declaration!
-                let-facts
-                (tc_core.tc-checked-let-binding-facts-declaration-ordinal
-                  let-facts
-                  cursor.module-id
-                  (& decl)))]
-            [decl-path : String
-              (if (and skip-runtime (lower-type-decl-ref? (& decl)))
-                (lower-decl-cursor-path (& paths) cursor "")
-                (lower-decl-cursor-path (& paths) cursor (& entry-path)))]
-            [logical-module-id : i64
-              (lower-decl-owner-module-id
-                lower-state
-                (& paths)
-                cursor.index
-                (& entry-path)
-                (& decl-path)
-                cursor.module-id)]
-            [logical-module : String
-              (lower-decl-owner-module-name
-                lower-state
-                cursor.module-id
-                logical-module-id)]
-            [decl-ctx : tc_core.TcContext
-              (tc_core.tc-context-with-module-id
-                pass.ctx
-                (& cur-module)
-                cursor.module-id)]
-            [decl-name-cache : LowerNameCache
-              (lower-name-cache-with-module-id
-                (lower-global-shared-view cur-name-cache)
-                logical-module-id)]
-            ;; Package ownership can project away the physical source path.
-            ;; Debug locations use provenance, while root-resolved stdlib
-            ;; paths retain their canonical spelling.
-            [_source-path : unit
-              (let
-                [source-path : String
-                  (lower-decl-location-path
-                    (compiler-lower-state-debug-info lower-state)
-                    (& paths)
-                    cursor.index
-                    (lower-global-shared-view decl-path))]
-                (compiler-lower-state-set-current-source-path-id!
+            [next-module-str : String
+              (lower-name-id-text lower-state next-module)]
+            [next-skip-runtime : bool
+              (lower-comptime-runtime-skip-module? next-module-str)]
+            [marker : i64 marker-index]
+            [_next-marker : unit (+= marker-index 1)]
+            [next-hydrated? : bool
+              (tc_core.tc-tli-hydrated-module? pass.ctx next-module)]
+            (if next-hydrated?
+              (begin
+                ;; Clear references into any previous module's epoch arena
+                ;; before releasing older view epochs.
+                (set! cur-local-top-env pass.top-env)
+                (set!
+                  cur-name-cache
+                  (compiler-lower-state-active-global-name-cache lower-state))
+                (set!
+                  cur-type-cache
+                  (lower-type-cache-overlay lower-state (tc_core.tc-empty-env)))
+                (set! cur-module next-module-str)
+                (set! cursor.module-id next-module)
+                (set! cur-hydrated-module? true)
+                (set! cur-module-view-ready? false)
+                (lower-module-view-epochs-release-before!
                   lower-state
-                  (if (> (string.string-length (& source-path)) 0)
-                    (load.compiler-load-source-path-id
-                      (load.compiler-load-canonical-stdlib-path source-path))
-                    0)))]
-            [_generated-decl : unit
-              (compiler-lower-state-set-current-decl-generated!
+                  (&mut view-epochs)
+                  marker)
+                (set! skip-runtime next-skip-runtime))
+              (match (lower-module-local-view-cached
                 lower-state
-                (match (ast.ast-decl-generated-meta decl)
-                  [(Some _ _ _ _) true]
-                  [(No) false]))]
-            (match (ast.ast-decl-unwrapped (& decl))
-              [(Def decl-meta name _ expr-box)
-                (let
-                  [expr : ast.AstExpr
-                    (lower-context-expr-get decl-ctx expr-box)]
-                  (match (lower-top-decl-type-or-check
-                    decl-ctx
-                    cur-local-top-env
-                    decl)
-                    [(Ok ty)
+                pass.ctx
+                pass.top-env
+                next-module-str
+                next-module
+                (&mut view-epochs))
+                [(Ok view)
+                  (set! cur-local-top-env view.local-top-env)
+                  (set! cur-name-cache view.name-cache)
+                  (set! cur-type-cache view.type-cache)
+                  (set! cur-module next-module-str)
+                  (set! cursor.module-id next-module)
+                  (set! cur-hydrated-module? false)
+                  (set! cur-module-view-ready? true)
+                  (lower-module-view-epochs-release-before!
+                    lower-state
+                    (&mut view-epochs)
+                    marker)
+                  (set! skip-runtime next-skip-runtime)]
+                [(Err message) (return (Err (lower-err message)))])))]
+        [_
+          (let
+            [run-eager? : bool
+              (if (and cur-hydrated-module? (not skip-runtime))
+                (match (lower-hydrated-decl-precheck
+                  (ast.ast-decl-list-ref-borrowed (& decls) cursor.index))
+                  [(Skip) false]
+                  [(Defer defer-kind defer-sym defer-src)
+                    (lower-deferred-hydrated-extern-builder-push!
+                      (&mut deferred-hydrated)
+                      (LowerDeferredHydratedExtern
+                        cursor.index
+                        cursor.module-id
+                        defer-kind
+                        defer-sym
+                        defer-src))
+                    false]
+                  [(DeferType type-name)
+                    (lower-deferred-hydrated-type-builder-push!
+                      (&mut deferred-hydrated-types)
+                      (LowerDeferredHydratedType cursor.module-id type-name))
+                    false]
+                  [(DeferTypeAndCleanup defer-kind type-name defer-src)
+                    (lower-deferred-hydrated-type-builder-push!
+                      (&mut deferred-hydrated-types)
+                      (LowerDeferredHydratedType cursor.module-id type-name))
+                    (lower-deferred-hydrated-extern-builder-push!
+                      (&mut deferred-hydrated)
+                      (LowerDeferredHydratedExtern
+                        cursor.index
+                        cursor.module-id
+                        defer-kind
+                        -1
+                        defer-src))
+                    false]
+                  [(Eager) true])
+                true)]
+            (when
+              run-eager?
+              (let
+                [decl : ast.AstDecl (lower-decl-cursor-row (& decls) cursor)]
+                (when
+                  (or (not skip-runtime) (lower-type-decl-ref? (& decl)))
+                  (when
+                    (and
+                      (not cur-module-view-ready?)
+                      (not (lower-decl-extern-only? (& decl))))
+                    (match (lower-module-local-view-cached
+                      lower-state
+                      pass.ctx
+                      pass.top-env
+                      (& cur-module)
+                      cursor.module-id
+                      (&mut view-epochs))
+                      [(Ok view)
+                        (set! cur-local-top-env view.local-top-env)
+                        (set! cur-name-cache view.name-cache)
+                        (set! cur-type-cache view.type-cache)
+                        (set! cur-module-view-ready? true)]
+                      [(Err message) (return (Err (lower-err message)))]))
+                  (let
+                    [let-facts : tc_core.TcCheckedLetBindingFactState
+                      (tc_core.tc-job-state-checked-let-binding-facts
+                        (tc_core.tc-context-job-state pass.ctx))]
+                    [_select-checked-let-declaration : unit
+                      (tc_core.tc-checked-let-binding-facts-set-current-declaration!
+                        let-facts
+                        (tc_core.tc-checked-let-binding-facts-declaration-ordinal
+                          let-facts
+                          cursor.module-id
+                          (& decl)))]
+                    [decl-path : String
+                      (if (and skip-runtime (lower-type-decl-ref? (& decl)))
+                        (lower-decl-cursor-path (& paths) cursor "")
+                        (lower-decl-cursor-path (& paths) cursor (& entry-path)))]
+                    [logical-module-id : i64
+                      (lower-decl-owner-module-id
+                        lower-state
+                        (& paths)
+                        cursor.index
+                        (& entry-path)
+                        (& decl-path)
+                        cursor.module-id)]
+                    [logical-module : String
+                      (lower-decl-owner-module-name
+                        lower-state
+                        cursor.module-id
+                        logical-module-id)]
+                    [decl-ctx : tc_core.TcContext
+                      (tc_core.tc-context-with-module-id
+                        pass.ctx
+                        (& cur-module)
+                        cursor.module-id)]
+                    [decl-name-cache : LowerNameCache
+                      (lower-name-cache-with-module-id
+                        (lower-global-shared-view cur-name-cache)
+                        logical-module-id)]
+                    ;; Package ownership can project away the physical source path.
+                    ;; Debug locations use provenance, while root-resolved stdlib
+                    ;; paths retain their canonical spelling.
+                    [_source-path : unit
                       (let
-                        [global-ty : ast.AstType
-                          (tc_core.tc-type-without-regions ty)]
-                        [global-name : String
-                          (lower-current-decl-logical-name-cache-id
-                            decl-name-cache
-                            logical-module
-                            (lower-name-id-text lower-state name)
-                            name)]
-                        [global-key-id : i64
-                          (lower-module-name-key-id-by-id
-                            logical-module-id
-                            name)]
-                        [global-id : i64
-                          (lower-name-cache-lookup-logical-id
-                            (& decl-name-cache)
-                            global-key-id
-                            global-key-id)]
-                        [global-symbol : i64
-                          (lower-name-cache-ir-symbol
-                            decl-name-cache
-                            global-id
-                            name
-                            global-name)]
-                        (match (lower-global-value-ref
-                          decl-ctx
-                          (& decl-name-cache)
-                          (lower-global-shared-view expr)
-                          (ast.clone-ast-type (& global-ty)))
-                          [(Ok value)
-                            (ir.compiler-ir-global-builder-push!
-                              (&mut cur-globals)
-                              (ir.CompilerIrGlobal.Global
-                                global-symbol
-                                global-ty
-                                value
-                                (ir.CompilerIrGlobalStorage.Word)))
-                            (lower-module-ownership-record-global-id!
+                        [source-path : String
+                          (lower-decl-location-path
+                            (compiler-lower-state-debug-info lower-state)
+                            (& paths)
+                            cursor.index
+                            (lower-global-shared-view decl-path))]
+                        (compiler-lower-state-set-current-source-path-id!
+                          lower-state
+                          (if (> (string.string-length (& source-path)) 0)
+                            (load.compiler-load-source-path-id
+                              (load.compiler-load-canonical-stdlib-path
+                                source-path))
+                            0)))]
+                    [_generated-decl : unit
+                      (compiler-lower-state-set-current-decl-generated!
+                        lower-state
+                        (match (ast.ast-decl-generated-meta decl)
+                          [(Some _ _ _ _) true]
+                          [(No) false]))]
+                    (match (ast.ast-decl-unwrapped (& decl))
+                      [(Def decl-meta name _ expr-box)
+                        (let
+                          [expr : ast.AstExpr
+                            (lower-context-expr-get decl-ctx expr-box)]
+                          (match (lower-top-decl-type-or-check
+                            decl-ctx
+                            cur-local-top-env
+                            decl)
+                            [(Ok ty)
+                              (let
+                                [global-ty : ast.AstType
+                                  (tc_core.tc-type-without-regions ty)]
+                                [global-name : String
+                                  (lower-current-decl-logical-name-cache-id
+                                    decl-name-cache
+                                    logical-module
+                                    (lower-name-id-text lower-state name)
+                                    name)]
+                                [global-key-id : i64
+                                  (lower-module-name-key-id-by-id
+                                    logical-module-id
+                                    name)]
+                                [global-id : i64
+                                  (lower-name-cache-lookup-logical-id
+                                    (& decl-name-cache)
+                                    global-key-id
+                                    global-key-id)]
+                                [global-symbol : i64
+                                  (lower-name-cache-ir-symbol
+                                    decl-name-cache
+                                    global-id
+                                    name
+                                    global-name)]
+                                (match (lower-global-value-ref
+                                  decl-ctx
+                                  (& decl-name-cache)
+                                  (lower-global-shared-view expr)
+                                  (ast.clone-ast-type (& global-ty)))
+                                  [(Ok value)
+                                    (ir.compiler-ir-global-builder-push!
+                                      (&mut cur-globals)
+                                      (ir.CompilerIrGlobal.Global
+                                        global-symbol
+                                        global-ty
+                                        value
+                                        (ir.CompilerIrGlobalStorage.Word)))
+                                    (lower-module-ownership-record-global-id!
+                                      lower-state
+                                      global-symbol
+                                      logical-module-id)]
+                                  ;; A global whose initializer is not a compile-time
+                                  ;; constant is evaluated at startup by a hidden
+                                  ;; `__global_init_<name>` function whose return
+                                  ;; value the backend stores into the global before
+                                  ;; `main`. This applies to any non-unit type
+                                  ;; (scalars as well as aggregates), mirroring the
+                                  ;; former Rust lowerer, which emits an init function
+                                  ;; whenever `extract_const` yields no constant.
+                                  [(Err _)
+                                    (let
+                                      [init-symbol : i64
+                                        (lower-global-init-function-name
+                                          lower-state
+                                          global-symbol)]
+                                      ;; Startup global initializers run at most once
+                                      ;; before `main`; mark them cold so `-O2` keeps
+                                      ;; their size compact and enables cold outlining.
+                                      (match (lower-function-escaping-with-context
+                                        (LowerDeclPassContext
+                                          decl-ctx
+                                          cur-local-top-env
+                                          pass.mode)
+                                        (lower-global-shared-view
+                                          cur-type-cache)
+                                        init-symbol
+                                        true
+                                        (ast.ast-param-list-new)
+                                        (& global-ty)
+                                        expr
+                                        (tc_core.TcBodyParamWriteFact.Known
+                                          -1
+                                          0)
+                                        (lower-global-shared-view cur-spans)
+                                        decl-name-cache)
+                                        [(Ok init-funcs init-spans)
+                                          (ir.compiler-ir-global-builder-push!
+                                            (&mut cur-globals)
+                                            (ir.CompilerIrGlobal.Global
+                                              global-symbol
+                                              (ast.clone-ast-type (& global-ty))
+                                              (RuntimeGlobal init-symbol)
+                                              (lower-runtime-global-storage
+                                                decl-ctx
+                                                global-ty)))
+                                          (lower-module-ownership-record-global-id!
+                                            lower-state
+                                            global-symbol
+                                            logical-module-id)
+                                          (lower-module-ownership-record-functions!
+                                            lower-state
+                                            (& init-funcs)
+                                            logical-module-id)
+                                          (ir.compiler-ir-function-builder-append-seq!
+                                            (&mut cur-functions)
+                                            (& init-funcs))
+                                          (set! cur-spans init-spans)]
+                                        [(Err init-message)
+                                          (return (Err init-message))]))]))]
+                            [(Err message) (return (Err (lower-err message)))]))]
+                      [(Extern decl-meta name kind metadata ty)
+                        (let
+                          [before-len : i64 cur-externs.len]
+                          (unless
+                            (lower-extern-decl-into!
                               lower-state
-                              global-symbol
-                              logical-module-id)]
-                          ;; A global whose initializer is not a compile-time
-                          ;; constant is evaluated at startup by a hidden
-                          ;; `__global_init_<name>` function whose return
-                          ;; value the backend stores into the global before
-                          ;; `main`. This applies to any non-unit type
-                          ;; (scalars as well as aggregates), mirroring the
-                          ;; former Rust lowerer, which emits an init function
-                          ;; whenever `extract_const` yields no constant.
-                          [(Err _)
+                              decl-ctx
+                              pass.mode
+                              decl-name-cache
+                              logical-module
+                              logical-module-id
+                              decl-meta
+                              name
+                              kind
+                              metadata
+                              ty
+                              (&mut cur-externs))
+                            (return
+                              (Err
+                                (box
+                                  (cdiag.compiler-diagnostic-emission
+                                    (ReferenceShape)
+                                    (lower-diagnostic
+                                      (lower-reference-support-message)))))))
+                          (when
+                            (> cur-externs.len before-len)
+                            (lower-decl-index-builder-push!
+                              (&mut eager-decl-indices)
+                              cursor.index)))]
+                      [(DefFn decl-meta name params ret body-box metadata)
+                        (let
+                          [body : ast.AstExpr
+                            (lower-context-expr-get decl-ctx body-box)]
+                          [logical-id : i64
+                            (lower-decl-logical-id
+                              lower-state
+                              (& entry-path)
+                              (& decl-path)
+                              logical-module
+                              logical-module-id
+                              name
+                              (lower-name-id-text lower-state name))]
+                          [logical-name : String
+                            (if (= logical-id cbi.compiler-builtin-id-fix-main)
+                              "main"
+                              (lower-current-decl-logical-name-cache-id
+                                decl-name-cache
+                                logical-module
+                                (lower-name-id-text lower-state name)
+                                name))]
+                          [function-symbol : i64
+                            (lower-decl-function-symbol-id
+                              decl-name-cache
+                              logical-id
+                              name
+                              (lower-global-shared-view logical-name))]
+                          (begin
+                            (cfg
+                              compile-profile
+                              (compiler-lower-profile-detail-start lower-state))
+                            (match (lower-checked-named-function
+                              (LowerDeclPassContext
+                                decl-ctx
+                                cur-local-top-env
+                                pass.mode)
+                              name
+                              body-box
+                              (lower-global-shared-view cur-type-cache)
+                              function-symbol
+                              (ast.ast-decl-meta-cold? (& decl-meta))
+                              (lower-global-shared-view params)
+                              (& ret)
+                              (lower-global-shared-view body)
+                              (tc_core.tc-body-param-write-fact
+                                (tc_core.tc-context-body-state decl-ctx)
+                                body-box)
+                              (lower-global-shared-view cur-spans)
+                              decl-name-cache)
+                              [(Ok lowered-functions function-spans)
+                                (match (lower-spmd-package-callable-functions
+                                  decl-ctx
+                                  cur-local-top-env
+                                  (lower-global-shared-view cur-type-cache)
+                                  (csym.compiler-symbol-module-key
+                                    (if (= (string.string-length cur-module) 0)
+                                      (compiler-lower-state-spmd-package-name
+                                        lower-state)
+                                      (owned_view.compiler-owned-shared-view
+                                        cur-module))
+                                    (lower-name-id-text lower-state name))
+                                  (csym.compiler-symbols-lookup-value-id-or
+                                    (tc_core.tc-context-symbols decl-ctx)
+                                    logical-id
+                                    (csym.compiler-symbols-lookup-value-id-or
+                                      (tc_core.tc-context-symbols decl-ctx)
+                                      name
+                                      (csym.compiler-symbols-missing-handle)))
+                                  (& params)
+                                  (& ret)
+                                  body
+                                  (ast.ast-fn-metadata-spmd-callable
+                                    (& metadata))
+                                  function-spans
+                                  (lower-global-shared-view cur-name-cache)
+                                  pass.mode)
+                                  [(Err message)
+                                    (begin
+                                      (cfg
+                                        compile-profile
+                                        (compiler-lower-profile-detail-finish
+                                          lower-state
+                                          "function"
+                                          logical-name))
+                                      (return (Err message)))]
+                                  [(Ok callable-functions next-spans)
+                                    (let
+                                      [_export : unit
+                                        (match (ast.ast-fn-metadata-export
+                                          (& metadata))
+                                          [(No) unit]
+                                          [(Export symbol)
+                                            (ir.compiler-ir-extern-builder-push!
+                                              (&mut cur-externs)
+                                              (ir.CompilerIrExtern.Extern
+                                                function-symbol
+                                                function-symbol
+                                                (lower-global-shared-view
+                                                  logical-name)
+                                                (ast.ast-ty-func
+                                                  (tc_core.tc-type-list-without-regions
+                                                    (tc_core.tc-param-type-list
+                                                      decl-ctx
+                                                      params))
+                                                  (&
+                                                    (tc_core.tc-type-without-regions
+                                                      (tc_core.tc-resolve-type
+                                                        decl-ctx
+                                                        ret))))
+                                                (C)
+                                                (ci.intern-id-value symbol)
+                                                (ast.ast-extern-link-input-list-new)
+                                                true
+                                                (ir.CompilerIrReturnStorage.None)
+                                                false
+                                                (ir.CompilerIrGlobalStorage.Word)
+                                                (ast.ast-decl-meta-cold?
+                                                  (& decl-meta))))
+                                            (lower-decl-index-builder-push!
+                                              (&mut eager-decl-indices)
+                                              cursor.index)])]
+                                      (begin
+                                        (cfg
+                                          compile-profile
+                                          (compiler-lower-profile-detail-finish
+                                            lower-state
+                                            "function"
+                                            logical-name))
+                                        (lower-module-ownership-record-functions!
+                                          lower-state
+                                          (& lowered-functions)
+                                          logical-module-id)
+                                        (lower-module-ownership-record-functions!
+                                          lower-state
+                                          (& callable-functions)
+                                          logical-module-id)
+                                        (ir.compiler-ir-function-builder-append-seq!
+                                          (&mut cur-functions)
+                                          (& lowered-functions))
+                                        (ir.compiler-ir-function-builder-append-seq!
+                                          (&mut cur-functions)
+                                          (& callable-functions))
+                                        (set! cur-spans next-spans)))])]
+                              [(Err message)
+                                (begin
+                                  (cfg
+                                    compile-profile
+                                    (compiler-lower-profile-detail-finish
+                                      lower-state
+                                      "function"
+                                      logical-name))
+                                  (return (Err message)))])))]
+                      [(DefDispatch decl-meta name variants)
+                        (match (lower-dispatch-decl
+                          (LowerDeclPassContext
+                            pass.ctx
+                            cur-local-top-env
+                            pass.mode)
+                          (lower-global-shared-view cur-type-cache)
+                          name
+                          variants
+                          (lower-global-shared-view cur-spans)
+                          decl-name-cache
+                          cur-module
+                          cursor.module-id
+                          logical-module
+                          logical-module-id)
+                          [(Ok lowered)
+                            (match (deref lowered)
+                              [(Decl
+                                cache-global
+                                lowered-functions
+                                function-spans)
+                                (when
+                                  (compiler-lower-state-module-ownership-enabled
+                                    lower-state)
+                                  (match (& cache-global)
+                                    [(ir.CompilerIrGlobal.Global
+                                        cache-sym
+                                        _
+                                        _
+                                        _)
+                                      (lower-module-ownership-record-global-id!
+                                        lower-state
+                                        cache-sym
+                                        logical-module-id)])
+                                  (lower-module-ownership-record-functions!
+                                    lower-state
+                                    (& lowered-functions)
+                                    logical-module-id))
+                                (ir.compiler-ir-global-builder-push!
+                                  (&mut cur-globals)
+                                  cache-global)
+                                (ir.compiler-ir-function-builder-append-seq!
+                                  (&mut cur-functions)
+                                  (& lowered-functions))
+                                (set! cur-spans function-spans)])]
+                          [(Err message) (return (Err message))])]
+                      [(or (DefEnum _ name cleanup variants)
+                           (DefEnumLifetimes _ name _ cleanup variants))
+                        (let
+                          [logical-name : i64
+                            (lower-decl-cleanup-logical-name
+                              lower-state
+                              decl-name-cache
+                              (& logical-module)
+                              logical-module-id
+                              (match cleanup
+                                [(No) -1]
+                                [(Fn cleanup-name)
+                                  (ci.intern-syntax-id-value cleanup-name)]))]
+                          [enum-id : i64
+                            (csym.compiler-symbol-module-key-id-by-id
+                              cursor.module-id
+                              name)]
+                          (if (or
+                            (lower-comptime-runtime-skip-module? cur-module)
+                            cur-hydrated-module?)
+                            unit
                             (let
-                              [init-symbol : i64
-                                (lower-global-init-function-name
-                                  lower-state
-                                  global-symbol)]
-                              ;; Startup global initializers run at most once
-                              ;; before `main`; mark them cold so `-O2` keeps
-                              ;; their size compact and enables cold outlining.
-                              (match (lower-function-escaping-with-context
+                              [globals-before : i64 cur-globals.len]
+                              (lower-nullary-variant-globals
+                                (compiler-lower-state-interns lower-state)
+                                (lower-name-cache-lookup-logical-id
+                                  (& decl-name-cache)
+                                  (lower-module-name-key-id-by-id
+                                    logical-module-id
+                                    name)
+                                  (lower-module-name-key-id-by-id
+                                    logical-module-id
+                                    name))
+                                (lower-current-decl-logical-name-cache-id
+                                  decl-name-cache
+                                  logical-module
+                                  (lower-name-id-text lower-state name)
+                                  name)
+                                variants
+                                0
+                                (&mut cur-globals))
+                              (lower-module-ownership-record-globals-range!
+                                lower-state
+                                (& cur-globals)
+                                globals-before
+                                logical-module-id)))
+                          (let
+                            [enum-ty : ast.AstType
+                              (match (ast.ast-decl-unwrapped (& decl))
+                                [(DefEnumLifetimes _ _ lifetimes _ _)
+                                  (ast.ast-ty-enum-args enum-id lifetimes)]
+                                [_ (Enum enum-id)])]
+                            (if cur-hydrated-module?
+                              (let
+                                [before-len : i64 cur-externs.len]
+                                (lower-hydrated-cleanup-extern!
+                                  decl-ctx
+                                  pass.mode
+                                  logical-name
+                                  enum-ty
+                                  (&mut cur-externs))
+                                (when
+                                  (> cur-externs.len before-len)
+                                  (lower-decl-index-builder-push!
+                                    (&mut eager-decl-indices)
+                                    cursor.index)))
+                              (match (lower-enum-cleanup-decl
                                 (LowerDeclPassContext
                                   decl-ctx
                                   cur-local-top-env
                                   pass.mode)
                                 (lower-global-shared-view cur-type-cache)
-                                init-symbol
-                                true
-                                (ast.ast-param-list-new)
-                                (& global-ty)
-                                expr
-                                (tc_core.TcBodyParamWriteFact.Known -1 0)
+                                logical-name
+                                cleanup
+                                enum-ty
+                                variants
                                 (lower-global-shared-view cur-spans)
                                 decl-name-cache)
-                                [(Ok init-funcs init-spans)
-                                  (ir.compiler-ir-global-builder-push!
-                                    (&mut cur-globals)
-                                    (ir.CompilerIrGlobal.Global
-                                      global-symbol
-                                      (ast.clone-ast-type (& global-ty))
-                                      (RuntimeGlobal init-symbol)
-                                      (lower-runtime-global-storage
-                                        decl-ctx
-                                        global-ty)))
-                                  (lower-module-ownership-record-global-id!
-                                    lower-state
-                                    global-symbol
-                                    logical-module-id)
+                                [(Ok cleanup-functions cleanup-spans)
                                   (lower-module-ownership-record-functions!
                                     lower-state
-                                    (& init-funcs)
+                                    (& cleanup-functions)
                                     logical-module-id)
                                   (ir.compiler-ir-function-builder-append-seq!
                                     (&mut cur-functions)
-                                    (& init-funcs))
-                                  (set! cur-spans init-spans)]
-                                [(Err init-message) (return (Err init-message))]))]))]
-                    [(Err message) (return (Err (lower-err message)))]))]
-              [(Extern decl-meta name kind metadata ty)
-                (let
-                  [resolved-ty : ast.AstType
-                    (tc_core.tc-resolve-type decl-ctx ty)]
-                  [logical-name : String
-                    (lower-current-decl-logical-name-cache-id
-                      decl-name-cache
-                      logical-module
-                      (lower-name-id-text lower-state name)
-                      name)]
-                  [logical-key-id : i64
-                    (lower-module-name-key-id-by-id logical-module-id name)]
-                  [logical-id : i64
-                    (lower-name-cache-lookup-logical-id
-                      (& decl-name-cache)
-                      logical-key-id
-                      logical-key-id)]
-                  [abi : ast.AstExternAbi
-                    (ast.ast-extern-metadata-abi
-                      (lower-box-shared-view metadata))]
-                  [c-abi? : bool (ast.ast-extern-abi-c? (& abi))]
-                  (if (and
-                    c-abi?
-                    (tc_core.tc-type-contains-reference? (& resolved-ty))
-                    (not
-                      (lower-supported-reference-extern?
-                        decl-ctx
-                        name
-                        (ast.clone-ast-type (& resolved-ty)))))
-                    (return
-                      (Err
-                        (box
-                          (cdiag.compiler-diagnostic-emission
-                            (ReferenceShape)
-                            (lower-diagnostic (lower-reference-support-message))))))
-                    (let
-                      ;; A C extern's return storage comes from its source
-                      ;; signature; a TypeLisp extern's hidden result pointer
-                      ;; is part of its internal physical type (#8532).
-                      [storage : ir.CompilerIrReturnStorage
-                        (lower-return-storage-extern
-                          decl-ctx
-                          pass.mode
-                          (&
-                            (tc_core.tc-type-without-regions
-                              (ast.clone-ast-type (& resolved-ty))))
-                          (ir.clone-ast-extern-abi (& abi)))]
-                      ;; Another TypeLisp object's runtime-initialized global:
-                      ;; a memory-class value is that object's inline cell.
-                      [cell : ir.CompilerIrGlobalStorage
-                        (if (and
-                          (not c-abi?)
-                          (match (& kind)
-                            [(Value) true]
-                            [(Function) false])
-                          (ast.ast-extern-metadata-runtime-cell?
-                            (& (deref metadata))))
-                          (lower-runtime-global-storage
-                            decl-ctx
-                            (tc_core.tc-type-without-regions
-                              (ast.clone-ast-type (& resolved-ty))))
-                          (ir.CompilerIrGlobalStorage.Word))]
-                      (ir.compiler-ir-extern-builder-push!
-                        (&mut cur-externs)
-                        (ir.CompilerIrExtern.Extern
-                          (lower-extern-logical-symbol-id
-                            lower-state
-                            logical-id
-                            (lower-global-shared-view logical-name)
-                            name
-                            (lower-box-shared-view metadata))
-                          name
-                          logical-name
-                          (if c-abi?
-                            (tc_core.tc-type-without-regions resolved-ty)
-                            (lower-internal-extern-type
-                              decl-ctx
-                              pass.mode
-                              resolved-ty))
-                          abi
-                          (ci.intern-id-value
-                            (ast.ast-extern-metadata-symbol-id
-                              (& (deref metadata))))
-                          (ast.ast-extern-metadata-link-inputs
-                            (lower-box-shared-view metadata))
-                          false
-                          storage
-                          false
-                          cell
-                          (ast.ast-decl-meta-cold? (& decl-meta))))
-                      unit)))]
-              [(DefFn decl-meta name params ret body-box metadata)
-                (let
-                  [body : ast.AstExpr
-                    (lower-context-expr-get decl-ctx body-box)]
-                  [logical-id : i64
-                    (lower-decl-logical-id
-                      lower-state
-                      (& entry-path)
-                      (& decl-path)
-                      logical-module
-                      logical-module-id
-                      name
-                      (lower-name-id-text lower-state name))]
-                  [logical-name : String
-                    (if (= logical-id cbi.compiler-builtin-id-fix-main)
-                      "main"
-                      (lower-current-decl-logical-name-cache-id
-                        decl-name-cache
-                        logical-module
-                        (lower-name-id-text lower-state name)
-                        name))]
-                  [function-symbol : i64
-                    (lower-decl-function-symbol-id
-                      decl-name-cache
-                      logical-id
-                      name
-                      (lower-global-shared-view logical-name))]
-                  (begin
-                    (cfg
-                      compile-profile
-                      (compiler-lower-profile-detail-start lower-state))
-                    (match (lower-checked-named-function
-                      (LowerDeclPassContext
-                        decl-ctx
-                        cur-local-top-env
-                        pass.mode)
-                      name
-                      body-box
-                      (lower-global-shared-view cur-type-cache)
-                      function-symbol
-                      (ast.ast-decl-meta-cold? (& decl-meta))
-                      (lower-global-shared-view params)
-                      (& ret)
-                      (lower-global-shared-view body)
-                      (tc_core.tc-body-param-write-fact
-                        (tc_core.tc-context-body-state decl-ctx)
-                        body-box)
-                      (lower-global-shared-view cur-spans)
-                      decl-name-cache)
-                      [(Ok lowered-functions function-spans)
-                        (match (lower-spmd-package-callable-functions
-                          decl-ctx
-                          cur-local-top-env
-                          (lower-global-shared-view cur-type-cache)
-                          (csym.compiler-symbol-module-key
-                            (if (= (string.string-length cur-module) 0)
-                              (compiler-lower-state-spmd-package-name
-                                lower-state)
-                              (owned_view.compiler-owned-shared-view cur-module))
-                            (lower-name-id-text lower-state name))
-                          (csym.compiler-symbols-lookup-value-id-or
-                            (tc_core.tc-context-symbols decl-ctx)
-                            logical-id
-                            (csym.compiler-symbols-lookup-value-id-or
-                              (tc_core.tc-context-symbols decl-ctx)
-                              name
-                              (csym.compiler-symbols-missing-handle)))
-                          (& params)
-                          (& ret)
-                          body
-                          (ast.ast-fn-metadata-spmd-callable (& metadata))
-                          function-spans
-                          (lower-global-shared-view cur-name-cache)
-                          pass.mode)
-                          [(Err message)
-                            (begin
-                              (cfg
-                                compile-profile
-                                (compiler-lower-profile-detail-finish
-                                  lower-state
-                                  "function"
-                                  logical-name))
-                              (return (Err message)))]
-                          [(Ok callable-functions next-spans)
-                            (let
-                              [_export : unit
-                                (match (ast.ast-fn-metadata-export (& metadata))
-                                  [(No) unit]
-                                  [(Export symbol)
-                                    (ir.compiler-ir-extern-builder-push!
-                                      (&mut cur-externs)
-                                      (ir.CompilerIrExtern.Extern
-                                        function-symbol
-                                        function-symbol
-                                        (lower-global-shared-view logical-name)
-                                        (ast.ast-ty-func
-                                          (tc_core.tc-type-list-without-regions
-                                            (tc_core.tc-param-type-list
-                                              decl-ctx
-                                              params))
-                                          (&
-                                            (tc_core.tc-type-without-regions
-                                              (tc_core.tc-resolve-type
-                                                decl-ctx
-                                                ret))))
-                                        (C)
-                                        (ci.intern-id-value symbol)
-                                        (ast.ast-extern-link-input-list-new)
-                                        true
-                                        (ir.CompilerIrReturnStorage.None)
-                                        false
-                                        (ir.CompilerIrGlobalStorage.Word)
-                                        (ast.ast-decl-meta-cold? (& decl-meta))))])]
-                              (begin
-                                (cfg
-                                  compile-profile
-                                  (compiler-lower-profile-detail-finish
-                                    lower-state
-                                    "function"
-                                    logical-name))
-                                (lower-module-ownership-record-functions!
-                                  lower-state
-                                  (& lowered-functions)
-                                  logical-module-id)
-                                (lower-module-ownership-record-functions!
-                                  lower-state
-                                  (& callable-functions)
-                                  logical-module-id)
-                                (ir.compiler-ir-function-builder-append-seq!
-                                  (&mut cur-functions)
-                                  (& lowered-functions))
-                                (ir.compiler-ir-function-builder-append-seq!
-                                  (&mut cur-functions)
-                                  (& callable-functions))
-                                (set! cur-spans next-spans)))])]
-                      [(Err message)
-                        (begin
-                          (cfg
-                            compile-profile
-                            (compiler-lower-profile-detail-finish
+                                    (& cleanup-functions))
+                                  (set! cur-spans cleanup-spans)]
+                                [(Err message) (return (Err message))]))))]
+                      [(or (DefStruct _ name _ cleanup fields)
+                           (DefStructLifetimes _ name _ _ cleanup fields))
+                        (let
+                          [logical-name : i64
+                            (lower-decl-cleanup-logical-name
                               lower-state
-                              "function"
-                              logical-name))
-                          (return (Err message)))])))]
-              [(DefDispatch decl-meta name variants)
-                (match (lower-dispatch-decl
-                  (LowerDeclPassContext pass.ctx cur-local-top-env pass.mode)
-                  (lower-global-shared-view cur-type-cache)
-                  name
-                  variants
-                  (lower-global-shared-view cur-spans)
-                  decl-name-cache
-                  cur-module
-                  cursor.module-id
-                  logical-module
-                  logical-module-id)
-                  [(Ok lowered)
-                    (match (deref lowered)
-                      [(Decl cache-global lowered-functions function-spans)
-                        (when
-                          (compiler-lower-state-module-ownership-enabled
-                            lower-state)
-                          (match (& cache-global)
-                            [(ir.CompilerIrGlobal.Global cache-sym _ _ _)
-                              (lower-module-ownership-record-global-id!
-                                lower-state
-                                cache-sym
-                                logical-module-id)])
-                          (lower-module-ownership-record-functions!
-                            lower-state
-                            (& lowered-functions)
-                            logical-module-id))
-                        (ir.compiler-ir-global-builder-push!
-                          (&mut cur-globals)
-                          cache-global)
-                        (ir.compiler-ir-function-builder-append-seq!
-                          (&mut cur-functions)
-                          (& lowered-functions))
-                        (set! cur-spans function-spans)])]
-                  [(Err message) (return (Err message))])]
-              [(Module next-module)
-                (let
-                  [next-module-str : String
-                    (lower-name-id-text lower-state next-module)]
-                  [next-skip-runtime : bool
-                    (lower-comptime-runtime-skip-module? next-module-str)]
-                  [marker : i64 marker-index]
-                  [_next-marker : unit (+= marker-index 1)]
-                  (match (lower-module-local-view-cached
-                    lower-state
-                    pass.ctx
-                    pass.top-env
-                    next-module-str
-                    next-module
-                    (&mut view-epochs))
-                    [(Ok view)
-                      (set! cur-local-top-env view.local-top-env)
-                      (set! cur-name-cache view.name-cache)
-                      (set! cur-type-cache view.type-cache)
-                      (set! cur-module next-module-str)
-                      (set! cursor.module-id next-module)
-                      (lower-module-view-epochs-release-before!
-                        lower-state
-                        (&mut view-epochs)
-                        marker)
-                      (set! skip-runtime next-skip-runtime)]
-                    [(Err message) (return (Err (lower-err message)))]))]
-              [(or (DefEnum _ name cleanup variants)
-                   (DefEnumLifetimes _ name _ cleanup variants))
-                (let
-                  [logical-name : i64
-                    (lower-decl-cleanup-logical-name
-                      lower-state
-                      decl-name-cache
-                      (& logical-module)
-                      logical-module-id
-                      (match cleanup
-                        [(No) -1]
-                        [(Fn cleanup-name)
-                          (ci.intern-syntax-id-value cleanup-name)]))]
-                  [enum-id : i64
-                    (csym.compiler-symbol-module-key-id-by-id
-                      cursor.module-id
-                      name)]
-                  (if (or
-                    (lower-comptime-runtime-skip-module? cur-module)
-                    (tc_core.tc-tli-hydrated-module? decl-ctx cursor.module-id))
-                    unit
-                    (let
-                      [globals-before : i64 cur-globals.len]
-                      (lower-nullary-variant-globals
-                        (compiler-lower-state-interns lower-state)
-                        (lower-name-cache-lookup-logical-id
-                          (& decl-name-cache)
-                          (lower-module-name-key-id-by-id
-                            logical-module-id
-                            name)
-                          (lower-module-name-key-id-by-id
-                            logical-module-id
-                            name))
-                        (lower-current-decl-logical-name-cache-id
-                          decl-name-cache
-                          logical-module
-                          (lower-name-id-text lower-state name)
-                          name)
-                        variants
-                        0
-                        (&mut cur-globals))
-                      (lower-module-ownership-record-globals-range!
-                        lower-state
-                        (& cur-globals)
-                        globals-before
-                        logical-module-id)))
-                  (let
-                    [enum-ty : ast.AstType
-                      (match (ast.ast-decl-unwrapped (& decl))
-                        [(DefEnumLifetimes _ _ lifetimes _ _)
-                          (ast.ast-ty-enum-args enum-id lifetimes)]
-                        [_ (Enum enum-id)])]
-                    (if (tc_core.tc-tli-hydrated-module?
-                      decl-ctx
-                      cursor.module-id)
-                      (begin
-                        (lower-hydrated-cleanup-extern!
-                          decl-ctx
-                          pass.mode
-                          logical-name
-                          enum-ty
-                          (&mut cur-externs))
-                        unit)
-                      (match (lower-enum-cleanup-decl
-                        (LowerDeclPassContext
-                          decl-ctx
-                          cur-local-top-env
-                          pass.mode)
-                        (lower-global-shared-view cur-type-cache)
-                        logical-name
-                        cleanup
-                        enum-ty
-                        variants
-                        (lower-global-shared-view cur-spans)
-                        decl-name-cache)
-                        [(Ok cleanup-functions cleanup-spans)
-                          (lower-module-ownership-record-functions!
-                            lower-state
-                            (& cleanup-functions)
-                            logical-module-id)
-                          (ir.compiler-ir-function-builder-append-seq!
-                            (&mut cur-functions)
-                            (& cleanup-functions))
-                          (set! cur-spans cleanup-spans)]
-                        [(Err message) (return (Err message))]))))]
-              [(or (DefStruct _ name _ cleanup fields)
-                   (DefStructLifetimes _ name _ _ cleanup fields))
-                (let
-                  [logical-name : i64
-                    (lower-decl-cleanup-logical-name
-                      lower-state
-                      decl-name-cache
-                      (& logical-module)
-                      logical-module-id
-                      (match cleanup
-                        [(No) -1]
-                        [(Fn cleanup-name)
-                          (ci.intern-syntax-id-value cleanup-name)]))]
-                  [struct-ty : ast.AstType
-                    (let
-                      [id : i64
-                        (csym.compiler-symbol-module-key-id-by-id
-                          cursor.module-id
-                          name)]
-                      (match (ast.ast-decl-unwrapped (& decl))
-                        [(DefStructLifetimes _ _ lifetimes _ _ _)
-                          (ast.ast-ty-struct-args id lifetimes)]
-                        [_ (Struct id)]))]
-                  (if (tc_core.tc-tli-hydrated-module?
-                    decl-ctx
-                    cursor.module-id)
-                    (begin
-                      (lower-hydrated-cleanup-extern!
-                        decl-ctx
-                        pass.mode
-                        logical-name
-                        struct-ty
-                        (&mut cur-externs))
-                      unit)
-                    (match (lower-struct-cleanup-decl
-                      (LowerDeclPassContext
-                        decl-ctx
-                        cur-local-top-env
-                        pass.mode)
-                      (lower-global-shared-view cur-type-cache)
-                      logical-name
-                      cleanup
-                      struct-ty
-                      fields
-                      (lower-global-shared-view cur-spans)
-                      decl-name-cache)
-                      [(Ok cleanup-functions cleanup-spans)
-                        (lower-module-ownership-record-functions!
-                          lower-state
-                          (& cleanup-functions)
-                          logical-module-id)
-                        (ir.compiler-ir-function-builder-append-seq!
-                          (&mut cur-functions)
-                          (& cleanup-functions))
-                        (set! cur-spans cleanup-spans)]
-                      [(Err message) (return (Err message))])))]
-              [(or (ModuleBody _ _) (DefMacro _ _ _ _ _) (Import _ _)
-                   (IncludeStr _ _) (IncludeStrComptime _ _)
-                   (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _)
-                   (Unsafe _))
-                unit]))))
+                              decl-name-cache
+                              (& logical-module)
+                              logical-module-id
+                              (match cleanup
+                                [(No) -1]
+                                [(Fn cleanup-name)
+                                  (ci.intern-syntax-id-value cleanup-name)]))]
+                          [struct-ty : ast.AstType
+                            (let
+                              [id : i64
+                                (csym.compiler-symbol-module-key-id-by-id
+                                  cursor.module-id
+                                  name)]
+                              (match (ast.ast-decl-unwrapped (& decl))
+                                [(DefStructLifetimes _ _ lifetimes _ _ _)
+                                  (ast.ast-ty-struct-args id lifetimes)]
+                                [_ (Struct id)]))]
+                          (if cur-hydrated-module?
+                            (let
+                              [before-len : i64 cur-externs.len]
+                              (lower-hydrated-cleanup-extern!
+                                decl-ctx
+                                pass.mode
+                                logical-name
+                                struct-ty
+                                (&mut cur-externs))
+                              (when
+                                (> cur-externs.len before-len)
+                                (lower-decl-index-builder-push!
+                                  (&mut eager-decl-indices)
+                                  cursor.index)))
+                            (match (lower-struct-cleanup-decl
+                              (LowerDeclPassContext
+                                decl-ctx
+                                cur-local-top-env
+                                pass.mode)
+                              (lower-global-shared-view cur-type-cache)
+                              logical-name
+                              cleanup
+                              struct-ty
+                              fields
+                              (lower-global-shared-view cur-spans)
+                              decl-name-cache)
+                              [(Ok cleanup-functions cleanup-spans)
+                                (lower-module-ownership-record-functions!
+                                  lower-state
+                                  (& cleanup-functions)
+                                  logical-module-id)
+                                (ir.compiler-ir-function-builder-append-seq!
+                                  (&mut cur-functions)
+                                  (& cleanup-functions))
+                                (set! cur-spans cleanup-spans)]
+                              [(Err message) (return (Err message))])))]
+                      [(or (Module _) (ModuleBody _ _) (DefMacro _ _ _ _ _)
+                           (Import _ _) (IncludeStr _ _)
+                           (IncludeStrComptime _ _) (IncludeStrLzss _ _)
+                           (IncludeBin _ _) (Test _ _ _ _) (Unsafe _))
+                        unit]))))))])
       (+= cursor.index 1))
     (lower-emit-module-init-wrappers!
       lower-state
       (&mut cur-globals)
       (&mut cur-functions))
+    (when
+      (or (> deferred-hydrated.len 0) (> deferred-hydrated-types.len 0))
+      (lower-flush-deferred-hydrated-externs!
+        lower-state
+        pass
+        (& decls)
+        (& paths)
+        (& entry-path)
+        (& deferred-hydrated)
+        (& deferred-hydrated-types)
+        (& cur-globals)
+        (& cur-functions)
+        (&mut cur-externs)
+        (& eager-decl-indices)))
     (lower-module-view-epochs-release-before!
       lower-state
       (&mut view-epochs)

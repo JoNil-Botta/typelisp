@@ -2,7 +2,7 @@
 
 The [reviewed inventory](../tools/public-language-surface/policy.tsv) is a tab-separated table with one row per exact spelling. For example, look up `surface:ptr-read` for the raw pointer read, its typechecker site, SPEC section and caller obligation. The ID preserves case, punctuation, qualification and internal whitespace. Slot numbers and process-local intern IDs can change independently. A row can list several roles for the same spelling.
 
-Run `scripts/check-public-language-surface.sh --emit` from a checkout to print the four compiler-derived columns. Set `TYPELISP_BIN` to the compiler under test. Without arguments the script regenerates twice, checks the reviewed table and probes ordinary, forged-module and `foreach` resolution of registered private fallbacks for both Linux and Windows targets. The gate also exercises lexer-buffer reuse and policy mutations.
+Run `scripts/check-public-language-surface.sh --emit` from a checkout to print the four compiler-derived columns. Set `TYPELISP_BIN` to the compiler under test. Without arguments the gate regenerates twice, checks the reviewed table and probes admission for Linux and Windows targets. It also exercises lexer-buffer reuse and policy mutations. Run `scripts/verify-public-language-surface.sh` with the same compiler to replay the provenance and safety fixtures.
 
 | Field | How to read it |
 | --- | --- |
@@ -22,7 +22,6 @@ The fixed and CTFE columns in `sites` come from [builtin intern tables](../src/c
 
 Prelude sites identify the declaration path, target and explicit unsafe modifier. The inspector parses both runtime and core macro roots under the standard Linux and Windows target cfgs. LSP sites come from the language server’s [completion providers](../src/lsp_frame_core.tl). They report advertised labels, including the legacy completion for `export`. Some spellings are recognized solely to diagnose removed forms.
 
-
 ## Reviewing changes
 
 1. Inspect the new or changed recognition evidence and update the reviewed row. Record the defining site, SPEC or defining document, visibility and safety contract. Cite the diagnostic and caller obligation for an unsafe route. Review context-sensitive roles together, including macro expansion and ordinary shadowing.
@@ -34,4 +33,8 @@ Prelude sites identify the declaration path, target and explicit unsafe modifier
 
 The qualified stdlib calls `comptime.error` and `comptime.comptime-error` abort macro evaluation with a diagnostic. Both are declared in [stdlib/comptime.tl](../stdlib/comptime.tl).
 
-The inventory covers the registered sites above. Dynamic unsafe guards, macro-built AST nodes, non-default cfgs, hover, and additional name comparisons outside those registries need further coverage. The seven current private fallback spellings resolve in ordinary source. The checker probes well-typed calls with and without a forged stdlib module header, and inside a `foreach` body. The three float probes pass in all three contexts. The four string probes produce an unbound-name diagnostic inside `foreach`. For a private fallback, `availability` must be exactly `unshadowed-call,foreach:reachable` or `unshadowed-call,foreach:unavailable`. The checker compares the parsed value with the base policy and supplies that same value to the probe. Definition-site authority for generated code and uniform admission across SPMD and CTFE still need compiler enforcement. See [issue 7069](https://github.com/JoNil-Botta/typelisp/issues/7069).
+The seven private fallbacks resolve in ordinary source, including under a forged stdlib module header. Only the float fallbacks resolve directly inside `foreach`. Qualified and selected imports of the fallback spellings from the public wrapper modules are rejected, and lexical bindings with those spellings resolve normally. The fixture replay checks imported-body shadowing, public generated equality and vector modules, SPMD math, and CTFE using configured and embedded stdlib routes. A user macro that constructs a string-length call also resolves today. The replay tests cold and reused jobs, safe null operations, and unsafe macro expansion and callable diagnostics.
+
+Definition-site authorization remains a compiler requirement. The [loader](../src/compiler_load.tl) owns canonical module and provider provenance, the [intern session](../src/compiler_intern_state.tl) retains macro definition identity, and the typechecker and [lowering](../src/compiler_lower.tl) own ordinary and SPMD dispatch. The [CTFE dispatcher and macros](../src/compiler_ctfe.tl), [TLCI string helpers](../src/tlci_core.tl) and [generated stdlib equality](../stdlib/eq.tl) consume the private string fallbacks. Their admission needs to share the same rule. [#7069](https://github.com/JoNil-Botta/typelisp/issues/7069)
+
+Consumers can join the reviewed policy by stable `surface:` ID. Safety describes the typed operation's caller obligations. Reachability records where that operation resolves. For private fallbacks the gate ratchets `ordinary_source` and the `foreach` component of `availability` against the base policy. Dynamic unsafe guards, other macro-built AST nodes, non-default cfgs, hover and recognition outside the inspected registries still need inventory coverage.

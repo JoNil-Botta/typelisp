@@ -133,6 +133,12 @@
   (DnsTruncated DnsEnvelope)
   (DnsResponseErr DnsError))
 
+;: A nonmatching envelope exposes neither RR data nor a decoder error.
+;: A complete matched message also reports whether it carried authority IN NS.
+(defenum DnsMatchResult
+  (DnsUnrelated)
+  (DnsMatched DnsResponseResult bool))
+
 ;: Internal checked cursor and shared name/work budgets.
 (defstruct Decoder
   (offset i64)
@@ -235,42 +241,50 @@
     (return (DnsQueryErr (DnsError (DnsMalformed) 0))))
   (match (parse-name text)
     [(DnsNameErr error) (DnsQueryErr error)]
-    [(DnsNameOk name)
-      (let
-        [out : byte_buf.ByteBuf (byte_buf.with-capacity (+ 27 name.len))]
-        [i : i64 0]
-        (set! out (push-u16 out (cast id : i64)))
-        (set!
-          out
-          (push-u16
-            out
-            (if rd
-              256
-              0)))
-        (set! out (push-u16 out 1))
-        (set! out (push-u16 out 0))
-        (set! out (push-u16 out 0))
-        (set!
-          out
-          (push-u16
-            out
-            (if edns
-              1
-              0)))
-        (while (< i name.len)
-          (set! out (byte_buf.push out (array-ref name.octets i)))
-          (set! i (+ i 1)))
-        (set! out (push-u16 out (cast qtype : i64)))
-        (set! out (push-u16 out 1))
-        (when
-          edns
-          (set! out (byte_buf.push out 0))
-          (set! out (push-u16 out 41))
-          (set! out (push-u16 out 1232))
-          (set! out (push-u16 out 0))
-          (set! out (push-u16 out 0))
-          (set! out (push-u16 out 0)))
-        (DnsQueryOk out))]))
+    [(DnsNameOk name) (DnsQueryOk (encode-question (& name) qtype id rd edns))]))
+
+;: Encode an already validated canonical wire name as one IN question.
+(define (encode-question
+  [name : (& DnsName)]
+  [qtype : u16]
+  [id : u16]
+  [rd : bool]
+  [edns : bool]) : byte_buf.ByteBuf
+  (let
+    [out : byte_buf.ByteBuf (byte_buf.with-capacity (+ 27 name.len))]
+    [i : i64 0]
+    (set! out (push-u16 out (cast id : i64)))
+    (set!
+      out
+      (push-u16
+        out
+        (if rd
+          256
+          0)))
+    (set! out (push-u16 out 1))
+    (set! out (push-u16 out 0))
+    (set! out (push-u16 out 0))
+    (set!
+      out
+      (push-u16
+        out
+        (if edns
+          1
+          0)))
+    (while (< i name.len)
+      (set! out (byte_buf.push out (array-ref name.octets i)))
+      (set! i (+ i 1)))
+    (set! out (push-u16 out (cast qtype : i64)))
+    (set! out (push-u16 out 1))
+    (when
+      edns
+      (set! out (byte_buf.push out 0))
+      (set! out (push-u16 out 41))
+      (set! out (push-u16 out 1232))
+      (set! out (push-u16 out 0))
+      (set! out (push-u16 out 0))
+      (set! out (push-u16 out 0)))
+    out))
 
 ;: Record the first failure, preserving malformed/limit classification.
 (define (fail! [d : (&mut d Decoder)] [limit : bool] [offset : i64]) : unit
@@ -429,8 +443,184 @@
       1]
     [else 0]))
 
+;: Initialize a bounded decoder for an input length already checked by the caller.
+(define (new-decoder [n : i64]) : Decoder
+  (Decoder 0 n false false 0 0 0 0 false (__tl_make-array u8 16384)))
+
+;: Read the DNS header and exactly one question using the shared decoder budget.
+(define (read-envelope! [d : (&mut Decoder)] [input : (& bytes)]) : DnsEnvelope
+  (let
+    [id : u16 (cast (read-u16! d input) : u16)]
+    [flags : u16 (cast (read-u16! d input) : u16)]
+    [qd : i64 (read-u16! d input)]
+    [an : i64 (read-u16! d input)]
+    [ns : i64 (read-u16! d input)]
+    [ar : i64 (read-u16! d input)]
+    (when (!= qd 1) (fail! d false 4))
+    (let
+      [name : DnsName (read-name! d input)]
+      [qtype : u16 (cast (read-u16! d input) : u16)]
+      [qclass : u16 (cast (read-u16! d input) : u16)]
+      (DnsEnvelope
+        (DnsHeader id flags qd an ns ar)
+        (DnsQuestion name qtype qclass)))))
+
+;: Validate the sections following a successfully decoded envelope.
+(define (decode-sections!
+  [d : (&mut Decoder)]
+  [input : (& bytes)]
+  [envelope : DnsEnvelope]
+  [authority-ns? : (&mut bool)]) : DnsResponseResult
+  (when
+    (!= (bit-and (cast envelope.header.flags : i64) 512) 0)
+    (return (DnsTruncated envelope)))
+  (let
+    [n : i64 (byte_buf.bytes-length input)]
+    [an : i64 envelope.header.answers]
+    [ns : i64 envelope.header.authorities]
+    [total : i64 (+ (+ an ns) envelope.header.additionals)]
+    (when
+      (> total 256)
+      (return (DnsResponseErr (DnsError (DnsLimitExceeded) 6))))
+    (let
+      [records : (__tl_dyn-array DnsRecord) (__tl_make-array DnsRecord total)]
+      [count : i64 0]
+      [index : i64 0]
+      (while (and (< index total) (not d.failed))
+        (let
+          [owner : DnsName (read-name! d input)]
+          [rtype : i64 (read-u16! d input)]
+          [rclass : i64 (read-u16! d input)]
+          [ttl : i64 (read-u32! d input)]
+          [length : i64 (read-u16! d input)]
+          [section : i64
+            (if (< index an)
+              0
+              (if (< index (+ an ns))
+                1
+                2))]
+          (when
+            (not (require! d length))
+            (return (DnsResponseErr (decoder-error d))))
+          (let
+            [end : i64 (+ d.offset length)]
+            [known : bool
+              (or
+                (= rtype 41)
+                (and
+                  (= rclass 1)
+                  (or (= rtype 1) (= rtype 28) (= rtype 5) (= rtype 6))))]
+            [skipped-names : i64
+              (if (= rclass 1)
+                (skipped-name-count rtype)
+                0)]
+            (when
+              (and (= section 1) (= rtype 2) (= rclass 1))
+              (set! (deref authority-ns?) true))
+            (set! d.end end)
+            (let
+              [data : DnsRecordData
+                (cond
+                  [(and (= rclass 1) (or (= rtype 1) (= rtype 28)))
+                    (let
+                      [expected : i64
+                        (if (= rtype 1)
+                          4
+                          16)]
+                      (when (!= length expected) (fail! d false d.offset))
+                      (when (>= d.addresses 64) (fail! d true d.offset))
+                      (when (not d.failed) (set! d.addresses (+ d.addresses 1)))
+                      (let
+                        [octets : (Array u8 16) (make-array u8 16)]
+                        [j : i64 0]
+                        (while (and (< j expected) (not d.failed))
+                          (set!
+                            (array-ref octets j)
+                            (byte_buf.bytes-ref input d.offset))
+                          (set! d.offset (+ d.offset 1))
+                          (set! j (+ j 1)))
+                        (if (= expected 4)
+                          (DnsA
+                            (array
+                              (array-ref octets 0)
+                              (array-ref octets 1)
+                              (array-ref octets 2)
+                              (array-ref octets 3)))
+                          (DnsAaaa octets))))]
+                  [(and (= rclass 1) (= rtype 5))
+                    (DnsCname (read-name! d input))]
+                  [(and (= rclass 1) (= rtype 6))
+                    (let
+                      [primary : DnsName (read-name! d input)]
+                      [mailbox : DnsName (read-name! d input)]
+                      [serial : i64 (read-u32! d input)]
+                      [refresh : i64 (read-u32! d input)]
+                      [retry : i64 (read-u32! d input)]
+                      [expire : i64 (read-u32! d input)]
+                      [minimum : i64 (read-u32! d input)]
+                      (DnsSoaData
+                        (DnsSoa
+                          primary
+                          mailbox
+                          serial
+                          refresh
+                          retry
+                          expire
+                          minimum)))]
+                  [(= rtype 41)
+                    (when
+                      (or (!= section 2) (!= owner.len 1) d.opt-seen)
+                      (fail! d false d.offset))
+                    (set! d.opt-seen true)
+                    (while (and (< d.offset end) (not d.failed))
+                      (let
+                        [_code : i64 (read-u16! d input)]
+                        [option-length : i64 (read-u16! d input)]
+                        (when
+                          (require! d option-length)
+                          (set! d.offset (+ d.offset option-length)))
+                        unit))
+                    (DnsOptData
+                      (DnsOpt
+                        (cast rclass : u16)
+                        (cast (shr ttl 24) : u8)
+                        (cast (bit-and (shr ttl 16) 255) : u8)
+                        (cast (bit-and ttl 65535) : u16)))]
+                  [(> skipped-names 0)
+                    (when
+                      (= rtype 15)
+                      (let
+                        [_preference : i64 (read-u16! d input)]
+                        unit))
+                    (let
+                      [name-index : i64 0]
+                      (while (and (< name-index skipped-names) (not d.failed))
+                        (let
+                          [_name : DnsName (read-name! d input)]
+                          unit)
+                        (set! name-index (+ name-index 1))))
+                    (DnsCname (root-name))]
+                  [else
+                    (set! d.offset end)
+                    (DnsCname (root-name))])]
+              (when
+                (and (not d.failed) (!= d.offset end))
+                (fail! d false d.offset))
+              (when
+                (and known (not d.failed))
+                (set!
+                  (array-ref records count)
+                  (DnsRecord owner ttl section data))
+                (set! count (+ count 1))))
+            (set! d.end n)))
+        (set! index (+ index 1)))
+      (when d.failed (return (DnsResponseErr (decoder-error d))))
+      (if (!= d.offset (byte_buf.bytes-length input))
+        (DnsResponseErr (DnsError (DnsMalformed) d.offset))
+        (DnsComplete (DnsMessage envelope records count))))))
+
 ;: Decode and validate a complete message or return only its TC envelope.
-(define (decode-response [input : (& input bytes)]) : DnsResponseResult
+(define (decode-response [input : (& bytes)]) : DnsResponseResult
   (let
     [n : i64 (byte_buf.bytes-length input)]
     (when
@@ -438,171 +628,46 @@
       (return (DnsResponseErr (DnsError (DnsLimitExceeded) 65535))))
     (when (< n 12) (return (DnsResponseErr (DnsError (DnsMalformed) n))))
     (let
-      [d : Decoder
-        (Decoder 0 n false false 0 0 0 0 false (__tl_make-array u8 16384))]
-      [id : u16 (cast (read-u16! (&mut d) input) : u16)]
-      [flags : u16 (cast (read-u16! (&mut d) input) : u16)]
-      [qd : i64 (read-u16! (&mut d) input)]
-      [an : i64 (read-u16! (&mut d) input)]
-      [ns : i64 (read-u16! (&mut d) input)]
-      [ar : i64 (read-u16! (&mut d) input)]
-      (when (!= qd 1) (return (DnsResponseErr (DnsError (DnsMalformed) 4))))
-      (let
-        [name : DnsName (read-name! (&mut d) input)]
-        [qtype : u16 (cast (read-u16! (&mut d) input) : u16)]
-        [qclass : u16 (cast (read-u16! (&mut d) input) : u16)]
-        [envelope : DnsEnvelope
-          (DnsEnvelope
-            (DnsHeader id flags qd an ns ar)
-            (DnsQuestion name qtype qclass))]
-        (when d.failed (return (DnsResponseErr (decoder-error (& d)))))
-        (when
-          (!= (bit-and (cast flags : i64) 512) 0)
-          (return (DnsTruncated envelope)))
+      [d : Decoder (new-decoder n)]
+      [envelope : DnsEnvelope (read-envelope! (&mut d) input)]
+      [authority-ns? : bool false]
+      (if d.failed
+        (DnsResponseErr (decoder-error (& d)))
+        (decode-sections! (&mut d) input envelope (&mut authority-ns?))))))
+
+;: Read a big-endian word at an offset already checked by the caller.
+(define (u16-at [input : (& bytes)] [offset : i64]) : u16
+  (bit-or
+    (shl (cast (byte_buf.bytes-ref input offset) : u16) 8)
+    (cast (byte_buf.bytes-ref input (+ offset 1)) : u16)))
+
+;: Match ID, QR, opcode and the sole canonical question before touching RRs.
+;: Only after the complete question matches can an RR error affect the attempt.
+(define (decode-matched-response
+  [input : (& bytes)]
+  [id : u16]
+  [question : (& DnsQuestion)]) : DnsMatchResult
+  (let
+    [n : i64 (byte_buf.bytes-length input)]
+    (when
+      (or
+        (< n 12)
+        (> n 65535)
+        (!= (u16-at input 0) id)
+        (!= (bit-and (u16-at input 2) 63488) 32768)
+        (!= (u16-at input 4) 1))
+      (return (DnsUnrelated)))
+    (let
+      [d : Decoder (new-decoder n)]
+      [envelope : DnsEnvelope (read-envelope! (&mut d) input)]
+      (if (and
+        (not d.failed)
+        (= question.qtype envelope.question.qtype)
+        (= question.qclass envelope.question.qclass)
+        (name-eq? (& question.name) (& envelope.question.name)))
         (let
-          [total : i64 (+ (+ an ns) ar)]
-          (when
-            (> total 256)
-            (return (DnsResponseErr (DnsError (DnsLimitExceeded) 6))))
-          (let
-            [records : (__tl_dyn-array DnsRecord)
-              (__tl_make-array DnsRecord total)]
-            [count : i64 0]
-            [index : i64 0]
-            (while (and (< index total) (not d.failed))
-              (let
-                [owner : DnsName (read-name! (&mut d) input)]
-                [rtype : i64 (read-u16! (&mut d) input)]
-                [rclass : i64 (read-u16! (&mut d) input)]
-                [ttl : i64 (read-u32! (&mut d) input)]
-                [length : i64 (read-u16! (&mut d) input)]
-                [section : i64
-                  (if (< index an)
-                    0
-                    (if (< index (+ an ns))
-                      1
-                      2))]
-                (when
-                  (not (require! (&mut d) length))
-                  (return (DnsResponseErr (decoder-error (& d)))))
-                (let
-                  [end : i64 (+ d.offset length)]
-                  [known : bool
-                    (or
-                      (= rtype 41)
-                      (and
-                        (= rclass 1)
-                        (or (= rtype 1) (= rtype 28) (= rtype 5) (= rtype 6))))]
-                  [skipped-names : i64
-                    (if (= rclass 1)
-                      (skipped-name-count rtype)
-                      0)]
-                  (set! d.end end)
-                  (let
-                    [data : DnsRecordData
-                      (cond
-                        [(and (= rclass 1) (or (= rtype 1) (= rtype 28)))
-                          (let
-                            [expected : i64
-                              (if (= rtype 1)
-                                4
-                                16)]
-                            (when
-                              (!= length expected)
-                              (fail! (&mut d) false d.offset))
-                            (when
-                              (>= d.addresses 64)
-                              (fail! (&mut d) true d.offset))
-                            (when
-                              (not d.failed)
-                              (set! d.addresses (+ d.addresses 1)))
-                            (let
-                              [octets : (Array u8 16) (make-array u8 16)]
-                              [j : i64 0]
-                              (while (and (< j expected) (not d.failed))
-                                (set!
-                                  (array-ref octets j)
-                                  (byte_buf.bytes-ref input d.offset))
-                                (set! d.offset (+ d.offset 1))
-                                (set! j (+ j 1)))
-                              (if (= expected 4)
-                                (DnsA
-                                  (array
-                                    (array-ref octets 0)
-                                    (array-ref octets 1)
-                                    (array-ref octets 2)
-                                    (array-ref octets 3)))
-                                (DnsAaaa octets))))]
-                        [(and (= rclass 1) (= rtype 5))
-                          (DnsCname (read-name! (&mut d) input))]
-                        [(and (= rclass 1) (= rtype 6))
-                          (let
-                            [primary : DnsName (read-name! (&mut d) input)]
-                            [mailbox : DnsName (read-name! (&mut d) input)]
-                            [serial : i64 (read-u32! (&mut d) input)]
-                            [refresh : i64 (read-u32! (&mut d) input)]
-                            [retry : i64 (read-u32! (&mut d) input)]
-                            [expire : i64 (read-u32! (&mut d) input)]
-                            [minimum : i64 (read-u32! (&mut d) input)]
-                            (DnsSoaData
-                              (DnsSoa
-                                primary
-                                mailbox
-                                serial
-                                refresh
-                                retry
-                                expire
-                                minimum)))]
-                        [(= rtype 41)
-                          (when
-                            (or (!= section 2) (!= owner.len 1) d.opt-seen)
-                            (fail! (&mut d) false d.offset))
-                          (set! d.opt-seen true)
-                          (while (and (< d.offset end) (not d.failed))
-                            (let
-                              [_code : i64 (read-u16! (&mut d) input)]
-                              [option-length : i64 (read-u16! (&mut d) input)]
-                              (when
-                                (require! (&mut d) option-length)
-                                (set! d.offset (+ d.offset option-length)))
-                              unit))
-                          (DnsOptData
-                            (DnsOpt
-                              (cast rclass : u16)
-                              (cast (shr ttl 24) : u8)
-                              (cast (bit-and (shr ttl 16) 255) : u8)
-                              (cast (bit-and ttl 65535) : u16)))]
-                        [(> skipped-names 0)
-                          (when
-                            (= rtype 15)
-                            (let
-                              [_preference : i64 (read-u16! (&mut d) input)]
-                              unit))
-                          (let
-                            [name-index : i64 0]
-                            (while (and
-                              (< name-index skipped-names)
-                              (not d.failed))
-                              (let
-                                [_name : DnsName (read-name! (&mut d) input)]
-                                unit)
-                              (set! name-index (+ name-index 1))))
-                          (DnsCname (root-name))]
-                        [else
-                          (set! d.offset end)
-                          (DnsCname (root-name))])]
-                    (when
-                      (and (not d.failed) (!= d.offset end))
-                      (fail! (&mut d) false d.offset))
-                    (when
-                      (and known (not d.failed))
-                      (set!
-                        (array-ref records count)
-                        (DnsRecord owner ttl section data))
-                      (set! count (+ count 1))))
-                  (set! d.end n)))
-              (set! index (+ index 1)))
-            (when d.failed (return (DnsResponseErr (decoder-error (& d)))))
-            (if (!= d.offset n)
-              (DnsResponseErr (DnsError (DnsMalformed) d.offset))
-              (DnsComplete (DnsMessage envelope records count)))))))))
+          [authority-ns? : bool false]
+          [response : DnsResponseResult
+            (decode-sections! (&mut d) input envelope (&mut authority-ns?))]
+          (DnsMatched response authority-ns?))
+        (DnsUnrelated)))))

@@ -18,6 +18,10 @@
   (slots (Array ip.IpAddr 64))
   (len i64))
 
+;: An empty selection with the same fixed capacity as a populated result.
+(define (empty-addresses) : Addresses
+  (Addresses (make-array ip.IpAddr 64) 0))
+
 ;: Either the entire selection or an exceeded input/output address bound.
 (defenum AddressSelection
   (Selected Addresses)
@@ -84,7 +88,7 @@
   [input : (& input (Slice ip.IpAddr))]) : AddressSelection
   (when (> (length input) 4096) (return (AddressLimit)))
   (let
-    [out : Addresses (Addresses (make-array ip.IpAddr 64) 0)]
+    [out : Addresses (empty-addresses)]
     (for [address input]
       (when
         (includes? family address)
@@ -100,7 +104,7 @@
             (or
               (= index out.len)
               (not (ip.ip-eq? (& (array-ref out.slots index)) address)))
-            (when (= out.len 64) (return (AddressLimit)))
+            (when (= out.len (length out.slots)) (return (AddressLimit)))
             (let
               [cursor : i64 out.len]
               (while (> cursor index)

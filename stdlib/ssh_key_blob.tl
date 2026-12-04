@@ -48,14 +48,14 @@
     [name (f.name! (&mut d) v lim.max-string-bytes)]
     [key : PublicKey
       (cond
-        [(wire.span-equals? v (& name) "ssh-ed25519")
+        [(wire.span-equals? v (& name) (ed25519-name))
           (let
             [q (wire.decoder-string! (&mut d) v lim.max-string-bytes)]
             (unless
               (= q.count 32)
               (wire.decoder-fail! (&mut d) f.error-field q.start))
             (Ed25519 q))]
-        [(wire.span-equals? v (& name) "ssh-rsa")
+        [(wire.span-equals? v (& name) (rsa-key-name))
           (Rsa
             (wire.decoder-mpint-positive! (&mut d) v lim.max-mpint-bytes)
             (wire.decoder-mpint-positive! (&mut d) v lim.max-mpint-bytes))]
@@ -65,14 +65,45 @@
       (InvalidKey d.error)
       (Key (KeyBlob (wire.copy-span s) name key)))))
 
+;: Canonical Ed25519 public-key and signature name.
+(define (ed25519-name) : String
+  "ssh-ed25519")
+
+;: Canonical RSA public-key name, also used for legacy SHA-1 signatures.
+(define (rsa-key-name) : String
+  "ssh-rsa")
+
+;: Canonical RSA SHA-256 signature name.
+(define (rsa-sha256-name) : String
+  "rsa-sha2-256")
+
+;: Canonical RSA SHA-512 signature name.
+(define (rsa-sha512-name) : String
+  "rsa-sha2-512")
+
+;: Known names keep their counted-byte-string representation on the wire.
+(defenum SignatureName
+  (Ed25519Signature)
+  (RsaSha1Signature)
+  (RsaSha256Signature)
+  (RsaSha512Signature)
+  (OtherSignature))
+
+;: Classify the exact algorithm span with the wire codec's name comparisons.
+(define (classify-signature-name [v : (& bytes)] [name : (& wire.SshSpan)]) : SignatureName
+  (cond
+    [(wire.span-equals? v name (ed25519-name)) Ed25519Signature]
+    [(wire.span-equals? v name (rsa-key-name)) RsaSha1Signature]
+    [(wire.span-equals? v name (rsa-sha256-name)) RsaSha256Signature]
+    [(wire.span-equals? v name (rsa-sha512-name)) RsaSha512Signature]
+    [else OtherSignature]))
+
 ;: Known SSH signature formats carry a counted byte string. Other algorithms
 ;: define their own suffix after the format name (RFC 4253 section 6.6).
 (define (string-signature? [v : (& bytes)] [name : (& wire.SshSpan)]) : bool
-  (or
-    (wire.span-equals? v name "ssh-ed25519")
-    (wire.span-equals? v name "ssh-rsa")
-    (wire.span-equals? v name "rsa-sha2-256")
-    (wire.span-equals? v name "rsa-sha2-512")))
+  (match (classify-signature-name v name)
+    [(OtherSignature) false]
+    [_ true]))
 
 ;: Check a complete algorithm and signature string, including the Ed25519 signature width.
 (define (signature-blob
@@ -94,7 +125,7 @@
         (wire.decoder-string! (&mut d) v lim.max-string-bytes)
         (f.rest! (&mut d)))]
     (when
-      (and (wire.span-equals? v (& name) "ssh-ed25519") (!= sig.count 64))
+      (and (wire.span-equals? v (& name) (ed25519-name)) (!= sig.count 64))
       (wire.decoder-fail! (&mut d) f.error-field sig.start))
     (wire.decoder-finish! (&mut d))
     (if d.failed
@@ -140,7 +171,7 @@
         (> total lim.max-string-bytes))
       (return (BlobError (wire.SshWireError f.error-field 0))))
     (let
-      [algorithm : String "ssh-rsa"]
+      [algorithm : String (rsa-key-name)]
       (Bytes
         (wire.push-mpint-positive
           (wire.push-mpint-positive
@@ -184,7 +215,7 @@
     (= (buf.bytes-length key) 32)
     (return (BlobError (wire.SshWireError f.error-field 0))))
   (let
-    [name : String "ssh-ed25519"]
+    [name : String (ed25519-name)]
     (encode-body (buf.str-as-bytes (& name)) key true lim)))
 
 ;: Encode an algorithm and its binary signature as an exactly consumable blob.

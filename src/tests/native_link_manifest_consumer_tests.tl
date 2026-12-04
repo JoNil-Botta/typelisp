@@ -66,7 +66,7 @@
                   [(n.ContentBuildId) true]
                   [_ false])]
               [_ false])
-            "the existing ELF content build ID is explicit"))])))
+            "the ELF build ID is explicit"))])))
 
 (test
   native-link-closed-plan-rejects-mutated-reserved-profile

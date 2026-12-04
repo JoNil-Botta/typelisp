@@ -57,11 +57,40 @@
   [text : (& text str)]) : unit
   (let
     [n : i64 (compiler-object-layout-string-length text)]
-    (for [i (iterator.range 0 n)]
-      (byte_buf_core.byte-buf-builder-push
-        out
-        (cast (compiler-object-layout-string-ref text i) : u8)))
-    unit))
+    [start : i64 out.len]
+    (byte_buf_core.byte-buf-builder-reserve out n)
+    ;; The reserve leaves `n` writable bytes past the live prefix, and the
+    ;; builder never shares storage with the source text.
+    (unsafe
+      (string.str-copy-bytes-into
+        (string-data text)
+        (ptr-cast (__tl_array-data out.slots) : (MutPtr u8))
+        start
+        n))
+    (set! out.len (+ start n))))
+
+;; Copy `count` bytes between two distinct arrays with one range check per
+;; side and a single bulk move.
+(define (compiler-object-layout-copy-bytes!
+  [dst : (&mut dst (__tl_dyn-array u8))]
+  [dst-start : i64]
+  [src : (& src (__tl_dyn-array u8))]
+  [src-start : i64]
+  [count : i64]) : unit
+  (byte_buf_core.byte-buf-builder-check-range
+    (array-length dst)
+    dst-start
+    count)
+  (byte_buf_core.byte-buf-builder-check-range
+    (array-length src)
+    src-start
+    count)
+  (unsafe
+    (string.str-copy-bytes-into
+      (ptr-offset (ptr-cast (__tl_array-data (deref src)) : (Ptr u8)) src-start)
+      (ptr-cast (__tl_array-data (deref dst)) : (MutPtr u8))
+      dst-start
+      count)))
 
 (define (compiler-object-layout-align-offset [offset : i64] [align : i64]) : i64
   (if (<= align 1)

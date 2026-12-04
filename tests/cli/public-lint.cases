@@ -1002,3 +1002,337 @@ stdout contains dotted_assignment.tl:7:
 stdout not-contains dotted_assignment.tl:8:
 stdout contains unused variable: rebound is never used
 stdout contains lint: 2 finding(s)
+
+case lint-manual-result-propagation
+file lint_manual_result.tl
+(defenum ResultA
+  (Ok i64)
+  (Err String))
+
+(defenum ResultB
+  (Ok bool)
+  (Err String))
+
+(defenum ResultC
+  (Ok i64)
+  (Err i64))
+
+(defenum Nested
+  (Ok ResultB)
+  (Err String))
+
+(defenum Pair
+  (Ok i64 i64)
+  (Err String))
+
+(defenum OptionA
+  (Some i64)
+  (None))
+
+(defmacro (keep [value : Expr]) : Expr value)
+
+(define (parse-a [n : i64]) : ResultA
+  (if (> n 0) (Ok n) (Err "negative")))
+
+(define (parse-nested [n : i64]) : Nested
+  (if (> n 0) (Nested.Ok (ResultB.Ok true)) (Nested.Err "negative")))
+
+(define (parse-pair [n : i64]) : Pair
+  (Pair.Ok n n))
+
+(define (finish [r : ResultB]) : ResultB r)
+
+(define (fail [_message : String]) : i64 -1)
+
+(define (tail-pass [n : i64]) : ResultB
+  (match (parse-nested n)
+    [(Ok v) v]
+    [(Err e) (Err e)]))
+
+(define (return-pass [n : i64]) : ResultB
+  (let
+    [v : i64
+      (match (parse-a n)
+        [(Ok x) x]
+        [(Err e) (return (Err e))])]
+    (Ok (> v 1))))
+
+(define (qualified-pass [n : i64]) : ResultB
+  (let
+    [v : i64
+      (match (parse-a n)
+        [(ResultA.Ok x) x]
+        [(ResultA.Err e) (return (ResultB.Err e))])]
+    (Ok (> v 3))))
+
+(define (lambda-pass [n : i64]) : i64
+  (let
+    [check (lambda ([k : i64]) : ResultB
+             (match (parse-nested k)
+               [(Ok v) v]
+               [(Err e) (Err e)]))]
+    (match (check n)
+      [(Ok _) 1]
+      [(Err _) 0])))
+
+(define (macro-argument-pass [n : i64]) : ResultB
+  (keep
+    (match (parse-nested n)
+      [(Ok v) v]
+      [(Err e) (Err e)])))
+
+(define (wildcard [n : i64]) : ResultB
+  (match (parse-a n)
+    [(Ok _) (Ok true)]
+    [(Err e) (Err e)]))
+
+(define (success-rebuilt [n : i64]) : ResultB
+  (match (parse-a n)
+    [(Ok v) (Ok (> v 3))]
+    [(Err e) (Err e)]))
+
+(define (success-constant [n : i64]) : ResultB
+  (match (parse-a n)
+    [(Ok v) (Ok true)]
+    [(Err e) (Err e)]))
+
+(define (residual-mismatch [n : i64]) : ResultC
+  (match (parse-a n)
+    [(Ok v) (Ok v)]
+    [(Err e) (Err 0)]))
+
+(define (not-result [n : i64]) : i64
+  (match (parse-a n)
+    [(Ok v) v]
+    [(Err e) (fail e)]))
+
+(define (bound-then-finished [n : i64]) : ResultB
+  (let
+    [r : ResultB
+      (match (parse-nested n)
+        [(Ok v) v]
+        [(Err e) (Err e)])]
+    (finish r)))
+
+(define (option-pass [o : OptionA] [fallback : i64]) : OptionA
+  (match o
+    [(Some v) (Some v)]
+    [(None) (Some fallback)]))
+
+(define (extra-arms [n : i64]) : ResultB
+  (match (parse-a n)
+    [(Ok 0) (Ok false)]
+    [(Ok v) (Ok (> v 3))]
+    [(Err e) (Err e)]))
+
+(define (crossed [n : i64] [other : String]) : ResultB
+  (let
+    [v : i64
+      (match (parse-a n)
+        [(Ok x) x]
+        [(Err e) (return (Err other))])]
+    (Ok (> v 3))))
+
+(define (two-payload-success [n : i64]) : ResultB
+  (match (parse-pair n)
+    [(Ok a b) (Ok (> a b))]
+    [(Err e) (Err e)]))
+
+(define (transformed [n : i64]) : ResultA
+  (match (parse-a n)
+    [(Ok v) (Ok v)]
+    [(Err e) (Ok 0)]))
+
+(define (main) : i64
+  (lambda-pass 1))
+end-file
+file lint_manual_result_recovered.tl
+(defenum ResultA
+  (Ok i64)
+  (Err String))
+
+(define (parse-a [n : i64]) : ResultA
+  (if (> n 0) (Ok n) (Err "negative")))
+
+(define (recovered [n : i64]) : ResultA
+  (let
+    [bad : i64 "text"]
+    (match (parse-a n)
+      [(Ok v) (Ok (+ v bad))]
+      [(Err e) (Err e)])))
+
+(define (main) : i64 0)
+end-file
+file lint_manual_result_foreach.tl
+(defenum ResultA
+  (Ok i64)
+  (Err String))
+
+(defenum ResultB
+  (Ok bool)
+  (Err String))
+
+(define (parse-a [n : i64]) : ResultA
+  (Ok n))
+
+(define (foreach-pass [n : i64]) : ResultB
+  (foreach ([i : i64 0 4])
+    (match (parse-a n)
+      [(Ok _) unit]
+      [(Err e) (return (Err e))]))
+  (Ok true))
+
+(define (main) : i64 0)
+end-file
+step lint-manual-result-propagation-off-by-default
+run lint "{{dir}}/lint_manual_result.tl" --format flat
+exit 0
+stderr empty
+stdout not-contains manual Result propagation
+step lint-manual-result-propagation-inventory
+run lint "{{dir}}/lint_manual_result.tl" --manual-result-propagation --format flat
+exit 0
+stdout contains lint_manual_result.tl:41:3: manual Result propagation: the match passes the residual through unchanged
+stdout contains lint_manual_result.tl:48:7: manual Result propagation: the match passes the residual through unchanged
+stdout contains lint_manual_result.tl:56:7: manual Result propagation: the match passes the residual through unchanged
+stdout contains lint_manual_result.tl:64:14: manual Result propagation: the match passes the residual through unchanged
+stdout count = 4 manual Result propagation
+stderr contains manual-result-propagation: files 1 candidates 16 findings 4 extra-arms 1 missing-fact 0 macro-generated 0 unreliable 0 early-exit-forbidden 0 incompatible 3 option-carrier 1 variant-mismatch 0 transformed-residual 1 wildcard-payload 1 success-shape 2 residual-constructor 0 binder-mismatch 1 not-returned 2
+stderr count = 1 ^manual-result-propagation: 
+step lint-manual-result-propagation-check
+run lint "{{dir}}/lint_manual_result.tl" --manual-result-propagation --format flat --check
+exit nonzero
+stdout contains lint_manual_result.tl:41:3: manual Result propagation
+step lint-manual-result-propagation-recovered
+run lint "{{dir}}/lint_manual_result_recovered.tl" --manual-result-propagation --format flat
+exit 0
+stdout not-contains manual Result propagation
+stderr contains manual-result-propagation: files 1 candidates 1 findings 0 extra-arms 0 missing-fact 1
+step lint-manual-result-propagation-foreach
+run lint "{{dir}}/lint_manual_result_foreach.tl" --manual-result-propagation --format flat
+exit 0
+stdout not-contains manual Result propagation
+stderr contains manual-result-propagation: files 1 candidates 1 findings 0 extra-arms 0 missing-fact 0 macro-generated 0 unreliable 0 early-exit-forbidden 1 
+
+case lint-dotted-set-parameter-is-used
+file dotted_set_param.tl
+(defstruct Cell
+  (n i64))
+
+(define (bump [c : (&mut Cell)]) : unit
+  (set! c.n 1))
+
+(define (main) : i64
+  (let
+    [x : Cell (Cell 0)]
+    (bump (&mut x))
+    x.n))
+end-file
+step lint
+run lint "{{dir}}/dotted_set_param.tl" --check
+stderr empty
+stdout not-contains unused variable
+stdout contains lint: 0 finding(s)
+
+case lint-binder-span-skips-comments-and-strings
+file binder_comment_allow.tl
+(define (f) : i64
+  (let
+    [out : (Array i64 1) (make-array i64 1)]
+    (foreach
+      ([i : i64 0 1])
+      (foreach-active
+        ;; lint-allow: local-name-case -- `T` is deliberate here
+        [T : i64]
+        (set! (array-ref out 0) T)))
+    (array-ref out 0)))
+end-file
+file binder_comment.tl
+(define (f) : i64
+  (let
+    [out : (Array i64 1) (make-array i64 1)]
+    (foreach
+      ([i : i64 0 1])
+      (foreach-active
+        ;; the lane value `T` below
+        [T : i64]
+        (set! (array-ref out 0) T)))
+    (array-ref out 0)))
+end-file
+file binder_string.tl
+(define (g) : i64
+  (let
+    [label : String "T"]
+    [T : i64 (string.string-length label)]
+    T))
+end-file
+step allow
+run lint "{{dir}}/binder_comment_allow.tl" --name-case
+stderr empty
+stdout not-contains local name case
+stdout not-contains binder_comment_allow.tl:7:
+stdout contains lint: 1 finding(s)
+step comment
+run lint "{{dir}}/binder_comment.tl" --name-case
+stderr empty
+stdout contains local name case
+stdout contains binder_comment.tl:8:10
+stdout not-contains binder_comment.tl:7:
+stdout contains lint: 2 finding(s)
+step string
+run lint "{{dir}}/binder_string.tl" --name-case
+stderr empty
+stdout contains local name case
+stdout contains binder_string.tl:4:6
+stdout not-contains binder_string.tl:3:
+stdout contains lint: 1 finding(s)
+
+case lint-param-span-skips-signature-comment
+file signature_comment.tl
+(define (scale
+  ;; was (define (scale unused x) before the rewrite
+  [unused : i64]
+  [x : i64]) : i64
+  x)
+
+(define (main) : i64
+  (scale 1 2))
+end-file
+step lint
+run lint "{{dir}}/signature_comment.tl"
+stderr empty
+stdout contains unused variable: unused is never used
+stdout contains signature_comment.tl:3:4
+stdout not-contains signature_comment.tl:2:
+
+# An arm one earlier arm already covers is a correctness warning (#9530): a
+# duplicate covering arm (r05). Arms that cover a payload enum only together
+# (r04) are not reported; other variants and a top-level fallback stay reachable.
+case lint-unreachable-match-arm
+file unreachable_arm.tl
+(defenum Src (Original) (Mated))
+(defenum St (Queenright i64 Src) (Dead))
+
+(define (r04 [s : St]) : i64
+  (match s
+    [(Queenright d (Original)) d]
+    [(Queenright d (Mated)) (+ d 1)]
+    [(Queenright d _) (+ d 2)]
+    [(Dead) 0]))
+
+(define (r05 [s : St]) : i64
+  (match s
+    [(Queenright d _) d]
+    [(Queenright d _) (+ d 1)]
+    [_ 0]))
+end-file
+step check
+run check "{{dir}}/unreachable_arm.tl"
+stderr empty
+stdout contains Type checking passed!
+step lint
+run lint --format flat "{{dir}}/unreachable_arm.tl"
+stderr empty
+stdout not-contains unreachable_arm.tl:8:
+stdout contains unreachable_arm.tl:14:6: unreachable match arm: arm 1 (line 13) already matches every value this arm matches
+stdout contains lint: 1 finding(s)

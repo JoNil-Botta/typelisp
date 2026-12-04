@@ -42,6 +42,10 @@ guard_hoist_predication|all|-|tests/integration/guard_hoist_predication.tl|42|-7
 guard_hoist_predication_abort|all|-|tests/integration/guard_hoist_predication.tl|134|-|8 1|stdlib/io.tl stdlib/string.tl stdlib/vector.tl|expected-stderr:tl: $SRC:45:49: array index out of bounds: index=8 length=8\n
 guard_tighten_predication|all|-|tests/integration/guard_tighten_predication.tl|42|-4662016400569783832\n|8 0|stdlib/io.tl stdlib/string.tl stdlib/vector.tl|-
 guard_tighten_predication_abort|all|-|tests/integration/guard_tighten_predication.tl|134|-|8 1|stdlib/io.tl stdlib/string.tl stdlib/vector.tl|expected-stderr:tl: $SRC:56:36: array index out of bounds: index=8 length=8\n
+bce_tighten_csr_rows|all|0,1,2|tests/integration/bce_tighten_csr_rows.tl|42|837548632727198322\n|50 0|stdlib/io.tl stdlib/string.tl|-
+bce_tighten_csr_rows_hi_abort|all|0,1,2|tests/integration/bce_tighten_csr_rows.tl|134|-|50 1|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:41:39: array index out of bounds: index=50 length=50\n
+bce_tighten_csr_rows_store_abort|all|0,1,2|tests/integration/bce_tighten_csr_rows.tl|134|-|50 2|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:47:30: array index out of bounds: index=49 length=49\n
+bce_tighten_csr_rows_first_abort|all|0,1,2|tests/integration/bce_tighten_csr_rows.tl|134|-|50 3|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:40:41: array index out of bounds: index=0 length=0\n
 bce_range_two_loops|all|-|tests/integration/bce_range_two_loops.tl|42|-5915004525821994045\n|24|stdlib/io.tl stdlib/string.tl stdlib/vector.tl|-
 bce_range_negative_span|all|-|tests/integration/bce_range_negative_span.tl|134|-|24|stdlib/io.tl stdlib/string.tl stdlib/vector.tl|expected-stderr:tl: $SRC:15:36: array index out of bounds: index=-17 length=24\n
 unrolled_sum_chains|all|0,1,2|tests/integration/unrolled_sum_chains.tl|42|-|-|-|stage-stdlib

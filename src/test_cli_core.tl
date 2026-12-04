@@ -5473,10 +5473,10 @@
     [owner : arena.Arena (arena.make)]
     [parent-load : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-serial-test-session-state)]
+    ;; Save the canonical parent session before reusing the default slot.
     [parent-default : compiler_load.CompilerLoadSessionState
-      (compiler_load.compiler-load-global-array-element-shared-view
-        compiler_load.compiler-load-default-session-state
-        0)]
+      (compiler_load.compiler-load-session-state-shared-view
+        (& (array-ref compiler_load.compiler-load-default-session-state 0)))]
     [parent-job : tc_core.TcJobState (tc_core.tc-serial-job-state)]
     [profile : pkg_profile.PackageProfile
       (compiler_load.compiler-load-session-package-profile (& parent-load))]

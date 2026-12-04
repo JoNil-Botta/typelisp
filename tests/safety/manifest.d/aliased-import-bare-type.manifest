@@ -1,0 +1,4 @@
+# Safety corpus cases: an aliased import keeps its types behind the alias (#10634).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+aliased_import_bare_type_reject|check-fail|tests/safety/aliased_import_bare_type_reject.tl|-|unknown type Vec

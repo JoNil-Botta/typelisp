@@ -60,7 +60,7 @@
           (set! i (+ i 1)))
         0))))
 
-(define (sync-mutex-integration-join-code [result : ThreadJoinResult]) : i64
+(define (sync-mutex-integration-join-code [result : thread.ThreadJoinResult]) : i64
   (match result
     [(ThreadJoinOk code) code]
     [(ThreadJoinErr _) -1]))
@@ -83,8 +83,8 @@
 
 (define (sync-mutex-integration-finish
   [mutex : (& mutex mutex_i64.Mutex)]
-  [a : Thread]
-  [b : Thread]) : i64
+  [a : thread.Thread]
+  [b : thread.Thread]) : i64
   (let
     [a-code : i64
       (sync-mutex-integration-join-code

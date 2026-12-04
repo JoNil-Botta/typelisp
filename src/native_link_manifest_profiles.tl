@@ -4,7 +4,26 @@
 (import native_link_manifest_types as n)
 (import native_link_manifest_windows_imports as windows_imports)
 (import compiler_runtime_bindings as runtime)
+(import stdlib.iterator)
 (import stdlib.string)
+
+(define elf-dwarf-profile-id : String
+  "typelisp-freestanding-linux-x86_64-dwarf-v1")
+
+(define (freestanding-elf-dwarf-profile) : n.NativeToolchainProfile
+  (let
+    [profile (freestanding-profile (n.LinuxX86_64))]
+    (set! profile.id (string.copy (& elf-dwarf-profile-id)))
+    (set! profile.debug.form (n.DwarfDebug))
+    (for [i (iterator.range 0 (array-length profile.capabilities))]
+      (let
+        [row (&mut (array-ref profile.capabilities i))]
+        (match row.kind
+          [(or (n.Dwarf) (n.Unwind))
+            (set! (deref row).support (n.Supported (n.Implemented)))
+            (set! (deref row).helper-id "typelisp.runtime.v1")]
+          [_ unit])))
+    profile))
 
 (defenum ReservedProfileIdentity
   (ReservedProfile n.ContentIdentity)
@@ -12,6 +31,44 @@
 
 ;; SHA-256 of the independent kind-2 wire goldens for the reserved v1 records.
 (define (reserved-profile-identity [id : (& str)]) : ReservedProfileIdentity
+  (when
+    (string.eq id (& elf-dwarf-profile-id))
+    (let
+      [sha256 : (Array u8 32)
+        (array
+          220
+          150
+          120
+          80
+          183
+          139
+          146
+          116
+          152
+          192
+          14
+          168
+          187
+          40
+          209
+          77
+          52
+          247
+          4
+          160
+          126
+          177
+          234
+          50
+          100
+          160
+          243
+          108
+          73
+          133
+          183
+          188)]
+      (return (ReservedProfile (n.ContentIdentity (cast 1 : u32) sha256)))))
   (if (string.eq id "typelisp-freestanding-linux-x86_64-v1")
     (let
       [sha256 : (Array u8 32)
@@ -53,38 +110,38 @@
       (let
         [sha256 : (Array u8 32)
           (array
-            169
-            158
-            67
-            31
-            249
+            1
+            112
+            219
             105
-            202
-            194
-            185
-            238
-            221
-            44
-            6
-            173
-            170
+            88
+            15
+            91
+            165
+            19
+            124
             237
-            179
-            139
-            83
-            198
-            70
-            66
-            21
-            17
-            82
-            138
-            21
-            129
-            34
-            101
-            241
-            46)]
+            252
+            168
+            134
+            15
+            178
+            24
+            81
+            25
+            137
+            151
+            46
+            151
+            149
+            194
+            28
+            177
+            25
+            173
+            75
+            157
+            136)]
         (ReservedProfile (n.ContentIdentity (cast 1 : u32) sha256)))
       (CustomProfile))))
 

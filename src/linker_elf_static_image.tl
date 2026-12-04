@@ -1,4 +1,5 @@
 ;; Layout and relocate the selected graph for TypeLisp's non-PIE syscall ABI.
+(import compiler_object_layout as object_layout)
 (import linker_static_graph as graph)
 (import linker_elf_static_input as input)
 (import linker_elf_static_dwarf as dwarf)
@@ -6,8 +7,6 @@
 (import linker_elf_static_unwind as unwind)
 (import stdlib.iterator)
 (import stdlib.byte_le as le)
-(import stdlib.byte_buf_core as buf)
-(import stdlib.crypto_sha256 as sha)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 (import linker_elf_static_layout as plan)
@@ -27,7 +26,7 @@
   [s : (& graph.LinkSection)]
   [r : (& graph.LinkEdge)]) : graph.Status
   (let
-    [idx : i64 (graph.winner g r.symbol)]
+    [idx : i64 (graph.resolved g r.symbol)]
     [value : i64 0]
     [tls : bool false]
     [width : i64
@@ -42,16 +41,16 @@
         (<= r.offset (- s.size width)))
       (return (Err "relocation field outside file-backed section")))
     ;; This row has only independent RELA fields. Composed or overlapping
-    ;; writes would make the result depend on traversal order.
-    (for [i (iterator.range place (+ place width))]
-      (let
-        [slot : i64 (/ i 8)]
-        [mask : i64 (shl 1 (% i 8))]
-        [prior : i64 (le.byte-le-at written slot)]
-        (when
-          (!= (bit-and prior mask) 0)
-          (return (Err "overlapping static ELF relocations")))
-        (set! (array-ref written slot) (cast (bit-or prior mask) : u8))))
+    ;; writes would make the result depend on traversal order. A field of at
+    ;; most 8 bytes spans at most two bitmap bytes, checked as one window.
+    (let
+      [slot : i64 (/ place 8)]
+      [mask : i64 (shl (- (shl 1 width) 1) (% place 8))]
+      [prior : i64 (le.read-u16 written slot)]
+      (when
+        (!= (bit-and prior mask) 0)
+        (return (Err "overlapping static ELF relocations")))
+      (le.set-u16! written slot (bit-or prior mask)))
     (if (< idx 0)
       (unless
         (array-ref g.symbols.slots r.symbol).weak
@@ -256,30 +255,6 @@
         (graph.LinkSymbol name boundary 0 true false false false 16 2 0))
       (Ok))))
 
-(define (write-build-id!
-  [image : (&mut (__tl_dyn-array u8))]
-  [p : (& plan.Plan)]) : graph.Status
-  ;; The allocated note has an all-zero descriptor until the complete file,
-  ;; including its symbol and section tables, has been serialized.
-  (let
-    [state : sha.Sha256State (sha.new)]
-    [descriptor : i64 (+ 80 (* p.headers 56))]
-    (match (unsafe
-      (sha.update-from-pointer!
-        (&mut state)
-        (ptr-cast (__tl_array-data (deref image)) : (Ptr u8))
-        (array-length image)))
-      [(Sha256UpdateErr _) (return (Err "cannot hash ELF image"))]
-      [(Sha256UpdateOk) unit])
-    (match (sha.finalize! (&mut state))
-      [(Sha256FinalizeErr _) (Err "cannot finalize ELF build ID")]
-      [(Sha256FinalizeOk digest)
-        (for [i (iterator.range 0 build_id.descriptor-size)]
-          (set!
-            (array-ref image (+ descriptor i))
-            (sha.digest-byte (& digest) i)))
-        (Ok)])))
-
 (define (plan-selected! [g : (&mut g graph.Graph)] [entry : i64]) : plan.ResultPlan
   (try (backtrace.prepare! g))
   (let
@@ -308,16 +283,21 @@
           "__stop_tl_backtrace_string_data"
           input.past-string)))
     (try (dwarf.prepare! g (&mut p)))
+    ;; Boundary definitions are the last symbols of the link.
+    (graph.resolve-winners! g)
     (Ok p)))
 
 (define (emit
   [g : (& g graph.Graph)]
   [p : (& plan.Plan)]
   [metadata : (& tables.Tables)]) : ResultImage
+  (unless g.winners-current (return (Err "stale static ELF symbol winners")))
   (let
     [out : (__tl_dyn-array u8) (__tl_make-array u8 metadata.end)]
-    [written : (__tl_dyn-array u8)
-      (__tl_make-array u8 (/ (+ (array-ref p.ranges input.data).end 7) 8))]
+    [written
+      : (__tl_dyn-array u8)
+      ;; One pad byte keeps the two-byte window of `patch!` in range.
+      (__tl_make-array u8 (+ (/ (+ (array-ref p.ranges input.data).end 7) 8) 1))]
     (headers! (&mut out) p)
     (for [i (iterator.range 0 g.sections.len)]
       (let
@@ -326,7 +306,7 @@
           s.live
           (when
             (> (array-length s.bytes) 0)
-            (buf.byte-buf-builder-copy-array-range-into
+            (object_layout.compiler-object-layout-copy-bytes!
               (&mut out)
               s.offset
               (& s.bytes)
@@ -348,7 +328,18 @@
     (tables.install! (&mut out) metadata p)
     (Ok out)))
 
-(define (render! [g : (&mut g graph.Graph)] [entry-name : (& str)]) : ResultImage
+(define (render!
+  [g : (&mut g graph.Graph)]
+  [entry-name : (& str)]
+  [policy : build_id.Policy]
+  [manifest : (& bytes)]
+  [profile : (& bytes)]) : ResultImage
+  (match policy
+    [(build_id.Required kind)
+      (unless
+        (= kind 2)
+        (return (Err "static ELF requires an ET_EXEC build ID")))]
+    [_ (return (Err "static ELF requires an ET_EXEC build ID"))])
   (let
     [entry : i64 (graph.global g entry-name)]
     (when (< entry 0) (return (Err "missing ELF entry _tl_start")))
@@ -361,6 +352,6 @@
       [metadata : tables.Tables (try (tables.build g (& p)))]
       [out : (__tl_dyn-array u8) (try (emit g (& p) (& metadata)))]
       (try (verify.structure (& out) (& p)))
-      (try (write-build-id! (&mut out) (& p)))
-      (try (build_id.verify-content (& out)))
+      ;; The descriptor stays zero until the complete image has been checked.
+      (try (build_id.seal-semantic! (&mut out) policy manifest profile))
       (Ok out))))

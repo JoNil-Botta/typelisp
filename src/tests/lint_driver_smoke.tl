@@ -2145,6 +2145,8 @@
     [name-case-result : i64 (lint-driver-smoke-name-case-self-test)]
     [intern-isolation-result : i64
       (lint-driver-smoke-typed-intern-isolation-self-test)]
+    [unreachable-arm-result : i64
+      (driver_tests.selfhost-lint-unreachable-match-arm-self-test)]
     (cond
       [(not (= core-result 42)) core-result]
       [(not (= unused-import-result 42)) unused-import-result]
@@ -2170,4 +2172,5 @@
       [(not (= dotted-compat-result 42)) dotted-compat-result]
       [(not (= name-case-result 42)) name-case-result]
       [(not (= intern-isolation-result 42)) intern-isolation-result]
+      [(not (= unreachable-arm-result 42)) (+ 900 unreachable-arm-result)]
       [else 42])))

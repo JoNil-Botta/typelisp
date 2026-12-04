@@ -1,0 +1,5 @@
+benchmark/typelisp/crypto_chacha_sha256	+400	foldable bounds-check length mentions now weigh 0 in regalloc priority, shifting a cold register choice: +181 Ir (+0.00006%) vs main 8493b157e
+benchmark/typelisp/fp_spmv_cg	+100	foldable bounds-check length mentions now weigh 0 in regalloc priority, shifting a cold register choice: +8 Ir vs main 8493b157e
+benchmark/typelisp/phys_nbody	+2500	foldable bounds-check length mentions now weigh 0 in regalloc priority, shifting a cold register choice: +1760 Ir (+0.0005%) vs main 8493b157e
+benchmark/typelisp/proto_wire_codec	+800	foldable bounds-check length mentions now weigh 0 in regalloc priority, shifting a cold register choice: +450 Ir (+0.0001%) vs main 8493b157e
+benchmark/typelisp/read_sexpr	+100	foldable bounds-check length mentions now weigh 0 in regalloc priority, shifting a cold register choice: +5 Ir vs main 8493b157e

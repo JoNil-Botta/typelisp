@@ -141900,7 +141900,8 @@
     [empty : ownership_normalize.OwnershipNormalizeProduct
       (ownership_normalize.OwnershipNormalizeProduct
         (tc-selected-no-i64s)
-        (tc-selected-no-i64s))]
+        (tc-selected-no-i64s)
+        false)]
     [defs : ast.AstFieldDefList
       (match (csym.compiler-symbols-decl-at-index
         (tc-context-symbols ctx)
@@ -141964,7 +141965,10 @@
         (set! (array-ref fields ordinal) index)
         (set! (array-ref names ordinal) field-id)
         (set! ordinal (+ ordinal 1))))
-    (ownership_normalize.OwnershipNormalizeProduct fields names)))
+    (ownership_normalize.OwnershipNormalizeProduct
+      fields
+      names
+      (tc-whole-cleanup-owner-type? ctx (ast.clone-ast-type (& container))))))
 
 ;; An enum's payload fields across all its variants in declaration order:
 ;; matching projects a variant's payload by its offset in this flat shape.
@@ -141982,7 +141986,8 @@
     [empty : ownership_normalize.OwnershipNormalizeProduct
       (ownership_normalize.OwnershipNormalizeProduct
         (tc-selected-no-i64s)
-        (tc-selected-no-i64s))]
+        (tc-selected-no-i64s)
+        false)]
     [variants : ast.AstVariantDefList
       (match (csym.compiler-symbols-decl-at-index
         (tc-context-symbols ctx)
@@ -142030,7 +142035,7 @@
             (tc-selected-i64s-push! (&mut fields) field)
             (set! index (+ index 1))))
         (set! variant (+ variant 1))))
-    (ownership_normalize.OwnershipNormalizeProduct fields names)))
+    (ownership_normalize.OwnershipNormalizeProduct fields names false)))
 
 (define (tc-selected-tuple-product!
   [ctx : TcContext]
@@ -142060,11 +142065,12 @@
           (return
             (ownership_normalize.OwnershipNormalizeProduct
               (tc-selected-no-i64s)
-              (tc-selected-no-i64s))))
+              (tc-selected-no-i64s)
+              false)))
         (tc-selected-i64s-push! (&mut fields) index)
         (tc-selected-i64s-push! (&mut names) (- -1 ordinal))
         (set! ordinal (+ ordinal 1))))
-    (ownership_normalize.OwnershipNormalizeProduct fields names)))
+    (ownership_normalize.OwnershipNormalizeProduct fields names false)))
 
 ;; A fixed array whose literal-index elements a pattern names: one field per
 ;; element, all of the element type.
@@ -142088,7 +142094,7 @@
           ;; An element is named `[ordinal]` (`tc-selected-path-text`).
           (tc-selected-i64s-push! (&mut names) (- -1000000 ordinal))
           (set! ordinal (+ ordinal 1)))))
-    (ownership_normalize.OwnershipNormalizeProduct fields names)))
+    (ownership_normalize.OwnershipNormalizeProduct fields names false)))
 
 ;; The product shape of one projected container class, by its typed index.
 (define (tc-selected-product!
@@ -142167,7 +142173,8 @@
       [_
         (ownership_normalize.OwnershipNormalizeProduct
           (tc-selected-no-i64s)
-          (tc-selected-no-i64s))])))
+          (tc-selected-no-i64s)
+          false)])))
 
 ;; Records the nominal types `ty` names, to the normalizer's depth bound: a
 ;; deeper type leaves the table incomplete, and its body fails closed.
@@ -142996,7 +143003,8 @@
                   (&mut table.products)
                   (ownership_normalize.OwnershipNormalizeProduct
                     (tc-selected-no-i64s)
-                    (tc-selected-no-i64s))))
+                    (tc-selected-no-i64s)
+                    false)))
               (when
                 (= (array-length (array-ref table.products key).fields) 0)
                 (let
@@ -143027,7 +143035,8 @@
                       (&mut table.products)
                       (ownership_normalize.OwnershipNormalizeProduct
                         (tc-selected-no-i64s)
-                        (tc-selected-no-i64s))))
+                        (tc-selected-no-i64s)
+                        false)))
                   (when
                     (=
                       (array-length

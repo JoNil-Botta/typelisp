@@ -1,0 +1,27 @@
+# Safety corpus cases: moving a part out of owned box contents leaves the box partly moved, as a tuple's part move does, so the other parts stay usable and only a use of the whole box is rejected; with the reject twins for each flipped row (#9292). A part moved out of a struct discharged only whole (a non-forwarding `(:cleanup f)` hook) leaves it only partly discharged.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+box_part_move_fields_ok|run-exit|tests/safety/box_part_move_fields_ok.tl|5|-
+box_part_move_sibling_borrow_ok|run-exit|tests/safety/box_part_move_sibling_borrow_ok.tl|5|-
+box_part_move_sibling_reborrow_ok|run-exit|tests/safety/box_part_move_sibling_reborrow_ok.tl|42|-
+box_part_move_return_sibling_reborrow_ok|run-exit|tests/safety/box_part_move_return_sibling_reborrow_ok.tl|42|-
+box_part_move_cleanup_ok|run-exit|tests/safety/box_part_move_cleanup_ok.tl|21|-
+box_part_move_cleanup_in_place_ok|run-exit|tests/safety/box_part_move_cleanup_in_place_ok.tl|12|-
+box_pattern_part_move_sibling_read_ok|run-exit|tests/safety/box_pattern_part_move_sibling_read_ok.tl|3|-
+box_deref_projection_move_whole_use_reject|check-fail|tests/safety/box_deref_projection_move_whole_use_reject.tl|tests/safety/box_deref_projection_move_whole_use_reject.tl:13:15|error[E0208]: typecheck: use of moved value `b`
+box_moved_part_read_reject|check-fail|tests/safety/box_moved_part_read_reject.tl|tests/safety/box_moved_part_read_reject.tl:7:18|error[E0208]: typecheck: use of moved value `b`
+box_pattern_moved_part_read_reject|check-fail|tests/safety/box_pattern_moved_part_read_reject.tl|tests/safety/box_pattern_moved_part_read_reject.tl:7:39|error[E0208]: typecheck: use of moved value `b`
+box_part_move_pass_box_reject|check-fail|tests/safety/box_part_move_pass_box_reject.tl|tests/safety/box_part_move_pass_box_reject.tl:9:24|error[E0208]: typecheck: use of moved value `b`
+box_part_move_return_box_reject|check-fail|tests/safety/box_part_move_return_box_reject.tl|tests/safety/box_part_move_return_box_reject.tl:6:5|error[E0208]: typecheck: use of moved value `b`
+box_part_move_whole_borrow_reject|check-fail|tests/safety/box_part_move_whole_borrow_reject.tl|tests/safety/box_part_move_whole_borrow_reject.tl:7:8|error[E0208]: typecheck: use of moved value `b`
+box_part_move_branch_join_reject|check-fail|tests/safety/box_part_move_branch_join_reject.tl|tests/safety/box_part_move_branch_join_reject.tl:13:5|error[E0208]: typecheck: use of moved value `b`
+box_part_move_loop_reject|check-fail|tests/safety/box_part_move_loop_reject.tl|tests/safety/box_part_move_loop_reject.tl:10:12|error[E0211]: typecheck: cannot move loop-carried owner value `b`
+box_part_move_cleanup_unmoved_reject|check-fail|tests/safety/box_part_move_cleanup_unmoved_reject.tl|tests/safety/box_part_move_cleanup_unmoved_reject.tl:14:3|error[E0211]: typecheck: cleanup obligation of `t` is not discharged at the end of its let scope
+box_part_move_with_cleanup_reject|check-fail|tests/safety/box_part_move_with_cleanup_reject.tl|tests/safety/box_part_move_with_cleanup_reject.tl:23:20|error[E0211]: typecheck: cleanup owner `t` moved before with scope exit
+box_sibling_borrow_box_move_reject|check-fail|tests/safety/box_sibling_borrow_box_move_reject.tl|tests/safety/box_sibling_borrow_box_move_reject.tl:7:9|error[E0207]: typecheck: cannot move borrowed place `b`
+box_part_move_hooked_struct_reject|check-fail|tests/safety/box_part_move_hooked_struct_reject.tl|tests/safety/box_part_move_hooked_struct_reject.tl:17:3|error[E0211]: typecheck: cleanup obligation of `bx` is only partly discharged at the end of its let scope
+box_pattern_part_move_hooked_struct_reject|check-fail|tests/safety/box_pattern_part_move_hooked_struct_reject.tl|tests/safety/box_pattern_part_move_hooked_struct_reject.tl:17:3|error[E0211]: typecheck: cleanup obligation of `bx` is only partly discharged at the end of its let scope
+boxed_tuple_part_move_hooked_struct_reject|check-fail|tests/safety/boxed_tuple_part_move_hooked_struct_reject.tl|tests/safety/boxed_tuple_part_move_hooked_struct_reject.tl:17:3|error[E0211]: typecheck: cleanup obligation of `bx` is only partly discharged at the end of its let scope
+tuple_part_move_hooked_struct_reject|check-fail|tests/safety/tuple_part_move_hooked_struct_reject.tl|tests/safety/tuple_part_move_hooked_struct_reject.tl:17:3|error[E0211]: typecheck: cleanup obligation of `tp` is only partly discharged at the end of its let scope
+box_param_part_move_hooked_struct_reject|check-fail|tests/safety/box_param_part_move_hooked_struct_reject.tl|tests/safety/box_param_part_move_hooked_struct_reject.tl:17:3|error[E0211]: typecheck: cleanup obligation of `bx` is only partly discharged at the end of its function
+tuple_part_move_hooked_struct_reinit_ok|run-exit|tests/safety/tuple_part_move_hooked_struct_reinit_ok.tl|32|-

@@ -1,0 +1,6 @@
+# Safety corpus cases: a match binder of a payload viewed through `&mut` and reassigned on some paths (#9288) still views that memory on the others, so a borrow stored into it there, by `set!` or through a call taking a `&mut` of it or its field, lands in the viewed reference's region and keeps its owner borrowed (#10693).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c156_reassigned_view_store_call_reject|check-fail|tests/safety/c156_reassigned_view_store_call_reject.tl|tests/safety/c156_reassigned_view_store_call_reject.tl:43:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+c156_reassigned_view_store_pay_reject|check-fail|tests/safety/c156_reassigned_view_store_pay_reject.tl|tests/safety/c156_reassigned_view_store_pay_reject.tl:43:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+c156_reassigned_view_store_set_reject|check-fail|tests/safety/c156_reassigned_view_store_set_reject.tl|tests/safety/c156_reassigned_view_store_set_reject.tl:40:18|error[E0207]: typecheck: cannot assign to borrowed place `k`

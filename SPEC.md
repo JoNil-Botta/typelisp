@@ -3925,6 +3925,14 @@ declaration, or import the module and use qualified access:
   (+ (byte-le-byte) (cast (low-byte 258 0) : i64)))
 ```
 
+A flat generated-module import such as `(import (vector.vector i64))` is not
+such a collision: the importing module's own declarations shadow the names it
+brings in, whatever the declaration order. Shadowing is per namespace, so a
+local `defenum Vec` hides the generated type `Vec` while the generated
+constructor `Vec` stays callable. Inside a generated module, a local value
+that collides with a flat generated import is currently rejected instead
+(#10696).
+
 Multi-item selected imports are deferred in v1. Spellings such as
 `(import stdlib.io :only (read write))` are reserved and rejected until a
 follow-up specifies their shadowing and re-export rules.

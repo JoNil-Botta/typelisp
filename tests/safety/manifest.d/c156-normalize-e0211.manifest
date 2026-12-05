@@ -1,0 +1,11 @@
+# Safety corpus cases: a nested field of an arena-tagged parameter (`ou.inner.n` with `[ou : (in r (Outer r))]`) is a place of the owned struct; reads before the arena ends are accepted and every use after it ends or after a move is rejected (#10491).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_region_param_nested_read_before_end_ok|run-exit|tests/safety/arena_region_param_nested_read_before_end_ok.tl|42|-
+arena_region_param_nested_write_before_end_ok|check-ok|tests/safety/arena_region_param_nested_write_before_end_ok.tl|-|-
+arena_region_param_nested_scalar_read_after_end_reject|check-fail|tests/safety/arena_region_param_nested_scalar_read_after_end_reject.tl|tests/safety/arena_region_param_nested_scalar_read_after_end_reject.tl:19:5|use of moved value `ou`
+arena_region_param_nested_string_borrow_after_end_reject|check-fail|tests/safety/arena_region_param_nested_string_borrow_after_end_reject.tl|tests/safety/arena_region_param_nested_string_borrow_after_end_reject.tl:20:27|use of moved value `s`
+arena_region_param_nested_view_after_end_reject|check-fail|tests/safety/arena_region_param_nested_view_after_end_reject.tl|tests/safety/arena_region_param_nested_view_after_end_reject.tl:20:5|use of moved value `v`
+arena_region_param_nested_moved_inner_read_reject|check-fail|tests/safety/arena_region_param_nested_moved_inner_read_reject.tl|tests/safety/arena_region_param_nested_moved_inner_read_reject.tl:20:7|use of moved value `ou.inner`
+arena_region_param_nested_write_after_end_reject|check-fail|tests/safety/arena_region_param_nested_write_after_end_reject.tl|tests/safety/arena_region_param_nested_write_after_end_reject.tl:21:5|use of moved value `m`
+arena_region_param_nested_moved_owner_read_reject|check-fail|tests/safety/arena_region_param_nested_moved_owner_read_reject.tl|tests/safety/arena_region_param_nested_moved_owner_read_reject.tl:21:7|use of moved value `ou`

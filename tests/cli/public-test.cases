@@ -50,7 +50,9 @@ stdout contains TypeLisp test typecheck passed: 2 test(s)
 # #9684: a typecheck diagnostic located at the start of a file names the
 # source path and line under `test --check` exactly as under `check`, for a
 # file with no tests, a file with tests, a package source with inline tests and
-# a package integration test.
+# a package integration test. #8739 locates the unknown type at its written
+# type; rows marked interim pin the declaration fallback that `test` jobs take
+# until they carry the parser handle (#10699).
 case test-check-start-of-file-diagnostic-path
 file unknown_type_no_tests.tl
 (define (f) : Nope 0)
@@ -85,41 +87,43 @@ run check unknown_type_no_tests.tl --target {{host-target}} --stdlib-root "{{roo
 exit 1
 stdout not-contains passed:
 stderr contains error[E0201]
-stderr contains --> unknown_type_no_tests.tl:1:1
+stderr contains --> unknown_type_no_tests.tl:1:15
 stderr contains 1 | (define (f) : Nope 0)
 step no-tests-test-check
 run test --check unknown_type_no_tests.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout not-contains passed:
 stderr contains error[E0201]
-stderr contains --> unknown_type_no_tests.tl:1:1
+stderr contains --> unknown_type_no_tests.tl:1:15
 stderr contains 1 | (define (f) : Nope 0)
 step with-test-check
 run check unknown_type_with_test.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout not-contains passed:
 stderr contains error[E0201]
-stderr contains --> unknown_type_with_test.tl:1:1
+stderr contains --> unknown_type_with_test.tl:1:15
 stderr contains 1 | (define (f) : Nope 0)
 step with-test-test-check
 run test --check unknown_type_with_test.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stdout not-contains passed:
 stderr contains error[E0201]
-stderr contains --> unknown_type_with_test.tl:1:1
+# interim: #10699
+stderr contains --> unknown_type_with_test.tl:1:20
 stderr contains 1 | (define (f) : Nope 0)
 step package-inline
 run test --check --manifest-path "{{dir}}/pkg/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0201]
-stderr contains --> start_diag_pkg/src/inline.tl:1:1
+# interim: #10699
+stderr contains --> start_diag_pkg/src/inline.tl:1:20
 stderr contains 1 | (define (f) : Nope 0)
 step package-integration
 run test --check --manifest-path "{{dir}}/integration/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0201]
 stderr not-contains --> :1:1
-stderr contains unknown.tl:1:1
+stderr contains unknown.tl:1:15
 stderr contains 1 | (define (h) : Nope 0)
 
 # #9697: retain the package display path, but read snippets from the physical
@@ -167,19 +171,22 @@ step package-start-check
 run check --cfg check-inline-diagnostics --manifest-path pkg/typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0201]
-stderr contains --> snippet_pkg/src/inline.tl:1:1
+# interim: #10699
+stderr contains --> snippet_pkg/src/inline.tl:1:20
 stderr contains 1 | (define (f) : Nope 0)
 step package-start-test
 run test --manifest-path pkg/typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 2
 stderr contains error[E0201]
-stderr contains --> snippet_pkg/src/inline.tl:1:1
+# interim: #10699
+stderr contains --> snippet_pkg/src/inline.tl:1:20
 stderr contains 1 | (define (f) : Nope 0)
 step package-start-test-check
 run test --check --manifest-path pkg/typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0201]
-stderr contains --> snippet_pkg/src/inline.tl:1:1
+# interim: #10699
+stderr contains --> snippet_pkg/src/inline.tl:1:20
 stderr contains 1 | (define (f) : Nope 0)
 file pkg/src/inline.tl
 (define (f) : i64 1)

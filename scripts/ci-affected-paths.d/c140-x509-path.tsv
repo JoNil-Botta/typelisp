@@ -1,0 +1,5 @@
+path	required	advisory	reason
+stdlib/x509_path.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Path validation runs in the native O0/O1/O2 fixture matrix on both hosts.
+stdlib/tests/x509_path_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Generated and x509-limbo chain fixtures for the native O0/O1/O2 matrix.
+stdlib/tests/fixtures/x509_path/*	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Pinned chain fixtures read by the path validation test.
+tests/integration/manifest.d/c140-x509-path.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the path validation fixture for both native hosts.

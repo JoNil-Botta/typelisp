@@ -1592,11 +1592,22 @@ is deliberate and has a regression twin:
   forever at opt2). `deref_place_forms`, `mut_borrow_narrow_writeback` and the
   optimizer tests `load-cse-register-word-store-filter` and
   `load-cse-scaled-field-scale-key` pin these.
-- **Relaxation.** Moving a non-Copy part without cleanup out of owned Box
-  contents by projection consumes the Box, instead of being rejected as main's
-  aggregate-path limitation did (`box_deref_non_copy_projection_move_reject`
-  is now check-ok; `box_deref_projection_move_consumes_box_reject` rejects a
-  later use of the Box). Parts that carry cleanup are still rejected.
+- **Relaxation.** Moving a non-Copy part out of owned Box contents by
+  projection is allowed, instead of being rejected as main's aggregate-path
+  limitation did (`box_deref_non_copy_projection_move_reject` is now
+  check-ok). Since #9292 it leaves the Box partly moved, as a tuple's part
+  move does: the other parts stay usable (`box_deref_projection_move_copy_read_ok`),
+  a use of the whole Box or its contents is rejected
+  (`box_deref_projection_move_whole_use_reject`), and a part carrying cleanup
+  leaves the obligations of the parts still in the Box to be discharged
+  (`box_part_move_cleanup_unmoved_reject`). A struct in the Box, or in a
+  tuple, that is discharged only whole (a non-forwarding `(:cleanup f)` hook)
+  must leave whole: a part moved out of it leaves it only partly discharged
+  (`box_part_move_hooked_struct_reject`, `tuple_part_move_hooked_struct_reject`),
+  unless the part is put back first (`tuple_part_move_hooked_struct_reinit_ok`).
+  Contents kept whole (a payload, or
+  a recursive type's) are reached as the whole Box: moving a part out of them
+  consumes it, and a part carrying cleanup is rejected there.
 - **Main's verdicts kept by new graph rules.** A store into a parameter
   referent keeps its loans live until return
   (`mut_param_store_then_write_reject`,

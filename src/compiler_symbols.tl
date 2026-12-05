@@ -1272,22 +1272,63 @@
 ;; its owner is the module of the `defenum` it belongs to, read through that
 ;; enum's declaration handle; every other value, type or macro handle indexes
 ;; its declaration directly.
+(define (compiler-symbols-handle-decl-index [handle : i64]) : i64
+  (compiler-symbol-handle-index
+    (if (=
+      (compiler-symbol-handle-kind handle)
+      (compiler-symbol-kind-enum-variant))
+      (compiler-registry-variant-owner-handle handle)
+      handle)))
+
 (define (compiler-symbols-handle-from-nonroot-owner?
   [symbols : (& symbols CompilerSymbols)]
   [handle : i64]) : bool
+  (not
+    (compiler-symbol-root-module-id?
+      (compiler-symbols-owner-module-id-at-index-or
+        symbols
+        (compiler-symbols-handle-decl-index handle)
+        (compiler-symbol-root-module-id)))))
+
+;; The declaration index of `module-id`'s own value declaration of `name-id`,
+;; or -1 when the module's binding of that name is missing or an import alias.
+;; Such a declaration shadows the same name brought in by an unaliased
+;; generated import (SPEC 4.4).
+(define (compiler-symbols-module-own-value-decl-index
+  [symbols : (& symbols CompilerSymbols)]
+  [module-id : i64]
+  [name-id : i64]) : i64
   (let
-    [decl-handle : i64
-      (if (=
-        (compiler-symbol-handle-kind handle)
-        (compiler-symbol-kind-enum-variant))
-        (compiler-registry-variant-owner-handle handle)
-        handle)]
-    (not
-      (compiler-symbol-root-module-id?
-        (compiler-symbols-owner-module-id-at-index-or
-          symbols
-          (compiler-symbol-handle-index decl-handle)
-          (compiler-symbol-root-module-id))))))
+    [handle : i64
+      (compiler-symbols-lookup-value-in-module-id-or
+        symbols
+        module-id
+        name-id
+        -1)]
+    (if (< handle 0)
+      -1
+      (let
+        [decl-index : i64 (compiler-symbols-handle-decl-index handle)]
+        [owner-id : i64
+          (compiler-symbols-owner-module-id-at-index-or
+            symbols
+            decl-index
+            (compiler-symbol-root-module-id))]
+        (if (if (compiler-symbol-root-module-id? module-id)
+          (compiler-symbol-root-module-id? owner-id)
+          (= owner-id module-id))
+          decl-index
+          -1)))))
+
+;; Whether the declaration at `decl-index` came from a macro expansion.
+(define (compiler-symbols-decl-generated?
+  [symbols : (& symbols CompilerSymbols)]
+  [decl-index : i64]) : bool
+  (let
+    [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls symbols)]
+    (match (ast.ast-decl-generated-meta (& (array-ref decls decl-index)))
+      [(No) false]
+      [_ true])))
 
 (define (compiler-symbols-add-root-macro-id
   [symbols : (& CompilerSymbols)]

@@ -747,7 +747,17 @@
   ;; Non-zero pointer to job-owned TliHydratedFacts when prebuilt stdlib.tli is active.
   (tli-facts-ptr i64)
   ;; Borrowed only while replaying a verified source file.
-  (tli-replay-scope-address i64))
+  (tli-replay-scope-address i64)
+  ;; The written name of the outermost named type that failed the source
+  ;; type policy for the declaration being checked, else -1. Written on the
+  ;; error path only; its diagnostic locates the error at that name (#8739).
+  (policy-type-name i64)
+  ;; Error-path recount of that failure: while POLICY-COUNT-NAME is a name,
+  ;; the policy walk numbers its visits of that name in POLICY-COUNT and
+  ;; leaves the failing visit's number in POLICY-TYPE-ORDINAL.
+  (policy-type-ordinal i64)
+  (policy-count-name i64)
+  (policy-count i64))
 
 (defstruct TcJobState
   ;; Small immutable capability; the pointed-to cell and its tables are
@@ -1053,6 +1063,10 @@
           0
           0
           0
+          0
+          -1
+          -1
+          -1
           0))
       (TcJobState
         (cast
@@ -2181,6 +2195,27 @@
           (comptime (offset-of (type TcJobStateData) opaque-program)))
         : (MutPtr i64))
       flags)))
+
+(define (tc-job-state-policy-type-name [state : TcJobState]) : i64
+  (tc-job-state-field state policy-type-name i64))
+
+(defmacro (tc-job-state-set-field! [state : Expr] [field : Expr] [value : Expr]) : Expr
+  `(unsafe
+    (ptr-write!
+      (ptr-cast
+        (ptr-offset
+          (int->ptr
+            (cast ,(comptime.expr-struct-get state "address") : u64)
+            : (Ptr u8))
+          (comptime (offset-of (type TcJobStateData) ,field)))
+        : (MutPtr i64))
+      ,value)))
+
+(define (tc-job-state-set-policy-type-name! [state : TcJobState] [name : i64]) : unit
+  (tc-job-state-set-field! state policy-type-name name))
+
+(define (tc-job-state-policy-count-name [state : TcJobState]) : i64
+  (tc-job-state-field state policy-count-name i64))
 
 (define (tc-job-state-macro-program-view-address [state : TcJobState]) : i64
   (tc-job-state-field state macro-program-view-address i64))
@@ -34836,6 +34871,33 @@
           (>= (tc-type-env-scoped-runtime-lookup-index env env-name-id) 0))
         (tc-name-bound-before-hygiene-global-boundary-id? env env-name-id)))))
 
+;; An unqualified import never rebinds a name its importer declares itself:
+;; the importer's own declaration shadows it, whichever is bound first (SPEC
+;; 4.4, #10669). Load rejects that overlap for source `.*` and `.item`
+;; imports, so in practice this is an unaliased generated-module import.
+;; A macro-generated declaration in a named module is excluded: lowering still
+;; resolves its calls to the import (#10696), so the import keeps the binding
+;; and typecheck rejects the mismatch instead.
+(define (tc-unqualified-import-shadowed?
+  [ctx : TcContext]
+  [importer-module-id : i64]
+  [import-unqualified : bool]
+  [name-id : i64]) : bool
+  (and
+    import-unqualified
+    (let
+      [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols (& ctx))]
+      [decl-index : i64
+        (csym.compiler-symbols-module-own-value-decl-index
+          symbols
+          importer-module-id
+          name-id)]
+      (and
+        (>= decl-index 0)
+        (or
+          (csym.compiler-symbol-root-module-id? importer-module-id)
+          (not (csym.compiler-symbols-decl-generated? symbols decl-index)))))))
+
 (define (tc-bind-import-alias-value-id
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -34845,15 +34907,22 @@
   [import-unqualified : bool]
   [name-id : i64]
   [ty : ast.AstType]) : TcTypeEnv
-  (tc-unqualified-import-note-value!
+  (if (tc-unqualified-import-shadowed?
     ctx
-    env
-    alias-id
     importer-module-id
-    source-module-id
     import-unqualified
     name-id)
-  (tc-bind-id env (tc-module-name-id-by-id alias-id name-id) ty))
+    env
+    (begin
+      (tc-unqualified-import-note-value!
+        ctx
+        env
+        alias-id
+        importer-module-id
+        source-module-id
+        import-unqualified
+        name-id)
+      (tc-bind-id env (tc-module-name-id-by-id alias-id name-id) ty))))
 
 (define (tc-bind-import-alias-value-unsafe-id
   [ctx : TcContext]
@@ -34864,15 +34933,22 @@
   [import-unqualified : bool]
   [name-id : i64]
   [ty : ast.AstType]) : TcTypeEnv
-  (tc-unqualified-import-note-value!
+  (if (tc-unqualified-import-shadowed?
     ctx
-    env
-    alias-id
     importer-module-id
-    source-module-id
     import-unqualified
     name-id)
-  (tc-bind-unsafe-id env (tc-module-name-id-by-id alias-id name-id) ty))
+    env
+    (begin
+      (tc-unqualified-import-note-value!
+        ctx
+        env
+        alias-id
+        importer-module-id
+        source-module-id
+        import-unqualified
+        name-id)
+      (tc-bind-unsafe-id env (tc-module-name-id-by-id alias-id name-id) ty))))
 
 (define (tc-struct-cleanup-function-type [struct-ty : ast.AstType]) : ast.AstType
   (tc-fn1 struct-ty (Unit)))
@@ -51386,6 +51462,84 @@
   [ctx : TcContext]
   [ty : ast.AstType]
   [referent? : bool]) : ResultTcUnit
+  (let
+    [name : i64
+      (match (& ty)
+        [(or (Var name) (VarArgs name _) (Struct name) (StructArgs name _)
+             (Enum name) (EnumArgs name _))
+          name]
+        [_ -1])]
+    [ordinal : i64
+      (if (and
+        (>= name 0)
+        (>= (tc-job-state-policy-count-name (tc-context-job-state ctx)) 0))
+        (tc-source-type-policy-count! ctx (& ty) name)
+        -1)]
+    (match (tc-source-type-node-policy-ok-at ctx ty referent?)
+      [(Ok) Ok]
+      [(Err message) (tc-source-type-policy-failed ctx name ordinal message)])))
+
+;; The number, counting from 0, of this visit of the recounted type: the
+;; written name itself, or a resolved node naming the type it resolves to (the
+;; walk reaches a pointer or reference referent resolved). -1 for another type.
+(define (tc-source-type-policy-count!
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [name : i64])
+  (:cold) : i64
+  (let
+    [state : TcJobState (tc-context-job-state ctx)]
+    [target : i64 (tc-job-state-policy-count-name state)]
+    [count : i64 (tc-job-state-field state policy-count i64)]
+    (if (or
+      (= name target)
+      (let
+        [nominal : i64 (tc-source-type-nominal ctx (ast.AstType.Var target))]
+        (and
+          (>= nominal 0)
+          (= nominal (tc-source-type-nominal ctx (ast.clone-ast-type ty))))))
+      (begin
+        (tc-job-state-set-field! state policy-count (+ count 1))
+        count)
+      -1)))
+
+;; The struct or enum TY resolves to, else -1.
+(define (tc-source-type-nominal [ctx : TcContext] [ty : ast.AstType])
+  (:cold) : i64
+  (match (tc-resolve-type ctx ty)
+    [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _)) name]
+    [_ -1]))
+
+;; Remember the written name of a failing named type. An enclosing named type
+;; (an alias whose expansion fails) overwrites its expansion's name, so the
+;; outermost name, the one written in the declaration, is kept.
+(define (tc-source-type-policy-failed
+  [ctx : TcContext]
+  [name : i64]
+  [ordinal : i64]
+  [message : String])
+  (:cold) : ResultTcUnit
+  (let
+    [state : TcJobState (tc-context-job-state ctx)]
+    (cond
+      ;; A recount keeps walking so it numbers every visit of the type; the
+      ;; first failing one is the reported occurrence.
+      [(>= (tc-job-state-policy-count-name state) 0)
+        (when
+          (and
+            (>= ordinal 0)
+            (< (tc-job-state-field state policy-type-ordinal i64) 0))
+          (tc-job-state-set-field! state policy-type-ordinal ordinal))
+        Ok]
+      [(< name 0) (Err message)]
+      [else
+        (tc-job-state-set-policy-type-name! state name)
+        (Err message)])))
+
+(define (tc-source-type-node-policy-ok-at
+  [ctx : TcContext]
+  [ty : ast.AstType]
+  [referent? : bool]) : ResultTcUnit
   (if (tc-type-unquote-marker? ty)
     Ok
     (let
@@ -52586,6 +52740,7 @@
                     module-id)]))]
           [_
             (tc-context-set-decl-path-provenance! ctx (& paths))
+            (tc-job-state-set-policy-type-name! (tc-context-job-state ctx) -1)
             (match (tc-source-decl-policy-ok
               (tc-context-with-module-id
                 ctx
@@ -52604,14 +52759,223 @@
               [(Err message)
                 (Err
                   (box
-                    (if (tc-source-decl-shape-origin-message? message)
-                      (tc-typecheck-diag-with-path
-                        (tc-context-expr-bases ctx)
-                        (& decls)
-                        decl
-                        decl-path
-                        message)
-                      (tc-diag-at-start message))))])]))]))
+                    (tc-source-decl-policy-diag
+                      ctx
+                      module-id
+                      (& decls)
+                      decl
+                      decl-path
+                      message)))])]))]))
+
+;; A written-type error sits at the failing type's name as the parser recorded
+;; it for the declaration, else at the declaration itself (#8739).
+(define (tc-source-decl-policy-diag
+  [ctx : TcContext]
+  [module-id : i64]
+  [decls : (& decls ast.AstDeclList)]
+  [decl : ast.AstDecl]
+  [decl-path : String]
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (let
+    [name : i64 (tc-job-state-policy-type-name (tc-context-job-state ctx))]
+    (cond
+      [(tc-encoded-error? message) (tc-diag-at-start message)]
+      [(< name 0)
+        (if (tc-source-decl-shape-origin-message? message)
+          (tc-typecheck-diag-with-path
+            (tc-context-expr-bases ctx)
+            decls
+            decl
+            decl-path
+            message)
+          (tc-diag-at-start message))]
+      [else
+        (match (if (tc-source-decl-shape-origin-message? message)
+          (TcMaybeAstSourceSpan.No)
+          (let
+            [decl-ctx : TcContext
+              (tc-context-with-module-id
+                ctx
+                (if (csym.compiler-symbol-root-module-id? module-id)
+                  ""
+                  (tc-env-key-name-text module-id))
+                module-id)]
+            [ordinal : i64
+              (tc-source-policy-type-name-ordinal
+                decl-ctx
+                (ast.clone-ast-decl (& decl))
+                name)]
+            (tc-source-policy-type-name-span
+              decl-ctx
+              decls
+              name
+              ordinal
+              (tc-job-state-field (tc-context-job-state ctx) policy-count i64))))
+          [(Some span)
+            (cdiag.compiler-diagnostic-with-fallback-path
+              (tc-canonical-diagnostic
+                (cdiag.compiler-diagnostic-from-ast-span "" span message))
+              decl-path)]
+          [(No)
+            (tc-typecheck-diag-with-path
+              (tc-context-expr-bases ctx)
+              decls
+              decl
+              decl-path
+              message)])])))
+
+;; Which visit of NAME's type, counting from 0, failed the policy for DECL:
+;; the policy walks a declaration's written types in source order, so the
+;; number picks the type's written occurrence. The recount walks the whole
+;; declaration and leaves its number of visits of the type in the job's
+;; POLICY-COUNT. -1 when the recount stops early or does not fail at NAME.
+;; CTX is the declaration's module context.
+(define (tc-source-policy-type-name-ordinal
+  [ctx : TcContext]
+  [decl : ast.AstDecl]
+  [name : i64])
+  (:cold) : i64
+  (let
+    [state : TcJobState (tc-context-job-state ctx)]
+    (tc-job-state-set-policy-type-name! state -1)
+    (tc-job-state-set-field! state policy-type-ordinal -1)
+    (tc-job-state-set-field! state policy-count 0)
+    (tc-job-state-set-field! state policy-count-name name)
+    (let
+      [complete? : bool
+        (match (tc-source-decl-policy-ok ctx decl)
+          [(Ok) true]
+          [(Err _) false])]
+      (tc-job-state-set-field! state policy-count-name -1)
+      (tc-job-state-set-policy-type-name! state name)
+      (if complete?
+        (tc-job-state-field state policy-type-ordinal i64)
+        -1))))
+
+;; The span of occurrence ORDINAL of NAME's type among the type names the
+;; parser recorded for the head declaration of DECLS, widened over the module
+;; path written right before it. A recorded name is an occurrence when it is
+;; spelled as NAME or resolves to the same struct or enum. The number is
+;; trusted only when the walk visited the type exactly as often as it is
+;; recorded (VISITS): a form the walk skips, such as a ptr-null type or a
+;; macro argument, still records its types. Otherwise there is no span.
+;; CTX is the declaration's module context.
+(define (tc-source-policy-type-name-span
+  [ctx : TcContext]
+  [decls : (& decls ast.AstDeclList)]
+  [name : i64]
+  [ordinal : i64]
+  [visits : i64])
+  (:cold) : TcMaybeAstSourceSpan
+  (match (let
+    [control : i64 (tc-job-state-parser-control (tc-context-job-state ctx))]
+    ;; A job without a parser capability has no origins to read.
+    (if (= control 0)
+      parser.CompilerParseMaybeSemanticOriginRun.None
+      (parser.compiler-parse-semantic-origin-run-key-slot-in-state
+        control
+        (parser.compiler-parse-decl-list-storage-key decls)
+        decls.offset)))
+    [(parser.CompilerParseMaybeSemanticOriginRun.None) (No)]
+    [(parser.CompilerParseMaybeSemanticOriginRun.Some run)
+      (let
+        [written : String
+          (tc-source-type-name-written-text
+            (tc-nominal-name-id-display-for-session
+              (tc-context-structural-session ctx)
+              name))]
+        [nominal : i64 (tc-source-type-nominal ctx (ast.AstType.Var name))]
+        [found : TcMaybeAstSourceSpan (No)]
+        [matches : i64 0]
+        ;; The module path components ending at the previous origin: their
+        ;; text and start, or a start column of -1 when there are none.
+        [path-text : String ""]
+        [path-line : i64 -1]
+        [path-col : i64 -1]
+        [prev-line : i64 -1]
+        [prev-end-col : i64 -1]
+        (for [index
+          (iterator.range
+            0
+            (parser.compiler-parse-semantic-origin-run-len (& run)))]
+          (let
+            [origin : parser.CompilerParseSemanticOrigin
+              (parser.compiler-parse-semantic-origin-run-get
+                (& run)
+                index
+                (parser.compiler-parse-semantic-origin-fallback))]
+            [line : i64 (ast.ast-source-span-start-line origin.span)]
+            [col : i64 (ast.ast-source-span-start-col origin.span)]
+            [text : String (tc-env-key-name-text origin.written-name)]
+            ;; Components of one dotted name abut across the dot.
+            [qualified? : bool
+              (and
+                (>= path-col 0)
+                (= prev-line line)
+                (= (+ prev-end-col 1) col))]
+            [full-text : String
+              (if qualified?
+                (str_cat.str-cat
+                  (string.copy (& path-text))
+                  "."
+                  (string.copy (& text)))
+                (string.copy (& text)))]
+            (match origin.kind
+              [(parser.CompilerParseSemanticOriginKind.ModulePath)
+                (if qualified?
+                  (set! path-text (str_cat.str-cat path-text "." text))
+                  (begin
+                    (set! path-text text)
+                    (set! path-line line)
+                    (set! path-col col)))]
+              [(parser.CompilerParseSemanticOriginKind.TypeName)
+                (when
+                  (or
+                    (string.eq (& written) (& full-text))
+                    (and
+                      (>= nominal 0)
+                      (=
+                        nominal
+                        (tc-source-type-nominal
+                          ctx
+                          (ast.AstType.Var (ci.intern full-text))))))
+                  (when
+                    (= ordinal matches)
+                    (set!
+                      found
+                      (Some
+                        (if qualified?
+                          (ast.ast-source-span
+                            path-line
+                            path-col
+                            (ast.ast-source-span-end-line origin.span)
+                            (ast.ast-source-span-end-col origin.span))
+                          origin.span))))
+                  (+= matches 1))
+                (set! path-col -1)]
+              [_ (set! path-col -1)])
+            (set! prev-line (ast.ast-source-span-end-line origin.span))
+            (set! prev-end-col (ast.ast-source-span-end-col origin.span))))
+        (if (and (>= ordinal 0) (= matches visits))
+          found
+          (No)))]))
+
+;; A type name as written: a loader-qualified `module/` prefix is not part of
+;; the source text.
+(define (tc-source-type-name-written-text [name : String]) : String
+  (let
+    [index : i64 (- (string.string-length (& name)) 1)]
+    (while (and
+      (>= index 0)
+      (not (string.char-eq (string.string-ref (& name) index) '/')))
+      (-= index 1))
+    (if (< index 0)
+      name
+      (string.substring
+        (& name)
+        (+ index 1)
+        (- (string.string-length (& name)) (+ index 1))))))
 
 (define (tc-program-source-types-policy-ok
   [ctx : TcContext]
@@ -141900,7 +142264,8 @@
     [empty : ownership_normalize.OwnershipNormalizeProduct
       (ownership_normalize.OwnershipNormalizeProduct
         (tc-selected-no-i64s)
-        (tc-selected-no-i64s))]
+        (tc-selected-no-i64s)
+        false)]
     [defs : ast.AstFieldDefList
       (match (csym.compiler-symbols-decl-at-index
         (tc-context-symbols ctx)
@@ -141964,7 +142329,10 @@
         (set! (array-ref fields ordinal) index)
         (set! (array-ref names ordinal) field-id)
         (set! ordinal (+ ordinal 1))))
-    (ownership_normalize.OwnershipNormalizeProduct fields names)))
+    (ownership_normalize.OwnershipNormalizeProduct
+      fields
+      names
+      (tc-whole-cleanup-owner-type? ctx (ast.clone-ast-type (& container))))))
 
 ;; An enum's payload fields across all its variants in declaration order:
 ;; matching projects a variant's payload by its offset in this flat shape.
@@ -141982,7 +142350,8 @@
     [empty : ownership_normalize.OwnershipNormalizeProduct
       (ownership_normalize.OwnershipNormalizeProduct
         (tc-selected-no-i64s)
-        (tc-selected-no-i64s))]
+        (tc-selected-no-i64s)
+        false)]
     [variants : ast.AstVariantDefList
       (match (csym.compiler-symbols-decl-at-index
         (tc-context-symbols ctx)
@@ -142030,7 +142399,7 @@
             (tc-selected-i64s-push! (&mut fields) field)
             (set! index (+ index 1))))
         (set! variant (+ variant 1))))
-    (ownership_normalize.OwnershipNormalizeProduct fields names)))
+    (ownership_normalize.OwnershipNormalizeProduct fields names false)))
 
 (define (tc-selected-tuple-product!
   [ctx : TcContext]
@@ -142060,11 +142429,12 @@
           (return
             (ownership_normalize.OwnershipNormalizeProduct
               (tc-selected-no-i64s)
-              (tc-selected-no-i64s))))
+              (tc-selected-no-i64s)
+              false)))
         (tc-selected-i64s-push! (&mut fields) index)
         (tc-selected-i64s-push! (&mut names) (- -1 ordinal))
         (set! ordinal (+ ordinal 1))))
-    (ownership_normalize.OwnershipNormalizeProduct fields names)))
+    (ownership_normalize.OwnershipNormalizeProduct fields names false)))
 
 ;; A fixed array whose literal-index elements a pattern names: one field per
 ;; element, all of the element type.
@@ -142088,7 +142458,7 @@
           ;; An element is named `[ordinal]` (`tc-selected-path-text`).
           (tc-selected-i64s-push! (&mut names) (- -1000000 ordinal))
           (set! ordinal (+ ordinal 1)))))
-    (ownership_normalize.OwnershipNormalizeProduct fields names)))
+    (ownership_normalize.OwnershipNormalizeProduct fields names false)))
 
 ;; The product shape of one projected container class, by its typed index.
 (define (tc-selected-product!
@@ -142167,7 +142537,8 @@
       [_
         (ownership_normalize.OwnershipNormalizeProduct
           (tc-selected-no-i64s)
-          (tc-selected-no-i64s))])))
+          (tc-selected-no-i64s)
+          false)])))
 
 ;; Records the nominal types `ty` names, to the normalizer's depth bound: a
 ;; deeper type leaves the table incomplete, and its body fails closed.
@@ -142996,7 +143367,8 @@
                   (&mut table.products)
                   (ownership_normalize.OwnershipNormalizeProduct
                     (tc-selected-no-i64s)
-                    (tc-selected-no-i64s))))
+                    (tc-selected-no-i64s)
+                    false)))
               (when
                 (= (array-length (array-ref table.products key).fields) 0)
                 (let
@@ -143027,7 +143399,8 @@
                       (&mut table.products)
                       (ownership_normalize.OwnershipNormalizeProduct
                         (tc-selected-no-i64s)
-                        (tc-selected-no-i64s))))
+                        (tc-selected-no-i64s)
+                        false)))
                   (when
                     (=
                       (array-length

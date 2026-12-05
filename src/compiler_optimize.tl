@@ -18223,6 +18223,950 @@
           (& (opt-cfg-natural-loops-with-context blocks context)))
         0)]))
 
+;; --- loop-scoped promotion of a non-escaping local array (loop_promote) ------
+;;
+;; aggregate_split removes a local aggregate only when EVERY access in the
+;; function sits at a literal offset. An array a hot loop works on at literal
+;; lanes (an unrolled ARX state, a small fixed window) is often also read at a
+;; computed index somewhere else -- the loop that copies it out afterwards --
+;; and that one access keeps the whole array in memory, so each lane the loop
+;; touches is a load and a store per iteration. This pass promotes the array for
+;; the hot loop alone:
+;;
+;;   preheader   v_k = load lane k                   (one per promoted lane)
+;;   loop        load lane k -> mov v_k ; store lane k, x -> v_k = mov x
+;;   exit edge   store lane k, v_k                    (a new block per edge)
+;;
+;; and the `ssa` pass below builds the header phis for the v_k. Memory outside
+;; the loop is untouched, so the computed-index reader after the loop sees the
+;; lanes the exit blocks wrote back.
+;;
+;; ADMISSION. The array is an inline-storage `addr_of` in the entry block over
+;; the `Alloc` run that reserves it, every slot of which is otherwise unused.
+;; Its pointer closure under `gep` and `mov` is single-def, and every use of
+;; every member is a gep base, a load or store ADDRESS, a `copy_bytes` operand
+;; or a `mov` source -- counted against the function-wide use count, so any
+;; other use (a call argument, a stored pointer, a phi, a compare) refuses the
+;; array. No pointer can therefore reach the array except through the closure.
+;;
+;; The loop is innermost, has a preheader that ends in `jump <header>`, makes
+;; no call, and leaves only through jump / branch edges. Inside it, every access
+;; through the closure is a whole-lane integer load or store at a literal byte
+;; offset, lanes at one offset agree on type, lanes do not overlap, and a
+;; `copy_bytes` of the array refuses the loop. At most
+;; opt-loop-promote-lane-limit lanes are promoted, and only when the loop makes
+;; at least two accesses per promoted lane, so the preheader load and the exit
+;; store are paid back on the first iteration.
+;;
+;; The preheader load reads the array's own frame storage, which exists on every
+;; path, so it is safe even for a zero-trip loop; an exit store writes back
+;; either that value or the value the loop stored.
+(define (opt-loop-promote-lane-limit) : i64
+  16)
+
+(define (opt-loop-promote-candidate-limit) : i64
+  8)
+
+(define (opt-loop-promote-max-promotions) : i64
+  8)
+
+(define (opt-loop-promote-max-exits) : i64
+  8)
+
+;; Lane type: (size << 4) | kind, 0 for every type the pass leaves in memory.
+(define (opt-loop-promote-type-code [ty : (& ty ast.AstType)]) : i64
+  (match ty
+    [(I8) 17]
+    [(U8) 18]
+    [(I16) 33]
+    [(U16) 34]
+    [(I32) 65]
+    [(U32) 66]
+    [(I64) 129]
+    [(U64) 130]
+    [_ 0]))
+
+(define (opt-loop-promote-type-size [code : i64]) : i64
+  (shr code 4))
+
+(defstruct OptLoopPromoteScan
+  ;; var -> candidate index, or -1
+  (root (__tl_dyn-array i64))
+  ;; var -> byte offset into the candidate, or -1 when not a literal
+  (offset (__tl_dyn-array i64))
+  ;; candidate -> root var / storage bytes / refused
+  (roots (__tl_dyn-array i64))
+  (bytes (__tl_dyn-array i64))
+  (refused (__tl_dyn-array bool))
+  (count i64))
+
+;; One promotion: a loop, the candidate it promotes, and its lanes.
+(defstruct OptLoopPromotePlan
+  (count i64)
+  (header (__tl_dyn-array i64))
+  (preheader (__tl_dyn-array i64))
+  (cand (__tl_dyn-array i64))
+  (lanes (__tl_dyn-array i64))
+  ;; promotion * lane-limit + lane -> byte offset / type code
+  (lane-off (__tl_dyn-array i64))
+  (lane-code (__tl_dyn-array i64))
+  (var-base (__tl_dyn-array i64))
+  ;; block id -> owning promotion (member block) / preheader promotion, or -1
+  (owner (__tl_dyn-array i64))
+  (pre-of (__tl_dyn-array i64))
+  ;; exit edges: from label, to label, new label, promotion
+  (edge-count i64)
+  (edge-from (__tl_dyn-array i64))
+  (edge-to (__tl_dyn-array i64))
+  (edge-new (__tl_dyn-array i64))
+  (edge-promo (__tl_dyn-array i64)))
+
+(define (opt-loop-promote-member?
+  [scan : (& scan OptLoopPromoteScan)]
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (match value
+    [(Var id)
+      (and
+        (>= id 0)
+        (< id (array-length scan.root))
+        (>= (array-ref scan.root id) 0))]
+    [_ false]))
+
+(define (opt-loop-promote-value-var [value : (& value ir.CompilerIrValue)]) : i64
+  (match value
+    [(Var id) id]
+    [_ -1]))
+
+;; Roots: an inline-storage `addr_of` in the entry block whose reserving
+;; `Alloc` run sits right above it and is otherwise unused.
+(define (opt-loop-promote-find-roots!
+  [scan : (&mut scan OptLoopPromoteScan)]
+  [uses : (& uses (__tl_dyn-array i64))]
+  [entry : (& entry ir.CompilerIrInstrSeq)]) : unit
+  (for [at (iterator.range 0 entry.len)]
+    (match (& (array-ref entry.slots at))
+      [(AddrOf dst src words)
+        (when
+          (and
+            (> words 0)
+            (>= at words)
+            (< scan.count (opt-loop-promote-candidate-limit)))
+          (let
+            [ok : bool true]
+            (for [back (iterator.range 1 (+ words 1))]
+              (match (& (array-ref entry.slots (- at back)))
+                [(Alloc slot _)
+                  (when
+                    (or
+                      (not (= slot (- src (- back 1))))
+                      (and
+                        (< slot (array-length uses))
+                        (!=
+                          (array-ref uses slot)
+                          (if (= back 1)
+                            1
+                            0))))
+                    (set! ok false))]
+                [_ (set! ok false)]))
+            (when
+              ok
+              (set! (array-ref scan.roots scan.count) dst)
+              (set! (array-ref scan.bytes scan.count) (* words 8))
+              (set! (array-ref scan.root dst) scan.count)
+              (set! (array-ref scan.offset dst) 0)
+              (+= scan.count 1))))]
+      [_ unit])))
+
+;; A var reached from two different arrays refuses both.
+(define (opt-loop-promote-conflict!
+  [scan : (&mut scan OptLoopPromoteScan)]
+  [src : (& src ir.CompilerIrValue)]
+  [dst : i64]) : unit
+  (when
+    (and
+      (opt-loop-promote-member? scan src)
+      (>= dst 0)
+      (< dst (array-length scan.root))
+      (>= (array-ref scan.root dst) 0))
+    (let
+      [a : i64 (array-ref scan.root (opt-loop-promote-value-var src))]
+      [b : i64 (array-ref scan.root dst)]
+      (when
+        (!= a b)
+        (set! (array-ref scan.refused a) true)
+        (set! (array-ref scan.refused b) true)))))
+
+;; The closure under gep / mov, to a fixpoint (blocks need not be in def order).
+(define (opt-loop-promote-close!
+  [scan : (&mut scan OptLoopPromoteScan)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : unit
+  (let
+    [changed? : bool true]
+    [rounds : i64 0]
+    (while (and changed? (< rounds 8))
+      (set! changed? false)
+      (+= rounds 1)
+      (match blocks
+        [(Array seq)
+          (for [b (iterator.range 0 seq.len)]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (for [at (iterator.range 0 instrs.len)]
+                  (match (& (array-ref instrs.slots at))
+                    [(Gep dst base index ety)
+                      (opt-loop-promote-conflict! scan base dst)
+                      (when
+                        (and
+                          (opt-loop-promote-member? scan base)
+                          (< (array-ref scan.root dst) 0))
+                        (let
+                          [from : i64 (opt-loop-promote-value-var base)]
+                          [base-off : i64 (array-ref scan.offset from)]
+                          [size : i64
+                            (opt-loop-promote-type-size
+                              (opt-loop-promote-type-code ety))]
+                          (set!
+                            (array-ref scan.root dst)
+                            (array-ref scan.root from))
+                          (set!
+                            (array-ref scan.offset dst)
+                            (match index
+                              [(I64 k)
+                                (if (and (>= base-off 0) (> size 0) (>= k 0))
+                                  (+ base-off (* k size))
+                                  -1)]
+                              [_ -1]))
+                          (set! changed? true)))]
+                    [(Mov dst src _)
+                      (opt-loop-promote-conflict! scan src dst)
+                      (when
+                        (and
+                          (opt-loop-promote-member? scan src)
+                          (< (array-ref scan.root dst) 0))
+                        (let
+                          [from : i64 (opt-loop-promote-value-var src)]
+                          (set!
+                            (array-ref scan.root dst)
+                            (array-ref scan.root from))
+                          (set!
+                            (array-ref scan.offset dst)
+                            (array-ref scan.offset from))
+                          (set! changed? true)))]
+                    [_ unit]))]))]))
+    (when
+      changed?
+      (for [c (iterator.range 0 scan.count)]
+        (set! (array-ref scan.refused c) true)))))
+
+(define (opt-loop-promote-count-use!
+  [scan : (& scan OptLoopPromoteScan)]
+  [recognized : (&mut recognized (__tl_dyn-array i64))]
+  [value : (& value ir.CompilerIrValue)]) : unit
+  (when
+    (opt-loop-promote-member? scan value)
+    (+= (array-ref recognized (opt-loop-promote-value-var value)) 1)))
+
+;; ESCAPE: refuse a candidate one of whose members has a use outside the
+;; rewritten forms, or more than one definition (a parameter counts as one).
+(define (opt-loop-promote-check-escape!
+  [scan : (&mut scan OptLoopPromoteScan)]
+  [uses : (& uses (__tl_dyn-array i64))]
+  [params : (& params ir.CompilerIrParamSeq)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [frame : i64]) : unit
+  (let
+    [recognized : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    (for [index (iterator.range 0 params.len)]
+      (match (ir.compiler-ir-param-seq-borrow params index)
+        [(Param _ _ var)
+          (when (and (>= var 0) (< var frame)) (+= (array-ref defs var) 1))]))
+    (match blocks
+      [(Array seq)
+        (for [b (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(Block _ instrs)
+              (for [at (iterator.range 0 instrs.len)]
+                (let
+                  [instr (& (array-ref instrs.slots at))]
+                  (match (opt-instr-def-var instr)
+                    [(option_i64.Some def)
+                      (when
+                        (and (>= def 0) (< def frame))
+                        (+= (array-ref defs def) 1))]
+                    [_ unit])
+                  (match instr
+                    [(Gep _ base _ _)
+                      (opt-loop-promote-count-use! scan (&mut recognized) base)]
+                    [(Load _ address _)
+                      (opt-loop-promote-count-use!
+                        scan
+                        (&mut recognized)
+                        address)]
+                    [(StorePtr address _ _)
+                      (opt-loop-promote-count-use!
+                        scan
+                        (&mut recognized)
+                        address)]
+                    [(CopyBytes dst src _)
+                      (opt-loop-promote-count-use! scan (&mut recognized) dst)
+                      (opt-loop-promote-count-use! scan (&mut recognized) src)]
+                    [(Mov _ src _)
+                      (opt-loop-promote-count-use! scan (&mut recognized) src)]
+                    [_ unit])))]))])
+    (for [var
+      (iterator.range
+        0
+        (if (< frame (array-length uses))
+          frame
+          (array-length uses)))]
+      (let
+        [c : i64 (array-ref scan.root var)]
+        (when
+          (and
+            (>= c 0)
+            (or
+              (!= (array-ref defs var) 1)
+              (!= (array-ref uses var) (array-ref recognized var))))
+          (set! (array-ref scan.refused c) true))))))
+
+(define (opt-loop-promote-call? [instr : (& instr ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
+         (Syscall _ _) (TailCall _ _ _) (TailCallIndirect _ _ _)
+         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+      true]
+    [_ false]))
+
+;; The successor labels of a jump / branch terminator, or -1.
+(define (opt-loop-promote-target
+  [instr : (& instr ir.CompilerIrInstr)]
+  [which : i64]) : i64
+  (match instr
+    [(Jump target)
+      (if (= which 0)
+        target
+        -1)]
+    [(or (Branch _ yes no) (TotalEnumBranch _ yes no))
+      (if (= which 0)
+        yes
+        no)]
+    [_ -1]))
+
+(define (opt-loop-promote-block-id [ctx : (& ctx OptCfgContext)] [label : i64]) : i64
+  (match (opt-cfg-index-id (& ctx.index) label)
+    [(option_i64.Some id) id]
+    [_ -1]))
+
+;; Lanes candidate `c` needs in the loop whose member blocks are `members`, into
+;; promotion slot `p` of `plan`; false when the loop refuses `c`.
+(define (opt-loop-promote-lanes!
+  [plan : (&mut plan OptLoopPromotePlan)]
+  [scan : (& scan OptLoopPromoteScan)]
+  [seq : (& seq ir.CompilerIrBlockSeq)]
+  [members : (& members (__tl_dyn-array bool))]
+  [c : i64]
+  [p : i64]) : bool
+  (let
+    [limit : i64 (opt-loop-promote-lane-limit)]
+    [base : i64 (* p limit)]
+    [lanes : i64 0]
+    [accesses : i64 0]
+    [ok : bool true]
+    (for [b (iterator.range 0 seq.len)]
+      (when
+        (and ok (opt-loop-body-member-array-contains-id? members b))
+        (match (ir.compiler-ir-block-seq-borrow seq b)
+          [(Block _ instrs)
+            (for [at (iterator.range 0 instrs.len)]
+              (let
+                [address : i64 -1]
+                [code : i64 0]
+                (match (& (array-ref instrs.slots at))
+                  [(Load _ addr ty)
+                    (set! address (opt-loop-promote-value-var addr))
+                    (set! code (opt-loop-promote-type-code ty))]
+                  [(StorePtr addr _ ty)
+                    (set! address (opt-loop-promote-value-var addr))
+                    (set! code (opt-loop-promote-type-code ty))]
+                  [(CopyBytes dst src _)
+                    (when
+                      (or
+                        (and
+                          (opt-loop-promote-member? scan dst)
+                          (=
+                            (array-ref
+                              scan.root
+                              (opt-loop-promote-value-var dst))
+                            c))
+                        (and
+                          (opt-loop-promote-member? scan src)
+                          (=
+                            (array-ref
+                              scan.root
+                              (opt-loop-promote-value-var src))
+                            c)))
+                      (set! ok false))]
+                  [_ unit])
+                (when
+                  (and
+                    ok
+                    (>= address 0)
+                    (< address (array-length scan.root))
+                    (= (array-ref scan.root address) c))
+                  (let
+                    [off : i64 (array-ref scan.offset address)]
+                    [size : i64 (opt-loop-promote-type-size code)]
+                    [found : i64 -1]
+                    (if (or
+                      (< off 0)
+                      (= code 0)
+                      (> (+ off size) (array-ref scan.bytes c)))
+                      (set! ok false)
+                      (begin
+                        (+= accesses 1)
+                        (for [k (iterator.range 0 lanes)]
+                          (let
+                            [o : i64 (array-ref plan.lane-off (+ base k))]
+                            [oc : i64 (array-ref plan.lane-code (+ base k))]
+                            (cond
+                              [(= o off)
+                                (if (= oc code)
+                                  (set! found k)
+                                  (set! ok false))]
+                              [(and
+                                  (< o (+ off size))
+                                  (< off (+ o (opt-loop-promote-type-size oc))))
+                                (set! ok false)]
+                              [else unit])))
+                        (when
+                          (and ok (< found 0))
+                          (if (< lanes limit)
+                            (begin
+                              (set!
+                                (array-ref plan.lane-off (+ base lanes))
+                                off)
+                              (set!
+                                (array-ref plan.lane-code (+ base lanes))
+                                code)
+                              (+= lanes 1))
+                            (set! ok false)))))))))])))
+    (set! (array-ref plan.lanes p) lanes)
+    (and ok (> lanes 0) (>= accesses (* 2 lanes)))))
+
+;; Pick the promotions: per innermost call-free loop, the first admissible
+;; candidate. Exit edges are recorded with their fresh labels here.
+(define (opt-loop-promote-plan!
+  [plan : (&mut plan OptLoopPromotePlan)]
+  [scan : (& scan OptLoopPromoteScan)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [ctx : (& ctx OptCfgContext)]
+  [cursor : (&mut cursor (__tl_dyn-array i64))]) : unit
+  (match blocks
+    [(Array seq)
+      (let
+        [loops : opt_natural_loop_vec.Vec
+          (opt-cfg-natural-loops-with-context blocks ctx)]
+        [loop-count : i64 (opt_natural_loop_vec.len (& loops))]
+        [headers : (__tl_dyn-array i64) (__tl_make-array i64 loop-count)]
+        [li : i64 0]
+        (for [loop (opt_natural_loop_vec.view (& loops))]
+          (set! (array-ref headers li) (opt-natural-loop-header loop))
+          (+= li 1))
+        (set! li 0)
+        (for [loop (opt_natural_loop_vec.view (& loops))]
+          (let
+            [header : i64 (opt-natural-loop-header loop)]
+            [members : (__tl_dyn-array bool)
+              (opt-loop-body-members (opt-natural-loop-body-info loop))]
+            [p : i64 plan.count]
+            [ok : bool (< p (opt-loop-promote-max-promotions))]
+            [pre-id : i64 -1]
+            [first-edge : i64 plan.edge-count]
+            ;; innermost: no other loop's header is a member
+            (for [lj (iterator.range 0 loop-count)]
+              (let
+                [other : i64 (array-ref headers lj)]
+                [id : i64 (opt-loop-promote-block-id ctx other)]
+                (when
+                  (and
+                    ok
+                    (!= lj li)
+                    (!= other header)
+                    (>= id 0)
+                    (opt-loop-body-member-array-contains-id? (& members) id))
+                  (set! ok false))))
+            ;; a jump-only preheader outside every other promotion
+            (when
+              ok
+              (match (opt-natural-loop-preheader loop)
+                [(Some label)
+                  (set! pre-id (opt-loop-promote-block-id ctx label))
+                  (if (or
+                    (< pre-id 0)
+                    (>= (array-ref plan.owner pre-id) 0)
+                    (>= (array-ref plan.pre-of pre-id) 0))
+                    (set! ok false)
+                    (match (ir.compiler-ir-block-seq-borrow seq pre-id)
+                      [(Block _ instrs)
+                        (unless
+                          (and
+                            (> instrs.len 0)
+                            (match (& (array-ref instrs.slots (- instrs.len 1)))
+                              [(Jump target) (= target header)]
+                              [_ false]))
+                          (set! ok false))]))]
+                [(No) (set! ok false)]))
+            ;; no calls, only jump / branch exits, no member owned already
+            (for [b (iterator.range 0 seq.len)]
+              (when
+                (and ok (opt-loop-body-member-array-contains-id? (& members) b))
+                (when (>= (array-ref plan.owner b) 0) (set! ok false))
+                (match (ir.compiler-ir-block-seq-borrow seq b)
+                  [(Block label instrs)
+                    (for [at (iterator.range 0 instrs.len)]
+                      (when
+                        (opt-loop-promote-call? (& (array-ref instrs.slots at)))
+                        (set! ok false)))
+                    (if (= instrs.len 0)
+                      (set! ok false)
+                      (let
+                        [term (& (array-ref instrs.slots (- instrs.len 1)))]
+                        (when
+                          (match term
+                            [(or (Jump _) (Branch _ _ _)
+                                 (TotalEnumBranch _ _ _))
+                              false]
+                            [_ true])
+                          (set! ok false))
+                        (for [which (iterator.range 0 2)]
+                          (let
+                            [target : i64 (opt-loop-promote-target term which)]
+                            [id : i64
+                              (if (>= target 0)
+                                (opt-loop-promote-block-id ctx target)
+                                -1)]
+                            (when
+                              (and
+                                ok
+                                (>= target 0)
+                                (not
+                                  (and
+                                    (= which 1)
+                                    (= target (opt-loop-promote-target term 0))))
+                                (or
+                                  (< id 0)
+                                  (not
+                                    (opt-loop-body-member-array-contains-id?
+                                      (& members)
+                                      id))))
+                              (if (or
+                                (< id 0)
+                                (>=
+                                  (- plan.edge-count first-edge)
+                                  (opt-loop-promote-max-exits)))
+                                (set! ok false)
+                                (let
+                                  [fresh : i64
+                                    (ir.compiler-ir-label
+                                      (&
+                                        (str_cat.str-cat
+                                          (ir.compiler-ir-label-text label)
+                                          "__promote_exit"
+                                          (string.int->string which))))]
+                                  (if (opt-cfg-block-exists? blocks fresh)
+                                    (set! ok false)
+                                    (begin
+                                      (set!
+                                        (array-ref
+                                          plan.edge-from
+                                          plan.edge-count)
+                                        label)
+                                      (set!
+                                        (array-ref plan.edge-to plan.edge-count)
+                                        target)
+                                      (set!
+                                        (array-ref
+                                          plan.edge-new
+                                          plan.edge-count)
+                                        fresh)
+                                      (set!
+                                        (array-ref
+                                          plan.edge-promo
+                                          plan.edge-count)
+                                        p)
+                                      (+= plan.edge-count 1))))))))))])))
+            ;; the first admissible candidate
+            (let
+              [chosen : i64 -1]
+              (for [c (iterator.range 0 scan.count)]
+                (when
+                  (and ok (< chosen 0) (not (array-ref scan.refused c)))
+                  (when
+                    (opt-loop-promote-lanes! plan scan seq (& members) c p)
+                    (set! chosen c))))
+              (if (and ok (>= chosen 0))
+                (begin
+                  (set! (array-ref plan.header p) header)
+                  (set! (array-ref plan.preheader p) pre-id)
+                  (set! (array-ref plan.cand p) chosen)
+                  (set! (array-ref plan.var-base p) (array-ref cursor 0))
+                  (+= (array-ref cursor 0) (array-ref plan.lanes p))
+                  (set! (array-ref plan.pre-of pre-id) p)
+                  (for [b (iterator.range 0 seq.len)]
+                    (when
+                      (opt-loop-body-member-array-contains-id? (& members) b)
+                      (set! (array-ref plan.owner b) p)))
+                  (+= plan.count 1))
+                (set! plan.edge-count first-edge))))
+          (+= li 1))
+        unit)]))
+
+(define (opt-loop-promote-lane-var
+  [plan : (& plan OptLoopPromotePlan)]
+  [p : i64]
+  [off : i64]) : i64
+  (let
+    [base : i64 (* p (opt-loop-promote-lane-limit))]
+    [var : i64 -1]
+    (for [k (iterator.range 0 (array-ref plan.lanes p))]
+      (when
+        (= (array-ref plan.lane-off (+ base k)) off)
+        (set! var (+ (array-ref plan.var-base p) k))))
+    var))
+
+(define (opt-loop-promote-lane-type [code : i64]) : ast.AstType
+  (cond
+    [(= code 17) (I8)]
+    [(= code 18) (U8)]
+    [(= code 33) (I16)]
+    [(= code 34) (U16)]
+    [(= code 65) (I32)]
+    [(= code 66) (U32)]
+    [(= code 129) (I64)]
+    [else (U64)]))
+
+;; `gep root, off : u8` then the lane load or store, for every lane of `p`.
+(define (opt-loop-promote-emit-lanes!
+  [builder : (&mut builder ir.CompilerIrInstrBuilder)]
+  [plan : (& plan OptLoopPromotePlan)]
+  [scan : (& scan OptLoopPromoteScan)]
+  [cursor : (&mut cursor (__tl_dyn-array i64))]
+  [p : i64]
+  [load? : bool]) : unit
+  (let
+    [base : i64 (* p (opt-loop-promote-lane-limit))]
+    [root : i64 (array-ref scan.roots (array-ref plan.cand p))]
+    (for [k (iterator.range 0 (array-ref plan.lanes p))]
+      (let
+        [address : i64 (array-ref cursor 0)]
+        [var : i64 (+ (array-ref plan.var-base p) k)]
+        [code : i64 (array-ref plan.lane-code (+ base k))]
+        (+= (array-ref cursor 0) 1)
+        (ir.compiler-ir-instr-builder-push!
+          builder
+          (Gep
+            address
+            (Var root)
+            (I64 (array-ref plan.lane-off (+ base k)))
+            (U8)))
+        (ir.compiler-ir-instr-builder-push!
+          builder
+          (if load?
+            (Load var (Var address) (opt-loop-promote-lane-type code))
+            (StorePtr (Var address) (Var var) (opt-loop-promote-lane-type code))))))))
+
+(define (opt-loop-promote-edge-target
+  [plan : (& plan OptLoopPromotePlan)]
+  [from : i64]
+  [to : i64]) : i64
+  (let
+    [out : i64 to]
+    (for [e (iterator.range 0 plan.edge-count)]
+      (when
+        (and
+          (= (array-ref plan.edge-from e) from)
+          (= (array-ref plan.edge-to e) to))
+        (set! out (array-ref plan.edge-new e))))
+    out))
+
+;; One rewritten instruction of block `label` (id `b`).
+(define (opt-loop-promote-rewrite-instr!
+  [builder : (&mut builder ir.CompilerIrInstrBuilder)]
+  [plan : (& plan OptLoopPromotePlan)]
+  [scan : (& scan OptLoopPromoteScan)]
+  [label : i64]
+  [b : i64]
+  [instr : (& instr ir.CompilerIrInstr)]) : unit
+  (let
+    [p : i64 (array-ref plan.owner b)]
+    [cand : i64
+      (if (>= p 0)
+        (array-ref plan.cand p)
+        -1)]
+    (match instr
+      [(Load dst address ty)
+        (let
+          [a : i64 (opt-loop-promote-value-var address)]
+          (if (and (>= cand 0) (>= a 0) (= (array-ref scan.root a) cand))
+            (ir.compiler-ir-instr-builder-push!
+              builder
+              (Mov
+                dst
+                (Var
+                  (opt-loop-promote-lane-var plan p (array-ref scan.offset a)))
+                (ast.clone-ast-type ty)))
+            (ir.compiler-ir-instr-builder-push!
+              builder
+              (ir.clone-compiler-ir-instr instr))))]
+      [(StorePtr address value ty)
+        (let
+          [a : i64 (opt-loop-promote-value-var address)]
+          (if (and (>= cand 0) (>= a 0) (= (array-ref scan.root a) cand))
+            (ir.compiler-ir-instr-builder-push!
+              builder
+              (Mov
+                (opt-loop-promote-lane-var plan p (array-ref scan.offset a))
+                (ir.compiler-ir-clone-value value)
+                (ast.clone-ast-type ty)))
+            (ir.compiler-ir-instr-builder-push!
+              builder
+              (ir.clone-compiler-ir-instr instr))))]
+      [(Jump target)
+        (ir.compiler-ir-instr-builder-push!
+          builder
+          (Jump (opt-loop-promote-edge-target plan label target)))]
+      [(Branch cond yes no)
+        (ir.compiler-ir-instr-builder-push!
+          builder
+          (Branch
+            (ir.compiler-ir-clone-value cond)
+            (opt-loop-promote-edge-target plan label yes)
+            (opt-loop-promote-edge-target plan label no)))]
+      [(TotalEnumBranch cond yes no)
+        (ir.compiler-ir-instr-builder-push!
+          builder
+          (TotalEnumBranch
+            (ir.compiler-ir-clone-value cond)
+            (opt-loop-promote-edge-target plan label yes)
+            (opt-loop-promote-edge-target plan label no)))]
+      [(Phi dst inputs ty)
+        (let
+          [first : i64 -1]
+          (for [e (iterator.range 0 plan.edge-count)]
+            (when
+              (and (< first 0) (= (array-ref plan.edge-to e) label))
+              (set! first e)))
+          (if (< first 0)
+            (ir.compiler-ir-instr-builder-push!
+              builder
+              (ir.clone-compiler-ir-instr instr))
+            (let
+              [next : ir.CompilerIrPhiInputSeq
+                (ir.compiler-ir-phi-input-seq-relabel
+                  inputs
+                  (array-ref plan.edge-from first)
+                  (array-ref plan.edge-new first))]
+              (for [e (iterator.range (+ first 1) plan.edge-count)]
+                (when
+                  (= (array-ref plan.edge-to e) label)
+                  (set!
+                    next
+                    (ir.compiler-ir-phi-input-seq-relabel
+                      (& next)
+                      (array-ref plan.edge-from e)
+                      (array-ref plan.edge-new e)))))
+              (ir.compiler-ir-instr-builder-push!
+                builder
+                (Phi dst next (ast.clone-ast-type ty))))))]
+      [_
+        (ir.compiler-ir-instr-builder-push!
+          builder
+          (ir.clone-compiler-ir-instr instr))])))
+
+(define (opt-loop-promote-rewrite
+  [plan : (& plan OptLoopPromotePlan)]
+  [scan : (& scan OptLoopPromoteScan)]
+  [cursor : (&mut cursor (__tl_dyn-array i64))]
+  [seq : (& seq ir.CompilerIrBlockSeq)]) : ir.CompilerIrBlockList
+  (let
+    [out : ir.CompilerIrBlockBuilder (ir.compiler-ir-block-builder-new)]
+    (for [b (iterator.range 0 seq.len)]
+      (match (ir.compiler-ir-block-seq-borrow seq b)
+        [(Block label instrs)
+          (let
+            [builder : ir.CompilerIrInstrBuilder
+              (ir.compiler-ir-instr-builder-new)]
+            [pre : i64 (array-ref plan.pre-of b)]
+            (for [at (iterator.range 0 instrs.len)]
+              (when
+                (and (>= pre 0) (= at (- instrs.len 1)))
+                (opt-loop-promote-emit-lanes!
+                  (&mut builder)
+                  plan
+                  scan
+                  cursor
+                  pre
+                  true))
+              (opt-loop-promote-rewrite-instr!
+                (&mut builder)
+                plan
+                scan
+                label
+                b
+                (& (array-ref instrs.slots at))))
+            (ir.compiler-ir-block-builder-push!
+              (&mut out)
+              (ir.CompilerIrBlock.Block
+                label
+                (ir.compiler-ir-instr-builder-to-seq builder)))
+            ;; the exit blocks of the edges leaving this block
+            (for [e (iterator.range 0 plan.edge-count)]
+              (when
+                (= (array-ref plan.edge-from e) label)
+                (let
+                  [exit : ir.CompilerIrInstrBuilder
+                    (ir.compiler-ir-instr-builder-new)]
+                  (opt-loop-promote-emit-lanes!
+                    (&mut exit)
+                    plan
+                    scan
+                    cursor
+                    (array-ref plan.edge-promo e)
+                    false)
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut exit)
+                    (Jump (array-ref plan.edge-to e)))
+                  (ir.compiler-ir-block-builder-push!
+                    (&mut out)
+                    (ir.CompilerIrBlock.Block
+                      (array-ref plan.edge-new e)
+                      (ir.compiler-ir-instr-builder-to-seq exit)))))))]))
+    (ir.compiler-ir-block-builder-to-list out)))
+
+;; Any inline-storage `addr_of` at all: the cheap gate before the use walk.
+(define (opt-loop-promote-any-root?
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (match blocks
+    [(Array seq)
+      (if (< seq.len 2)
+        false
+        (match (ir.compiler-ir-block-seq-borrow seq 0)
+          [(Block _ instrs)
+            (let
+              [found : bool false]
+              (for [at (iterator.range 0 instrs.len)]
+                (match (& (array-ref instrs.slots at))
+                  [(AddrOf _ _ words) (when (> words 0) (set! found true))]
+                  [_ unit]))
+              found)]))]))
+
+;; The pass. Returns `func` itself when nothing is promoted.
+(define (opt-loop-promote-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (match func
+    [(Function name params ret-ty frame blocks function-abi cold?)
+      (if (or (< frame 1) (not (opt-loop-promote-any-root? (& blocks))))
+        (Function name params ret-ty frame blocks function-abi cold?)
+        (let
+          [uses : (__tl_dyn-array i64)
+            (opt-collect-blocks-uses-array frame (& blocks))]
+          [limit : i64 (opt-loop-promote-candidate-limit)]
+          [scan : OptLoopPromoteScan
+            (OptLoopPromoteScan
+              (__tl_make-array i64 frame)
+              (__tl_make-array i64 frame)
+              (__tl_make-array i64 limit)
+              (__tl_make-array i64 limit)
+              (__tl_make-array bool limit)
+              0)]
+          (for [var (iterator.range 0 frame)]
+            (set! (array-ref scan.root var) -1)
+            (set! (array-ref scan.offset var) -1))
+          (match (& blocks)
+            [(Array seq)
+              (match (ir.compiler-ir-block-seq-borrow seq 0)
+                [(Block _ entry)
+                  (opt-loop-promote-find-roots! (&mut scan) (& uses) (& entry))])])
+          (if (= scan.count 0)
+            (Function name params ret-ty frame blocks function-abi cold?)
+            (begin
+              (opt-loop-promote-close! (&mut scan) (& blocks))
+              (opt-loop-promote-check-escape!
+                (&mut scan)
+                (& uses)
+                (& params)
+                (& blocks)
+                frame)
+              (let
+                [live : bool false]
+                (for [c (iterator.range 0 scan.count)]
+                  (unless (array-ref scan.refused c) (set! live true)))
+                (if (not live)
+                  (Function name params ret-ty frame blocks function-abi cold?)
+                  (match (& blocks)
+                    [(Array seq)
+                      (let
+                        [nblocks : i64 seq.len]
+                        [promos : i64 (opt-loop-promote-max-promotions)]
+                        [edges : i64 (* promos (opt-loop-promote-max-exits))]
+                        [lane-slots : i64
+                          (* promos (opt-loop-promote-lane-limit))]
+                        [plan : OptLoopPromotePlan
+                          (OptLoopPromotePlan
+                            0
+                            (__tl_make-array i64 promos)
+                            (__tl_make-array i64 promos)
+                            (__tl_make-array i64 promos)
+                            (__tl_make-array i64 promos)
+                            (__tl_make-array i64 lane-slots)
+                            (__tl_make-array i64 lane-slots)
+                            (__tl_make-array i64 promos)
+                            (__tl_make-array i64 nblocks)
+                            (__tl_make-array i64 nblocks)
+                            0
+                            (__tl_make-array i64 edges)
+                            (__tl_make-array i64 edges)
+                            (__tl_make-array i64 edges)
+                            (__tl_make-array i64 edges))]
+                        [cursor : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+                        [ctx : OptCfgContext
+                          (opt-cfg-context-build-borrowed (& blocks))]
+                        (set! (array-ref cursor 0) frame)
+                        (for [b (iterator.range 0 nblocks)]
+                          (set! (array-ref plan.owner b) -1)
+                          (set! (array-ref plan.pre-of b) -1))
+                        (opt-loop-promote-plan!
+                          (&mut plan)
+                          (& scan)
+                          (& blocks)
+                          (& ctx)
+                          (&mut cursor))
+                        (if (= plan.count 0)
+                          (Function
+                            name
+                            params
+                            ret-ty
+                            frame
+                            blocks
+                            function-abi
+                            cold?)
+                          (let
+                            [next : ir.CompilerIrBlockList
+                              (opt-loop-promote-rewrite
+                                (& plan)
+                                (& scan)
+                                (&mut cursor)
+                                (& seq))]
+                            (Function
+                              name
+                              params
+                              ret-ty
+                              (array-ref cursor 0)
+                              next
+                              function-abi
+                              cold?))))])))))))]))
+
 ;; --- safe loop preheader synthesis ------------------------------------------
 ;;
 ;; LICM and induction only operate on loops with a dedicated outside predecessor
@@ -21617,6 +22561,8 @@
       [(string.eq pass "slot_fwd") (Effect)]
       [(string.eq pass "group_addrof") (Effect)]
       [(string.eq pass "aggregate_split") (Effect)]
+      [(string.eq pass "loop_promote")
+        (NotObservable "moves array lanes to vars, never an addr_of")]
       [(string.eq pass "counter_sink") (Shared)]
       [(string.eq pass "rotation") (Shared)]
       [(string.eq pass "group_split")
@@ -96205,6 +97151,17 @@
           s
           (opt-pass-with-immutable-cfg-func
             (opt-aggregate-split-function type-segment-bases (opt-pass-func s))
+            s)))]
+    ;; A local array a call-free innermost loop reads and writes at literal
+    ;; lanes lives in vars for the loop and goes back to memory on its exits
+    ;; (opt-loop-promote-function); the `ssa` below builds the header phis.
+    [s
+      (opt-stage
+        "loop_promote"
+        (opt-live-only
+          s
+          (opt-pass-with-immutable-cfg-func
+            (opt-loop-promote-function (opt-pass-func s))
             s)))]
     ;; Dominator and natural-loop analyses use the integer CFG index. Their
     ;; admission decisions are loop-local, so an unrelated block elsewhere in

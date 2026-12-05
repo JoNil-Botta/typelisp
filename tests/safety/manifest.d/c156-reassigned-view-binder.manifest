@@ -1,0 +1,14 @@
+# Safety corpus cases: a match binder of a payload viewed through `&mut` and reassigned anywhere in its scope (#9288) still views that memory where no reassignment reaches, before or after one and on any path, so a borrow stored into it there, by `set!`, through a `&mut` of it or its field, or through a call taking one, lands in the viewed reference's region and keeps its owner borrowed (#10693). A store only where a reassignment reaches lands in the binder's own value.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c156_reassigned_view_store_call_reject|check-fail|tests/safety/c156_reassigned_view_store_call_reject.tl|tests/safety/c156_reassigned_view_store_call_reject.tl:43:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+c156_reassigned_view_store_pay_reject|check-fail|tests/safety/c156_reassigned_view_store_pay_reject.tl|tests/safety/c156_reassigned_view_store_pay_reject.tl:43:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+c156_reassigned_view_store_set_reject|check-fail|tests/safety/c156_reassigned_view_store_set_reject.tl|tests/safety/c156_reassigned_view_store_set_reject.tl:40:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+c156_reassigned_view_store_else_reject|check-fail|tests/safety/c156_reassigned_view_store_else_reject.tl|tests/safety/c156_reassigned_view_store_else_reject.tl:41:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+c156_reassigned_view_store_before_reject|check-fail|tests/safety/c156_reassigned_view_store_before_reject.tl|tests/safety/c156_reassigned_view_store_before_reject.tl:40:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+c156_reassigned_view_store_before_uncond_reject|check-fail|tests/safety/c156_reassigned_view_store_before_uncond_reject.tl|tests/safety/c156_reassigned_view_store_before_uncond_reject.tl:40:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+c156_reassigned_view_store_before_loop_reject|check-fail|tests/safety/c156_reassigned_view_store_before_loop_reject.tl|tests/safety/c156_reassigned_view_store_before_loop_reject.tl:41:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+c156_reassigned_view_store_call_before_reject|check-fail|tests/safety/c156_reassigned_view_store_call_before_reject.tl|tests/safety/c156_reassigned_view_store_call_before_reject.tl:43:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+c156_reassigned_view_store_let_mut_before_reject|check-fail|tests/safety/c156_reassigned_view_store_let_mut_before_reject.tl|tests/safety/c156_reassigned_view_store_let_mut_before_reject.tl:42:18|error[E0207]: typecheck: cannot assign to borrowed place `k`
+c156_reassigned_view_store_after_ok|check-ok|tests/safety/c156_reassigned_view_store_after_ok.tl|-|-
+c156_reassigned_view_store_both_branches_ok|check-ok|tests/safety/c156_reassigned_view_store_both_branches_ok.tl|-|-

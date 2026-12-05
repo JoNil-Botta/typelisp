@@ -62,6 +62,19 @@ case $TERMINAL_MODE in
         ' sh "$TERMINAL_MODE" || status=$?
         ;;
 esac
+# The mock replaces the sampler with the status fixture above. Model its
+# completion record as well, leaving launcher-only outcomes unconfirmed.
+case $TERMINAL_MODE in
+    missing | known-7 | timeout | oom) ;;
+    *)
+        for arg do
+            case $arg in
+                TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT=*)
+                    printf 'completed %s\n' "$status" > "${arg#*=}" ;;
+            esac
+        done
+        ;;
+esac
 case $TERMINAL_MODE in
     absent)
         case $terminal in

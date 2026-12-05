@@ -77,9 +77,11 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+limit_mib_input=$limit_mib
+limit_mib=${limit_mib#"${limit_mib%%[!0]*}"}
 case "$limit_mib" in
     "" | *[!0-9]* | 0)
-        echo "bounded-run limit must be a positive MiB count: $limit_mib" >&2
+        echo "bounded-run limit must be a positive decimal MiB count: $limit_mib_input" >&2
         exit 2
         ;;
 esac
@@ -102,13 +104,6 @@ esac
     exit 2
 }
 
-case "$report" in
-    /* | [A-Za-z]:[/\\]*) ;;
-    *) report="$PWD/$report" ;;
-esac
-mkdir -p "$(dirname -- "$report")"
-rm -f "$report"
-
 case "$(uname -s)" in
     Linux*) host=linux ;;
     MINGW* | MSYS* | CYGWIN*) host=windows ;;
@@ -118,7 +113,28 @@ case "$(uname -s)" in
         ;;
 esac
 
-limit_bytes=$((limit_mib * 1024 * 1024))
+bytes_per_mib=1048576
+if [ "$host" = linux ]; then
+    max_limit_mib=$(((9223372036854775807 - 67108864) / bytes_per_mib))
+    limit_bound="signed 64-bit byte limit with 64 MiB sampler headroom"
+else
+    # The PowerShell backend parses -LimitMiB as a signed 32-bit integer.
+    max_limit_mib=2147483647
+    limit_bound="Windows Job Object backend's signed 32-bit MiB limit"
+fi
+if ! [ "$limit_mib" -le "$max_limit_mib" ] 2>/dev/null; then
+    echo "bounded-run limit exceeds the $limit_bound (maximum $max_limit_mib MiB): $limit_mib_input" >&2
+    exit 2
+fi
+limit_bytes=$((limit_mib * bytes_per_mib))
+
+case "$report" in
+    /* | [A-Za-z]:[/\\]*) ;;
+    *) report="$PWD/$report" ;;
+esac
+mkdir -p "$(dirname -- "$report")"
+rm -f "$report"
+
 write_wrapper_failure_report() {
     _failure_backend=$1
     cat > "$report" <<EOF
@@ -126,7 +142,7 @@ schema_version=1
 host=$host
 backend=$_failure_backend
 reason=wrapper-failure
-exit_code=2
+exit_code=${2:-2}
 limit_bytes=$limit_bytes
 peak_memory_bytes=0
 wall_ms=0
@@ -230,6 +246,7 @@ backend=$LINUX_MEMORY_LIMIT_BACKEND
 export LINUX_MEMORY_LIMIT_BACKEND
 metrics_file="$report.memory"
 rm -f "$report.time" "$metrics_file"
+trap 'rm -f -- "$metrics_file"' 0
 
 # Keep the library's result reason in this process: exit 2 alone cannot tell a
 # real workload failure from invalid completion evidence. Metrics still belong
@@ -248,6 +265,10 @@ cd "$working_directory" || {
 status=0
 linux_memory_limit_run_sampled "$limit_bytes" "$@" || status=$?
 reason=$LINUX_MEMORY_LIMIT_REASON
+if [ "$reason" = wrapper-failure ]; then
+    write_wrapper_failure_report "$backend" "$status"
+    exit "$status"
+fi
 
 end_wall_ms=$(linux_wall_now_ms) || {
     echo "bounded-run Linux wall-time measurement disappeared" >&2
@@ -292,6 +313,5 @@ limit_bytes=$limit_bytes
 peak_memory_bytes=$peak_memory_bytes
 wall_ms=$wall_ms
 EOF
-rm -f "$metrics_file"
 echo "[bounded] reason=$reason exit=$status peak_memory_bytes=$peak_memory_bytes cap_bytes=$limit_bytes wall_ms=$wall_ms backend=$backend" >&2
 exit "$status"

@@ -29587,18 +29587,29 @@
                   (match left-lowered
                     [(LowerExpr.Expr left-state left-value left-value-ty)
                       (let
+                        ;; Equality on memory-backed aggregates observes their
+                        ;; storage identity. Retain the address as a word,
+                        ;; since copying the bytes would change that identity.
+                        [snapshot-ty : ast.AstType
+                          (if (and
+                            (lower-binop-group-eq? op)
+                            (lower-inline-aggregate-abi-copy-needed?
+                              scope.ctx
+                              (& left-value-ty)))
+                            (U64)
+                            left-value-ty)]
                         [left-fresh? : bool
                           (lower-fresh-operand-value?
                             scope.ctx
                             (& left-value)
-                            (& left-value-ty)
+                            (& snapshot-ty)
                             first-var)]
                         (match (try
                           (lower-snapshot-argument
                             scope.ctx
                             left-state
                             left-value
-                            left-value-ty
+                            snapshot-ty
                             (and
                               (not left-fresh?)
                               (lower-operand-snapshot-needed?

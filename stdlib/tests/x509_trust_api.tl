@@ -18,6 +18,7 @@
 (include-str ed-hex "stdlib/tests/fixtures/x509/ed.hex.in")
 (include-str pss-hex "stdlib/tests/fixtures/x509/pss.hex.in")
 (include-str windows-root-blob "stdlib/tests/fixtures/x509/windows-root-blob.hex.in")
+(include-str go-daddy-class2-hex "stdlib/tests/fixtures/x509/go-daddy-class2.hex.in")
 (include-str rsa-pem "stdlib/tests/fixtures/x509/rsa.pem.in")
 
 (define (hex-nibble [code : char]) : i64
@@ -606,6 +607,58 @@
     (set! out (byte_buf.append-bytes out (byte_buf.as-bytes (& extra))))
     (record out 32 1 (byte_buf.as-bytes (& der-bytes)))))
 
+;; Go Daddy Class 2 from https://certs.godaddy.com/repository/gd-class2-root.cer.
+;; SHA-1 2796BAE63F1801E277261BA0D77770028F20EEE4. The restricted copy
+;; reconstructs the property ID observed in the hosted Windows Root store.
+(define (go-daddy-element [restricted : bool]) : byte_buf.ByteBuf
+  (let
+    [certificate : byte_buf.ByteBuf (hex-bytes (& go-daddy-class2-hex))]
+    [out : byte_buf.ByteBuf (byte_buf.new)]
+    (when
+      restricted
+      (let
+        [policy : byte_buf.ByteBuf (hex-bytes "3006300406022a03")]
+        (set! out (record out 83 1 (byte_buf.as-bytes (& policy))))))
+    (record out 32 1 (byte_buf.as-bytes (& certificate)))))
+
+;; Make the certificate serial positive to isolate the AKI serial check in
+;; the strict parser. With anchor limits the AKI can refer to serial zero.
+(define (anchor-aki-serial-tests) : unit
+  (let
+    [certificate : byte_buf.ByteBuf (hex-bytes (& go-daddy-class2-hex))]
+    [limits : trust.Limits (trust.default-limits)]
+    (set! certificate (byte_buf.set! certificate 15 (cast 1 : u8)))
+    (match (x509.parse-der
+      (byte_buf.as-bytes (& certificate))
+      (x509.default-limits))
+      [(x509.CertificateErr error)
+        (match (& error.kind)
+          [(der.InvalidValue)
+            (test.assert-i64-eq
+              error.offset
+              737
+              "strict parser rejects zero AKI serial")]
+          [_ (test.assert-true false "strict AKI serial error kind")])]
+      [_ (test.assert-true false "strict AKI serial policy")])
+    (expect-count
+      (trust.load-der
+        (trust.empty)
+        "Go Daddy Class 2"
+        (byte_buf.as-bytes (& certificate))
+        limits)
+      1
+      "anchor with zero AKI serial")
+    (set! certificate (byte_buf.set! certificate 737 (cast 255 : u8)))
+    (expect-error
+      (trust.load-der
+        (trust.empty)
+        "Go Daddy Class 2"
+        (byte_buf.as-bytes (& certificate))
+        limits)
+      "malformed"
+      "explicit:Go Daddy Class 2"
+      "anchor with negative AKI serial")))
+
 ;; serverAuth-only EKU list and a filetime value.
 (define (server-auth-eku) : byte_buf.ByteBuf
   (hex-bytes "300a06082b06010505070301"))
@@ -760,7 +813,8 @@
 ;; 0 union, 1 current-user disabled, 2 AuthRoot disabled, 3 undecodable
 ;; restriction, 4 AuthRoot denied, 5 truncated ROOT blob, 6 missing Blob,
 ;; 7 bad Flags, 8 missing stores, 9 empty Root, 10 malformed disallowed DER,
-;; 11 all roots excluded, 12 additional policy and enterprise Root stores.
+;; 11 all roots excluded, 12 additional policy and enterprise Root stores,
+;; 13 a legacy root with a root program policy on one of its copies.
 (define (store-entries-for [scenario : i64] [path : (& str)]) : String
   (cond
     [(string.eq
@@ -770,15 +824,17 @@
     [(string.eq
         path
         "SOFTWARE\\Microsoft\\SystemCertificates\\ROOT\\Certificates")
-      (if (= scenario 5)
-        "ta"
-        "ba")]
+      (match scenario
+        [5 "ta"]
+        [13 "baG"]
+        [_ "ba"])]
     [(string.eq
         path
         "SOFTWARE\\Microsoft\\SystemCertificates\\AuthRoot\\Certificates")
-      (if (= scenario 3)
-        "xd"
-        "Bd")]
+      (match scenario
+        [3 "xd"]
+        [13 "Bdg"]
+        [_ "Bd"])]
     [(string.eq
         path
         "SOFTWARE\\Microsoft\\SystemCertificates\\Disallowed\\Certificates")
@@ -795,7 +851,8 @@
     [else ""]))
 
 ;; Entry code -> blob: a/b/c/d plain fixtures 0..3, B fixture 1 with an EKU
-;; allow list, x fixture 1 with an undecodable EKU list, t truncated.
+;; allow list, g/G the legacy root without/with a policy, x fixture 1 with an
+;; undecodable EKU list, t truncated.
 (define (entry-blob [code : char]) : byte_buf.ByteBuf
   (match code
     ['a' (element 0 (byte_buf.new))]
@@ -803,6 +860,8 @@
     ['c' (element 2 (byte_buf.new))]
     ['d' (element 3 (byte_buf.new))]
     ['B' (element 1 (eku-record 9))]
+    ['g' (go-daddy-element false)]
+    ['G' (go-daddy-element true)]
     ['z'
       (let
         [junk : byte_buf.ByteBuf (hex-bytes "0500")]
@@ -936,6 +995,7 @@
   (expect-system 2 3 0 "AuthRoot alone disabled")
   (expect-system 12 3 0 "all physical Root stores contribute")
   (expect-system 3 2 1 "undecodable restriction excludes the anchor everywhere")
+  (expect-system 13 3 1 "root program policy excludes both legacy root copies")
   (expect-system-error
     4
     "denied"
@@ -1012,5 +1072,6 @@
   (restriction-tests)
   (linux-tests)
   (parser-tests)
+  (anchor-aki-serial-tests)
   (registry-tests)
   42)

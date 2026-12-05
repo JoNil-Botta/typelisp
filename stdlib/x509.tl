@@ -54,8 +54,8 @@
 (import (vector.vector pem.Block core) as pem_blocks)
 
 ;: Per-certificate DER, serial, extension and name budgets and PEM bundle caps.
-;: `zero-serial` admits a zero certificate serial for trust-anchor inputs only;
-;: several deployed roots carry serial 0, which RFC 5280 asks users to tolerate.
+;: `zero-serial` admits zero certificate and AKI serials for trust-anchor inputs
+;: only. Several deployed roots carry serial 0.
 (defstruct Limits
   (der der.Limits)
   (max-serial-bytes i64)
@@ -923,7 +923,12 @@
           [(= field.tag 2)
             (set!
               serial
-              (serial! input state field limits.max-serial-bytes false))]
+              (serial!
+                input
+                state
+                field
+                limits.max-serial-bytes
+                limits.zero-serial))]
           [else unit])))
     (when
       (or

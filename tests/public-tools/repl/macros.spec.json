@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stdout_exact": "TypeLisp REPL. Type .help for commands.\ntl> 31\ntl> ... ... 34\ntl> bool\ntl> ... tl> 38\ntl> tl> tl> 41\ntl> tl> 43\ntl> Loaded tests/public-tools/repl/load-macros.tl\ntl> 46\ntl> bool\ntl> ",
+  "stderr_exact": ""
+}

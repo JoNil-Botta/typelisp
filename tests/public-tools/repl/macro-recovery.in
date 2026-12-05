@@ -1,0 +1,14 @@
+(import stdlib.comptime)
+(defmacro (repl-type-size [T : type]) : comptime.Expr
+  (comptime.expr-int (size-of T)))
+(define previous : i64 53)
+.type (repl-type-size true)
+(repl-type-size false)
+(define candidate : i64 (repl-type-size true))
+.type candidate
+(define candidate : i64 (repl-type-size (type i64)))
+(+ previous candidate)
+.load tests/public-tools/repl/load-macro-error.tl
+.type from-failed-load
+.type previous
+.exit

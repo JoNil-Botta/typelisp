@@ -1,0 +1,17 @@
+(cond [true 31] [else 32])
+(let [result : i64 0]
+  (when true (set! result 34))
+  result)
+.type (cond [true true] [else false])
+(define (choose [flag : bool]) : i64
+  (cond [flag 37] [else 38]))
+(choose false)
+(import stdlib.comptime)
+(defmacro (session-value [value : comptime.Expr]) : comptime.Expr value)
+(session-value 41)
+(define from-macro : i64 (session-value 43))
+from-macro
+.load tests/public-tools/repl/load-macros.tl
+(loaded-choice false)
+.type (loaded-value true)
+.exit

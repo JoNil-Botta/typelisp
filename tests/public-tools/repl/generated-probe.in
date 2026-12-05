@@ -1,0 +1,14 @@
+.type __tl_repl_probe
+(defmacro (reserve [suffix : Expr]) : Decls
+  (match suffix
+    [(Expr.Var tail)
+      (let [name (expr-var (string-concat "__tl_repl_" tail))]
+        `(define ,name : i64 7))]
+    [_ `(begin)]))
+(reserve probe)
+(reserve probe_)
+.type 42
+.type __tl_repl_probe
+(+ __tl_repl_probe __tl_repl_probe_)
+.type __tl_repl_probe__
+.exit

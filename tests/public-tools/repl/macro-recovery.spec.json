@@ -1,0 +1,16 @@
+{
+  "exit": 0,
+  "stdout_exact": "TypeLisp REPL. Type .help for commands.\ntl> tl> ... tl> tl> tl> tl> tl> tl> tl> 61\ntl> tl> tl> i64\ntl> ",
+  "stderr_contains": [
+    "error[E0506]: type unquote expects a type expression",
+    "--> <repl>:1:17",
+    "(repl-type-size true)",
+    "(repl-type-size false)",
+    "--> <repl>:1:41",
+    "(define candidate : i64 (repl-type-size true))",
+    "error[E0201]: typecheck: unbound name candidate",
+    "--> tests/public-tools/repl/load-macro-error.tl:4:19",
+    "error[E0201]: typecheck: unbound name from-failed-load"
+  ],
+  "stderr_not_contains": ["__tl_tc_", "repl-session", "duplicate"]
+}

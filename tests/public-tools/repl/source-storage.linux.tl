@@ -23,7 +23,7 @@
         (if pending?
           10
           13))]
-      (set! padding (string.append (& padding) (& padding))))
+      (set! padding (str_cat.str-cat-scoped padding padding)))
     (set! input (byte_buf.append-string input "(define kept : i64 42)\n"))
     (when pending? (set! input (byte_buf.append-string input "(\n")))
     (for [n

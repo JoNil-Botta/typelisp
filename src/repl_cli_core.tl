@@ -25,6 +25,7 @@
 ;; intact.
 (import stdlib.arena)
 (cfg compile-profile (import stdlib.profile))
+(import stdlib.clone as clone_gen)
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
@@ -60,8 +61,12 @@
 
 (defenum ReplLineResult
   (:must-use)
-  (Line String String)
+  (Accepted String)
+  (Pending String)
+  (Idle)
   (Exit))
+
+(clone_gen.gen-clone ReplLineResult)
 
 (defenum ResultReplString
   (:must-use)
@@ -952,7 +957,7 @@
           (match (repl-typecheck-session-source (& candidate))
             [(Ok _ _ _ _)
               (repl-stdout-write-line (str_cat.str-cat "Loaded " path))
-              candidate]
+              (str_cat.str-cat-scoped source "\n")]
             [(or (Partial diag _ _ _) (Err diag))
               (repl-report-candidate-diagnostics
                 (deref diag)
@@ -971,7 +976,7 @@
   (let
     [candidate : String (repl-session-candidate session-source (& input))]
     (match (repl-typecheck-session-source (& candidate))
-      [(Ok _ _ _ _) candidate]
+      [(Ok _ _ _ _) (str_cat.str-cat-scoped input "\n")]
       [(or (Partial diag _ _ _) (Err diag))
         (repl-report-candidate-diagnostics
           (deref diag)
@@ -1191,57 +1196,56 @@
     false
     false))
 
-(define (repl-append-pending [pending : String] [line : String])
-  (:cold) : String
-  (if (string.eq pending "")
-    line
-    (str_cat.str-cat pending "\n" line)))
+(define (repl-accepted-result [addition : String])
+  (:cold) : ReplLineResult
+  (if (string.eq addition "")
+    (Idle)
+    (Accepted addition)))
 
 (define (repl-handle-source-line
   [session-source : (& str)]
-  [pending : String]
+  [pending : (& str)]
   [line : String])
   (:cold) : ReplLineResult
   (let
-    [next-pending : String (repl-append-pending pending line)]
-    (if (repl-input-complete? next-pending)
-      (Line (repl-handle-input session-source next-pending) "")
-      (Line "" next-pending))))
+    [input : String (str_cat.str-cat-scoped pending line)]
+    (if (repl-input-complete? input)
+      (repl-accepted-result (repl-handle-input session-source input))
+      (Pending (str_cat.str-cat-scoped line "\n")))))
 
 ;; Handle one non-`.exit` command line. When a multiline input is pending, all
 ;; following lines are treated as source until the form is complete.
 (define (repl-handle-line
   [session-source : (& str)]
-  [pending : String]
+  [pending : (& str)]
   [line : String])
   (:cold) : ReplLineResult
   (if (string.eq pending "")
     (if (string.eq line "")
-      (Line "" "")
+      (Idle)
       (match (repl-type-command line)
         [(Expr expr-source)
           (repl-handle-type-command session-source expr-source)
-          (Line "" "")]
+          (Idle)]
         [(No)
           (match (repl-load-command line)
             [(Path path)
-              (Line (repl-handle-load-command session-source path) "")]
+              (repl-accepted-result
+                (repl-handle-load-command session-source path))]
             [(No)
               (if (string.eq line ".help")
                 (begin
                   (repl-stdout-write (repl-help-text))
-                  (Line "" ""))
+                  (Idle))
                 (if (repl-dot-command? line)
                   (begin
                     (repl-stderr-write
                       (str_cat.str-cat "Unknown REPL command: " line))
                     (repl-stderr-write "\nType .help for commands.\n")
-                    (Line "" ""))
+                    (Idle))
                   (repl-handle-source-line session-source pending line)))])]))
     (repl-handle-source-line session-source pending line)))
 
-;; An empty accepted-source result keeps the session text in its existing
-;; owner. Only a declaration accepted by the compiler changes that text.
 (define (repl-read-line [session-source : (& str)] [pending : (& str)])
   (:cold) : ReplLineResult
   (let
@@ -1266,88 +1270,106 @@
               pending?
               (string.eq line "")
               (not (io.stdin-read-eof? line-read)))
-            (Line "" "")]
-          [else (repl-handle-line session-source (string.copy pending) line)])))))
-
-(defstruct ReplSource
-  (owner i64)
-  (mark i64)
-  (text String))
-
-(define (repl-source-new)
-  (:cold) : ReplSource
-  (let
-    [owner : arena.Arena (arena.make)]
-    [phase : arena.ArenaPhase (arena.phase owner)]
-    (ReplSource (arena.raw-handle owner) (arena.mark-raw-handle phase.mark) "")))
-
-;; The replacement lives in the line scratch. Rewind just this buffer and
-;; copy the new text while that scratch and the other buffer are still live.
-(define (repl-replace-source!
-  [source : (&mut ReplSource)]
-  [text : (& str)]
-  [label : String])
-  (:cold) : unit
-  (let
-    [home : i64 (arena.tl_arena_current)]
-    [start-total : i64 (cfg compile-profile (profile.alloc-total) 0)]
-    [start-peak : i64
-      (cfg compile-profile (profile.compile-wide-peak-current) 0)]
-    (unsafe
-      (arena.tl_arena_set source.owner)
-      (arena.tl_region_reset source.mark))
-    (set! source.text (string.copy text))
-    (unsafe
-      (arena.tl_arena_set home))
-    (cfg
-      compile-profile
-      (let
-        [bytes : i64 (driver.compiler-driver-profile-arena-bytes source.owner)]
-        (io.print-error
-          (driver.compiler-driver-profile-lifetime-line
-            "repl-source-replace"
-            label
-            "session"
-            (- (profile.alloc-total) start-total)
-            bytes
-            (- (profile.compile-wide-peak-current) start-peak))))
-      unit)))
+            (Idle)]
+          [else (repl-handle-line session-source pending line)])))))
 
 (define (repl-read-line-scoped
   [scope : (&mut driver.CompilerDriverPackageRuntimeScope)]
-  [accepted : (&mut ReplSource)]
-  [pending : (&mut ReplSource)])
-  (:cold) : bool
+  [session-source : (& str)]
+  [lines : (& svec.Vec)])
+  (:cold) : ReplLineResult
   (with-scratch
     (let
+      [pending : String (string.concat-all (svec.view lines))]
       [result : ReplLineResult
         (unsafe
-          (repl-read-line (& accepted.text) (& pending.text)))]
+          (repl-read-line session-source (& pending)))]
       (unsafe
         (driver.compiler-driver-package-runtime-release-entry! scope))
-      (match result
-        [(Line next-source next-pending)
-          (unless
-            (string.eq next-source "")
-            (unsafe
-              (repl-replace-source! accepted (& next-source) "repl-accepted")))
-          (unless
-            (and (string.eq next-pending "") (string.eq pending.text ""))
-            (unsafe
-              (repl-replace-source! pending (& next-pending) "repl-pending")))
-          true]
-        [(Exit) false]))))
+      result)))
+
+(defmacro (repl-with-source-scratch
+  [_owner : Expr]
+  [_lifetime : Expr]
+  [body : Expr]) : Expr
+  (cfg
+    compile-profile
+    `(with-scratch
+      (let
+        [start-total : i64 (profile.alloc-total)]
+        [start-peak : i64 (profile.compile-wide-peak-current)]
+        [result ,body]
+        (io.print-error
+          (driver.compiler-driver-profile-lifetime-line
+            "repl-source-release"
+            ,_owner
+            ,_lifetime
+            (- (profile.alloc-total) start-total)
+            (driver.compiler-driver-profile-arena-bytes
+              (arena.tl_arena_current))
+            (- (profile.compile-wide-peak-current) start-peak)))
+        result))
+    `(with-scratch ,body)))
+
+;; Only the new line crosses the line scratch. The command scratch owns the
+;; pieces until completion, cancellation or EOF.
+(define (repl-read-command
+  [scope : (&mut driver.CompilerDriverPackageRuntimeScope)]
+  [session-source : (& str)])
+  (:cold) : ReplLineResult
+  (repl-with-source-scratch
+    "repl-pending"
+    "command"
+    (let
+      [lines : svec.Vec (svec.new)]
+      [result : ReplLineResult
+        (unsafe
+          (repl-read-line-scoped scope session-source (& lines)))]
+      (while (match (& result)
+        [(Pending _) true]
+        [_ false])
+        (match result
+          [(Pending piece) (svec.push-ref! (&mut lines) piece)]
+          [_ unit])
+        (set!
+          result
+          (unsafe
+            (repl-read-line-scoped scope session-source (& lines)))))
+      result)))
+
+;; Materialize accepted chunks once per successful change. Queries and
+;; failures reuse this flat view; the next commit releases the entire view.
+(define (repl-read-until-commit
+  [scope : (&mut driver.CompilerDriverPackageRuntimeScope)]
+  [chunks : (& svec.Vec)])
+  (:cold) : ReplLineResult
+  (repl-with-source-scratch
+    "repl-accepted-view"
+    "until-commit"
+    (let
+      [source : String (string.concat-all (svec.view chunks))]
+      [result : ReplLineResult
+        (unsafe
+          (repl-read-command scope (& source)))]
+      (while (match (& result)
+        [(Idle) true]
+        [_ false])
+        (set!
+          result
+          (unsafe
+            (repl-read-command scope (& source)))))
+      result)))
 
 (define (repl-loop [scope : (&mut driver.CompilerDriverPackageRuntimeScope)])
   (:cold) : unit
   (let
-    [accepted : ReplSource (repl-source-new)]
-    [pending : ReplSource (repl-source-new)]
-    (while (repl-read-line-scoped scope (&mut accepted) (&mut pending))
-      unit)
-    (unsafe
-      (arena.tl_arena_destroy pending.owner)
-      (arena.tl_arena_destroy accepted.owner))))
+    [chunks : svec.Vec (svec.new)]
+    [done? : bool false]
+    (while (not done?)
+      (match (repl-read-until-commit scope (& chunks))
+        [(Accepted addition) (svec.push-ref! (&mut chunks) addition)]
+        [(Exit) (set! done? true)]
+        [_ unit]))))
 
 (define (repl-run)
   (:cold) : i64
@@ -1362,8 +1384,11 @@
             (driver.compiler-driver-package-runtime-scope-new home))]
         (tc.tc-serial-job-state-set!
           (driver.compiler-driver-state-typecheck (& scope.state)))
-        (unsafe
-          (repl-loop (&mut scope)))
+        (repl-with-source-scratch
+          "repl-accepted-chunks"
+          "session"
+          (unsafe
+            (repl-loop (&mut scope))))
         (tc.tc-serial-job-state-set! previous-job)
         (unsafe
           (driver.compiler-driver-package-runtime-scope-release! scope)))))

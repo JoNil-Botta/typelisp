@@ -541,11 +541,15 @@ verify_shape() {
         }
         return 1
     }
-    function audit_constructor_generation(sym, callee,   path, line, code, n, arg, size, storage, spill) {
+    function audit_constructor_generation(sym, callee,   path, line, code, n, arg, size, storage, previous_instruction) {
         path = work "/" sym ".body"
         n = 0
         while ((getline line < path) > 0) {
             if (line ~ ("^[[:space:]]+callq?[[:space:]]+" callee "[[:space:]]*$")) break
+            if (line ~ /^[[:space:]]+[[:alpha:]]/) {
+                sub(/^[[:space:]]+/, "", line)
+                previous_instruction = line
+            }
         }
         while (n < 11 && (getline line < path) > 0) {
             sub(/^[[:space:]]+/, "", line)
@@ -567,12 +571,13 @@ verify_shape() {
                 fail(sym ": generation ticket does not reach storage and the retained handle")
             }
         } else {
-            spill = substr(code[1], 12)
-            if (code[1] !~ /^movq %rax, [0-9]+\(%rsp\)$/ ||
+            # The ticket at rsp+32 must survive the storage-pointer store at rbp+8.
+            if (previous_instruction != "leaq 512(%rsp), %rbp" ||
+                code[1] != "movq %rax, 32(%rsp)" ||
                 code[2] != "movl $176, " (target == "windows-x86_64" ? "%ecx" : "%edi") ||
                 code[3] != "movq %rax, " arg || code[5] != "movq %rax, " storage ||
                 code[6] != "leaq 8(%rbp), %rax" || code[7] != "movq " storage ", (%rax)" ||
-                code[8] != "movq " spill ", %r8" || code[9] != "movq %r8, 16(%rbp)" ||
+                code[8] != "movq 32(%rsp), %r8" || code[9] != "movq %r8, 16(%rbp)" ||
                 code[10] != "movq $0, (%rbp)" || code[11] !~ /^\.L[^[:space:]]+\.cont:$/) {
                 fail(sym ": generation ticket does not reach storage and the retained handle")
             }
@@ -1086,6 +1091,7 @@ _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key:
     .globl _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation
 _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation:
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_check_fixed
+    leaq 512(%rsp), %rbp
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation
     movq %rax, 32(%rsp)
     movl $176, %edi
@@ -1582,9 +1588,11 @@ EOF
     expect_reject generation-argument-clobbered aes "$work/m-gen-arg.s" "construct_schedule: generation ticket does not reach storage and the retained handle"
     sed 's/movq %r8, 16(%rbp)$/movq $1, 16(%rbp)/' "$work/gcm.s" > "$work/m-gen-handle.s"
     expect_reject generation-handle-clobbered gcm "$work/m-gen-handle.s" "construct_key_operation: generation ticket does not reach storage and the retained handle"
+    sed '/_construct_key_operation:$/,/^\.L_gcm_ctor\.cont:/s/32(%rsp)/520(%rsp)/g' "$work/gcm.s" > "$work/m-gen-spill-overlap.s"
+    expect_reject generation-spill-overlaps-storage gcm "$work/m-gen-spill-overlap.s" "construct_key_operation: generation ticket does not reach storage and the retained handle"
 
     rm -rf -- "${work:?}"
-    echo 'crypto-shape self-test passed (5 positive/benign controls + 47 fail-closed mutations)'
+    echo 'crypto-shape self-test passed (5 positive/benign controls + 48 fail-closed mutations)'
 }
 
 if [ "$#" -eq 1 ] && [ "$1" = --self-test ]; then

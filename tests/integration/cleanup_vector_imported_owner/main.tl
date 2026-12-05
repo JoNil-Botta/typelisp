@@ -2,7 +2,6 @@
 ;; entry module must call that module's cleanup function (#7729).
 (import stdlib.vector)
 (import owner_a)
-(import owner_b)
 (import owner_left)
 (import owner_right)
 (import (vector.vector owner_left.Token core) as left_vec)

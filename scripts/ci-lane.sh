@@ -549,18 +549,19 @@ lane_aggregate() {
         (map(.bootstrap_parity.stage3_asm)|unique|length)==1' "$LANE_WORK/proof-lanes.json" >/dev/null ||
         lane_fail "stage2 producer or stage3.s differs between $_la_host lanes"
     # A consumed bootstrap set is the one its producing sibling sealed as
-    # exported in the same attempt; the checks above already matched both
-    # lanes' stage2 producer, stage3.s and converged compiler, so the consumer
-    # reproduced it. A sibling that "Re-run failed jobs" executed again in a
-    # later attempt sealed no export of that set, but it bootstrapped on its
-    # own, and those same checks bind the consumed set to its rebuild.
+    # exported, in every attempt: the set digest names the set's contents
+    # (stage1, the sysroot, the stage2 embedded stdlib and the fixpoint), so
+    # nothing the consumer restored is left unbound. The checks above already
+    # matched both lanes' stage2 producer, stage3.s and converged compiler. A
+    # sibling that failed after exporting and "Re-run failed jobs" executed
+    # again sealed only its new export; the consumer's set passes only when
+    # the rebuild exported the same contents, otherwise the consumer must be
+    # re-run too.
     jq -e '[.[] | select(.transport.role == "transported")] | length <= 1' "$LANE_WORK/proof-lanes.json" > /dev/null ||
         lane_fail "both $_la_host lanes consumed a transported bootstrap; one must bootstrap"
     jq -e '. as $lanes | all(.[] | select(.transport.role == "transported");
         . as $c | [$lanes[] | select(.lane == $c.transport.sibling)] | length == 1 and
-        (.[0] as $p | if $p.attempt == $c.attempt then
-            $p.transport.role == "exported" and $p.transport.sibling == $c.lane and $p.transport.set_sha256 == $c.transport.set_sha256
-          else $p.attempt > $c.attempt and $p.transport.role != "transported" end))' \
+        (.[0].transport | .role == "exported" and .sibling == $c.lane and .set_sha256 == $c.transport.set_sha256))' \
         "$LANE_WORK/proof-lanes.json" > /dev/null || {
         jq -r '.[] | "[ci-lane]   \(.lane): bootstrap \(.transport.role) \(.transport.set_sha256)"' "$LANE_WORK/proof-lanes.json" >&2
         lane_fail "a $_la_host lane consumed a bootstrap set its sibling did not seal as exported"

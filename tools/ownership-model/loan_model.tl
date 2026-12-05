@@ -8,6 +8,11 @@
 ;; parent token's. A token of an earlier generation (killed) still serves its
 ;; holders; it can conflict only with a plain access of the cells and with an
 ;; access or issue through a token it actually depends on.
+;; Five references (holders) hold tokens as values. A reference stored whole
+;; (`StoreRef`) holds the tokens issued since the last store or move, and, when
+;; it was computed from a reference read since then (`ReadRef`, a reborrow
+;; through it), the tokens that reference holds. A use through a holder
+;; (`KeepVia`) keeps exactly the token of that loan it holds.
 (defenum Cell
   (Whole)
   (Left)
@@ -32,7 +37,15 @@
   (ReadThrough i64 Cell)
   (WriteThrough i64 Cell)
   (End i64)
-  (Kill))
+  (Kill)
+  ;; Read reference HOLDER's value, for the next StoreRef.
+  (ReadRef i64)
+  ;; Store a new value into reference HOLDER.
+  (StoreRef i64)
+  ;; Move reference FROM's value into reference TO.
+  (MoveRef i64 i64)
+  ;; A use of reference HOLDER that may carry loan ID.
+  (KeepVia i64 i64))
 
 (defstruct Memory
   (left bool)
@@ -42,10 +55,44 @@
   (next i64)
   ;; Per slot, the referent generation its token reaches.
   (generations (Array i64 3))
-  (generation i64))
+  (generation i64)
+  ;; Per holder and slot (holder * 3 + slot), the token it holds, or 0.
+  (held (Array i64 15))
+  ;; The references read since the last store or move (bit H for holder H),
+  ;; and the tokens issued since then per slot. A store reads several when
+  ;; another reference is read between its source's read and its store.
+  (readers i64)
+  (fresh (Array i64 3)))
+
+(define (holders) : i64
+  5)
 
 (define (memory [left : bool] [right : bool]) : Memory
-  (Memory left right (array 0 0 0) (array 0 0 0) 1 (array 0 0 0) 0))
+  (Memory
+    left
+    right
+    (array 0 0 0)
+    (array 0 0 0)
+    1
+    (array 0 0 0)
+    0
+    (array 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+    0
+    (array 0 0 0)))
+
+;; The token of SLOT a reference read since the last store holds, or 0.
+(define (read-token [memory : (& memory Memory)] [slot : i64]) : i64
+  (let
+    [read : i64 0]
+    [token : i64 0]
+    (begin
+      (while (< read (holders))
+        (begin
+          (when
+            (and (= token 0) (!= (bit-and memory.readers (shl 1 read)) 0))
+            (set! token (array-ref memory.held (+ (* read 3) slot))))
+          (set! read (+ read 1))))
+      token)))
 
 (define (killed? [memory : (& memory Memory)] [slot : i64]) : bool
   (and
@@ -164,6 +211,28 @@
   (let
     [token : i64 (array-ref memory.tokens loan)]
     [carries : (Array bool 3) (array false false false)]
+    ;; Per holder and slot: it holds that slot's current token, which
+    ;; depends on TOKEN. Then the same for the tokens issued since the last
+    ;; store or move, and the reference read since then.
+    [holds : (Array bool 15)
+      (array
+        false
+        false
+        false
+        false
+        false
+        false
+        false
+        false
+        false
+        false
+        false
+        false
+        false
+        false
+        false)]
+    [fresh : (Array bool 3) (array false false false)]
+    [readers : i64 memory.readers]
     [index : i64 0]
     (begin
       (when (= token 0) (return false))
@@ -174,18 +243,82 @@
             (and
               (> (array-ref memory.tokens index) 0)
               (depends-on? loans memory index token)))
+          (set!
+            (array-ref fresh index)
+            (and
+              (array-ref carries index)
+              (= (array-ref memory.fresh index) (array-ref memory.tokens index))))
+          (let
+            [holder : i64 0]
+            (while (< holder (holders))
+              (begin
+                (set!
+                  (array-ref holds (+ (* holder 3) index))
+                  (and
+                    (array-ref carries index)
+                    (=
+                      (array-ref memory.held (+ (* holder 3) index))
+                      (array-ref memory.tokens index))))
+                (set! holder (+ holder 1)))))
           (set! index (+ index 1))))
       (set! index start)
       (while (< index (array-length trace))
         (begin
           (match (array-ref trace index)
-            [(Event.Borrow id) (set! (array-ref carries id) false)]
+            [(Event.Borrow id)
+              (begin
+                (set! (array-ref carries id) false)
+                (set! (array-ref fresh id) false))]
             [(Event.Reborrow id)
               (begin
                 (when
                   (array-ref carries (array-ref loans id).parent)
                   (return true))
-                (set! (array-ref carries id) false))]
+                (set! (array-ref carries id) false)
+                (set! (array-ref fresh id) false))]
+            [(Event.ReadRef holder)
+              (set! readers (bit-or readers (shl 1 holder)))]
+            [(Event.StoreRef holder)
+              (let
+                [slot : i64 0]
+                (begin
+                  (while (< slot 3)
+                    (begin
+                      (set!
+                        (array-ref holds (+ (* holder 3) slot))
+                        (or
+                          (array-ref fresh slot)
+                          (let
+                            [read : i64 0]
+                            [found : bool false]
+                            (begin
+                              (while (< read (holders))
+                                (begin
+                                  (when
+                                    (and
+                                      (!= (bit-and readers (shl 1 read)) 0)
+                                      (array-ref holds (+ (* read 3) slot)))
+                                    (set! found true))
+                                  (set! read (+ read 1))))
+                              found))))
+                      (set! (array-ref fresh slot) false)
+                      (set! slot (+ slot 1))))
+                  (set! readers 0)))]
+            [(Event.MoveRef from to)
+              (let
+                [slot : i64 0]
+                (begin
+                  (while (< slot 3)
+                    (begin
+                      (set!
+                        (array-ref holds (+ (* to 3) slot))
+                        (array-ref holds (+ (* from 3) slot)))
+                      (set! (array-ref holds (+ (* from 3) slot)) false)
+                      (set! (array-ref fresh slot) false)
+                      (set! slot (+ slot 1))))
+                  (set! readers 0)))]
+            [(Event.KeepVia id holder)
+              (when (array-ref holds (+ (* holder 3) id)) (return true))]
             [(Event.Keep id) (when (array-ref carries id) (return true))]
             [(Event.MayKeep id) (when (array-ref carries id) (return true))]
             [(Event.ReadThrough id _)
@@ -336,6 +469,7 @@
     [(Event.ReadThrough id _) id]
     [(Event.WriteThrough id _) id]
     [(Event.End id) id]
+    [(Event.KeepVia id _) id]
     [_ (- 0 1)]))
 
 (define (input-valid?
@@ -375,6 +509,23 @@
                 [(Event.Consume _) true]
                 [(Event.Invalidate _) true]
                 [(Event.Kill) true]
+                [(Event.ReadRef holder)
+                  (and (>= holder 0) (< holder (holders)))]
+                [(Event.StoreRef holder)
+                  (and (>= holder 0) (< holder (holders)))]
+                [(Event.MoveRef from to)
+                  (and
+                    (>= from 0)
+                    (< from (holders))
+                    (>= to 0)
+                    (< to (holders))
+                    (!= from to))]
+                [(Event.KeepVia id holder)
+                  (and
+                    (>= id 0)
+                    (< id count)
+                    (>= holder 0)
+                    (< holder (holders)))]
                 [_ (and (>= id 0) (< id count))])
               (return false))
             (match event
@@ -417,14 +568,53 @@
           (write! memory cell false)
           true)
         false)]
-    [(Event.Borrow id) (issue! loans count memory id)]
-    [(Event.Reborrow id) (issue! loans count memory id)]
+    [(or (Event.Borrow id) (Event.Reborrow id))
+      (if (issue! loans count memory id)
+        (begin
+          (set! (array-ref memory.fresh id) (array-ref memory.tokens id))
+          true)
+        false)]
     [(Event.Keep id) (live? loans (& memory) id)]
     [(Event.MayKeep _) true]
     [(Event.Kill)
       (begin
         (set! memory.generation (+ memory.generation 1))
         true)]
+    [(Event.ReadRef holder)
+      (begin
+        (set! memory.readers (bit-or memory.readers (shl 1 holder)))
+        true)]
+    [(Event.StoreRef holder)
+      (let
+        [slot : i64 0]
+        (begin
+          (while (< slot 3)
+            (begin
+              (set!
+                (array-ref memory.held (+ (* holder 3) slot))
+                (cond
+                  [(> (array-ref memory.fresh slot) 0)
+                    (array-ref memory.fresh slot)]
+                  [else (read-token (& memory) slot)]))
+              (set! (array-ref memory.fresh slot) 0)
+              (set! slot (+ slot 1))))
+          (set! memory.readers 0)
+          true))]
+    [(Event.MoveRef from to)
+      (let
+        [slot : i64 0]
+        (begin
+          (while (< slot 3)
+            (begin
+              (set!
+                (array-ref memory.held (+ (* to 3) slot))
+                (array-ref memory.held (+ (* from 3) slot)))
+              (set! (array-ref memory.held (+ (* from 3) slot)) 0)
+              (set! (array-ref memory.fresh slot) 0)
+              (set! slot (+ slot 1))))
+          (set! memory.readers 0)
+          true))]
+    [(Event.KeepVia _ _) true]
     [(Event.ReadThrough id cell)
       (and
         (live? loans (& memory) id)

@@ -151,9 +151,10 @@ record_result local-envelope-requires-full-parity pass
 # (only the Windows COFF TimeDateStamp differs), missing-gate, missing-oracle
 # or extra-gate (the receipt's plan differs from the assignment closure).
 # Every other lane's bootstrap transport receipt is "built"; exported packs
-# the fixture set for the sibling, and transported consumes it with a passing
-# proof row (-tampered names another digest, -stage3-mismatch also differs in
-# stage3.s, -missing-proof has no proof row).
+# the fixture set for the sibling (exported-rebuilt exports a set of other
+# contents), and transported consumes it with a passing proof row (-tampered
+# names another digest, -stage3-mismatch also differs in stage3.s,
+# -missing-proof has no proof row).
 build_lane() {
     host=$1 lane=$2 attempt=$3 variant=$4
     parity_mode=full
@@ -207,6 +208,7 @@ build_lane() {
     mkdir -p "$source/target/ci-bootstrap-transport"
     case $variant in
       exported) printf 'exported\t%s\t%s\n' "$sibling" "$transport_set" ;;
+      exported-rebuilt) printf 'exported\t%s\t%s\n' "$sibling" "$(printf 'rebuilt bootstrap set\n' | ci_compiler_artifact_sha256_stdin)" ;;
       transported | transported-stage3-mismatch | transported-missing-proof) printf 'transported\t%s\t%s\n' "$sibling" "$transport_set" ;;
       transported-tampered) printf 'transported\t%s\t%s\n' "$sibling" "$(printf 'tampered\n' | ci_compiler_artifact_sha256_stdin)" ;;
       *) printf 'built\t-\t-\n' ;;
@@ -724,11 +726,24 @@ aggregate_case partial-rerun-without-executed-envelope rejected linux success "$
 jobs_json "$work/stale.jobs.json" "CI lane linux-1|1|success|$T0|$T10|runner-linux-1" "CI lane linux-1|2|success|$T20|$T30|runner-linux-1b" \
     "CI lane linux-2|2|success|$T20|$T30|runner-linux-2" "$agg"
 artifacts_json "$work/stale.artifacts.json" "$(envelope linux-1 1)|$T5" "$(envelope linux-1 2)|$T25" "$(envelope linux-2 2)|$T25"
-# A lane that consumed its sibling's attempt-1 set stays valid when that
-# sibling failed later and re-ran, bootstrapping on its own, in attempt 2.
+# linux-1 consumed linux-2's attempt-1 set; linux-2 then failed (its envelope
+# with that export never sealed) and re-ran in attempt 2. The consumed set is
+# bound only when the re-run exported the same set contents; a re-run that
+# exported other contents, or exported none, leaves it bound to nothing.
 build_lane linux linux-1 1 transported
-aggregate_case partial-rerun-after-transport pass linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
+build_lane linux linux-2 2 exported
+build_lane linux linux-2 2 exported-rebuilt
+aggregate_case failed-producer-rerun-same-set pass linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
+    "linux-1=$L/linux-1-a1-transported/complete@1" "linux-2=$L/linux-2-a2-exported/complete@2"
+aggregate_case failed-producer-rerun-other-set rejected linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
+    "linux-1=$L/linux-1-a1-transported/complete@1" "linux-2=$L/linux-2-a2-exported-rebuilt/complete@2"
+aggregate_case failed-producer-rerun-no-export rejected linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
     "linux-1=$L/linux-1-a1-transported/complete@1" "linux-2=$L/linux-2-a2-base/complete@2"
+for _fpr in other-set no-export; do
+    grep -q 'consumed a bootstrap set its sibling did not seal as exported' \
+        "$source/target/aggregate/failed-producer-rerun-$_fpr/stderr" ||
+        cica_fail "failed-producer re-run ($_fpr) was not rejected for the unbound set"
+done
 aggregate_case stale-attempt-envelope rejected linux success "$work/stale.jobs.json" "$work/stale.artifacts.json" \
     "linux-1=$L/linux-1-a1-base/complete@1" "linux-2=$L/linux-2-a2-base/complete@2"
 aggregate_case stale-envelope-renamed rejected linux success "$work/stale.jobs.json" "$work/stale.artifacts.json" \
@@ -866,8 +881,9 @@ fetch_api_case transient-503 pass 5 1 503 2 7
 fetch_api_case non-retryable-404 rejected 5 5 404 1
 fetch_api_case exhausted rejected 3 3 502 3
 # A lane's bootstrap set for its sibling (scripts/lib-ci-bootstrap-transport.sh):
-# the consumer accepts only the producer's exact tar of a stage3 fixpoint whose
-# entry checks out and whose stamps are this checkout's HEAD and tree.
+# the consumer accepts only a stage3 fixpoint whose entry checks out, holds no
+# file outside its SHA256SUMS, has the producer's content digest, and whose
+# stamps are this checkout's HEAD and tree. The digest ignores tar metadata.
 (
     . "$ROOT/scripts/lib-ci-local.sh"
     . "$ROOT/scripts/lib-ci-bootstrap-transport.sh"
@@ -895,20 +911,41 @@ fetch_api_case exhausted rejected 3 3 502 3
     unpack_case set pass
     [ "$(cat "$t/set.stdout")" = "$(cat "$t/set/bootstrap-set.sha256")" ] && [ -x "$t/set-out/set/bootstrap-fixpoint/stage3" ] &&
         cmp -s "$t/set-out/set/bootstrap-fixpoint/stage3.s" "$t/workdir/stage3.s" || cica_fail 'unpacked bootstrap set changed'
-    # A byte changed in transit (or a substituted set) fails the producer digest.
-    cp -R "$t/set" "$t/tampered-tar"
-    printf X | dd of="$t/tampered-tar/bootstrap-set.tar" bs=1 seek=600 conv=notrunc 2> /dev/null
-    unpack_case tampered-tar rejected "differs from its producer's recorded digest"
+    # A rebuild of the same bytes (other mtimes, another tar) has the digest.
+    set_repack() {
+        mkdir -p "$t/$1-src" "$t/$1"
+        tar -xf "$t/set/bootstrap-set.tar" -C "$t/$1-src"
+    }
+    set_repack_finish() {
+        tar -cf "$t/$1/bootstrap-set.tar" -C "$t/$1-src" set
+        cp "$t/set/bootstrap-set.sha256" "$t/$1/bootstrap-set.sha256"
+    }
+    set_repack same-contents
+    find "$t/same-contents-src" -exec touch -d '2001-02-03 04:05:06' {} +
+    set_repack_finish same-contents
+    [ "$(ci_bootstrap_transport_sha256 "$t/same-contents/bootstrap-set.tar")" != \
+        "$(ci_bootstrap_transport_sha256 "$t/set/bootstrap-set.tar")" ] || cica_fail 'repacked tar kept its bytes'
+    unpack_case same-contents pass
+    # A substituted set with a consistent SHA256SUMS fails the producer digest.
+    set_repack substituted
+    printf 'other assembly\n' > "$t/substituted-src/set/bootstrap-fixpoint/stage3.s"
+    (cd "$t/substituted-src/set" && find bootstrap-fixpoint build-stage0 embedded-stdlib-tlci converged -type f -print0 |
+        LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+    set_repack_finish substituted
+    unpack_case substituted rejected "differs from its producer's recorded digest"
     cp -R "$t/set" "$t/tampered-digest"
     printf 'tampered\n' | ci_compiler_artifact_sha256_stdin > "$t/tampered-digest/bootstrap-set.sha256"
     unpack_case tampered-digest rejected "differs from its producer's recorded digest"
-    # A consistent tar and digest still carry the entry's own SHA256SUMS.
-    mkdir -p "$t/repacked" "$t/tampered-entry"
-    tar -xf "$t/set/bootstrap-set.tar" -C "$t/repacked"
-    printf 'other assembly\n' > "$t/repacked/set/bootstrap-fixpoint/stage3.s"
-    tar -cf "$t/tampered-entry/bootstrap-set.tar" -C "$t/repacked" set
-    ci_bootstrap_transport_sha256 "$t/tampered-entry/bootstrap-set.tar" > "$t/tampered-entry/bootstrap-set.sha256"
+    # A changed file fails the entry's own SHA256SUMS, and a file it does not
+    # list would ride along unbound by the digest.
+    set_repack tampered-entry
+    printf 'other assembly\n' > "$t/tampered-entry-src/set/bootstrap-fixpoint/stage3.s"
+    set_repack_finish tampered-entry
     unpack_case tampered-entry rejected 'fails its own SHA256SUMS'
+    set_repack unlisted-file
+    printf 'planted\n' > "$t/unlisted-file-src/set/bootstrap-fixpoint/lib/planted.a"
+    set_repack_finish unlisted-file
+    unpack_case unlisted-file rejected 'holds a file outside its SHA256SUMS'
     # A stage4 fallback is never packed, and a set from another HEAD is refused.
     if ci_bootstrap_transport_pack "$t/root" "$t/workdir" "$t/workdir/stage4" "$t/stage4" > "$t/stage4.stdout"; then
         cica_fail 'a stage4 fallback was packed'

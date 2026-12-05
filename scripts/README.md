@@ -562,8 +562,11 @@ compiler from the published stage0 unless its sibling lane of the same run
 attempt already uploaded its converged bootstrap set
 (`lib-ci-bootstrap-transport.sh`). The `bootstrap-compiler` gate looks for
 that `ci-bootstrap-<lane>-r<run>-a<attempt>` artifact once, without waiting.
-A consumer checks the set against its producer's digest, its own `SHA256SUMS`
-and its HEAD/tree stamps, then reproduces it on its own runner
+The set digest is the SHA-256 of the set's `SHA256SUMS`, so it names the
+contents (stage1, the stdlib sysroot, the stage2 embedded stdlib and the
+fixpoint) and never tar metadata. A consumer checks the set against its
+producer's digest, its own `SHA256SUMS` (which must list every file) and its
+HEAD/tree stamps, then reproduces it on its own runner
 (`check-bootstrap-fixpoint.sh` phase `transported`): the transported stage2
 recompiles `stage3.s`, the runner's toolchain links stage3, and the assembly,
 object, binary and route receipt must equal the producer's. A stage4 fallback
@@ -581,7 +584,9 @@ requires its successful parity receipt and matches the stage2 producer and
 `stage3.s` digests across lanes. Each receipt's `transport.tsv` says whether the
 lane `built`, `exported` or `transported` its bootstrap; a consumer needs a
 passing `transported-proof` timing row and the set digest its sibling sealed as
-exported, and at most one lane of a host consumes.
+exported in the attempt the aggregate binds, and at most one lane of a host
+consumes. A producer that failed after exporting and re-ran must export the
+same contents again; otherwise its consumer must be re-run too.
 Standalone and mutation bootstraps run their own embedded parity checks.
 
 `ci-lane.sh check` validates the affected-path map. It also fails when a gate

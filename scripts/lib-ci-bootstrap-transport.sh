@@ -6,14 +6,17 @@
 # The lane that bootstraps packs the scripts/lib-ci-local.sh cache entry file
 # set (a stage3 fixpoint only) as one tar and its digest, and the workflow
 # uploads them as ci-bootstrap-<lane>-r<run>-a<attempt> while the lane's other
-# gates run. A lane whose bootstrap starts later looks for its sibling's set
-# once (it never waits): if present, it checks the digest, the set's own
-# SHA256SUMS and its HEAD/HEAD^{tree} stamps, and reproduces stage3.s and the
+# gates run. The set digest is the SHA-256 of the entry's SHA256SUMS, so it
+# names the set's file contents only, never tar metadata such as mtimes: two
+# bootstraps that build the same bytes export the same digest. A lane whose
+# bootstrap starts later looks for its sibling's set once (it never waits): if
+# present, it checks the digest, the set's own SHA256SUMS (and that no file is
+# outside it) and its HEAD/HEAD^{tree} stamps, and reproduces stage3.s and the
 # stage3 binary on its own runner instead of bootstrapping
 # (TYPELISP_BOOTSTRAP_PHASE=transported). Each lane's receipt row
 # (built|exported|transported, sibling, set digest) enters its compiler
-# envelope, and the host aggregate binds a consumed set to the digest the
-# producing lane sealed.
+# envelope, and the host aggregate requires a consumed set's digest to equal
+# the one its producing sibling sealed as exported.
 
 CI_BOOTSTRAP_TRANSPORT_DIR="$ROOT/target/ci-bootstrap-transport"
 
@@ -51,9 +54,15 @@ ci_bootstrap_transport_sha256() {
     sha256sum < "$1" | cut -c 1-64
 }
 
+# The content digest of an unpacked or stored set: its SHA256SUMS' SHA-256.
+ci_bootstrap_transport_set_digest() {
+    ci_bootstrap_transport_sha256 "$1/SHA256SUMS"
+}
+
 # ci_bootstrap_transport_pack ROOT WORKDIR CONVERGED_BIN OUT
 #   Write OUT/bootstrap-set.tar (one cache entry named "set") and
-#   OUT/bootstrap-set.sha256. A stage4 fallback is never packed.
+#   OUT/bootstrap-set.sha256, its content digest. A stage4 fallback is never
+#   packed.
 ci_bootstrap_transport_pack() {
     case "$(basename -- "$3")" in
         stage3 | stage3.exe) ;;
@@ -64,28 +73,39 @@ ci_bootstrap_transport_pack() {
     esac
     rm -rf "$4" && mkdir -p "$4" || return 1
     ci_local_cache_store "$4/set" "$1" "$2" "$3" > /dev/null || return 1
+    ci_bootstrap_transport_set_digest "$4/set" > "$4/bootstrap-set.sha256" || return 1
     tar -cf "$4/bootstrap-set.tar" -C "$4" set || return 1
     rm -rf "$4/set"
-    ci_bootstrap_transport_sha256 "$4/bootstrap-set.tar" > "$4/bootstrap-set.sha256"
 }
 
 # ci_bootstrap_transport_unpack ROOT IN OUT
-#   Check IN/bootstrap-set.tar against IN/bootstrap-set.sha256, unpack it as
-#   OUT/set and check the entry's SHA256SUMS, its stage3 fixpoint and its
-#   stamps against ROOT's HEAD and HEAD^{tree}. Print the set digest.
+#   Unpack IN/bootstrap-set.tar as OUT/set and check that the entry's
+#   SHA256SUMS holds for exactly its files, its content digest against
+#   IN/bootstrap-set.sha256, its stage3 fixpoint and its stamps against ROOT's
+#   HEAD and HEAD^{tree}. Print the set digest.
 ci_bootstrap_transport_unpack() {
     _cbtu_sha=$(cat "$2/bootstrap-set.sha256" 2>/dev/null) || _cbtu_sha=
     case "$_cbtu_sha" in
         *[!0-9a-f]* | '') _cbtu_sha= ;;
     esac
-    if [ "${#_cbtu_sha}" -ne 64 ] || [ ! -f "$2/bootstrap-set.tar" ] ||
-        [ "$(ci_bootstrap_transport_sha256 "$2/bootstrap-set.tar")" != "$_cbtu_sha" ]; then
-        echo "[ci-bootstrap-transport] the bootstrap set differs from its producer's recorded digest" >&2
+    rm -rf "$3" && mkdir -p "$3" || return 1
+    if [ ! -f "$2/bootstrap-set.tar" ] || ! tar -xf "$2/bootstrap-set.tar" -C "$3"; then
+        echo "[ci-bootstrap-transport] the bootstrap set did not unpack" >&2
         return 1
     fi
-    rm -rf "$3" && mkdir -p "$3" && tar -xf "$2/bootstrap-set.tar" -C "$3" || return 1
     if ! ci_local_cache_valid "$3/set"; then
         echo "[ci-bootstrap-transport] the bootstrap set fails its own SHA256SUMS" >&2
+        return 1
+    fi
+    # The digest covers only the files SHA256SUMS lists; nothing else may ride
+    # along into the restored workdir.
+    if [ "$(cd "$3" && find . ! -type d | LC_ALL=C sort)" != "$( (printf './set/%s\n' SHA256SUMS compiler.ok
+        cut -c 67- "$3/set/SHA256SUMS" | sed 's|^|./set/|') | LC_ALL=C sort)" ]; then
+        echo "[ci-bootstrap-transport] the bootstrap set holds a file outside its SHA256SUMS" >&2
+        return 1
+    fi
+    if [ "${#_cbtu_sha}" -ne 64 ] || [ "$(ci_bootstrap_transport_set_digest "$3/set")" != "$_cbtu_sha" ]; then
+        echo "[ci-bootstrap-transport] the bootstrap set differs from its producer's recorded digest" >&2
         return 1
     fi
     case "$(cat "$3/set/converged")" in

@@ -1,11 +1,10 @@
 ;# Linux x86-64 resolver over the native monotonic clock, entropy and sockets.
-(import stdlib.crypto_random)
 (import stdlib.net)
 (import stdlib.net_linux)
-(cfg (not windows) (import stdlib.net_linux_sys))
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_config)
 (cfg (not windows) (import stdlib.net.resolver_config_linux))
+(import stdlib.net.resolver_socket)
 (import stdlib.net.resolver_query)
 
 ;: The snapshot/cache and native descriptor table share the creating arena.
@@ -17,26 +16,6 @@
 (defenum OpenResult
   (Opened Resolver)
   (OpenFailed resolver.ResolveError))
-
-;: Obtain both bytes of the ID from the OS for each network exchange.
-(define (fresh-id) : resolver_query.QueryId
-  (let
-    [octets : (Array u8 2) (array 0 0)]
-    (match (cfg
-      windows
-      (crypto_random.fill-random! (__tl_bytes-mut-view octets 0 2))
-      (crypto_random.fill-random-with!
-        (__tl_bytes-mut-view octets 0 2)
-        2
-        net_linux_sys.resolver-random-step))
-      [(OkFillRandom)
-        (resolver_query.FreshId
-          (cast
-            (+
-              (* 256 (cast (array-ref octets 0) : i64))
-              (cast (array-ref octets 1) : i64))
-            : u16))]
-      [(ErrFillRandom _) (resolver_query.EntropyUnavailable)])))
 
 ;: Open from an already prepared snapshot, without reading system configuration.
 (define (open [prepared : resolver_config.ResolverConfigResult]) : OpenResult
@@ -62,26 +41,23 @@
   (define (reload-system! [state : (&mut Resolver)]) : resolver.ReloadResult
     (reload! state (resolver_config_linux.load-system))))
 
-;: Borrow the descriptor table while preparing this call's providers.
-(define (runtime [transport : (& net.NetAdapter)] [canceled : (-> bool)]) : resolver_query.Runtime
-  (match transport
-    [(NetAdapter context now dispatch)
-      (resolver_query.Runtime
-        context
-        now
-        canceled
-        (resolver_query.ConnectedTransport
-          (net.NetAdapter context now dispatch)
-          fresh-id))]))
-
 ;: Resolve with an absolute monotonic millisecond deadline and per-call cancellation.
 (define (resolve!
   [state : (&mut Resolver)]
   [input : (& str)]
   [request : resolver.Request]
   [canceled : (-> bool)]) : resolver.ResolveResult
-  (resolver.resolve!
+  (resolver_socket.resolve!
     (&mut state.core)
+    (& state.transport)
     input
     request
-    (runtime (& state.transport) canceled)))
+    canceled))
+
+;: Sample a transaction ID using the OS entropy provider.
+(define (fresh-id) : resolver_query.QueryId
+  (resolver_socket.fresh-id))
+
+;: Borrow the native capability for a single call.
+(define (runtime [transport : (& net.NetAdapter)] [canceled : (-> bool)]) : resolver_query.Runtime
+  (resolver_socket.runtime transport canceled))

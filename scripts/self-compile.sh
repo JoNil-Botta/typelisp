@@ -33,7 +33,6 @@ cd "$ROOT"
 . "$SC_TOOL_DIR/lib-self-compile.sh"
 
 SC_WAIT_SECONDS=${TYPELISP_SELF_COMPILE_WAIT_SECONDS:-1800}
-SC_QUEUED_WAIT_SECONDS=${TYPELISP_SELF_COMPILE_QUEUED_WAIT_SECONDS:-120}
 SC_POLL_SECONDS=${TYPELISP_SELF_COMPILE_POLL_SECONDS:-60}
 SC_JOB_SETTLE_SECONDS=120
 SC_API_ATTEMPTS=3
@@ -58,8 +57,7 @@ GitHub-hosted Actions the record is `local` and is never gated or reused:
 compare two local trees with the same-host delta in perf/README.md.
 --cached-base-only checks an already published base reference once and defers
 to the final check if none is usable. The final check may measure the base.
-TYPELISP_SELF_COMPILE_QUEUED_WAIT_SECONDS sets the grace period for a job
-that has yet to start (default 120s, capped by the overall reference wait).
+It waits only for a running reference job: a queued one falls back at once.
 EOF
 }
 
@@ -98,11 +96,9 @@ sc_decimal() {
 }
 
 sc_validate_seconds TYPELISP_SELF_COMPILE_WAIT_SECONDS "$SC_WAIT_SECONDS"
-sc_validate_seconds TYPELISP_SELF_COMPILE_QUEUED_WAIT_SECONDS "$SC_QUEUED_WAIT_SECONDS"
 sc_validate_seconds TYPELISP_SELF_COMPILE_POLL_SECONDS "$SC_POLL_SECONDS"
 sc_validate_seconds TYPELISP_SELF_COMPILE_RETRY_DELAY "$SC_RETRY_DELAY"
 SC_WAIT_SECONDS=$(sc_decimal "$SC_WAIT_SECONDS")
-SC_QUEUED_WAIT_SECONDS=$(sc_decimal "$SC_QUEUED_WAIT_SECONDS")
 SC_POLL_SECONDS=$(sc_decimal "$SC_POLL_SECONDS")
 SC_RETRY_DELAY=$(sc_decimal "$SC_RETRY_DELAY")
 [ "$SC_WAIT_SECONDS" -le 1800 ] || sc_fail "TYPELISP_SELF_COMPILE_WAIT_SECONDS may not exceed 1800 (D-C15)"
@@ -842,7 +838,7 @@ sc_cmd_check() {
         sc_resolve_reference "$_scc_b" "$_scc_out/head.tsv" "$_scc_refdir"
         [ "$_scc_cached" = 0 ] || break
         _scc_delay=$(sc_reference_poll_delay "$SC_REF_STATUS" "$_scc_waited" \
-            "$SC_WAIT_SECONDS" "$SC_QUEUED_WAIT_SECONDS" "$SC_POLL_SECONDS") || break
+            "$SC_WAIT_SECONDS" "$SC_POLL_SECONDS") || break
         sc_log "reference for $_scc_b is $SC_REF_STATUS; waiting ${_scc_delay}s"
         sleep "$_scc_delay"
         _scc_waited=$((_scc_waited + _scc_delay))
@@ -1242,7 +1238,7 @@ sc_ledger_pair_references() {
     while :; do
         sc_resolve_reference "$_slp_p" "$_slp_dest/landed.tsv" "$_slp_work/parent-reference-$_slp_waited"
         _slp_delay=$(sc_reference_poll_delay "$SC_REF_STATUS" "$_slp_waited" \
-            "$SC_WAIT_SECONDS" "$SC_QUEUED_WAIT_SECONDS" "$SC_POLL_SECONDS") || break
+            "$SC_WAIT_SECONDS" "$SC_POLL_SECONDS") || break
         sleep "$_slp_delay"
         _slp_waited=$((_slp_waited + _slp_delay))
     done

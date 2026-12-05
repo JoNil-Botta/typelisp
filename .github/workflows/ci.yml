@@ -268,9 +268,9 @@ jobs:
         shell: bash
         run: scripts/ci-lane.sh verify-stop
 
-      # scripts/ci-gates.d/ci-compiler-artifact-envelope-fixtures.tsv.
+      # scripts/ci-gates.d/ci-compiler-artifact-envelope-self-tests.tsv.
       - name: Upload compiler envelope fixture evidence
-        if: always() && contains(format(',{0},', steps.plan.outputs.gates), ',ci-compiler-artifact-envelope-fixtures,')
+        if: always() && contains(format(',{0},', steps.plan.outputs.gates), ',ci-compiler-artifact-envelope-self-tests,')
         uses: actions/upload-artifact@v4
         with:
           name: compiler-stage-envelope-fixtures-r${{ github.run_id }}-a${{ github.run_attempt }}

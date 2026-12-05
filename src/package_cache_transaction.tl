@@ -275,13 +275,31 @@
         [_ (return (mutation-error "quarantine invalid cache winner" result))])))
   "cache quarantine collision limit reached")
 
+(defenum PublishAttempt
+  (Occupied)
+  (Done ResultPublication))
+
+;; Admit the current stage under the slot lock on each rename attempt.
+;; The caller owns the stage exclusively through the rooted rename.
 (define (try-publish!
   [stage : (&mut Stage)]
   [staging : (& rooted.Directory)]
   [destination : (& rooted.Directory)]
   [component : (& str)]
-  [cancel : (-> Checkpoint bool)]) : rooted.Mutation
+  [key : (& identity cache.PackageCacheKey)]
+  [cancel : (-> Checkpoint bool)]
+  [admit : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : PublishAttempt
+  (when
+    (cancel ValidateStage)
+    (return (Done (Err (cancel-message ValidateStage)))))
   (let
+    [proof : cache.PackageVerifiedInventory
+      (match (admit (& stage.path) key)
+        [(Admitted proof) proof]
+        [(or (Invalid reason) (Unavailable reason))
+          (return
+            (Done
+              (Err (str_cat.str-cat-scoped "validate cache stage: " reason))))])]
     [result : rooted.Mutation
       (rooted.publish-directory!
         staging
@@ -289,10 +307,27 @@
         (&mut stage.directory)
         destination
         component
+        ;; Rename is a read-only cancellation poll after the inventory walk.
         (lambda () : bool
           (cancel Rename)))]
     (when (rooted.ok? result.operation) (set! stage.state Committed))
-    result))
+    (match result.operation
+      [(AlreadyExists)
+        (let
+          [failure : String
+            (mutation-error
+              "cache publish race"
+              (rooted.Mutation rooted.Ok result.flush result.close))]
+          (if (string.eq (& failure) "")
+            Occupied
+            (Done (Err failure))))]
+      [_
+        (let
+          [failure : String (mutation-error "publish cache stage" result)]
+          (Done
+            (if (string.eq (& failure) "")
+              (Ok (PublishedEntry Published proof))
+              (Err failure))))])))
 
 (define (resolve-winner!
   [stage : (&mut Stage)]
@@ -300,8 +335,9 @@
   [destination : (& rooted.Directory)]
   [component : (& str)]
   [admission : cache.PackageCacheEntryState]
-  [staged-proof : cache.PackageVerifiedInventory]
-  [cancel : (-> Checkpoint bool)]) : ResultPublication
+  [key : (& identity cache.PackageCacheKey)]
+  [cancel : (-> Checkpoint bool)]
+  [admit : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : ResultPublication
   (match admission
     [(Miss _) (Err "cache publish race: winner disappeared")]
     [(CompleteHit proof)
@@ -323,16 +359,16 @@
               (join-errors
                 (& (str_cat.str-cat-scoped "invalid cache winner: " reason))
                 (& quarantined)))))
-        (let
-          ;; After quarantine, an interruption leaves the backup and an
-          ;; empty slot that a subsequent attempt can fill.
-          [published : rooted.Mutation
-            (try-publish! stage staging destination component cancel)]
-          [failure : String
-            (mutation-error "publish repaired cache entry" published)]
-          (if (string.eq (& failure) "")
-            (Ok (PublishedEntry Published staged-proof))
-            (Err failure))))]))
+        (match (try-publish!
+          stage
+          staging
+          destination
+          component
+          key
+          cancel
+          admit)
+          [(Done result) result]
+          [(Occupied) (Err "publish repaired cache entry: already exists")]))]))
 
 (define (lookup
   [destination : (& rooted.Directory)]
@@ -422,14 +458,7 @@
   (unless
     (slot-component? component)
     (return (Err "invalid package cache slot")))
-  (when (cancel ValidateStage) (return (Err (cancel-message ValidateStage))))
   (let
-    [staged-proof : cache.PackageVerifiedInventory
-      (match (admit (& stage.path) key)
-        [(Admitted proof) proof]
-        [(or (Invalid reason) (Unavailable reason))
-          (return
-            (Err (str_cat.str-cat-scoped "validate cache stage: " reason)))])]
     [entry : String (fs.path-join destination-path component)]
     [guard : String (str_cat.str-cat-scoped (string.copy (& entry)) ".lock")]
     [guard-error : String (guard-path-error (& guard))]
@@ -447,35 +476,28 @@
                 (str_cat.str-cat-scoped
                   "lock cache entry: "
                   (io.error-message error))))])]
-      [attempted : rooted.Mutation
-        (try-publish! stage staging destination component cancel)]
       [result : ResultPublication
-        (match attempted.operation
-          [(AlreadyExists)
-            (let
-              [status : String
-                (mutation-error
-                  "cache publish race"
-                  (rooted.Mutation rooted.Ok attempted.flush attempted.close))]
-              (if (string.eq (& status) "")
-                (resolve-winner!
-                  stage
-                  staging
-                  destination
-                  component
-                  (if (cancel ValidateWinner)
-                    (Unavailable (cancel-message ValidateWinner))
-                    (lookup destination component (& entry) key admit))
-                  staged-proof
-                  cancel)
-                (Err status)))]
-          [_
-            (let
-              [failure : String
-                (mutation-error "publish cache stage" attempted)]
-              (if (string.eq (& failure) "")
-                (Ok (PublishedEntry Published staged-proof))
-                (Err failure)))])]
+        (match (try-publish!
+          stage
+          staging
+          destination
+          component
+          key
+          cancel
+          admit)
+          [(Done result) result]
+          [(Occupied)
+            (resolve-winner!
+              stage
+              staging
+              destination
+              component
+              (if (cancel ValidateWinner)
+                (Unavailable (cancel-message ValidateWinner))
+                (lookup destination component (& entry) key admit))
+              key
+              cancel
+              admit)])]
       (match (fs.file-lock-release lock)
         [(OkIoUnit) result]
         [(ErrIoUnit error)

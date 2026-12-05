@@ -8,6 +8,9 @@
 (import stdlib.iterator)
 (import stdlib.net)
 (import stdlib.net.ip)
+(import stdlib.net.resolver)
+(import stdlib.net.resolver_config as config)
+(import stdlib.net.resolver_windows as native)
 (import stdlib.byte_buf as buf)
 (import stdlib.ffi)
 (import stdlib.test)
@@ -899,6 +902,54 @@
       (test.assert-i64-eq closes (+ before 1) "last user closes socket")
       (test.assert-i64-eq cleanups (+ leases 1) "last user releases startup"))))
 
+; Exercise the public factory against the installed Winsock table. A
+; cancellation observed inside socket setup must release the unpublished
+; socket before dropping its startup lease.
+(define (resolver-cancellation) : unit
+  (set! fault 0)
+  (let
+    [before creates]
+    [closed closes]
+    [started startups]
+    [released cleanups]
+    [servers (array (config.Nameserver (ip.V6 (ip.ipv6 0 0 0 0 0 0 0 1)) 53 0))]
+    [suffixes (make-array String 0)]
+    [opened
+      (native.open
+        (config.from-explicit
+          (& servers)
+          (& suffixes)
+          (buf.str-as-bytes "192.0.2.7 local.test\n")
+          1000))]
+    (match opened
+      [(OpenFailed _) (io.panic "prepare explicit resolver")]
+      [(Opened state)
+        (let
+          [deadline (+ (udp.now-ms 0) 3000)]
+          [request (resolver.Request (OnlyV4) deadline 1)]
+          (for [phase (iterator.range 0 2)]
+            (match (native.resolve!
+              (&mut state)
+              "network.test."
+              request
+              (lambda () : bool
+                (or (= phase 0) (> creates before))))
+              [(ResolveFailed (Canceled)) unit]
+              [_ (io.panic "expected cancellation during resolver setup")])
+            (test.assert-i64-eq (- creates before) phase "resolver creates")
+            (test.assert-i64-eq (- closes closed) phase "resolver closes")
+            (test.assert-i64-eq (- startups started) phase "resolver startups")
+            (test.assert-i64-eq (- cleanups released) phase "resolver cleanups"))
+          (match (native.resolve!
+            (&mut state)
+            "local.test."
+            request
+            net.never-canceled)
+            [(Resolved addresses)
+              (test.assert-i64-eq addresses.len 1 "resolver reuse")]
+            [_ (io.panic "resolver unusable after cancellation")])
+          (test.assert-i64-eq (- creates before) 1 "hosts hit opens no sockets"))])))
+
 (define (run-cases) : unit
   (cfg
     windows
@@ -1769,6 +1820,7 @@
               (unsafe
                 (ws.winsock-write-published-table! table))
               (run-cases)
+              (resolver-cancellation)
               (set!
                 table.connect
                 (c-fn-check

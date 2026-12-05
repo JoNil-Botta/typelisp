@@ -1,0 +1,13 @@
+{
+  "exit": 0,
+  "stdout_exact": "TypeLisp REPL. Type .help for commands.\ntl> tl> tl> tl> tl> tl> tl> 41\ntl> ... tl> tl> tl> tl> 81\ntl> tl> 42\ntl> ",
+  "stderr_contains": [
+    "error[E0502]: typecheck: Decls macro can only be used at module scope",
+    "error[E0201]: typecheck: unbound name made",
+    "--> <repl>:1:9",
+    "error[E0206]: typecheck: return type mismatch: expected i64, found bool",
+    "in expansion of macro `emit-bad` invoked here",
+    "error[E0201]: typecheck: unbound name discarded",
+    "error[E0201]: typecheck: unbound name invalid"
+  ]
+}

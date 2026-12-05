@@ -228,3 +228,127 @@
         (model.Event.Borrow 2)
         (model.Event.Keep 1)
         (model.Event.Keep 2))]))
+
+;; Issue loan ID by its own operation: a borrow, or a reborrow of its parent.
+(define (issue [loans : (& loans (Array model.Loan 3))] [id : i64]) : model.Event
+  (if (< (array-ref loans id).parent 0)
+    (model.Event.Borrow id)
+    (model.Event.Reborrow id)))
+
+;; Store a fresh issue of loan ID into reference TEMPORARY and move it into
+;; reference HOLDER, the move reading the temporary's one loan.
+(define (store-issue!
+  [out : (&mut out (__tl_dyn-array model.Event))]
+  [loans : (& loans (Array model.Loan 3))]
+  [id : i64]
+  [temporary : i64]
+  [holder : i64]) : unit
+  (begin
+    (__tl_array-push! (deref out) (issue loans id))
+    (__tl_array-push! (deref out) (model.Event.StoreRef temporary))
+    (__tl_array-push! (deref out) (model.Event.KeepVia id temporary))
+    (__tl_array-push! (deref out) (model.Event.MoveRef temporary holder))))
+
+;; ACTION 1..5 (0 is none): read or write the whole cell, read or write the
+;; left one, write the right one.
+(define (holder-action!
+  [out : (&mut out (__tl_dyn-array model.Event))]
+  [action : i64]) : unit
+  (match action
+    [1 (__tl_array-push! (deref out) (model.Event.Read model.Cell.Whole))]
+    [2 (__tl_array-push! (deref out) (model.Event.Write model.Cell.Whole))]
+    [3 (__tl_array-push! (deref out) (model.Event.Read model.Cell.Left))]
+    [4 (__tl_array-push! (deref out) (model.Event.Write model.Cell.Left))]
+    [5 (__tl_array-push! (deref out) (model.Event.Write model.Cell.Right))]
+    [_ unit]))
+
+;; Uses of reference HOLDER naming loans 0, 1 when OVER?, and 2.
+(define (holder-uses!
+  [out : (&mut out (__tl_dyn-array model.Event))]
+  [over? : bool]
+  [holder : i64]) : unit
+  (begin
+    (__tl_array-push! (deref out) (model.Event.KeepVia 0 holder))
+    (when over? (__tl_array-push! (deref out) (model.Event.KeepVia 1 holder)))
+    (__tl_array-push! (deref out) (model.Event.KeepVia 2 holder))))
+
+;; A reference H (holder 2) holds loan 0, stored through temporary 0, and with
+;; SHAPE 1 or 3 is then overwritten with loan 1 through temporary 1. Its value
+;; is read (H's uses name the loan it holds) and reborrowed: loan 2 is issued
+;; and stored into temporary T (holder 3). T's uses name loans 0, 1 when H was
+;; overwritten, and 2, as its origin does. With SHAPE 2, 3 or 5 T is moved
+;; into X (holder 4) and used there; with SHAPE 4 or 5 H is overwritten with
+;; loan 1 after the reborrow; otherwise loan 1 is issued last. ACTION
+;; (`holder-action!`) runs at POSITION 0 (before H's read), 1 (after T's
+;; store) or 2 (before the last uses).
+(define (holder-trace
+  [loans : (& loans (Array model.Loan 3))]
+  [shape : i64]
+  [action : i64]
+  [position : i64]) : (__tl_dyn-array model.Event)
+  (let
+    [over? : bool (or (= shape 1) (= shape 3))]
+    [kept? : bool (or (= shape 2) (= shape 3) (= shape 5))]
+    [late? : bool (or (= shape 4) (= shape 5))]
+    [out : (__tl_dyn-array model.Event) (__tl_make-array model.Event 0)]
+    (begin
+      (store-issue! (&mut out) loans 0 0 2)
+      (when over? (store-issue! (&mut out) loans 1 1 2))
+      (when (= position 0) (holder-action! (&mut out) action))
+      (__tl_array-push!
+        out
+        (model.Event.KeepVia
+          (if over?
+            1
+            0)
+          2))
+      (__tl_array-push! out (model.Event.ReadRef 2))
+      (__tl_array-push! out (issue loans 2))
+      (__tl_array-push! out (model.Event.StoreRef 3))
+      (when (= position 1) (holder-action! (&mut out) action))
+      (when
+        kept?
+        (holder-uses! (&mut out) over? 3)
+        (__tl_array-push! out (model.Event.MoveRef 3 4)))
+      (when late? (store-issue! (&mut out) loans 1 1 2))
+      (when (= position 2) (holder-action! (&mut out) action))
+      (holder-uses!
+        (&mut out)
+        over?
+        (if kept?
+          4
+          3))
+      ;; Every loan has one definition.
+      (unless (or over? late?) (__tl_array-push! out (issue loans 1)))
+      out)))
+
+;; Two reborrows interleaved as a store `*O = &mut *X` emits them: X (holder 2)
+;; holds loan 0 and is read, loan 1 is issued, then the empty reference O
+;; (holder 1) is read with a use naming loan 2, loan 1 is used, and loan 2 is
+;; issued and stored into T (holder 3). T holds X's loan and both issues, so
+;; T's uses name loans 0, 1 and 2. The window after O's read is not O's
+;; reborrow: T's demands of loans 0 and 1 must not end at T's store. ACTION
+;; (`holder-action!`) runs at POSITION 0 (before X's read), 1 (between the two
+;; reads) or 2 (before T's uses).
+(define (interleaved-trace
+  [loans : (& loans (Array model.Loan 3))]
+  [action : i64]
+  [position : i64]) : (__tl_dyn-array model.Event)
+  (let
+    [out : (__tl_dyn-array model.Event) (__tl_make-array model.Event 0)]
+    (begin
+      (store-issue! (&mut out) loans 0 0 2)
+      (__tl_array-push! out (model.Event.StoreRef 1))
+      (when (= position 0) (holder-action! (&mut out) action))
+      (__tl_array-push! out (model.Event.KeepVia 0 2))
+      (__tl_array-push! out (model.Event.ReadRef 2))
+      (__tl_array-push! out (issue loans 1))
+      (when (= position 1) (holder-action! (&mut out) action))
+      (__tl_array-push! out (model.Event.KeepVia 2 1))
+      (__tl_array-push! out (model.Event.ReadRef 1))
+      (__tl_array-push! out (model.Event.Keep 1))
+      (__tl_array-push! out (issue loans 2))
+      (__tl_array-push! out (model.Event.StoreRef 3))
+      (when (= position 2) (holder-action! (&mut out) action))
+      (holder-uses! (&mut out) true 3)
+      out)))

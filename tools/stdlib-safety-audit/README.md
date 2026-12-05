@@ -4,8 +4,11 @@ Run `scripts/verify-stdlib-proof-ledger.sh` from a checkout with the published
 stage0 installed, or set `TYPELISP_BIN` to a built compiler. Verification runs
 offline. It builds the tools, checks every source census fragment and the
 configuration matrix, compares the generated graph and proofs byte for byte,
-and exercises synthetic drift cases. The gate never executes the observed
-program.
+and exercises synthetic drift cases. The observer reads checked facts without
+running its input. Separate host fixtures execute the compile-profile, debug
+frame-table and fresh-destination copy contracts. The ordered expansion
+witness records checked syntax and preserves outstanding transformer-dispatch
+gaps. [Runtime proof replay](runtime-proof-replay.md)
 
 ## Coverage
 
@@ -34,7 +37,7 @@ fragments for their added or changed modules when they pick up the new base.
 A green result on the older base does not cover the new census. Include the
 fragments and verify the combined tree before merging those changes.
 
-The semantic inventory covers the final import closure of `roots.tl`.
+The v2 ledger covers the final import closure of `roots.tl`.
 It includes Arena, the runtime and FFI, profiling, I/O, filesystem and OS
 helpers, and thread, synchronization and atomic APIs. Concrete imports
 exercise the i64 thread handle, channel and mutex, i64 hashmap and hash,
@@ -65,31 +68,29 @@ configurations. Node IDs also join the profile's direct calls, SCCs, reachable
 operations and proof records. A source row without a checked declaration has
 no semantic coverage in this inventory.
 
-The source census and the semantic graph have different scopes. The census
-covers every production source file. The graph covers declarations and
-materialized specializations in the checked import closure. It does not
-claim coverage of declarations outside those roots or unsampled
-specializations, such as the cleanup vector over `fs_rooted.File`.
+The full verifier also runs the [production source coverage check](production-coverage.md).
+It checks each census module through the eager source loader in bounded
+programs for the default Linux and Windows configurations. It checks a
+separate set of concrete generator invocations. These graphs have their own
+snapshots and leave the v2 matrix and reviewed family identities intact.
 
-The replay on `b45ecef11` covers 170 production source fragments,
-128 configurations and 32 distinct graphs. The SSH key exchange and X.509
-path modules add two census entries without cfg predicates. The replay
-preserves all 34 submitted proof closures apart from declaration spans.
-Collection growth and byte-view changes update all 32 policy commitments
-and add the two checked byte-view builtin authorities.
-The union has 3,776 owners, 5,547 distinct resolved call edges and 9,744
-direct operation edges. The graphs have 3,419–3,454 owners and 3,407–3,443
-SCCs each. Twelve generators and 105 specializations produce 390 owners.
-There are 323 Linux-only and 322 Windows-only owners. Production flags
-change the availability of 37 owners within a target.
+The replay on main `8017bad20` covers 177 production source files,
+128 configurations and 32 distinct graphs. The original root observes 3,784
+owners. The joined family shards record 116 submitted, 1,959 blocked and
+1,709 unreviewed owners, with 5,915 owner/risk pairs and 358 reviewed generated
+identities. The format, runtime and I/O deltas add 81 submissions to the 35
+already on main.
 
-The replay retains all 16 archived submissions. The joined family shards
-record 34 submitted, 1,506 blocked and 2,236 unreviewed owners, with 4,387
-owner/risk pairs, 490 distinct evidence selectors and 356 reviewed generated
-identities. The four removed byte-view externs account for the reduction in
-blocked rows. See the [family evidence and issue
-dispositions](family-evidence-review.md) and [concurrency
-review](thread-sync-atomic-review.md) for the applicable open obligations.
+| Reviewed scope | Submitted | Blocked | Unreviewed |
+| --- | ---: | ---: | ---: |
+| Runtime, FFI, profiling and core macros | 66 | 106 | 0 |
+| Format, JSON, serialization and adjacent codecs | 27 | 416 | 214 |
+| Nine I/O and OS issue modules | 4 | 567 | 466 |
+
+See the [runtime review](runtime-proof-replay.md), [format review](format-serialization-audit.md),
+and [I/O review](io-os-contract-review.md) for the applicable open obligations.
+The [family evidence review](family-evidence-review.md) records the earlier
+family join and its scope decisions.
 
 ## Portable records
 
@@ -264,7 +265,7 @@ every direct and transitive owner-to-operation row, its reported safety or
 missing status, and all referenced authority metadata. The stream header
 `profile<TAB>id` identifies the body and is outside the hash.
 
-The checked policy data totals 20,666 bytes. The archived per-target shared
+The checked policy data totals 21,044 bytes. The archived per-target shared
 rows and profile deltas total 7,031,696 bytes. The compact files retain the
 authority text for review and bind each full profile with a digest.
 

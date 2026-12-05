@@ -1,0 +1,127 @@
+# Parser result contracts on the source and embedded stdlib routes.
+do none
+target -
+opt -
+
+case parser-must-use-results
+file parser_results.tl
+(import stdlib.args)
+(import stdlib.json)
+(import stdlib.serialize)
+
+(defstruct Record
+  (id i64))
+
+(import (serialize.serialize json Record) as record_json)
+(import (serialize.serialize json i64) as integer_json)
+
+(cfg
+  discard-parser-results
+  (define (discard-decodes) : unit
+    (record_json.decode (record_json.encode (Record 42)))
+    (record_json.from-json (record_json.to-json (Record 42)))
+    (integer_json.decode (integer_json.encode 42))
+    (integer_json.from-json (json.i64->number 42))
+    unit))
+
+(cfg
+  discard-parser-results
+  (define (discard-json-results
+    [number : String]
+    [quoted : String]
+    [escape : String]) : unit
+    (json.parse (& number))
+    (json.parse-value (& number) 0)
+    (json.parse-string (& quoted) 0)
+    (json.parse-escape (& escape) 0)
+    (json.codepoint-string 65)
+    (json.number->f64 (& number))
+    (json.number->f32 (& number))
+    (json.number->i64 (& number))
+    (json.number->u64 (& number))
+    (json.f64->number-text 42.0)
+    (json.number-shape (& number))
+    unit))
+
+(cfg
+  discard-parser-results
+  (define (discard-args-result) : unit
+    (args.parse-argv (args.option-spec-empty) 1)
+    unit))
+
+(define (forward-record [value : json.Json]) : record_json.Result
+  (record_json.from-json value))
+
+(define (forward-args) : args.ResultArgsParsed
+  (args.parse-argv (args.option-spec-empty) 1))
+
+(define (consume-integer [value : json.Value]) : i64
+  (match (integer_json.decode value)
+    [(Ok number) number]
+    [(Err _) 0]))
+
+(define (increment-decoded [value : json.Value]) : integer_json.Result
+  (let
+    [number (try (integer_json.decode value))]
+    (Ok (+ number 1))))
+
+(define (acknowledge-decode [value : json.Value]) : unit
+  (let
+    [_decoded (integer_json.decode value)]
+    unit))
+
+(define (consume-json [text : String]) : bool
+  (match (json.parse (& text))
+    [(OkJson _) true]
+    [(ErrJson _) false]))
+
+(define (discard-lookups) : unit
+  (let
+    [specs (args.option-spec-empty)]
+    (json.object-get-owned (record_json.to-json (Record 42)) "id")
+    (args.find-spec-long (& specs) "help")
+    unit))
+end-file
+cwd {{dir}}
+step check-source
+run check parser_results.tl --cfg discard-parser-results --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+step discarded-source
+run lint parser_results.tl --cfg discard-parser-results --format flat --check --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr empty
+stdout contains lint: 16 finding(s)
+stdout count-fixed = 16 unused must-use value of type
+stdout contains parser_results.tl:14:5: unused must-use value of type stdlib.serialize.
+stdout contains parser_results.tl:15:5: unused must-use value of type stdlib.serialize.
+stdout contains parser_results.tl:16:5: unused must-use value of type stdlib.serialize.
+stdout contains parser_results.tl:17:5: unused must-use value of type stdlib.serialize.
+stdout count-fixed = 11 unused must-use value of type stdlib.json/Json
+stdout count-fixed = 1 unused must-use value of type stdlib.args/ResultArgsParsed
+step consumed-forwarded-and-observed-source
+run lint parser_results.tl --check --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)
+step check-embedded
+run check parser_results.tl --cfg discard-parser-results
+exit 0
+stderr empty
+step discarded-embedded
+run lint parser_results.tl --cfg discard-parser-results --format flat --check
+exit nonzero
+stderr empty
+stdout contains lint: 16 finding(s)
+stdout count-fixed = 16 unused must-use value of type
+stdout contains parser_results.tl:14:5: unused must-use value of type stdlib.serialize.
+stdout contains parser_results.tl:15:5: unused must-use value of type stdlib.serialize.
+stdout contains parser_results.tl:16:5: unused must-use value of type stdlib.serialize.
+stdout contains parser_results.tl:17:5: unused must-use value of type stdlib.serialize.
+stdout count-fixed = 11 unused must-use value of type stdlib.json/Json
+stdout count-fixed = 1 unused must-use value of type stdlib.args/ResultArgsParsed
+step consumed-forwarded-and-observed-embedded
+run lint parser_results.tl --check
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)

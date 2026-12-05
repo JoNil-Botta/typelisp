@@ -198,56 +198,67 @@
 
 ;: Recoverable top-level parse result.
 (defenum JsonParseResult
+  (:must-use)
   (OkJson Json)
   (ErrJson String))
 
 ;: Internal value parser result carrying the parsed value and next offset.
 (defenum JsonParseValueResult
+  (:must-use)
   (OkJsonParseValue Json i64)
   (ErrJsonParseValue String))
 
 ;: Internal string parser result carrying the decoded string and next offset.
 (defenum JsonParseStringResult
+  (:must-use)
   (OkJsonParseString String i64)
   (ErrJsonParseString String))
 
 ;: Internal escape parser result carrying the decoded string and next offset.
 (defenum JsonParseEscapeResult
+  (:must-use)
   (OkJsonParseEscape String i64)
   (ErrJsonParseEscape String))
 
 ;: Result for decoding a supported JSON Unicode codepoint into a String.
 (defenum JsonCodepointStringResult
+  (:must-use)
   (OkJsonCodepointString String)
   (ErrJsonCodepointString String))
 
 ;: Result for converting valid JSON number text into a finite f64.
 (defenum JsonNumberF64Result
+  (:must-use)
   (OkJsonNumberF64 f64)
   (ErrJsonNumberF64 String))
 
 ;: Result for converting valid JSON number text into a finite f32.
 (defenum JsonNumberF32Result
+  (:must-use)
   (OkJsonNumberF32 f32)
   (ErrJsonNumberF32 String))
 
 ;: Result for converting valid JSON integer number text into an i64.
 (defenum JsonNumberI64Result
+  (:must-use)
   (OkJsonNumberI64 i64)
   (ErrJsonNumberI64 String))
 
 ;: Result for converting valid JSON integer number text into a u64.
 (defenum JsonNumberU64Result
+  (:must-use)
   (OkJsonNumberU64 u64)
   (ErrJsonNumberU64 String))
 
 ;: Result for rendering a finite float as valid JSON number text.
 (defenum JsonNumberTextResult
+  (:must-use)
   (OkJsonNumberText String)
   (ErrJsonNumberText String))
 
 ;: Internal decimal shape extracted from JSON number text.
 (defenum JsonNumberShapeResult
+  (:must-use)
   (OkJsonNumberShape i64 i64)
   (ErrJsonNumberShape String))
 

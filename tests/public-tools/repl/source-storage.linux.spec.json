@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stdout_exact": "TypeLisp REPL. Type .help for commands.\ntl> Loaded tests/public-tools/repl/source-storage.linux.tl\ntl> true\ntl> true\ntl> ",
+  "stderr_exact": ""
+}

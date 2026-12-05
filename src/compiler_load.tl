@@ -3600,35 +3600,32 @@
 (define compiler-load-edit-expansion-floor : ci.InternExpansionCheckpoint
   (ci.intern-expansion-checkpoint))
 
+(define (compiler-load-edit-storage-checkpoint! [owner : i64]) : unit
+  ;; A nested import can publish while its caller is using scratch. Capture
+  ;; the expansion descriptors and edit mark at the serial edit boundary.
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle owner))
+    (set! compiler-load-edit-expansion-floor (ci.intern-expansion-checkpoint))
+    (set! compiler-load-edit-mark (arena.tl_region_mark))))
+
 (define (compiler-load-edit-checkpoint!) : unit
   (when
     (> compiler-load-edit-owner 0)
-    (set! compiler-load-edit-expansion-floor (ci.intern-expansion-checkpoint))
     ;; A nested parser may have installed a different interner. Observe the
     ;; standalone sidecar without synchronizing it to that temporary table.
     (set!
       compiler-load-edit-reader-floor
       (compiler-load-reader-floor-at
         (parser.compiler-parse-standalone-origin-storage)))
-    (set!
-      compiler-load-edit-mark
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle compiler-load-edit-owner))
-        (arena.tl_region_mark)))))
+    (compiler-load-edit-storage-checkpoint! compiler-load-edit-owner)))
 
 (define (compiler-load-edit-begin! [owner : i64]) : unit
   (ast.ast-node-pool-edit-owner-set! owner)
   (parser.compiler-parse-edit-owner-set! owner)
   (set! compiler-load-edit-owner owner)
   (set! compiler-load-edit-can-rewind true)
-  (set! compiler-load-edit-expansion-floor (ci.intern-expansion-checkpoint))
-  (set!
-    compiler-load-edit-mark
-    (in-arena
-      (unsafe
-        (arena.from-raw-handle owner))
-      (arena.tl_region_mark))))
+  (compiler-load-edit-storage-checkpoint! owner))
 
 (define (compiler-load-edit-end!) : unit
   (ast.ast-node-pool-edit-owner-set! 0)

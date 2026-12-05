@@ -32,8 +32,9 @@ verify_shape() {
 
     # Extract all audited function bodies and validate private argument-copy
     # entry stubs. CR normalization makes the same target host-independent.
-    awk -v output="$v_work" -v family="$v_family" '
+    awk -v output="$v_work" -v family="$v_family" -v opt="$v_opt" '
     function selected(name) {
+        if (opt == "2" && name == "_tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation") return 1
         if (family == "gcm") {
             return name ~ /^_tl_stdlib_crypto_(aes_core|aes128_gcm|ghash_core|stack_scrub)_/ \
                 || name ~ /^gcm_audit_(seal|open)(\$typelisp)?$/ \
@@ -212,9 +213,6 @@ verify_shape() {
     }
     function rip_allowed(sym, rule, op, operand,   open_idx, prefix) {
         if (rule == "none") return 0
-        if (rule == "gen") {
-            return operand ~ /^_tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation\([[:space:]]*%rip[[:space:]]*\)$/
-        }
         if (rule == "str") {
             if (op ~ /^lea[lq]?$/ && operand ~ /^\.L_tl_str_[A-Za-z0-9_]+\([[:space:]]*%rip[[:space:]]*\)$/) return 1
             return op ~ /^mov(l|q|absq)?$/ && operand ~ /^\$\.L_tl_str_[A-Za-z0-9_]+$/
@@ -244,6 +242,7 @@ verify_shape() {
         B = "_tl_stdlib_byte_buf_stdlib_byte_buf_"
         is_win = (target == "windows-x86_64")
         is_opt1 = (opt == "1")
+        if (!is_opt1) expected[S "next_generation"] = 1
 
         # --- Shared AES core + stack scrub (present in both AES and GCM) ---
         if (is_opt1) {
@@ -322,8 +321,8 @@ verify_shape() {
                         A "close_128," A "close_256," A "construct_public_128," A "construct_public_256,aes_audit_production_128,aes_audit_production_256," S "close_fixed," S "fixed_zero", "")
                 }
             } else {
-                add_spec(A "construct_schedule", 5, 0, -1, 0, 0, 0, 0, "gen", 0, 0,
-                    A "check_fixed," A "expand_bang," S "bytes_set_length_bang," S "storage_close," S "storage_live_question," S "storage_new", "")
+                add_spec(A "construct_schedule", 5, 0, -1, 0, 0, 0, 0, "none", 0, 0,
+                    A "check_fixed," A "expand_bang," S "bytes_set_length_bang," S "next_generation," S "storage_close," S "storage_live_question," S "storage_new", "")
                 if (is_win) {
                     add_spec("aes_audit_production_128", 0, 0, 0, 0, 0, 0, 0, "c_entry", 0, 0, "__tl$c_entry", "")
                     add_spec("aes_audit_production_128$typelisp", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, A "encrypt_checked_bang", "")
@@ -386,8 +385,8 @@ verify_shape() {
                 }
             } else {
                 add_spec(G "close", 0, 0, 0, 0, 0, 0, 0, "none", 0, 0, S "storage_close", "")
-                add_spec(G "construct_key_operation", 7, 0, -1, 0, 0, 0, 0, "gen", 0, 0,
-                    A "check_fixed," A "encrypt_checked_bang," A "expand_bang," S "bytes_set_length_bang," S "fixed_zero," S "storage_close," S "storage_live_question," S "storage_new", "")
+                add_spec(G "construct_key_operation", 7, 0, -1, 0, 0, 0, 0, "none", 0, 0,
+                    A "check_fixed," A "encrypt_checked_bang," A "expand_bang," S "bytes_set_length_bang," S "fixed_zero," S "next_generation," S "storage_close," S "storage_live_question," S "storage_new", "")
                 add_spec(G "gctr_bang", 13, 6, -1, 0, 0, 1, 0, "str", 16, 4,
                     A "encrypt_checked_bang,tl_abort_string", "@abort:shift,@abort:oob")
                 # remainder copy of a constant-distance unrolled loop is dead and folded (#10747)
@@ -449,6 +448,52 @@ verify_shape() {
             prev_max = cur_max
         }
         return 1
+    }
+    # The only data input is the old value returned by the locked increment.
+    # Pin both attempts, the zero-only retry edges, and the returned ticket.
+    function audit_generation(sym,   path, line, code, labels, n, addr, add32, add64, stamp, counter, retry, done, i) {
+        path = work "/" sym ".body"
+        n = 0
+        while ((getline line < path) > 0) {
+            sub(/^[[:space:]]+/, "", line)
+            sub(/[[:space:]]+$/, "", line)
+            if (line ~ /^[^[:space:]]+:$/) {
+                labels[substr(line, 1, length(line) - 1)] = n + 1
+            } else {
+                gsub(/[[:space:]]+/, " ", line)
+                code[++n] = line
+            }
+        }
+        close(path)
+        addr = target == "windows-x86_64" ? "%rcx" : "%rdi"
+        add32 = target == "windows-x86_64" ? "%edx" : "%esi"
+        add64 = target == "windows-x86_64" ? "%rdx" : "%rsi"
+        counter = "_tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip)"
+        stamp = substr(code[1], 7)
+        done = substr(code[8], 5)
+        retry = substr(code[15], 4)
+        if (n != 18 || code[1] !~ /^pushq %(rbx|rbp|r1[2-5])$/ ||
+            code[8] != "jne " done || labels[done] != 16 ||
+            code[15] != "je " retry || labels[retry] != 9 ||
+            code[16] != "movq " stamp ", %rax" || code[17] != "popq " stamp || code[18] != "ret") {
+            fail(sym ": invalid ticket return or zero-retry control flow")
+        }
+        for (i = 2; i <= 9; i += 7) {
+            if (code[i] != "leaq " counter ", " addr || code[i + 1] != "movl $1, " add32 ||
+                code[i + 2] != "movq " add64 ", %rax" || code[i + 3] != "lock xaddq %rax, (" addr ")" ||
+                code[i + 4] != "movq %rax, " stamp || code[i + 5] != "testq " stamp ", " stamp) {
+                fail(sym ": invalid atomic ticket reservation")
+            }
+        }
+    }
+    function count_direct_calls(sym, callee,   path, line, count) {
+        path = work "/" sym ".body"
+        count = 0
+        while ((getline line < path) > 0) {
+            if (line ~ ("^[[:space:]]+callq?[[:space:]]+" callee "[[:space:]]*$")) count++
+        }
+        close(path)
+        return count
     }
     function audit_function(sym,   path, line, lbl, op, ops, rest, target_lbl, norm_t,
                             op_arr, op_n, oi, operand, is_direct_ctrl,
@@ -513,7 +558,7 @@ verify_shape() {
                     }
                 } else {
                     norm_t = norm_call(ops)
-                    calls_seen[norm_t] = 1
+                    calls_seen[norm_t]++
                     call_seq[++call_n] = norm_t
                     if (is_open_opt2) {
                         if (norm_t == H "authenticate_bang") in_open_tag_win = 1
@@ -548,7 +593,7 @@ verify_shape() {
                     ind_ctrl++
                 } else {
                     norm_t = norm_call(ops)
-                    calls_seen[norm_t] = 1
+                    calls_seen[norm_t]++
                     call_seq[++call_n] = norm_t
                     if (is_open_opt2) {
                         if (norm_t == H "authenticate_bang") in_open_tag_win = 1
@@ -671,6 +716,12 @@ verify_shape() {
         }
 
         # Mandatory wipe, loop-bound, and verify-before-decrypt ordering checks.
+        if (opt == "2" && (sym == A "construct_schedule" || sym == G "construct_key_operation")) {
+            if (calls_seen[S "next_generation"] != 1 || count_direct_calls(sym, S "next_generation") != 1) {
+                fail(sym ": expected exactly one direct next_generation call")
+            }
+            check_order(sym, call_seq, call_n, S "next_generation," S "storage_new," A "expand_bang")
+        }
         if (sym == A "cipher_bang") {
             check_order(sym, call_seq, call_n, A "sub_bytes_bang," A "squeeze_bang," S "wipe_words_bang," K "block_bang")
         }
@@ -730,7 +781,9 @@ verify_shape() {
             if (!(sym in expected)) fail("unexpected audited symbol: " sym)
         }
         for (sym in actual) {
-            if (sym in expected) audit_function(sym)
+            if (!(sym in expected)) continue
+            if (sym == "_tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation") audit_generation(sym)
+            else audit_function(sym)
         }
         exit failed
     }
@@ -776,8 +829,8 @@ _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang:
     .size _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang, . - _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang
     .globl _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_construct_schedule
 _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_construct_schedule:
-    addq $1, _tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip)
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_check_fixed
+    call _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_new
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_bytes_set_length_bang
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_live_question
@@ -785,6 +838,29 @@ _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_construct_schedule:
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_close
     ret
     .size _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_construct_schedule, . - _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_construct_schedule
+    .globl _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation
+_tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation:
+    pushq %r12
+    leaq _tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip), %rdi
+    movl $1, %esi
+    movq %rsi, %rax
+    lock xaddq %rax, (%rdi)
+    movq %rax, %r12
+    testq %r12, %r12
+    jne .L_gen_done
+.L_gen_retry:
+    leaq _tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip), %rdi
+    movl $1, %esi
+    movq %rsi, %rax
+    lock xaddq %rax, (%rdi)
+    movq %rax, %r12
+    testq %r12, %r12
+    je .L_gen_retry
+.L_gen_done:
+    movq %r12, %rax
+    popq %r12
+    ret
+    .size _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation, . - _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation
     .globl _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_encrypt_checked_bang
 _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_encrypt_checked_bang:
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_check_fixed
@@ -916,15 +992,15 @@ _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key:
     .size _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key, . - _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key
     .globl _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation
 _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation:
-    movq _tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip), %r8
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_check_fixed
+    call _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation
+    call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_new
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_encrypt_checked_bang
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_expand_bang
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_bytes_set_length_bang
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_fixed_zero
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_close
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_live_question
-    call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_new
     ret
     .size _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation, . - _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation
     .globl _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_gctr_bang
@@ -1377,8 +1453,28 @@ EOF
     awk '/^_tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang:$/ { print; print "    movzbl (%rdi,%rax,1), %eax"; next } { print }' "$work/gcm.s" > "$work/m-wipe-bad-idx.s"
     expect_reject planted-wipe-bad-indexed-load gcm "$work/m-wipe-bad-idx.s" "wipe_words_bang: wipe_words_bang has non-word-indexed store memory operand"
 
+    # Key setup must reserve one verified generation. The round stays closed.
+    gen=_tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation
+    sed "/call $gen$/d" "$work/aes.s" > "$work/m-gen-missing.s"
+    expect_reject missing-generation-call aes "$work/m-gen-missing.s" "construct_schedule: missing required call target $gen"
+    sed "s/call $gen$/call unverified_generation/" "$work/gcm.s" > "$work/m-gen-wrong.s"
+    expect_reject wrong-generation-call gcm "$work/m-gen-wrong.s" "construct_key_operation: unauthorized call target unverified_generation"
+    awk -v gen="$gen" '$2 == gen && $1 == "call" { print } { print }' "$work/aes.s" > "$work/m-gen-extra-call.s"
+    expect_reject repeated-generation-call aes "$work/m-gen-extra-call.s" "construct_schedule: expected exactly one direct next_generation call"
+    awk '
+        /_construct_key_operation:$/ { print; print "    movq _tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip), %r8"; next }
+        { print }
+    ' "$work/gcm.s" > "$work/m-gen-extra-access.s"
+    expect_reject direct-counter-access gcm "$work/m-gen-extra-access.s" "construct_key_operation: disallowed RIP-relative operand"
+    awk -v gen="$gen" '/_cipher_bang:$/ { print; print "    call " gen; next } { print }' "$work/aes.s" > "$work/m-gen-in-round.s"
+    expect_reject generation-call-in-round aes "$work/m-gen-in-round.s" "cipher_bang: unauthorized call target $gen"
+    sed "s/lock xaddq %rax, (%rdi)/addq %rax, (%rdi)/" "$work/aes.s" > "$work/m-gen-racy.s"
+    expect_reject racy-generation-body aes "$work/m-gen-racy.s" "next_generation: invalid atomic ticket reservation"
+    sed 's/movq %rax, %r12$/movq (%rdi), %r12/' "$work/gcm.s" > "$work/m-gen-reread.s"
+    expect_reject generation-reloads-ticket gcm "$work/m-gen-reread.s" "next_generation: invalid atomic ticket reservation"
+
     rm -rf -- "${work:?}"
-    echo 'crypto-shape self-test passed (5 positive/benign controls + 37 fail-closed mutations)'
+    echo 'crypto-shape self-test passed (5 positive/benign controls + 44 fail-closed mutations)'
 }
 
 if [ "$#" -eq 1 ] && [ "$1" = --self-test ]; then

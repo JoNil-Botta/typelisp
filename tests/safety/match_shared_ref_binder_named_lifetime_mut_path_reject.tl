@@ -1,6 +1,4 @@
-;; A `&` payload with a named lifetime through a `&mut` root does not reach the
-;; write: a match on this path has no ownership-graph representation yet, read
-;; or write, so it stays rejected (#9753; the owned-scrutinee form is E0207).
+;; Matching through a mutable root preserves the shared payload reference.
 (defstruct Holder
   (b (Box i64))
   (c (Box i64)))

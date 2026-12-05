@@ -2209,6 +2209,79 @@
       (load.compiler-load-session-cache-disable-for-test!)
       ok)))
 
+(define (compiler-load-reader-floor-origins-ok?
+  [decls : (& decls ast.AstDeclList)]
+  [alias : (& alias ast.AstDeclList)]) : bool
+  (and
+    (match (parser.compiler-parse-decl-origin-span alias 0)
+      [(Some span) (= span.start-line 1)]
+      [(None) false])
+    (match (ast.ast-decl-list-get decls 0 (ast.ast-decl-fallback))
+      [(DefStruct _ _ _ _ fields)
+        (=
+          (parser.compiler-parse-field-def-list-span-get
+            (& fields)
+            0
+            (ast.ast-decl-span-fallback)).start-line
+          2)]
+      [_ false])))
+
+(define (compiler-load-session-reader-floor-ok?) : bool
+  (load.compiler-load-session-cache-enable!)
+  (let
+    [cold : load.CompilerLoadReaderFloor
+      (load.compiler-load-session-reader-floor)]
+    [ok : bool
+      (match (parser.parse-ast-source "(defstruct Kept\n  (field i64))")
+        [(Ok (Program decls-box))
+          (let
+            [decls : ast.AstDeclList (deref decls-box)]
+            [alias : ast.AstDeclList (ast.ast-decl-list-with-capacity 1)]
+            [node : i64
+              (ast.ast-node-push (Var cbi.compiler-builtin-id-fix-input))]
+            (ast.ast-decl-list-push-from
+              (&mut alias)
+              (& decls.slots)
+              decls.offset)
+            (parser.compiler-parse-decl-origin-register-list-aliases!
+              (& alias)
+              0
+              (& decls))
+            (load.compiler-load-session-note-persistent!)
+            (load.compiler-load-session-reset-pools-to-reader-floor! cold)
+            (let
+              [warm : load.CompilerLoadReaderFloor
+                (load.compiler-load-session-reader-floor)]
+              (ast.ast-node-set! node (Literal (ast.ast-lit-int 7)))
+              (match (parser.parse-ast-source
+                "(defstruct Transient (other i64))")
+                [(Err _) false]
+                [(Ok _)
+                  (let
+                    [appended : load.CompilerLoadReaderFloor
+                      (load.compiler-load-session-reader-floor)]
+                    (load.compiler-load-session-reset-pools-to-reader-floor!
+                      warm)
+                    (let
+                      [after : load.CompilerLoadReaderFloor
+                        (load.compiler-load-session-reader-floor)]
+                      (and
+                        (> warm.rows cold.rows)
+                        (> appended.rows warm.rows)
+                        (= after.rows warm.rows)
+                        (= after.origins.runs warm.origins.runs)
+                        (= after.origins.occurrences warm.origins.occurrences)
+                        (= (ast.ast-node-protected-journal-count) 0)
+                        (match (ast.ast-node-get node)
+                          [(Var id) (= id cbi.compiler-builtin-id-fix-input)]
+                          [_ false])
+                        (compiler-load-reader-floor-origins-ok?
+                          (& decls)
+                          (& alias)))))])))]
+        [(Err _) false])]
+    (load.compiler-load-session-cache-disable-for-test!)
+    ok))
+
 (define (compiler-load-session-cache-local-common-dep-ok?) : bool
   (let
     [dir : String "target/cl_cache_local"]
@@ -6358,6 +6431,9 @@
     (return
       (io.panic
         "compiler-load: session cache intern floor kept scratch storage")))
+  (unless
+    (compiler-load-session-reader-floor-ok?)
+    (return (io.panic "compiler-load: reader floor lost cached origins or AST")))
   (unless
     (compiler-load-session-cache-local-common-dep-ok?)
     (return

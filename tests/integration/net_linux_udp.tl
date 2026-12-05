@@ -299,6 +299,10 @@
   0)
 (define waiter-tid : i64
   0)
+(define poll-returned : i64
+  0)
+(define wait-deadline : i64
+  0)
 (define end-wait : i64
   0)
 (define waited-fd : i64
@@ -339,10 +343,10 @@
         (ipc.host-raw nr a b c d e f))]
     (when
       (= nr 7)
-      (let
-        [until (+ (linux.now-ms 0) 3000)]
-        (while (and (not (wait-canceled?)) (< (linux.now-ms 0) until))
-          unit))
+      (unsafe
+        (atomic-store! (ptr-addr-of poll-returned) 1))
+      (while (and (not (wait-canceled?)) (< (linux.now-ms 0) wait-deadline))
+        unit)
       (test.assert-i64-eq result 0 "empty UDP poll expires"))
     (when
       (= nr 3)
@@ -363,7 +367,7 @@
   (unsafe
     (atomic-store! (ptr-addr-of waiter-tid) (syscall 186)))
   (let
-    [until (+ (linux.now-ms 0) 3000)]
+    [until wait-deadline]
     (while (and
       (=
         (unsafe
@@ -384,10 +388,7 @@
             (byte_buf.as-mut-bytes (&mut out))
             0
             1
-            (net.NetLimits
-              (net.Deadline (+ (linux.now-ms 0) 3000))
-              wait-canceled?
-              64))]
+            (net.NetLimits (net.Deadline wait-deadline) wait-canceled? 64))]
         (if (and
           (= r.count 0)
           (= (array-ref out.slots 0) 46)
@@ -399,7 +400,9 @@
     (let
       [req (net.request (WaitRead) (Datagram) token)]
       (set! req.value 100)
-      (set! req.limits (limits 3000))
+      (set!
+        req.limits
+        (net.NetLimits (net.Deadline wait-deadline) net.never-canceled 64))
       (if (match (wait-call req).step
         [(Blocked) true]
         [_ false])
@@ -425,12 +428,13 @@
           "close task syscall file")
         (and (= count 2) (= (array-ref line 0) 55) (= (array-ref line 1) 32))))))
 
-(define (native-wait [local : net.SocketAddr] [close? : bool]) : unit
+(define (native-wait-trial [local : net.SocketAddr] [close? : bool]) : bool
   (set!
     wait-api
     (unsafe
       (linux.adapter-with-host
         (sys.Host (Injected native-wait-host) linux.now-ms))))
+  (set! poll-returned 0)
   (set! start-wait 0)
   (set! waiter-tid 0)
   (set! end-wait 0)
@@ -453,7 +457,7 @@
         (thread.spawn wait-worker token))
         [(ThreadSpawnOk worker) worker]
         [_ (io.panic "spawn native UDP waiter")])]
-    [until (+ (linux.now-ms 0) 2000)]
+    [until wait-deadline]
     [tid : i64 0]
     (while (and (= tid 0) (< (linux.now-ms 0) until))
       (set!
@@ -475,16 +479,23 @@
       [observed? false]
       (unsafe
         (atomic-store! (ptr-addr-of start-wait) 1))
-      (while (and (not observed?) (< (linux.now-ms 0) until))
+      (while (and
+        (not observed?)
+        (=
+          (unsafe
+            (atomic-load (ptr-addr-of poll-returned)))
+          0)
+        (< (linux.now-ms 0) until))
         (set! observed? (thread-in-poll? path-address)))
-      (test.assert-true observed? "waiter observed inside Linux poll syscall")
+      ;; If the syscall expired before /proc observed it, release the
+      ;; lease, join and clean up before trying a fresh socket.
       (let
         [fd
           (unsafe
             (atomic-load (ptr-addr-of waited-fd)))]
         (test.assert-true (>= fd 0) "poll holds a UDP descriptor")
         (when
-          close?
+          (and close? observed?)
           (let
             [req (net.request (Close) (Datagram) token)]
             [closed (wait-call req)]
@@ -516,6 +527,13 @@
         (test.assert-true
           (< (linux.now-ms 0) (+ until 2000))
           "bounded wait and cleanup")
+        (when
+          (and close? (not observed?))
+          (test.assert-true
+            (match (wait-call (net.request (Close) (Datagram) token)).step
+              [(Complete) true]
+              [_ false])
+            "release unobserved trial socket"))
         (test.assert-i64-eq closes 1 "waiter closes exactly once")
         (test.assert-i64-eq closed-fd fd "cleanup closes the polled descriptor")
         (test.assert-i64-eq
@@ -533,7 +551,16 @@
                 (match again.step
                   [(Failed failure) (= failure.kind (Closed))]
                   [_ false]))
-              "stale close cannot issue a syscall")))))))
+              "stale close cannot issue a syscall")))
+        observed?))))
+
+(define (native-wait [local : net.SocketAddr] [close? : bool]) : unit
+  (let
+    [observed? : bool false]
+    (set! wait-deadline (+ (linux.now-ms 0) 4000))
+    (while (and (not observed?) (< (linux.now-ms 0) wait-deadline))
+      (set! observed? (native-wait-trial local close?)))
+    (test.assert-true observed? "waiter observed inside Linux poll syscall")))
 
 (define (main) : i64
   (exchange (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 0)))

@@ -17,13 +17,17 @@
       (io.eprint "unexpected")
       88]))
 
+(define (context-status [context : i64] [_piece : String]) : i64
+  context)
+
 (define (format-write
   [value : (& WriterChange)]
   [formatter : (&mut format.Formatter)]) : unit
-  (set! formatter.context value.context)
-  (if (= value.context 2)
-    unit
-    (set! formatter.write-raw replacement)))
+  (if (= value.context 0)
+    (set! formatter.write-raw context-status)
+    (begin
+      (set! formatter.context value.context)
+      (unless (= value.context 2) (set! formatter.write-raw replacement)))))
 
 ;; lint-allow: function-name-case -- exact nominal suffix is the protocol key.
 (define (debug-WriterChange
@@ -37,10 +41,11 @@
   (match (format.format-write-callback-dispatch
     "prefix {}end {}"
     (operands (WriterChange 77) 23)
-    1
+    0
     io.format-stdout-write-raw
     1
-    io.format-stdio-write-piece!)
+    (lambda ([sink : (&mut format.Formatter)] [piece : (& str)]) : unit
+      (io.format-stdio-write-piece! 1 sink piece)))
     [(format.FormatErr status) (= status 77)]
     [_ false]))
 
@@ -56,6 +61,8 @@
       [replace (WriterChange 7)]
       ;; lint-allow: unused-variable -- used by the format capture.
       [nested (format.args "{replace}")]
+      (io.println "out-{}tail" (WriterChange 0))
+      (io.eprintln "err-{}tail" (WriterChange 0))
       (io.println "out{context-only}put")
       (io.println "before{nested}after")
       (io.println "debug{replace:x?}after")

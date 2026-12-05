@@ -791,8 +791,9 @@
 
 ;: Consume a borrowed piece synchronously and preserve the first write error.
 ;: The immediate plan uses this sink only before a renderer can mutate the
-;: Formatter. The initial context identifies the original stdio descriptor.
+;: Formatter. The caller supplies the descriptor independently of its context.
 (define (format-stdio-write-piece!
+  [fd : i64]
   [formatter : (&mut format.Formatter)]
   [text : (& str)]) : unit
   (when
@@ -803,7 +804,7 @@
       formatter.status
       (unsafe
         (write-string-fd-status
-          (if (= formatter.context 2)
+          (if (= fd 2)
             2
             1)
           text)))))
@@ -937,12 +938,13 @@
       `(match (stdlib.format.format-write-callback-dispatch
         ,template
         (__tl_format_arguments ,@args)
-        ,fd
+        0
         ,write-raw
         (if ,newline
           1
           0)
-        stdlib.io.format-stdio-write-piece!)
+        (lambda ([sink : (&mut stdlib.format.Formatter)] [piece : (& str)]) : unit
+          (stdlib.io.format-stdio-write-piece! ,fd sink piece)))
         [(stdlib.format.FormatOk) unit]
         [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)])]
     [count : i64 (comptime.expr-list-length args)]

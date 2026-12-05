@@ -67492,7 +67492,7 @@
       (__tl_make-array ir.CompilerIrInstr count)]
     (for [index (iterator.range 0 count)]
       (set!
-        (array-ref slots (- (- count 1) index))
+        (array-ref slots index)
         (opt-rotate-ssa-subst-instr
           (&mut rw)
           env

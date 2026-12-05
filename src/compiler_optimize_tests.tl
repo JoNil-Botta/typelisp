@@ -60623,6 +60623,40 @@ done:
       [(not (= (opt-lc-test-count-in-block mixed-out exit 3) 1)) 21]
       [else 42])))
 
+;; (b2) The exit block keeps its program order when the guarded rewrite
+;; substitutes the merged values into it: instruction k of the rewritten exit
+;; is instruction k of the original, with the merged var in place of the body
+;; def it stands for.
+(define (compiler-optimize-unroll-const-guard-exit-order-self-test) : i64
+  (let
+    [env : opt.OptCopyEnv
+      (opt.opt-copy-env-push
+        (opt.opt-copy-env-empty)
+        (opt.OptCopyEntry.Copy 21 (Var 50)))]
+    [out : ir.CompilerIrInstrSeq
+      (opt.opt-unroll-const-guard-subst-seq
+        (& env)
+        (&
+          (irt.instrs
+            "%40 = add %21, 1 : i64
+             %41 = mul %40, 3 : i64
+             return %41")))]
+    (cond
+      [(not (= (ir.compiler-ir-instr-seq-count out) 3)) 1]
+      [(match (ir.compiler-ir-instr-seq-borrow out 0)
+          [(BinOp 40 (Add) (Var 50) (I64 1) _) false]
+          [_ true])
+        2]
+      [(match (ir.compiler-ir-instr-seq-borrow out 1)
+          [(BinOp 41 (Mul) (Var 40) (I64 3) _) false]
+          [_ true])
+        3]
+      [(match (ir.compiler-ir-instr-seq-borrow out 2)
+          [(Return _) false]
+          [_ true])
+        4]
+      [else 42])))
+
 ;; (c) With no derivable group the arm falls back to today's unguarded
 ;; unroll: 3 blocks, every check in the single straight-line body.
 (define (compiler-optimize-unroll-const-guard-fallback-self-test) : i64
@@ -60688,6 +60722,13 @@ done:
     (compiler-optimize-unroll-const-guard-groups-self-test)
     42
     "multi-group checks consolidate into one guard; underivable checks stay in the fast copies"))
+
+(test
+  unroll-const-guard-exit-order
+  (test.assert-i64-eq
+    (compiler-optimize-unroll-const-guard-exit-order-self-test)
+    42
+    "the guarded unroll keeps the exit block's instructions in program order"))
 
 (test
   unroll-const-guard-fallback

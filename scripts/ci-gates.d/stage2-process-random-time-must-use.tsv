@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-process-random-time-must-use	74	all	stage2 process, random and time must-use	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/process-random-time-must-use.cases	linux-2	windows-2	compiler,stdlib,corpus	Checks nominal outcome markers and child ownership through source and embedded stdlib.

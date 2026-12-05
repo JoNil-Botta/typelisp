@@ -1,0 +1,4 @@
+# Field stores lowered as register-root value updates.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+register_root_field_update|all|0,1,2|tests/integration/register_root_field_update.tl|42|-|-|-|-

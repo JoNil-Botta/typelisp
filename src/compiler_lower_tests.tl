@@ -3051,14 +3051,99 @@
             [(Program _ functions _ _authority)
               (and
                 (= (lower-test-count functions "set-degrees" (AddrOf)) 0)
-                (>= (lower-test-count functions "bump-pair" (AddrOf)) 1)
+                (= (lower-test-count functions "bump-pair" (AddrOf)) 0)
                 (lower-test-mut-slice-store-loop-licm-ok? functions))])]
         (lower.compiler-lower-arena-state-release!
           (lower.compiler-lower-state-arenas lower-owner))
         (test.assert-true
           ok
-          "a store through a &mut slice param keeps the param single-def, so LICM hoists the loop's invariant product; a by-value struct local still refreshes"))]
+          "a store through a &mut slice param keeps the param single-def, so LICM hoists the loop's invariant product; a by-value struct local takes no address"))]
     [(Err _) (test.assert-true false "the store loop source did not lower")]))
+
+;; A field store into a register-resident local is a value update of the
+;; local: the field is inserted into the packed word and the rebuilt value is
+;; assigned back, so the local takes no address and keeps one definition per
+;; assignment after SSA. A local whose address a raw `ptr-addr-of` took keeps
+;; the store through that address and the reload after it.
+(define (compiler-lower-register-root-update-source) : String
+  "(defstruct Counts (dst-len i64) (src-len i64))
+(defstruct Small (a i32) (b i16) (c u8))
+(define (count-loop [n : i64]) : i64
+  (let
+    [c : Counts (Counts 0 0)]
+    [i : i64 0]
+    (while (< i n)
+      (set! c.dst-len 0)
+      (set! c.src-len (+ c.src-len i))
+      (set! i (+ i 1)))
+    (+ c.dst-len c.src-len)))
+(define (small-set [v : i16]) : i64
+  (let
+    [s : Small (Small 1 2 3)]
+    (set! s.b v)
+    (cast s.b : i64)))
+(define (pinned-set [v : i64]) : i64
+  (let
+    [c : Counts (Counts 0 0)]
+    [p : (MutPtr i64) (unsafe (ptr-addr-of c.dst-len))]
+    (set! c.src-len v)
+    (+ (unsafe (ptr-read p)) c.src-len)))
+(define (main) : i64 0)")
+
+;; Whether the function `name` in `program` verifies in SSA form, built as the
+;; optimizer builds it: register groups split into word vars, then SSA, both
+;; with the program's register representations.
+(define (lower-test-ssa-verifies?
+  [program : (& program ir.CompilerIrProgram)]
+  [name : String]) : bool
+  (match program
+    [(Program _ functions _ _authority)
+      (match (lower-test-function-seq-find functions name)
+        [(Some func)
+          (let
+            [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+            [representations : ir.CompilerIrRepresentationIndex
+              (ir.compiler-ir-representation-index-build
+                bases
+                program
+                (ir.compiler-ir-representation-index-empty))]
+            [split : ir.CompilerIrFunction
+              (optimize.opt-group-split-function bases (& representations) func)]
+            (match (optimize.opt-verify-function
+              (&
+                (optimize.opt-ssa-construct-function-with-representations
+                  bases
+                  (& representations)
+                  (& split))))
+              [(optimize.ResultCompilerOptimizeVerify.Ok) true]
+              [(optimize.ResultCompilerOptimizeVerify.Err _) false]))]
+        [(No) false])]))
+
+(test
+  compiler-lower-register-root-field-store-is-value-update
+  (match (lower.lower-compiler-source
+    (compiler-lower-register-root-update-source))
+    [(Ok program _ lower-owner)
+      (let
+        [ok : bool
+          (match (& program)
+            [(Program _ functions _ _authority)
+              (and
+                (= (lower-test-count functions "count-loop" (AddrOf)) 0)
+                (= (lower-test-count functions "count-loop" (StorePtr)) 0)
+                (>= (lower-test-count functions "count-loop" (Pack)) 2)
+                (lower-test-ssa-verifies? (& program) "count-loop")
+                (= (lower-test-count functions "small-set" (AddrOf)) 0)
+                (lower-test-ssa-verifies? (& program) "small-set")
+                (>= (lower-test-count functions "pinned-set" (AddrOf)) 2)
+                (>= (lower-test-count functions "pinned-set" (StorePtr)) 1))])]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        (test.assert-true
+          ok
+          "a field store into a register-resident local is a value update that verifies after SSA; a raw-addressed local keeps the store through its address"))]
+    [(Err _)
+      (test.assert-true false "the register-root update source did not lower")]))
 
 (define (compiler-lower-mut-ref-array-field-access-source) : String
   "(defstruct ArrayBag (items (__tl_dyn-array i64)))

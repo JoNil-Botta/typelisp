@@ -41,20 +41,20 @@
             "after"
             rooted.linux-rooted-never-cancelled))
         (return 12))
-      (unless
-        (rooted.linux-rooted-result-ok?
+      (let
+        [exact
           (rooted.linux-rooted-read-file-check-length
             (& reader)
             5
-            rooted.linux-rooted-never-cancelled))
-        (return 13))
-      (unless
-        (length-mismatch?
+            rooted.linux-rooted-never-cancelled)]
+        (unless (rooted.linux-rooted-result-ok? exact) (return 13)))
+      (let
+        [shorter
           (rooted.linux-rooted-read-file-check-length
             (& reader)
             4
-            rooted.linux-rooted-never-cancelled))
-        (return 14))
+            rooted.linux-rooted-never-cancelled)]
+        (unless (length-mismatch? shorter) (return 14)))
       (let
         [buf : byte_buf.ByteBuf (byte_buf.from-string ".......")]
         [first

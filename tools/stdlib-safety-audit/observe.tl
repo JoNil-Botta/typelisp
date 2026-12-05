@@ -1,17 +1,20 @@
 ;; One checked input per process. Session-local declaration keys are used only
 ;; while its final body is being observed. Only rendered identities leave it.
 (import cost)
+(import table)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as builtin)
 (import compiler_check_core as check)
 (import compiler_cfg_core as cfg_core)
 (import compiler_diagnostic as diag)
 (import compiler_intern as intern)
+(import compiler_load as load)
 (import compiler_parse_core as parser)
 (import compiler_symbols as symbols)
 (import compiler_target_cfg_core as targets)
 (import compiler_typecheck_core as tc)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.string)
 (import stdlib.vector)
@@ -207,13 +210,22 @@
         [(No) (io.print "\t-\t-\t-\n")]))))
 
 (define (observe!
-  [_address : i64]
+  [source-route : i64]
   [ctx : tc.TcContext]
   [env : tc.TcTypeEnv]
   [event : tc.TcSemanticEvent]) : unit
   (cost.charge!)
   (match event
-    [(Declaration key slot path decl) (declaration ctx key slot path decl)]
+    [(Declaration key slot path decl)
+      (when
+        (and
+          (= source-route 1)
+          (or
+            (load.compiler-load-tli-active?)
+            (load.compiler-load-session-state-embedded-stdlib-source-used?
+              (& (load.compiler-load-serial-test-session-state)))))
+        (io.panic "proof-ledger: coverage requires local stdlib source"))
+      (declaration ctx key slot path decl)]
     [(Expression id _ poisoned)
       (when
         (and (>= owner-name 0) (not poisoned))
@@ -238,14 +250,103 @@
                     (field (& (intern.intern-str surface))))))])))]
     [_ unit]))
 
+;; Keep the ordered expansion frames around the normal checked expression
+;; facts. An unnamed frame marks a substituted operand. These events describe
+;; emitted syntax only. CTFE and native-template body dispatch are separate.
+(define trace-input : String
+  "")
+(define trace-owner? : bool
+  false)
+(define trace-depth : i64
+  0)
+
+(define (expansion-trace!
+  [address : i64]
+  [ctx : tc.TcContext]
+  [env : tc.TcTypeEnv]
+  [event : tc.TcSemanticEvent]) : unit
+  (match event
+    [(Declaration key slot path decl)
+      (set! trace-owner? (string.eq (& path) (& trace-input)))
+      (when
+        trace-owner?
+        (declaration ctx key slot path decl)
+        (set! trace-owner? (>= owner-name 0)))]
+    [(ExpansionEnter path name inner)
+      (when
+        trace-owner?
+        (+= trace-depth 1)
+        (let
+          [origin
+            (if (>= path 0)
+              (intern.intern-str path)
+              "-")]
+          [template
+            (if (>= name 0)
+              (intern.intern-str name)
+              "-")]
+          (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) inner)
+            [(Some span)
+              (io.print
+                "enter\t{}\t{}\t{}\t{}\t{}\t{}\n"
+                (owner)
+                trace-depth
+                (field (& origin))
+                (field (& template))
+                span.start-line
+                span.start-col)]
+            [(No)
+              (io.print
+                "enter\t{}\t{}\t{}\t{}\t-\t-\n"
+                (owner)
+                trace-depth
+                (field (& origin))
+                (field (& template)))])))]
+    [(ExpansionLeave)
+      (when
+        trace-owner?
+        (when (<= trace-depth 0) (io.panic "proof-ledger: expansion underflow"))
+        (io.print "leave\t{}\n" trace-depth)
+        (-= trace-depth 1))]
+    [(Expression _ _ _)
+      (when
+        (and trace-owner? (> trace-depth 0))
+        (observe! address ctx env event))]
+    [_ unit]))
+
 (define (finished [_unused : i64]) : unit
   unit)
+
+(define (coverage-input [path : String]) : check.CompilerSemanticCheckInput
+  (let
+    [paths (table.lines path)]
+    [count (strings.len (& paths))]
+    [source : String ""]
+    (unless
+      (and (> count 0) (<= count 8))
+      (io.panic "proof-ledger: coverage batch requires 1 to 8 module paths"))
+    (for [i (iterator.range 0 count)]
+      (let
+        [file (strings.get (& paths) i "")]
+        [module-name
+          (load.compiler-load-canonical-module-id-from-path (& file))]
+        (set!
+          source
+          (cat.str-cat
+            source
+            "(import "
+            module-name
+            " as _coverage-"
+            (string.int->string i)
+            ")\n"))))
+    (check.CompilerSemanticCheckInput.Source "stdlib-coverage.tl" source)))
 
 (define (main) : i64
   (cost.start! 524288)
   (unless
     (>= (io.arg-count) 3)
-    (io.panic "usage: observe INPUT TARGET [CFG...]"))
+    (io.panic
+      "usage: observe INPUT TARGET [--expanded-body|--coverage-modules|--eager] [CFG...]"))
   (builtin.compiler-builtin-initialize-for-parse!)
   (let
     [target
@@ -256,21 +357,41 @@
     [cfgs (targets.compiler-target-cfgs target (cfg_core.compiler-cfg-empty))]
     [roots (strings.new)]
     [i : i64 3]
+    [trace? (and (< i (io.arg-count)) (string.eq (io.arg i) "--expanded-body"))]
+    [modules?
+      (and (< i (io.arg-count)) (string.eq (io.arg i) "--coverage-modules"))]
+    [eager?
+      (or modules? (and (< i (io.arg-count)) (string.eq (io.arg i) "--eager")))]
+    (when trace? (set! trace-input (io.arg 1)) (+= i 1))
+    (when
+      eager?
+      (load.compiler-load-session-state-lazy-import-mode-set-enabled!
+        (load.compiler-load-serial-test-session-state)
+        false)
+      (+= i 1))
     (while (< i (io.arg-count))
       (set! cfgs (cfg_core.compiler-cfg-enable cfgs (io.arg i)))
       (+= i 1))
     (strings.push-ref! (&mut roots) "stdlib")
     (match (check.compiler-check-observed-request
       (check.CompilerObservedCheckRequest
-        (check.CompilerSemanticCheckInput.File (io.arg 1))
+        (if modules?
+          (coverage-input (io.arg 1))
+          (check.CompilerSemanticCheckInput.File (io.arg 1)))
         roots
         cfgs
         (tc.tc-serial-job-state)
-        (tc.tc-semantic-observer-new 0 observe!)
+        (cond
+          [trace? (tc.tc-semantic-observer-new 0 expansion-trace!)]
+          [eager? (tc.tc-semantic-observer-new 1 observe!)]
+          [else (tc.tc-semantic-observer-new 0 observe!)])
         false
         0
         finished))
       [(Ok _ _)
+        (unless
+          (= trace-depth 0)
+          (io.panic "proof-ledger: incomplete expansion frame"))
         (cost.report "observe" (* 640 1048576))
         0]
       [(Err diagnostics _)

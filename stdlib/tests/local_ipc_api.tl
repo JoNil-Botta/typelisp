@@ -1088,7 +1088,13 @@
           failed
           (first-failure
             failed
-            (= (fake.get context fake.slot-poll-calls) 600)
+            (and
+              (=
+                (fake.get context fake.slot-poll-calls)
+                local_ipc.pending-drain-slices)
+              (=
+                (fake.get context fake.slot-max-slice)
+                local_ipc.teardown-slice-ms))
             151))
         (set!
           failed

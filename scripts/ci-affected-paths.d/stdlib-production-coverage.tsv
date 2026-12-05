@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/lib-stdlib-proof-coverage.sh	stdlib-proof-ledger	-	Compiler-observed production module coverage and derived authority commitments.

@@ -1,6 +1,6 @@
 path	required	advisory	reason
 src/compiler_assemble_linux_x64.tl	stage2-selfhost-compile-manifest,stage2-backend-source-import-context,stage2-static-elf-link	@compiler	Public final ELF assembly entry and source helper round trip.
-src/compiler_assemble_windows_x64.tl	stage2-selfhost-compile-manifest,stage2-windows-coff-batch-plan	@compiler	Public final COFF assembly entry and batch replay.
+src/compiler_assemble_windows_x64.tl	stage2-selfhost-compile-manifest,stage2-windows-coff-batch-plan,stage2-coff-relocation-overflow-verifier	@compiler	Public final COFF assembly entry, batch replay and the relocation-overflow fixture.
 src/compiler_backend_source_tests.tl	stage2-backend-source-import-context	@compiler	The source helper oracle assembles both targets.
 src/compiler_backend_final_tests.tl	stage2-backend-source-import-context,stage2-windows-coff-batch-plan	@compiler	Native entry and object section assertions used by compiler smoke suites.
 tools/backend-source-import-oracle/main.tl	stage2-backend-source-import-context	@compiler	Standalone source helper driver for assembler and native execution comparison.

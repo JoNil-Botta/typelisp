@@ -1,5 +1,4 @@
 (import compiler_object as cobj)
-(import compiler_object_layout as layout)
 
 (define (base-name [role : cobj.CompilerObjectSectionKind]) : String
   (match role
@@ -14,14 +13,3 @@
     [(Data) (Elf 1 3)]
     [(Rodata) (Elf 1 2)]
     [(Bss) (Elf 8 3)]))
-
-(define (linux-base-section
-  [role : cobj.CompilerObjectSectionKind]
-  [data : cobj.CompilerObjectDataRecordList]
-  [instrs : cobj.CompilerObjectX64InstrList]) : cobj.CompilerObjectSection
-  (layout.compiler-object-layout-base-section
-    role
-    (base-name role)
-    (base-format role)
-    data
-    instrs))

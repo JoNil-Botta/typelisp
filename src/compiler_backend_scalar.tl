@@ -6599,7 +6599,7 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : (& compiler_ir_types.CompilerIrValue)]
   [ty : (& compiler_ast_types.AstType)]
-  [reg : String]
+  [reg : (& str)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (compiler-backend-load-typed-operand
     type-segment-bases
@@ -6607,7 +6607,7 @@
     value
     ty
     (be_operand.compiler-backend-float-type? ty)
-    reg
+    (be_state.compiler-backend-string-shared-view reg)
     program-index
     program-index.backend-state))
 
@@ -18918,7 +18918,7 @@
                   assignments
                   src
                   ty
-                  (be_state.compiler-backend-global-shared-view store-reg)
+                  store-reg
                   program-index)
                 (be_state.ResultCompilerBackend.Ok "")))]
           (Ok
@@ -18951,7 +18951,7 @@
                   assignments
                   src
                   ty
-                  (be_state.compiler-backend-global-shared-view store-reg)
+                  store-reg
                   program-index)
                 (be_state.ResultCompilerBackend.Ok "")))]
           (Ok
@@ -19632,7 +19632,7 @@
                   assignments
                   src
                   from-ty
-                  (be_state.compiler-backend-global-shared-view src-tmp)
+                  src-tmp
                   program-index)
                 (be_state.ResultCompilerBackend.Ok "")))]
           (Ok
@@ -19672,7 +19672,7 @@
                 assignments
                 src
                 from-ty
-                (be_state.compiler-backend-global-shared-view value-reg)
+                value-reg
                 program-index))]
           (Ok
             (str_cat.str-cat
@@ -19892,7 +19892,7 @@
                         assignments
                         src
                         from-ty
-                        (be_state.compiler-backend-global-shared-view cast-reg)
+                        cast-reg
                         program-index))]
                   (Ok
                     (str_cat.str-cat
@@ -20108,7 +20108,7 @@
                       assignments
                       src
                       from-ty
-                      (be_state.compiler-backend-global-shared-view src-tmp)
+                      src-tmp
                       program-index)
                     (be_state.ResultCompilerBackend.Ok "")))]
               (Ok
@@ -20145,7 +20145,7 @@
                 assignments
                 src
                 from-ty
-                (be_state.compiler-backend-global-shared-view tmp-reg)
+                tmp-reg
                 program-index))]
           (Ok
             (str_cat.str-cat

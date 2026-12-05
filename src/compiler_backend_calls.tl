@@ -6745,7 +6745,7 @@
           assignments
           value
           ty
-          (be_state.compiler-backend-global-shared-view reg)
+          reg
           program-index))]
     (Ok
       (if (string.eq dst-home "")
@@ -9474,7 +9474,7 @@
               assignments
               src
               ty
-              (be_state.compiler-backend-global-shared-view reg)
+              reg
               program-index))]
         (Ok
           (if (string.eq dst-home "")
@@ -9586,7 +9586,7 @@
                           assignments
                           src
                           ty
-                          (be_state.compiler-backend-global-shared-view reg)
+                          reg
                           program-index))]
                     (Ok
                       (str_cat.str-cat

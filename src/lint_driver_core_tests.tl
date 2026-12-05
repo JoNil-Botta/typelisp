@@ -566,7 +566,7 @@ end
 (define (selfhost-lint-package-dead-code-fixture-decls
   [source-a : String]
   [source-b : String]
-  [kind : compiler_load.CompilerPkgKind]) : lint_driver.SelfhostLintDeadDecls
+  [kind : (& compiler_load.CompilerPkgKind)]) : lint_driver.SelfhostLintDeadDecls
   (let
     [visible-root : bool
       (lint_driver.selfhost-lint-package-dead-visible-root? kind)]
@@ -621,7 +621,7 @@ end
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots
         scan-test
-        CompilerPkgKindBin)]
+        (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))]
     (lint_driver.selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0)))
 
 (define (selfhost-lint-package-dead-code-manifest-root-fixture-decls) : lint_driver.SelfhostLintDeadDecls
@@ -669,7 +669,7 @@ end
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots
         scan-source
-        CompilerPkgKindBin)]
+        (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))]
     (lint_driver.selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0)))
 
 (define (selfhost-lint-package-dead-code-cfg-fixture-decls) : lint_driver.SelfhostLintDeadDecls
@@ -689,7 +689,7 @@ end
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots
         scan-source
-        CompilerPkgKindBin)]
+        (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))]
     (lint_driver.selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0)))
 
 (define (selfhost-lint-package-dead-code-platform-cfg-fixture-decls
@@ -714,7 +714,7 @@ end
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots
         scan-source
-        CompilerPkgKindBin)]
+        (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))]
     (lint_driver.selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0)))
 
 (define (selfhost-lint-package-dead-qualified-import-fixture-decls) : lint_driver.SelfhostLintDeadDecls
@@ -756,7 +756,7 @@ end
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots
         scan-main
-        CompilerPkgKindBin)]
+        (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))]
     (lint_driver.selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0)))
 
 (define (selfhost-lint-package-dead-moduleless-import-fixture-decls) : lint_driver.SelfhostLintDeadDecls
@@ -797,7 +797,7 @@ end
     [scan : lint_driver.SelfhostLintDeadScan
       (lint_driver.selfhost-lint-package-dead-add-kind-roots
         scan-main
-        CompilerPkgKindBin)]
+        (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))]
     (lint_driver.selfhost-lint-dead-mark-roots-from scan.decls scan.roots 0)))
 
 (define (selfhost-lint-package-dead-import-closure-fixture-ok?) : bool
@@ -868,21 +868,21 @@ end
       [(Err _) false]
       [(Ok source-set)
         (match (lint_driver.selfhost-lint-package-dead-sources
-          (owned_view.compiler-owned-shared-view source-set)
-          (lint_svec.new)
+          (& source-set)
+          (& (lint_svec.new))
           (& (lint_driver.selfhost-lint-default-invocation true)))
           [(Err _) false]
           [(Ok dead-source-set)
             (let
               [roots : lint_svec.Vec
                 (lint_driver.selfhost-lint-package-import-roots
-                  (owned_view.compiler-owned-shared-view source-set)
-                  (lint_svec.new))]
+                  (& source-set)
+                  (& (lint_svec.new)))]
               [dead-decls : lint_driver.SelfhostLintDeadDecls
-                (match (lint_driver.selfhost-lint-package-dead-code
+                (match (lint_driver.selfhost-lint-package-dead-code-for
                   dead-source-set
-                  (owned_view.compiler-owned-shared-view roots)
-                  source-set.manifest.kind
+                  (& roots)
+                  (& source-set.manifest.kind)
                   (& (lint_driver.selfhost-lint-default-invocation true)))
                   [(Ok decls) decls]
                   [(Err _) (return false)])]
@@ -906,12 +906,12 @@ end
       (selfhost-lint-package-dead-code-fixture-decls
         (owned_view.compiler-owned-shared-view source-a)
         (owned_view.compiler-owned-shared-view source-b)
-        CompilerPkgKindBin)]
+        (& compiler_load.CompilerPkgKind.CompilerPkgKindBin))]
     [lib-decls : lint_driver.SelfhostLintDeadDecls
       (selfhost-lint-package-dead-code-fixture-decls
         (owned_view.compiler-owned-shared-view source-a)
         (owned_view.compiler-owned-shared-view source-b)
-        CompilerPkgKindLib)]
+        (& compiler_load.CompilerPkgKind.CompilerPkgKindLib))]
     [bin-count-a : i64
       (selfhost-lint-package-dead-count-for-source
         "pkg/a.tl"
@@ -2030,7 +2030,7 @@ end
   (lint_driver.selfhost-lint-source-with-roots-and-all-options-with-cfg
     path
     source
-    (lint_svec.new)
+    (& (lint_svec.new))
     (lint_driver.selfhost-lint-language-cfgs
       (& (lint_driver.selfhost-lint-default-invocation true)))
     false

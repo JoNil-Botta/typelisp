@@ -683,61 +683,59 @@
   (Some ast.AstDecl))
 
 (define (selfhost-lint-selected-item-import
-  [importer-path : String]
-  [import-root : String]
-  [stdlib-roots : lint_svec.Vec]
-  [decl : ast.AstDecl]) : SelfhostLintMaybeImport
+  [importer-path : (& str)]
+  [import-root : (& str)]
+  [stdlib-roots : (& lint_svec.Vec)]
+  [decl : ast.AstDecl]
+  [rewritten : (&mut bool)]) : ast.AstDecl
   (match decl
     [(Import decl-meta (Spec (Module) import-path expected alias span))
       (match (compiler_load.compiler-load-resolve-import-spec-with-roots-classified
-        importer-path
-        import-root
+        (string.copy importer-path)
+        (string.copy import-root)
         (Module)
-        (owned_view.compiler-owned-shared-view import-path)
+        (string.copy (& import-path))
         expected
         alias
-        (& stdlib-roots))
+        stdlib-roots)
         [(Ok resolved)
           (match resolved.kind
             [(ModuleItem _)
-              (Some
-                (Import
-                  decl-meta
-                  (Spec
-                    resolved.kind
-                    import-path
-                    resolved.expected-module
-                    resolved.alias
-                    span)))]
-            [_ No])]
-        [_ No])]
-    [_ No]))
+              (set! (deref rewritten) true)
+              (Import
+                decl-meta
+                (Spec
+                  resolved.kind
+                  import-path
+                  resolved.expected-module
+                  resolved.alias
+                  span))]
+            [_
+              (Import decl-meta (Spec (Module) import-path expected alias span))])]
+        [_ (Import decl-meta (Spec (Module) import-path expected alias span))])]
+    [_ decl]))
 
 (define (selfhost-lint-program-with-selected-items
   [path : (& path str)]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [program : ast.AstProgram]) : ast.AstProgram
-  (match (owned_view.compiler-owned-shared-view program)
-    [(Program decls-box)
+  (match (& program)
+    [(Program decls)
       (let
-        [decls : ast.AstDeclList (ast.ast-decl-list-box-shared-view decls-box)]
         [importer-path : String (string.copy path)]
         [import-root : String (compiler_load.compiler-load-dirname path)]
-        [n : i64 (ast.ast-decl-list-len (& decls))]
+        [n : i64 (ast.ast-decl-list-len decls)]
         [out : ast.AstDeclList (ast.ast-decl-list-with-capacity n)]
         [rewritten : bool false]
         (for [index (iterator.range 0 n)]
-          (let
-            [decl : ast.AstDecl (ast.ast-decl-list-ref (& decls) index)]
-            (match (selfhost-lint-selected-item-import
-              (owned_view.compiler-owned-shared-view importer-path)
-              (owned_view.compiler-owned-shared-view import-root)
-              (owned_view.compiler-owned-shared-view stdlib-roots)
-              (owned_view.compiler-owned-shared-view decl))
-              [(Some item-import)
-                (ast.ast-decl-list-push (&mut out) item-import)
-                (set! rewritten true)]
-              [(No) (ast.ast-decl-list-push (&mut out) decl)])))
+          (ast.ast-decl-list-push
+            (&mut out)
+            (selfhost-lint-selected-item-import
+              (& importer-path)
+              (& import-root)
+              stdlib-roots
+              (ast.ast-decl-list-ref decls index)
+              (&mut rewritten))))
         (if rewritten
           (ast.ast-program out)
           program))]))
@@ -867,10 +865,13 @@
   [path : (& path str)]
   [source : String]
   [parsed : ast.AstProgram]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [policy : (& lint_policy.LintPolicyResolution)]) : lint_core.LintFindings
-  (match (selfhost-lint-program-with-selected-items path stdlib-roots parsed)
+  (match (selfhost-lint-program-with-selected-items
+    path
+    (& stdlib-roots)
+    parsed)
     [(Program decls-box)
       (let
         [decls : ast.AstDeclList (ast.ast-decl-list-box-shared-view decls-box)]
@@ -1069,7 +1070,7 @@
 
 ;; Paths are stored at most once (only the miss path stores), so a front-to-back
 ;; scan finds the one entry for a path.
-(define (selfhost-lint-unsafe-surface-cache-lookup [path : String]) : SelfhostLintUnsafeSurfaceLookup
+(define (selfhost-lint-unsafe-surface-cache-lookup [path : (& str)]) : SelfhostLintUnsafeSurfaceLookup
   (let
     [n : i64 (__tl-project-field selfhost-lint-unsafe-surface-cache len)]
     [index : i64 0]
@@ -1182,12 +1183,11 @@
         (selfhost-lint-unsafe-surface-names-empty)))))
 
 (define (selfhost-lint-unsafe-surface-cache-load!
-  [path : String]
+  [path : (& str)]
   [cfgs : sym_i64_env.SymI64Env]) : SelfhostLintUnsafeSurfaceLookup
   (let
     [normalized : String (compiler_load.compiler-load-normalize-path path)]
-    (match (selfhost-lint-unsafe-surface-cache-lookup
-      (owned_view.compiler-owned-shared-view normalized))
+    (match (selfhost-lint-unsafe-surface-cache-lookup normalized)
       [(Hit valid names)
         (+= selfhost-lint-unsafe-surface-hit-count 1)
         (Hit valid names)]
@@ -1198,9 +1198,9 @@
         ;; active pool, so leave their imports Unknown and use typed fallback.
         (if (and
           (ast.ast-node-pool-compat-context-active?)
-          (io.file-exists? (owned_view.compiler-owned-shared-view normalized)))
+          (io.file-exists? (string.copy (& normalized))))
           (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
-            (owned_view.compiler-owned-shared-view normalized)
+            (string.copy (& normalized))
             (& (cli_option.cli-tool-read-source (& normalized)))
             cfgs
             (ast.ast-node-pool-compat-context-current))
@@ -1291,8 +1291,8 @@
         unit))))
 
 (define (selfhost-lint-unsafe-surface-resolve-import
-  [path : String]
-  [stdlib-roots : lint_svec.Vec]
+  [path : (& str)]
+  [stdlib-roots : (& lint_svec.Vec)]
   [import-edge : compiler_load.CompilerLoadSurfaceImport]) : compiler_load.ResultPkgResolve
   (match import-edge.kind
     [(CompilerLoadSurfaceImportModule)
@@ -1304,8 +1304,8 @@
     [_ (Err "lint: macro import surface is not static")]))
 
 (define (selfhost-lint-unsafe-surface-prepare-imports!
-  [path : String]
-  [stdlib-roots : lint_svec.Vec]
+  [path : (& str)]
+  [stdlib-roots : (& lint_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [imports : compiler_load.CompilerLoadSurfaceImportList]) : unit
   (for [index
@@ -1319,8 +1319,8 @@
       (if (string.eq alias "")
         unit
         (match (selfhost-lint-unsafe-surface-resolve-import
-          (owned_view.compiler-owned-shared-view path)
-          (owned_view.compiler-owned-shared-view stdlib-roots)
+          path
+          stdlib-roots
           (owned_view.compiler-owned-shared-view import-edge))
           [(or (Err _) (ManifestError _)) unit]
           [(Ok resolved)
@@ -1332,9 +1332,9 @@
                   unit)])])))))
 
 (define (selfhost-lint-unsafe-surface-prepare!
-  [path : String]
+  [path : (& str)]
   [program : ast.AstProgram]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : unit
   (selfhost-lint-unsafe-surface-cache-ensure!)
   (lint_core.lint-unused-unsafe-classifier-reset!)
@@ -1529,25 +1529,25 @@
     (lint_svec.clone-vec (& options.stdlib-roots))))
 
 (define (selfhost-lint-check-source
-  [path : String]
+  [path : (& str)]
   [source : String]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [context : (& SelfhostLintCheckContext)]
   [cfgs : sym_i64_env.SymI64Env]
   [job-state : tc.TcJobState]) : compiler_check_core.ResultCompilerCheck
   (match context
     [(FileContext)
       (compiler_check_core.compiler-check-source-with-roots-and-cfg-and-job-state
-        path
+        (string.copy path)
         source
-        stdlib-roots
+        (lint_svec.clone-vec stdlib-roots)
         cfgs
         job-state)]
     [(PackageContext manifest-dir deps graph-options)
       (compiler_check_core.compiler-check-package-source-prepared
-        path
+        (string.copy path)
         source
-        stdlib-roots
+        (lint_svec.clone-vec stdlib-roots)
         (string.copy manifest-dir)
         (compiler_load.clone-compiler-pkg-deps deps)
         cfgs
@@ -1598,9 +1598,9 @@
     (lint_match_coverage.coverage-scan-disabled)))
 
 (define (selfhost-lint-typed-findings-for-baseline
-  [path : String]
+  [path : (& str)]
   [source : String]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [context : (& SelfhostLintCheckContext)]
   [cfgs : sym_i64_env.SymI64Env]
   [track-unsafe? : bool]
@@ -1661,7 +1661,7 @@
                           (compiler_load.clone-compiler-pkg-deps deps)
                           (selfhost-lint-package-check-graph cfgs graph-options)
                           preparation)])
-                    stdlib-roots
+                    (lint_svec.clone-vec stdlib-roots)
                     cfgs
                     job-state
                     (unsafe
@@ -1741,18 +1741,18 @@
         findings))))
 
 (define (selfhost-lint-source-unused-unsafe-findings
-  [path : String]
+  [path : (& str)]
   [source : String]
   [program : ast.AstProgram]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : lint_core.LintFindings
   (if (lint_core.lint-program-has-unused-unsafe-candidate? program)
     (begin
       (+= selfhost-lint-unused-unsafe-fallback-file-count 1)
       (selfhost-lint-typed-findings
-        path
+        (string.copy path)
         source
-        stdlib-roots
+        (lint_svec.clone-vec stdlib-roots)
         (& (FileContext))
         cfgs
         true
@@ -1837,10 +1837,10 @@
     0))
 
 (define (selfhost-lint-program-and-typed-findings-for-baseline
-  [path : String]
+  [path : (& str)]
   [source : String]
   [program : ast.AstProgram]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [context : (& SelfhostLintCheckContext)]
   [cfgs : sym_i64_env.SymI64Env]
   [policy : (& lint_policy.LintPolicyResolution)]
@@ -1848,9 +1848,9 @@
   (set! selfhost-lint-typed-error "")
   (if (lint_policy.lint-policy-rule-enabled? policy "unused-unsafe")
     (selfhost-lint-unsafe-surface-prepare!
-      (owned_view.compiler-owned-shared-view path)
+      path
       (owned_view.compiler-owned-shared-view program)
-      (owned_view.compiler-owned-shared-view stdlib-roots)
+      stdlib-roots
       cfgs)
     (lint_core.lint-unused-unsafe-classifier-reset!))
   (let
@@ -1878,7 +1878,7 @@
         path
         (owned_view.compiler-owned-shared-view source)
         program
-        (owned_view.compiler-owned-shared-view stdlib-roots)
+        stdlib-roots
         cfgs
         policy)]
     [unknown-count : i64
@@ -1939,9 +1939,9 @@
     (selfhost-lint-findings-append base typed)))
 
 (define (selfhost-lint-source-with-roots-and-all-options-with-cfg
-  [path : String]
+  [path : (& str)]
   [source : String]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [deprecated-string-concat : bool]
   [redundant-function-name : bool]
@@ -1959,7 +1959,7 @@
   (let
     [findings : lint_core.LintFindings
       (match (parser.parse-ast-source-diagnostic-with-cfg
-        (owned_view.compiler-owned-shared-view path)
+        (string.copy path)
         (& source)
         cfgs)
         [(Ok program)
@@ -1969,7 +1969,7 @@
                 path
                 (owned_view.compiler-owned-shared-view source)
                 (owned_view.compiler-owned-shared-view program)
-                (owned_view.compiler-owned-shared-view stdlib-roots)
+                stdlib-roots
                 cfgs
                 (&
                   (selfhost-lint-compatibility-policy
@@ -2289,7 +2289,7 @@
     name
     (str_cat.str-cat module "/" name)))
 
-(define (selfhost-lint-dead-default-module-from-path [path : String]) : String
+(define (selfhost-lint-dead-default-module-from-path [path : (& str)]) : String
   (parser.parse-ast-dotted-import-default-alias
     (& (compiler_load.compiler-load-canonical-module-id-from-path path))))
 
@@ -2561,7 +2561,7 @@
 
 (define (selfhost-lint-dead-add-node
   [scan : SelfhostLintDeadScan]
-  [path : String]
+  [path : (& str)]
   [module : String]
   [name : String]
   [span : ast.AstSourceSpan]
@@ -2578,11 +2578,18 @@
         (owned_view.compiler-owned-shared-view name))]
     (selfhost-lint-dead-scan-add-decl
       scan
-      (SelfhostLintDeadDecl path name key span node-refs false reportable))))
+      (SelfhostLintDeadDecl
+        (string.copy path)
+        name
+        key
+        span
+        node-refs
+        false
+        reportable))))
 
 (define (selfhost-lint-dead-add-visible-node
   [scan : SelfhostLintDeadScan]
-  [path : String]
+  [path : (& str)]
   [module : String]
   [source : (& source str)]
   [name : String]
@@ -2594,7 +2601,7 @@
     [with-node : SelfhostLintDeadScan
       (selfhost-lint-dead-add-node
         scan
-        (owned_view.compiler-owned-shared-view path)
+        path
         module
         (owned_view.compiler-owned-shared-view name)
         span
@@ -2618,7 +2625,7 @@
 
 (define (selfhost-lint-dead-scan-decl
   [scan : SelfhostLintDeadScan]
-  [path : String]
+  [path : (& str)]
   [module : String]
   [source : (& source str)]
   [decl : ast.AstDecl]
@@ -2637,7 +2644,7 @@
             source
             visible-root
             allow-report
-            (deref body-box))]
+            (& (deref body-box)))]
         [(or (Module _) (IncludeStr _ _) (IncludeStrComptime _ _)
              (IncludeStrLzss _ _) (IncludeBin _ _))
           scan]
@@ -2710,7 +2717,7 @@
 ;; An extern, type or dispatch declaration: a node without a source span.
 (define (selfhost-lint-dead-add-no-span-node
   [scan : SelfhostLintDeadScan]
-  [path : String]
+  [path : (& str)]
   [module : String]
   [source : (& source str)]
   [decl : ast.AstDecl]
@@ -2730,16 +2737,16 @@
 
 (define (selfhost-lint-dead-scan-decls
   [scan : SelfhostLintDeadScan]
-  [path : String]
+  [path : (& str)]
   [module : String]
   [source : (& source str)]
   [visible-root : bool]
   [reportable : bool]
-  [decls : ast.AstDeclList]) : SelfhostLintDeadScan
+  [decls : (& decls ast.AstDeclList)]) : SelfhostLintDeadScan
   (match (ast.ast-decl-list-step decls)
     [(Nil) scan]
     [(Cons decl rest)
-      (match (owned_view.compiler-owned-shared-view decl)
+      (match (& decl)
         [(Module name)
           (selfhost-lint-dead-scan-decls
             scan
@@ -2748,28 +2755,28 @@
             source
             visible-root
             reportable
-            rest)]
+            (& rest))]
         [(ModuleBody name body-box)
           (selfhost-lint-dead-scan-decls
             (selfhost-lint-dead-scan-decls
               scan
-              (owned_view.compiler-owned-shared-view path)
+              path
               (ci.intern-str name)
               source
               visible-root
               reportable
-              (ast.ast-decl-list-box-shared-view body-box))
+              body-box)
             path
             module
             source
             visible-root
             reportable
-            rest)]
+            (& rest))]
         [_
           (selfhost-lint-dead-scan-decls
             (selfhost-lint-dead-scan-decl
               scan
-              (owned_view.compiler-owned-shared-view path)
+              path
               (owned_view.compiler-owned-shared-view module)
               source
               decl
@@ -2780,7 +2787,7 @@
             source
             visible-root
             reportable
-            rest)])]))
+            (& rest))])]))
 
 (define (selfhost-lint-dead-import-aliases-from-decls
   [decls : ast.AstDeclList]
@@ -2806,13 +2813,13 @@
 
 (define (selfhost-lint-dead-scan-source-with-cfgs
   [scan : SelfhostLintDeadScan]
-  [path : String]
+  [path : (& str)]
   [source : String]
   [visible-root : bool]
   [reportable : bool]
   [cfgs : sym_i64_env.SymI64Env]) : SelfhostLintDeadScan
   (match (parser.parse-ast-source-diagnostic-with-cfg
-    (owned_view.compiler-owned-shared-view path)
+    (string.copy path)
     (& source)
     cfgs)
     [(Ok program)
@@ -2828,17 +2835,17 @@
                 (sym_i64_env.sym-i64-empty)))
             (selfhost-lint-dead-scan-decls
               scan
-              (owned_view.compiler-owned-shared-view path)
+              path
               (selfhost-lint-dead-default-module-from-path path)
               source
               visible-root
               reportable
-              decls))])]
+              (& decls)))])]
     [(Err _) scan]))
 
 (define (selfhost-lint-dead-scan-source
   [scan : SelfhostLintDeadScan]
-  [path : String]
+  [path : (& str)]
   [source : String]
   [visible-root : bool]
   [reportable : bool]
@@ -2897,7 +2904,7 @@
 
 (define (selfhost-lint-dead-scan-file-in-scratch
   [scan : SelfhostLintDeadScan]
-  [path : String]
+  [path : (& str)]
   [visible-root : bool]
   [reportable : bool]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadScan
@@ -2931,7 +2938,7 @@
                           "dead-code")
                         (selfhost-lint-dead-decls-empty)
                         (lint_svec.new))
-                      (owned_view.compiler-owned-shared-view path)
+                      path
                       source
                       visible-root
                       reportable
@@ -2959,7 +2966,7 @@
 (define (selfhost-lint-package-dead-scan-files
   [sources : lint_svec.Vec]
   [reportable-sources : (& reportable-sources lint_svec.Vec)]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [index : i64]
   [visible-root : bool]
   [reportable : bool]
@@ -2972,14 +2979,14 @@
       (selfhost-lint-package-dead-scan-files
         sources
         reportable-sources
-        (owned_view.compiler-owned-shared-view stdlib-roots)
+        stdlib-roots
         (+ index 1)
         visible-root
         reportable
         (try
           (selfhost-lint-dead-scan-file-in-scratch
             scan
-            (owned_view.compiler-owned-shared-view path)
+            path
             visible-root
             (and
               reportable
@@ -3103,7 +3110,7 @@
 
 (define (selfhost-lint-dead-mark-source-root-from
   [items : SelfhostLintDeadDecls]
-  [path : String]
+  [path : (& str)]
   [name : String]
   [index : i64]) : SelfhostLintDeadDecls
   (if (>= index (selfhost-lint-dead-decls-count items))
@@ -3144,65 +3151,59 @@
       (+ index 1))))
 
 (define (selfhost-lint-package-dead-visible-root?
-  [kind : compiler_load.CompilerPkgKind]) : bool
+  [kind : (& compiler_load.CompilerPkgKind)]) : bool
   (match kind
     [(CompilerPkgKindBin) false]
     [(CompilerPkgKindLib) true]))
 
 (define (selfhost-lint-package-dead-reportable?
-  [kind : compiler_load.CompilerPkgKind]) : bool
+  [kind : (& compiler_load.CompilerPkgKind)]) : bool
   (match kind
     [(CompilerPkgKindBin) true]
     [(CompilerPkgKindLib) false]))
 
 (define (selfhost-lint-package-dead-add-kind-roots
   [scan : SelfhostLintDeadScan]
-  [kind : compiler_load.CompilerPkgKind]) : SelfhostLintDeadScan
+  [kind : (& compiler_load.CompilerPkgKind)]) : SelfhostLintDeadScan
   (match kind
     [(CompilerPkgKindBin) (selfhost-lint-dead-scan-add-root scan "main")]
     [(CompilerPkgKindLib) scan]))
 
 (define (selfhost-lint-package-kind-entry?
-  [kind : compiler_load.CompilerPkgKind]) : bool
+  [kind : (& compiler_load.CompilerPkgKind)]) : bool
   (match kind
     [(CompilerPkgKindBin) true]
     [(CompilerPkgKindLib) false]))
 
 (define (selfhost-lint-package-entry-path
-  [manifest-dir : String]
-  [manifest : compiler_load.CompilerPkgManifest]) : String
+  [source-set : (& package_source_core.PackageSourceSet)]) : String
   (compiler_load.compiler-load-normalize-path
-    (compiler_load.compiler-load-join-root-path manifest-dir manifest.entry)))
+    (compiler_load.compiler-load-join-root-path
+      (string.copy (& source-set.manifest-dir))
+      (string.copy (& source-set.manifest.entry)))))
 
 ;; Package sources commonly live below `src/`, while package test roots under
 ;; `src/tests/` import them by module name. Make the entry directory available
 ;; to the per-file lint loader without classifying it as stdlib-owned source.
 (define (selfhost-lint-package-import-roots
-  [source-set : package_source_core.PackageSourceSet]
-  [stdlib-roots : lint_svec.Vec]) : lint_svec.Vec
+  [source-set : (& package_source_core.PackageSourceSet)]
+  [stdlib-roots : (& lint_svec.Vec)]) : lint_svec.Vec
   (let
-    [manifest : compiler_load.CompilerPkgManifest source-set.manifest]
-    [manifest-dir : String source-set.manifest-dir]
-    [entry-path : String
-      (selfhost-lint-package-entry-path
-        (owned_view.compiler-owned-shared-view manifest-dir)
-        manifest)]
-    [entry-dir : String (compiler_load.compiler-load-dirname entry-path)]
+    [entry-dir : String
+      (compiler_load.compiler-load-dirname
+        (selfhost-lint-package-entry-path source-set))]
     [source-root : String
       (compiler_load.compiler-load-normalize-path
         (if (= (string.string-length entry-dir) 0)
-          manifest-dir
+          (string.copy (& source-set.manifest-dir))
           entry-dir))]
-    (if (or
-      (= (string.string-length source-root) 0)
-      (lint_svec.contains?
-        (& stdlib-roots)
-        (owned_view.compiler-owned-shared-view source-root)))
-      stdlib-roots
-      (let
-        [roots : lint_svec.Vec stdlib-roots]
-        (lint_svec.push-ref! (&mut roots) source-root)
-        roots))))
+    [roots : lint_svec.Vec (lint_svec.clone-vec stdlib-roots)]
+    (unless
+      (or
+        (= (string.string-length source-root) 0)
+        (lint_svec.contains? stdlib-roots (& source-root)))
+      (lint_svec.push-ref! (&mut roots) source-root))
+    roots))
 
 (define (selfhost-lint-package-source-list-contains-from
   [sources : (& sources lint_svec.Vec)]
@@ -3226,7 +3227,7 @@
 
 (define (selfhost-lint-package-stdlib-source?
   [path : (& path str)]
-  [stdlib-roots : lint_svec.Vec]) : bool
+  [stdlib-roots : (& lint_svec.Vec)]) : bool
   (let
     [normalized : String (compiler_load.compiler-load-normalize-path path)]
     [stdlib-path : String
@@ -3240,17 +3241,17 @@
 (define (selfhost-lint-package-dead-source-path?
   [path : (& path str)]
   [sources : (& sources lint_svec.Vec)]
-  [stdlib-roots : lint_svec.Vec]) : bool
+  [stdlib-roots : (& lint_svec.Vec)]) : bool
   (and
     (> (string.string-length path) 0)
     (selfhost-lint-package-source-list-contains? sources path)
     (not (selfhost-lint-package-stdlib-source? path stdlib-roots))))
 
 (define (selfhost-lint-package-dead-graph-source-path?
-  [path : String]
+  [path : (& str)]
   [sources : (& sources lint_svec.Vec)]
   [root-sources : (& root-sources lint_svec.Vec)]
-  [stdlib-roots : lint_svec.Vec]) : bool
+  [stdlib-roots : (& lint_svec.Vec)]) : bool
   (and
     (> (string.string-length path) 0)
     (or
@@ -3260,12 +3261,12 @@
 
 (define (selfhost-lint-package-dead-graph-source-insert
   [items : lint_svec.Vec]
-  [path : String]
+  [path : (& str)]
   [sources : (& sources lint_svec.Vec)]
   [root-sources : (& root-sources lint_svec.Vec)]
-  [stdlib-roots : lint_svec.Vec]) : lint_svec.Vec
+  [stdlib-roots : (& lint_svec.Vec)]) : lint_svec.Vec
   (if (selfhost-lint-package-dead-graph-source-path?
-    (owned_view.compiler-owned-shared-view path)
+    path
     sources
     root-sources
     stdlib-roots)
@@ -3329,7 +3330,7 @@
 
 (define (selfhost-lint-dead-manifest-roots-from
   [source : (& source str)]
-  [manifest-dir : String]
+  [manifest-dir : (& str)]
   [index : i64]
   [case-path : String]
   [roots : lint_svec.Vec]) : lint_svec.Vec
@@ -3354,7 +3355,7 @@
                   ""
                   (compiler_load.compiler-load-normalize-path
                     (compiler_load.compiler-load-join-root-path
-                      (owned_view.compiler-owned-shared-view manifest-dir)
+                      (string.copy manifest-dir)
                       relative)))]
               (selfhost-lint-dead-manifest-roots-from
                 source
@@ -3396,7 +3397,7 @@
 
 (define (selfhost-lint-dead-manifest-roots
   [source : String]
-  [manifest-dir : String]) : lint_svec.Vec
+  [manifest-dir : (& str)]) : lint_svec.Vec
   (selfhost-lint-dead-manifest-roots-from
     source
     manifest-dir
@@ -3443,9 +3444,9 @@
         next-roots))))
 
 (define (selfhost-lint-package-dead-compile-manifest-roots
-  [source-set : package_source_core.PackageSourceSet]) : lint_svec.Vec
+  [source-set : (& package_source_core.PackageSourceSet)]) : lint_svec.Vec
   (let
-    [manifest-dir : String source-set.manifest-dir]
+    [manifest-dir : String (string.copy (& source-set.manifest-dir))]
     [dir-path : String
       (compiler_load.compiler-load-join-root-path
         (string.copy (& manifest-dir))
@@ -3461,10 +3462,10 @@
       [(ErrIoStringVector _) (lint_svec.new)])))
 
 (define (selfhost-lint-package-dead-repository-test-roots
-  [source-set : package_source_core.PackageSourceSet]) : lint_svec.Vec
+  [source-set : (& package_source_core.PackageSourceSet)]) : lint_svec.Vec
   (match (package_source_core.package-source-scan-optional-dir
     "lint"
-    source-set.manifest-dir
+    (string.copy (& source-set.manifest-dir))
     "src/tests"
     (lint_svec.new))
     [(Ok sources) sources]
@@ -3473,11 +3474,11 @@
 (define (selfhost-lint-package-dead-import-paths-from-decls
   [decls : ast.AstDeclList]
   [importer-scan-decls : (& ast.AstDeclList)]
-  [importer-path : String]
-  [import-root : String]
-  [source-set : package_source_core.PackageSourceSet]
+  [importer-path : (& str)]
+  [import-root : (& str)]
+  [source-set : (& package_source_core.PackageSourceSet)]
   [root-sources : lint_svec.Vec]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [pools : ast.AstNodePoolContext]
   [package-imports : bool]
   [items : lint_svec.Vec]
@@ -3500,116 +3501,110 @@
               package-imports
               items
               invocation)
-            (let
-              [manifest : compiler_load.CompilerPkgManifest
-                (owned_view.compiler-owned-shared-view source-set.manifest)]
-              [manifest-dir : String
-                (owned_view.compiler-owned-shared-view source-set.manifest-dir)]
-              (match (if package-imports
-                (compiler_load.compiler-load-resolve-package-import-spec
-                  (owned_view.compiler-owned-shared-view importer-path)
-                  kind
-                  (owned_view.compiler-owned-shared-view import-path)
-                  expected-module
-                  (& stdlib-roots)
-                  (owned_view.compiler-owned-shared-view manifest-dir)
-                  (& manifest.deps))
-                (compiler_load.compiler-load-resolve-import-spec-with-roots
-                  (owned_view.compiler-owned-shared-view importer-path)
-                  (owned_view.compiler-owned-shared-view import-root)
-                  kind
-                  (owned_view.compiler-owned-shared-view import-path)
-                  expected-module
-                  (& stdlib-roots)))
-                [(ManifestError diag) (Err diag)]
-                [(Err message)
-                  (Err
-                    (box
-                      (cdiag.compiler-diagnostic-tool
-                        (LintAnalysis)
-                        (cdiag.compiler-diagnostic-at-start
-                          importer-path
-                          message))))]
-                [(Ok resolved)
-                  (let
-                    [resolved-id : i64
-                      (compiler_load.compiler-load-source-path-id resolved)]
-                    [package-externs : bool
-                      (and
-                        package-imports
-                        (compiler_load.compiler-load-package-import-externs?
-                          kind
-                          (& import-path)
-                          expected-module
-                          (& manifest.deps)))]
-                    [preload-candidate : bool
-                      (and
-                        (not package-externs)
-                        (compiler_load.compiler-load-lazy-import-preload-candidate?
-                          (& importer-path)
-                          kind
-                          alias))]
-                    [preload-demand : compiler_load.CompilerLoadLazyAliasDemand
-                      (compiler_load.compiler-load-lazy-import-preload-demand
-                        preload-candidate
+            (match (if package-imports
+              (compiler_load.compiler-load-resolve-package-import-spec
+                (string.copy importer-path)
+                kind
+                (owned_view.compiler-owned-shared-view import-path)
+                expected-module
+                stdlib-roots
+                (string.copy (& source-set.manifest-dir))
+                (& source-set.manifest.deps))
+              (compiler_load.compiler-load-resolve-import-spec-with-roots
+                (string.copy importer-path)
+                (string.copy import-root)
+                kind
+                (owned_view.compiler-owned-shared-view import-path)
+                expected-module
+                (& stdlib-roots)))
+              [(ManifestError diag) (Err diag)]
+              [(Err message)
+                (Err
+                  (box
+                    (cdiag.compiler-diagnostic-tool
+                      (LintAnalysis)
+                      (cdiag.compiler-diagnostic-at-start
+                        (string.copy importer-path)
+                        message))))]
+              [(Ok resolved)
+                (let
+                  [resolved-id : i64
+                    (compiler_load.compiler-load-source-path-id resolved)]
+                  [package-externs : bool
+                    (and
+                      package-imports
+                      (compiler_load.compiler-load-package-import-externs?
+                        kind
+                        (& import-path)
+                        expected-module
+                        (& source-set.manifest.deps)))]
+                  [preload-candidate : bool
+                    (and
+                      (not package-externs)
+                      (compiler_load.compiler-load-lazy-import-preload-candidate?
+                        (& importer-path)
+                        kind
+                        alias))]
+                  [preload-demand : compiler_load.CompilerLoadLazyAliasDemand
+                    (compiler_load.compiler-load-lazy-import-preload-demand
+                      preload-candidate
+                      alias
+                      importer-scan-decls
+                      pools)]
+                  [preload-summary-needed : bool
+                    (and
+                      preload-candidate
+                      (not (or preload-demand.qualified preload-demand.unknown)))]
+                  [_preload-summary : unit
+                    (if preload-summary-needed
+                      (compiler_load.compiler-load-lazy-import-preload-summary-with-pools
+                        (& resolved)
+                        resolved-id
+                        (& stdlib-roots)
+                        expected-module
+                        (& source-set.manifest-dir)
+                        (selfhost-lint-package-dead-cfgs invocation)
+                        pools)
+                      unit)]
+                  [preload-skip : bool
+                    (and
+                      preload-summary-needed
+                      (compiler_load.compiler-load-lazy-import-skip?
+                        (& importer-path)
+                        kind
+                        (& resolved)
+                        resolved-id
+                        expected-module
                         alias
                         importer-scan-decls
-                        pools)]
-                    [preload-summary-needed : bool
-                      (and
-                        preload-candidate
-                        (not
-                          (or preload-demand.qualified preload-demand.unknown)))]
-                    [_preload-summary : unit
-                      (if preload-summary-needed
-                        (compiler_load.compiler-load-lazy-import-preload-summary-with-pools
-                          (& resolved)
-                          resolved-id
-                          (& stdlib-roots)
-                          expected-module
-                          (& manifest-dir)
-                          (selfhost-lint-package-dead-cfgs invocation)
-                          pools)
-                        unit)]
-                    [preload-skip : bool
-                      (and
-                        preload-summary-needed
-                        (compiler_load.compiler-load-lazy-import-skip?
-                          (& importer-path)
-                          kind
-                          (& resolved)
-                          resolved-id
-                          expected-module
-                          alias
-                          importer-scan-decls
-                          pools
-                          preload-demand
-                          (& stdlib-roots)))]
-                    [next : lint_svec.Vec
-                      (if (or
-                        preload-skip
-                        (not
-                          (selfhost-lint-package-dead-graph-source-path?
-                            (owned_view.compiler-owned-shared-view resolved)
-                            source-set.sources
-                            root-sources
-                            (owned_view.compiler-owned-shared-view stdlib-roots))))
+                        pools
+                        preload-demand
+                        (& stdlib-roots)))]
+                  [next : lint_svec.Vec
+                    (if (or
+                      preload-skip
+                      (not
+                        (selfhost-lint-package-dead-graph-source-path?
+                          (owned_view.compiler-owned-shared-view resolved)
+                          source-set.sources
+                          root-sources
+                          stdlib-roots)))
+                      items
+                      (selfhost-lint-dead-root-add
                         items
-                        (selfhost-lint-dead-root-add
-                          items
-                          (compiler_load.compiler-load-normalize-path resolved)))]
-                    (selfhost-lint-package-dead-import-paths-from-decls
-                      rest
-                      importer-scan-decls
-                      importer-path
-                      import-root
-                      source-set
-                      root-sources
-                      stdlib-roots
-                      pools
-                      package-imports
-                      next
-                      invocation))])))]
+                        (compiler_load.compiler-load-normalize-path resolved)))]
+                  (selfhost-lint-package-dead-import-paths-from-decls
+                    rest
+                    importer-scan-decls
+                    importer-path
+                    import-root
+                    source-set
+                    root-sources
+                    stdlib-roots
+                    pools
+                    package-imports
+                    next
+                    invocation))]))]
         [(ModuleBody _ body-box)
           (let
             [nested
@@ -3617,11 +3612,11 @@
                 (selfhost-lint-package-dead-import-paths-from-decls
                   (ast.ast-decl-list-box-shared-view body-box)
                   importer-scan-decls
-                  (owned_view.compiler-owned-shared-view importer-path)
-                  (owned_view.compiler-owned-shared-view import-root)
-                  (owned_view.compiler-owned-shared-view source-set)
+                  importer-path
+                  import-root
+                  source-set
                   (owned_view.compiler-owned-shared-view root-sources)
-                  (owned_view.compiler-owned-shared-view stdlib-roots)
+                  stdlib-roots
                   pools
                   package-imports
                   items
@@ -3653,11 +3648,11 @@
             invocation)])]))
 
 (define (selfhost-lint-package-dead-file-imports-in-scratch
-  [path : String]
-  [import-root : String]
-  [source-set : package_source_core.PackageSourceSet]
+  [path : (& str)]
+  [import-root : (& str)]
+  [source-set : (& package_source_core.PackageSourceSet)]
   [root-sources : lint_svec.Vec]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [package-imports : bool]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadImportList
   (let
@@ -3685,7 +3680,7 @@
                   ;; unsafe: installs global AST pool state; replaced before this arena ends
                   ;; unsafe: interned names live in the persistent intern arena, not this one
                   (parser.parse-ast-source-diagnostic-with-cfg
-                    (owned_view.compiler-owned-shared-view path)
+                    (string.copy path)
                     (& source)
                     (selfhost-lint-package-dead-cfgs invocation)))
                   [(Err diag) (Err diag)]
@@ -3729,10 +3724,10 @@
 (define (selfhost-lint-package-dead-path-closure-from
   [queue : lint_svec.Vec]
   [index : i64]
-  [import-root : String]
-  [source-set : package_source_core.PackageSourceSet]
+  [import-root : (& str)]
+  [source-set : (& package_source_core.PackageSourceSet)]
   [root-sources : lint_svec.Vec]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [package-imports : bool]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadSourceList
   (if (>= index (lint_svec.len (& queue)))
@@ -3742,10 +3737,10 @@
         (try
           (selfhost-lint-package-dead-file-imports-in-scratch
             (lint_svec.get (& queue) index "")
-            (owned_view.compiler-owned-shared-view import-root)
-            (owned_view.compiler-owned-shared-view source-set)
+            import-root
+            source-set
             (owned_view.compiler-owned-shared-view root-sources)
-            (owned_view.compiler-owned-shared-view stdlib-roots)
+            stdlib-roots
             package-imports
             invocation))]
       [next : lint_svec.Vec queue]
@@ -3781,9 +3776,9 @@
 
 (define (selfhost-lint-package-dead-closure-sources-mode
   [entry-path : String]
-  [source-set : package_source_core.PackageSourceSet]
+  [source-set : (& package_source_core.PackageSourceSet)]
   [root-sources : lint_svec.Vec]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [items : lint_svec.Vec]
   [package-imports : bool]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadSourceList
@@ -3794,7 +3789,7 @@
         (owned_view.compiler-owned-shared-view entry-path)
         source-set.sources
         root-sources
-        (owned_view.compiler-owned-shared-view stdlib-roots))]
+        stdlib-roots)]
     [import-root : String (compiler_load.compiler-load-dirname entry-path)]
     [paths
       (try
@@ -3811,9 +3806,9 @@
 
 (define (selfhost-lint-package-dead-closure-sources
   [entry-path : String]
-  [source-set : package_source_core.PackageSourceSet]
+  [source-set : (& package_source_core.PackageSourceSet)]
   [root-sources : lint_svec.Vec]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [items : lint_svec.Vec]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadSourceList
   (selfhost-lint-package-dead-closure-sources-mode
@@ -3827,9 +3822,9 @@
 
 (define (selfhost-lint-package-dead-root-file-closure-sources
   [entry-path : String]
-  [source-set : package_source_core.PackageSourceSet]
+  [source-set : (& package_source_core.PackageSourceSet)]
   [root-sources : lint_svec.Vec]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [items : lint_svec.Vec]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadSourceList
   (selfhost-lint-package-dead-closure-sources-mode
@@ -3843,8 +3838,8 @@
 
 (define (selfhost-lint-package-dead-root-closure-sources-from
   [root-sources : lint_svec.Vec]
-  [source-set : package_source_core.PackageSourceSet]
-  [stdlib-roots : lint_svec.Vec]
+  [source-set : (& package_source_core.PackageSourceSet)]
+  [stdlib-roots : (& lint_svec.Vec)]
   [items : lint_svec.Vec]
   [index : i64]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadSourceList
@@ -3855,9 +3850,9 @@
         (try
           (selfhost-lint-package-dead-root-file-closure-sources
             (lint_svec.get (& root-sources) index "")
-            (owned_view.compiler-owned-shared-view source-set)
+            source-set
             (owned_view.compiler-owned-shared-view root-sources)
-            (owned_view.compiler-owned-shared-view stdlib-roots)
+            stdlib-roots
             items
             invocation))]
       (selfhost-lint-package-dead-root-closure-sources-from
@@ -3870,8 +3865,8 @@
 
 (define (selfhost-lint-package-dead-root-closure-sources
   [root-sources : lint_svec.Vec]
-  [source-set : package_source_core.PackageSourceSet]
-  [stdlib-roots : lint_svec.Vec]
+  [source-set : (& package_source_core.PackageSourceSet)]
+  [stdlib-roots : (& lint_svec.Vec)]
   [items : lint_svec.Vec]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadSourceList
   (selfhost-lint-package-dead-root-closure-sources-from
@@ -3883,41 +3878,33 @@
     invocation))
 
 (define (selfhost-lint-package-dead-sources
-  [source-set : package_source_core.PackageSourceSet]
-  [stdlib-roots : lint_svec.Vec]
+  [source-set : (& package_source_core.PackageSourceSet)]
+  [stdlib-roots : (& lint_svec.Vec)]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadSources
   (let
-    [manifest : compiler_load.CompilerPkgManifest source-set.manifest]
     [package-roots : lint_svec.Vec
-      (selfhost-lint-package-import-roots
-        (owned_view.compiler-owned-shared-view source-set)
-        stdlib-roots)]
+      (selfhost-lint-package-import-roots source-set stdlib-roots)]
     [explicit-roots : lint_svec.Vec
-      (selfhost-lint-package-dead-compile-manifest-roots
-        (owned_view.compiler-owned-shared-view source-set))]
-    [kind : compiler_load.CompilerPkgKind manifest.kind]
-    (if (selfhost-lint-package-kind-entry? kind)
+      (selfhost-lint-package-dead-compile-manifest-roots source-set)]
+    (if (selfhost-lint-package-kind-entry? (& source-set.manifest.kind))
       (let
-        [manifest-dir : String source-set.manifest-dir]
-        [entry-path : String
-          (selfhost-lint-package-entry-path manifest-dir manifest)]
+        [entry-path : String (selfhost-lint-package-entry-path source-set)]
         [root-sources : lint_svec.Vec
-          (selfhost-lint-package-dead-repository-test-roots
-            (owned_view.compiler-owned-shared-view source-set))]
+          (selfhost-lint-package-dead-repository-test-roots source-set)]
         [entry-sources
           (try
             (selfhost-lint-package-dead-closure-sources
               entry-path
-              (owned_view.compiler-owned-shared-view source-set)
+              source-set
               (owned_view.compiler-owned-shared-view root-sources)
-              (owned_view.compiler-owned-shared-view package-roots)
+              (& package-roots)
               (lint_svec.new)
               invocation))]
         [graph-sources
           (try
             (selfhost-lint-package-dead-root-closure-sources
               (owned_view.compiler-owned-shared-view root-sources)
-              (owned_view.compiler-owned-shared-view source-set)
+              source-set
               package-roots
               entry-sources
               invocation))]
@@ -3925,19 +3912,30 @@
           (SelfhostLintDeadSourceSet
             graph-sources
             root-sources
-            source-set.sources
+            (lint_svec.clone-vec (& source-set.sources))
             explicit-roots)))
       (Ok
         (SelfhostLintDeadSourceSet
-          (owned_view.compiler-owned-shared-view source-set.sources)
+          (lint_svec.clone-vec (& source-set.sources))
           (selfhost-lint-package-empty-source-list)
-          source-set.sources
+          (lint_svec.clone-vec (& source-set.sources))
           explicit-roots)))))
 
 (define (selfhost-lint-package-dead-code
   [source-set : SelfhostLintDeadSourceSet]
   [stdlib-roots : lint_svec.Vec]
   [kind : compiler_load.CompilerPkgKind]
+  [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadDecls
+  (selfhost-lint-package-dead-code-for
+    source-set
+    (& stdlib-roots)
+    (& kind)
+    invocation))
+
+(define (selfhost-lint-package-dead-code-for
+  [source-set : SelfhostLintDeadSourceSet]
+  [stdlib-roots : (& lint_svec.Vec)]
+  [kind : (& compiler_load.CompilerPkgKind)]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadDecls
   (let
     [visible-root : bool (selfhost-lint-package-dead-visible-root? kind)]
@@ -4070,8 +4068,8 @@
     status))
 
 (define (selfhost-lint-run-file-with-package-dead-in-scratch
-  [input-path : String]
-  [stdlib-roots : lint_svec.Vec]
+  [input-path : (& str)]
+  [stdlib-roots : (& lint_svec.Vec)]
   [context : (& SelfhostLintCheckContext)]
   [enforcing : bool]
   [dead-decls : SelfhostLintDeadDecls]
@@ -4123,8 +4121,8 @@
     status))
 
 (define (selfhost-lint-file
-  [input-path : String]
-  [stdlib-roots : lint_svec.Vec]
+  [input-path : (& str)]
+  [stdlib-roots : (& lint_svec.Vec)]
   [enforcing : bool]
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
@@ -4141,7 +4139,7 @@
     ;; mis-reports live params/imports as unused on large sources. Threading
     ;; the live context keeps ast-node-get pointed at the grown pool.
     (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
-      (owned_view.compiler-owned-shared-view input-path)
+      (string.copy input-path)
       (& source)
       (selfhost-lint-language-cfgs invocation)
       (ast.ast-node-pool-compat-context-current))
@@ -4159,7 +4157,7 @@
                 (cast (ptr->int (__tl_array-data files)) : i64)))]
           [findings : lint_core.LintFindings
             (selfhost-lint-program-and-typed-findings-for-baseline
-              (owned_view.compiler-owned-shared-view input-path)
+              input-path
               (owned_view.compiler-owned-shared-view source)
               program
               stdlib-roots
@@ -4209,8 +4207,8 @@
         1])))
 
 (define (selfhost-lint-file-with-package-dead
-  [input-path : String]
-  [stdlib-roots : lint_svec.Vec]
+  [input-path : (& str)]
+  [stdlib-roots : (& lint_svec.Vec)]
   [context : (& SelfhostLintCheckContext)]
   [enforcing : bool]
   [dead-decls : SelfhostLintDeadDecls]
@@ -4229,7 +4227,7 @@
     ;; mis-reports live params/imports as unused on large sources. Threading
     ;; the live context keeps ast-node-get pointed at the grown pool.
     (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
-      (owned_view.compiler-owned-shared-view input-path)
+      (string.copy input-path)
       (& source)
       (selfhost-lint-language-cfgs invocation)
       (ast.ast-node-pool-compat-context-current))
@@ -4247,7 +4245,7 @@
                 (cast (ptr->int (__tl_array-data files)) : i64)))]
           [findings : lint_core.LintFindings
             (selfhost-lint-program-and-typed-findings-for-baseline
-              (owned_view.compiler-owned-shared-view input-path)
+              input-path
               (owned_view.compiler-owned-shared-view source)
               program
               stdlib-roots
@@ -4309,7 +4307,7 @@
 
 (define (selfhost-lint-files-from
   [input-paths : (& input-paths lint_svec.Vec)]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [enforcing : bool]
   [print-headers : bool]
   [status : i64]
@@ -4321,14 +4319,11 @@
         (begin
           (if print-headers
             (cli_option.cli-tool-write-report
-              (str_cat.str-cat
-                "--- "
-                (owned_view.compiler-owned-shared-view input-path)
-                "\n"))
+              (str_cat.str-cat "--- " (string.copy (& input-path)) "\n"))
             unit)
           (selfhost-lint-run-file-in-scratch
             input-path
-            (owned_view.compiler-owned-shared-view stdlib-roots)
+            (lint_svec.clone-vec stdlib-roots)
             enforcing
             invocation))]
       (set!
@@ -4361,7 +4356,7 @@
 
 (define (selfhost-lint-package-files-from
   [input-paths : (& input-paths lint_svec.Vec)]
-  [stdlib-roots : lint_svec.Vec]
+  [stdlib-roots : (& lint_svec.Vec)]
   [context : (& SelfhostLintCheckContext)]
   [enforcing : bool]
   [dead-decls : SelfhostLintDeadDecls]
@@ -4375,14 +4370,11 @@
         (begin
           (if print-headers
             (cli_option.cli-tool-write-report
-              (str_cat.str-cat
-                "--- "
-                (owned_view.compiler-owned-shared-view input-path)
-                "\n"))
+              (str_cat.str-cat "--- " (string.copy (& input-path)) "\n"))
             unit)
           (selfhost-lint-run-file-with-package-dead-in-scratch
             input-path
-            (owned_view.compiler-owned-shared-view stdlib-roots)
+            stdlib-roots
             context
             enforcing
             (owned_view.compiler-owned-shared-view dead-decls)
@@ -4486,7 +4478,7 @@
           baseline-options))]))
 
 (define (selfhost-lint-package-sources
-  [source-set : package_source_core.PackageSourceSet]
+  [source-set : (& package_source_core.PackageSourceSet)]
   [cli-options : cli_option.CliCompileOptions]
   [flags : lint_config.LintCompatibility]
   [flat-output : bool]
@@ -4558,27 +4550,22 @@
             (compiler_load.clone-compiler-pkg-deps (& source-set.manifest.deps))
             cli-options)
           (FileContext))]
-      [sources : lint_svec.Vec
-        (owned_view.compiler-owned-shared-view source-set.sources)]
-      [manifest : compiler_load.CompilerPkgManifest
-        (owned_view.compiler-owned-shared-view source-set.manifest)]
+      [sources : lint_svec.Vec (lint_svec.clone-vec (& source-set.sources))]
       [package-roots : lint_svec.Vec
-        (selfhost-lint-package-import-roots
-          (owned_view.compiler-owned-shared-view source-set)
-          (owned_view.compiler-owned-shared-view stdlib-roots))]
+        (selfhost-lint-package-import-roots source-set (& stdlib-roots))]
       [dead-decls : SelfhostLintDeadDecls
         (if (lint_policy.lint-policy-rule-enabled?
           (& invocation.policy)
           "dead-code")
           (match (selfhost-lint-package-dead-sources
             source-set
-            stdlib-roots
+            (& stdlib-roots)
             (& invocation))
             [(Ok dead-sources)
-              (match (selfhost-lint-package-dead-code
+              (match (selfhost-lint-package-dead-code-for
                 dead-sources
-                (owned_view.compiler-owned-shared-view package-roots)
-                manifest.kind
+                (& package-roots)
+                (& source-set.manifest.kind)
                 (& invocation))
                 [(Ok decls) decls]
                 [(Err diag)

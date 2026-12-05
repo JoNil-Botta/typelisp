@@ -1,0 +1,2 @@
+nested_enum_match_slice_choice_ok|run-exit|tests/safety/nested_enum_match_slice_choice_ok.tl|42|-
+nested_enum_match_slice_choice_reject|check-fail|tests/safety/nested_enum_match_slice_choice_reject.tl|-|typecheck: non-exhaustive match

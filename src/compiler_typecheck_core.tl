@@ -91489,108 +91489,56 @@
           (tc-pattern-list-irrefutable-at? ctx patterns types (+ index 1))
           false)))))
 
-;; An or-pattern sub-pattern matches every value of `ty` when one alternative
-;; does, or when its alternatives together cover `ty`: every variant of an
-;; enum, each by a variant pattern with an irrefutable payload, both `bool`
-;; literals, or every length of a borrowed Slice or fixed array. This stays apart from the arm-level coverage walk, which runs for
-;; every enum `match` and must not become recursive through it.
 (define (tc-or-pattern-irrefutable?
   [ctx : TcContext]
   [alternatives : ast.AstPatternList]
   [ty : ast.AstType]) : bool
   (let
-    [flat : ast.AstMatchArmList
-      (ast.ast-match-arm-list-with-capacity alternatives.len)]
-    (tc-or-pattern-flatten-into! (ast.ast-pat-or alternatives) 0 (&mut flat))
-    (for [index (iterator.range 0 flat.len)]
-      (match (ast.ast-match-arm-list-get
-        (& flat)
-        index
-        (ast.ast-match-arm-fallback))
-        [(ast.AstMatchArm.Arm alternative _)
-          (when
-            (tc-sub-pattern-irrefutable?
+    [resolved : ast.AstType
+      (tc-type-strip-region (tc-resolve-type ctx (tc-global-shared-view ty)))]
+    (match (& resolved)
+      [(or (ast.AstType.Enum _) (ast.AstType.EnumArgs _ _))
+        (let
+          [proofs : TcPayloadProofs (tc-payload-proofs-with-capacity 1)]
+          (return
+            (tc-payload-single-pattern-exhaustive?
               ctx
-              alternative
-              (tc-global-shared-view ty))
-            (return true))]))
-    (match (tc-type-strip-region
-      (tc-resolve-type ctx (tc-global-shared-view ty)))
-      [(ast.AstType.Enum enum-name)
-        (tc-or-alternatives-cover-enum?
-          ctx
+              (ast.ast-pat-or alternatives)
+              (ast.ty-node-push (& ty))
+              (&mut proofs))))]
+      [_ unit])
+    (let
+      [flat : ast.AstMatchArmList
+        (ast.ast-match-arm-list-with-capacity alternatives.len)]
+      (tc-or-pattern-flatten-into! (ast.ast-pat-or alternatives) 0 (&mut flat))
+      (for [index (iterator.range 0 flat.len)]
+        (match (ast.ast-match-arm-list-get
           (& flat)
-          enum-name
-          (ast.ast-lifetime-list-new))]
-      [(ast.AstType.EnumArgs enum-name lifetimes)
-        (tc-or-alternatives-cover-enum?
-          ctx
-          (& flat)
-          enum-name
-          (ast.ast-lifetime-list-box-shared-view lifetimes))]
-      [(ast.AstType.Bool)
-        (and
-          (tc-match-arms-cover-bool? (& flat) true)
-          (tc-match-arms-cover-bool? (& flat) false))]
-      [_
-        (match (tc-slice-pattern-scrutinee ctx ty)
-          [(TcSlicePatternScrutinee.View _ _ elem-ty array-length)
-            (match (tc-slice-match-exhaustive-ok
-              ctx
-              elem-ty
-              array-length
-              (& flat))
-              [(ResultTcUnit.Ok) true]
-              [(ResultTcUnit.Err _) false])]
-          [(TcSlicePatternScrutinee.Invalid) false])])))
-
-(define (tc-or-alternatives-cover-enum?
-  [ctx : TcContext]
-  [alternatives : (& alternatives ast.AstMatchArmList)]
-  [enum-id : i64]
-  [enum-lifetimes : ast.AstLifetimeList]) : bool
-  (match (tc-context-enum-variants-id
-    ctx
-    enum-id
-    (tc-nominal-name-id-display enum-id))
-    [(parser.ResultAstVariantDefList.Ok variants)
-      (for [variant-index (iterator.range 0 variants.len)]
-        (match (ast.ast-variant-def-list-get
-          (& variants)
-          variant-index
-          (ast.ast-variant-def-fallback))
-          [(ast.AstVariantDef.Def variant-id _ _)
-            (let
-              [index : i64 0]
-              [covered : bool false]
-              (while (and (not covered) (< index alternatives.len))
-                (begin
-                  (match (ast.ast-match-arm-list-get
-                    alternatives
-                    index
-                    (ast.ast-match-arm-fallback))
-                    [(ast.AstMatchArm.Arm alternative _)
-                      (match alternative
-                        [(ast.AstPattern.Variant name args-box)
-                          (when
-                            (and
-                              (tc-variant-name-matches-id?
-                                ctx
-                                enum-id
-                                name
-                                variant-id)
-                              (tc-variant-pattern-irrefutable-id?
-                                ctx
-                                enum-id
-                                variant-id
-                                enum-lifetimes
-                                (ast.ast-pattern-list-box-shared-view args-box)))
-                            (set! covered true))]
-                        [_ unit])])
-                  (+= index 1)))
-              (unless covered (return false)))]))
-      true]
-    [(parser.ResultAstVariantDefList.Err _) false]))
+          index
+          (ast.ast-match-arm-fallback))
+          [(ast.AstMatchArm.Arm alternative _)
+            (when
+              (tc-sub-pattern-irrefutable?
+                ctx
+                alternative
+                (tc-global-shared-view ty))
+              (return true))]))
+      (match resolved
+        [(ast.AstType.Bool)
+          (and
+            (tc-match-arms-cover-bool? (& flat) true)
+            (tc-match-arms-cover-bool? (& flat) false))]
+        [_
+          (match (tc-slice-pattern-scrutinee ctx ty)
+            [(TcSlicePatternScrutinee.View _ _ elem-ty array-length)
+              (match (tc-slice-match-exhaustive-ok
+                ctx
+                elem-ty
+                array-length
+                (& flat))
+                [(ResultTcUnit.Ok) true]
+                [(ResultTcUnit.Err _) false])]
+            [(TcSlicePatternScrutinee.Invalid) false])]))))
 
 (define (tc-pattern-covers-variant?
   [ctx : TcContext]
@@ -91722,7 +91670,7 @@
   compiler-dense-list-unused-shared-zero-storage)
 
 (defenum TcPayloadHead
-  (Default)
+  (Default bool)
   (Variant i64 i64)
   (BoolValue bool))
 
@@ -91852,6 +91800,20 @@
       (tc-payload-proofs-push proofs proof)
       covered?)))
 
+(define (tc-payload-single-pattern-exhaustive?
+  [ctx : TcContext]
+  [pattern : ast.AstPattern]
+  [ty-id : i64]
+  [proofs : (&mut TcPayloadProofs)]) : bool
+  (let
+    [row : ast.AstPatternList (ast.ast-pattern-list-with-capacity 1)]
+    [rows : TcPayloadRows (tc-payload-rows-with-capacity 1)]
+    [types : ast.AstTypeList (ast.ast-type-list-with-capacity 1)]
+    (ast.ast-pattern-list-push (&mut row) pattern)
+    (tc-payload-rows-push (&mut rows) row)
+    (ast.ast-type-list-push (&mut types) ty-id)
+    (tc-payload-coverage-prove? ctx rows types proofs)))
+
 ;; Keep each arm's payload patterns in one row. Specializing the first
 ;; column keeps only rows that cover the chosen constructor, followed by
 ;; their remaining columns. This preserves correlations between payloads.
@@ -91863,7 +91825,8 @@
   [head : TcPayloadHead]
   [arity : i64]
   [first : i64]
-  [out : (&mut out TcPayloadRows)]) : bool
+  [out : (&mut out TcPayloadRows)]
+  [proofs : (&mut TcPayloadProofs)]) : bool
   ;; Check the whole column pattern first. Some unions cover all values
   ;; even though none of their alternatives is irrefutable on its own.
   (when
@@ -91873,10 +91836,23 @@
         true]
       [(ast.AstPattern.Literal _) false]
       [_
-        (tc-sub-pattern-irrefutable?
-          ctx
-          (ast.clone-ast-pattern (& pattern))
-          (ast.ty-node-get ty-id))])
+        ;; Factor a total enum cell out of a product. In the one-column
+        ;; proof, split the union and consume a constructor before recurring.
+        (if (match head
+          [(TcPayloadHead.Default enum?) enum?]
+          [(TcPayloadHead.Variant _ _) true]
+          [_ false])
+          (if (> row.len 1)
+            (tc-payload-single-pattern-exhaustive?
+              ctx
+              (ast.clone-ast-pattern (& pattern))
+              ty-id
+              proofs)
+            (tc-pattern-plain-catchall? (ast.clone-ast-pattern (& pattern))))
+          (tc-sub-pattern-irrefutable?
+            ctx
+            (ast.clone-ast-pattern (& pattern))
+            (ast.ty-node-get ty-id)))])
     (let
       [next : ast.AstPatternList
         (ast.ast-pattern-list-with-capacity (+ arity (- row.len 1)))]
@@ -91886,7 +91862,7 @@
       (tc-payload-rows-push out next))
     (return false))
   (match head
-    [(TcPayloadHead.Default) (return false)]
+    [(TcPayloadHead.Default _) (return false)]
     [_ unit])
   (match pattern
     [(ast.AstPattern.Or alternatives-box)
@@ -91906,7 +91882,8 @@
               head
               arity
               first
-              out)
+              out
+              proofs)
             (set! specific? true)))
         specific?)]
     [_
@@ -91927,7 +91904,7 @@
               [_ (return false)])]
           [(TcPayloadHead.BoolValue want)
             (unless (tc-pattern-covers-bool? pattern want) (return false))]
-          [(TcPayloadHead.Default) (return false)])
+          [(TcPayloadHead.Default _) (return false)])
         (ast.ast-pattern-list-append-from (&mut next) row 1)
         ;; Multiple alternatives of one row may produce the same residual.
         (for [index (iterator.range first out.len)]
@@ -91943,7 +91920,8 @@
   [ty-id : i64]
   [head : TcPayloadHead]
   [arity : i64]
-  [out : (&mut out TcPayloadRows)]) : bool
+  [out : (&mut out TcPayloadRows)]
+  [proofs : (&mut TcPayloadProofs)]) : bool
   (let
     [specific? : bool false]
     (for [index (iterator.range 0 rows.len)]
@@ -91960,7 +91938,8 @@
             head
             arity
             first
-            out)
+            out
+            proofs)
           (set! specific? true))))
     specific?))
 
@@ -91984,7 +91963,8 @@
         ty-id
         head
         fields.len
-        (&mut next))
+        (&mut next)
+        proofs)
       (let
         [next-types : ast.AstTypeList
           (ast.ast-type-list-with-capacity (+ fields.len (- types.len 1)))]
@@ -92038,15 +92018,21 @@
     [else
       (let
         [ty-id : i64 (ast.ast-type-list-get types 0 (ast.ast-type-id-fallback))]
+        [resolved : ast.AstType
+          (tc-type-strip-region (tc-resolve-type ctx (ast.ty-node-get ty-id)))]
         [defaults : TcPayloadRows (tc-payload-rows-with-capacity rows.len)]
         [_
           (tc-payload-coverage-specialize!
             ctx
             rows
             ty-id
-            (TcPayloadHead.Default)
+            (TcPayloadHead.Default
+              (match (& resolved)
+                [(or (ast.AstType.Enum _) (ast.AstType.EnumArgs _ _)) true]
+                [_ false]))
             0
-            (&mut defaults))]
+            (&mut defaults)
+            proofs)]
         (when
           (> defaults.len 0)
           (let
@@ -92064,8 +92050,7 @@
                   proofs)
                 (tc-payload-coverage-prove? ctx defaults rest-types proofs))
               (return true))))
-        (match (tc-type-strip-region
-          (tc-resolve-type ctx (ast.ty-node-get ty-id)))
+        (match resolved
           [(ast.AstType.Enum enum-id)
             (tc-payload-coverage-enum?
               ctx

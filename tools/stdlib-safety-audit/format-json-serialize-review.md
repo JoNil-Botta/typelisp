@@ -1,5 +1,7 @@
 # Format, JSON and serialization contracts (#7467)
 
+The [current family audit](format-serialization-audit.md) revisits this inventory on the C155 replay and records the remaining obligations.
+
 The initial review recorded 217 blocked owners and 580 owner/risk pairs. Of these pairs, 36 had both reference fields populated, 118 had only a positive reference, four had only an adversarial reference and 422 had neither. The producer resolved 40 distinct evidence IDs. Each reference identifies a particular observation. Even where both fields resolve, the bounds, lifetime, hook or failure-path obligation can still be open.
 
 The follow-up on `3507800c3` records 222 owners, with five submitted and 217 blocked. It records 592 risk pairs, of which 48 have both witnesses, 120 have a positive witness only, four have an adversarial witness only and 420 have neither. The following review covers the seven owners with new evidence.

@@ -1,0 +1,148 @@
+decl	macro:initial-total	macro	tools/stdlib-safety-audit/fixtures/core-expansions.tl	6	3	ordinary	-	-	-
+decl	struct:Sample	struct	tools/stdlib-safety-audit/fixtures/core-expansions.tl	8	1	ordinary	-	-	-
+decl	function:main	function	tools/stdlib-safety-audit/fixtures/core-expansions.tl	12	3	ordinary	-	-	-
+enter	function:main	1	tools/stdlib-safety-audit/fixtures/core-expansions.tl	initial-total	6	4
+leave	1
+enter	function:main	1	stdlib/core_macros.tl	stdlib.core_macros/for	1404	26
+enter	function:main	2	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	18	29
+leave	2
+enter	function:main	2	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	18	31
+leave	2
+operation	function:main	surface:<
+operation	function:main	surface:+
+enter	function:main	2	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	19	7
+enter	function:main	3	stdlib/core_macros.tl	stdlib.core_macros/+=	194	29
+enter	function:main	4	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	19	11
+leave	4
+enter	function:main	4	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	19	17
+leave	4
+operation	function:main	surface:+
+leave	3
+leave	2
+operation	function:main	surface:begin
+operation	function:main	surface:while
+leave	1
+enter	function:main	1	stdlib/core_macros.tl	stdlib.core_macros/when	124	6
+enter	function:main	2	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	21	7
+enter	function:main	3	stdlib/core_macros.tl	stdlib.core_macros/any?	239	14
+enter	function:main	4	stdlib/core_macros.tl	stdlib.core_macros/for	1404	26
+enter	function:main	5	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	21	32
+enter	function:main	6	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	21	32
+leave	6
+leave	5
+enter	function:main	5	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	21	34
+enter	function:main	6	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	21	34
+leave	6
+leave	5
+operation	function:main	surface:<
+operation	function:main	surface:+
+enter	function:main	5	stdlib/core_macros.tl	-	242	17
+enter	function:main	6	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	22	9
+operation	function:main	surface:=
+leave	6
+operation	function:main	surface:break
+operation	function:main	surface:begin
+operation	function:main	surface:if
+leave	5
+operation	function:main	surface:begin
+operation	function:main	surface:while
+leave	4
+operation	function:main	surface:begin
+leave	3
+leave	2
+enter	function:main	2	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	23	7
+enter	function:main	3	stdlib/core_macros.tl	stdlib.core_macros/+=	194	29
+enter	function:main	4	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	23	11
+leave	4
+enter	function:main	4	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	23	17
+leave	4
+operation	function:main	surface:+
+leave	3
+leave	2
+operation	function:main	surface:begin
+operation	function:main	surface:if
+leave	1
+enter	function:main	1	stdlib/core_macros.tl	stdlib.core_macros/unless	135	6
+enter	function:main	2	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	25	7
+enter	function:main	3	stdlib/core_macros.tl	stdlib.core_macros/all?	273	14
+enter	function:main	4	stdlib/core_macros.tl	stdlib.core_macros/for	1404	26
+enter	function:main	5	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	25	32
+enter	function:main	6	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	25	32
+leave	6
+leave	5
+enter	function:main	5	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	25	34
+enter	function:main	6	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	25	34
+leave	6
+leave	5
+operation	function:main	surface:<
+operation	function:main	surface:+
+enter	function:main	5	stdlib/core_macros.tl	-	276	17
+enter	function:main	6	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	26	9
+operation	function:main	surface:=
+leave	6
+operation	function:main	surface:break
+operation	function:main	surface:begin
+operation	function:main	surface:if
+leave	5
+operation	function:main	surface:begin
+operation	function:main	surface:while
+leave	4
+operation	function:main	surface:begin
+leave	3
+leave	2
+enter	function:main	2	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	27	7
+enter	function:main	3	stdlib/core_macros.tl	stdlib.core_macros/-=	209	29
+enter	function:main	4	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	27	11
+leave	4
+enter	function:main	4	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	27	17
+leave	4
+operation	function:main	surface:-
+leave	3
+leave	2
+operation	function:main	surface:begin
+operation	function:main	surface:if
+leave	1
+enter	function:main	1	stdlib/core_macros.tl	stdlib.core_macros/cond	-	-
+enter	function:main	2	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	29	8
+enter	function:main	3	stdlib/core_macros.tl	stdlib.core_macros/and	-	-
+enter	function:main	4	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	30	11
+operation	function:main	surface:=
+leave	4
+enter	function:main	4	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	31	11
+enter	function:main	5	stdlib/core_macros.tl	stdlib.core_macros/or	-	-
+enter	function:main	6	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	31	15
+leave	6
+enter	function:main	6	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	31	21
+enter	function:main	7	stdlib/core_macros.tl	stdlib.core_macros/__tl-clone-out	94	4
+enter	function:main	8	stdlib/clone.tl	stdlib.clone/deep	31	40
+enter	function:main	9	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	31	40
+enter	function:main	10	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	31	40
+leave	10
+leave	9
+leave	8
+leave	7
+enter	function:main	7	stdlib/core_macros.tl	stdlib.core_macros/__tl-clone-out	94	4
+enter	function:main	8	stdlib/clone.tl	stdlib.clone/deep	31	40
+enter	function:main	9	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	31	40
+enter	function:main	10	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	31	40
+leave	10
+leave	9
+leave	8
+leave	7
+call	function:main	function:stdlib.runtime/string-length
+operation	function:main	surface:=
+leave	6
+operation	function:main	surface:if
+operation	function:main	surface:if
+leave	5
+leave	4
+operation	function:main	surface:if
+operation	function:main	surface:if
+leave	3
+leave	2
+enter	function:main	2	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	32	9
+leave	2
+enter	function:main	2	tools/stdlib-safety-audit/fixtures/core-expansions.tl	-	33	13
+leave	2
+operation	function:main	surface:if
+leave	1

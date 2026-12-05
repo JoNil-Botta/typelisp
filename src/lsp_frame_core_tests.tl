@@ -3017,7 +3017,7 @@
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
-    (compiler_load.compiler-load-session-cache-disable-for-test!)))
+    (lsp.lsp-frame-fresh-session-reset!)))
 
 (test
   lsp-frame-ownership-warm-hit-then-cold-import
@@ -3035,6 +3035,8 @@
       "(import semantic.index.import_dep as dep)\n(define answer : i64 dep.imported-value)"]
     [cold : String
       "(import semantic.index.nominal_dep as dep)\n(define (extract [x : dep.ImportedBox]) : i64 x.value)"]
+    [generated : String
+      "(defmacro (emit-import) : Decls `(begin (import semantic.index.macro_dep as dep)))\n(emit-import)\n(define value : i64 (dep.imported-wrap 40))"]
     [load : compiler_load.CompilerLoadSessionState
       (compiler_load.compiler-load-serial-test-session-state)]
     (for [version (iterator.range 1 4)]
@@ -3063,20 +3065,65 @@
           load)]
       [index-owner : i64
         (array-ref state.documents.slots 0).semantic.index.owner-arena]
-      (for [version (iterator.range 1 4)]
-        (set!
-          state
-          (lsp-test-deliver
+      (for [version (iterator.range 1 7)]
+        (let
+          [before
+            (alloc.compiler-allocation-profile-arena-bump-bytes
+              lsp.lsp-edit-arena)]
+          [root (arena.tl_arena_current)]
+          [prior (alloc.compiler-allocation-profile-arena-bump-bytes root)]
+          [prior-stores
+            (compiler_load.compiler-load-session-state-program-cache-store-count-value
+              load)]
+          (set!
             state
-            (lsp-test-document-event
-              (if (= version 1)
-                "textDocument/didOpen"
-                "textDocument/didChange")
-              second
-              cold
-              version)
-            transport
-            job)))
+            (lsp-test-deliver
+              state
+              (lsp-test-document-event
+                (if (= version 1)
+                  "textDocument/didOpen"
+                  "textDocument/didChange")
+                second
+                (if (< version 4)
+                  cold
+                  generated)
+                version)
+              transport
+              job))
+          (unless
+            (match (&
+              (array-ref
+                state.documents.slots
+                (lsp.lsp-documents-find-index state.documents second)).check-cache)
+              [(LspCheckCacheOk) true]
+              [_ false])
+            (io.panic "import check failed"))
+          (when
+            (or (= version 3) (= version 6))
+            (unless
+              (and
+                (=
+                  prior-stores
+                  (compiler_load.compiler-load-session-state-program-cache-store-count-value
+                    load))
+                (=
+                  before
+                  (alloc.compiler-allocation-profile-arena-bump-bytes
+                    lsp.lsp-edit-arena))
+                (<=
+                  (-
+                    (alloc.compiler-allocation-profile-arena-bump-bytes root)
+                    prior)
+                  65536))
+              (io.panic "warm import retained edit storage")))
+          (when
+            (= version 5)
+            (unless
+              (>
+                (compiler_load.compiler-load-session-state-program-cache-store-count-value
+                  load)
+                prior-stores)
+              (io.panic "macro-generated import missed durable admission")))))
       (unless
         (>
           (compiler_load.compiler-load-session-state-program-cache-store-count-value
@@ -3108,4 +3155,4 @@
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
-    (compiler_load.compiler-load-session-cache-disable-for-test!)))
+    (lsp.lsp-frame-fresh-session-reset!)))

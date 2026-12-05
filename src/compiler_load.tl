@@ -3573,21 +3573,70 @@
 (define compiler-load-reader-publication : i64
   0)
 
+(define (compiler-load-reader-floor-at [storage : i64]) : CompilerLoadReaderFloor
+  (CompilerLoadReaderFloor
+    compiler-load-reader-publication
+    (reader.sp-node-pool-reset-generation-value)
+    (reader.sp-node-pool-len)
+    (parser.compiler-parse-origin-word storage 1)
+    (parser.compiler-parse-origin-checkpoint storage)))
+
 (define (compiler-load-session-reader-floor) : CompilerLoadReaderFloor
-  (let
-    [storage : i64
-      (parser.compiler-parse-origin-storage
-        (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty)))]
-    (CompilerLoadReaderFloor
-      compiler-load-reader-publication
-      (reader.sp-node-pool-reset-generation-value)
-      (reader.sp-node-pool-len)
-      (parser.compiler-parse-origin-word storage 1)
-      (parser.compiler-parse-origin-checkpoint storage))))
+  (compiler-load-reader-floor-at
+    (parser.compiler-parse-origin-storage
+      (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty)))))
+
+;; A serial edit appends to the same pool as its cold imports. The durable
+;; prefix includes everything allocated before the last admission, since its
+;; pooled rows may reference those addresses. The suffix belongs to the edit.
+(define compiler-load-edit-owner : i64
+  0)
+(define compiler-load-edit-mark : i64
+  0)
+(define compiler-load-edit-reader-floor : CompilerLoadReaderFloor
+  (CompilerLoadReaderFloor 0 0 0 0 (parser.CompilerParseOriginCheckpoint 0 0 0)))
+
+(define (compiler-load-edit-checkpoint!) : unit
+  (when
+    (> compiler-load-edit-owner 0)
+    ;; A nested parser may have installed a different interner. Observe the
+    ;; standalone sidecar without synchronizing it to that temporary table.
+    (set!
+      compiler-load-edit-reader-floor
+      (compiler-load-reader-floor-at
+        (parser.compiler-parse-standalone-origin-storage)))
+    (set!
+      compiler-load-edit-mark
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle compiler-load-edit-owner))
+        (arena.tl_region_mark)))))
+
+(define (compiler-load-edit-begin! [owner : i64]) : unit
+  (ast.ast-node-pool-edit-owner-set! owner)
+  (set! compiler-load-edit-owner owner)
+  (set!
+    compiler-load-edit-mark
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle owner))
+      (arena.tl_region_mark))))
+
+(define (compiler-load-edit-end!) : unit
+  (when
+    (> compiler-load-edit-mark 0)
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle compiler-load-edit-owner))
+      (unsafe
+        (arena.tl_region_reset compiler-load-edit-mark))))
+  (ast.ast-node-pool-edit-owner-set! 0)
+  (set! compiler-load-edit-owner 0))
 
 (define (compiler-load-session-state-note-persistent!
   [state : CompilerLoadSessionState]) : unit
   (+= compiler-load-reader-publication 1)
+  (compiler-load-edit-checkpoint!)
   (if (>
     (ast.ast-node-pool-len)
     (compiler-load-session-state-ast-floor-value state))
@@ -3618,6 +3667,7 @@
   [state : CompilerLoadSessionState]
   [pools : ast.AstNodePoolContext]) : unit
   (+= compiler-load-reader-publication 1)
+  (compiler-load-edit-checkpoint!)
   (if (>
     (ast.ast-node-pool-context-expr-len pools)
     (compiler-load-session-state-ast-floor-value state))
@@ -4412,32 +4462,43 @@
       (ast.ty-node-pool-reset!))))
 
 (define (compiler-load-session-reset-pools-to-reader-floor!
-  [floor : CompilerLoadReaderFloor]) : unit
+  [start : CompilerLoadReaderFloor]) : unit
   ;; Call only after the default parser's reader-backed results have been
   ;; consumed. Mid-check resets can occur inside lint with an outer tree live.
   (compiler-load-session-reset-pools!)
-  (when
-    (and
-      (compiler-load-session-cache-enabled?)
-      (= compiler-load-reader-publication floor.publication)
-      (= (reader.sp-node-pool-reset-generation-value) floor.reader-generation)
-      (>= (reader.sp-node-pool-len) floor.rows))
-    (let
-      [storage : i64
-        (parser.compiler-parse-origin-storage
-          (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty)))]
-      [now : parser.CompilerParseOriginCheckpoint
-        (parser.compiler-parse-origin-checkpoint storage)]
-      (when
-        (and
-          (=
-            (parser.compiler-parse-origin-word storage 1)
-            floor.origin-generation)
-          (>= now.occurrences floor.origins.occurrences)
-          (>= now.runs floor.origins.runs)
-          (>= now.wide-spans floor.origins.wide-spans))
-        (parser.compiler-parse-origin-rollback! storage floor.origins)
-        (reader.sp-node-pool-truncate! floor.rows)))))
+  (let
+    [floor : CompilerLoadReaderFloor
+      (if (and
+        (> compiler-load-edit-owner 0)
+        (!= start.publication compiler-load-reader-publication))
+        compiler-load-edit-reader-floor
+        start)]
+    (when
+      (and
+        (compiler-load-session-cache-enabled?)
+        (= compiler-load-reader-publication floor.publication)
+        (= (reader.sp-node-pool-reset-generation-value) floor.reader-generation)
+        (>= (reader.sp-node-pool-len) floor.rows))
+      (let
+        [storage : i64
+          (parser.compiler-parse-origin-storage
+            (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty)))]
+        [now : parser.CompilerParseOriginCheckpoint
+          (parser.compiler-parse-origin-checkpoint storage)]
+        (when
+          (and
+            (=
+              (parser.compiler-parse-origin-word storage 1)
+              floor.origin-generation)
+            (>= now.occurrences floor.origins.occurrences)
+            (>= now.runs floor.origins.runs)
+            (>= now.wide-spans floor.origins.wide-spans))
+          (parser.compiler-parse-origin-rollback! storage floor.origins)
+          (reader.sp-node-pool-truncate! floor.rows)
+          (return unit))))
+    ;; Sidecars still visible after a generation switch can carry slot keys
+    ;; into this edit. Keep their addresses until the session is retired.
+    (when (> compiler-load-edit-owner 0) (set! compiler-load-edit-mark 0))))
 
 (define (compiler-load-session-state-reset-pools-with-pools!
   [state : CompilerLoadSessionState]

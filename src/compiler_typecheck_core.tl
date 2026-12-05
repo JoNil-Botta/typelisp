@@ -84894,7 +84894,7 @@
       (if (tc-macro-walk-field state ctfe-needs-metadata)
         (let
           [owner : i64
-            (ast.ast-node-pool-context-base-arena (tc-context-pools ctx))]
+            (ast.ast-node-pool-context-payload-arena (tc-context-pools ctx))]
           [built : ctfe_support.CtfeEnv
             (in-arena
               (unsafe
@@ -106521,8 +106521,8 @@
             ;; Macro expansion itself runs in a reclaimable arena. The CTFE
             ;; metadata cache is the one session value reused by downstream
             ;; comptime checks, so keep both its initial build and any splice
-            ;; extension in the checked AST pool's durable base owner.
-            (ast.ast-node-pool-context-base-arena (tc-context-pools ctx))
+            ;; extension with the checked AST payloads.
+            (ast.ast-node-pool-context-payload-arena (tc-context-pools ctx))
             (tc-macro-walk-field state macro-expand-ctfe-env-owner-arena))]
         (in-arena
           (unsafe
@@ -111585,7 +111585,7 @@
   (let
     [_resume : unit
       (unsafe
-        (arena.tl_arena_set (ast.ast-node-pool-context-base-arena pools)))]
+        (arena.tl_arena_set (ast.ast-node-pool-context-payload-arena pools)))]
     [program : ast.AstProgram (ast.ast-program decls)]
     (match (ast.ast-program-copy-append-above-with-maps
       pools
@@ -111653,7 +111653,7 @@
                     [_resume : unit
                       (unsafe
                         (arena.tl_arena_set
-                          (ast.ast-node-pool-context-base-arena pools)))]
+                          (ast.ast-node-pool-context-payload-arena pools)))]
                     [owned-generator : String (string.copy (& generator))]
                     [owned-path : String (string.copy (& import-path))]
                     [_store : unit
@@ -133443,7 +133443,7 @@
           [base-arena : arena.Arena
             (unsafe
               (arena.from-raw-handle
-                (ast.ast-node-pool-context-base-arena pools)))]
+                (ast.ast-node-pool-context-payload-arena pools)))]
           (in-arena
             base-arena
             (match expanded
@@ -133472,7 +133472,8 @@
       (let
         [base-arena : arena.Arena
           (unsafe
-            (arena.from-raw-handle (ast.ast-node-pool-context-base-arena pools)))]
+            (arena.from-raw-handle
+              (ast.ast-node-pool-context-payload-arena pools)))]
         (in-arena
           base-arena
           (Err
@@ -133519,7 +133520,7 @@
             [_resume : unit
               (unsafe
                 (arena.tl_arena_set
-                  (ast.ast-node-pool-context-base-arena pools)))]
+                  (ast.ast-node-pool-context-payload-arena pools)))]
             [paths : ast.AstDeclPathList
               (macro-decl-generation-copy-paths expanded-paths)]
             (match copied
@@ -133529,7 +133530,7 @@
       (let
         [_resume : unit
           (unsafe
-            (arena.tl_arena_set (ast.ast-node-pool-context-base-arena pools)))]
+            (arena.tl_arena_set (ast.ast-node-pool-context-payload-arena pools)))]
         [owned : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-copy
             (cdiag.compiler-diagnostic-box-shared-view diag))]

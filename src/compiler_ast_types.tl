@@ -4797,6 +4797,45 @@
 (defmacro (ast-node-pool-context-owner-arena [pools : Expr]) : i64
   `(__tl-project-field-name ,pools "owner-arena"))
 
+;; During a serial loader edit, logical rows keep their existing IDs and
+;; segment addresses. Only their variable-sized payloads follow the edit
+;; checkpoint. Foreign pools and the directories used to grow either pool
+;; keep their own structural owners.
+(define ast-edit-payload-arena : i64
+  0)
+(define ast-edit-expr-bases : i64
+  0)
+(define ast-edit-type-cursor : u64
+  (cast 0 : u64))
+(define ast-edit-previous-type-arena : i64
+  -1)
+
+(define (ast-node-pool-edit-owner-set! [owner : i64]) : unit
+  (if (= owner 0)
+    (unsafe
+      (set!
+        (deref (ast-type-pool-cursor-ptr ast-edit-type-cursor)).parse-arena
+        ast-edit-previous-type-arena))
+    (begin
+      (set! ast-edit-expr-bases ast-node-pool-segment-bases)
+      (set! ast-edit-type-cursor ty-node-pool-revision-cell)
+      (unsafe
+        (let
+          [cursor (ast-type-pool-cursor-ptr ast-edit-type-cursor)]
+          (set! ast-edit-previous-type-arena (deref cursor).parse-arena)
+          (set! (deref cursor).parse-arena owner)))))
+  (set! ast-edit-payload-arena owner))
+
+(define (ast-node-pool-context-payload-arena [pools : AstNodePoolContext]) : i64
+  (if (and
+    (> ast-edit-payload-arena 0)
+    (= ast-edit-expr-bases (ast-node-pool-context-expr-segment-bases pools))
+    (=
+      ast-edit-type-cursor
+      (ast-type-pool-cell-read pools.type-pool).revision-cell))
+    ast-edit-payload-arena
+    (ast-node-pool-context-base-arena pools)))
+
 ;; Segments have no interior pointers into their backing arenas, so adding one
 ;; never copies or relocates prior nodes. Expression and type segments use
 ;; separate small-root storage chains; payloads, dedup state, segment tables,
@@ -12526,7 +12565,7 @@
         persist-in-place
         (unsafe
           (ptr->int (__tl_array-data key-cache))))]
-    [dest-arena : i64 (ast-node-pool-context-base-arena dest-pools)]
+    [dest-arena : i64 (ast-node-pool-context-payload-arena dest-pools)]
     [out-program : AstProgram
       (begin
         (unsafe

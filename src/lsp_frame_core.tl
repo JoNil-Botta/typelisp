@@ -1,3 +1,4 @@
+(cfg compile-profile (import compiler_driver_core as lsp_profile))
 (import stdlib.clone as clone_gen)
 (import package_profile_core as pkg_profile)
 (import cli_option_core as cli_option)
@@ -13701,7 +13702,7 @@
             (lsp-write-response id (lsp-initialize-result))
             (Continue next))])]))
 
-(define (lsp-handle-document-event
+(define (lsp-handle-document-event-in-current
   [method : String]
   [params : json.Json]
   [state : lvf.LspServerState]
@@ -13772,6 +13773,71 @@
           (compiler_load.compiler-load-session-reset-pools-to-reader-floor!
             floor))
         result)]))
+
+(define lsp-edit-arena : i64
+  0)
+
+(define (lsp-document-event-method? [method : (& str)]) : bool
+  (or
+    (string.eq method "textDocument/didOpen")
+    (string.eq method "textDocument/didChange")
+    (string.eq method "textDocument/didClose")))
+
+(define (lsp-handle-document-event
+  [method : String]
+  [params : (& json.Json)]
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)])
+  (:cold) : LspHandleResult
+  (unless
+    (compiler_load.compiler-load-session-cache-enabled?)
+    (return
+      (lsp-handle-document-event-in-current
+        method
+        (json.clone-json params)
+        state
+        stdlib-roots)))
+  (when (= lsp-edit-arena 0) (set! lsp-edit-arena (arena.tl_arena_make)))
+  (compiler_load.compiler-load-edit-begin! lsp-edit-arena)
+  (let
+    [_bytes : i64
+      (cfg
+        compile-profile
+        (lsp_profile.compiler-driver-profile-arena-bytes lsp-edit-arena)
+        0)]
+    [result : LspHandleResult
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle lsp-edit-arena))
+        (lsp-handle-document-event-in-current
+          method
+          (json.clone-json params)
+          state
+          stdlib-roots))]
+    (tc.compiler-typecheck-reset-file-state!)
+    (let
+      [_allocated : i64
+        (cfg
+          compile-profile
+          (lsp_profile.compiler-driver-profile-owner-delta
+            lsp-edit-arena
+            _bytes)
+          0)]
+      (compiler_load.compiler-load-edit-end!)
+      (cfg
+        compile-profile
+        (with-scratch
+          (io.print-error
+            (lsp_profile.compiler-driver-profile-lifetime-line
+              "lsp-edit"
+              "import-admission"
+              "session"
+              _allocated
+              (lsp_profile.compiler-driver-profile-owner-delta
+                lsp-edit-arena
+                _bytes)
+              _allocated)))))
+    result))
 
 (define (lsp-refresh-document-analysis!
   [doc : (&mut lvf.LspDocument)]
@@ -13913,11 +13979,6 @@
       (cond
         [(string.eq method "workspace/didChangeConfiguration")
           (lsp-handle-configuration-change params state stdlib-roots)]
-        [(or
-            (string.eq method "textDocument/didOpen")
-            (string.eq method "textDocument/didChange")
-            (string.eq method "textDocument/didClose"))
-          (lsp-handle-document-event method params state stdlib-roots)]
         [(string.eq method "workspace/didChangeWatchedFiles")
           (let
             [settings? : bool (lsp-watched-package-settings? (& params))]
@@ -14695,10 +14756,12 @@
             [(Missing) unit])
           (Continue state)]
         [(string.eq method "exit") (Exit state)]
+        [(lsp-document-event-method? (& method))
+          (match (lsp-json-field-ref (& message) "params")
+            [(Found params)
+              (lsp-handle-document-event method params state stdlib-roots)]
+            [(Missing) (Continue state)])]
         [(or
-            (string.eq method "textDocument/didOpen")
-            (string.eq method "textDocument/didChange")
-            (string.eq method "textDocument/didClose")
             (string.eq method "workspace/didChangeConfiguration")
             (string.eq method "workspace/didChangeWatchedFiles")
             (string.eq method "workspace/didChangeWorkspaceFolders"))
@@ -14877,15 +14940,22 @@
   (let
     [done : bool false]
     [dispatch : bool false]
-    ;; with-scratch copies only the decoded JSON into the caller. Compiler
-    ;; callbacks may publish data during dispatch and use the session arena.
+    [frame : i64 (arena.tl_arena_make)]
+    [edit : bool false]
     [message : json.Json
-      (with-scratch
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle frame))
         (match (lsp-frame-read-message)
           [(Ok payload)
             (match (json.parse (& payload))
               [(OkJson message)
                 (set! dispatch true)
+                (set!
+                  edit
+                  (match (lsp-json-string-field message "method")
+                    [(Ok method) (lsp-document-event-method? (& method))]
+                    [(Missing) false]))
                 message]
               [(ErrJson message)
                 (unsafe
@@ -14903,10 +14973,22 @@
             (set! (deref status) 1)
             (set! done true)
             JsonNull]))]
-    (cond
-      [done (Exit state)]
-      [dispatch (lsp-handle-message message state stdlib-roots job)]
-      [else (Continue state)])))
+    [result : LspHandleResult
+      (cond
+        [done (Exit state)]
+        [dispatch
+          ;; Document events acquire their parameters in the edit generation.
+          (lsp-handle-message
+            (if edit
+              message
+              (json.clone-json (& message)))
+            state
+            stdlib-roots
+            job)]
+        [else (Continue state)])]
+    (unsafe
+      (arena.tl_arena_destroy frame))
+    result))
 
 (define (lsp-frame-run-with-config
   [stdlib-roots : (& lsp_svec.Vec)]
@@ -14945,7 +15027,12 @@
   (cbi.compiler-builtin-reset!)
   (ctfe.ctfe-builtin-reset!)
   (tc.compiler-typecheck-reset-file-state!)
-  (ast.ast-node-pool-active-context-clear!))
+  (ast.ast-node-pool-active-context-clear!)
+  (when
+    (> lsp-edit-arena 0)
+    (unsafe
+      (arena.tl_arena_destroy lsp-edit-arena))
+    (set! lsp-edit-arena 0)))
 
 ;; Run exact framed bytes through the production parser and request handlers.
 ;; Input and captured results live in the enclosing arena; all transient
@@ -15257,7 +15344,13 @@
               manifest
               options.stdlib-roots
               prefix-cache-stats)
-            (lsp-frame-run-with-config options.stdlib-roots prefix-cache-stats)))])))
+            (let
+              [status
+                (lsp-frame-run-with-config
+                  options.stdlib-roots
+                  prefix-cache-stats)]
+              (lsp-frame-fresh-session-reset!)
+              status)))])))
 
 (define (lsp-replace-pattern-words
   [text : String]

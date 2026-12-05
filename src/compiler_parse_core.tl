@@ -522,11 +522,13 @@
     (compiler-parse-semantic-origin-empty-name-view-shared))
   (set! compiler-parse-semantic-quote-depth 0))
 
+(define (compiler-parse-standalone-origin-storage) : i64
+  (compiler-parse-array-data-addr
+    (array-ref compiler-parse-default-state 0).semantic-origins))
+
 (define (compiler-parse-standalone-origin-reset!) : unit
   (compiler-parse-decl-origin-cache-reset!)
-  (compiler-parse-origin-reset!
-    (compiler-parse-array-data-addr
-      (array-ref compiler-parse-default-state 0).semantic-origins)))
+  (compiler-parse-origin-reset! (compiler-parse-standalone-origin-storage)))
 
 (define (compiler-parse-token-span-from-ast-span [span : ast.AstSourceSpan]) : token.SourceSpan
   (token.SourceSpan
@@ -11187,7 +11189,7 @@
   [items : (& items ParseAstDeclVec)]
   [pools : ast.AstNodePoolContext]) : ast.AstDeclList
   (let
-    [owner : i64 (ast.ast-node-pool-context-base-arena pools)]
+    [owner : i64 (ast.ast-node-pool-context-payload-arena pools)]
     (if (= owner (arena.tl_arena_current))
       (parse-ast-decl-vec-to-list items)
       (let
@@ -11905,7 +11907,7 @@
               (in-arena
                 (unsafe
                   (arena.from-raw-handle
-                    (ast.ast-node-pool-context-base-arena pools)))
+                    (ast.ast-node-pool-context-payload-arena pools)))
                 (ast.ast-persist-parsed-type-payloads! pools type-start)
                 (ast.ast-persist-parsed-expr-payloads! pools start)))]
           [(Current) unit])
@@ -11931,7 +11933,7 @@
     [modules : ParseModuleLists
       (if (=
         (arena.tl_arena_current)
-        (ast.ast-node-pool-context-base-arena pools))
+        (ast.ast-node-pool-context-payload-arena pools))
         Current
         (let
           [cell : (__tl_dyn-array pending_modules.Vec)
@@ -11973,7 +11975,8 @@
       (Ok
         (in-arena
           (unsafe
-            (arena.from-raw-handle (ast.ast-node-pool-context-base-arena pools)))
+            (arena.from-raw-handle
+              (ast.ast-node-pool-context-payload-arena pools)))
           (ast.ast-program decls))))))
 
 (define (parse-ast-source-diagnostic [path : String] [src : (& str)]) : ResultAstProgramDiagnostic

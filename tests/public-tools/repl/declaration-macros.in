@@ -1,0 +1,16 @@
+(define previous : i64 40)
+(defmacro (gen) : Decls `(define (made) : i64 41))
+.type (gen)
+.type (made)
+(begin (gen) unit)
+(gen)
+(made)
+(defmacro (emit-bad) : Decls
+  `(begin (define (discarded) : i64 9) (define (invalid) : i64 true)))
+(emit-bad)
+.type (discarded)
+.type (invalid)
+(+ previous (made))
+(defmacro (ordinary) : Expr `42)
+(ordinary)
+.exit

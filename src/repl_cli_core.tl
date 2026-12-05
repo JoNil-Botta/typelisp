@@ -23,16 +23,19 @@
 ;; abandons it. Parse, macro expansion, and type errors report diagnostics, discard only the
 ;; failing input, and return to the prompt with previously accepted declarations
 ;; intact.
+(import stdlib.arena)
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.byte_buf)
+(import stdlib.clone as clone_gen)
 (import stdlib.io)
 (import stdlib.fs)
 (import stdlib.process)
 (import compiler_typecheck_api)
 (import compiler_ast_types as ast)
 (import compiler_diagnostic as cdiag)
+(import compiler_driver_core as driver)
 (import compiler_intern as ci)
 (import compiler_load)
 (import cli_option_core as cli_option)
@@ -57,7 +60,11 @@
 
 (defenum ReplLineResult
   (:must-use)
-  (Line String String))
+  (Line String String)
+  (Idle)
+  (Exit))
+
+(clone_gen.gen-clone ReplLineResult)
 
 (defenum ResultReplString
   (:must-use)
@@ -351,6 +358,16 @@
       (cdiag.compiler-diagnostic-with-path (& diag) (& (repl-input-path)))
       input)))
 
+(define (repl-session-line-count [source : (& str)])
+  (:cold) : i64
+  (let
+    [end : source_text.SourceTextLineCol
+      (source_text.source-text-line-col-at-offset
+        source
+        (string.string-length source)
+        false)]
+    (- end.line 1)))
+
 ;; A candidate is the accepted session followed by new source: typed input,
 ;; named `<repl>`, or a loaded file, named by its path. The session already
 ;; typechecked on its own, so a candidate error normally lies in the new source
@@ -362,15 +379,10 @@
   [session-source : (& str)]
   [source-path : (& str)]
   [source : (& str)]
-  [input-prefix-lines : i64])
+  [expression-span : tc.TcMaybeAstSourceSpan])
   (:cold) : unit
   (let
-    [session-end : source_text.SourceTextLineCol
-      (source_text.source-text-line-col-at-offset
-        session-source
-        (string.string-length session-source)
-        false)]
-    [session-lines : i64 (- session-end.line 1)]
+    [session-lines : i64 (repl-session-line-count session-source)]
     [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
     (for [index (iterator.range 0 count)]
       (let
@@ -382,14 +394,29 @@
             "<repl-session>"
             source-path)]
         [diag : cdiag.CompilerDiagnostic
-          (if (= input-prefix-lines 0)
-            session-adjusted
-            (cdiag.compiler-diagnostic-split-at-line
-              (& session-adjusted)
-              source-path
-              input-prefix-lines
-              source-path
-              source-path))]
+          (match expression-span
+            [(No) session-adjusted]
+            [(Some input-span)
+              (let
+                [span : cdiag.CompilerDiagnosticSpan
+                  (cdiag.compiler-diagnostic-primary-span (& session-adjusted))]
+                (if (and
+                  (string.eq span.path source-path)
+                  (<= span.start-line 1))
+                  (cdiag.compiler-diagnostic-with-primary-span
+                    (& session-adjusted)
+                    (cdiag.CompilerDiagnosticSpan
+                      (string.copy source-path)
+                      (cast input-span.start-line : i64)
+                      (cast input-span.start-col : i64)
+                      (cast input-span.end-line : i64)
+                      (cast input-span.end-col : i64)))
+                  (cdiag.compiler-diagnostic-split-at-line
+                    (& session-adjusted)
+                    source-path
+                    1
+                    source-path
+                    source-path)))])]
         [in-source : bool
           (string.eq (cdiag.compiler-diagnostic-path diag) source-path)]
         (repl-stderr-write
@@ -736,8 +763,7 @@
       (set! name (str_cat.str-cat name "_")))
     name))
 
-;; The unannotated binding lets the file pipeline infer the expression's type
-;; in a function body, without running it or imposing a return type on it.
+;; Infer the local binding in a top-level initializer, without running it.
 (define (repl-expression-candidate
   [session-source : (& str)]
   [expr-source : (& str)]
@@ -747,9 +773,9 @@
     session-source
     (&
       (string.concat3-borrowed
-        (& "(define (")
+        (& "(define ")
         probe-name
-        (& ") : unit (let [_value\n")))
+        (& " : unit (let [_value\n")))
     expr-source
     (& "\n] unit))\n")))
 
@@ -766,7 +792,7 @@
         [index : i64 (- (ast.ast-decl-list-len decls) 1)]
         (while (>= index 0)
           (match (ast.ast-decl-list-ref-borrowed decls index)
-            [(DefFn _ name _ _ body _)
+            [(Def _ name _ body)
               (when
                 (= name probe-id)
                 (match (ast.ast-expr-unspan-with-segment-bases
@@ -795,18 +821,53 @@
           (set! index (- index 1)))
         (No))]))
 
+;; Resolve the source call with the same macro namespace and return-kind
+;; predicate as the module expander. Looking up the declaration leaves the
+;; transformer untouched until the candidate takes its actual expansion path.
+(define (repl-declarations-call? [session-source : (& str)] [input : (& str)])
+  (:cold) : bool
+  (match (repl-typecheck-session-source session-source)
+    [(Ok _ ctx _ _)
+      (match (parser.parse-ast-repl-source
+        input
+        (compiler_check_core.compiler-check-language-cfgs))
+        [(Ok (AstReplExpr expr))
+          (let
+            [call : ast.AstExpr (ast.ast-node-get expr)]
+            (match (ast.ast-expr-unspan (& call))
+              [(Call head _)
+                (match (tc.tc-context-program ctx)
+                  [(Program decls)
+                    (match (tc.macro-call-decl
+                      ctx
+                      (ast.ast-node-get head)
+                      (deref decls)
+                      call)
+                      [(Ok (Some _ _ _ _ ret _))
+                        (tc.tc-macro-result-decls? (& ret))]
+                      [_ false])])]
+              [_ false]))]
+        [_ false])]
+    [_ false]))
+
 (define (repl-check-expression
   [session-source : (& str)]
-  [expr-source : (& str)])
+  [expr-source : (& str)]
+  [expr-span : tc.TcMaybeAstSourceSpan])
   (:cold) : ast.AstMaybeType
   (let
     [probe-name : String (repl-probe-name session-source expr-source)]
     [candidate : String
       (repl-expression-candidate session-source expr-source (& probe-name))]
+    ;; Fact retirement drops payloads and recreates the empty carriers in
+    ;; the job owner, so the probe's job belongs to this line's scratch.
+    [parent-job : tc.TcJobState (tc.tc-serial-job-state)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [_select : unit (tc.tc-serial-job-state-set! job)]
     [facts : tc.TcCheckedLetBindingFactState
-      (tc.tc-job-state-checked-let-binding-facts (tc.tc-serial-job-state))]
+      (tc.tc-job-state-checked-let-binding-facts job)]
     [_begin : unit (tc.tc-checked-let-binding-facts-begin! facts true)]
-    [ty : ast.AstMaybeType
+    [result : ast.AstMaybeType
       (match (repl-typecheck-session-source (& candidate))
         [(Ok _ ctx _ _)
           (match (repl-probe-type ctx facts (ci.intern probe-name))
@@ -821,22 +882,14 @@
             session-source
             (& (repl-input-path))
             expr-source
-            1)
+            expr-span)
           (No)])]
-    (tc.tc-checked-let-binding-facts-finish! facts)
-    ty))
-
-(define (repl-evaluate-expr [session-source : String] [expr-source : String])
-  (:cold) : unit
-  (match (repl-check-expression (& session-source) (& expr-source))
-    [(Some ty)
-      (match (repl-scratch-source session-source expr-source ty)
-        [(Ok scratch-source) (repl-run-scratch-source scratch-source)]
-        [(Err message) (repl-print-error-line message)])]
-    [(No) unit]))
+    (tc.tc-job-state-retire-owned-storage! job)
+    (tc.tc-serial-job-state-set! parent-job)
+    result))
 
 (define (repl-handle-type-command
-  [session-source : String]
+  [session-source : (& str)]
   [expr-source : String])
   (:cold) : unit
   (if (string.eq expr-source "")
@@ -849,30 +902,31 @@
           [(AstReplDecl _)
             (repl-print-error-line
               "Error: .type expects an expression, got a declaration")]
-          [(AstReplExpr _)
-            (match (repl-check-expression (& session-source) (& expr-source))
+          [(AstReplExpr expr)
+            (match (repl-check-expression
+              session-source
+              (& expr-source)
+              (tc.tc-expr-id-maybe-span-installed expr))
               [(Some ty) (repl-stdout-write-line (repl-type-render ty))]
               [(No) unit])])]
       [(Err diag) (repl-report-input-diagnostic (deref diag) expr-source)])))
 
-(define (repl-session-candidate [session-source : String] [input : String])
+(define (repl-session-candidate [session-source : (& str)] [input : (& str)])
   (:cold) : String
-  (str_cat.str-cat session-source input "\n"))
+  (string.concat3-borrowed session-source input "\n"))
 
-(define (repl-handle-load-command [session-source : String] [path : String])
+(define (repl-handle-load-command [session-source : (& str)] [path : String])
   (:cold) : String
   (if (string.eq path "")
     (begin
       (repl-print-error-line "Error: .load expects a file path")
-      session-source)
+      "")
     (match (io.try-read-file (& path))
       [(OkIoBytes contents)
         (let
           [source : String (byte_buf.to-string contents)]
           [candidate : String
-            (repl-session-candidate
-              (owned_view.compiler-owned-shared-view session-source)
-              (owned_view.compiler-owned-shared-view source))]
+            (repl-session-candidate session-source (& source))]
           (match (repl-typecheck-session-source (& candidate))
             [(Ok _ _ _ _)
               (repl-stdout-write-line (str_cat.str-cat "Loaded " path))
@@ -880,47 +934,72 @@
             [(or (Partial diag _ _ _) (Err diag))
               (repl-report-candidate-diagnostics
                 (deref diag)
-                (& session-source)
+                session-source
                 (& path)
                 (& source)
-                0)
-              session-source]))]
+                (No))
+              ""]))]
       [(ErrIoBytes error)
         (repl-print-error-line
           (str_cat.str-cat "Error: .load failed: " (io.error-message error)))
-        session-source])))
+        ""])))
 
-(define (repl-handle-input [session-source : String] [input : String])
+(define (repl-commit-input [session-source : (& str)] [input : String])
+  (:cold) : String
+  (let
+    [candidate : String (repl-session-candidate session-source (& input))]
+    (match (repl-typecheck-session-source (& candidate))
+      [(Ok _ _ _ _) candidate]
+      [(or (Partial diag _ _ _) (Err diag))
+        (repl-report-candidate-diagnostics
+          (deref diag)
+          session-source
+          (& (repl-input-path))
+          (& input)
+          (No))
+        ""])))
+
+(define (repl-handle-input [session-source : (& str)] [input : String])
   (:cold) : String
   (match (parser.parse-ast-repl-source
     (& input)
     (compiler_check_core.compiler-check-language-cfgs))
     [(Ok item)
       (match item
-        [(AstReplDecl _)
+        [(AstReplDecl _) (repl-commit-input session-source input)]
+        [(AstReplExpr expr)
           (let
-            [candidate : String
-              (repl-session-candidate
-                (owned_view.compiler-owned-shared-view session-source)
-                (owned_view.compiler-owned-shared-view input))]
-            (match (repl-typecheck-session-source (& candidate))
-              [(Ok _ _ _ _) candidate]
-              [(or (Partial diag _ _ _) (Err diag))
-                (repl-report-candidate-diagnostics
-                  (deref diag)
-                  (& session-source)
-                  (& (repl-input-path))
+            [expr-span : tc.TcMaybeAstSourceSpan
+              (tc.tc-expr-id-maybe-span-installed expr)]
+            [named-call? : bool
+              (match (ast.ast-expr-unspan (& (ast.ast-node-get expr)))
+                [(Call head _)
+                  (match (ast.ast-expr-unspan (& (ast.ast-node-get head)))
+                    [(Var _) true]
+                    [_ false])]
+                [_ false])]
+            (if (and
+              named-call?
+              (repl-declarations-call? session-source (& input)))
+              (repl-commit-input session-source input)
+              (begin
+                (match (repl-check-expression
+                  session-source
                   (& input)
-                  0)
-                session-source]))]
-        [(AstReplExpr _)
-          (repl-evaluate-expr
-            (owned_view.compiler-owned-shared-view session-source)
-            input)
-          session-source])]
+                  expr-span)
+                  [(Some ty)
+                    (match (repl-scratch-source
+                      (string.copy session-source)
+                      input
+                      ty)
+                      [(Ok scratch-source)
+                        (repl-run-scratch-source scratch-source)]
+                      [(Err message) (repl-print-error-line message)])]
+                  [(No) unit])
+                "")))])]
     [(Err diag)
       (repl-report-input-diagnostic (deref diag) input)
-      session-source]))
+      ""]))
 
 ;; Completeness tracking is a delimiter check: strings, comments, and char
 ;; literals do not count delimiters; unmatched closing delimiters are considered
@@ -1097,7 +1176,7 @@
     (str_cat.str-cat pending "\n" line)))
 
 (define (repl-handle-source-line
-  [session-source : String]
+  [session-source : (& str)]
   [pending : String]
   [line : String])
   (:cold) : ReplLineResult
@@ -1105,24 +1184,22 @@
     [next-pending : String (repl-append-pending pending line)]
     (if (repl-input-complete? next-pending)
       (Line (repl-handle-input session-source next-pending) "")
-      (Line session-source next-pending))))
+      (Line "" next-pending))))
 
 ;; Handle one non-`.exit` command line. When a multiline input is pending, all
 ;; following lines are treated as source until the form is complete.
 (define (repl-handle-line
-  [session-source : String]
+  [session-source : (& str)]
   [pending : String]
   [line : String])
   (:cold) : ReplLineResult
   (if (string.eq pending "")
     (if (string.eq line "")
-      (Line session-source "")
+      (Line "" "")
       (match (repl-type-command line)
         [(Expr expr-source)
-          (repl-handle-type-command
-            (owned_view.compiler-owned-shared-view session-source)
-            expr-source)
-          (Line session-source "")]
+          (repl-handle-type-command session-source expr-source)
+          (Line "" "")]
         [(No)
           (match (repl-load-command line)
             [(Path path)
@@ -1131,29 +1208,29 @@
               (if (string.eq line ".help")
                 (begin
                   (repl-stdout-write (repl-help-text))
-                  (Line session-source ""))
+                  (Line "" ""))
                 (if (repl-dot-command? line)
                   (begin
                     (repl-stderr-write
                       (str_cat.str-cat "Unknown REPL command: " line))
                     (repl-stderr-write "\nType .help for commands.\n")
-                    (Line session-source ""))
+                    (Line "" ""))
                   (repl-handle-source-line session-source pending line)))])]))
     (repl-handle-source-line session-source pending line)))
 
-;; The REPL loop: prompt, then read and dispatch until `.exit` or end of input.
-;; While a multiline form is pending the prompt becomes a `... ` continuation
-;; marker, and a blank line (Enter on an empty line, as distinct from EOF)
-;; discards the pending buffer and returns to the top-level prompt.
-(define (repl-loop [session-source : String] [pending : String])
-  (:cold) : unit
+;; An empty accepted-source result keeps the session text in its existing
+;; owner. Only a declaration accepted by the compiler changes that text.
+(define (repl-read-line [session-source : (& str)] [pending : (& str)])
+  (:cold) : ReplLineResult
   (let
     [pending? : bool (not (string.eq pending ""))]
     (repl-prompt pending?)
     (if (io.stdin-at-eof?)
-      (if pending?
-        (repl-stderr-write "Error: incomplete REPL input at EOF\n")
-        unit)
+      (begin
+        (when
+          pending?
+          (repl-stderr-write "Error: incomplete REPL input at EOF\n"))
+        (Exit))
       (let
         [line-read : io.StdinRead (io.stdin-read-line)]
         [line : String
@@ -1161,24 +1238,72 @@
             (byte_buf.to-string
               (io.stdin-read-buffer
                 (owned_view.compiler-owned-shared-view line-read))))]
-        (if (and (not pending?) (string.eq line ".exit"))
-          unit
-          ;; A blank line while a form is pending cancels it. Guard on the
-          ;; read's EOF flag so an EOF-induced empty read is not mistaken for a
-          ;; user-entered blank line (that path still reports incomplete-at-EOF).
+        (cond
+          [(and (not pending?) (string.eq line ".exit")) (Exit)]
+          [(and
+              pending?
+              (string.eq line "")
+              (not (io.stdin-read-eof? line-read)))
+            (Line "" "")]
+          [else (repl-handle-line session-source (string.copy pending) line)])))))
+
+(define (repl-read-line-scoped
+  [scope : (&mut driver.CompilerDriverPackageRuntimeScope)]
+  [session-source : (& str)]
+  [pending : (& str)])
+  (:cold) : ReplLineResult
+  (with-scratch
+    (let
+      [result : ReplLineResult
+        (unsafe
+          (repl-read-line session-source pending))]
+      (unsafe
+        ;; The driver retires this line's frontend and reselects the
+        ;; reusable session before scratch storage ends.
+        (driver.compiler-driver-package-runtime-release-entry! scope))
+      (match result
+        [(Line accepted pending-input)
           (if (and
-            pending?
-            (string.eq line "")
-            (not (io.stdin-read-eof? line-read)))
-            (repl-loop session-source "")
-            (match (repl-handle-line session-source pending line)
-              [(Line next-session next-pending)
-                (repl-loop next-session next-pending)])))))))
+            (string.eq accepted "")
+            (string.eq pending-input "")
+            (string.eq pending ""))
+            (Idle)
+            (Line accepted pending-input))]
+        [(Exit) (Exit)]
+        [(Idle) (Idle)]))))
+
+(define (repl-loop [scope : (&mut driver.CompilerDriverPackageRuntimeScope)])
+  (:cold) : unit
+  (let
+    [session-source : String ""]
+    [pending : String ""]
+    [done? : bool false]
+    (while (not done?)
+      (match (repl-read-line-scoped scope (& session-source) (& pending))
+        [(Exit) (set! done? true)]
+        [(Idle) unit]
+        [(Line accepted pending-input)
+          (unless (string.eq accepted "") (set! session-source accepted))
+          (set! pending pending-input)]))))
 
 (define (repl-run)
   (:cold) : i64
   (repl-stdout-write (repl-banner))
-  (repl-loop "" "")
+  (let
+    [home : arena.Arena (arena.current)]
+    [previous-job : tc.TcJobState (tc.tc-serial-job-state)]
+    (with-scratch
+      (let
+        [scope : driver.CompilerDriverPackageRuntimeScope
+          (unsafe
+            (driver.compiler-driver-package-runtime-scope-new home))]
+        (tc.tc-serial-job-state-set!
+          (driver.compiler-driver-state-typecheck (& scope.state)))
+        (unsafe
+          (repl-loop (&mut scope)))
+        (tc.tc-serial-job-state-set! previous-job)
+        (unsafe
+          (driver.compiler-driver-package-runtime-scope-release! scope)))))
   0)
 
 (define (repl-run-from [start : i64] [count : i64])

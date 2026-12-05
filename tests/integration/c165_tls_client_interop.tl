@@ -2,6 +2,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
 (import stdlib.io)
+(cfg windows (import stdlib.msvc))
 (import stdlib.net)
 (import stdlib.net.ip)
 (cfg windows (import stdlib.net_windows as host))
@@ -179,15 +180,26 @@
   (let
     [script : String
       "exec openssl s_server -accept 127.0.0.1:0 -naccept 1 -www -tls1_3 -groups P-256 -ciphersuites TLS_AES_128_GCM_SHA256 -sigalgs rsa_pss_rsae_sha256 -cert stdlib/tests/fixtures/tls_client/server.pem.in -key stdlib/tests/fixtures/tls_client/server.key.in > \"$1\" 2>&1"]
-    [cmd
-      (process.command
-        (cfg windows "bash.exe" "/bin/sh")
-        (process.args-single "-c"))]
+    ;; CreateProcessA receives an explicit application name and does not search PATH.
+    [shell : String
+      (cfg
+        windows
+        (match (msvc.find-on-path "sh.exe")
+          [(msvc.MsvcSomeString path) path]
+          [(msvc.MsvcNoString)
+            (io.stderr-write-line (buf.str-as-bytes "sh.exe missing from PATH"))
+            (return 21)])
+        "/bin/sh")]
+    [cmd (process.command shell (process.args-single "-c"))]
     (set! cmd (process.command-with-arg cmd script))
     (set! cmd (process.command-with-arg cmd "tls-peer"))
     (set! cmd (process.command-with-arg cmd (string.copy log)))
     (match (process.start-contained cmd)
-      [(process.ErrProcessChild _) 21]
+      [(process.ErrProcessChild error)
+        (let
+          [message (process.error-message error)]
+          (io.stderr-write-line (buf.str-as-bytes (& message))))
+        21]
       [(process.OkProcessChild child)
         (with
           ([peer child process.cleanup-process-child])
@@ -225,7 +237,9 @@
           (= result 42)
           (let
             [e (io.read-file-or (& log) (buf.new))]
-            (io.stderr-write-line (buf.as-bytes (& e)))))
+            (when
+              (> (buf.len (& e)) 0)
+              (io.stderr-write-line (buf.as-bytes (& e))))))
         (let
           [_ (fs.remove-file-status (& log))]
           [_ (fs.remove-dir-status (& directory))]

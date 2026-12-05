@@ -70,7 +70,7 @@ mir_closure_mut_capture_calls_ok|run-exit|tests/safety/mir_closure_mut_capture_c
 mir_closure_moved_local_call_ok|run-exit|tests/safety/mir_closure_moved_local_call_ok.tl|42|-
 mir_closure_once_per_branch_ok|run-exit|tests/safety/mir_closure_once_per_branch_ok.tl|42|-
 mir_closure_shared_capture_write_reject|check-fail|tests/safety/mir_closure_shared_capture_write_reject.tl|tests/safety/mir_closure_shared_capture_write_reject.tl:12:13|cannot assign to borrowed place `x`
-mir_thread_send_branch_destroy_reject|check-fail|tests/safety/mir_thread_send_branch_destroy_reject.tl|tests/safety/mir_thread_send_branch_destroy_reject.tl:23:11|cannot prove atomic arena `owner` is released after an owner-tagged value was sent to a channel
+mir_thread_send_branch_destroy_reject|check-fail|tests/safety/mir_thread_send_branch_destroy_reject.tl|tests/safety/mir_thread_send_branch_destroy_reject.tl:24:11|cannot prove atomic arena `owner` is released after an owner-tagged value was sent to a channel
 mir_thread_send_other_branch_destroy_ok|check-ok|tests/safety/mir_thread_send_other_branch_destroy_ok.tl|-|-
 mir_thread_unjoined_handle_destroy_reject|check-fail|tests/safety/mir_thread_unjoined_handle_destroy_reject.tl|tests/safety/mir_thread_unjoined_handle_destroy_reject.tl:17:7|requires atomic arena user `spawned` to be joined or released before invalidating `owner`
 mir_thread_join_then_destroy_ok|check-ok|tests/safety/mir_thread_join_then_destroy_ok.tl|-|-

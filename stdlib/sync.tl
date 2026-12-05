@@ -20,18 +20,22 @@
         (:cleanup release)
         (authority registry.ConcurrencyAuthority (:opaque) (:owned)))
       (defenum CreateResult
+        (:must-use)
         (:cleanup cleanup-create-result)
         (CreateOk Channel (:owned))
         (CreateErr i64))
       (defenum ShareResult
+        (:must-use)
         (:cleanup cleanup-share-result)
         (Shared Channel (:owned))
         (ShareErr))
       (defenum SendResult
+        (:must-use)
         (SendOk)
         (SendErr i64 ,T)
         (SendCommittedPoisoned))
       (defenum RecvResult
+        (:must-use)
         (RecvOk ,T)
         (RecvErr i64)
         (RecvCommittedPoisoned ,T))
@@ -203,10 +207,12 @@
         (:cleanup unlock)
         (grant (Box i64) (:cleanup unlock-grant) (:opaque)))
       (defenum CreateResult
+        (:must-use)
         (:cleanup cleanup-create-result)
         (CreateOk Mutex (:owned))
         (CreateErr i64))
       (defenum ShareResult
+        (:must-use)
         (:cleanup cleanup-share-result)
         (Shared Mutex (:owned))
         (ShareErr))

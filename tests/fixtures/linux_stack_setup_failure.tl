@@ -8,6 +8,8 @@
     (thread.spawn worker 42))
     [(thread.ThreadSpawnErr _) 42]
     [(thread.ThreadSpawnOk task)
-      (unsafe
-        (thread.join task))
-      1]))
+      (let
+        [_joined
+          (unsafe
+            (thread.join task))]
+        1)]))

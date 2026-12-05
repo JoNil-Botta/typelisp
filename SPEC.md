@@ -9884,7 +9884,10 @@ errors. Invalid receive metadata can leave a committed payload prefix, reported
 with its count/truncation and no partially decoded peer. Construction and accept
 publish complete ownership/metadata together or clean up the unpublished owner.
 
-DNS, TLS, HTTP, async scheduling, public readiness polling, Unix-domain sockets,
+Native DNS resolution lives in separate modules. See
+[resolving and connecting to a host](docs/net.md#resolving-and-connecting-to-a-host)
+for address ordering, port application and sequential TCP connection attempts.
+TLS, HTTP, async scheduling, public readiness polling, Unix-domain sockets,
 named pipes and platform host-call implementations are separate modules.
 
 ## 7. Memory model

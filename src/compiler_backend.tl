@@ -12210,26 +12210,45 @@
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]) : CompilerBackendMaybeBitTest
   (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
-    [(BinOp test-dst (BitTestNe) test-lhs test-rhs _)
+    [(BinOp test-dst test-op test-lhs test-rhs _)
       (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs (+ index 1))
-        [(Branch cond true-label false-label)
-          (if (and
-            (be_operand.compiler-backend-branch-uses-var? test-lhs dst)
-            (compiler-backend-bit-test-one? test-rhs)
-            (be_simd.compiler-backend-var-single-use? ctx.use-counts test-dst)
-            (be_operand.compiler-backend-branch-uses-var? cond test-dst)
-            ;; The mask needs no availability test of its own: a known mask can
-            ;; always be placed. A literal materializes into the result's home or
-            ;; a scavenged register, and every allocator home a
-            ;; var can have -- register, spill slot, remat, plain slot -- is
-            ;; loadable by the same scalar loader the general lowering would have
-            ;; used on it (compiler-backend-bit-test-load-mask).
-            ;; A successor with phis takes its copies on an edge block behind
-            ;; the jcc (compiler-backend-gep-load-cmp-branch-emit), as a fused
-            ;; compare's do.
-            (not (string.eq (compiler-backend-bit-test-count-reg ctx count) "")))
-            (Some mask count true-label false-label (+ index 2) dst guard?)
-            (No))]
+        [(Branch cond branch-true branch-false)
+          ;; `bt` sets CF to the bit and `jb` takes the bit-set edge, so a
+          ;; `bit_test_eq` (taken when the bit is clear) swaps the two targets.
+          (let
+            [eq? : bool
+              (match test-op
+                [(BitTestEq) true]
+                [_ false])]
+            [true-label : i64
+              (if eq?
+                branch-false
+                branch-true)]
+            [false-label : i64
+              (if eq?
+                branch-true
+                branch-false)]
+            (if (and
+              (match test-op
+                [(or (BitTestEq) (BitTestNe)) true]
+                [_ false])
+              (be_operand.compiler-backend-branch-uses-var? test-lhs dst)
+              (compiler-backend-bit-test-one? test-rhs)
+              (be_simd.compiler-backend-var-single-use? ctx.use-counts test-dst)
+              (be_operand.compiler-backend-branch-uses-var? cond test-dst)
+              ;; The mask needs no availability test of its own: a known mask can
+              ;; always be placed. A literal materializes into the result's home or
+              ;; a scavenged register, and every allocator home a
+              ;; var can have -- register, spill slot, remat, plain slot -- is
+              ;; loadable by the same scalar loader the general lowering would have
+              ;; used on it (compiler-backend-bit-test-load-mask).
+              ;; A successor with phis takes its copies on an edge block behind
+              ;; the jcc (compiler-backend-gep-load-cmp-branch-emit), as a fused
+              ;; compare's do.
+              (not
+                (string.eq (compiler-backend-bit-test-count-reg ctx count) "")))
+              (Some mask count true-label false-label (+ index 2) dst guard?)
+              (No)))]
         [_ (No)])]
     [_ (No)]))
 
@@ -27836,8 +27855,15 @@ tl_shared_object_init:
                                         target)
                                       (be_state.compiler-backend-state-closed-executable?
                                         program-index.backend-state))
-                                    (be_state.compiler-backend-state-archive-runtime?
-                                      program-index.backend-state)
+                                    ;; COFF skips the assembly-level runtime
+                                    ;; prune, so each helper gets its own
+                                    ;; COMDAT (with associative `.pdata`) for
+                                    ;; the linker's section GC to drop.
+                                    (or
+                                      (be_state.compiler-backend-target-coff?
+                                        target)
+                                      (be_state.compiler-backend-state-archive-runtime?
+                                        program-index.backend-state))
                                     (not
                                       (or crt-entry target-policy.shared-object)))
                                   "")))

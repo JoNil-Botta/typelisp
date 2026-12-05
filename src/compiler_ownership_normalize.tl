@@ -2012,6 +2012,8 @@
   ;; loans too). Such loans are the referent's contents, not where the
   ;; reference points, so the dereference identity check ignores them.
   (flow-contents (__tl_dyn-array bool))
+  ;; Indexed by flow, allocated only through the last pattern view binding.
+  (pattern-view-flows (__tl_dyn-array bool))
   ;; Loans lending an array to an element store `(set! (array-ref a i) v)`: a
   ;; conflict there is reported as the assignment it is.
   (store-loans (__tl_dyn-array i64))
@@ -11228,13 +11230,21 @@
                   state
                   store
                   lease
-                  (array-ref state.pattern-sources index)
+                  source-place
                   place))
-              (try
-                (normalize-note-flow!
-                  state
-                  (array-ref state.pattern-sources index)
-                  place)))
+              (let
+                [edge : i64 state.flow-count]
+                (try (normalize-note-flow! state source-place place))
+                (when
+                  (and view-alias? (> state.flow-count edge))
+                  (when
+                    (>= edge (array-length state.pattern-view-flows))
+                    (normalize-extend!
+                      state.pattern-view-flows
+                      (+ 8 (* 2 edge))
+                      false
+                      bool))
+                  (set! (array-ref state.pattern-view-flows edge) true))))
             (begin
               (try (normalize-transfer! state block position place source))
               ;; It moves the owner out, as a `let` initializer naming it
@@ -15729,6 +15739,24 @@
                 (>= to-shape 0)
                 (= (array-ref shapes.lens.items from-shape) 0)
                 (= (array-ref shapes.lens.items to-shape) 0))
+              unit]
+            ;; Typing retains the view tag on a copied pattern field. Its
+            ;; canonical Copy value carries no loan when the tag is its only
+            ;; region and its class holds no references. Equating that tag
+            ;; with the whole payload would keep the match borrowed (#10688).
+            [(and
+                (not shapes.lender?)
+                (< index (array-length state.pattern-view-flows))
+                (array-ref state.pattern-view-flows index)
+                (>= from-shape 0)
+                (array-ref shapes.views.items from-shape)
+                (>= to-shape 0)
+                (array-ref shapes.views.items to-shape)
+                (= (array-ref shapes.lens.items to-shape) 1)
+                (= (normalize-reference-kind state to) 0)
+                (normalize-copy-type?
+                  state
+                  (array-ref state.body.places to).type.index))
               unit]
             [else
               (normalize-relate-heads!
@@ -21089,6 +21117,7 @@
           -1
           (normalize-no-i64s)
           (normalize-no-i64s)
+          (normalize-no-bools)
           (normalize-no-bools)
           (normalize-no-bools)
           (normalize-no-i64s)

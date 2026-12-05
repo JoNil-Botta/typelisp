@@ -42,10 +42,12 @@ WORK="$ROOT/target/win64-seh-unwind-verify"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
-# Each function's name, then its frame register and unwind codes.
+# Each function's name, then its frame register and unwind codes. A function
+# without a symbol of its own keeps its `+0x...` offset, so it never merges
+# into the rows of the symbol before it.
 unwind_rows() {
     llvm-readobj --unwind "$1" | tr -d '\r' | sed -n \
-        -e 's/^ *StartAddress: \([^ ]*\).*/\1/p' \
+        -e 's/^ *StartAddress: \(.*[^ ]\) *(0x[0-9A-Fa-f]*)$/\1/p' \
         -e 's/^ *\(FrameRegister: .*\)/\1/p' \
         -e 's/^ *\(0x[0-9A-F]*: .*\)/\1/p'
 }

@@ -36,7 +36,7 @@ source tests/integration/short_trip_copy.tl
 in fn _tl_short_trip_copy_copy_fill_bang
 match ^[[:space:]]+shrq \$3, %r
 not-match ^[[:space:]]+sarq \$63, %r
-after ^[[:space:]]+leaq -4[(]%r[a-z0-9]+[)], %r
+after ^[[:space:]]+leaq -3[(]%r[a-z0-9]+[)], %r
 next-line ^[[:space:]]+testq %r[a-z0-9]+, %r
 not-match ^[[:space:]]+leaq -2\(%r[a-z0-9]+\), %r
 count = 1 __unroll_guard:$

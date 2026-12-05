@@ -42798,7 +42798,7 @@ b_keep:
   (let
     [bounds : (__tl_dyn-array i64)
       (be_scalar.compiler-backend-shift-count-bounds
-        9
+        13
         (irt.params "x=%0:i64")
         (irt.blocks
           "entry:
@@ -42810,7 +42810,11 @@ b_keep:
              %5 = bit_and %0, 15 : i64
              %6 = addr_of %5
              %7 = bit_and %1, 40 : i64
-             %7 = bit_and %2, 9 : i64"))]
+             %7 = bit_and %2, 9 : i64
+             %9 = cast %1 : i64 to u64
+             %10 = cast %0 : i64 to u64
+             %11 = cast %9 : u64 to i64
+             %12 = cast %2 : i64 to i32"))]
     (and
       (= (array-ref bounds 0) -1)
       (= (array-ref bounds 1) 64)
@@ -42820,7 +42824,69 @@ b_keep:
       (= (array-ref bounds 5) -1)
       (= (array-ref bounds 6) -1)
       (= (array-ref bounds 7) 41)
-      (= (array-ref bounds 8) 0))))
+      (= (array-ref bounds 8) 0)
+      ;; A same-width cast takes its source's bound; a cast source, a
+      ;; parameter source or a narrowing cast gives none.
+      (= (array-ref bounds 9) 64)
+      (= (array-ref bounds 10) -1)
+      (= (array-ref bounds 11) -1)
+      (= (array-ref bounds 12) -1))))
+
+;; Legacy-register park elision (compiler-backend-emergency-reg-untouched-by-text?):
+;; a text that never names the register and whose every line has only explicit
+;; register operands drops the pair; an implicit-operand form keeps it, and
+;; %r8..%r15 need no classification.
+(define (compiler-backend-emergency-legacy-elision-ok?) : bool
+  (let
+    [rdx : i64 cabi.compiler-reg-id-rdx]
+    [rcx : i64 cabi.compiler-reg-id-rcx]
+    [rax : i64 cabi.compiler-reg-id-rax]
+    (and
+      (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+        "    movq %r9, 8(%r13)\n"
+        rdx)
+      (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+        "1:\n    leaq (%r8,%rdi), %r9\n    cmpq $64, %r9\n    jae .Lx\n"
+        rcx)
+      (not
+        (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+          "    movq %r9, (%r13)\n    mulq %r8\n"
+          rdx))
+      (not
+        (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+          "    cqto\n"
+          rdx))
+      (not
+        (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+          "    rep stosq\n"
+          rcx))
+      (not
+        (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+          "    lock cmpxchgq %r9, (%r13)\n"
+          rax))
+      (not
+        (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+          "    cmpxchgq %r9, (%r13)\n"
+          rax))
+      (not
+        (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+          "    shrq %cl, %r9\n"
+          rcx))
+      (not
+        (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+          "    movb %ah, (%r13)\n"
+          rax))
+      (not
+        (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+          "    divq %r9\n"
+          rax))
+      (not
+        (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+          "    .byte 0x99\n"
+          rdx))
+      (be_scalar.compiler-backend-emergency-reg-untouched-by-text?
+        "    divq %r9\n"
+        cabi.compiler-reg-id-r11))))
 
 (test
   backend-extern-data-object-symbols
@@ -43007,6 +43073,7 @@ b_keep:
     (compiler-backend-packed-literal-records-ok?)
     (compiler-backend-signed-div-guard-shapes-ok?)
     (compiler-backend-shift-count-bounds-ok?)
+    (compiler-backend-emergency-legacy-elision-ok?)
     (compiler-backend-avx2-i64-reduce-source-ok?)
     (compiler-backend-avx2-i64-reduce-spilled-source-ok?)
     (compiler-backend-i64-reduce-call-ok?)

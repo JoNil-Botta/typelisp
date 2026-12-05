@@ -286,7 +286,8 @@ verify_shape() {
             add_spec(A "shift_rows_bang", 1, 1, -1, 0, 0, 0, 0, "none", 2, 0, "", "")
             add_spec(A "cipher_bang", 4, 2, -1, 0, 0, 0, 0, "none", 2, 1,
                 A "add_round_key_bang," A "mix_columns_bang," A "shift_rows_bang," A "squeeze_bang," A "sub_bytes_bang," K "block_bang," S "wipe_words_bang", "")
-            add_spec(A "expand_bang", 17, 7, -1, 0, 1, 0, 0, "str", 21, 3,
+            # remainder copy of a constant-distance unrolled loop is dead and folded (#10747)
+            add_spec(A "expand_bang", 17, 6, -1, 0, 1, 0, 0, "str", 21, 3,
                 A "sub_block_bang," S "wipe_words_bang", "@abort:div")
             add_spec(A "check_fixed", 6, 0, -1, 0, 0, 0, 0, "none", 0, 0,
                 S "fixed_length," S "live_capacity", "")
@@ -389,9 +390,11 @@ verify_shape() {
                     A "check_fixed," A "encrypt_checked_bang," A "expand_bang," S "bytes_set_length_bang," S "fixed_zero," S "storage_close," S "storage_live_question," S "storage_new", "")
                 add_spec(G "gctr_bang", 13, 6, -1, 0, 0, 1, 0, "str", 16, 4,
                     A "encrypt_checked_bang,tl_abort_string", "@abort:shift,@abort:oob")
-                add_spec(G "prepare_bang", 6, 3, -1, 0, 0, 1, 0, "str", 7, 0,
+                # remainder copy of a constant-distance unrolled loop is dead and folded (#10747)
+                add_spec(G "prepare_bang", 6, 2, -1, 0, 0, 1, 0, "str", 7, 0,
                     A "check_fixed," A "encrypt_checked_bang", "@abort:shift,@abort:oob")
-                add_spec(G "seal_operation", 6, 4, -1, 0, 0, 0, 0, "none", 12, 0,
+                # remainder copy of a constant-distance unrolled loop is dead and folded (#10747)
+                add_spec(G "seal_operation", 6, 2, -1, 0, 0, 0, 0, "none", 12, 0,
                     B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," S "fixed_zero," S "storage_close", "@abort:oob")
                 add_spec(G "validate_lengths", 3, 0, -1, 0, 0, 0, 0, "none", 0, 0, "", "")
 

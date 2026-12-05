@@ -1,0 +1,2 @@
+nested_binder_field_loan_live|check-fail|tests/safety/nested_binder_field_loan_live.tl|tests/safety/nested_binder_field_loan_live.tl:31:10|error[E0207]: typecheck: cannot mutably borrow borrowed place `om.slot`
+nested_binder_field_loan_expired|check-ok|tests/safety/nested_binder_field_loan_expired.tl|-|-

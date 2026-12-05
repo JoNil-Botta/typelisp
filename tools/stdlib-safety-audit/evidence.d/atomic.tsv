@@ -1,0 +1,47 @@
+owner	risk	positive	adversarial
+extern:stdlib.atomic/atomic-i32-add!	abi-callback	-	-
+extern:stdlib.atomic/atomic-i32-add!	data-race-ordering	fixture|tests/integration/spmd_atomic_scatter.tl|        (atomic.atomic-i32-add! out32 bucket (cast (+ i 1) : i32))	-
+extern:stdlib.atomic/atomic-i32-add!	lifetime-ownership	-	-
+extern:stdlib.atomic/atomic-i32-add!	memory-validity	fixture|tests/safety/runtime_atomic_safe_owner_ok.tl|    (atomic.atomic-i32-add! items 0 (cast 1 : i32))	-
+extern:stdlib.atomic/atomic-i32-fetch-add!	abi-callback	-	-
+extern:stdlib.atomic/atomic-i32-fetch-add!	data-race-ordering	fixture|tests/integration/spmd_atomic_scatter.tl|          (atomic.atomic-i32-fetch-add! serial32 0 (cast 1 : i32)))))))	-
+extern:stdlib.atomic/atomic-i32-fetch-add!	lifetime-ownership	-	-
+extern:stdlib.atomic/atomic-i32-fetch-add!	memory-validity	fixture|tests/safety/runtime_atomic_safe_owner_ok.tl|    (atomic.atomic-i32-fetch-add! items 0 (cast 1 : i32))	-
+extern:stdlib.atomic/atomic-i32-load	abi-callback	-	-
+extern:stdlib.atomic/atomic-i32-load	data-race-ordering	fixture|tests/integration/spmd_atomic_scatter.tl|    (if (= (atomic.atomic-i32-load out32 0) (cast 45 : i32))	-
+extern:stdlib.atomic/atomic-i32-load	lifetime-ownership	-	-
+extern:stdlib.atomic/atomic-i32-load	memory-validity	fixture|tests/safety/runtime_atomic_safe_owner_ok.tl|    (atomic.atomic-i32-load items 0)))	-
+extern:stdlib.atomic/atomic-i32-store!	abi-callback	-	-
+extern:stdlib.atomic/atomic-i32-store!	data-race-ordering	fixture|tests/integration/spmd_atomic_scatter.tl|      (atomic.atomic-i32-store! out32 i (cast 0 : i32))))	-
+extern:stdlib.atomic/atomic-i32-store!	lifetime-ownership	-	-
+extern:stdlib.atomic/atomic-i32-store!	memory-validity	fixture|tests/safety/runtime_atomic_safe_owner_ok.tl|    (atomic.atomic-i32-store! items 0 (cast 1 : i32))	-
+extern:stdlib.atomic/atomic-i64-add!	abi-callback	-	-
+extern:stdlib.atomic/atomic-i64-add!	data-race-ordering	fixture|tests/integration/spmd_atomic_scatter.tl|        (atomic.atomic-i64-add! out64 (array-ref ix-slots i) 1)	-
+extern:stdlib.atomic/atomic-i64-add!	lifetime-ownership	-	-
+extern:stdlib.atomic/atomic-i64-add!	memory-validity	fixture|tests/safety/runtime_atomic_safe_owner_ok.tl|    (atomic.atomic-i64-add! items 0 1)	-
+extern:stdlib.atomic/atomic-i64-fetch-add!	abi-callback	-	-
+extern:stdlib.atomic/atomic-i64-fetch-add!	data-race-ordering	fixture|tests/integration/spmd_atomic_scatter.tl|          (atomic.atomic-i64-fetch-add! out64 bucket (+ i 1)))	-
+extern:stdlib.atomic/atomic-i64-fetch-add!	lifetime-ownership	-	-
+extern:stdlib.atomic/atomic-i64-fetch-add!	memory-validity	fixture|tests/safety/runtime_atomic_safe_owner_ok.tl|    (atomic.atomic-i64-fetch-add! items 0 1)	-
+extern:stdlib.atomic/atomic-i64-load	abi-callback	-	-
+extern:stdlib.atomic/atomic-i64-load	data-race-ordering	fixture|tests/integration/spmd_atomic_scatter.tl|    (if (= (atomic.atomic-i64-load out64 0) 45)	-
+extern:stdlib.atomic/atomic-i64-load	lifetime-ownership	-	-
+extern:stdlib.atomic/atomic-i64-load	memory-validity	fixture|tests/safety/runtime_atomic_safe_owner_ok.tl|    (atomic.atomic-i64-load items 0)))	-
+extern:stdlib.atomic/atomic-i64-store!	abi-callback	-	-
+extern:stdlib.atomic/atomic-i64-store!	data-race-ordering	fixture|tests/integration/spmd_atomic_scatter.tl|      (atomic.atomic-i64-store! out64 i 0)	-
+extern:stdlib.atomic/atomic-i64-store!	lifetime-ownership	-	-
+extern:stdlib.atomic/atomic-i64-store!	memory-validity	fixture|tests/safety/runtime_atomic_safe_owner_ok.tl|    (atomic.atomic-i64-store! items 0 1)	-
+function:stdlib.atomic/i32-buffer	lifetime-ownership	-	-
+function:stdlib.atomic/i32-buffer	memory-validity	fixture|tests/integration/spmd_atomic_scatter.tl|    [out32 : atomic.AtomicI32Buffer (atomic.i32-buffer 4)]	-
+function:stdlib.atomic/i32-buffer	untrusted-input	-	-
+function:stdlib.atomic/i32-buffer-length	memory-validity	fixture|tests/integration/concurrency_contract_observers.tl|      (= (atomic.i32-buffer-length (& full32)) 3)	fixture|tests/integration/concurrency_contract_observers.tl|      (= (atomic.i32-buffer-length (& empty32)) 0)
+function:stdlib.atomic/i64-buffer	lifetime-ownership	-	-
+function:stdlib.atomic/i64-buffer	memory-validity	fixture|tests/integration/spmd_atomic_scatter.tl|    [out64 : atomic.AtomicI64Buffer (atomic.i64-buffer 4)]	-
+function:stdlib.atomic/i64-buffer	untrusted-input	-	-
+function:stdlib.atomic/i64-buffer-length	memory-validity	fixture|tests/integration/concurrency_contract_observers.tl|      (= (atomic.i64-buffer-length (& full64)) 5)	fixture|tests/integration/concurrency_contract_observers.tl|      (= (atomic.i64-buffer-length (& empty64)) 0)
+struct:stdlib.atomic/AtomicI32Buffer	aliasing	-	-
+struct:stdlib.atomic/AtomicI32Buffer	lifetime-ownership	-	-
+struct:stdlib.atomic/AtomicI32Buffer	memory-validity	fixture|tests/integration/spmd_atomic_scatter.tl|    [out32 : atomic.AtomicI32Buffer (atomic.i32-buffer 4)]	-
+struct:stdlib.atomic/AtomicI64Buffer	aliasing	-	-
+struct:stdlib.atomic/AtomicI64Buffer	lifetime-ownership	-	-
+struct:stdlib.atomic/AtomicI64Buffer	memory-validity	fixture|tests/integration/spmd_atomic_scatter.tl|    [out64 : atomic.AtomicI64Buffer (atomic.i64-buffer 4)]	-

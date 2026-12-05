@@ -1,0 +1,6 @@
+arena_identity_observers|all|0,2|tests/integration/arena_identity_observers.tl|42|-|-|stdlib/arena.tl stdlib/string.tl|stage-stdlib
+parse_i64_contract|all|0,2|tests/integration/parse_i64_contract.tl|42|-|-|stdlib/string.tl|stage-stdlib
+time_sample_conversion|all|0,2|tests/integration/time_sample_conversion.tl|42|-|-|stdlib/time.tl|stage-stdlib
+collection_storage_contract|all|0,2|tests/integration/collection_storage_contract.tl|42|-|-|stdlib/byte_buf.tl stdlib/byte_buf_core.tl stdlib/eq.tl stdlib/hashmap.tl stdlib/string.tl|stage-stdlib
+ffi_byte_observers|all|0,2|tests/integration/ffi_byte_observers.tl|42|-|-|stdlib/ffi.tl|stage-stdlib
+format_byte_classes|all|0,2|tests/integration/format_byte_classes.tl|42|-|-|stdlib/format.tl|stage-stdlib

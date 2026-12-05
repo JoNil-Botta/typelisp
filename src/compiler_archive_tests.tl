@@ -481,19 +481,26 @@
     [g (graph.new)]
     [libs (pe.new)]
     [state (imports.new)]
+    [inspect (pe.inspection false)]
     [path "deps/stale.lib"]
     [bytes (buf.to-array (buf.from-string (string.copy root)))]
     (graph.add-section!
       (&mut g)
       (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 -1 -1 false 0))
-    (try (input.object! (&mut g) (&mut libs.keys) (& bytes)))
+    (try
+      (pe.admit! (&mut g) (&mut libs.keys) (&mut inspect) (input.primary) bytes))
     (try (pe.index! (&mut libs) (& path) data))
     (libraries.push-ref! (&mut libs.files) (pe.Library path (string.copy data)))
     (when
       already-loaded
       (try
-        (pe.extract! (&mut g) (&mut libs) (&mut state) (pe.SymbolHint 2 0 80))))
-    (pe.select! (&mut g) (&mut libs) (&mut state))))
+        (pe.extract!
+          (&mut g)
+          (&mut libs)
+          (&mut state)
+          (&mut inspect)
+          (pe.SymbolHint 2 0 80))))
+    (pe.select! (&mut g) (&mut libs) (&mut state) (&mut inspect))))
 
 (test
   pe-stale-hint-diagnostics

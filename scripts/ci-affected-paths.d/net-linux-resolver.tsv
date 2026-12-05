@@ -1,0 +1,3 @@
+path	required	advisory	reason
+stdlib/net/resolver_linux.tl	no-libc-dependency-guard	@stdlib	Native resolver factory, providers and final ELF inspection.
+tests/no-libc/linux_resolver.tl	no-libc-dependency-guard	@corpus	Executable root for the Linux resolver dependency audit.

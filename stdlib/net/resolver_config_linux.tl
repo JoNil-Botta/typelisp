@@ -155,8 +155,14 @@
             (byte_buf.as-bytes (& hosts))
             (byte_buf.as-bytes (& resolv)))])]))
 
+;: Read both fixed sources and parse them in the active preparation arena.
+(cfg
+  (not windows)
+  (define (prepare-system) : config.ResolverConfigResult
+    (load-with-source system-source)))
+
 ;: Linux convenience factory. No background watcher and no caller-state mutation.
 (cfg
   (not windows)
   (define (load-system) : config.ResolverConfigResult
-    (load-with-source system-source)))
+    (with-scratch (prepare-system))))

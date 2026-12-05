@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+5666.978	Built-in PE/COFF --debug linking adds the linker_pe_pdb, codeview, pdb_msf, rsds, debug_directory and pair linker modules plus build_run_core changes to the compiler source it compiles (~+2,527 net lines); CI own cost +699,342,600 Ir (M(T) 124,105,971,401 vs M(B) 123,406,628,801 from reference run 47428229414 attempt 1); no work skipped

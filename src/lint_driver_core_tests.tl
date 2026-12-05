@@ -1993,19 +1993,34 @@ end
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]) : lint_core.LintFindings
-  (lint_driver.selfhost-lint-source-with-roots-and-all-options-with-cfg
-    path
-    source
-    stdlib-roots
-    (lint_driver.selfhost-lint-language-cfgs
-      (& (lint_driver.selfhost-lint-default-invocation true)))
-    deprecated-string-concat
-    redundant-function-name
-    redundant-begin
-    prefer-dotted-field
-    name-case
-    false
-    false))
+  ;; Source mode returns policy-neutral findings; like the LSP adapter, drop
+  ;; the ones a `lint-allow` line suppresses.
+  (let
+    [findings
+      (lint_driver.selfhost-lint-source-with-roots-and-all-options-with-cfg
+        path
+        (string.copy (& source))
+        stdlib-roots
+        (lint_driver.selfhost-lint-language-cfgs
+          (& (lint_driver.selfhost-lint-default-invocation true)))
+        deprecated-string-concat
+        redundant-function-name
+        redundant-begin
+        prefer-dotted-field
+        name-case
+        false
+        false)]
+    [kept (lint_core.lint-findings-empty)]
+    (for [i (iterator.range 0 findings.len)]
+      (let
+        [finding
+          (lint_core.clone-lint-finding (& (array-ref findings.slots i)))]
+        (unless
+          (lint_driver.selfhost-lint-suppressed?
+            (& source)
+            (lint_core.clone-lint-finding (& finding)))
+          (set! kept (lint_core.lint-findings-add finding kept)))))
+    kept))
 
 (define (selfhost-lint-source-with-boolean-if-options
   [path : String]
@@ -2078,10 +2093,14 @@ end
       [next-count : i64
         (if (and
           (string.eq decl.path path)
-          (lint_driver.selfhost-lint-package-dead-finding-active?
-            false
-            source
-            decl))
+          decl.reportable
+          (not decl.root)
+          (not
+            (lint_driver.selfhost-lint-suppressed?
+              source
+              (lint_core.lint-dead-code-finding
+                (string.copy (& decl.name))
+                decl.span))))
           (+ count 1)
           count)]
       (set! count next-count)))

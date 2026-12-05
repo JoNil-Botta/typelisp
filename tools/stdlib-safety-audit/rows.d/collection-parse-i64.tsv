@@ -1,0 +1,4 @@
+owner	class	disposition	preconditions	postconditions	caller_obligations	issue
+enum:stdlib.string/ParseI64Error	safe-wrapper	submitted	Checked sum value.	The empty and overflow cases carry no payload. InvalidDigit carries the supplied signed byte offset. Interpretation as an input position requires provenance from the parser.	-	-
+enum:stdlib.string/ResultParseI64	safe-wrapper	submitted	Checked sum value.	Ok carries a signed i64. Err carries a ParseI64Error. Selection uses the discriminant without retaining input text.	-	-
+function:stdlib.string/parse-i64	safe-wrapper	submitted	Live shared str for the call.	Returns a decimal i64 or the first invalid byte offset, empty/sign-only error, or overflow. A later invalid byte takes precedence over accumulated overflow. All outcomes contain only scalar data.	-	-

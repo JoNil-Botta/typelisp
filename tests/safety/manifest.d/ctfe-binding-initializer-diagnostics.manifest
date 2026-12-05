@@ -1,0 +1,5 @@
+ctfe_binding_init_operator_reject|check-fail|tests/safety/ctfe_binding_init_operator_reject.tl|tests/safety/ctfe_binding_init_operator_reject.tl:5:21|integer operator expects matching integer operands: expected i64, found i32
+ctfe_binding_init_near_miss_reject|check-fail|tests/safety/ctfe_binding_init_near_miss_reject.tl|tests/safety/ctfe_binding_init_near_miss_reject.tl:4:21|help: did you mean items?
+ctfe_binding_init_macro_frame_reject|check-fail|tests/safety/ctfe_binding_init_macro_frame_reject.tl|tests/safety/ctfe_binding_init_macro_frame_reject.tl:2:9|tests/safety/ctfe_binding_init_macro_frame_reject.tl:8:19
+ctfe_binding_init_macro_inner_frame_reject|check-fail|tests/safety/ctfe_binding_init_macro_frame_reject.tl|tests/safety/ctfe_binding_init_macro_frame_reject.tl:2:9|tests/safety/ctfe_binding_init_macro_frame_reject.tl:5:4
+ctfe_binding_init_borrow_reject|check-fail|tests/safety/ctfe_binding_init_borrow_reject.tl|tests/safety/ctfe_binding_init_borrow_reject.tl:4:19|unbound name itemz

@@ -1,0 +1,269 @@
+owner	risk	positive	adversarial
+extern:stdlib.runtime/array-zero	abi-callback	-	-
+extern:stdlib.runtime/array-zero	lifetime-ownership	-	-
+extern:stdlib.runtime/array-zero	memory-validity	fixture|tests/integration/arena_rewind_make_array_zero.tl|      (if (= (sum-range fresh 1024) 0)	fixture|tests/safety/runtime_memory_array_zero_safe_reject.tl|    (runtime.array-zero (ptr-null : (MutPtr u8)) 64)
+extern:stdlib.runtime/array-zero	resource-state	-	-
+extern:stdlib.runtime/mem-copy-fwd	abi-callback	-	-
+extern:stdlib.runtime/mem-copy-fwd	aliasing	fixture|tests/integration/mem_copy_fwd_runtime_contract.tl|  (if (and (= (twin-mismatches) 0) (= (helper-checks) 0))	fixture|tests/integration/mem_copy_fwd_runtime_contract.tl|    (if (= (count-eq (& items) 1 (- n 1) (pattern 0)) (- n 2))
+extern:stdlib.runtime/mem-copy-fwd	memory-validity	fixture|tests/integration/mem_copy_fwd_runtime_contract.tl|    (if (= (array-ref items 0) (pattern 0))	fixture|tests/integration/mem_copy_fwd_runtime_contract.tl|    (if (= (count-pattern (& items) 0 n) n)
+extern:stdlib.runtime/mem-fill8	abi-callback	-	-
+extern:stdlib.runtime/mem-fill8	memory-validity	fixture|tests/integration/mem_fill8_runtime_contract.tl|    (if (= (count-eq (& items) 0 n 305419896) n)	fixture|tests/integration/mem_fill8_runtime_contract.tl|    (if (= (count-dirty (& items) 0 n) n)
+extern:stdlib.runtime/runtime-alloc	abi-callback	-	-
+extern:stdlib.runtime/runtime-alloc	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-alloc	memory-validity	-	-
+extern:stdlib.runtime/runtime-alloc	resource-state	-	-
+extern:stdlib.runtime/runtime-arena-current	abi-callback	-	-
+extern:stdlib.runtime/runtime-arena-current	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-arena-current	resource-state	-	-
+extern:stdlib.runtime/runtime-arena-make-atomic	abi-callback	-	-
+extern:stdlib.runtime/runtime-arena-make-atomic	data-race-ordering	-	-
+extern:stdlib.runtime/runtime-arena-make-atomic	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-arena-make-atomic	resource-state	-	-
+extern:stdlib.runtime/runtime-arena-set	abi-callback	-	-
+extern:stdlib.runtime/runtime-arena-set	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-arena-set	resource-state	-	-
+extern:stdlib.runtime/runtime-backtrace-frame-pointer	abi-callback	-	-
+extern:stdlib.runtime/runtime-backtrace-frame-pointer	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-backtrace-frame-pointer	memory-validity	-	-
+extern:stdlib.runtime/runtime-backtrace-map-begin	abi-callback	-	-
+extern:stdlib.runtime/runtime-backtrace-map-begin	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-backtrace-map-begin	memory-validity	-	-
+extern:stdlib.runtime/runtime-backtrace-map-end	abi-callback	-	-
+extern:stdlib.runtime/runtime-backtrace-map-end	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-backtrace-map-end	memory-validity	-	-
+extern:stdlib.runtime/runtime-backtrace-stack-high	abi-callback	-	-
+extern:stdlib.runtime/runtime-backtrace-stack-high	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-backtrace-stack-high	memory-validity	-	-
+extern:stdlib.runtime/runtime-backtrace-stack-low	abi-callback	-	-
+extern:stdlib.runtime/runtime-backtrace-stack-low	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-backtrace-stack-low	memory-validity	-	-
+extern:stdlib.runtime/runtime-backtrace-string-begin	abi-callback	-	-
+extern:stdlib.runtime/runtime-backtrace-string-begin	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-backtrace-string-begin	memory-validity	-	-
+extern:stdlib.runtime/runtime-backtrace-string-end	abi-callback	-	-
+extern:stdlib.runtime/runtime-backtrace-string-end	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-backtrace-string-end	memory-validity	-	-
+extern:stdlib.runtime/runtime-copy-bytes!	abi-callback	-	-
+extern:stdlib.runtime/runtime-copy-bytes!	aliasing	-	-
+extern:stdlib.runtime/runtime-copy-bytes!	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-copy-bytes!	memory-validity	fixture|tests/integration/runtime_ffi_contract_observers.tl|        (string.eq (runtime.substring a 1 2) "bc")	-
+extern:stdlib.runtime/runtime-windows-capture-stack-back-trace	abi-callback	gate|scripts/verify-integration.sh|    assert_contains "$_asm" 'call RtlCaptureStackBackTrace' "$_label Windows"	-
+extern:stdlib.runtime/runtime-windows-capture-stack-back-trace	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-windows-capture-stack-back-trace	memory-validity	-	-
+extern:stdlib.runtime/runtime-windows-exit-process	abi-callback	-	-
+extern:stdlib.runtime/runtime-windows-exit-process	resource-state	-	-
+extern:stdlib.runtime/runtime-windows-get-environment-strings	abi-callback	-	-
+extern:stdlib.runtime/runtime-windows-get-environment-strings	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-windows-get-environment-strings	resource-state	-	-
+extern:stdlib.runtime/runtime-windows-get-std-handle	abi-callback	-	-
+extern:stdlib.runtime/runtime-windows-get-std-handle	resource-state	-	-
+extern:stdlib.runtime/runtime-windows-write-file	abi-callback	-	-
+extern:stdlib.runtime/runtime-windows-write-file	lifetime-ownership	-	-
+extern:stdlib.runtime/runtime-windows-write-file	memory-validity	-	-
+extern:stdlib.runtime/runtime-windows-write-file	resource-state	-	-
+function:stdlib.runtime/abort-exit	abi-callback	-	-
+function:stdlib.runtime/abort-exit	resource-state	-	-
+function:stdlib.runtime/abort-site-word	abi-callback	-	-
+function:stdlib.runtime/abort-site-word	memory-validity	-	fixture|tests/safety/runtime_memory_abort_site_safe_reject.tl|  (runtime.abort-site-word (ptr-null : (Ptr i64)) 0))
+function:stdlib.runtime/abort-string	abi-callback	-	-
+function:stdlib.runtime/abort-string	memory-validity	-	-
+function:stdlib.runtime/abort-string	resource-state	-	-
+function:stdlib.runtime/abort-write	abi-callback	-	-
+function:stdlib.runtime/abort-write	memory-validity	-	-
+function:stdlib.runtime/abort-write	resource-state	-	-
+function:stdlib.runtime/abort-write-address	memory-validity	-	-
+function:stdlib.runtime/abort-write-address	resource-state	-	-
+function:stdlib.runtime/abort-write-backtrace	abi-callback	-	-
+function:stdlib.runtime/abort-write-backtrace	lifetime-ownership	-	-
+function:stdlib.runtime/abort-write-backtrace	memory-validity	-	-
+function:stdlib.runtime/abort-write-backtrace	resource-state	gate|scripts/verify-integration.sh|    assert_contains "$_stderr" 'fatal_backtrace.tl::backtrace-leaf' "$_label Windows"	-
+function:stdlib.runtime/abort-write-backtrace	untrusted-input	-	-
+function:stdlib.runtime/abort-write-decimal	memory-validity	-	-
+function:stdlib.runtime/abort-write-decimal	resource-state	-	-
+function:stdlib.runtime/abort-write-hex	memory-validity	-	-
+function:stdlib.runtime/abort-write-hex	resource-state	-	-
+function:stdlib.runtime/abort-write-negative-decimal	memory-validity	-	-
+function:stdlib.runtime/abort-write-negative-decimal	resource-state	-	-
+function:stdlib.runtime/abort-write-signed-decimal	memory-validity	-	-
+function:stdlib.runtime/abort-write-signed-decimal	resource-state	-	-
+function:stdlib.runtime/abort-write-site	abi-callback	-	-
+function:stdlib.runtime/abort-write-site	lifetime-ownership	-	-
+function:stdlib.runtime/abort-write-site	memory-validity	-	-
+function:stdlib.runtime/abort-write-site	resource-state	-	-
+function:stdlib.runtime/abort-write-word	abi-callback	-	-
+function:stdlib.runtime/abort-write-word	memory-validity	-	-
+function:stdlib.runtime/abort-write-word	resource-state	-	-
+function:stdlib.runtime/arena-debug-destroy-abort	abi-callback	-	-
+function:stdlib.runtime/arena-debug-destroy-abort	resource-state	gate|scripts/verify-compiler-arena-debug.sh|check_operation destroy 134 "tl: never-reset arena destroy"	-
+function:stdlib.runtime/arena-debug-pool-install-abort	abi-callback	-	-
+function:stdlib.runtime/arena-debug-pool-install-abort	resource-state	gate|scripts/verify-compiler-arena-debug.sh|check_operation pool-install 134 "tl: never-reset arena pool install"	-
+function:stdlib.runtime/arena-debug-protect-abort	abi-callback	-	-
+function:stdlib.runtime/arena-debug-protect-abort	resource-state	gate|scripts/verify-compiler-arena-debug.sh|    check_operation "$operation" 134 "tl: invalid never-reset arena protection"	-
+function:stdlib.runtime/arena-debug-reset-abort	abi-callback	-	-
+function:stdlib.runtime/arena-debug-reset-abort	resource-state	gate|scripts/verify-compiler-arena-debug.sh|    check_operation "$operation" 134 "tl: never-reset arena reset"	-
+function:stdlib.runtime/atomic-i32-add-ptr!	abi-callback	-	-
+function:stdlib.runtime/atomic-i32-add-ptr!	data-race-ordering	-	-
+function:stdlib.runtime/atomic-i32-add-ptr!	lifetime-ownership	-	-
+function:stdlib.runtime/atomic-i32-add-ptr!	memory-validity	fixture|tests/integration/runtime_atomic_raw_pointer.tl|      (= narrow-fetch (cast 11 : i32))	-
+function:stdlib.runtime/atomic-i32-cas-ptr!	abi-callback	-	-
+function:stdlib.runtime/atomic-i32-cas-ptr!	data-race-ordering	-	-
+function:stdlib.runtime/atomic-i32-cas-ptr!	lifetime-ownership	-	-
+function:stdlib.runtime/atomic-i32-cas-ptr!	memory-validity	fixture|tests/integration/runtime_atomic_raw_pointer.tl|      (= narrow-cas (cast 14 : i32))	fixture|tests/safety/runtime_atomic_i32_callable_launder_reject.tl|        runtime.atomic-i32-cas-ptr!)]
+function:stdlib.runtime/atomic-i32-fetch-add-ptr!	abi-callback	-	-
+function:stdlib.runtime/atomic-i32-fetch-add-ptr!	data-race-ordering	-	-
+function:stdlib.runtime/atomic-i32-fetch-add-ptr!	lifetime-ownership	-	-
+function:stdlib.runtime/atomic-i32-fetch-add-ptr!	memory-validity	fixture|tests/integration/runtime_atomic_raw_pointer.tl|      (= narrow-fetch (cast 11 : i32))	-
+function:stdlib.runtime/atomic-i32-load-ptr	abi-callback	-	-
+function:stdlib.runtime/atomic-i32-load-ptr	data-race-ordering	-	-
+function:stdlib.runtime/atomic-i32-load-ptr	lifetime-ownership	-	-
+function:stdlib.runtime/atomic-i32-load-ptr	memory-validity	fixture|tests/integration/runtime_atomic_raw_pointer.tl|      (= narrow-final (cast 23 : i32)))	-
+function:stdlib.runtime/atomic-i32-store-ptr!	abi-callback	-	-
+function:stdlib.runtime/atomic-i32-store-ptr!	data-race-ordering	-	-
+function:stdlib.runtime/atomic-i32-store-ptr!	lifetime-ownership	-	-
+function:stdlib.runtime/atomic-i32-store-ptr!	memory-validity	fixture|tests/integration/runtime_atomic_raw_pointer.tl|      (= narrow-fetch (cast 11 : i32))	fixture|tests/safety/runtime_atomic_i32_store_safe_reject.tl|  (runtime.atomic-i32-store-ptr! (ptr-null : (MutPtr i32)) (cast 0 : i32)))
+function:stdlib.runtime/atomic-i64-add-ptr!	abi-callback	-	-
+function:stdlib.runtime/atomic-i64-add-ptr!	data-race-ordering	-	-
+function:stdlib.runtime/atomic-i64-add-ptr!	lifetime-ownership	-	-
+function:stdlib.runtime/atomic-i64-add-ptr!	memory-validity	fixture|tests/integration/runtime_atomic_raw_pointer.tl|      (= wide-fetch 15)	-
+function:stdlib.runtime/atomic-i64-cas-ptr!	abi-callback	-	-
+function:stdlib.runtime/atomic-i64-cas-ptr!	data-race-ordering	-	-
+function:stdlib.runtime/atomic-i64-cas-ptr!	lifetime-ownership	-	-
+function:stdlib.runtime/atomic-i64-cas-ptr!	memory-validity	fixture|tests/integration/runtime_atomic_raw_pointer.tl|      (= wide-cas 17)	-
+function:stdlib.runtime/atomic-i64-fetch-add-ptr!	abi-callback	-	-
+function:stdlib.runtime/atomic-i64-fetch-add-ptr!	data-race-ordering	-	-
+function:stdlib.runtime/atomic-i64-fetch-add-ptr!	lifetime-ownership	-	-
+function:stdlib.runtime/atomic-i64-fetch-add-ptr!	memory-validity	fixture|tests/integration/runtime_atomic_raw_pointer.tl|      (= wide-fetch 15)	fixture|tests/safety/runtime_atomic_i64_rmw_safe_reject.tl|  (runtime.atomic-i64-fetch-add-ptr! (ptr-null : (MutPtr i64)) 1))
+function:stdlib.runtime/atomic-i64-load-ptr	abi-callback	-	-
+function:stdlib.runtime/atomic-i64-load-ptr	data-race-ordering	-	-
+function:stdlib.runtime/atomic-i64-load-ptr	lifetime-ownership	-	-
+function:stdlib.runtime/atomic-i64-load-ptr	memory-validity	fixture|tests/integration/runtime_atomic_raw_pointer.tl|      (= wide-final 19)	fixture|tests/safety/runtime_atomic_i64_load_safe_reject.tl|  (runtime.atomic-i64-load-ptr (ptr-null : (Ptr i64))))
+function:stdlib.runtime/atomic-i64-store-ptr!	abi-callback	-	-
+function:stdlib.runtime/atomic-i64-store-ptr!	data-race-ordering	-	-
+function:stdlib.runtime/atomic-i64-store-ptr!	lifetime-ownership	-	-
+function:stdlib.runtime/atomic-i64-store-ptr!	memory-validity	fixture|tests/integration/runtime_atomic_raw_pointer.tl|      (= wide-fetch 15)	-
+function:stdlib.runtime/backtrace-c-string-eq?	lifetime-ownership	-	-
+function:stdlib.runtime/backtrace-c-string-eq?	memory-validity	-	-
+function:stdlib.runtime/backtrace-c-string-eq?	untrusted-input	-	-
+function:stdlib.runtime/backtrace-env-entry-value	lifetime-ownership	-	-
+function:stdlib.runtime/backtrace-env-entry-value	memory-validity	-	-
+function:stdlib.runtime/backtrace-env-entry-value	untrusted-input	-	-
+function:stdlib.runtime/backtrace-env-value	abi-callback	-	-
+function:stdlib.runtime/backtrace-env-value	lifetime-ownership	-	-
+function:stdlib.runtime/backtrace-env-value	memory-validity	-	-
+function:stdlib.runtime/backtrace-env-value	resource-state	-	-
+function:stdlib.runtime/backtrace-env-value	untrusted-input	-	-
+function:stdlib.runtime/backtrace-map-find	abi-callback	-	-
+function:stdlib.runtime/backtrace-map-find	lifetime-ownership	-	-
+function:stdlib.runtime/backtrace-map-find	memory-validity	-	-
+function:stdlib.runtime/backtrace-map-word	abi-callback	-	-
+function:stdlib.runtime/backtrace-map-word	memory-validity	-	-
+function:stdlib.runtime/backtrace-mode	lifetime-ownership	-	-
+function:stdlib.runtime/backtrace-mode	memory-validity	-	-
+function:stdlib.runtime/backtrace-mode	untrusted-input	-	-
+function:stdlib.runtime/backtrace-render-addresses	abi-callback	-	-
+function:stdlib.runtime/backtrace-render-addresses	lifetime-ownership	-	-
+function:stdlib.runtime/backtrace-render-addresses	memory-validity	-	-
+function:stdlib.runtime/backtrace-render-addresses	resource-state	gate|scripts/verify-integration.sh|    assert_contains "$_stderr" 'fatal_backtrace.tl::backtrace-leaf' "$_label Windows"	-
+function:stdlib.runtime/backtrace-render-addresses	untrusted-input	-	-
+function:stdlib.runtime/backtrace-row-valid?	abi-callback	-	-
+function:stdlib.runtime/backtrace-row-valid?	memory-validity	-	-
+function:stdlib.runtime/backtrace-row-valid?	untrusted-input	-	-
+function:stdlib.runtime/backtrace-runtime-path?	lifetime-ownership	-	-
+function:stdlib.runtime/backtrace-runtime-path?	memory-validity	-	-
+function:stdlib.runtime/backtrace-runtime-path?	untrusted-input	-	-
+function:stdlib.runtime/backtrace-string-range-valid?	memory-validity	-	-
+function:stdlib.runtime/backtrace-string-range-valid?	untrusted-input	-	-
+function:stdlib.runtime/backtrace-write-frame	abi-callback	-	-
+function:stdlib.runtime/backtrace-write-frame	lifetime-ownership	-	-
+function:stdlib.runtime/backtrace-write-frame	memory-validity	-	-
+function:stdlib.runtime/backtrace-write-frame	resource-state	gate|scripts/verify-integration.sh|    assert_contains "$_stderr" 'fatal_backtrace.tl::backtrace-leaf' "$_label Windows"	-
+function:stdlib.runtime/backtrace-write-repeat	resource-state	-	-
+function:stdlib.runtime/c-function-null-abort	abi-callback	-	-
+function:stdlib.runtime/c-function-null-abort	resource-state	-	-
+function:stdlib.runtime/div-abort	abi-callback	-	-
+function:stdlib.runtime/div-abort	resource-state	-	-
+function:stdlib.runtime/div-abort-at	abi-callback	-	-
+function:stdlib.runtime/div-abort-at	lifetime-ownership	-	-
+function:stdlib.runtime/div-abort-at	memory-validity	-	-
+function:stdlib.runtime/div-abort-at	resource-state	-	-
+function:stdlib.runtime/int-to-string	lifetime-ownership	-	-
+function:stdlib.runtime/int-to-string	memory-validity	fixture|tests/integration/runtime_ffi_contract_observers.tl|      (string.eq (runtime.int-to-string 0) "0")	fixture|tests/integration/runtime_ffi_contract_observers.tl|        (runtime.int-to-string -9223372036854775808)
+function:stdlib.runtime/oob-abort	abi-callback	-	-
+function:stdlib.runtime/oob-abort	resource-state	-	-
+function:stdlib.runtime/oob-abort-at	abi-callback	-	-
+function:stdlib.runtime/oob-abort-at	lifetime-ownership	-	-
+function:stdlib.runtime/oob-abort-at	memory-validity	-	fixture|tests/safety/runtime_memory_abort_forward_safe_reject.tl|  (runtime.oob-abort-at (ptr-null : (Ptr i64)) 0 0))
+function:stdlib.runtime/oob-abort-at	resource-state	-	-
+function:stdlib.runtime/oom-abort	abi-callback	-	-
+function:stdlib.runtime/oom-abort	resource-state	-	-
+function:stdlib.runtime/os-exit	abi-callback	-	-
+function:stdlib.runtime/os-exit	resource-state	-	-
+function:stdlib.runtime/os-write	abi-callback	-	-
+function:stdlib.runtime/os-write	lifetime-ownership	-	-
+function:stdlib.runtime/os-write	memory-validity	-	fixture|tests/safety/runtime_memory_os_write_safe_reject.tl|  (runtime.os-write 2 (ptr-null : (Ptr u8)) 1))
+function:stdlib.runtime/os-write	resource-state	-	-
+function:stdlib.runtime/panic-abort-at	abi-callback	-	-
+function:stdlib.runtime/panic-abort-at	lifetime-ownership	-	-
+function:stdlib.runtime/panic-abort-at	memory-validity	-	-
+function:stdlib.runtime/panic-abort-at	resource-state	-	-
+function:stdlib.runtime/ptr-arg	abi-callback	-	-
+function:stdlib.runtime/region-abort	abi-callback	-	-
+function:stdlib.runtime/region-abort	resource-state	-	-
+function:stdlib.runtime/runtime-test-assertion-failure!	data-race-ordering	-	-
+function:stdlib.runtime/runtime-test-assertion-failure!	memory-validity	-	-
+function:stdlib.runtime/runtime-test-assertion-failure!	resource-state	-	-
+function:stdlib.runtime/runtime-test-case-begin!	data-race-ordering	-	-
+function:stdlib.runtime/runtime-test-case-begin!	resource-state	gate|scripts/verify-native-link-windows.sh|assert_contains "$WORKDIR/test-fallback.stderr" "TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total"	-
+function:stdlib.runtime/runtime-test-case-finish!	data-race-ordering	-	-
+function:stdlib.runtime/runtime-test-case-finish!	resource-state	gate|scripts/verify-native-link-windows.sh|assert_contains "$WORKDIR/test-fallback.stderr" "TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total"	-
+function:stdlib.runtime/runtime-test-suite-begin!	data-race-ordering	-	-
+function:stdlib.runtime/runtime-test-suite-begin!	resource-state	gate|scripts/verify-native-link-windows.sh|assert_contains "$WORKDIR/test-fallback.stderr" "TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total"	-
+function:stdlib.runtime/runtime-test-suite-finish	data-race-ordering	-	-
+function:stdlib.runtime/runtime-test-suite-finish	resource-state	-	-
+function:stdlib.runtime/runtime-test-suite-finish-counts	data-race-ordering	-	-
+function:stdlib.runtime/runtime-test-suite-finish-counts	resource-state	gate|scripts/verify-native-link-windows.sh|assert_contains "$WORKDIR/test-fallback.stderr" "TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total"	-
+function:stdlib.runtime/runtime-test-suite-finish-with-skips	data-race-ordering	-	-
+function:stdlib.runtime/runtime-test-suite-finish-with-skips	resource-state	gate|scripts/verify-native-link-windows.sh|assert_contains "$WORKDIR/test-fallback.stderr" "TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total"	-
+function:stdlib.runtime/runtime-windows-fd-handle	abi-callback	-	-
+function:stdlib.runtime/runtime-windows-fd-handle	resource-state	-	-
+function:stdlib.runtime/shift-abort	abi-callback	-	-
+function:stdlib.runtime/shift-abort	resource-state	-	-
+function:stdlib.runtime/shift-abort-at	abi-callback	-	-
+function:stdlib.runtime/shift-abort-at	lifetime-ownership	-	-
+function:stdlib.runtime/shift-abort-at	memory-validity	-	-
+function:stdlib.runtime/shift-abort-at	resource-state	-	-
+function:stdlib.runtime/str-view	aliasing	-	-
+function:stdlib.runtime/str-view	data-race-ordering	-	-
+function:stdlib.runtime/str-view	lifetime-ownership	-	-
+function:stdlib.runtime/str-view	memory-validity	-	fixture|tests/safety/runtime_memory_str_view_safe_reject.tl|    (runtime.str-view "x" 0 1)
+function:stdlib.runtime/str-view	resource-state	-	-
+function:stdlib.runtime/str-view-arena-get	data-race-ordering	-	-
+function:stdlib.runtime/str-view-arena-get	lifetime-ownership	-	-
+function:stdlib.runtime/str-view-arena-get	resource-state	-	-
+function:stdlib.runtime/string-concat	aliasing	fixture|tests/integration/runtime_ffi_contract_observers.tl|        (string.eq (runtime.string-concat a 2 b 2) "abbc")	-
+function:stdlib.runtime/string-concat	lifetime-ownership	-	-
+function:stdlib.runtime/string-concat	memory-validity	fixture|tests/integration/runtime_ffi_contract_observers.tl|        (string.eq (runtime.string-concat a 2 b 2) "abbc")	fixture|tests/safety/runtime_memory_concat_safe_reject.tl|    (runtime.string-concat (ptr-null : (Ptr u8)) 0 (ptr-null : (Ptr u8)) 0)
+function:stdlib.runtime/string-concat3	aliasing	fixture|tests/integration/runtime_ffi_contract_observers.tl|        (string.eq (runtime.string-concat3 a 1 b 1 a 1) "aba")	-
+function:stdlib.runtime/string-concat3	lifetime-ownership	-	-
+function:stdlib.runtime/string-concat3	memory-validity	fixture|tests/integration/runtime_ffi_contract_observers.tl|        (string.eq (runtime.string-concat3 a 1 b 1 a 1) "aba")	-
+function:stdlib.runtime/string-concat4	aliasing	fixture|tests/integration/runtime_ffi_contract_observers.tl|        (string.eq (runtime.string-concat4 a 1 b 1 a 1 b 1) "abab")	-
+function:stdlib.runtime/string-concat4	lifetime-ownership	-	-
+function:stdlib.runtime/string-concat4	memory-validity	fixture|tests/integration/runtime_ffi_contract_observers.tl|        (string.eq (runtime.string-concat4 a 1 b 1 a 1 b 1) "abab")	-
+function:stdlib.runtime/string-concat5	aliasing	fixture|tests/integration/runtime_ffi_contract_observers.tl|        (string.eq (runtime.string-concat5 a 1 b 1 a 1 b 1 a 1) "ababa")))))	-
+function:stdlib.runtime/string-concat5	lifetime-ownership	-	-
+function:stdlib.runtime/string-concat5	memory-validity	fixture|tests/integration/runtime_ffi_contract_observers.tl|        (string.eq (runtime.string-concat5 a 1 b 1 a 1 b 1 a 1) "ababa")))))	-
+function:stdlib.runtime/string-length	memory-validity	fixture|tests/integration/runtime_ffi_contract_observers.tl|      (= (runtime.string-length "abc") 3)	fixture|tests/integration/runtime_ffi_contract_observers.tl|      (= (runtime.string-length "") 0)
+function:stdlib.runtime/substring	aliasing	-	-
+function:stdlib.runtime/substring	lifetime-ownership	-	-
+function:stdlib.runtime/substring	memory-validity	fixture|tests/integration/runtime_ffi_contract_observers.tl|        (string.eq (runtime.substring a 1 2) "bc")	fixture|tests/safety/runtime_memory_string_safe_reject.tl|    (runtime.substring (ptr-null : (Ptr u8)) 0 1)
+function:stdlib.runtime/windows-allocation-abort	abi-callback	-	-
+function:stdlib.runtime/windows-allocation-abort	resource-state	-	-
+value:stdlib.runtime/runtime-str-view-arena	data-race-ordering	-	-
+value:stdlib.runtime/runtime-str-view-arena	lifetime-ownership	-	-
+value:stdlib.runtime/runtime-str-view-arena	resource-state	-	-
+value:stdlib.runtime/runtime-test-case-failed	data-race-ordering	-	-
+value:stdlib.runtime/runtime-test-case-failed	resource-state	-	-
+value:stdlib.runtime/runtime-test-failed-count	data-race-ordering	-	-
+value:stdlib.runtime/runtime-test-failed-count	resource-state	-	-
+value:stdlib.runtime/runtime-test-suite-active	data-race-ordering	-	-
+value:stdlib.runtime/runtime-test-suite-active	resource-state	-	-

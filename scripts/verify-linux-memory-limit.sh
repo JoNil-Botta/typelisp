@@ -148,7 +148,8 @@ exercise_backend() {
 
 # Pin the observation order: the workload cannot allocate until the second
 # RSS collection, and that collection waits for its kernel OOM before returning.
-# A separate RSS-only case keeps the fallback termination path mandatory.
+# Separate cases cover RSS-only termination and loss of sampling without a
+# breach while an ordinary workload is still running.
 exercise_sampled_observation_races() (
     cat > "$WORKDIR/rss-race-measure.sh" <<'EOF'
 #!/bin/sh
@@ -161,6 +162,17 @@ shift 3
 TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE=$metrics_file
 export TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE
 linux_memory_limit_read_process_group_rss_kib() {
+    case $TYPELISP_MEMORY_RACE_MODE in
+        initial-read-failure) return 1 ;;
+        initial-zero)
+            _linux_memory_limit_rss_kib=0
+            return 0
+            ;;
+        initial-excess)
+            _linux_memory_limit_rss_kib=65536
+            return 0
+            ;;
+    esac
     _race_group=$1
     _race_workload=$2
     _race_leaf="$_race_workload/tlmem-run"
@@ -172,6 +184,15 @@ linux_memory_limit_read_process_group_rss_kib() {
         return 0
     fi
     : > "$TYPELISP_MEMORY_RACE_DIR/start"
+    if [ "$TYPELISP_MEMORY_RACE_MODE" = read-failure ]; then
+        _race_attempt=0
+        while [ ! -s "$TYPELISP_MEMORY_RACE_DIR/workload-pid" ]; do
+            [ "$_race_attempt" -lt 200 ] || return 1
+            _race_attempt=$((_race_attempt + 1))
+            sleep 0.01
+        done
+        return 1
+    fi
     _race_attempt=0
     while :; do
         _race_kills=0
@@ -199,31 +220,93 @@ linux_memory_limit_read_process_group_rss_kib() {
     _linux_memory_limit_rss_kib=65536
     return 0
 }
+case $TYPELISP_MEMORY_RACE_MODE in
+    initial-*) trap '' TERM ;;
+esac
 measure_status=0
 linux_memory_limit_sample_process_group "$limit_bytes" "$@" || measure_status=$?
+case $TYPELISP_MEMORY_RACE_MODE in
+    initial-* | read-failure)
+        # Check before the enclosing backend's own teardown can hide a leak.
+        if ! kill -0 "$_linux_memory_limit_pid" 2>/dev/null &&
+            grep -Fxq 'populated 0' "$_linux_memory_limit_workload/cgroup.events" &&
+            [ ! -e "$_linux_memory_limit_gate_dir" ]; then
+            : > "$TYPELISP_MEMORY_RACE_DIR/cleaned"
+        fi
+        ;;
+esac
 exit "$measure_status"
 EOF
     cat > "$WORKDIR/rss-race-workload.sh" <<'EOF'
 #!/bin/sh
 set -eu
+case $TYPELISP_MEMORY_RACE_MODE in
+    initial-*) echo 'gated command started'; exit 99 ;;
+esac
 while [ ! -e "$TYPELISP_MEMORY_RACE_DIR/start" ]; do sleep 0.01; done
 case $TYPELISP_MEMORY_RACE_MODE in
     kernel) exec awk 'BEGIN { s = "x"; while (1) s = s s }' ;;
     rss | transient | sampling-error) exec sleep 30 ;;
+    read-failure)
+        sleep 30 &
+        printf '%s\n' "$$" > "$TYPELISP_MEMORY_RACE_DIR/workload-pid"
+        wait
+        ;;
 esac
 EOF
-    for TYPELISP_MEMORY_RACE_MODE in kernel rss transient sampling-error; do
+    for TYPELISP_MEMORY_RACE_MODE in kernel rss transient sampling-error read-failure \
+        initial-read-failure initial-zero initial-excess; do
         TYPELISP_MEMORY_RACE_DIR="$WORKDIR/rss-race-$TYPELISP_MEMORY_RACE_MODE"
         export TYPELISP_MEMORY_RACE_MODE TYPELISP_MEMORY_RACE_DIR
         mkdir "$TYPELISP_MEMORY_RACE_DIR"
+        TMPDIR="$TYPELISP_MEMORY_RACE_DIR"
+        export TMPDIR
+        metrics="$TYPELISP_MEMORY_RACE_DIR/report.memory"
+        if [ "$TYPELISP_MEMORY_RACE_MODE" = initial-read-failure ]; then
+            metrics=
+        fi
         status=0
-        TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE="$TYPELISP_MEMORY_RACE_DIR/report.memory" \
+        TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE="$metrics" \
             linux_memory_limit_run_sampled 33554432 \
             timeout --signal=TERM --kill-after=5s 5 \
             sh "$WORKDIR/rss-race-measure.sh" "$ROOT" 33554432 \
-            "$TYPELISP_MEMORY_RACE_DIR/report.memory" \
+            "$metrics" \
             sh "$WORKDIR/rss-race-workload.sh" \
             > "$TYPELISP_MEMORY_RACE_DIR/stdout" 2> "$TYPELISP_MEMORY_RACE_DIR/stderr" || status=$?
+        case $TYPELISP_MEMORY_RACE_MODE in
+            initial-read-failure) diagnostic='failed to read initial process memory' ;;
+            initial-zero) diagnostic='failed to establish initial memory measurement' ;;
+            initial-excess) diagnostic='memory limit exceeded before command launch' ;;
+        esac
+        case $TYPELISP_MEMORY_RACE_MODE in
+            initial-*)
+                expected_status=2
+                expected_reason=wrapper-failure
+                if [ "$TYPELISP_MEMORY_RACE_MODE" = initial-excess ]; then
+                    expected_status=137
+                    expected_reason=memory-limit
+                fi
+                [ "$status" -eq "$expected_status" ] &&
+                    [ "$LINUX_MEMORY_LIMIT_REASON" = "$expected_reason" ] &&
+                    [ ! -s "$TYPELISP_MEMORY_RACE_DIR/stdout" ] &&
+                    [ -f "$TYPELISP_MEMORY_RACE_DIR/cleaned" ] &&
+                    grep -Fq "$diagnostic" "$TYPELISP_MEMORY_RACE_DIR/stderr" || {
+                        cat "$TYPELISP_MEMORY_RACE_DIR/stderr" >&2
+                        fail "$TYPELISP_MEMORY_RACE_MODE lost gated cleanup or result classification"
+                    }
+                continue
+                ;;
+        esac
+        if [ "$TYPELISP_MEMORY_RACE_MODE" = read-failure ]; then
+            [ "$status" -eq 2 ] && [ "$LINUX_MEMORY_LIMIT_REASON" = wrapper-failure ] &&
+                [ -s "$TYPELISP_MEMORY_RACE_DIR/workload-pid" ] &&
+                [ -f "$TYPELISP_MEMORY_RACE_DIR/cleaned" ] &&
+                grep -Fq 'failed to read process memory after launch' "$TYPELISP_MEMORY_RACE_DIR/stderr" || {
+                cat "$TYPELISP_MEMORY_RACE_DIR/stderr" >&2
+                fail "post-launch sampling failure lost its cleanup or wrapper-failure status"
+            }
+            continue
+        fi
         [ "$status" -eq 137 ] || {
             cat "$TYPELISP_MEMORY_RACE_DIR/stderr" >&2
             fail "RSS observation fixture $TYPELISP_MEMORY_RACE_MODE returned $status"
@@ -243,7 +326,30 @@ EOF
                 fail "RSS-only excess lost fallback termination without a kernel OOM"
         fi
     done
-    echo '[linux-memory-limit] kernel/RSS observation race and RSS-only termination passed'
+    echo '[linux-memory-limit] kernel/RSS decision precedence and sampling-failure cleanup passed'
+)
+
+exercise_numeric_bounds() (
+    for invalid_mib in 000 8796093022144 8796093022208 17592186044448 99999999999999999999999999; do
+        status=0
+        "$ROOT/scripts/run-memory-bounded.sh" --limit-mib "$invalid_mib" \
+            --report "$WORKDIR/invalid-mib.report" -- "$WORKDIR/must-not-run" \
+            2> "$WORKDIR/invalid-mib.stderr" || status=$?
+        [ "$status" -eq 2 ] && [ ! -e "$WORKDIR/invalid-mib.report" ] &&
+            grep -Eq 'positive decimal MiB count|sampler headroom' "$WORKDIR/invalid-mib.stderr" ||
+            fail "invalid MiB limit $invalid_mib was not rejected by argument validation"
+    done
+    for invalid_bytes in 000 9223372036854775808 99999999999999999999999999; do
+        status=0
+        linux_memory_limit_run "$invalid_bytes" "$WORKDIR/must-not-run" \
+            2> "$WORKDIR/invalid-bytes.stderr" || status=$?
+        [ "$status" -eq 2 ] &&
+            grep -Eq 'positive byte count|signed 64-bit byte range' "$WORKDIR/invalid-bytes.stderr" ||
+            fail "invalid byte limit $invalid_bytes was not rejected by argument validation"
+    done
+    linux_memory_limit_validate_bytes 9223372036787666943 1 ||
+        fail "largest byte limit with sampler headroom did not validate"
+    echo '[linux-memory-limit] decimal limits and overflow bounds passed'
 )
 
 # Prove the cgroup v2 sampler hot path never invokes host-wide `ps -eL` (or any
@@ -263,7 +369,7 @@ EOF
     export PATH
 
     status=0
-    "$ROOT/scripts/run-memory-bounded.sh" --limit-mib 64 --timeout-seconds 10 \
+    "$ROOT/scripts/run-memory-bounded.sh" --limit-mib 00064 --timeout-seconds 10 \
         --report "$WORKDIR/no-ps-sleep.report" -- sh -c 'sleep 0.35' \
         > "$WORKDIR/no-ps-sleep.stdout" 2> "$WORKDIR/no-ps-sleep.stderr" || status=$?
     [ "$status" -eq 0 ] || {
@@ -273,6 +379,8 @@ EOF
     }
     grep -Fxq 'reason=success' "$WORKDIR/no-ps-sleep.report" ||
         fail "cgroup sampler sleep fixture lost reason=success"
+    grep -Fxq 'limit_bytes=67108864' "$WORKDIR/no-ps-sleep.report" ||
+        fail "cgroup sampler sleep fixture did not interpret its limit as decimal"
     peak=$(sed -n 's/^peak_memory_bytes=//p' "$WORKDIR/no-ps-sleep.report")
     case "$peak" in
         '' | *[!0-9]* | 0) fail "cgroup sampler sleep fixture lost peak_memory_bytes" ;;
@@ -341,6 +449,8 @@ EOF
         else
             [ "$status" -eq 1 ] && [ ! -s "$TYPELISP_MEMORY_ISOLATION_DIR/stdout" ] ||
                 fail "failed process-group creation ran its command or returned $status"
+            grep -Fxq 'reason=wrapper-failure' "$TYPELISP_MEMORY_ISOLATION_DIR/report" ||
+                fail 'isolation failure lost wrapper-failure classification'
             elapsed=$(sed -n 's/^process-group sampler failed to isolate command process group after \([0-9]*\) ms (limit 5000 ms)$/\1/p' \
                 "$TYPELISP_MEMORY_ISOLATION_DIR/stderr")
             [ "${elapsed:-0}" -ge 5000 ] && [ "$elapsed" -lt 10000 ] ||
@@ -356,6 +466,29 @@ EOF
 
 exercise_sampled_backend() {
     _sampled_prefix="$WORKDIR/sampled"
+    for _sampled_metrics in '' "$_sampled_prefix.exit-2.metrics"; do
+        _sampled_status=0
+        TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE="$_sampled_metrics" \
+            linux_memory_limit_run_sampled 33554432 \
+            "$ROOT/scripts/run-memory-bounded.sh" --linux-rss-measure \
+            33554432 "$_sampled_metrics" sh -c '
+                test -z "${TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT+x}" || exit 99
+                exit 2
+            ' > "$_sampled_prefix.stdout" 2> "$_sampled_prefix.stderr" ||
+            _sampled_status=$?
+        [ "$_sampled_status" -eq 2 ] && [ "$LINUX_MEMORY_LIMIT_REASON" = command-failure ] || {
+            cat "$_sampled_prefix.stderr" >&2
+            fail "sampled workload exit 2 lost command-failure classification"
+        }
+    done
+    # A sampler that exits before recording completion supplies no workload status.
+    _sampled_status=0
+    TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE="$_sampled_prefix.unconfirmed.metrics" \
+        linux_memory_limit_run_sampled 33554432 sh -c 'exit 2' \
+        > "$_sampled_prefix.stdout" 2> "$_sampled_prefix.stderr" || _sampled_status=$?
+    [ "$_sampled_status" -eq 2 ] && [ "$LINUX_MEMORY_LIMIT_REASON" = wrapper-failure ] &&
+        [ "$(cat "$_sampled_prefix.unconfirmed.metrics")" = 0 ] ||
+        fail 'missing sampler completion accepted a workload status or peak'
     "$ROOT/scripts/run-memory-bounded.sh" --limit-mib 32 \
         --report "$_sampled_prefix.containment" -- sh -c '
             while read -r line; do
@@ -1299,6 +1432,7 @@ EOF
     echo "[linux-memory-limit] vfork RSS deduplication and real over-limit enforcement passed"
 }
 
+exercise_numeric_bounds
 exercise_backend systemd-user-cgroup
 exercise_sampled_observation_races
 exercise_no_host_ps_polling

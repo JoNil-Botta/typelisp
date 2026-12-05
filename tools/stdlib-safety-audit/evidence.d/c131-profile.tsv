@@ -1,0 +1,80 @@
+owner	risk	positive	adversarial
+extern:stdlib.profile/alloc-live-hook	abi-callback	-	-
+extern:stdlib.profile/alloc-live-hook	data-race-ordering	-	-
+extern:stdlib.profile/alloc-live-hook	resource-state	inline|stdlib/profile.tl|profile-api|linux-0	-
+extern:stdlib.profile/alloc-peak-hook	abi-callback	-	-
+extern:stdlib.profile/alloc-peak-hook	data-race-ordering	-	-
+extern:stdlib.profile/alloc-peak-hook	resource-state	inline|stdlib/profile.tl|profile-api|linux-0	-
+extern:stdlib.profile/alloc-reset-peak-hook	abi-callback	-	-
+extern:stdlib.profile/alloc-reset-peak-hook	data-race-ordering	-	-
+extern:stdlib.profile/alloc-reset-peak-hook	resource-state	fixture|tests/integration/compile_profile_nested_peak_reset.tl|      (if (and (= marker 37) (= after-live before-live) (> compile-wide-peak 0))	-
+extern:stdlib.profile/alloc-total-hook	abi-callback	-	-
+extern:stdlib.profile/alloc-total-hook	data-race-ordering	-	-
+extern:stdlib.profile/alloc-total-hook	resource-state	inline|stdlib/profile.tl|profile-api|linux-0	-
+extern:stdlib.profile/windows-query-performance-counter	abi-callback	-	-
+extern:stdlib.profile/windows-query-performance-counter	data-race-ordering	-	-
+extern:stdlib.profile/windows-query-performance-counter	lifetime-ownership	-	-
+extern:stdlib.profile/windows-query-performance-counter	memory-validity	-	-
+extern:stdlib.profile/windows-query-performance-frequency	abi-callback	-	-
+extern:stdlib.profile/windows-query-performance-frequency	data-race-ordering	-	-
+extern:stdlib.profile/windows-query-performance-frequency	lifetime-ownership	-	-
+extern:stdlib.profile/windows-query-performance-frequency	memory-validity	-	-
+function:stdlib.profile/alloc-live	data-race-ordering	fixture|tests/integration/profile_alloc_counter_reads.tl|        (= (profile.alloc-live) before-live)	fixture|tests/integration/profile_alloc_counter_reads.tl|      (= (profile.alloc-live) after-live)
+function:stdlib.profile/alloc-live	resource-state	fixture|tests/integration/profile_alloc_counter_reads.tl|      (>= (- during-live live) 32768)	fixture|tests/integration/profile_alloc_counter_reads.tl|      (= after-live before-live)
+function:stdlib.profile/alloc-peak	data-race-ordering	fixture|tests/integration/profile_alloc_counter_reads.tl|        (= (profile.alloc-peak) before-peak))]	fixture|tests/integration/profile_alloc_counter_reads.tl|      (= (profile.alloc-peak) after-peak))
+function:stdlib.profile/alloc-peak	resource-state	fixture|tests/integration/profile_alloc_counter_reads.tl|      (= during-peak during-live))))	fixture|tests/integration/profile_alloc_counter_reads.tl|      (>= (- after-peak after-live) 32768)
+function:stdlib.profile/alloc-reset-peak	data-race-ordering	-	-
+function:stdlib.profile/alloc-reset-peak	resource-state	fixture|tests/integration/compile_profile_nested_peak_reset.tl|      (if (and (= marker 37) (= after-live before-live) (> compile-wide-peak 0))	-
+function:stdlib.profile/alloc-total	data-race-ordering	fixture|tests/integration/profile_alloc_counter_reads.tl|        (= (profile.alloc-total) before-total)	fixture|tests/integration/profile_alloc_counter_reads.tl|      (= (profile.alloc-total) after-total)
+function:stdlib.profile/alloc-total	resource-state	fixture|tests/integration/profile_alloc_counter_reads.tl|      (>= (- during-total total) 32768)	fixture|tests/integration/profile_alloc_counter_reads.tl|      (>= (- after-total before-total) 32768)
+function:stdlib.profile/compile-wide-peak-current	data-race-ordering	-	-
+function:stdlib.profile/compile-wide-peak-current	resource-state	-	-
+function:stdlib.profile/compile-wide-peak-finish!	data-race-ordering	-	-
+function:stdlib.profile/compile-wide-peak-finish!	resource-state	fixture|tests/integration/compile_profile_nested_peak_reset.tl|      (if (and (= marker 37) (= after-live before-live) (> compile-wide-peak 0))	-
+function:stdlib.profile/compile-wide-peak-note!	data-race-ordering	-	-
+function:stdlib.profile/compile-wide-peak-note!	resource-state	fixture|tests/integration/compile_profile_nested_peak_reset.tl|      (if (and (= marker 37) (= after-live before-live) (> compile-wide-peak 0))	-
+function:stdlib.profile/compile-wide-peak-start!	data-race-ordering	-	-
+function:stdlib.profile/compile-wide-peak-start!	resource-state	fixture|tests/integration/compile_profile_nested_peak_reset.tl|      (if (and (= marker 37) (= after-live before-live) (> compile-wide-peak 0))	-
+function:stdlib.profile/linux-now-ms	abi-callback	-	-
+function:stdlib.profile/linux-now-ms	data-race-ordering	-	-
+function:stdlib.profile/linux-now-ms	memory-validity	-	-
+function:stdlib.profile/linux-now-ms	resource-state	inline|stdlib/profile.tl|profile-api|linux-0	-
+function:stdlib.profile/linux-now-ticks	abi-callback	-	-
+function:stdlib.profile/linux-now-ticks	data-race-ordering	-	-
+function:stdlib.profile/linux-now-ticks	memory-validity	-	-
+function:stdlib.profile/linux-now-ticks	resource-state	inline|stdlib/profile.tl|profile-api|linux-0	-
+function:stdlib.profile/linux-ticks-per-second	resource-state	inline|stdlib/profile.tl|profile-api|linux-0	-
+function:stdlib.profile/now-ms	abi-callback	-	-
+function:stdlib.profile/now-ms	data-race-ordering	-	-
+function:stdlib.profile/now-ms	memory-validity	-	-
+function:stdlib.profile/now-ms	resource-state	inline|stdlib/profile.tl|profile-api|linux-0	-
+function:stdlib.profile/now-ticks	abi-callback	-	-
+function:stdlib.profile/now-ticks	data-race-ordering	-	-
+function:stdlib.profile/now-ticks	memory-validity	-	-
+function:stdlib.profile/now-ticks	resource-state	inline|stdlib/profile.tl|profile-api|linux-0	-
+function:stdlib.profile/test-allocation	lifetime-ownership	-	-
+function:stdlib.profile/test-allocation	memory-validity	inline|stdlib/profile.tl|profile-api|linux-0	-
+function:stdlib.profile/test-assert	resource-state	inline|stdlib/profile.tl|profile-api|linux-0	-
+function:stdlib.profile/test-fail	resource-state	-	-
+function:stdlib.profile/ticks-per-second	abi-callback	-	-
+function:stdlib.profile/ticks-per-second	data-race-ordering	-	-
+function:stdlib.profile/ticks-per-second	memory-validity	-	-
+function:stdlib.profile/ticks-per-second	resource-state	inline|stdlib/profile.tl|profile-api|linux-0	-
+function:stdlib.profile/windows-now-ms	abi-callback	-	-
+function:stdlib.profile/windows-now-ms	data-race-ordering	-	-
+function:stdlib.profile/windows-now-ms	memory-validity	-	-
+function:stdlib.profile/windows-now-ms	resource-state	inline|stdlib/profile.tl|profile-api|windows-0	-
+function:stdlib.profile/windows-now-ticks	abi-callback	-	-
+function:stdlib.profile/windows-now-ticks	data-race-ordering	-	-
+function:stdlib.profile/windows-now-ticks	memory-validity	-	-
+function:stdlib.profile/windows-now-ticks	resource-state	inline|stdlib/profile.tl|profile-api|windows-0	-
+function:stdlib.profile/windows-ticks-per-second	abi-callback	-	-
+function:stdlib.profile/windows-ticks-per-second	data-race-ordering	-	-
+function:stdlib.profile/windows-ticks-per-second	memory-validity	-	-
+function:stdlib.profile/windows-ticks-per-second	resource-state	inline|stdlib/profile.tl|profile-api|windows-0	-
+value:stdlib.profile/compile-wide-peak-active	data-race-ordering	-	-
+value:stdlib.profile/compile-wide-peak-active	resource-state	fixture|tests/integration/compile_profile_nested_peak_reset.tl|      (if (and (= marker 37) (= after-live before-live) (> compile-wide-peak 0))	-
+value:stdlib.profile/compile-wide-peak-best	data-race-ordering	-	-
+value:stdlib.profile/compile-wide-peak-best	resource-state	fixture|tests/integration/compile_profile_nested_peak_reset.tl|      (if (and (= marker 37) (= after-live before-live) (> compile-wide-peak 0))	-
+value:stdlib.profile/compile-wide-peak-start-live	data-race-ordering	-	-
+value:stdlib.profile/compile-wide-peak-start-live	resource-state	fixture|tests/integration/compile_profile_nested_peak_reset.tl|      (if (and (= marker 37) (= after-live before-live) (> compile-wide-peak 0))	-

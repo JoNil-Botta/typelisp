@@ -2,3 +2,4 @@ path	required	advisory	reason
 stdlib/process_harness.tl	stage2-process-containment,stage2-public-tool-cli-transcripts-1	@stdlib	Native parent-side test harness section ownership and completion decoding.
 stdlib/process_harness_record.tl	stage2-process-containment,stage2-public-tool-cli-transcripts-1	@stdlib	Shared wire layout for the test coordinator and generated child harness.
 src/test_harness_child.tl	stage2-public-tool-cli-transcripts-1	@compiler	Generated child-side test harness runtime for isolated inline test runs.
+src/test_cli_core*.tl	stage2-cli-host-action-smoke,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4	@compiler	The typelisp test coordinator (staging, --jobs scheduling, reports) is exercised by the host-action smoke and public test transcripts.

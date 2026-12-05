@@ -78,7 +78,8 @@ Summary:
 Summary:
     Build a source file or package artifact.
     A cross build uses stdlib source when automatic discovery finds no target
-    install. Closed non-debug builds can use the built-in PE and ELF linkers.
+    install. Closed builds, including --debug builds, can use the built-in PE
+    and ELF linkers.
 "
     "    --message-format <human|json|json-telemetry>\t  Write NDJSON events to stdout in JSON modes
     -o <exe>\t                       Source build executable output path
@@ -195,6 +196,7 @@ Summary:
     --identical-if-branches\t         Enable identical-if-branches warnings with --lint
     --redundant-begin\t               Enable redundant-begin warnings with --lint
     --manual-result-propagation\t     Enable manual-result-propagation warnings with --lint
+    --covered-match-arm\t             Enable covered-match-arm warnings with --lint
     --redundant-function-name\t       Enable redundant-function-name warnings with --lint
     --deprecated-string-concat\t      Enable string-concat warnings with --lint
     --format <human|json>\t          Output format (default human)
@@ -412,7 +414,7 @@ Summary:
     "Lint source files or a package"
     ""
     "Usage:
-    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--noncanonical-boolean-expression] [--identical-if-branches] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--covered-match-arm] [--prefer-dotted-field] [--name-case] [--noncanonical-boolean-expression] [--identical-if-branches] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
 
 Summary:
     Lint source files or every source in a package.
@@ -430,6 +432,7 @@ Summary:
     --redundant-function-name\t      Enable staged redundant module-prefix lint
     --redundant-begin\t              Enable staged redundant begin lint
     --manual-result-propagation\t    Enable staged manual Result propagation lint (inventory summary on stderr)
+    --covered-match-arm\t            Enable staged lint for match arms earlier arms together cover
     --prefer-dotted-field\t          Deprecated compatibility flag; dotted fields are required
     --name-case\t                    Enable staged declaration/binder casing lints
     --noncanonical-boolean-expression\t  Enable staged canonical boolean expression lint
@@ -568,6 +571,8 @@ Summary:
     --suite-timeout-ms <N>\t         Deadline for the whole inline test invocation
     --show-output <failures|all|none>\t  Show captured test streams (default failures)
     --fail-fast\t                    Stop launching cases after the first unexpected failure
+    --jobs <auto|N>\t                Limit concurrent test processes to auto or 1 to 64 (default 1)
+    --verbose\t                      Report effective jobs and staging usage
     --prefix-cache-stats\t           Print typecheck prefix-cache stats for a batch
     --manifest-path <file>\t         Defaults to nearest typelisp.pkg upward when no file is provided
     --profile dev|release\t          Package profile (default dev)

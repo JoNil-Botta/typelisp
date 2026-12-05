@@ -33,6 +33,13 @@ enable skipped cases. Only a completed assertion failure satisfies
 `--timeout-ms N` to change the default or declaration metadata to override it.
 `--suite-timeout-ms N` starts the suite budget before preparation and limits
 case execution in either mode.
+`--jobs <auto|N>` runs up to N case processes at once (default 1, maximum 64;
+`auto` uses the worker count capped at 4 on Linux and 1 on Windows). All
+selected sources compile and stage before any case runs, so one compile error
+means no case runs. Output order, summaries, and exit codes are identical for
+every job count. With `--fail-fast`, cases launch in waves of N and the wave
+holding the first failure still finishes. Package integration programs share
+the case deadline, suite budget, and 1 MiB capture limits.
 
 `--filter <substring>` selects inline-test names and package integration
 paths. `--exact <name>` selects a complete name or normalized integration
@@ -93,6 +100,10 @@ passes a Result residual through to the enclosing function, using the checked
 typecheck's semantic facts and the shared `try` compatibility query, and
 prints one inventory summary line (candidates and rejection categories) on
 stderr;
+`--covered-match-arm` reports a match arm that the earlier arms together
+already cover (such as `_` after every variant), reading each scrutinee's
+enum and its declared variants from the checked typecheck; an arm the
+checker's exhaustiveness rule still needs is not reported;
 `--prefer-dotted-field` is a deprecated no-op because dotted projection is now
 the only public field syntax. `--name-case` enforces those naming conventions.
 `--noncanonical-boolean-expression` reports exactly `(not (= a b))`,

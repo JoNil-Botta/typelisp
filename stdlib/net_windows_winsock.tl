@@ -1638,7 +1638,9 @@
         (atomic-load (ptr-addr-of winsock-test-wave-go)))
       0)
       (begin
-        (time.sleep-ms 1)
+        (match (time.sleep-ms 1)
+          [(time.OkTimeUnit) unit]
+          [(time.ErrTimeUnit _) (return 0)])
         unit)
       unit)
     (match (winsock-acquire)
@@ -1666,7 +1668,9 @@
         (atomic-load (ptr-addr-of winsock-test-wave-go)))
       0)
       (begin
-        (time.sleep-ms 1)
+        (match (time.sleep-ms 1)
+          [(time.OkTimeUnit) unit]
+          [(time.ErrTimeUnit _) (return 0)])
         unit)
       unit)
     (match (unsafe
@@ -1696,7 +1700,13 @@
               (atomic-load (ptr-addr-of winsock-test-wave-arrived)))
             total))
           (begin
-            (time.sleep-ms 1)
+            (match (time.sleep-ms 1)
+              [(time.OkTimeUnit) unit]
+              [(time.ErrTimeUnit _)
+                (begin
+                  (unsafe
+                    (atomic-store! (ptr-addr-of winsock-test-wave-go) 1))
+                  (return false))])
             unit)
           (set! attempts (+ attempts 1)))
         (let

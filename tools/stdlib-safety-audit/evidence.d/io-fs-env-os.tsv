@@ -1,0 +1,322 @@
+owner	risk	positive	adversarial
+extern:stdlib.crypto_random/windows-free-library	abi-callback	-	-
+extern:stdlib.crypto_random/windows-free-library	lifetime-ownership	-	-
+extern:stdlib.crypto_random/windows-free-library	resource-state	-	-
+extern:stdlib.env/env-win-get-environment-strings	abi-callback	-	-
+extern:stdlib.env/env-win-get-environment-strings	lifetime-ownership	-	-
+extern:stdlib.env/env-win-get-environment-strings	memory-validity	-	-
+extern:stdlib.env/env-win-get-environment-strings	resource-state	-	-
+extern:stdlib.env/env-win-set-environment-variable	abi-callback	-	-
+extern:stdlib.env/env-win-set-environment-variable	lifetime-ownership	-	-
+extern:stdlib.env/env-win-set-environment-variable	memory-validity	-	-
+extern:stdlib.env/env-win-set-environment-variable	resource-state	inline|stdlib/tests/env_api.tl|env-api|windows-0	-
+extern:stdlib.io/io-linux-error-word	abi-callback	-	-
+extern:stdlib.io/io-linux-error-word	data-race-ordering	fixture|tests/integration/io_thread_error.tl|    [fresh : bool (check-get 0)]	fixture|tests/integration/io_thread_error.tl|    (two-live?))
+extern:stdlib.io/io-linux-error-word	lifetime-ownership	-	-
+function:stdlib.crypto_random/fill-random!	abi-callback	-	-
+function:stdlib.crypto_random/fill-random!	aliasing	-	-
+function:stdlib.crypto_random/fill-random!	lifetime-ownership	-	-
+function:stdlib.crypto_random/fill-random!	memory-validity	fixture|tests/integration/stdlib_crypto_random.tl|      [(not (fill-ok? (&mut first))) 1]	inline|stdlib/crypto_random.tl|crypto-random-driver|linux-0
+function:stdlib.crypto_random/fill-random!	resource-state	fixture|tests/integration/stdlib_crypto_random.tl|      [(not (fill-ok? (&mut first))) 1]	-
+function:stdlib.crypto_random/fill-random-with!	abi-callback	-	-
+function:stdlib.crypto_random/fill-random-with!	aliasing	-	-
+function:stdlib.crypto_random/fill-random-with!	memory-validity	inline|stdlib/crypto_random.tl|crypto-random-driver|linux-0	fixture|tests/safety/crypto_random_driver_callable_reject.tl|        wrong-step)]
+function:stdlib.crypto_random/fill-random-with!	untrusted-input	inline|stdlib/crypto_random.tl|crypto-random-driver|linux-0	-
+function:stdlib.crypto_random/linux-random-step	abi-callback	-	-
+function:stdlib.crypto_random/linux-random-step	memory-validity	-	-
+function:stdlib.crypto_random/linux-random-step	resource-state	fixture|tests/integration/stdlib_crypto_random.tl|      [(not (fill-ok? (&mut first))) 1]	-
+function:stdlib.crypto_random/windows-random-step	abi-callback	-	-
+function:stdlib.crypto_random/windows-random-step	lifetime-ownership	-	-
+function:stdlib.crypto_random/windows-random-step	memory-validity	-	-
+function:stdlib.crypto_random/windows-random-step	resource-state	-	-
+function:stdlib.env/env-getenv-ptr-windows	abi-callback	-	-
+function:stdlib.env/env-getenv-ptr-windows	lifetime-ownership	-	-
+function:stdlib.env/env-getenv-ptr-windows	memory-validity	-	-
+function:stdlib.env/env-getenv-ptr-windows	resource-state	-	-
+function:stdlib.env/get	data-race-ordering	-	-
+function:stdlib.env/get	lifetime-ownership	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (env-arena-name 1 "KEPT") "kept")) 21]	-
+function:stdlib.env/get	resource-state	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (string.copy (& replaced)) "new")) 5]	inline|stdlib/tests/env_api.tl|env-api|linux-0
+function:stdlib.env/linux-environ	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-raw-table-ok? "TL_ENV_SYNC_GATED")) 24]
+function:stdlib.env/linux-environ	lifetime-ownership	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (env-arena-name 1 "KEPT") "kept")) 21]	-
+function:stdlib.env/linux-environ	memory-validity	-	-
+function:stdlib.env/linux-lock!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-raw-table-ok? "TL_ENV_SYNC_GATED")) 24]
+function:stdlib.env/linux-lock!	resource-state	-	-
+function:stdlib.env/linux-mutate!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-raw-table-ok? "TL_ENV_SYNC_GATED")) 24]
+function:stdlib.env/linux-mutate!	lifetime-ownership	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (env-arena-name 1 "KEPT") "kept")) 21]	-
+function:stdlib.env/linux-mutate!	resource-state	-	-
+function:stdlib.env/linux-mutate!	untrusted-input	fixture|tests/integration/env_arena_publication.tl|        (env.linux-mutate! (& name) "direct" true)	fixture|tests/integration/env_arena_publication.tl|        (not (env.linux-mutate! "TL=ENV" "value" true))
+function:stdlib.env/linux-nonmatching-count	lifetime-ownership	-	-
+function:stdlib.env/linux-nonmatching-count	memory-validity	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (string.copy (& kept)) "kept")) 4]	-
+function:stdlib.env/linux-rebuild!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-raw-table-ok? "TL_ENV_SYNC_GATED")) 24]
+function:stdlib.env/linux-rebuild!	lifetime-ownership	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (env-arena-name 1 "KEPT") "kept")) 21]	-
+function:stdlib.env/linux-rebuild!	memory-validity	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (string.copy (& replaced)) "new")) 5]	-
+function:stdlib.env/linux-rebuild!	untrusted-input	-	-
+function:stdlib.env/linux-unlock!	data-race-ordering	fixture|tests/integration/env_arena_publication.tl|      [(not replace-ok) 2]	fixture|tests/integration/env_thread_sync.tl|      [(not (env-sync-value-is? "TL_ENV_SYNC_QUEUED" "second")) 30]
+function:stdlib.env/linux-unlock!	resource-state	-	-
+function:stdlib.env/set!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(not (env-sync-raw-table-ok? "TL_ENV_SYNC_GATED")) 24]
+function:stdlib.env/set!	lifetime-ownership	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (env-arena-name 1 "KEPT") "kept")) 21]	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (string.copy (& replaced)) "new")) 5]
+function:stdlib.env/set!	resource-state	-	-
+function:stdlib.env/set!	untrusted-input	fixture|tests/integration/env_arena_publication.tl|      [(not replace-ok) 2]	inline|stdlib/tests/env_api.tl|env-api|linux-0
+function:stdlib.env/unset!	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	-
+function:stdlib.env/unset!	lifetime-ownership	fixture|tests/integration/env_arena_publication.tl|      [(env.var-exists? (& removed)) 6]	-
+function:stdlib.env/unset!	resource-state	-	-
+function:stdlib.env/unset!	untrusted-input	fixture|tests/integration/env_arena_publication.tl|      [(not remove-ok) 3]	inline|stdlib/tests/env_api.tl|env-api|linux-0
+function:stdlib.env/var-exists?	data-race-ordering	fixture|tests/integration/env_thread_sync.tl|        [(not (env-sync-job-complete? 1)) 91]	fixture|tests/integration/env_thread_sync.tl|    [(env.var-exists? "TL_ENV_SYNC_GATED") 22]
+function:stdlib.env/var-exists?	memory-validity	-	-
+function:stdlib.env/var-exists?	resource-state	inline|stdlib/tests/env_api.tl|env-api|linux-0	fixture|tests/integration/env_arena_publication.tl|      [(env.var-exists? (& removed)) 6]
+function:stdlib.env/var-value	data-race-ordering	-	-
+function:stdlib.env/var-value	lifetime-ownership	fixture|tests/integration/env_arena_publication.tl|      [(not (env-arena-value-is? (env-arena-name 1 "KEPT") "kept")) 21]	-
+function:stdlib.env/var-value	memory-validity	-	-
+function:stdlib.env/var-value	resource-state	inline|stdlib/tests/env_api.tl|env-api|linux-0	-
+function:stdlib.env/windows-set!	abi-callback	-	-
+function:stdlib.env/windows-set!	lifetime-ownership	-	-
+function:stdlib.env/windows-set!	resource-state	inline|stdlib/tests/env_api.tl|env-api|windows-0	-
+function:stdlib.env/windows-set!	untrusted-input	inline|stdlib/tests/env_api.tl|env-api|windows-0	-
+function:stdlib.env/windows-unset!	abi-callback	-	-
+function:stdlib.env/windows-unset!	data-race-ordering	-	-
+function:stdlib.env/windows-unset!	resource-state	inline|stdlib/tests/env_api.tl|env-api|windows-0	-
+function:stdlib.env/windows-unset!	untrusted-input	inline|stdlib/tests/env_api.tl|env-api|windows-0	-
+function:stdlib.fs/file-kind-status	resource-state	inline|stdlib/tests/msvc_api.tl|msvc-sdk-scan|linux-0	inline|stdlib/tests/fs_api.tl|fs-api|linux-0
+function:stdlib.fs/file-kind-status	untrusted-input	-	-
+function:stdlib.fs/file-lock-close-status	lifetime-ownership	-	-
+function:stdlib.fs/file-lock-close-status	resource-state	-	fixture|tests/safety/fs_raw_resource_integer_safe_reject.tl|  (fs.file-lock-close-status -1))
+function:stdlib.fs/file-metadata-probe-with-links	abi-callback	-	-
+function:stdlib.fs/file-metadata-probe-with-links	memory-validity	-	-
+function:stdlib.fs/file-metadata-probe-with-links	resource-state	fixture|tests/integration/windows_nt_create_file_boundary.tl|                              (= (fs.file-size-status (& created)) 0)	inline|stdlib/tests/fs_api.tl|fs-api|linux-0
+function:stdlib.fs/file-metadata-probe-with-links	untrusted-input	-	-
+function:stdlib.fs/file-size-status	memory-validity	-	-
+function:stdlib.fs/file-size-status	resource-state	fixture|tests/integration/windows_nt_create_file_boundary.tl|                              (= (fs.file-size-status (& created)) 0)	inline|stdlib/tests/fs_api.tl|fs-api|linux-0
+function:stdlib.fs/fs-windows-file-metadata-probe	abi-callback	-	-
+function:stdlib.fs/fs-windows-file-metadata-probe	memory-validity	-	-
+function:stdlib.fs/fs-windows-file-metadata-probe	resource-state	inline|stdlib/tests/fs_api.tl|fs-api|windows-0	-
+function:stdlib.fs/fs-windows-nt-create-result-from-status	abi-callback	-	-
+function:stdlib.fs/fs-windows-nt-create-result-from-status	resource-state	inline|stdlib/fs_rooted_windows.tl|windows-native-create-status|windows-0	-
+function:stdlib.fs/linux-file-metadata-probe	abi-callback	-	-
+function:stdlib.fs/linux-file-metadata-probe	memory-validity	-	-
+function:stdlib.fs/linux-file-metadata-probe	resource-state	inline|stdlib/tests/fs_api.tl|fs-api|linux-0	-
+function:stdlib.fs/linux-read-dir-append-page!	abi-callback	-	-
+function:stdlib.fs/linux-read-dir-append-page!	aliasing	-	-
+function:stdlib.fs/linux-read-dir-append-page!	memory-validity	inline|stdlib/tests/fs_api.tl|fs-api|linux-0	-
+function:stdlib.fs/linux-read-dir-append-page!	untrusted-input	inline|stdlib/tests/fs_api.tl|fs-api|linux-0	-
+function:stdlib.fs/metadata-read-i64-at	abi-callback	-	-
+function:stdlib.fs/metadata-read-i64-at	aliasing	-	-
+function:stdlib.fs/metadata-read-i64-at	memory-validity	fixture|tests/safety/fs_raw_helper_unsafe_call_ok.tl|    (fs.metadata-read-i64-at base offset)))	fixture|tests/safety/fs_raw_metadata_safe_reject.tl|  (fs.metadata-read-i64-at (ptr-null : (MutPtr u8)) 0))
+function:stdlib.fs/read-dir-payload	lifetime-ownership	-	-
+function:stdlib.fs/read-dir-payload	memory-validity	inline|stdlib/tests/fs_api.tl|fs-api|linux-0	-
+function:stdlib.fs/read-dir-payload	resource-state	inline|stdlib/tests/msvc_api.tl|msvc-toolset-read-dir|linux-0	inline|stdlib/tests/fs_api.tl|fs-api|linux-0
+function:stdlib.fs/read-dir-payload	untrusted-input	-	-
+function:stdlib.fs/read-dir-status	abi-callback	-	-
+function:stdlib.fs/read-dir-status	resource-state	fixture|tests/safety/fs_owned_wrappers_safe_ok.tl|    (fs.read-dir-status (string.copy path))	-
+function:stdlib.fs/status-from-result	resource-state	fixture|tests/integration/io_error_status.tl|    (and (= (fs.status-from-result 0) 0) (= (io.last-error-code) 13))	fixture|tests/integration/io_error_status.tl|    (if (and (= status 2) (= (fs.status-from-result -1) status))
+function:stdlib.fs/try-read-dir	lifetime-ownership	-	-
+function:stdlib.fs/try-read-dir	memory-validity	-	-
+function:stdlib.fs/try-read-dir	resource-state	inline|stdlib/tests/fs_api.tl|fs-api|linux-0	-
+function:stdlib.fs/try-read-dir	untrusted-input	inline|stdlib/tests/msvc_api.tl|msvc-toolset-read-dir|linux-0	inline|stdlib/tests/fs_api.tl|fs-api|linux-0
+function:stdlib.fs/windows-nt-create-file-relative	abi-callback	inline|stdlib/tests/fs_api.tl|fs-api|windows-0	-
+function:stdlib.fs/windows-nt-create-file-relative	lifetime-ownership	-	-
+function:stdlib.fs/windows-nt-create-file-relative	memory-validity	-	-
+function:stdlib.fs/windows-nt-create-file-relative	resource-state	inline|stdlib/fs_rooted_windows.tl|windows-native-create-status|windows-0	-
+function:stdlib.fs/windows-nt-create-file-relative	untrusted-input	-	-
+function:stdlib.fs_rooted/close-file!	lifetime-ownership	-	-
+function:stdlib.fs_rooted/close-file!	resource-state	-	gate|scripts/verify-fs-rooted-linux.sh|                    fail "portable $entry should be empty"
+function:stdlib.fs_rooted/create-directory	abi-callback	-	-
+function:stdlib.fs_rooted/create-directory	lifetime-ownership	-	-
+function:stdlib.fs_rooted/create-directory	resource-state	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim/moved/é😀"	gate|scripts/verify-fs-rooted-linux.sh|                *) fail "portable $route $scenario expected 42 and 43, got $a and $b" ;;
+function:stdlib.fs_rooted/create-directory	untrusted-input	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim/moved/é😀"	-
+function:stdlib.fs_rooted/create-file	abi-callback	-	-
+function:stdlib.fs_rooted/create-file	lifetime-ownership	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim"	fixture|tests/safety/fs_rooted_file_copy_reject.tl|      (with ([_copy file rooted.drop-file]) 42))))
+function:stdlib.fs_rooted/create-file	resource-state	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim"	gate|scripts/verify-fs-rooted-linux.sh|                *) fail "portable $route $scenario expected 42 and 43, got $a and $b" ;;
+function:stdlib.fs_rooted/create-file	untrusted-input	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim/moved/é😀"	-
+function:stdlib.fs_rooted/directory-status	lifetime-ownership	-	-
+function:stdlib.fs_rooted/directory-status	resource-state	gate|scripts/verify-fs-rooted-linux.sh|                *) fail "portable $route $scenario expected 42 and 43, got $a and $b" ;;	inline|stdlib/fs_rooted.tl|cancelled-root-acquisition|linux-0
+function:stdlib.fs_rooted/finish!	abi-callback	-	-
+function:stdlib.fs_rooted/finish!	lifetime-ownership	-	-
+function:stdlib.fs_rooted/finish!	memory-validity	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim"	gate|scripts/verify-fs-rooted-linux.sh|                    fail "portable $entry should be empty"
+function:stdlib.fs_rooted/finish!	resource-state	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim/moved/é😀"	gate|scripts/verify-fs-rooted-linux.sh|                    fail "portable $entry should be empty"
+function:stdlib.fs_rooted/linux-component-outcome	memory-validity	-	-
+function:stdlib.fs_rooted/linux-component-outcome	untrusted-input	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim/moved/é😀"	-
+function:stdlib.fs_rooted/open-root	abi-callback	-	-
+function:stdlib.fs_rooted/open-root	lifetime-ownership	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim/moved/é😀"	fixture|tests/safety/fs_rooted_directory_copy_reject.tl|    (with ([_copy directory rooted.drop-directory]) 42)))
+function:stdlib.fs_rooted/open-root	resource-state	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim/moved/é😀"	inline|stdlib/fs_rooted.tl|cancelled-root-acquisition|windows-0
+function:stdlib.fs_rooted/open-root	untrusted-input	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-component-valid?	memory-validity	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-component-valid?	untrusted-input	inline|stdlib/fs_rooted_linux.tl|fs-rooted-linux-component-validation|linux-0	-
+function:stdlib.fs_rooted_linux/linux-rooted-create-directory	abi-callback	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-create-directory	lifetime-ownership	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-create-directory	resource-state	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim/moved/é😀"	gate|scripts/verify-fs-rooted-linux.sh|                *) fail "portable $route $scenario expected 42 and 43, got $a and $b" ;;
+function:stdlib.fs_rooted_linux/linux-rooted-create-directory	untrusted-input	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-create-file	abi-callback	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-create-file	lifetime-ownership	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-create-file	resource-state	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim"	gate|scripts/verify-fs-rooted-linux.sh|                *) fail "portable $route $scenario expected 42 and 43, got $a and $b" ;;
+function:stdlib.fs_rooted_linux/linux-rooted-create-file	untrusted-input	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-file-finish!	abi-callback	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-file-finish!	lifetime-ownership	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-file-finish!	memory-validity	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim"	gate|scripts/verify-fs-rooted-linux.sh|                    fail "portable $entry should be empty"
+function:stdlib.fs_rooted_linux/linux-rooted-file-finish!	resource-state	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim"	gate|scripts/verify-fs-rooted-linux.sh|                    fail "portable $entry should be empty"
+function:stdlib.fs_rooted_linux/linux-rooted-open-root	abi-callback	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-open-root	lifetime-ownership	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-open-root	resource-state	gate|scripts/verify-fs-rooted-linux.sh|            cmp "$WORKDIR/portable.expected" "$tree/claim/moved/é😀"	inline|stdlib/fs_rooted.tl|cancelled-root-acquisition|linux-0
+function:stdlib.fs_rooted_linux/linux-rooted-open-root	untrusted-input	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-close	abi-callback	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-close	resource-state	-	fixture|tests/safety/fs_rooted_linux_raw_close_reject.tl|  (rooted.linux-rooted-raw-close 0))
+function:stdlib.fs_rooted_linux/linux-rooted-raw-openat2	abi-callback	inline|stdlib/fs_rooted_linux.tl|fs-rooted-linux-open-how-abi|linux-0	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-openat2	lifetime-ownership	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-openat2	memory-validity	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-openat2	resource-state	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-openat2	untrusted-input	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-close!	lifetime-ownership	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-close!	resource-state	fixture|tests/integration/fs_rooted_linux_read_into.tl|            (result-code (rooted.linux-rooted-read-file-close! (&mut reader)))	fixture|tests/integration/fs_rooted_linux_read_into.tl|            (not (read-result-is? (& closed) 14 0 false false))
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	abi-callback	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	aliasing	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	lifetime-ownership	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	memory-validity	fixture|tests/integration/fs_rooted_linux_read_into.tl|            (not (read-result-is? (& first) 0 3 false true))	fixture|tests/integration/fs_rooted_linux_read_into.tl|            (not (read-result-is? (& over-view) 17 0 false false))
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	resource-state	fixture|tests/integration/fs_rooted_linux_read_into.tl|          (if (not (read-result-is? (& eof-read) 0 0 true false))	fixture|tests/integration/fs_rooted_linux_read_into.tl|            (not (read-result-is? (& closed) 14 0 false false))
+function:stdlib.fs_rooted_linux/linux-rooted-source-compare	resource-state	inline|stdlib/fs_rooted_linux.tl|fs-rooted-linux-source-compare|linux-0	-
+function:stdlib.fs_rooted_linux/linux-rooted-source-compare	untrusted-input	inline|stdlib/fs_rooted_linux.tl|fs-rooted-linux-source-compare|linux-0	-
+function:stdlib.fs_rooted_windows/close-reader!	lifetime-ownership	-	-
+function:stdlib.fs_rooted_windows/close-reader!	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (ok? (rooted.close-reader! (&mut reader)))	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|            [(Closed) true]
+function:stdlib.fs_rooted_windows/close-state!	abi-callback	-	-
+function:stdlib.fs_rooted_windows/close-state!	aliasing	-	-
+function:stdlib.fs_rooted_windows/close-state!	lifetime-ownership	-	-
+function:stdlib.fs_rooted_windows/close-state!	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (ok? (rooted.close-reader! (&mut reader)))	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|            [(Closed) true]
+function:stdlib.fs_rooted_windows/create-directory	abi-callback	-	-
+function:stdlib.fs_rooted_windows/create-directory	lifetime-ownership	-	-
+function:stdlib.fs_rooted_windows/create-directory	resource-state	-	-
+function:stdlib.fs_rooted_windows/create-directory	untrusted-input	-	-
+function:stdlib.fs_rooted_windows/create-file	abi-callback	-	-
+function:stdlib.fs_rooted_windows/create-file	lifetime-ownership	-	-
+function:stdlib.fs_rooted_windows/create-file	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (and (ok? result.status.operation) (ok? result.status.close))	-
+function:stdlib.fs_rooted_windows/create-file	untrusted-input	-	-
+function:stdlib.fs_rooted_windows/finish!	abi-callback	-	-
+function:stdlib.fs_rooted_windows/finish!	lifetime-ownership	-	-
+function:stdlib.fs_rooted_windows/finish!	memory-validity	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (string.eq (byte_buf.to-string buffer) ".xy...")	-
+function:stdlib.fs_rooted_windows/finish!	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (and (ok? result.status.operation) (ok? result.status.close))	-
+function:stdlib.fs_rooted_windows/open-reader	abi-callback	-	-
+function:stdlib.fs_rooted_windows/open-reader	lifetime-ownership	-	-
+function:stdlib.fs_rooted_windows/open-reader	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|            [(Progress count) (= count 2)]	-
+function:stdlib.fs_rooted_windows/open-reader	untrusted-input	-	-
+function:stdlib.fs_rooted_windows/open-root	abi-callback	-	-
+function:stdlib.fs_rooted_windows/open-root	lifetime-ownership	-	-
+function:stdlib.fs_rooted_windows/open-root	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|      (ok? (rooted.directory-status (& directory)).operation)	inline|stdlib/fs_rooted.tl|cancelled-root-acquisition|windows-0
+function:stdlib.fs_rooted_windows/open-root	untrusted-input	-	-
+function:stdlib.fs_rooted_windows/read-into!	abi-callback	-	-
+function:stdlib.fs_rooted_windows/read-into!	aliasing	-	-
+function:stdlib.fs_rooted_windows/read-into!	lifetime-ownership	-	-
+function:stdlib.fs_rooted_windows/read-into!	memory-validity	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (string.eq (byte_buf.to-string buffer) ".xy...")	-
+function:stdlib.fs_rooted_windows/read-into!	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|            [(Progress count) (= count 2)]	-
+function:stdlib.fs_rooted_windows/verify-kind	abi-callback	inline|stdlib/fs_rooted_windows.tl|windows-directory-abi|windows-0	-
+function:stdlib.fs_rooted_windows/verify-kind	memory-validity	-	-
+function:stdlib.fs_rooted_windows/verify-kind	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|      (ok? (rooted.directory-status (& directory)).operation)	-
+function:stdlib.fs_rooted_windows/verify-kind	untrusted-input	-	-
+function:stdlib.fs_rooted_windows/wide-name	abi-callback	-	-
+function:stdlib.fs_rooted_windows/wide-name	memory-validity	inline|stdlib/fs_rooted_windows.tl|wide-name-contract|windows-0	inline|stdlib/fs_rooted_windows.tl|windows-name-length-bound|windows-0
+function:stdlib.fs_rooted_windows/wide-name	untrusted-input	inline|stdlib/fs_rooted_windows.tl|wide-name-contract|windows-0	inline|stdlib/fs_rooted_windows.tl|windows-name-length-bound|windows-0
+function:stdlib.io/append-file	memory-validity	-	-
+function:stdlib.io/append-file	resource-state	fixture|tests/integration/stdlib_io.tl|    (string.eq (byte_buf.to-string (io.read-file (io-smoke-path))) "alpha-beta")	-
+function:stdlib.io/c-string-length	lifetime-ownership	-	-
+function:stdlib.io/c-string-length	memory-validity	fixture|tests/safety/io_raw_helper_unsafe_call_ok.tl|    (io.c-string-length data)))	fixture|tests/safety/io_c_string_length_safe_reject.tl|  (io.c-string-length (ptr-null : (Ptr u8))))
+function:stdlib.io/file-close	data-race-ordering	-	-
+function:stdlib.io/file-close	lifetime-ownership	-	-
+function:stdlib.io/file-close	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+function:stdlib.io/file-close-status	data-race-ordering	-	-
+function:stdlib.io/file-close-status	lifetime-ownership	-	-
+function:stdlib.io/file-close-status	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	fixture|tests/safety/io_raw_handle_status_safe_reject.tl|  (io.file-close-status 1))
+function:stdlib.io/file-flush	data-race-ordering	-	-
+function:stdlib.io/file-flush	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+function:stdlib.io/file-open	data-race-ordering	-	-
+function:stdlib.io/file-open	lifetime-ownership	-	-
+function:stdlib.io/file-open	resource-state	fixture|tests/integration/windows_atomic_replace.tl|                  "original public handle bytes")]	inline|stdlib/io.tl|io-file-handle-api|linux-0
+function:stdlib.io/file-open	untrusted-input	-	-
+function:stdlib.io/file-read-chunk	data-race-ordering	-	-
+function:stdlib.io/file-read-chunk	lifetime-ownership	-	-
+function:stdlib.io/file-read-chunk	memory-validity	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+function:stdlib.io/file-read-chunk	resource-state	fixture|tests/integration/windows_atomic_replace.tl|                  "original public handle bytes")]	inline|stdlib/io.tl|io-file-handle-api|linux-0
+function:stdlib.io/file-read-chunk	untrusted-input	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+function:stdlib.io/file-seek	data-race-ordering	-	-
+function:stdlib.io/file-seek	lifetime-ownership	-	-
+function:stdlib.io/file-seek	resource-state	-	-
+function:stdlib.io/file-write	data-race-ordering	-	-
+function:stdlib.io/file-write	lifetime-ownership	-	-
+function:stdlib.io/file-write	memory-validity	-	-
+function:stdlib.io/file-write	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+function:stdlib.io/io-windows-published-error-index	abi-callback	-	-
+function:stdlib.io/io-windows-published-error-index	resource-state	fixture|tests/integration/io_error_status.tl|          (io.io-windows-published-error-index (cast 2147483647 : u32))	fixture|tests/integration/io_error_status.tl|          (io.io-windows-published-error-index (cast 4294967294 : u32))
+function:stdlib.io/last-error-code	data-race-ordering	fixture|tests/integration/io_thread_error.tl|    [fresh : bool (check-get 0)]	fixture|tests/integration/io_thread_error.tl|    (two-live?))
+function:stdlib.io/last-error-code	resource-state	fixture|tests/integration/io_error_status.tl|  (unless (= (io.last-error-code) 0) (return 1))	-
+function:stdlib.io/linux-syscall-status	resource-state	fixture|tests/integration/io_error_status.tl|        (= (io.linux-syscall-status -4096) -4096)	fixture|tests/integration/io_error_status.tl|        (= (io.linux-syscall-status -4095) -1)
+function:stdlib.io/platform-close	lifetime-ownership	-	-
+function:stdlib.io/platform-close	resource-state	-	fixture|tests/safety/io_raw_resource_alias_safe_reject.tl|  (streams.platform-close -1))
+function:stdlib.io/platform-read	abi-callback	-	-
+function:stdlib.io/platform-read	aliasing	-	-
+function:stdlib.io/platform-read	lifetime-ownership	-	-
+function:stdlib.io/platform-read	memory-validity	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	inline|stdlib/io.tl|io-file-handle-api|linux-0
+function:stdlib.io/platform-read	resource-state	-	-
+function:stdlib.io/platform-write	abi-callback	-	-
+function:stdlib.io/platform-write	lifetime-ownership	-	-
+function:stdlib.io/platform-write	memory-validity	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
+function:stdlib.io/platform-write	resource-state	-	-
+function:stdlib.io/read-file	memory-validity	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
+function:stdlib.io/read-file	resource-state	-	-
+function:stdlib.io/read-file-or	lifetime-ownership	fixture|tests/integration/stdlib_io.tl|    (string.eq (test-read-file-or (io-smoke-path) "MISS") "alpha")	fixture|tests/integration/stdlib_io.tl|    (string.eq (test-read-file-or (io-absent-path) "MISS") "MISS")
+function:stdlib.io/read-stdin-bytes	abi-callback	-	-
+function:stdlib.io/read-stdin-bytes	data-race-ordering	-	-
+function:stdlib.io/read-stdin-bytes	memory-validity	-	fixture|tests/integration/stdin_bytes_negative_trap.tl|    [bytes : byte_buf.ByteBuf (io.read-stdin-bytes -1)]
+function:stdlib.io/read-stdin-bytes	resource-state	-	-
+function:stdlib.io/read-stdin-bytes	untrusted-input	-	-
+function:stdlib.io/set-error-code	data-race-ordering	fixture|tests/integration/io_thread_error.tl|    (check-set -9223372036854775808)	fixture|tests/integration/io_thread_error.tl|    (two-live?))
+function:stdlib.io/set-error-code	lifetime-ownership	-	-
+function:stdlib.io/try-file-exists?	resource-state	-	-
+function:stdlib.io/try-file-exists?	untrusted-input	fixture|tests/integration/stdlib_io.tl|    (= (bool-result-score (test-try-file-exists? (io-smoke-path))) 6)	fixture|tests/integration/stdlib_io.tl|    (= (bool-result-score (test-try-file-exists? (io-absent-path))) 7)
+function:stdlib.io/try-read-file	lifetime-ownership	-	-
+function:stdlib.io/try-read-file	memory-validity	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
+function:stdlib.io/try-read-file	resource-state	fixture|tests/integration/stdlib_io.tl|    (= (read-result-score (test-try-read-file (io-smoke-path))) 1)	fixture|tests/integration/stdlib_io.tl|    (= (read-result-score (test-try-read-file (io-absent-path))) 2)
+function:stdlib.io/try-read-file	untrusted-input	fixture|tests/integration/stdlib_io.tl|    (= (read-result-score (test-try-read-file (io-smoke-path))) 1)	fixture|tests/integration/stdlib_io.tl|    (= (read-result-score (test-try-read-file (io-absent-path))) 2)
+function:stdlib.io/try-write-file	memory-validity	-	-
+function:stdlib.io/try-write-file	resource-state	fixture|tests/integration/stdlib_io.tl|    (= (read-result-score (test-try-read-file (io-smoke-path))) 1)	-
+function:stdlib.io/try-write-file	untrusted-input	fixture|tests/integration/stdlib_io.tl|    (= (read-result-score (test-try-read-file (io-smoke-path))) 1)	fixture|tests/integration/stdlib_io.tl|  (unless (= (write-result-score (test-try-write-file "" "bad")) 4) (return 60))
+function:stdlib.io/write-all-fd-status	abi-callback	-	-
+function:stdlib.io/write-all-fd-status	lifetime-ownership	-	-
+function:stdlib.io/write-all-fd-status	memory-validity	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
+function:stdlib.io/write-all-fd-status	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
+function:stdlib.io/write-file	memory-validity	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
+function:stdlib.io/write-file	resource-state	-	-
+function:stdlib.io_core/io-file-handle-clear!	data-race-ordering	-	-
+function:stdlib.io_core/io-file-handle-clear!	memory-validity	-	-
+function:stdlib.io_core/io-file-handle-clear!	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	fixture|tests/safety/io_core_raw_clear_safe_reject.tl|  (io_core.io-file-handle-clear! -1))
+function:stdlib.io_core/io-file-i64-ref	aliasing	-	-
+function:stdlib.io_core/io-file-i64-ref	memory-validity	fixture|tests/safety/io_raw_helper_unsafe_call_ok.tl|    (io_core.io-file-i64-ref data index)))	fixture|tests/safety/io_core_raw_table_safe_reject.tl|  (io_core.io-file-i64-ref (ptr-null : (MutPtr i64)) 0))
+function:stdlib.io_core/io-file-release-handle!	data-race-ordering	-	-
+function:stdlib.io_core/io-file-release-handle!	lifetime-ownership	-	-
+function:stdlib.io_core/io-file-release-handle!	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+function:stdlib.io_core/io-file-table-init!	data-race-ordering	-	-
+function:stdlib.io_core/io-file-table-init!	lifetime-ownership	-	-
+function:stdlib.io_core/io-file-table-init!	memory-validity	-	-
+function:stdlib.io_core/io-file-valid-handle?	data-race-ordering	-	-
+function:stdlib.io_core/io-file-valid-handle?	memory-validity	-	-
+function:stdlib.io_core/io-file-valid-handle?	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+function:stdlib.msvc/find-sdk-in-root	lifetime-ownership	-	-
+function:stdlib.msvc/find-sdk-in-root	resource-state	inline|stdlib/tests/msvc_api.tl|msvc-sdk-scan|linux-0	-
+function:stdlib.msvc/find-sdk-in-root	untrusted-input	inline|stdlib/tests/msvc_api.tl|msvc-sdk-scan|linux-0	-
+function:stdlib.msvc/find-tool	lifetime-ownership	-	-
+function:stdlib.msvc/find-tool	resource-state	-	-
+function:stdlib.msvc/find-tool	untrusted-input	-	-
+function:stdlib.msvc/find-toolset-in-parent	lifetime-ownership	-	-
+function:stdlib.msvc/find-toolset-in-parent	resource-state	inline|stdlib/tests/msvc_api.tl|msvc-toolset-find|linux-0	-
+function:stdlib.msvc/find-toolset-in-parent	untrusted-input	inline|stdlib/tests/msvc_api.tl|msvc-toolset-find|linux-0	-
+function:stdlib.random/linux-system-seed	abi-callback	-	-
+function:stdlib.random/linux-system-seed	memory-validity	-	-
+function:stdlib.random/linux-system-seed	resource-state	inline|stdlib/random.tl|random-api|linux-0	-
+function:stdlib.random/system-seed	abi-callback	-	-
+function:stdlib.random/system-seed	resource-state	inline|stdlib/random.tl|random-api|linux-0	-
+function:stdlib.random/windows-system-seed	abi-callback	-	-
+function:stdlib.random/windows-system-seed	memory-validity	-	-
+function:stdlib.random/windows-system-seed	resource-state	inline|stdlib/random.tl|random-api|windows-0	-
+function:stdlib.time/monotonic-ms	abi-callback	-	-
+function:stdlib.time/monotonic-ms	memory-validity	-	-
+function:stdlib.time/monotonic-ms	resource-state	inline|stdlib/time.tl|time-api|linux-0	-
+function:stdlib.time/sleep-ms	abi-callback	-	-
+function:stdlib.time/sleep-ms	resource-state	-	-
+function:stdlib.time/sleep-ms	untrusted-input	inline|stdlib/time.tl|time-api|linux-0	fixture|tests/integration/stdlib_time_sleep.tl|      (negative-error? (time.sleep-ms -1))
+function:stdlib.time/unix-ms	abi-callback	-	-
+function:stdlib.time/unix-ms	memory-validity	-	-
+function:stdlib.time/unix-ms	resource-state	inline|stdlib/time.tl|time-api|linux-0	-

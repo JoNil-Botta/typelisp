@@ -23,6 +23,7 @@
   (TcpEof)
   (WrongPeer)
   (WrongLocal)
+  (WrongFamily)
   (AliasDeadline)
   (AttemptLimit)
   (Downgrade)
@@ -43,6 +44,8 @@
   (PerAttempt)
   (TotalDeadline)
   (Cancel)
+  (CancelThenExpire)
+  (SocketClockError)
   (EntropyError)
   (Unavailable)
   (CloseError))
@@ -125,12 +128,20 @@
       (= (arena.tl_arena_current) callback-arena)
       "callback allocation arena")))
 
+(define socket-clock-pending? : bool
+  false)
+
 (define (now-ms [_context : i64]) : i64
   (check-callback-arena)
+  (when socket-clock-pending? (set! socket-clock-pending? false) (return -1))
   tick)
 
 (define (canceled) : bool
   (check-callback-arena)
+  (when
+    (and canceled? (= scenario (CancelThenExpire)))
+    (set! canceled? false)
+    (return true))
   canceled?)
 
 (define (fresh-id) : query.QueryId
@@ -417,7 +428,9 @@
   (+= events 1)
   (when (= events cancel-at) (set! canceled? true))
   (when
-    (and (= scenario (AliasDeadline)) (= req.operation (Close)))
+    (and
+      (or (= scenario (AliasDeadline)) (= scenario (CancelThenExpire)))
+      (= req.operation (Close)))
     (set! tick deadline-seen))
   (match req.limits.deadline
     [(Deadline value)
@@ -433,6 +446,9 @@
       (match req.operation
         [(Create)
           (expect (= active 0) "only one live owner")
+          (when
+            (= scenario (SocketClockError))
+            (set! socket-clock-pending? true))
           (when
             (= scenario (Unavailable))
             (return
@@ -483,17 +499,20 @@
             (and connected? (= req.token active))
             "local endpoint after connect")
           (Endpoint
-            (match remote
-              [(V4 _)
-                (if (= scenario (WrongLocal))
-                  (V4 (net.SocketAddrV4 (ip.ipv4 0 0 0 0) (+ 49152 active)))
-                  (V4 (net.SocketAddrV4 (ip.ipv4 192 0 2 111) (+ 49152 active))))]
-              [(V6 _)
-                (V6
-                  (net.SocketAddrV6
-                    (ip.ipv6 0xfe80 0 0 0 0 0 0 2)
-                    (+ 49152 active)
-                    9))]))]
+            (if (= scenario (WrongFamily))
+              (V6 (net.SocketAddrV6 (ip.ipv6 0 0 0 0 0 0 0 1) 49152 0))
+              (match remote
+                [(V4 _)
+                  (if (= scenario (WrongLocal))
+                    (V4 (net.SocketAddrV4 (ip.ipv4 0 0 0 0) (+ 49152 active)))
+                    (V4
+                      (net.SocketAddrV4 (ip.ipv4 192 0 2 111) (+ 49152 active))))]
+                [(V6 _)
+                  (V6
+                    (net.SocketAddrV6
+                      (ip.ipv6 0xfe80 0 0 0 0 0 0 2)
+                      (+ 49152 active)
+                      9))])))]
         [(PeerAddress)
           (Endpoint
             (if (= scenario (WrongPeer))
@@ -517,12 +536,22 @@
           (check-query! 0 buffer.len)
           (Data buffer.len false)]
         [(Receive)
+          (expect
+            (=
+              buffer.len
+              (if (= (array-ref captured 11) 0)
+                512
+                1232))
+            "exact advertised UDP receive capacity")
           (+= receives 1)
           (+= packet-index 1)
           (expect
             (and connected? (= req.token active))
             "connected-only receive")
           (cond
+            [(= scenario (CancelThenExpire))
+              (set! canceled? true)
+              (Blocked)]
             [(or (= scenario (PerAttempt)) (= scenario (TotalDeadline)))
               (set! tick deadline-seen)
               (Blocked)]
@@ -867,6 +896,10 @@
   (expect-failure (resolve-one 1000) (Network))
   (expect (= sends 0) "wrong connected port rejected")
   (check-cleanup 2)
+  (reset! (WrongFamily))
+  (expect-failure (resolve-one 1000) (Network))
+  (expect (= sends 0) "invalid local family precedes send")
+  (check-cleanup 2)
   (reset! (WrongLocal))
   (expect-failure (resolve-one 1000) (Network))
   (expect (= sends 0) "wildcard local interface rejected")
@@ -928,6 +961,22 @@
   (set! canceled? true)
   (expect-failure (resolve-one 1000) (Canceled))
   (check-cleanup 0)
+  (reset! (CancelThenExpire))
+  (expect-failure (resolve-one 1000) (Canceled))
+  (expect
+    (and (= receives 1) (= tick 1000) (not canceled?))
+    "one-shot cancel before cleanup expiry")
+  (check-cleanup 1)
+  (reset! (SocketClockError))
+  (match (resolve-one 1000)
+    [(QueryFailed error)
+      (expect (= error.kind (ClockUnavailable)) "DNS socket clock failure")
+      (match error.socket-failure
+        [(SocketError cause)
+          (expect (net.clock-error? cause) "socket clock provenance")]
+        [_ (io.panic "lost socket clock error")])]
+    [_ (io.panic "expected socket clock error")])
+  (check-cleanup 1)
   (reset! (EntropyError))
   (expect-failure (resolve-one 1000) (EntropyFailure))
   (check-cleanup 0)

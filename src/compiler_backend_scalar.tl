@@ -123,12 +123,8 @@
       (set! index (+ index 1)))
     out))
 
-;; `active` gates the fast path exactly as the dense operand view does, and it
-;; has the same lifetime: installed from the final table alongside that view and
-;; cleared with it in compiler-backend-clear-function-emit-state!. Clearing is
-;; REQUIRED, not tidiness -- the backend self-test calls the callee-save helpers
-;; directly with their own tables, and a mask left active from the previously
-;; emitted function would answer for that function instead.
+;; The installed plan belongs to this exact table until function-state reset.
+;; Const-hoist choices finalize the effective save mask separately.
 (define (compiler-backend-set-emit-plan-reg-mask!
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]) : unit
@@ -139,9 +135,50 @@
       function-state
       be_state.compiler-backend-function-i64-emit-plan-reg-mask
       (compiler-backend-plan-reg-mask-of assignments 0))
+    (be_state.compiler-backend-function-state-set-i64!
+      function-state
+      be_state.compiler-backend-function-i64-emit-plan-address
+      (cast assignments.address : i64))
     (be_state.compiler-backend-function-state-set-bool!
       function-state
-      be_state.compiler-backend-function-bool-emit-plan-reg-mask-active
+      be_state.compiler-backend-function-bool-emit-callee-mask-ready
+      false)))
+
+(define (compiler-backend-finalize-callee-mask!
+  [state : be_state.CompilerBackendState]
+  [function-state : be_state.CompilerBackendFunctionState]) : unit
+  (let
+    [mask : i64
+      (be_state.compiler-backend-function-state-i64
+        function-state
+        be_state.compiler-backend-function-i64-emit-plan-reg-mask)]
+    [regs
+      (be_state.compiler-backend-function-scratch-i64-array
+        function-state
+        be_state.compiler-backend-scratch-i64-array-const-hoist-site-regs)]
+    (for [i
+      (iterator.range
+        0
+        (be_state.compiler-backend-function-scratch-i64
+          function-state
+          be_state.compiler-backend-scratch-i64-const-hoist-site-count))]
+      (set!
+        mask
+        (bit-or
+          mask
+          (be_operand.compiler-backend-plan-reg-id-bit (array-ref regs i)))))
+    (when
+      (be_state.compiler-backend-function-scratch-bool?
+        function-state
+        be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx)
+      (set! mask (bit-or mask (shl 1 compiler_abi.compiler-reg-id-rbx))))
+    (be_state.compiler-backend-function-state-set-i64!
+      function-state
+      be_state.compiler-backend-function-i64-emit-callee-mask
+      (bit-and mask (be_operand.compiler-backend-callee-domain-mask state)))
+    (be_state.compiler-backend-function-state-set-bool!
+      function-state
+      be_state.compiler-backend-function-bool-emit-callee-mask-ready
       true)))
 
 (define (compiler-backend-trace-csr-set-text
@@ -3938,15 +3975,19 @@
     [_ unit]))
 
 (define (compiler-backend-runtime-abort-site-install-candidate!
-  [ctx : be_state.CompilerBackendEmissionContext]
+  [ctx : (& be_state.CompilerBackendEmissionContext)]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
-  (be_state.compiler-backend-function-state-set-bool!
-    ctx.function-state
-    be_state.compiler-backend-function-bool-abort-site-active
-    false)
-  (when
-    (> (compiler_ir_types.compiler-source-spans-instr-count (& ctx.spans)) 0)
-    (compiler-backend-runtime-abort-site-locate! ctx instr)))
+  (match ctx
+    [(fields function-state)
+      (be_state.compiler-backend-function-state-set-bool!
+        function-state
+        be_state.compiler-backend-function-bool-abort-site-active
+        false)
+      (when
+        (>
+          (compiler_ir_types.compiler-source-spans-instr-count (& ctx.spans))
+          0)
+        (compiler-backend-runtime-abort-site-locate! ctx instr))]))
 
 ;; Most checks in a function share a source file. Cache the complete path
 ;; argument to the row macro in the function's emission arena.
@@ -3995,41 +4036,41 @@
           path-id)))))
 
 (define (compiler-backend-runtime-abort-site-locate!
-  [ctx : be_state.CompilerBackendEmissionContext]
+  [ctx : (& be_state.CompilerBackendEmissionContext)]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : unit
-  (let
-    [function-state : be_state.CompilerBackendFunctionState ctx.function-state]
-    (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
-      (& ctx.spans)
-      (compiler_ir_types.compiler-ir-symbol-typed-id ctx.source-function)
-      instr)
-      [(No) unit]
-      [(Some location)
-        (let
-          [path-id : i64 location.path-id]
-          [span : compiler_ast_types.AstSourceSpan location.span]
-          (when
-            (> path-id 0)
-            (be_state.compiler-backend-function-state-set-bool!
-              function-state
-              be_state.compiler-backend-function-bool-abort-site-active
-              true)
-            (compiler-backend-abort-site-path-install!
-              function-state
-              ctx.program-index
-              ctx.source-function
-              path-id)
-            (be_state.compiler-backend-function-state-set-i64!
-              function-state
-              be_state.compiler-backend-function-i64-abort-site-line
-              (compiler_ast_types.ast-source-span-start-line span))
-            (be_state.compiler-backend-function-state-set-i64!
-              function-state
-              be_state.compiler-backend-function-i64-abort-site-column
-              (compiler_ast_types.ast-source-span-start-col span))
-            (be_state.compiler-backend-function-state-set-abort-target!
-              function-state
-              ctx.target-policy.target)))])))
+  (match ctx
+    [(fields function-state program-index source-function spans target-policy)
+      (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
+        spans
+        (compiler_ir_types.compiler-ir-symbol-typed-id source-function)
+        instr)
+        [(No) unit]
+        [(Some location)
+          (let
+            [path-id : i64 location.path-id]
+            [span : compiler_ast_types.AstSourceSpan location.span]
+            (when
+              (> path-id 0)
+              (be_state.compiler-backend-function-state-set-bool!
+                function-state
+                be_state.compiler-backend-function-bool-abort-site-active
+                true)
+              (compiler-backend-abort-site-path-install!
+                function-state
+                program-index
+                source-function
+                path-id)
+              (be_state.compiler-backend-function-state-set-i64!
+                function-state
+                be_state.compiler-backend-function-i64-abort-site-line
+                (compiler_ast_types.ast-source-span-start-line span))
+              (be_state.compiler-backend-function-state-set-i64!
+                function-state
+                be_state.compiler-backend-function-i64-abort-site-column
+                (compiler_ast_types.ast-source-span-start-col span))
+              (be_state.compiler-backend-function-state-set-abort-target!
+                function-state
+                target-policy.target)))])]))
 
 (define (compiler-backend-abort-arg-reg
   [backend-state : be_state.CompilerBackendState]

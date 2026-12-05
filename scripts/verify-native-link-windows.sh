@@ -916,6 +916,10 @@ MSVC_ARCHIVE_LIB=$(printf '%s\n' "$MSVC_ARCHIVE_ENV" | sed -n 's/^LIB=//p' | tr 
 # Check the package PDB lifecycle with LLD explicitly.
 TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" LIB="$MSVC_ARCHIVE_LIB" sh scripts/verify-package-debug-pdb.sh \
     "$COMPILER" "$ROOT/target/native-link-windows-lld-link" lld-link
+# Without a declared library the same lifecycle runs through the built-in
+# linker. A denied host linker proves no fallback.
+TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe sh scripts/verify-package-debug-pdb.sh \
+    "$COMPILER" "$ROOT/target/native-link-windows-internal" typelisp-static-pe-v1
 
 run_windows_msvc_debug_smoke() (
     DEBUG_WORKDIR="$ROOT/target/native-debug-windows-msvc"
@@ -929,11 +933,13 @@ run_windows_msvc_debug_smoke() (
 
     rm -rf "$DEBUG_WORKDIR"
     mkdir -p "$DEBUG_PKG/src"
+    # The declared native library selects link.exe; --debug alone links internally.
     cat > "$DEBUG_PKG/typelisp.pkg" <<'EOF'
 (package
   (name "debug_app")
   (version "0.1.0")
-  (kind bin))
+  (kind bin)
+  (link (windows-libraries "kernel32")))
 EOF
     cat > "$DEBUG_PKG/src/main.tl" <<'EOF'
 ;; debug line 1

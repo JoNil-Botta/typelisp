@@ -126087,6 +126087,13 @@
     (tc-defmacro-transformer-leave! state saved)
     result))
 
+;; Match the native transformer's CTFE anchor. A bare call may have a
+;; callee span from generated syntax, which is not the span of the call.
+(define (macro-transformer-call-span [call-expr : (& ast.AstExpr)]) : TcMaybeAstSourceSpan
+  (match call-expr
+    [(Spanned _ span) (Some span)]
+    [_ No]))
+
 (define (macro-eval-transformer-interpreted-with-env
   [ctx : TcContext]
   [fallback-module-id : i64]
@@ -126101,7 +126108,8 @@
   [captured-body? : bool]
   ;; lint-allow: unused-variable -- used by compile-profile builds.
   [expanded-args : ast.AstExprList]
-  [env : ctfe_support.CtfeEnv]) : ResultMacroValueEnv
+  [env : ctfe_support.CtfeEnv]
+  [invocation-span : TcMaybeAstSourceSpan]) : ResultMacroValueEnv
   (begin
     (cfg compile-profile (compiler-tc-macro-profile-start))
     (let
@@ -126238,7 +126246,24 @@
                 (ci.intern-composite-pair-id fallback-module-id macro-name-id)
                 macro-name
                 expanded-args))
-            (Err diag))]))))
+            (let
+              [diagnostic (& (deref diag))]
+              ;; CTFE uses a pathless point at 1:1 for an unspanned failure.
+              (if (and
+                (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
+                (= (cdiag.compiler-diagnostic-line diagnostic) 1)
+                (= (cdiag.compiler-diagnostic-col diagnostic) 1)
+                (= (cdiag.compiler-diagnostic-end-line diagnostic) 1)
+                (= (cdiag.compiler-diagnostic-end-col diagnostic) 1))
+                (match invocation-span
+                  [(Some span)
+                    (Err
+                      (box
+                        (cdiag.compiler-diagnostic-with-primary-span
+                          diagnostic
+                          (macro-diagnostic-site-span "" span))))]
+                  [(No) (Err diag)])
+                (Err diag))))]))))
 
 (define (macro-bind-transformer-expanded-profiled
   [ctx : TcContext]
@@ -126315,6 +126340,8 @@
           (tc-global-shared-view params)
           (tc-global-shared-view expanded-args)
           (tc-global-shared-view call-expr)))]
+    [invocation-span : TcMaybeAstSourceSpan
+      (macro-transformer-call-span (& call-expr))]
     (begin
       ;; Both routes publish per-transformer syntax metadata. Reset before
       ;; native dispatch as well as before an interpreted fallback so an
@@ -126385,7 +126412,8 @@
               fallback-module-id
               (& params))
             expanded-args
-            env)]))))
+            env
+            invocation-span)]))))
 
 ;; Run a macro transformer via CTFE. Callers decide how to interpret the
 ;; returned syntax value for expression, module, or declaration positions.
@@ -126486,11 +126514,14 @@
           fallback-module-id
           (& params))
         expanded-args
-        env)
+        env
+        (macro-transformer-call-span (& call-expr)))
         [(Ok value _) (Ok value)]
         [(Err diag) (Err diag)])]
     [(BoundFallback)
       (let
+        [invocation-span : TcMaybeAstSourceSpan
+          (macro-transformer-call-span (& call-expr))]
         [env
           (try
             (macro-bind-transformer-expanded-profiled
@@ -126519,7 +126550,8 @@
             fallback-module-id
             (& params))
           expanded-args
-          env)
+          env
+          invocation-span)
           [(Ok value _) (Ok value)]
           [(Err diag) (Err diag)]))]
     [(No)

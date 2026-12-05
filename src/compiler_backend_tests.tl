@@ -8156,7 +8156,7 @@ high:
         (be_operand.compiler-backend-compare-cmov
           bases
           le-op-5
-          (owned_view.compiler-owned-shared-view invalidate-u16))
+          invalidate-u16)
         "cmovbe")
       (compiler-backend-final-compare-hex?
         bases

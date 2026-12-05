@@ -1214,7 +1214,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [types : (& types compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
   [arg-index : i64]
@@ -1924,7 +1924,7 @@
         type-segment-bases
         target
         convention
-        (owned_view.compiler-owned-reference-shared-view args)
+        args
         types
         c-abi?
         0
@@ -5341,7 +5341,7 @@
   [float-idx : i64]
   [position : i64]
   [stack-idx : i64]
-  [func-diag : compiler_diagnostic.CompilerDiagnostic]
+  [func-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
@@ -5368,7 +5368,7 @@
           float-idx
           position
           stack-idx
-          func-diag
+          (owned_view.compiler-owned-reference-shared-view func-diag)
           program-index
           vars
           backend-state))]
@@ -5417,7 +5417,7 @@
           float-idx
           position
           stack-idx
-          (owned_view.compiler-owned-reference-shared-view func-diag)
+          func-diag
           program-index
           vars
           backend-state))]
@@ -6757,7 +6757,7 @@
                 (be_operand.compiler-backend-emit-store-typed-var
                   assignments
                   dst
-                  (be_state.compiler-backend-global-shared-view reg)
+                  reg
                   ty
                   backend-state))]
             (if (or
@@ -6806,7 +6806,7 @@
                   (be_operand.compiler-backend-emit-store-typed-var
                     assignments
                     dst
-                    (be_state.compiler-backend-global-shared-view reg)
+                    reg
                     ty
                     backend-state))]
               (str_cat.str-cat
@@ -8914,7 +8914,7 @@
         type-segment-bases
         target
         convention
-        (be_state.compiler-backend-global-shared-view args)
+        args
         param-types
         c-abi?
         0
@@ -10465,7 +10465,7 @@
             0
             0
             0
-            (be_state.compiler-backend-global-shared-view instr-diag)
+            instr-diag
             program-index
             vars
             backend-state)
@@ -12612,15 +12612,15 @@
 (define (compiler-backend-indirect-call-param-types
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [func : compiler_ir_types.CompilerIrValue]
+  [func : (& compiler_ir_types.CompilerIrValue)]
   [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
-  (match (& func)
+  (match func
     [(Function name)
       (match (be_facts.compiler-backend-index-signature program-index name)
         [(Some param-types _) param-types]
         [(No) (compiler_ast_types.ast-type-list-new)])]
     [_
-      (match (be_facts.compiler-backend-value-type types (& (be_state.CompilerBackendGlobalTypeTable.Empty)) (& func))
+      (match (be_facts.compiler-backend-value-type types (& (be_state.CompilerBackendGlobalTypeTable.Empty)) func)
         [(Some ty)
           (match (be_facts.compiler-backend-program-index-extern-signature
             type-segment-bases
@@ -12640,7 +12640,7 @@
       (compiler-backend-indirect-call-param-types
         type-segment-bases
         types
-        (owned_view.compiler-owned-reference-shared-view func)
+        func
         program-index)]
     (if (be_facts.compiler-backend-type-list-has-aggregate?
       type-segment-bases

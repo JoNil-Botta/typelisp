@@ -1946,7 +1946,7 @@
               (be_state.compiler-backend-box-field-shared-view payload-box ty)]
             [dword : bool
               (be_operand.compiler-backend-gather-dword-element?
-                (be_state.compiler-backend-global-shared-view elem-ty))]
+                elem-ty)]
             [mnemonic : String
               (if avx2-function
                 (be_operand.compiler-backend-avx2-gather-mnemonic elem-ty)
@@ -3177,10 +3177,10 @@
   (let
     [src-id : i64
       (be_operand.compiler-backend-machine-register
-        (be_state.compiler-backend-global-shared-view src))]
+        src)]
     [dst-id : i64
       (be_operand.compiler-backend-machine-register
-        (be_state.compiler-backend-global-shared-view dst))]
+        dst)]
     (if (and
       (mx.compiler-machine-x64-gpr? src-id)
       (mx.compiler-machine-x64-gpr? dst-id))
@@ -10754,7 +10754,7 @@
   [type-segment-bases : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
   [imm : String]
-  [ty : compiler_ast_types.AstType]
+  [ty : (& compiler_ast_types.AstType)]
   [staging-reg : String]
   [result-reg : String]
   [rhs-zero? : bool]) : be_state.CompilerBackendMaybeAsm
@@ -10827,7 +10827,7 @@
       (compiler-backend-binop-immediate-shift-asm
         type-segment-bases
         "shl"
-        ty
+        (owned_view.compiler-owned-reference-shared-view ty)
         (compiler_ir_types.compiler-ir-binop-shift-count-type (& op))
         imm
         staging-reg)]
@@ -10838,7 +10838,7 @@
         (if (be_facts.compiler-backend-type-signed? type-segment-bases ty)
           "sar"
           "shr")
-        ty
+        (owned_view.compiler-owned-reference-shared-view ty)
         (compiler_ir_types.compiler-ir-binop-shift-count-type (& op))
         imm
         staging-reg)]
@@ -10846,7 +10846,7 @@
       (compiler-backend-binop-immediate-shift-asm
         type-segment-bases
         "ror"
-        ty
+        (owned_view.compiler-owned-reference-shared-view ty)
         ;; The immediate is in `(0, width)` by construction.
         (I64)
         imm
@@ -11839,7 +11839,7 @@
           (be_operand.compiler-backend-emit-store-typed-var
             assignments
             dst
-            (be_state.compiler-backend-global-shared-view result-reg)
+            result-reg
             result-ty
             backend-state)
           "")]
@@ -12106,7 +12106,7 @@
     [(Var id)
       (be_operand.compiler-backend-value-read-memory-operand
         assignments
-        (Var id)
+        value
         backend-state)]
     [(Global name)
       (if (be_state.compiler-backend-inline-aggregate-global?
@@ -12179,7 +12179,7 @@
     [(Var id)
       (be_operand.compiler-backend-value-read-memory-operand
         assignments
-        (Var id)
+        value
         backend-state)]
     [(Global name)
       (compiler-backend-global-memory-operand
@@ -13680,7 +13680,7 @@
                   (be_operand.compiler-backend-emit-store-typed-var
                     assignments
                     dst
-                    (be_state.compiler-backend-global-shared-view staging)
+                    staging
                     result-ty
                     backend-state)]
                 (match (compiler-backend-literal-divmod-at
@@ -13701,8 +13701,7 @@
                           type-segment-bases
                           op
                           imm
-                          (be_state.compiler-backend-global-shared-view
-                            operand-ty)
+                          operand-ty
                           (be_state.compiler-backend-global-shared-view staging)
                           (be_state.compiler-backend-global-shared-view staging)
                           (compiler-backend-value-integer-zero? rhs))
@@ -14065,7 +14064,7 @@
                 type-segment-bases
                 op
                 imm
-                (owned_view.compiler-owned-reference-shared-view operand-ty)
+                operand-ty
                 "%rax"
                 "%rax"
                 (compiler-backend-value-integer-zero? rhs))
@@ -14714,8 +14713,7 @@
                           type-segment-bases
                           op
                           imm
-                          (be_state.compiler-backend-global-shared-view
-                            operand-ty)
+                          operand-ty
                           "%rax"
                           "%rax"
                           (compiler-backend-value-integer-zero-with-assignments?
@@ -16101,7 +16099,7 @@
           length-reg
           (be_operand.compiler-backend-value-read-memory-operand
             assignments
-            (owned_view.compiler-owned-reference-shared-view length)
+            length
             backend-state)))]))
 
 (define (compiler-backend-bounds-check-tail
@@ -19167,7 +19165,7 @@
           (be_operand.compiler-backend-scavenge-exclude-ops2
             backend-state
             assignments
-            (be_state.compiler-backend-global-shared-view base)
+            base
             value)
           7
           "%r8"

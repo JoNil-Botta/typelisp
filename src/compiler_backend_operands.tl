@@ -115,11 +115,11 @@
     "ymm"))
 
 (define (compiler-backend-xmm-spelling-family-register
-  [reg : String]
-  [width : String]) : String
+  [reg : (& str)]
+  [width : (& str)]) : String
   (compiler-backend-xmm-family-register
-    (compiler_abi.compiler-abi-register-id-from-spelling reg)
-    (& width)))
+    (compiler_abi.compiler-abi-register-id-from-spelling (be_state.compiler-backend-string-shared-view reg))
+    width))
 
 (define (compiler-backend-vector-home-to-zmm [home : i64]) : String
   (compiler-backend-xmm-family-register home "zmm"))
@@ -457,7 +457,7 @@
 (define (compiler-backend-vector-reg-lower-ymm [reg : String]) : String
   (compiler-backend-xmm-spelling-family-register reg "ymm"))
 
-(define (compiler-backend-vector-reg-lower-xmm [reg : String]) : String
+(define (compiler-backend-vector-reg-lower-xmm [reg : (& str)]) : String
   (compiler-backend-xmm-spelling-family-register reg "xmm"))
 
 (define (compiler-backend-vector-unsupported-message
@@ -496,9 +496,9 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : compiler_ir_types.CompilerIrValue]
   [role : String]
-  [width : String]
+  [width : (& str)]
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [scratch : String]
+  [scratch : (& str)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultBackendVectorUse
   (match value
     [(Var var)
@@ -514,14 +514,14 @@
               (or (string.eq scratch "%xmm14") (string.eq scratch "%xmm15")))
             (compiler-backend-emergency-add!
               (be_state.compiler-backend-state-function-state backend-state)
-              (string.copy (& scratch))))
+              (string.copy scratch)))
           (Ok
             (Use
               (compiler-backend-vector-load-stack-asm
                 (compiler-backend-vector-move-for-width width elem-ty)
                 operand
                 scratch)
-              scratch))]
+              (be_state.compiler-backend-string-shared-view scratch)))]
         [(No)
           (let
             [reg
@@ -531,9 +531,9 @@
                   assignments
                   var
                   role
-                  width))]
+                  (be_state.compiler-backend-string-shared-view width)))]
             (Ok (Use "" reg)))])]
-    [_ (Err (compiler-backend-vector-unsupported-message width role))]))
+    [_ (Err (compiler-backend-vector-unsupported-message (be_state.compiler-backend-string-shared-view width) role))]))
 
 (define (compiler-backend-avx512-vector-reduce-op-mnemonic
   [op : compiler_ir_types.CompilerIrVectorReduceOp]
@@ -580,7 +580,7 @@
   (compiler-backend-avx2-gather-mnemonic elem-ty))
 
 (define (compiler-backend-gather-dword-element?
-  [elem-ty : compiler_ast_types.AstType]) : bool
+  [elem-ty : (& compiler_ast_types.AstType)]) : bool
   (match elem-ty
     [(or (I32) (U32) (F32)) true]
     [_ false]))
@@ -588,7 +588,7 @@
 (define (compiler-backend-load-value-asm
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : compiler_ir_types.CompilerIrValue]
-  [reg : String]
+  [reg : (& str)]
   [backend-state : be_state.CompilerBackendState]) : String
   (match (compiler-backend-emit-load-value assignments value reg backend-state)
     [(Ok asm) asm]
@@ -1565,8 +1565,8 @@
       parts.destination
       "\n")))
 
-(define (compiler-backend-machine-register [spelling : String]) : i64
-  (compiler_abi.compiler-abi-register-id-from-spelling spelling))
+(define (compiler-backend-machine-register [spelling : (& str)]) : i64
+  (compiler_abi.compiler-abi-register-id-from-spelling (be_state.compiler-backend-string-shared-view spelling)))
 
 (define (compiler-backend-state-slot-frame-cache-storage-ensure!
   [state : be_state.CompilerBackendState]) : unit
@@ -2530,10 +2530,10 @@
     [else
       (io.panic (str_cat.str-cat "backend: unsupported register part " reg))]))
 
-(define (compiler-backend-reg-part [reg : String] [size : i64]) : String
+(define (compiler-backend-reg-part [reg : (& str)] [size : i64]) : String
   (if (= size 8)
-    reg
-    (compiler-backend-reg-part-ref (& reg) size)))
+    (be_state.compiler-backend-string-shared-view reg)
+    (compiler-backend-reg-part-ref reg size)))
 
 (define (compiler-backend-vector-reduce-move-scalar
   [sse2? : bool]
@@ -3338,17 +3338,17 @@
 (define (compiler-backend-emit-store-typed-var
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]
-  [reg : String]
+  [reg : (& str)]
   [ty : compiler_ast_types.AstType]
   [backend-state : be_state.CompilerBackendState]) : String
   (if (compiler-backend-float-type? ty)
     (compiler-backend-emit-store-float-var
       assignments
       var-id
-      reg
+      (be_state.compiler-backend-string-shared-view reg)
       ty
       backend-state)
-    (compiler-backend-emit-store-var assignments var-id reg backend-state)))
+    (compiler-backend-emit-store-var assignments var-id (be_state.compiler-backend-string-shared-view reg) backend-state)))
 
 ;; Canonical pair offsets for a group var without a register home. In functions
 ;; with exposed groups, both storage modes use word1; exposed values also use
@@ -3689,7 +3689,7 @@
 ;; base, which is the one thing rip-relative cannot be.
 (define (compiler-backend-value-read-memory-operand
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : compiler_ir_types.CompilerIrValue]
+  [value : (& compiler_ir_types.CompilerIrValue)]
   [backend-state : be_state.CompilerBackendState]) : String
   (match value
     [(Var id)
@@ -3776,7 +3776,7 @@
 (define (compiler-backend-compare-cmov
   [type-segment-bases : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
-  [ty : compiler_ast_types.AstType]) : String
+  [ty : (& compiler_ast_types.AstType)]) : String
   (match op
     [(Eq) "cmove"]
     [(Ne) "cmovne"]
@@ -4359,7 +4359,7 @@
 (define (compiler-backend-scavenge-exclude-ops2
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [v1 : compiler_ir_types.CompilerIrValue]
+  [v1 : (& compiler_ir_types.CompilerIrValue)]
   [v2 : (& compiler_ir_types.CompilerIrValue)]) : (__tl_dyn-array String)
   (let
     [h1 : String

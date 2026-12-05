@@ -8500,7 +8500,7 @@
       (be_calls.compiler-backend-indirect-call-param-types
         type-segment-bases
         types
-        (owned_view.compiler-owned-reference-shared-view func)
+        func
         program-index)]
     (match func
       ;; A known function's program-index signature is already the physical

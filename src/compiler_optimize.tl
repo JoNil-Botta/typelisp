@@ -24149,25 +24149,44 @@
 ;; writes it at literal offsets and nothing else is reachable from it, which is
 ;; the Exclusive reading a `&mut` parameter gets. So it is seeded Exclusive, and
 ;; a write through it is attributed to its parameter position, where a caller's
-;; root of the argument decides what it can reach (opt-licm-call-frame-state,
-;; opt-load-table-filter-call-writes). The name is the only mark the parameter
-;; carries; it is spelled by the lowering alone and never by source.
-(define (opt-licm-sret-param-name) : String
-  (ir.compiler-ir-hidden-sret-param-name))
+;; root of the argument decides what it can reach. Lowering records its slot
+;; in the function ABI. Only that slot has a compiler-assigned parameter name;
+;; keep the global initializer's aliased cell out of the exclusive class.
+(define (opt-exclusive-sret-index [func : (& ir.CompilerIrFunction)]) : i64
+  (match func
+    [(Function _ params _ _ _ (ReturnStorage storage) _)
+      (let
+        [index : i64 storage.index]
+        (if (and (>= index 0) (< index params.len))
+          (match (ir.compiler-ir-param-seq-borrow params index)
+            [(Param name (U64) _)
+              (if (string.eq name (ir.compiler-ir-hidden-sret-param-name))
+                index
+                -1)]
+            [_ -1])
+          -1))]
+    [_ -1]))
+
+(define (opt-exclusive-sret-var [func : (& ir.CompilerIrFunction)]) : i64
+  (let
+    [index : i64 (opt-exclusive-sret-index func)]
+    (if (< index 0)
+      -1
+      (match func
+        [(Function _ params _ _ _ _ _)
+          (match (ir.compiler-ir-param-seq-borrow params index)
+            [(Param _ _ var) var])]))))
 
 (define (opt-licm-root-env-seed-param!
   [type-segment-bases : i64]
   [env : (&mut env OptLicmRootEnv)]
+  [sret? : bool]
   [param : (& ir.CompilerIrParam)]) : unit
   (match param
-    [(Param name ty var)
+    [(Param _ ty var)
       (let
         [root : OptLicmRoot
-          (if (and
-            (match ty
-              [(U64) true]
-              [_ false])
-            (string.eq name (opt-licm-sret-param-name)))
+          (if sret?
             (Exclusive var)
             (opt-licm-param-root type-segment-bases (& ty) var))]
         ;; #8941: a rooted parameter is its root's own var, at offset 0.
@@ -24179,11 +24198,13 @@
 (define (opt-licm-root-env-seed-params!
   [type-segment-bases : i64]
   [env : (&mut env OptLicmRootEnv)]
+  [sret-index : i64]
   [params : (& ir.CompilerIrParamSeq)]) : unit
   (for [position (iterator.range 0 params.len)]
     (opt-licm-root-env-seed-param!
       type-segment-bases
       env
+      (= position sret-index)
       (ir.compiler-ir-param-seq-borrow params position))))
 
 (define (opt-licm-phi-root
@@ -25886,6 +25907,7 @@
 ;; unresolved/mixed join remains unrooted and therefore conservative.
 (define (opt-licm-provenance-state-from-function
   [type-segment-bases : i64]
+  [sret-index : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [types : (& types OptSsaVarTypes)]
   [return-alias : (& opt_i64_i64_map.Map)]
@@ -25897,7 +25919,11 @@
         17
         (owned_view.compiler-owned-reference-shared-view return-alias))]
     [_params : unit
-      (opt-licm-root-env-seed-params! type-segment-bases (&mut roots) params)]
+      (opt-licm-root-env-seed-params!
+        type-segment-bases
+        (&mut roots)
+        sret-index
+        params)]
     [state (OptLicmProvenance (opt-licm-ptr-env-new) roots)]
     (opt-licm-provenance-scan! type-segment-bases types blocks (&mut state))
     (opt-licm-provenance-scan! type-segment-bases types blocks (&mut state))
@@ -30600,6 +30626,7 @@
               [provenance : OptLicmProvenance
                 (opt-licm-provenance-state-from-function
                   type-segment-bases
+                  (opt-exclusive-sret-index func)
                   (& params)
                   types
                   return-alias
@@ -94672,21 +94699,6 @@
 ;; The rewritten call passes `%d` unmarked in the hidden result position (see
 ;; `opt-slot-fwd-retarget-call`), so later passes treat it as an ordinary
 ;; pointer argument.
-;; The var of this function's hidden result slot parameter, or -1.
-(define (opt-slot-fwd-sret-param [params : (& ir.CompilerIrParamSeq)]) : i64
-  (let
-    [position : i64 0]
-    [found : i64 -1]
-    (while (< position params.len)
-      (begin
-        (match (ir.compiler-ir-param-seq-borrow params position)
-          [(ir.CompilerIrParam.Param name _ var)
-            (if (string.eq name (ir.compiler-ir-hidden-sret-param-name))
-              (set! found var)
-              unit)])
-        (set! position (+ position 1))))
-    found))
-
 (define (opt-slot-fwd-value-flagged?
   [flags : (& flags (__tl_dyn-array bool))]
   [value : (& ir.CompilerIrValue)]) : bool
@@ -95322,27 +95334,20 @@
 
 (define (opt-slot-fwd-function-blocks
   [frame : i64]
-  [params : ir.CompilerIrParamSeq]
+  [sret : i64]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (let
-    [sret : i64 (opt-slot-fwd-sret-param params)]
-    (if (or
-      (< sret 0)
-      (not (opt-blocks-any-seq? blocks opt-slot-fwd-block-candidate?)))
-      blocks
-      (let
-        [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
-        [uses : (__tl_dyn-array i64)
-          (opt-collect-blocks-uses-array frame (& blocks))]
-        [derived : (__tl_dyn-array bool) (__tl_make-array bool frame)]
-        (if (opt-slot-fwd-confined?
-          frame
-          sret
-          (& uses)
-          (& blocks)
-          (&mut derived))
-          (opt-slot-fwd-blocks (& uses) (& derived) sret blocks)
-          blocks)))))
+  (if (or
+    (< sret 0)
+    (not (opt-blocks-any-seq? blocks opt-slot-fwd-block-candidate?)))
+    blocks
+    (let
+      [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
+      [uses : (__tl_dyn-array i64)
+        (opt-collect-blocks-uses-array frame (& blocks))]
+      [derived : (__tl_dyn-array bool) (__tl_make-array bool frame)]
+      (if (opt-slot-fwd-confined? frame sret (& uses) (& blocks) (&mut derived))
+        (opt-slot-fwd-blocks (& uses) (& derived) sret blocks)
+        blocks))))
 
 ;; A length operand whose value is provably nonnegative: a nonnegative literal,
 ;; or a load out of a container's length slot.
@@ -98990,7 +98995,7 @@
         (opt-pass-with-immutable-blocks
           (opt-slot-fwd-function-blocks
             (opt-pass-frame s)
-            (opt-pass-params s)
+            (opt-exclusive-sret-var (& s.func))
             (opt-pass-blocks s))
           s))]
     s))
@@ -104844,19 +104849,6 @@
       (+= position 1))
     found))
 
-(define (opt-inline-params-have-sret? [params : (& ir.CompilerIrParamSeq)]) : bool
-  (let
-    [position : i64 0]
-    [found : bool false]
-    (while (and (not found) (< position params.len))
-      (match (ir.compiler-ir-param-seq-borrow params position)
-        [(Param name _ _)
-          (if (string.eq name (ir.compiler-ir-hidden-sret-param-name))
-            (set! found true)
-            unit)])
-      (+= position 1))
-    found))
-
 ;; The return shapes a multiblock callee may have. Every `Return v` of the body
 ;; becomes `dst = mov v` at the site (opt-inline-exit->result-instr), so a body
 ;; with two exits gives the site's result var two definitions, and the caller
@@ -104875,10 +104867,10 @@
 ;; are the program's own (opt-licm-deref-representations), installed before
 ;; the inline stage runs; with none installed a nominal reads as unknown.
 (define (opt-inline-multiblock-return-type-ok?
-  [params : (& ir.CompilerIrParamSeq)]
+  [sret? : bool]
   [ret : (& ast.AstType)]) : bool
   (or
-    (opt-inline-params-have-sret? params)
+    sret?
     (opt-ssa-register-value-type? ret)
     (match ret
       [(or (Unit) (String)) true]
@@ -104914,6 +104906,7 @@
 ;; instruction scan -- so the code a refusal reports is the clause that would
 ;; have refused it before this function returned a reason at all.
 (define (opt-inline-multiblock-callee-shape-reason
+  [sret? : bool]
   [cparams : (& ir.CompilerIrParamSeq)]
   [ret : (& ast.AstType)]
   [cvars : i64]
@@ -104923,7 +104916,7 @@
     (cond
       [(opt-inline-params-have-private-memory? cparams)
         (opt-inline-shape-private-memory-param)]
-      [(not (opt-inline-multiblock-return-type-ok? cparams ret))
+      [(not (opt-inline-multiblock-return-type-ok? sret? ret))
         (opt-inline-shape-return-type)]
       [(not (opt-inline-params-sequential? cparams 0))
         (opt-inline-shape-params-not-sequential)]
@@ -104953,12 +104946,13 @@
           np)])))
 
 (define (opt-inline-multiblock-callee-body-ok?
+  [sret? : bool]
   [cparams : (& ir.CompilerIrParamSeq)]
   [ret : (& ast.AstType)]
   [cvars : i64]
   [cblocks : (& ir.CompilerIrBlockList)]) : bool
   (=
-    (opt-inline-multiblock-callee-shape-reason cparams ret cvars cblocks)
+    (opt-inline-multiblock-callee-shape-reason sret? cparams ret cvars cblocks)
     (opt-inline-shape-ok)))
 
 ;; Per-callee memo for the multiblock admission verdict, keyed by dense index
@@ -105154,6 +105148,7 @@
             (array-length
               compiler-opt-owned-state.inline-state.multiblock-ok-memo)))
           (opt-inline-multiblock-callee-body-ok?
+            (>= (opt-exclusive-sret-index callee) 0)
             (& cparams)
             (& ret)
             cvars
@@ -105168,6 +105163,7 @@
               (let
                 [reason : i64
                   (opt-inline-multiblock-callee-shape-reason
+                    (>= (opt-exclusive-sret-index callee) 0)
                     (& cparams)
                     (& ret)
                     cvars
@@ -105654,18 +105650,9 @@
 (define (opt-inline-stage-arg-var [base : i64] [id : i64]) : ir.CompilerIrValue
   (Var (+ base id)))
 
-(define (opt-inline-param-is-sret?
-  [params : (& ir.CompilerIrParamSeq)]
-  [target : i64]) : bool
-  (if (or (< target 0) (>= target params.len))
-    false
-    (match (ir.compiler-ir-param-seq-borrow params target)
-      [(Param name _ _)
-        (string.eq name (ir.compiler-ir-hidden-sret-param-name))])))
-
 (defstruct OptInlineArgStaging
   (all? bool)
-  (values? bool)
+  (sret-index i64)
   (globals (__tl_dyn-array bool))
   (count i64))
 
@@ -105737,19 +105724,19 @@
   [args : (& ir.CompilerIrCallArgs)]
   [blocks : (& ir.CompilerIrBlockList)]
   [all? : bool]
-  [values? : bool]) : OptInlineArgStaging
+  [sret-index : i64]) : OptInlineArgStaging
   (let
     [np : i64 (opt-inline-param-count params)]
     (if (or
       all?
-      values?
+      (>= sret-index 0)
       (not (opt-inline-arity-ok? args np))
       (not (opt-inline-call-args-has-global? args)))
       (OptInlineArgStaging
         all?
-        values?
+        sret-index
         (__tl_make-array bool 0)
-        (if (or all? values?)
+        (if (or all? (>= sret-index 0))
           np
           0))
       (let
@@ -105759,7 +105746,7 @@
           (not (opt-inline-arg-at-global-killed? params args blocks first)))
           (+= first 1))
         (if (= first np)
-          (OptInlineArgStaging false false (__tl_make-array bool 0) 0)
+          (OptInlineArgStaging false -1 (__tl_make-array bool 0) 0)
           (let
             [globals : (__tl_dyn-array bool) (__tl_make-array bool np)]
             [count : i64 1]
@@ -105769,81 +105756,63 @@
                 (opt-inline-arg-at-global-killed? params args blocks index)
                 (set! (array-ref globals index) true)
                 (+= count 1)))
-            (OptInlineArgStaging false false globals count)))))))
+            (OptInlineArgStaging false -1 globals count)))))))
 
 (define (opt-inline-call-staging
   [params : (& ir.CompilerIrParamSeq)]
   [args : (& ir.CompilerIrCallArgs)]
   [blocks : (& ir.CompilerIrBlockList)]) : OptInlineMaybeArgStaging
   (if (opt-inline-call-args-has-global? args)
-    (Staging (opt-inline-arg-staging params args blocks false false))
+    (Staging (opt-inline-arg-staging params args blocks false -1))
     (Unstaged)))
 
 (define (opt-inline-stage-arg?
-  [params : (& ir.CompilerIrParamSeq)]
   [staging : (& staging OptInlineArgStaging)]
   [index : i64]) : bool
   (or
     staging.all?
-    (and staging.values? (not (opt-inline-param-is-sret? params index)))
+    (and (>= staging.sret-index 0) (not (= staging.sret-index index)))
     (and
       (< index (array-length staging.globals))
       (array-ref staging.globals index))))
 
 (define (opt-inline-staged-arg
-  [params : (& ir.CompilerIrParamSeq)]
   [args : (& args ir.CompilerIrCallArgs)]
   [base : i64]
   [index : i64]
   [staging : (& staging OptInlineArgStaging)]) : ir.CompilerIrValue
-  (if (opt-inline-stage-arg? params staging index)
+  (if (opt-inline-stage-arg? staging index)
     (opt-inline-stage-arg-var base index)
     (opt-inline-clone-arg-at args index)))
 
 (define (opt-inline-staged-args-array-fill!
   [out : (&mut out (__tl_dyn-array ir.CompilerIrValue))]
-  [params : (& ir.CompilerIrParamSeq)]
   [args : (& ir.CompilerIrCallArgs)]
   [base : i64]
   [staging : (& staging OptInlineArgStaging)]
   [index : i64]) : unit
   (unless
     (>= index (array-length out))
-    (set!
-      (array-ref out index)
-      (opt-inline-staged-arg params args base index staging))
-    (opt-inline-staged-args-array-fill!
-      out
-      params
-      args
-      base
-      staging
-      (+ index 1))))
+    (set! (array-ref out index) (opt-inline-staged-arg args base index staging))
+    (opt-inline-staged-args-array-fill! out args base staging (+ index 1))))
 
 (define (opt-inline-staged-args
-  [params : (& ir.CompilerIrParamSeq)]
   [args : (& ir.CompilerIrCallArgs)]
   [np : i64]
   [base : i64]
   [staging : (& staging OptInlineArgStaging)]) : ir.CompilerIrCallArgs
   (cond
     [(= np 0) (Nil)]
-    [(= np 1) (One (opt-inline-staged-arg params args base 0 staging))]
+    [(= np 1) (One (opt-inline-staged-arg args base 0 staging))]
     [(= np 2)
       (ir.compiler-ir-call-args-two
-        (opt-inline-staged-arg params args base 0 staging)
-        (opt-inline-staged-arg params args base 1 staging))]
+        (opt-inline-staged-arg args base 0 staging)
+        (opt-inline-staged-arg args base 1 staging))]
     [else
       (let
         [out : (__tl_dyn-array ir.CompilerIrValue)
           (__tl_make-array ir.CompilerIrValue np)]
-        (opt-inline-staged-args-array-fill!
-          (&mut out)
-          params
-          args
-          base
-          staging
-          0)
+        (opt-inline-staged-args-array-fill! (&mut out) args base staging 0)
         (Array out))]))
 
 (define (opt-inline-stage-param-instrs-into!
@@ -105857,7 +105826,7 @@
     unit
     (match (ir.compiler-ir-param-seq-borrow params index)
       [(Param _ ty _)
-        (if (opt-inline-stage-arg? params staging index)
+        (if (opt-inline-stage-arg? staging index)
           (ir.compiler-ir-instr-builder-push!
             (&mut builder)
             (ir.CompilerIrInstr.Mov
@@ -106209,7 +106178,6 @@
     (let
       [staged : ir.CompilerIrCallArgs
         (opt-inline-staged-args
-          params
           args
           expansion.ctx.np
           expansion.ctx.base
@@ -107530,7 +107498,7 @@
     (opt-inline-size-absorption-cost-ok? body-cost frame-growth)
     (opt-inline-tiny-predicate-acyclic-reclaiming? blocks)
     (not staging.all?)
-    (or (not staging.values?) (opt-inline-blocks-call-free? blocks))
+    (or (< staging.sret-index 0) (opt-inline-blocks-call-free? blocks))
     (let
       [merged-blocks : i64 (+ caller-blocks (+ added-so-far added-blocks))]
       (or
@@ -107555,7 +107523,7 @@
   (and
     (= ctx.absorb-class 1)
     (not staging.all?)
-    (not staging.values?)
+    (< staging.sret-index 0)
     (not opt-inline-caller-single-site?)
     (not opt-inline-caller-cyclic-absorbed?)
     (= opt-inline-caller-hot-loop-blocks 0)
@@ -107582,7 +107550,7 @@
 ;;
 ;; `stage-args?` is true when the callee writes its own parameter slots
 ;; (opt-inline-param-mutating-blocks?) or returns through an sret pointer
-;; (opt-inline-params-have-sret?). Both make the clone stage the arguments into
+;; (opt-exclusive-sret-index). Both make the clone stage the arguments into
 ;; fresh slots before the body runs. Every band above reaches that path only at
 ;; shapes it has separately bounded; this tier, admitting at any size and any
 ;; arity, is the first thing in the file that reaches it for a CALL-CARRYING
@@ -107625,7 +107593,7 @@
     (or
       (and
         (not staging.all?)
-        (not staging.values?)
+        (< staging.sret-index 0)
         (<= ctx.merged-vars 1024)
         (opt-inline-sole-call-pressure-ok? blocks))
       (opt-inline-sole-call-cyclic-absorb-ok? index ctx staging blocks)
@@ -109355,7 +109323,7 @@
     [(Function name params _ vars blocks _ cold?)
       (let
         [np : i64 (opt-inline-param-count params)]
-        [sret-var : i64 (opt-inline-checked-sret-var (& params))]
+        [sret-var : i64 (opt-exclusive-sret-var func)]
         [has-sret? : bool (>= sret-var 0)]
         [str-param-types : i64 0]
         [branch-chain? : bool true]
@@ -110315,25 +110283,12 @@
         1
         caller-count))))
 
-(define (opt-inline-checked-sret-var [params : (& ir.CompilerIrParamSeq)]) : i64
-  (let
-    [position : i64 0]
-    [found : i64 (- 0 1)]
-    (while (and (< found 0) (< position params.len))
-      (match (ir.compiler-ir-param-seq-borrow params position)
-        [(Param name _ var)
-          (if (string.eq name (ir.compiler-ir-hidden-sret-param-name))
-            (set! found var)
-            unit)])
-      (+= position 1))
-    found))
-
 (define (opt-inline-checked-sret-bytes
   [callee : (& callee ir.CompilerIrFunction)]) : i64
   (match callee
-    [(Function _ params _ _ blocks _ _)
+    [(Function _ _ _ _ blocks _ _)
       (let
-        [sret : i64 (opt-inline-checked-sret-var (& params))]
+        [sret : i64 (opt-exclusive-sret-var callee)]
         (if (< sret 0)
           0
           (match blocks
@@ -111397,7 +111352,9 @@
                 cargs
                 cblocks
                 summary.mutates-param?
-                summary.has-sret?)]
+                (if summary.has-sret?
+                  (opt-exclusive-sret-index callee)
+                  -1))]
             [stage-args? : bool (> staging.count 0)]
             [merged-vars : i64
               (+
@@ -112516,7 +112473,6 @@
                     (let
                       [staged : ir.CompilerIrCallArgs
                         (opt-inline-staged-args
-                          cparams
                           cargs
                           plan.np
                           prefix-vars
@@ -114934,12 +114890,17 @@
 (define (opt-call-memory-roots-with-sources
   [type-segment-bases : i64]
   [sources : (& sources OptValueSources)]
+  [sret-index : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : OptLicmRootEnv
   (let
     [roots : OptLicmRootEnv
       (opt-licm-root-env-with-capacity 17 (opt_i64_i64_map.with-capacity 1))]
-    (opt-licm-root-env-seed-params! type-segment-bases (&mut roots) params)
+    (opt-licm-root-env-seed-params!
+      type-segment-bases
+      (&mut roots)
+      sret-index
+      params)
     (opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
     (opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
     roots))
@@ -115391,6 +115352,7 @@
             (opt-call-memory-roots-with-sources
               type-segment-bases
               sources
+              (opt-exclusive-sret-index func)
               (& params)
               blocks)
             (if (opt-call-memory-blocks-write-memory? blocks)

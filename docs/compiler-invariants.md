@@ -2144,9 +2144,10 @@ storage, or to a global's address, through address-preserving aliases. An
 `Inline size align` global must be a `RuntimeGlobal` whose initializer declares
 exactly that return storage (`opt-verify-inline-global-storage`); only startup
 code and module init wrappers pass a global's cell as an sret operand. The
-initializer's hidden parameter is `$__sret_cell`, not `$__sret`: the cell is
-reachable through `Global g`, so the optimizer never treats it as an exclusive
-caller-provided object. Every phi/select input must prove
+optimizer looks up the physical parameter at the function’s declared
+`ReturnStorage.index` before recognizing its caller-owned `$__sret` slot.
+Ordinary parameters can carry the same display text. A global initializer’s
+declared slot carries `$__sret_cell` because `Global g` also reaches the cell. Every phi/select input must prove
 storage, and an address-taken pointer variable cannot supply that proof. The
 definition index reads the current body even when a pass reuses CFG topology.
 Memoized provenance stays in the verification call's scratch lifetime. This

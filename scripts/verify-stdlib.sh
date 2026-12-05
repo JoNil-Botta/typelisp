@@ -307,6 +307,8 @@ x509_path.tl
 x509_time.tl
 x509_trust.tl
 x509_trust_linux.tl
+x509_trust_windows.tl
+x509_trust_windows_host.tl
 EOF
 }
 

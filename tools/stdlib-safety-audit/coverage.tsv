@@ -24,7 +24,7 @@ graph	linux-modules-014	9eab745a00077d9e264d41b47cb142b4559ed5d9eea62178360b8e81
 graph	linux-modules-015	946584f76cedf1dc8a870c410b93c8cfa6358a27f177d09571c6760a7f4de782
 graph	linux-modules-016	ebf9135cd3cfd168532eb679ffff567aaf66d466605716c77be7468d315f8bfd
 graph	linux-modules-017	24fbbfd5c12a544fb41fcb7348f8e5cb42c3312864fef5bda7377ca24b771c48
-graph	linux-modules-018	477bf7871cd1587012c212a270eb2853e6d1dbd582d255f52d1f5ce2a5073dcb
+graph	linux-modules-018	f7f5cf162ffde9471016e458240bdef966d480a24045d975462753c6c86b8457
 graph	linux-modules-019	a62a01667912def3e18f8e64999f6a17583d19f56b2bba1916300786797ab0e6
 graph	linux-modules-020	823446b233d4bc1959020184e4d69cca993b932349ea6573b64c9cac2e4987ce
 graph	linux-modules-021	d2bdfcbbc917008febfc22345e4449c6a87579bfe9f9a58b9d1460f122b3ffc0
@@ -35,8 +35,8 @@ graph	linux-modules-025	4f5a0ae9c0a5897c452b79f6170a89d81542c755756578c624654d18
 graph	linux-modules-026	1bd814e86ca9ddaaebceb39b20d8b73e6b92d1e9192d6b139546e44132ee2e60
 graph	linux-modules-027	54a4e8864b58ab705aeceb1e025edf1302b996d4868af6d07e68196a01618421
 graph	linux-modules-028	50fe3d03024cd9c484d4c5e50a6f638de0a3ff56ebdb5af54eb4743096edf4eb
-graph	linux-modules-029	de58c75700e81a4f0467f8720fde3fd359986bfac651013a6fb6df63daa412ad
-graph	linux-modules-030	ba1bd70a698f862d019b37e9e2db70537d0f5781fede57fe2e60ea25c7220409
+graph	linux-modules-029	1be2d37f7c3f9243a37b12e73b282937824fd9062a57c1f2f27d0de32ee862f8
+graph	linux-modules-030	3121d6fe6608eaf7b2da6be8f528a4db90fe6b4c9cd3beda2f5f56acb0c91e53
 graph	linux-templates	83771243355afcb47151758fc13ab0596ba24dccf89047232dded3e1a4d06da1
 specialization	linux	stdlib.eq/eq	stdlib.eq:stdlib.eq/eq(type_i64)
 specialization	linux	stdlib.hash/hash	stdlib.hash:stdlib.hash/hash(type_i64)
@@ -64,7 +64,7 @@ graph	windows-modules-014	9eab745a00077d9e264d41b47cb142b4559ed5d9eea62178360b8e
 graph	windows-modules-015	946584f76cedf1dc8a870c410b93c8cfa6358a27f177d09571c6760a7f4de782
 graph	windows-modules-016	dc485f2f2fee3983580470f368d693d8c2d4146740b8787f9dc23db8315af0a4
 graph	windows-modules-017	77e5f7a1ac57780303fb758b2f1bebb5ce63ae2184fd72bc3f063b9a80366783
-graph	windows-modules-018	477bf7871cd1587012c212a270eb2853e6d1dbd582d255f52d1f5ce2a5073dcb
+graph	windows-modules-018	f7f5cf162ffde9471016e458240bdef966d480a24045d975462753c6c86b8457
 graph	windows-modules-019	9b7257fdddfee0873a5ec7854737e2d1aa68f35b23609c64cf7c3bce48e12121
 graph	windows-modules-020	7c6b6af27ed88810b4ecc44976c819717544c2486bdf3f070c7c9c993cf4cafe
 graph	windows-modules-021	669ade40b2a6c850820e2b294fa6a8a45427dae3f703d5218d532c83da0cef7b
@@ -75,8 +75,8 @@ graph	windows-modules-025	139fccb75d03a6bad1797395310c8f8b7c8c99f4d8fa4838562740
 graph	windows-modules-026	7a43a5d0fd263e839ff1e4b30d251fbc66b3c97735872b72ca038fcb32f10ce5
 graph	windows-modules-027	0ec8a750d7725dc24df4c1d00398fefa0662e99252e8eff3484bec94d561e7ec
 graph	windows-modules-028	09526c33023f7c00e02b34a7e61163080607d52a3187bc746b624f69d3895688
-graph	windows-modules-029	f2bc901d1ecb0d75cfd322a4d816361915ce7085752c15a47696e07c7c0fe6e7
-graph	windows-modules-030	a8963ffc831b2695379db9440d15bd3529a4280b06bffd75cfd873490d4e6931
+graph	windows-modules-029	83474d006c6c88eef53ee9d9a72bd3423cd1e248b6312185223bca3f71f69e66
+graph	windows-modules-030	cbec585693a2fdf359b25d4757f6cfef553643111d790e179538286984d04fe6
 graph	windows-templates	83771243355afcb47151758fc13ab0596ba24dccf89047232dded3e1a4d06da1
 specialization	windows	stdlib.eq/eq	stdlib.eq:stdlib.eq/eq(type_i64)
 specialization	windows	stdlib.hash/hash	stdlib.hash:stdlib.hash/hash(type_i64)
@@ -263,8 +263,10 @@ module	stdlib/time.tl	23	31	23	31
 module	stdlib/tls_record.tl	0	0	82	82
 module	stdlib/tls_schedule.tl	0	0	62	62
 module	stdlib/vector.tl	2	2	2	2
-module	stdlib/x509.tl	0	0	75	75
+module	stdlib/x509.tl	0	0	78	78
 module	stdlib/x509_path.tl	0	0	61	61
 module	stdlib/x509_time.tl	0	0	8	8
-module	stdlib/x509_trust.tl	0	0	41	41
+module	stdlib/x509_trust.tl	0	0	43	43
 module	stdlib/x509_trust_linux.tl	0	0	3	3
+module	stdlib/x509_trust_windows.tl	0	0	41	41
+module	stdlib/x509_trust_windows_host.tl	0	0	10	24

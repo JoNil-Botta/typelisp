@@ -1,0 +1,59 @@
+# #6989: The default Windows runner's store contains malformed Trustwave DER.
+# The loader must fail closed there. Server Core provides the clean-store success case.
+name: Windows system anchors
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'stdlib/x509*.tl'
+      - 'stdlib/tests/x509*_api.tl'
+      - 'stdlib/tests/fixtures/x509/**'
+      - 'stdlib/tests/fixtures/x509_path/**'
+      - 'tests/integration/x509_trust_windows_*.tl'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  servercore:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      # Microsoft's amd64 Server Core LTSC 2025, build 10.0.26100.33828.
+      SERVERCORE_IMAGE: mcr.microsoft.com/windows/servercore@sha256:e3945d74c66f90f05c156bf32ad22f6642f27166a090cbd45a2035aab054c83e
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Build the live registry test
+        shell: bash
+        env:
+          SEED_COMMIT: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          scripts/fetch-stage0.sh --at-commit "$SEED_COMMIT"
+          scripts/build-stage0.sh target/stage0/typelisp.exe target/typelisp.exe
+          mkdir -p target/anchor-test
+          target/typelisp.exe build tests/integration/x509_trust_windows_host.tl \
+            --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows --cfg require-system-anchors \
+            --stdlib-root stdlib --no-prebuilt-stdlib -o target/anchor-test/host.exe
+
+      - name: Pull the pinned Server Core image
+        shell: pwsh
+        run: docker pull $env:SERVERCORE_IMAGE
+
+      # Only the test executable is supplied. Every registry hive is the image's own.
+      - name: Load the complete Server Core system store
+        shell: pwsh
+        run: |
+          $testDir = (Resolve-Path target/anchor-test).Path
+          docker run --rm --pull=never --network none --isolation=process --mount "type=bind,source=$testDir,target=C:\anchor-test,readonly" $env:SERVERCORE_IMAGE C:\anchor-test\host.exe
+          if ($LASTEXITCODE -ne 42) { throw "Server Core system load exited $LASTEXITCODE" }
+          exit 0

@@ -307,10 +307,5 @@
         [assembled (coff.CoffAssembly names raw relocs symbols strings)]
         [bytes
           (try
-            (coff.serialize
-              (& rows)
-              size
-              sym-offset
-              index.count
-              (Assembled (& assembled))))]
+            (coff.serialize (& rows) size sym-offset index.count (& assembled)))]
         (Ok (archive.Object bytes exports))))))

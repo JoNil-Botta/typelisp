@@ -1,10 +1,6 @@
 path	required	advisory	reason
-src/compiler_object.tl	stage2-coff-relocation-overflow-verifier	@compiler	Direct section schema and projection coverage in verify-coff-relocation-overflow.sh.
-src/compiler_object_layout.tl	stage2-coff-relocation-overflow-verifier	@compiler	Direct section schema and projection coverage in verify-coff-relocation-overflow.sh.
-src/compiler_object_elf.tl	stage2-coff-relocation-overflow-verifier	@compiler	Direct section schema and projection coverage in verify-coff-relocation-overflow.sh.
-src/compiler_object_coff.tl	stage2-coff-relocation-overflow-verifier	@compiler	Direct section schema and projection coverage in verify-coff-relocation-overflow.sh.
-src/compiler_object_sections_tests.tl	stage2-coff-relocation-overflow-verifier	@compiler	Direct section schema and projection coverage in verify-coff-relocation-overflow.sh.
-src/compiler_object_linux_sections.tl	stage2-coff-relocation-overflow-verifier	@compiler	Direct section schema and projection coverage in verify-coff-relocation-overflow.sh.
-src/compiler_object_windows_sections.tl	stage2-coff-relocation-overflow-verifier	@compiler	Direct section schema and projection coverage in verify-coff-relocation-overflow.sh.
-src/compiler_object_asm.tl	stage2-coff-relocation-overflow-verifier	@compiler	Direct section schema and projection coverage in verify-coff-relocation-overflow.sh.
-scripts/verify-coff-relocation-overflow.sh	stage2-coff-relocation-overflow-verifier	@compiler	The owning gate runs the section projection and COFF extended-count verifier.
+src/compiler_object.tl	stage2-coff-relocation-overflow-verifier	@compiler	Section-role enum check in verify-coff-relocation-overflow.sh.
+src/compiler_object_layout.tl	stage2-coff-relocation-overflow-verifier	@compiler	Section-count check in verify-coff-relocation-overflow.sh.
+src/compiler_object_elf.tl	stage2-coff-relocation-overflow-verifier	@compiler	Section-count check in verify-coff-relocation-overflow.sh.
+src/compiler_object_coff.tl	stage2-coff-relocation-overflow-verifier	@compiler	Extended relocation count in the assembled COFF fixture and the section-count check.
+scripts/verify-coff-relocation-overflow.sh	stage2-coff-relocation-overflow-verifier	@compiler	The owning gate assembles the COFF extended-count fixture and verifies it.

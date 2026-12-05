@@ -55,6 +55,7 @@
 ;# ```
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_aes_core as aes)
+(import stdlib.crypto_operation_poll as poll)
 (import stdlib.crypto_secret as secret)
 (import stdlib.crypto_stack_scrub as scrub)
 
@@ -65,6 +66,7 @@
   (CtrKey secret.SecretError)
   (CtrCounter secret.SecretError)
   (CtrCancelled i64)
+  (CtrInterrupted poll.StopReason i64)
   (CtrAes aes.AesError)
   (CtrSecret secret.SecretError))
 
@@ -143,8 +145,16 @@
             [(SecretErr error) (CtrFail (CtrCounter error))]
             [(SecretOk) (CtrOk)])])]))
 
+;: Check the caller's poll and preserve the reason and completed work.
+(define (checkpoint [control : (& (poll.Poll r))] [completed : i64]) : CtrStatus
+  (match (poll.check control)
+    [(Continue) (CtrOk)]
+    [(Stop (Canceled)) (CtrFail (CtrCancelled completed))]
+    [(Stop why) (CtrFail (CtrInterrupted why completed))]))
+
 ;: Generate and apply keystream blocks into the preallocated output. The
 ;: caller has validated every owner; `output` holds `length` writable bytes.
+;: Keep the public polling and error translation outside the block body.
 (unsafe
   (define (apply-keystream!
     [schedule : (& schedule aes.Aes256Schedule)]
@@ -153,7 +163,8 @@
     [source : (Ptr u8)]
     [output : (MutPtr u8)]
     [length : i64]
-    [cancelled? : (-> bool)]) : CtrStatus
+    [control : (& (poll.Poll r))]
+    [check : (-> (& (poll.Poll r)) i64 CtrStatus)]) : CtrStatus
     (let
       [counter-data : (MutPtr u8)
         (unsafe
@@ -164,7 +175,9 @@
       [offset : i64 0]
       [block : i64 0]
       (while (< offset length)
-        (when (cancelled?) (return (CtrFail (CtrCancelled block))))
+        (match (check control block)
+          [(CtrOk) unit]
+          [(CtrFail error) (return (CtrFail error))])
         (match (aes.encrypt-256! schedule counter stream)
           [(AesErr error) (return (CtrFail (CtrAes error)))]
           [(AesOk) unit])
@@ -197,7 +210,7 @@
   [counter : (&mut counter secret.SecretFixed)]
   [ciphertext : (& ciphertext bytes)]
   [output : (&mut output secret.SecretBytes)]
-  [cancelled? : (-> bool)]) : CtrStatus
+  [control : (& (poll.Poll r))]) : CtrStatus
   (let
     [length : i64 (buf.bytes-length ciphertext)]
     (match (aes.construct-256 (aes.RawKey key))
@@ -218,14 +231,15 @@
                   (buf.bytes-data ciphertext)
                   sink
                   length
-                  cancelled?))]))])))
+                  control
+                  checkpoint))]))])))
 
 ;: Checked operation; consumes both inputs on every path.
 (define (decrypt-operation
   [inputs : CtrInputs]
   [ciphertext : (& ciphertext bytes)]
   [max-bytes : i64]
-  [cancelled? : (-> bool)]) : CtrResult
+  [control : (& (poll.Poll r))]) : CtrResult
   (let
     [length : i64 (buf.bytes-length ciphertext)]
     (match (preflight (& inputs) length max-bytes)
@@ -250,7 +264,7 @@
                   (&mut counter)
                   ciphertext
                   (&mut output)
-                  cancelled?)
+                  control)
                   [(CtrFail error)
                     (secret.close-bytes output)
                     (CtrErr error)]
@@ -262,17 +276,62 @@
                         (CtrErr (CtrSecret error))]
                       [(SecretOk) (CtrPlaintextOk output)])])))])])))
 
-;: Public wrapper: every owner is closed before the shared stack scrub.
+;: A borrowed poll also gates plaintext publication, including empty input.
+(define (check-publication
+  [result : CtrResult]
+  [length : i64]
+  [control : (& (poll.Poll r))]) : CtrResult
+  (match control
+    [(Callback _) result]
+    [(Borrowed _ _ _)
+      (match result
+        [(CtrErr error) (CtrErr error)]
+        [(CtrPlaintextOk plain)
+          (match (checkpoint control (/ (+ length 15) 16))
+            [(CtrOk) (CtrPlaintextOk plain)]
+            [(CtrFail error)
+              (secret.close-bytes plain)
+              (CtrErr error)])])]))
+
+;: Public wrapper: secret scratch is closed before the shared stack scrub.
+(define (decrypt-controlled-inputs
+  [inputs : CtrInputs]
+  [ciphertext : (& ciphertext bytes)]
+  [max-bytes : i64]
+  [control : (& (poll.Poll r))]) : CtrResult
+  (let
+    [result : CtrResult
+      (check-publication
+        (decrypt-operation inputs ciphertext max-bytes control)
+        (buf.bytes-length ciphertext)
+        control)]
+    (scrub.tree!)
+    result))
+
+;: Decrypt with a context-free cancellation callback.
 (define (decrypt-inputs
   [inputs : CtrInputs]
   [ciphertext : (& ciphertext bytes)]
   [max-bytes : i64]
   [cancelled? : (-> bool)]) : CtrResult
-  (let
-    [result : CtrResult
-      (decrypt-operation inputs ciphertext max-bytes cancelled?)]
-    (scrub.tree!)
-    result))
+  (decrypt-controlled-inputs
+    inputs
+    ciphertext
+    max-bytes
+    (& (poll.Callback cancelled?))))
+
+;: Decrypt using an explicit borrowed poll for cancellation and deadlines.
+(defmacro (decrypt-controlled
+  [key : Expr]
+  [counter : Expr]
+  [ciphertext : Expr]
+  [max-bytes : Expr]
+  [control : Expr]) : CtrResult
+  `(decrypt-controlled-inputs
+    (CtrInputs ,key ,counter)
+    ,ciphertext
+    ,max-bytes
+    ,control))
 
 ;: Consume an exact 32-byte key and 16-byte initial counter and decrypt the
 ;: borrowed ciphertext of at most `max-bytes` bytes (at most

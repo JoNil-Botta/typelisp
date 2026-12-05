@@ -1,0 +1,5 @@
+path	required	advisory	reason
+stdlib/net/resolver_socket.tl	no-libc-dependency-guard,windows-resolver-pe	@stdlib	Native socket-backed resolver runtime and entropy.
+stdlib/net/resolver_windows.tl	windows-resolver-pe	@stdlib	Windows system resolver and transport.
+tests/integration/net_resolver_loopback.tl	windows-resolver-pe,stage2-native-integration-corpus-opt-levels	@corpus	Hermetic resolver fixture shared by Linux and Windows.
+scripts/verify-windows-resolver-pe.sh	windows-resolver-pe	-	Final resolver PE and link-plan verifier.

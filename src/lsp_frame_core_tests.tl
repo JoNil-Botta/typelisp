@@ -2821,3 +2821,291 @@
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":42}}}"
         false))
     (io.panic "invalid parameter dispatch changed state or notification output")))
+
+(cfg test (import compiler_allocation_profile as alloc))
+(cfg test (import compiler_intern as ci))
+(cfg test (import read as reader))
+(cfg test (import stdlib.str_cat_runtime as cat))
+
+(cfg
+  test
+  (define (lsp-test-deliver
+    [state : lvf.LspServerState]
+    [msg : json.Json]
+    [transport : arena.Arena]
+    [job : tc.TcJobState]) : lvf.LspServerState
+    (let
+      [body : String (json.stringify msg)]
+      [wire : String
+        (cat.str-cat
+          "Content-Length: "
+          (string.int->string (string.string-length body))
+          "\r\n\r\n"
+          body
+          "")]
+      [roots : lsp_svec.Vec (lsp_svec.new)]
+      [status : i64 0]
+      (lsp.lsp-frame-memory-install! wire (arena.raw-handle transport))
+      (match (lsp.lsp-frame-next state (& roots) job (&mut status))
+        [(Continue next) next]
+        [(Exit next)
+          (io.panic "unexpected end of LSP input")
+          next]))))
+
+(cfg
+  test
+  (define (lsp-test-document-event
+    [method : String]
+    [uri : (& str)]
+    [source : (& str)]
+    [version : i64]) : json.Json
+    (let
+      [doc : json.Json
+        (lsp.lsp-json-obj
+          "uri"
+          (JsonString (string.copy uri))
+          "version"
+          (lsp.lsp-json-number version))]
+      [params : json.Json
+        (cond
+          [(string.eq method "textDocument/didOpen")
+            (lsp.lsp-json-obj
+              "textDocument"
+              (lsp.lsp-json-obj
+                "uri"
+                (JsonString (string.copy uri))
+                "version"
+                (lsp.lsp-json-number version)
+                "text"
+                (JsonString (string.copy source))))]
+          [(string.eq method "textDocument/didChange")
+            (lsp.lsp-json-obj
+              "textDocument"
+              doc
+              "contentChanges"
+              (JsonArray
+                (box
+                  (lsp.lsp-json-list-cons
+                    (lsp.lsp-json-obj "text" (JsonString (string.copy source)))
+                    (json.list-empty)))))]
+          [else (lsp.lsp-json-obj "textDocument" doc)])]
+      (lsp.lsp-json-obj
+        "jsonrpc"
+        (JsonString "2.0")
+        "method"
+        (JsonString method)
+        "params"
+        params))))
+
+(test
+  lsp-frame-ownership-edit-check-close
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [baseline : i64 (sem_tests.compiler-semantic-source-index-live-owner-count)]
+    [session : i64 (arena.raw-handle (arena.current))]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [uri : String "file:///frame-ownership.tl"]
+    [source : String "(define (answer) : i64 true)"]
+    [state : lvf.LspServerState
+      (lsp-test-deliver
+        (lsp.lsp-server-state-new)
+        (lsp-test-document-event "textDocument/didOpen" uri source 1)
+        transport
+        job)]
+    (for [version (iterator.range 2 6)]
+      (let
+        [prior : i64
+          (alloc.compiler-allocation-profile-arena-bump-bytes session)]
+        [intern-owner : i64 (ci.intern-persistent-arena-handle)]
+        [intern-prior : i64
+          (alloc.compiler-allocation-profile-arena-bump-bytes intern-owner)]
+        [rows : i64 (reader.sp-node-pool-len)]
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp-test-document-event
+              "textDocument/didChange"
+              uri
+              (if (= (% version 2) 0)
+                (string.concat3-borrowed source " " "")
+                (string.copy (& source)))
+              version)
+            transport
+            job))
+        (when
+          (> version 2)
+          (unless
+            (and
+              (<=
+                (-
+                  (alloc.compiler-allocation-profile-arena-bump-bytes session)
+                  prior)
+                2097152)
+              (<=
+                (-
+                  (alloc.compiler-allocation-profile-arena-bump-bytes
+                    intern-owner)
+                  intern-prior)
+                32768)
+              (= rows (reader.sp-node-pool-len)))
+            (io.panic
+              "warm edit exceeded its session, interner or reader allowance")))))
+    (let
+      [doc-owner : i64 state.owner-arena]
+      [before : i64
+        (alloc.compiler-allocation-profile-arena-bump-bytes doc-owner)]
+      [miss-output : String ""]
+      ;; didChange also fills this cache. Clear it to exercise the request miss.
+      (lsp.lsp-documents-set-check-cache!
+        (&mut state.documents)
+        uri
+        LspCheckCacheInvalid)
+      (for [i (iterator.range 0 2)]
+        (let
+          [prior : i64
+            (alloc.compiler-allocation-profile-arena-bump-bytes doc-owner)]
+          (set!
+            state
+            (lsp-test-deliver
+              state
+              (lsp.lsp-json-obj
+                "jsonrpc"
+                (JsonString "2.0")
+                "method"
+                (JsonString "tl/check")
+                "id"
+                (lsp.lsp-json-number 1)
+                "params"
+                (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri)))))
+              transport
+              job))
+          (unless
+            (= doc-owner state.owner-arena)
+            (io.panic "tl/check replaced the document owner"))
+          (let
+            [out : String (lsp.lsp-frame-memory-copy-stdout)]
+            [now : i64
+              (alloc.compiler-allocation-profile-arena-bump-bytes doc-owner)]
+            (if (= i 0)
+              (begin
+                (unless
+                  (and
+                    (> now before)
+                    (string.contains out "\"success\":false")
+                    (string.contains out "typecheck"))
+                  (io.panic "miss failed to retain the document diagnostic"))
+                (set! miss-output out))
+              (unless
+                (and (= now prior) (string.eq miss-output out))
+                (io.panic "cached diagnostic changed after frame cleanup")))))))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event "textDocument/didClose" uri "" 0)
+        transport
+        job))
+    (unless
+      (and
+        (= (lsp_document_vec.len (& state.documents)) 0)
+        (= baseline (sem_tests.compiler-semantic-source-index-live-owner-count)))
+      (io.panic "closing the document kept a semantic owner"))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (compiler_load.compiler-load-session-cache-disable-for-test!)))
+
+(test
+  lsp-frame-ownership-warm-hit-then-cold-import
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    [first : String
+      (lsp.lsp-resolved-path-to-file-uri "src/tests/frame_first.tl")]
+    [second : String
+      (lsp.lsp-resolved-path-to-file-uri "src/tests/frame_second.tl")]
+    [source : String
+      "(import semantic.index.import_dep as dep)\n(define answer : i64 dep.imported-value)"]
+    [cold : String
+      "(import semantic.index.nominal_dep as dep)\n(define (extract [x : dep.ImportedBox]) : i64 x.value)"]
+    [load : compiler_load.CompilerLoadSessionState
+      (compiler_load.compiler-load-serial-test-session-state)]
+    (for [version (iterator.range 1 4)]
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event
+            (if (= version 1)
+              "textDocument/didOpen"
+              "textDocument/didChange")
+            first
+            source
+            version)
+          transport
+          job)))
+    (unless
+      (>
+        (compiler_load.compiler-load-session-state-program-cache-hit-count-value
+          load)
+        0)
+      (io.panic "expected a warm program cache hit"))
+    (let
+      [stores : i64
+        (compiler_load.compiler-load-session-state-program-cache-store-count-value
+          load)]
+      [index-owner : i64
+        (array-ref state.documents.slots 0).semantic.index.owner-arena]
+      (for [version (iterator.range 1 4)]
+        (set!
+          state
+          (lsp-test-deliver
+            state
+            (lsp-test-document-event
+              (if (= version 1)
+                "textDocument/didOpen"
+                "textDocument/didChange")
+              second
+              cold
+              version)
+            transport
+            job)))
+      (unless
+        (>
+          (compiler_load.compiler-load-session-state-program-cache-store-count-value
+            load)
+          stores)
+        (io.panic "expected the new import to reach cache admission"))
+      (let
+        [doc : (& state lvf.LspDocument)
+          (&
+            (array-ref
+              state.documents.slots
+              (lsp.lsp-documents-find-index state.documents first)))]
+        (unless
+          (and
+            (> index-owner 0)
+            (= doc.semantic.index.owner-arena index-owner)
+            (match (lsp.lsp-document-semantic-symbol-query
+              doc
+              (- (string.string-length source) 4))
+              [(Found cursor definition)
+                (and
+                  (string.eq definition.display-name "imported-value")
+                  (sem.compiler-semantic-symbol-id-eq?
+                    cursor.symbol
+                    definition.symbol))]
+              [_ false]))
+          (io.panic "previously published index lost its import definition"))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (compiler_load.compiler-load-session-cache-disable-for-test!)))

@@ -4403,6 +4403,23 @@ private result channel. `--show-output failures|all|none` controls captured
 stdout and stderr. Assertion and runner diagnostics have their own reporting
 path.
 
+`--jobs <auto|N>` bounds the number of concurrently running test processes
+(default 1; `N` is 1 to 64). The runner first compiles and stages every
+selected source, then schedules cases. A compile or staging error in any
+source stops the invocation before any case runs. Results, summaries, and
+exit codes are rendered in selection order and do not depend on the job
+count or completion order. `auto` uses the host worker count, capped at 4 on
+Linux and 1 on Windows; every job count is further capped by the number of
+runnable cases. `--jobs` greater than 1 with `--isolation in-process` is
+rejected when more than one case is runnable. Staging is limited to 2048
+executables and 2 GiB of staged artifacts on Linux (1 GiB on Windows).
+With `--fail-fast` and more than one job, cases launch in waves of the job
+count; the wave containing the first unexpected failure finishes and no
+further wave starts, so passed and not-run counts can differ from `--jobs 1`.
+Package integration programs run through the same scheduler and are subject
+to the case deadline, `--suite-timeout-ms`, and the 1 MiB capture limits.
+`--verbose` reports the effective job count and staging usage.
+
 `--isolation in-process` runs all selected tests from a source in a single
 child. A hard failure ends that source's run. This mode uses the suite
 deadline and reports captured streams for the source together. Per-case

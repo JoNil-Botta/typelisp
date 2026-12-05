@@ -1,1 +1,1 @@
-net_linux_resolver|linux|0,2|tests/integration/net_linux_resolver.tl|42|-|-|stdlib/net/resolver_linux.tl stdlib/net/resolver.tl stdlib/net/resolver_query.tl stdlib/net_linux.tl|stage-stdlib
+net_linux_resolver|linux|0,2|tests/integration/net_resolver_loopback.tl|42|-|-|stdlib/net/resolver_linux.tl stdlib/net/resolver.tl stdlib/net/resolver_query.tl stdlib/net_linux.tl|stage-stdlib

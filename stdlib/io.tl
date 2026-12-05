@@ -1912,178 +1912,141 @@
 ;: Return a raw stdlib file handle id or negative status for opening `path`.
 (unsafe
   (define (file-open-status [path : String] [mode : i64]) : i64
-    (begin
-      (io_core.io-file-table-init!)
-      (let
-        [path-bytes : (__tl_dyn-array u8) (stdlib.io.c-string path)]
-        [fd : i64
-          (unsafe
+    (let
+      [path-bytes : (__tl_dyn-array u8) (stdlib.io.c-string path)]
+      [handle : i64
+        (unsafe
+          (io_core.io-file-alloc-handle!))]
+      (when (< handle 0) (return (stdlib.io.neg-status 38)))
+      (unsafe
+        (let
+          [fd : i64
             (stdlib.io.platform-open
               (stdlib.io.array-const-ptr path-bytes)
               (stdlib.io.open-flags-for-mode mode)
-              (stdlib.io.open-mode)))]
-        (if (< fd 0)
-          (stdlib.io.neg-status (stdlib.io.last-error-code))
-          (let
-            [handle : i64
-              (unsafe
-                (io_core.io-file-alloc-handle!))]
-            (if (< handle 0)
-              (begin
-                (unsafe
-                  (stdlib.io.platform-close fd))
-                (stdlib.io.neg-status 38))
-              (unsafe
-                (begin
-                  (io_core.io-file-i64-set! (io_core.io-file-fds-ptr) handle fd)
-                  (io_core.io-file-i64-set!
-                    (io_core.io-file-modes-ptr)
-                    handle
-                    mode)
-                  (io_core.io-file-i64-set!
-                    (io_core.io-file-states-ptr)
-                    handle
-                    1)
-                  (io_core.io-file-bool-set!
-                    (io_core.io-file-eofs-ptr)
-                    handle
-                    false)
-                  (io_core.io-file-bool-set!
-                    (io_core.io-file-last-ready-ptr)
-                    handle
-                    false))
-                handle))))))))
+              (stdlib.io.open-mode))]
+          (if (< fd 0)
+            (let
+              [status : i64 (stdlib.io.neg-status (stdlib.io.last-error-code))]
+              (io_core.io-file-set-state! handle io_core.io-file-free)
+              status)
+            (begin
+              (io_core.io-file-i64-set! (io_core.io-file-fds-ptr) handle fd)
+              (io_core.io-file-i64-set! (io_core.io-file-modes-ptr) handle mode)
+              (io_core.io-file-set-state! handle io_core.io-file-open)
+              handle)))))))
 
 ;: Return the host status code for closing a raw stdlib file handle id.
 (unsafe
   (define (file-close-status [raw : i64]) : i64
-    (if (stdlib.io.valid-handle? raw)
-      (let
-        [fd : i64
-          (unsafe
-            (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw))]
-        [status : i64
-          (unsafe
-            (stdlib.io.platform-close fd))]
-        (begin
-          (unsafe
-            (io_core.io-file-release-handle! raw))
-          (if (< status 0)
-            (stdlib.io.last-error-code)
-            0)))
-      38)))
+    (unsafe
+      (if (io_core.io-file-acquire! raw)
+        (let
+          [fd : i64 (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw)]
+          [status : i64
+            (if (< (stdlib.io.platform-close fd) 0)
+              (stdlib.io.last-error-code)
+              0)]
+          (io_core.io-file-handle-clear! raw)
+          (io_core.io-file-set-state! raw io_core.io-file-free)
+          status)
+        38))))
 
-;: Return the host status code for reading through a raw stdlib handle id.
+;: The caller owns the busy slot through this read and its cache update.
+(unsafe
+  (define (file-read-chunk-locked-status [raw : i64] [count : i64]) : i64
+    (unsafe
+      (when
+        (!= (io_core.io-file-i64-ref (io_core.io-file-modes-ptr) raw) 0)
+        (return 38))
+      (when (< count 0) (return 22))
+      (let
+        [bytes : byte_buf.ByteBuf
+          (if (= count 0)
+            (byte_buf.new)
+            (let
+              [buf : (__tl_dyn-array u8) (__tl_make-array u8 count)]
+              [fd : i64 (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw)]
+              [read-count : i64 (platform-read fd (array-ptr buf) count)]
+              (when (< read-count 0) (return (last-error-code)))
+              (io_core.io-file-bool-set!
+                (io_core.io-file-eofs-ptr)
+                raw
+                (= read-count 0))
+              (byte_buf.from-array-prefix buf read-count)))]
+        (io_core.io-file-byte-buf-set!
+          (io_core.io-file-last-bytes-ptr)
+          raw
+          bytes)
+        (io_core.io-file-bool-set! (io_core.io-file-last-ready-ptr) raw true)
+        0))))
+
+;: Report a host read status, leaving its snapshot available to raw callers.
 (unsafe
   (define (file-read-chunk-status [raw : i64] [count : i64]) : i64
-    (cond
-      [(not (stdlib.io.valid-handle? raw)) 38]
-      [(not
-          (=
-            (unsafe
-              (io_core.io-file-i64-ref (io_core.io-file-modes-ptr) raw))
-            0))
-        38]
-      [(< count 0) 22]
-      [(= count 0)
-        (begin
-          (unsafe
-            (io_core.io-file-byte-buf-set!
-              (io_core.io-file-last-bytes-ptr)
-              raw
-              (byte_buf.new)))
-          (unsafe
-            (io_core.io-file-bool-set!
-              (io_core.io-file-last-ready-ptr)
-              raw
-              true))
-          0)]
-      [else
+    (unsafe
+      (if (io_core.io-file-acquire! raw)
         (let
-          [buf : (__tl_dyn-array u8) (__tl_make-array u8 count)]
-          [fd : i64
-            (unsafe
-              (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw))]
-          [read-count : i64
-            (unsafe
-              (stdlib.io.platform-read fd (stdlib.io.array-ptr buf) count))]
-          (if (< read-count 0)
-            (stdlib.io.last-error-code)
-            (begin
-              (unsafe
-                (if (= read-count 0)
-                  (io_core.io-file-bool-set!
-                    (io_core.io-file-eofs-ptr)
-                    raw
-                    true)
-                  (io_core.io-file-bool-set!
-                    (io_core.io-file-eofs-ptr)
-                    raw
-                    false)))
-              (unsafe
-                (io_core.io-file-byte-buf-set!
-                  (io_core.io-file-last-bytes-ptr)
-                  raw
-                  (byte_buf.from-array-prefix buf read-count)))
-              (unsafe
-                (io_core.io-file-bool-set!
-                  (io_core.io-file-last-ready-ptr)
-                  raw
-                  true))
-              0)))])))
+          [status : i64 (file-read-chunk-locked-status raw count)]
+          (io_core.io-file-set-state! raw io_core.io-file-open)
+          status)
+        38))))
 
-;: Return the host status code for writing through a raw stdlib handle id.
+;: Write the entire view while this slot's descriptor is pinned.
 (unsafe
   (define (file-write-status [raw : i64] [contents : (& contents bytes)]) : i64
-    (if (not (stdlib.io.valid-handle? raw))
-      38
-      (if (=
-        (unsafe
-          (io_core.io-file-i64-ref (io_core.io-file-modes-ptr) raw))
-        0)
-        38
-        (unsafe
-          (stdlib.io.write-bytes-fd-status
-            (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw)
-            contents))))))
+    (unsafe
+      (when (not (io_core.io-file-acquire! raw)) (return 38))
+      (let
+        [status : i64
+          (if (= (io_core.io-file-i64-ref (io_core.io-file-modes-ptr) raw) 0)
+            38
+            (write-bytes-fd-status
+              (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw)
+              contents))]
+        (io_core.io-file-set-state! raw io_core.io-file-open)
+        status))))
 
-;: Return the host status code for flushing a raw stdlib handle id.
+;: Flush the pinned write-mode descriptor.
 (unsafe
   (define (file-flush-status [raw : i64]) : i64
-    (if (not (stdlib.io.valid-handle? raw))
-      38
-      (if (=
-        (unsafe
-          (io_core.io-file-i64-ref (io_core.io-file-modes-ptr) raw))
-        0)
-        38
-        (let
-          [status : i64
-            (unsafe
-              (stdlib.io.platform-flush
-                (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw)))]
-          (if (< status 0)
-            (stdlib.io.last-error-code)
-            0))))))
+    (unsafe
+      (when (not (io_core.io-file-acquire! raw)) (return 38))
+      (let
+        [status : i64
+          (cond
+            [(= (io_core.io-file-i64-ref (io_core.io-file-modes-ptr) raw) 0) 38]
+            [(<
+                (platform-flush
+                  (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw))
+                0)
+              (last-error-code)]
+            [else 0])]
+        (io_core.io-file-set-state! raw io_core.io-file-open)
+        status))))
 
-;: Return the owned buffer cached for a raw stdlib handle id.
+;: Raw callers must keep the cached read's source arena live.
 (unsafe
   (define (file-read-chunk-bytes [raw : i64]) : byte_buf.ByteBuf
-    (if (if (stdlib.io.valid-handle? raw)
-      (unsafe
-        (io_core.io-file-bool-ref (io_core.io-file-last-ready-ptr) raw))
-      false)
-      (unsafe
-        (io_core.io-file-byte-buf-ref (io_core.io-file-last-bytes-ptr) raw))
-      (byte_buf.new))))
+    (unsafe
+      (when (not (io_core.io-file-acquire! raw)) (return (byte_buf.new)))
+      (let
+        [bytes : byte_buf.ByteBuf
+          (if (io_core.io-file-bool-ref (io_core.io-file-last-ready-ptr) raw)
+            (io_core.io-file-byte-buf-ref (io_core.io-file-last-bytes-ptr) raw)
+            (byte_buf.new))]
+        (io_core.io-file-set-state! raw io_core.io-file-open)
+        bytes))))
 
 ;: Return the sticky EOF bit cached for a raw stdlib handle id.
 (unsafe
   (define (file-read-chunk-eof? [raw : i64]) : bool
-    (if (stdlib.io.valid-handle? raw)
-      (unsafe
-        (io_core.io-file-bool-ref (io_core.io-file-eofs-ptr) raw))
-      true)))
+    (unsafe
+      (when (not (io_core.io-file-acquire! raw)) (return true))
+      (let
+        [eof : bool (io_core.io-file-bool-ref (io_core.io-file-eofs-ptr) raw)]
+        (io_core.io-file-set-state! raw io_core.io-file-open)
+        eof))))
 
 ;: Read up to `count` stdin bytes into an active-arena buffer.
 (define (read-stdin-bytes [count : i64]) : byte_buf.ByteBuf
@@ -2276,18 +2239,8 @@
 ;: Bounded Formatter destination adapter for a validated FileHandle id.
 ;; lint-allow: function-name-case -- exact nominal suffix is the writer key.
 (define (format-write-raw-FileHandle [context : i64] [data : String]) : i64
-  (cond
-    [(not (valid-handle? context)) io-status-unsupported]
-    [(=
-        (unsafe
-          (io_core.io-file-i64-ref (io_core.io-file-modes-ptr) context))
-        0)
-      io-status-unsupported]
-    [else
-      (unsafe
-        (write-string-fd-status
-          (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) context)
-          (& data)))]))
+  (unsafe
+    (file-write-status context (byte_buf.str-as-bytes (& data)))))
 
 ;: File open mode for v1 streaming handles.
 (defenum OpenMode
@@ -2526,21 +2479,28 @@
   (define (file-seek [handle : FileHandle] [offset : i64]) : ResultIoUnit
     (let
       [raw : i64 handle.id]
-      (if (valid-handle? raw)
-        (unsafe
-          (let
-            [fd : i64 (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw)]
-            [position : i64 (platform-lseek fd offset 0)]
+      (unsafe
+        (when
+          (not (io_core.io-file-acquire! raw))
+          (return (ErrIoUnit (IoUnsupported (file-handle-invalid-message)))))
+        (let
+          [fd : i64 (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw)]
+          [position : i64 (platform-lseek fd offset 0)]
+          [status : i64
             (if (< position 0)
-              (ErrIoUnit (error-from-label "file-seek" (last-error-code)))
-              (begin
-                (io_core.io-file-bool-set! (io_core.io-file-eofs-ptr) raw false)
-                (io_core.io-file-bool-set!
-                  (io_core.io-file-last-ready-ptr)
-                  raw
-                  false)
-                OkIoUnit))))
-        (ErrIoUnit (IoUnsupported (file-handle-invalid-message)))))))
+              (last-error-code)
+              0)]
+          (when
+            (>= position 0)
+            (io_core.io-file-bool-set! (io_core.io-file-eofs-ptr) raw false)
+            (io_core.io-file-bool-set!
+              (io_core.io-file-last-ready-ptr)
+              raw
+              false))
+          (io_core.io-file-set-state! raw io_core.io-file-open)
+          (if (< position 0)
+            (ErrIoUnit (error-from-label "file-seek" status))
+            OkIoUnit))))))
 
 ;: Return the owned buffer captured by a streaming file read.
 (define (file-read-bytes [read : FileRead]) : byte_buf.ByteBuf
@@ -2579,16 +2539,26 @@
     (ErrIoRead (IoInvalidPath (file-read-invalid-count-message)))
     (let
       [raw : i64 handle.id]
-      [status : i64
-        (unsafe
-          (file-read-chunk-status raw count))]
-      (if (= status io-status-ok)
-        (OkIoRead
-          (unsafe
-            (FileRead (file-read-chunk-bytes raw) (file-read-chunk-eof? raw))))
-        (if (= status io-status-unsupported)
-          (ErrIoRead (IoUnsupported (file-read-unsupported-message)))
-          (ErrIoRead (error-from-label "file-read-chunk" status)))))))
+      (unsafe
+        (when
+          (not (io_core.io-file-acquire! raw))
+          (return (ErrIoRead (IoUnsupported (file-read-unsupported-message)))))
+        (let
+          [status : i64 (file-read-chunk-locked-status raw count)]
+          [result : ResultIoRead
+            (cond
+              [(= status io-status-ok)
+                (OkIoRead
+                  (FileRead
+                    (io_core.io-file-byte-buf-ref
+                      (io_core.io-file-last-bytes-ptr)
+                      raw)
+                    (io_core.io-file-bool-ref (io_core.io-file-eofs-ptr) raw)))]
+              [(= status io-status-unsupported)
+                (ErrIoRead (IoUnsupported (file-read-unsupported-message)))]
+              [else (ErrIoRead (error-from-label "file-read-chunk" status))])]
+          (io_core.io-file-set-state! raw io_core.io-file-open)
+          result)))))
 
 ;: Write `contents` to a stdlib-managed write-mode file handle.
 ;:

@@ -1,0 +1,11 @@
+# Safety corpus cases: a reborrow of a reference keeps the loans that reference's current value may hold, and no loan of a value it held before an overwrite (Rust NLL's 'r: 'c, #10397).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+nll_reborrow_reassign_ok|check-ok|tests/safety/nll_reborrow_reassign_ok.tl|-|-
+nll_reborrow_loop_reassign_ok|check-ok|tests/safety/nll_reborrow_loop_reassign_ok.tl|-|-
+nll_reborrow_cond_reassign_reject|check-fail|tests/safety/nll_reborrow_cond_reassign_reject.tl|tests/safety/nll_reborrow_cond_reassign_reject.tl:21:24|error[E0207]: typecheck: cannot assign to borrowed place `q`
+nll_reborrow_loop_path_reject|check-fail|tests/safety/nll_reborrow_loop_path_reject.tl|tests/safety/nll_reborrow_loop_path_reject.tl:22:20|error[E0207]: typecheck: cannot assign to borrowed place `h`
+nll_reborrow_field_call_kept_reject|check-fail|tests/safety/nll_reborrow_field_call_kept_reject.tl|tests/safety/nll_reborrow_field_call_kept_reject.tl:17:20|error[E0207]: typecheck: cannot assign to borrowed place `h`
+nll_reborrow_nested_reassign_reject|check-fail|tests/safety/nll_reborrow_nested_reassign_reject.tl|tests/safety/nll_reborrow_nested_reassign_reject.tl:13:3|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+nll_reborrow_local_call_kept_reject|check-fail|tests/safety/nll_reborrow_local_call_kept_reject.tl|tests/safety/nll_reborrow_local_call_kept_reject.tl:13:3|error[E0211]: typecheck: the ownership checker does not support a construct in this function body
+nll_reborrow_contents_kept_reject|check-fail|tests/safety/nll_reborrow_contents_kept_reject.tl|tests/safety/nll_reborrow_contents_kept_reject.tl:16:20|error[E0207]: typecheck: cannot assign to borrowed place `zr`

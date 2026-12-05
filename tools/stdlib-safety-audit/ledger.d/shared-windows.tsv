@@ -1984,10 +1984,11 @@ call	function:stdlib.io/file-close	function:stdlib.io/file-close-status
 call	function:stdlib.io/file-close	function:stdlib.io/file-handle-invalid-message
 call	function:stdlib.io/file-close-status	function:stdlib.io/last-error-code
 call	function:stdlib.io/file-close-status	function:stdlib.io/platform-close
-call	function:stdlib.io/file-close-status	function:stdlib.io/valid-handle?
+call	function:stdlib.io/file-close-status	function:stdlib.io_core/io-file-acquire!
 call	function:stdlib.io/file-close-status	function:stdlib.io_core/io-file-fds-ptr
+call	function:stdlib.io/file-close-status	function:stdlib.io_core/io-file-handle-clear!
 call	function:stdlib.io/file-close-status	function:stdlib.io_core/io-file-i64-ref
-call	function:stdlib.io/file-close-status	function:stdlib.io_core/io-file-release-handle!
+call	function:stdlib.io/file-close-status	function:stdlib.io_core/io-file-set-state!
 call	function:stdlib.io/file-exists-status	function:stdlib.io/c-string
 call	function:stdlib.io/file-exists-status	function:stdlib.io/last-error-code
 call	function:stdlib.io/file-exists-status	function:stdlib.io/platform-access
@@ -1999,10 +2000,11 @@ call	function:stdlib.io/file-flush	function:stdlib.io/file-flush-status
 call	function:stdlib.io/file-flush	function:stdlib.io/file-flush-unsupported-message
 call	function:stdlib.io/file-flush-status	function:stdlib.io/last-error-code
 call	function:stdlib.io/file-flush-status	function:stdlib.io/platform-flush
-call	function:stdlib.io/file-flush-status	function:stdlib.io/valid-handle?
+call	function:stdlib.io/file-flush-status	function:stdlib.io_core/io-file-acquire!
 call	function:stdlib.io/file-flush-status	function:stdlib.io_core/io-file-fds-ptr
 call	function:stdlib.io/file-flush-status	function:stdlib.io_core/io-file-i64-ref
 call	function:stdlib.io/file-flush-status	function:stdlib.io_core/io-file-modes-ptr
+call	function:stdlib.io/file-flush-status	function:stdlib.io_core/io-file-set-state!
 call	function:stdlib.io/file-nonempty?	function:stdlib.byte_buf/len
 call	function:stdlib.io/file-nonempty?	function:stdlib.io/try-read-file
 call	function:stdlib.io/file-open	function:stdlib.io/empty-path?
@@ -2016,63 +2018,68 @@ call	function:stdlib.io/file-open-status	function:stdlib.io/last-error-code
 call	function:stdlib.io/file-open-status	function:stdlib.io/neg-status
 call	function:stdlib.io/file-open-status	function:stdlib.io/open-flags-for-mode
 call	function:stdlib.io/file-open-status	function:stdlib.io/open-mode
-call	function:stdlib.io/file-open-status	function:stdlib.io/platform-close
 call	function:stdlib.io/file-open-status	function:stdlib.io/platform-open
 call	function:stdlib.io/file-open-status	function:stdlib.io_core/io-file-alloc-handle!
-call	function:stdlib.io/file-open-status	function:stdlib.io_core/io-file-bool-set!
-call	function:stdlib.io/file-open-status	function:stdlib.io_core/io-file-eofs-ptr
 call	function:stdlib.io/file-open-status	function:stdlib.io_core/io-file-fds-ptr
 call	function:stdlib.io/file-open-status	function:stdlib.io_core/io-file-i64-set!
-call	function:stdlib.io/file-open-status	function:stdlib.io_core/io-file-last-ready-ptr
 call	function:stdlib.io/file-open-status	function:stdlib.io_core/io-file-modes-ptr
-call	function:stdlib.io/file-open-status	function:stdlib.io_core/io-file-states-ptr
-call	function:stdlib.io/file-open-status	function:stdlib.io_core/io-file-table-init!
+call	function:stdlib.io/file-open-status	function:stdlib.io_core/io-file-set-state!
 call	function:stdlib.io/file-read-chunk	function:stdlib.io/error-from-label
-call	function:stdlib.io/file-read-chunk	function:stdlib.io/file-read-chunk-bytes
-call	function:stdlib.io/file-read-chunk	function:stdlib.io/file-read-chunk-eof?
-call	function:stdlib.io/file-read-chunk	function:stdlib.io/file-read-chunk-status
+call	function:stdlib.io/file-read-chunk	function:stdlib.io/file-read-chunk-locked-status
 call	function:stdlib.io/file-read-chunk	function:stdlib.io/file-read-invalid-count-message
 call	function:stdlib.io/file-read-chunk	function:stdlib.io/file-read-unsupported-message
+call	function:stdlib.io/file-read-chunk	function:stdlib.io_core/io-file-acquire!
+call	function:stdlib.io/file-read-chunk	function:stdlib.io_core/io-file-bool-ref
+call	function:stdlib.io/file-read-chunk	function:stdlib.io_core/io-file-byte-buf-ref
+call	function:stdlib.io/file-read-chunk	function:stdlib.io_core/io-file-eofs-ptr
+call	function:stdlib.io/file-read-chunk	function:stdlib.io_core/io-file-last-bytes-ptr
+call	function:stdlib.io/file-read-chunk	function:stdlib.io_core/io-file-set-state!
 call	function:stdlib.io/file-read-chunk-bytes	function:stdlib.byte_buf/new
-call	function:stdlib.io/file-read-chunk-bytes	function:stdlib.io/valid-handle?
+call	function:stdlib.io/file-read-chunk-bytes	function:stdlib.io_core/io-file-acquire!
 call	function:stdlib.io/file-read-chunk-bytes	function:stdlib.io_core/io-file-bool-ref
 call	function:stdlib.io/file-read-chunk-bytes	function:stdlib.io_core/io-file-byte-buf-ref
 call	function:stdlib.io/file-read-chunk-bytes	function:stdlib.io_core/io-file-last-bytes-ptr
 call	function:stdlib.io/file-read-chunk-bytes	function:stdlib.io_core/io-file-last-ready-ptr
-call	function:stdlib.io/file-read-chunk-eof?	function:stdlib.io/valid-handle?
+call	function:stdlib.io/file-read-chunk-bytes	function:stdlib.io_core/io-file-set-state!
+call	function:stdlib.io/file-read-chunk-eof?	function:stdlib.io_core/io-file-acquire!
 call	function:stdlib.io/file-read-chunk-eof?	function:stdlib.io_core/io-file-bool-ref
 call	function:stdlib.io/file-read-chunk-eof?	function:stdlib.io_core/io-file-eofs-ptr
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.byte_buf/from-array-prefix
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.byte_buf/new
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.io/last-error-code
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.io/platform-read
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.io/valid-handle?
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.io_core/io-file-bool-set!
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.io_core/io-file-byte-buf-set!
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.io_core/io-file-eofs-ptr
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.io_core/io-file-fds-ptr
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.io_core/io-file-i64-ref
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.io_core/io-file-last-bytes-ptr
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.io_core/io-file-last-ready-ptr
-call	function:stdlib.io/file-read-chunk-status	function:stdlib.io_core/io-file-modes-ptr
+call	function:stdlib.io/file-read-chunk-eof?	function:stdlib.io_core/io-file-set-state!
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.byte_buf/from-array-prefix
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.byte_buf/new
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.io/last-error-code
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.io/platform-read
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.io_core/io-file-bool-set!
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.io_core/io-file-byte-buf-set!
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.io_core/io-file-eofs-ptr
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.io_core/io-file-fds-ptr
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.io_core/io-file-i64-ref
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.io_core/io-file-last-bytes-ptr
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.io_core/io-file-last-ready-ptr
+call	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.io_core/io-file-modes-ptr
+call	function:stdlib.io/file-read-chunk-status	function:stdlib.io/file-read-chunk-locked-status
+call	function:stdlib.io/file-read-chunk-status	function:stdlib.io_core/io-file-acquire!
+call	function:stdlib.io/file-read-chunk-status	function:stdlib.io_core/io-file-set-state!
 call	function:stdlib.io/file-seek	function:stdlib.io/error-from-label
 call	function:stdlib.io/file-seek	function:stdlib.io/file-handle-invalid-message
 call	function:stdlib.io/file-seek	function:stdlib.io/last-error-code
 call	function:stdlib.io/file-seek	function:stdlib.io/platform-lseek
-call	function:stdlib.io/file-seek	function:stdlib.io/valid-handle?
+call	function:stdlib.io/file-seek	function:stdlib.io_core/io-file-acquire!
 call	function:stdlib.io/file-seek	function:stdlib.io_core/io-file-bool-set!
 call	function:stdlib.io/file-seek	function:stdlib.io_core/io-file-eofs-ptr
 call	function:stdlib.io/file-seek	function:stdlib.io_core/io-file-fds-ptr
 call	function:stdlib.io/file-seek	function:stdlib.io_core/io-file-i64-ref
 call	function:stdlib.io/file-seek	function:stdlib.io_core/io-file-last-ready-ptr
+call	function:stdlib.io/file-seek	function:stdlib.io_core/io-file-set-state!
 call	function:stdlib.io/file-write	function:stdlib.io/error-from-label
 call	function:stdlib.io/file-write	function:stdlib.io/file-write-status
 call	function:stdlib.io/file-write	function:stdlib.io/file-write-unsupported-message
-call	function:stdlib.io/file-write-status	function:stdlib.io/valid-handle?
 call	function:stdlib.io/file-write-status	function:stdlib.io/write-bytes-fd-status
+call	function:stdlib.io/file-write-status	function:stdlib.io_core/io-file-acquire!
 call	function:stdlib.io/file-write-status	function:stdlib.io_core/io-file-fds-ptr
 call	function:stdlib.io/file-write-status	function:stdlib.io_core/io-file-i64-ref
 call	function:stdlib.io/file-write-status	function:stdlib.io_core/io-file-modes-ptr
+call	function:stdlib.io/file-write-status	function:stdlib.io_core/io-file-set-state!
 call	function:stdlib.io/float-bn-bit-length	function:stdlib.io/ftoa-msb-index
 call	function:stdlib.io/float-decimal-to-f64	function:stdlib.io/float-decimal-to-f64-exact
 call	function:stdlib.io/float-decimal-to-f64	function:stdlib.io/float-exact-pow10
@@ -2106,11 +2113,8 @@ call	function:stdlib.io/float-round-scaled-u64	function:stdlib.io/bn-shl-bits
 call	function:stdlib.io/float-round-scaled-u64	function:stdlib.io/float-round-div-u64
 call	function:stdlib.io/format-stderr-write-raw	function:stdlib.io/write-string-fd-status
 call	function:stdlib.io/format-stdout-write-raw	function:stdlib.io/write-string-fd-status
-call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.io/valid-handle?
-call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.io/write-string-fd-status
-call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.io_core/io-file-fds-ptr
-call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.io_core/io-file-i64-ref
-call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.io_core/io-file-modes-ptr
+call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.byte_buf/str-as-bytes
+call	function:stdlib.io/format-write-raw-FileHandle	function:stdlib.io/file-write-status
 call	function:stdlib.io/invalid-path-error	function:stdlib.io/copy-path
 call	function:stdlib.io/io-windows-access	extern:stdlib.io/io-win-get-file-attributes
 call	function:stdlib.io/io-windows-access	extern:stdlib.io/io-win-get-last-error
@@ -2278,21 +2282,17 @@ call	function:stdlib.io_caller_result/read-file-or-result-string	function:stdlib
 call	function:stdlib.io_caller_result/read-file-or-result-string	function:stdlib.string/copy
 call	function:stdlib.io_caller_result/test-string-eq	function:stdlib.io_caller_result/test-fail
 call	function:stdlib.io_caller_result/test-string-eq	function:stdlib.string/eq
-call	function:stdlib.io_core/io-file-alloc-handle!	function:stdlib.io_core/io-file-find-free-handle-from
+call	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-states-ptr
+call	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-table-ready?
+call	function:stdlib.io_core/io-file-alloc-handle!	function:stdlib.io_core/io-file-states-ptr
 call	function:stdlib.io_core/io-file-alloc-handle!	function:stdlib.io_core/io-file-table-init!
-call	function:stdlib.io_core/io-file-find-free-handle-from	function:stdlib.io_core/io-file-i64-ref
-call	function:stdlib.io_core/io-file-find-free-handle-from	function:stdlib.io_core/io-file-states-ptr
-call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.byte_buf/new
 call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-bool-set!
-call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-byte-buf-set!
 call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-eofs-ptr
 call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-fds-ptr
 call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-i64-set!
-call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-last-bytes-ptr
 call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-last-ready-ptr
 call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-modes-ptr
-call	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-states-ptr
-call	function:stdlib.io_core/io-file-release-handle!	function:stdlib.io_core/io-file-handle-clear!
+call	function:stdlib.io_core/io-file-set-state!	function:stdlib.io_core/io-file-states-ptr
 call	function:stdlib.io_core/io-file-table-init!	extern:stdlib.io_core/io-arena-current
 call	function:stdlib.io_core/io-file-table-init!	extern:stdlib.io_core/io-arena-make
 call	function:stdlib.io_core/io-file-table-init!	extern:stdlib.io_core/io-arena-set
@@ -2305,9 +2305,9 @@ call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-modes-ptr
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-ptr-addr
 call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-states-ptr
-call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-i64-ref
+call	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-table-ready?
 call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-states-ptr
-call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-table-init!
+call	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-table-ready?
 call	function:stdlib.json/char-code-at	function:stdlib.json/char-code
 call	function:stdlib.json/char-code-eq-at	function:stdlib.json/char-code-at
 call	function:stdlib.json/clone-json	function:stdlib.json/clone-json-member-seq
@@ -5455,16 +5455,16 @@ decl	enum:stdlib.hashmap.generated.i64.i64/GeneratedHashmapProbe	enum	tools/stdl
 decl	enum:stdlib.hashmap.generated.i64.i64/GeneratedHashmapSlotState	enum	tools/stdlib-safety-audit/roots.tl	0	0	ordinary	stdlib.hashmap/hashmap	GeneratedHashmapSlotState	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	enum:stdlib.hashmap.generated.i64.i64/Lookup	enum	tools/stdlib-safety-audit/roots.tl	0	0	ordinary	stdlib.hashmap/hashmap	Lookup	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	enum:stdlib.hashmap.generated.i64.i64/RemoveResult	enum	tools/stdlib-safety-audit/roots.tl	0	0	ordinary	stdlib.hashmap/hashmap	RemoveResult	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
-decl	enum:stdlib.io/IoError	enum	stdlib/io.tl	2161	1	ordinary	-	-	-
+decl	enum:stdlib.io/IoError	enum	stdlib/io.tl	2124	1	ordinary	-	-	-
 decl	enum:stdlib.io/IoFloatMaybeDecimal	enum	stdlib/io.tl	1185	1	ordinary	-	-	-
 decl	enum:stdlib.io/IoFloatMaybeF64	enum	stdlib/io.tl	1180	1	ordinary	-	-	-
-decl	enum:stdlib.io/OpenMode	enum	stdlib/io.tl	2293	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoBool	enum	stdlib/io.tl	2186	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoBytes	enum	stdlib/io.tl	2176	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoFile	enum	stdlib/io.tl	2300	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoRead	enum	stdlib/io.tl	2322	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoString	enum	stdlib/io.tl	2171	1	ordinary	-	-	-
-decl	enum:stdlib.io/ResultIoUnit	enum	stdlib/io.tl	2181	1	ordinary	-	-	-
+decl	enum:stdlib.io/OpenMode	enum	stdlib/io.tl	2246	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoBool	enum	stdlib/io.tl	2149	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoBytes	enum	stdlib/io.tl	2139	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoFile	enum	stdlib/io.tl	2253	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoRead	enum	stdlib/io.tl	2275	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoString	enum	stdlib/io.tl	2134	1	ordinary	-	-	-
+decl	enum:stdlib.io/ResultIoUnit	enum	stdlib/io.tl	2144	1	ordinary	-	-	-
 decl	enum:stdlib.iterator/IntoNext	enum	stdlib/iterator.tl	51	1	ordinary	-	-	-
 decl	enum:stdlib.json/Json	enum	stdlib/json.tl	41	1	ordinary	-	-	-
 decl	enum:stdlib.json/JsonCodepointStringResult	enum	stdlib/json.tl	224	1	ordinary	-	-	-
@@ -6522,7 +6522,7 @@ decl	function:stdlib.hashmap.generated.i64.i64/with-capacity	function	tools/stdl
 decl	function:stdlib.hashmap/aggregate-key-descriptor-key	function	stdlib/hashmap.tl	93	3	ordinary	-	-	-
 decl	function:stdlib.hashmap/i64-key-descriptor-key	function	stdlib/hashmap.tl	89	3	ordinary	-	-	-
 decl	function:stdlib.hashmap/string-key-descriptor-key	function	stdlib/hashmap.tl	85	3	ordinary	-	-	-
-decl	function:stdlib.io/append-file	function	stdlib/io.tl	2703	3	ordinary	-	-	-
+decl	function:stdlib.io/append-file	function	stdlib/io.tl	2673	3	ordinary	-	-	-
 decl	function:stdlib.io/append-file-status	function	stdlib/io.tl	1882	3	ordinary	-	-	-
 decl	function:stdlib.io/arg	function	stdlib/io.tl	1723	3	ordinary	-	-	-
 decl	function:stdlib.io/arg-count	function	stdlib/io.tl	1719	3	ordinary	-	-	-
@@ -6537,40 +6537,41 @@ decl	function:stdlib.io/bn-zero	function	stdlib/io.tl	1008	3	ordinary	-	-	-
 decl	function:stdlib.io/c-string	function	stdlib/io.tl	309	3	ordinary	-	-	-
 decl	function:stdlib.io/c-string-length	function	stdlib/io.tl	363	5	unsafe	-	-	-
 decl	function:stdlib.io/copy-c-string	function	stdlib/io.tl	343	5	unsafe	-	-	-
-decl	function:stdlib.io/copy-path	function	stdlib/io.tl	2373	3	ordinary	-	-	-
-decl	function:stdlib.io/empty-path?	function	stdlib/io.tl	2377	3	ordinary	-	-	-
+decl	function:stdlib.io/copy-path	function	stdlib/io.tl	2326	3	ordinary	-	-	-
+decl	function:stdlib.io/empty-path?	function	stdlib/io.tl	2330	3	ordinary	-	-	-
 decl	function:stdlib.io/error	function	stdlib/io.tl	1715	3	ordinary	-	-	-
-decl	function:stdlib.io/error-from-label	function	stdlib/io.tl	2455	3	ordinary	-	-	-
-decl	function:stdlib.io/error-from-owned-status	function	stdlib/io.tl	2442	3	ordinary	-	-	-
-decl	function:stdlib.io/error-from-status	function	stdlib/io.tl	2426	3	ordinary	-	-	-
-decl	function:stdlib.io/error-invalid-path?	function	stdlib/io.tl	2399	3	ordinary	-	-	-
-decl	function:stdlib.io/error-message	function	stdlib/io.tl	2381	3	ordinary	-	-	-
-decl	function:stdlib.io/error-not-found?	function	stdlib/io.tl	2393	3	ordinary	-	-	-
-decl	function:stdlib.io/error-system-code-or	function	stdlib/io.tl	2192	3	ordinary	-	-	-
-decl	function:stdlib.io/error-unsupported?	function	stdlib/io.tl	2405	3	ordinary	-	-	-
-decl	function:stdlib.io/file-close	function	stdlib/io.tl	2510	3	ordinary	-	-	-
-decl	function:stdlib.io/file-close-status	function	stdlib/io.tl	1960	5	unsafe	-	-	-
+decl	function:stdlib.io/error-from-label	function	stdlib/io.tl	2408	3	ordinary	-	-	-
+decl	function:stdlib.io/error-from-owned-status	function	stdlib/io.tl	2395	3	ordinary	-	-	-
+decl	function:stdlib.io/error-from-status	function	stdlib/io.tl	2379	3	ordinary	-	-	-
+decl	function:stdlib.io/error-invalid-path?	function	stdlib/io.tl	2352	3	ordinary	-	-	-
+decl	function:stdlib.io/error-message	function	stdlib/io.tl	2334	3	ordinary	-	-	-
+decl	function:stdlib.io/error-not-found?	function	stdlib/io.tl	2346	3	ordinary	-	-	-
+decl	function:stdlib.io/error-system-code-or	function	stdlib/io.tl	2155	3	ordinary	-	-	-
+decl	function:stdlib.io/error-unsupported?	function	stdlib/io.tl	2358	3	ordinary	-	-	-
+decl	function:stdlib.io/file-close	function	stdlib/io.tl	2463	3	ordinary	-	-	-
+decl	function:stdlib.io/file-close-status	function	stdlib/io.tl	1942	5	unsafe	-	-	-
 decl	function:stdlib.io/file-exists-status	function	stdlib/io.tl	1889	3	ordinary	-	-	-
 decl	function:stdlib.io/file-exists?	function	stdlib/io.tl	1900	3	ordinary	-	-	-
-decl	function:stdlib.io/file-flush	function	stdlib/io.tl	2614	3	ordinary	-	-	-
-decl	function:stdlib.io/file-flush-status	function	stdlib/io.tl	2053	5	unsafe	-	-	-
-decl	function:stdlib.io/file-flush-unsupported-message	function	stdlib/io.tl	2481	3	ordinary	-	-	-
-decl	function:stdlib.io/file-handle-invalid-message	function	stdlib/io.tl	2469	3	ordinary	-	-	-
-decl	function:stdlib.io/file-nonempty?	function	stdlib/io.tl	2709	3	ordinary	-	-	-
-decl	function:stdlib.io/file-open	function	stdlib/io.tl	2493	3	ordinary	-	-	-
+decl	function:stdlib.io/file-flush	function	stdlib/io.tl	2584	3	ordinary	-	-	-
+decl	function:stdlib.io/file-flush-status	function	stdlib/io.tl	2013	5	unsafe	-	-	-
+decl	function:stdlib.io/file-flush-unsupported-message	function	stdlib/io.tl	2434	3	ordinary	-	-	-
+decl	function:stdlib.io/file-handle-invalid-message	function	stdlib/io.tl	2422	3	ordinary	-	-	-
+decl	function:stdlib.io/file-nonempty?	function	stdlib/io.tl	2679	3	ordinary	-	-	-
+decl	function:stdlib.io/file-open	function	stdlib/io.tl	2446	3	ordinary	-	-	-
 decl	function:stdlib.io/file-open-status	function	stdlib/io.tl	1915	5	unsafe	-	-	-
-decl	function:stdlib.io/file-read-bytes	function	stdlib/io.tl	2547	3	ordinary	-	-	-
-decl	function:stdlib.io/file-read-chunk	function	stdlib/io.tl	2578	3	ordinary	-	-	-
-decl	function:stdlib.io/file-read-chunk-bytes	function	stdlib/io.tl	2072	5	unsafe	-	-	-
-decl	function:stdlib.io/file-read-chunk-eof?	function	stdlib/io.tl	2083	5	unsafe	-	-	-
-decl	function:stdlib.io/file-read-chunk-status	function	stdlib/io.tl	1979	5	unsafe	-	-	-
-decl	function:stdlib.io/file-read-eof?	function	stdlib/io.tl	2551	3	ordinary	-	-	-
-decl	function:stdlib.io/file-read-invalid-count-message	function	stdlib/io.tl	2485	3	ordinary	-	-	-
-decl	function:stdlib.io/file-read-unsupported-message	function	stdlib/io.tl	2473	3	ordinary	-	-	-
-decl	function:stdlib.io/file-seek	function	stdlib/io.tl	2527	5	unsafe	-	-	-
-decl	function:stdlib.io/file-write	function	stdlib/io.tl	2599	3	ordinary	-	-	-
-decl	function:stdlib.io/file-write-status	function	stdlib/io.tl	2038	5	unsafe	-	-	-
-decl	function:stdlib.io/file-write-unsupported-message	function	stdlib/io.tl	2477	3	ordinary	-	-	-
+decl	function:stdlib.io/file-read-bytes	function	stdlib/io.tl	2507	3	ordinary	-	-	-
+decl	function:stdlib.io/file-read-chunk	function	stdlib/io.tl	2538	3	ordinary	-	-	-
+decl	function:stdlib.io/file-read-chunk-bytes	function	stdlib/io.tl	2031	5	unsafe	-	-	-
+decl	function:stdlib.io/file-read-chunk-eof?	function	stdlib/io.tl	2044	5	unsafe	-	-	-
+decl	function:stdlib.io/file-read-chunk-locked-status	function	stdlib/io.tl	1958	5	unsafe	-	-	-
+decl	function:stdlib.io/file-read-chunk-status	function	stdlib/io.tl	1987	5	unsafe	-	-	-
+decl	function:stdlib.io/file-read-eof?	function	stdlib/io.tl	2511	3	ordinary	-	-	-
+decl	function:stdlib.io/file-read-invalid-count-message	function	stdlib/io.tl	2438	3	ordinary	-	-	-
+decl	function:stdlib.io/file-read-unsupported-message	function	stdlib/io.tl	2426	3	ordinary	-	-	-
+decl	function:stdlib.io/file-seek	function	stdlib/io.tl	2480	5	unsafe	-	-	-
+decl	function:stdlib.io/file-write	function	stdlib/io.tl	2569	3	ordinary	-	-	-
+decl	function:stdlib.io/file-write-status	function	stdlib/io.tl	1998	5	unsafe	-	-	-
+decl	function:stdlib.io/file-write-unsupported-message	function	stdlib/io.tl	2430	3	ordinary	-	-	-
 decl	function:stdlib.io/float-bn-append-digit	function	stdlib/io.tl	1203	3	ordinary	-	-	-
 decl	function:stdlib.io/float-bn-bit-length	function	stdlib/io.tl	1372	3	ordinary	-	-	-
 decl	function:stdlib.io/float-decimal-digit-value	function	stdlib/io.tl	1195	3	ordinary	-	-	-
@@ -6593,13 +6594,13 @@ decl	function:stdlib.io/float-ratio-floor-log2	function	stdlib/io.tl	1382	3	ordi
 decl	function:stdlib.io/float-round-div-u64	function	stdlib/io.tl	1408	3	ordinary	-	-	-
 decl	function:stdlib.io/float-round-f32-as-f64	function	stdlib/io.tl	1695	3	ordinary	-	-	-
 decl	function:stdlib.io/float-round-scaled-u64	function	stdlib/io.tl	1542	3	ordinary	-	-	-
-decl	function:stdlib.io/flush-stdout	function	stdlib/io.tl	2156	3	ordinary	-	-	-
+decl	function:stdlib.io/flush-stdout	function	stdlib/io.tl	2119	3	ordinary	-	-	-
 decl	function:stdlib.io/format-stderr-write-raw	function	stdlib/io.tl	774	3	ordinary	-	-	-
 decl	function:stdlib.io/format-stdout-write-raw	function	stdlib/io.tl	769	3	ordinary	-	-	-
-decl	function:stdlib.io/format-write-raw-FileHandle	function	stdlib/io.tl	2279	3	ordinary	-	-	-
-decl	function:stdlib.io/format-writer-context-FileHandle	function	stdlib/io.tl	2274	3	ordinary	-	-	-
+decl	function:stdlib.io/format-write-raw-FileHandle	function	stdlib/io.tl	2242	3	ordinary	-	-	-
+decl	function:stdlib.io/format-writer-context-FileHandle	function	stdlib/io.tl	2237	3	ordinary	-	-	-
 decl	function:stdlib.io/ftoa-msb-index	function	stdlib/io.tl	1360	3	ordinary	-	-	-
-decl	function:stdlib.io/invalid-path-error	function	stdlib/io.tl	2422	3	ordinary	-	-	-
+decl	function:stdlib.io/invalid-path-error	function	stdlib/io.tl	2375	3	ordinary	-	-	-
 decl	function:stdlib.io/io-windows-access	function	stdlib/io.tl	283	7	unsafe	-	-	-
 decl	function:stdlib.io/io-windows-close	function	stdlib/io.tl	196	7	unsafe	-	-	-
 decl	function:stdlib.io/io-windows-error-index-for-write	function	stdlib/io.tl	420	5	ordinary	-	-	-
@@ -6626,7 +6627,7 @@ decl	function:stdlib.io/linux-syscall-write	function	stdlib/io.tl	551	7	unsafe	-
 decl	function:stdlib.io/neg-status	function	stdlib/io.tl	729	3	ordinary	-	-	-
 decl	function:stdlib.io/open-flags-for-mode	function	stdlib/io.tl	721	3	ordinary	-	-	-
 decl	function:stdlib.io/open-mode	function	stdlib/io.tl	717	3	ordinary	-	-	-
-decl	function:stdlib.io/open-mode-code	function	stdlib/io.tl	2461	3	ordinary	-	-	-
+decl	function:stdlib.io/open-mode-code	function	stdlib/io.tl	2414	3	ordinary	-	-	-
 decl	function:stdlib.io/open-read-flags	function	stdlib/io.tl	701	16	ordinary	-	-	-
 decl	function:stdlib.io/open-write-append-flags	function	stdlib/io.tl	709	16	ordinary	-	-	-
 decl	function:stdlib.io/open-write-create-new-flags	function	stdlib/io.tl	713	16	ordinary	-	-	-
@@ -6643,42 +6644,42 @@ decl	function:stdlib.io/platform-write	function	stdlib/io.tl	657	5	unsafe	-	-	-
 decl	function:stdlib.io/print-error	function	stdlib/io.tl	1699	3	ordinary	-	-	-
 decl	function:stdlib.io/read-fd-to-byte-buf	function	stdlib/io.tl	1790	5	unsafe	-	-	-
 decl	function:stdlib.io/read-file	function	stdlib/io.tl	1823	3	ordinary	-	-	-
-decl	function:stdlib.io/read-file-or	function	stdlib/io.tl	2694	3	ordinary	-	-	-
+decl	function:stdlib.io/read-file-or	function	stdlib/io.tl	2664	3	ordinary	-	-	-
 decl	function:stdlib.io/read-file-status	function	stdlib/io.tl	1797	3	ordinary	-	-	-
-decl	function:stdlib.io/read-stdin-bytes	function	stdlib/io.tl	2090	3	ordinary	-	-	-
-decl	function:stdlib.io/read-stdin-line	function	stdlib/io.tl	2122	3	ordinary	-	-	-
-decl	function:stdlib.io/result-bool-error-or	function	stdlib/io.tl	2260	3	ordinary	-	-	-
-decl	function:stdlib.io/result-bool-ok?	function	stdlib/io.tl	2248	3	ordinary	-	-	-
-decl	function:stdlib.io/result-bool-value-or	function	stdlib/io.tl	2254	3	ordinary	-	-	-
-decl	function:stdlib.io/result-bytes-error-or	function	stdlib/io.tl	2242	3	ordinary	-	-	-
-decl	function:stdlib.io/result-bytes-ok?	function	stdlib/io.tl	2228	3	ordinary	-	-	-
-decl	function:stdlib.io/result-bytes-value-or	function	stdlib/io.tl	2236	3	ordinary	-	-	-
-decl	function:stdlib.io/result-file-ok?	function	stdlib/io.tl	2306	3	ordinary	-	-	-
-decl	function:stdlib.io/result-file-value-or	function	stdlib/io.tl	2312	3	ordinary	-	-	-
-decl	function:stdlib.io/result-string-error-or	function	stdlib/io.tl	2222	3	ordinary	-	-	-
-decl	function:stdlib.io/result-string-ok?	function	stdlib/io.tl	2210	3	ordinary	-	-	-
-decl	function:stdlib.io/result-string-value-or	function	stdlib/io.tl	2216	3	ordinary	-	-	-
-decl	function:stdlib.io/result-unit-error-or	function	stdlib/io.tl	2204	3	ordinary	-	-	-
-decl	function:stdlib.io/result-unit-ok?	function	stdlib/io.tl	2198	3	ordinary	-	-	-
+decl	function:stdlib.io/read-stdin-bytes	function	stdlib/io.tl	2053	3	ordinary	-	-	-
+decl	function:stdlib.io/read-stdin-line	function	stdlib/io.tl	2085	3	ordinary	-	-	-
+decl	function:stdlib.io/result-bool-error-or	function	stdlib/io.tl	2223	3	ordinary	-	-	-
+decl	function:stdlib.io/result-bool-ok?	function	stdlib/io.tl	2211	3	ordinary	-	-	-
+decl	function:stdlib.io/result-bool-value-or	function	stdlib/io.tl	2217	3	ordinary	-	-	-
+decl	function:stdlib.io/result-bytes-error-or	function	stdlib/io.tl	2205	3	ordinary	-	-	-
+decl	function:stdlib.io/result-bytes-ok?	function	stdlib/io.tl	2191	3	ordinary	-	-	-
+decl	function:stdlib.io/result-bytes-value-or	function	stdlib/io.tl	2199	3	ordinary	-	-	-
+decl	function:stdlib.io/result-file-ok?	function	stdlib/io.tl	2259	3	ordinary	-	-	-
+decl	function:stdlib.io/result-file-value-or	function	stdlib/io.tl	2265	3	ordinary	-	-	-
+decl	function:stdlib.io/result-string-error-or	function	stdlib/io.tl	2185	3	ordinary	-	-	-
+decl	function:stdlib.io/result-string-ok?	function	stdlib/io.tl	2173	3	ordinary	-	-	-
+decl	function:stdlib.io/result-string-value-or	function	stdlib/io.tl	2179	3	ordinary	-	-	-
+decl	function:stdlib.io/result-unit-error-or	function	stdlib/io.tl	2167	3	ordinary	-	-	-
+decl	function:stdlib.io/result-unit-ok?	function	stdlib/io.tl	2161	3	ordinary	-	-	-
 decl	function:stdlib.io/set-error-code	function	stdlib/io.tl	453	5	ordinary	-	-	-
-decl	function:stdlib.io/status-expected-absence?	function	stdlib/io.tl	2411	3	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	2765	3	ordinary	-	-	-
-decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	2775	3	ordinary	-	-	-
-decl	function:stdlib.io/stdin-at-eof?	function	stdlib/io.tl	2723	3	ordinary	-	-	-
-decl	function:stdlib.io/stdin-eof?	function	stdlib/io.tl	2149	3	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-buffer	function	stdlib/io.tl	2715	3	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-bytes	function	stdlib/io.tl	2737	3	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-eof?	function	stdlib/io.tl	2719	3	ordinary	-	-	-
-decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	2731	3	ordinary	-	-	-
-decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	2761	3	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	2743	3	ordinary	-	-	-
-decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	2753	3	ordinary	-	-	-
+decl	function:stdlib.io/status-expected-absence?	function	stdlib/io.tl	2364	3	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write	function	stdlib/io.tl	2735	3	ordinary	-	-	-
+decl	function:stdlib.io/stderr-write-line	function	stdlib/io.tl	2745	3	ordinary	-	-	-
+decl	function:stdlib.io/stdin-at-eof?	function	stdlib/io.tl	2693	3	ordinary	-	-	-
+decl	function:stdlib.io/stdin-eof?	function	stdlib/io.tl	2112	3	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-buffer	function	stdlib/io.tl	2685	3	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-bytes	function	stdlib/io.tl	2707	3	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-eof?	function	stdlib/io.tl	2689	3	ordinary	-	-	-
+decl	function:stdlib.io/stdin-read-line	function	stdlib/io.tl	2701	3	ordinary	-	-	-
+decl	function:stdlib.io/stdout-flush	function	stdlib/io.tl	2731	3	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write	function	stdlib/io.tl	2713	3	ordinary	-	-	-
+decl	function:stdlib.io/stdout-write-line	function	stdlib/io.tl	2723	3	ordinary	-	-	-
 decl	function:stdlib.io/string-const-ptr	function	stdlib/io.tl	331	3	ordinary	-	-	-
-decl	function:stdlib.io/try-append-file	function	stdlib/io.tl	2682	3	ordinary	-	-	-
-decl	function:stdlib.io/try-file-exists?	function	stdlib/io.tl	2664	3	ordinary	-	-	-
+decl	function:stdlib.io/try-append-file	function	stdlib/io.tl	2652	3	ordinary	-	-	-
+decl	function:stdlib.io/try-file-exists?	function	stdlib/io.tl	2634	3	ordinary	-	-	-
 decl	function:stdlib.io/try-read-fd-to-byte-buf	function	stdlib/io.tl	1740	5	unsafe	-	-	-
-decl	function:stdlib.io/try-read-file	function	stdlib/io.tl	2628	3	ordinary	-	-	-
-decl	function:stdlib.io/try-write-file	function	stdlib/io.tl	2649	3	ordinary	-	-	-
+decl	function:stdlib.io/try-read-file	function	stdlib/io.tl	2598	3	ordinary	-	-	-
+decl	function:stdlib.io/try-write-file	function	stdlib/io.tl	2619	3	ordinary	-	-	-
 decl	function:stdlib.io/valid-handle?	function	stdlib/io.tl	1910	3	ordinary	-	-	-
 decl	function:stdlib.io/write-all-fd-status	function	stdlib/io.tl	734	5	unsafe	-	-	-
 decl	function:stdlib.io/write-bytes-fd-status	function	stdlib/io.tl	761	5	unsafe	-	-	-
@@ -6702,24 +6703,25 @@ decl	function:stdlib.io_caller_result/read-file-or-result-owned?	function	stdlib
 decl	function:stdlib.io_caller_result/read-file-or-result-string	function	stdlib/io_caller_result.tl	48	3	ordinary	-	-	-
 decl	function:stdlib.io_caller_result/test-fail	function	stdlib/io_caller_result.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.io_caller_result/test-string-eq	function	stdlib/io_caller_result.tl	77	3	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-acquire!	function	stdlib/io_core.tl	0	0	unsafe	-	-	-
 decl	function:stdlib.io_core/io-file-alloc-handle!	function	stdlib/io_core.tl	0	0	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-bool-ref	function	stdlib/io_core.tl	111	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-bool-set!	function	stdlib/io_core.tl	120	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-byte-buf-ref	function	stdlib/io_core.tl	128	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-byte-buf-set!	function	stdlib/io_core.tl	137	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-eofs-ptr	function	stdlib/io_core.tl	75	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-fds-ptr	function	stdlib/io_core.tl	57	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-find-free-handle-from	function	stdlib/io_core.tl	155	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-handle-clear!	function	stdlib/io_core.tl	143	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-i64-ref	function	stdlib/io_core.tl	99	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-i64-set!	function	stdlib/io_core.tl	105	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-last-bytes-ptr	function	stdlib/io_core.tl	87	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-last-ready-ptr	function	stdlib/io_core.tl	81	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-modes-ptr	function	stdlib/io_core.tl	63	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-ptr-addr	function	stdlib/io_core.tl	93	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-release-handle!	function	stdlib/io_core.tl	0	0	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-states-ptr	function	stdlib/io_core.tl	69	5	unsafe	-	-	-
-decl	function:stdlib.io_core/io-file-table-init!	function	stdlib/io_core.tl	194	3	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-bool-ref	function	stdlib/io_core.tl	118	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-bool-set!	function	stdlib/io_core.tl	127	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-byte-buf-ref	function	stdlib/io_core.tl	135	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-byte-buf-set!	function	stdlib/io_core.tl	144	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-eofs-ptr	function	stdlib/io_core.tl	82	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-fds-ptr	function	stdlib/io_core.tl	64	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-handle-clear!	function	stdlib/io_core.tl	150	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-i64-ref	function	stdlib/io_core.tl	106	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-i64-set!	function	stdlib/io_core.tl	112	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-last-bytes-ptr	function	stdlib/io_core.tl	94	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-last-ready-ptr	function	stdlib/io_core.tl	88	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-modes-ptr	function	stdlib/io_core.tl	70	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-ptr-addr	function	stdlib/io_core.tl	100	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-set-state!	function	stdlib/io_core.tl	177	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-states-ptr	function	stdlib/io_core.tl	76	5	unsafe	-	-	-
+decl	function:stdlib.io_core/io-file-table-init!	function	stdlib/io_core.tl	220	3	ordinary	-	-	-
+decl	function:stdlib.io_core/io-file-table-ready?	function	stdlib/io_core.tl	208	3	ordinary	-	-	-
 decl	function:stdlib.io_core/io-file-valid-handle?	function	stdlib/io_core.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.iterator/into-iterator	function	stdlib/iterator.tl	68	3	ordinary	-	-	-
 decl	function:stdlib.iterator/into-next	function	stdlib/iterator.tl	81	3	ordinary	-	-	-
@@ -8469,9 +8471,9 @@ decl	struct:stdlib.hashmap.generated.i64.i64/GeneratedHashmapSlot	struct	tools/s
 decl	struct:stdlib.hashmap.generated.i64.i64/Map	struct	tools/stdlib-safety-audit/roots.tl	0	0	ordinary	stdlib.hashmap/hashmap	Map	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	struct:stdlib.hashmap.generated.i64.i64/MutEntry	struct	tools/stdlib-safety-audit/roots.tl	0	0	ordinary	stdlib.hashmap/hashmap	MutEntry	stdlib.hashmap:stdlib.hashmap/hashmap(type_i64;type_i64)
 decl	struct:stdlib.io/BigNum	struct	stdlib/io.tl	994	1	ordinary	-	-	-
-decl	struct:stdlib.io/FileHandle	struct	stdlib/io.tl	2268	1	ordinary	-	-	-
-decl	struct:stdlib.io/FileRead	struct	stdlib/io.tl	2317	1	ordinary	-	-	-
-decl	struct:stdlib.io/StdinRead	struct	stdlib/io.tl	2327	1	ordinary	-	-	-
+decl	struct:stdlib.io/FileHandle	struct	stdlib/io.tl	2231	1	ordinary	-	-	-
+decl	struct:stdlib.io/FileRead	struct	stdlib/io.tl	2270	1	ordinary	-	-	-
+decl	struct:stdlib.io/StdinRead	struct	stdlib/io.tl	2280	1	ordinary	-	-	-
 decl	struct:stdlib.io_caller_result/ReadFileOrResult	struct	stdlib/io_caller_result.tl	16	1	ordinary	-	-	-
 decl	struct:stdlib.iterator/I64Range	struct	stdlib/iterator.tl	38	1	ordinary	-	-	-
 decl	struct:stdlib.iterator/IntoIter	struct	stdlib/iterator.tl	44	1	ordinary	-	-	-
@@ -8676,26 +8678,31 @@ decl	value:stdlib.fs_rooted_windows/directory-tree-access	value	stdlib/fs_rooted
 decl	value:stdlib.fs_rooted_windows/root-access	value	stdlib/fs_rooted_windows.tl	288	3	ordinary	-	-	-
 decl	value:stdlib.io/ftoa-cap	value	stdlib/io.tl	1000	3	ordinary	-	-	-
 decl	value:stdlib.io/ftoa-mask32	value	stdlib/io.tl	1004	3	ordinary	-	-	-
-decl	value:stdlib.io/io-status-interrupted	value	stdlib/io.tl	2337	3	ordinary	-	-	-
-decl	value:stdlib.io/io-status-invalid	value	stdlib/io.tl	2365	3	ordinary	-	-	-
-decl	value:stdlib.io/io-status-io-error	value	stdlib/io.tl	2341	3	ordinary	-	-	-
-decl	value:stdlib.io/io-status-is-directory	value	stdlib/io.tl	2357	3	ordinary	-	-	-
-decl	value:stdlib.io/io-status-name-too-long	value	stdlib/io.tl	2369	3	ordinary	-	-	-
-decl	value:stdlib.io/io-status-not-directory	value	stdlib/io.tl	2353	3	ordinary	-	-	-
-decl	value:stdlib.io/io-status-not-found	value	stdlib/io.tl	2349	3	ordinary	-	-	-
-decl	value:stdlib.io/io-status-ok	value	stdlib/io.tl	2333	3	ordinary	-	-	-
-decl	value:stdlib.io/io-status-permission-denied	value	stdlib/io.tl	2345	3	ordinary	-	-	-
-decl	value:stdlib.io/io-status-unsupported	value	stdlib/io.tl	2361	3	ordinary	-	-	-
+decl	value:stdlib.io/io-status-interrupted	value	stdlib/io.tl	2290	3	ordinary	-	-	-
+decl	value:stdlib.io/io-status-invalid	value	stdlib/io.tl	2318	3	ordinary	-	-	-
+decl	value:stdlib.io/io-status-io-error	value	stdlib/io.tl	2294	3	ordinary	-	-	-
+decl	value:stdlib.io/io-status-is-directory	value	stdlib/io.tl	2310	3	ordinary	-	-	-
+decl	value:stdlib.io/io-status-name-too-long	value	stdlib/io.tl	2322	3	ordinary	-	-	-
+decl	value:stdlib.io/io-status-not-directory	value	stdlib/io.tl	2306	3	ordinary	-	-	-
+decl	value:stdlib.io/io-status-not-found	value	stdlib/io.tl	2302	3	ordinary	-	-	-
+decl	value:stdlib.io/io-status-ok	value	stdlib/io.tl	2286	3	ordinary	-	-	-
+decl	value:stdlib.io/io-status-permission-denied	value	stdlib/io.tl	2298	3	ordinary	-	-	-
+decl	value:stdlib.io/io-status-unsupported	value	stdlib/io.tl	2314	3	ordinary	-	-	-
 decl	value:stdlib.io/io-stdin-eof-state	value	stdlib/io.tl	305	3	ordinary	-	-	-
 decl	value:stdlib.io/io-windows-error-index	value	stdlib/io.tl	408	5	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-eofs-addr	value	stdlib/io_core.tl	41	3	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-fds-addr	value	stdlib/io_core.tl	29	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-busy	value	stdlib/io_core.tl	172	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-eofs-addr	value	stdlib/io_core.tl	48	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-fds-addr	value	stdlib/io_core.tl	36	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-free	value	stdlib/io_core.tl	160	3	ordinary	-	-	-
 decl	value:stdlib.io_core/io-file-handle-cap	value	stdlib/io_core.tl	21	3	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-handle-next	value	stdlib/io_core.tl	25	3	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-last-bytes-addr	value	stdlib/io_core.tl	49	3	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-last-ready-addr	value	stdlib/io_core.tl	45	3	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-modes-addr	value	stdlib/io_core.tl	33	3	ordinary	-	-	-
-decl	value:stdlib.io_core/io-file-states-addr	value	stdlib/io_core.tl	37	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-last-bytes-addr	value	stdlib/io_core.tl	56	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-last-ready-addr	value	stdlib/io_core.tl	52	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-modes-addr	value	stdlib/io_core.tl	40	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-open	value	stdlib/io_core.tl	164	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-publication	value	stdlib/io_core.tl	32	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-reserved	value	stdlib/io_core.tl	168	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-states-addr	value	stdlib/io_core.tl	44	3	ordinary	-	-	-
+decl	value:stdlib.io_core/io-file-ticket	value	stdlib/io_core.tl	27	3	ordinary	-	-	-
 decl	value:stdlib.json/number-max-significant-digits	value	stdlib/json.tl	300	3	ordinary	-	-	-
 decl	value:stdlib.math/math-exp-f64-scale-bits	value	stdlib/math.tl	411	3	ordinary	-	-	-
 decl	value:stdlib.math/math-exp-f64-tail-bits	value	stdlib/math.tl	279	3	ordinary	-	-	-
@@ -11522,8 +11529,10 @@ operation	function:stdlib.io/file-flush	surface:if
 operation	function:stdlib.io/file-flush	surface:unsafe
 operation	function:stdlib.io/file-flush-status	surface:<
 operation	function:stdlib.io/file-flush-status	surface:=
+operation	function:stdlib.io/file-flush-status	surface:begin
 operation	function:stdlib.io/file-flush-status	surface:if
 operation	function:stdlib.io/file-flush-status	surface:not
+operation	function:stdlib.io/file-flush-status	surface:return
 operation	function:stdlib.io/file-flush-status	surface:unsafe
 operation	function:stdlib.io/file-nonempty?	surface:>
 operation	function:stdlib.io/file-open	surface:-
@@ -11535,33 +11544,52 @@ operation	function:stdlib.io/file-open-status	surface:__tl_array-data
 operation	function:stdlib.io/file-open-status	surface:begin
 operation	function:stdlib.io/file-open-status	surface:if
 operation	function:stdlib.io/file-open-status	surface:ptr-cast
+operation	function:stdlib.io/file-open-status	surface:return
 operation	function:stdlib.io/file-open-status	surface:unsafe
 operation	function:stdlib.io/file-read-chunk	surface:<
 operation	function:stdlib.io/file-read-chunk	surface:=
+operation	function:stdlib.io/file-read-chunk	surface:begin
 operation	function:stdlib.io/file-read-chunk	surface:if
+operation	function:stdlib.io/file-read-chunk	surface:not
+operation	function:stdlib.io/file-read-chunk	surface:return
 operation	function:stdlib.io/file-read-chunk	surface:unsafe
+operation	function:stdlib.io/file-read-chunk-bytes	surface:begin
 operation	function:stdlib.io/file-read-chunk-bytes	surface:if
+operation	function:stdlib.io/file-read-chunk-bytes	surface:not
+operation	function:stdlib.io/file-read-chunk-bytes	surface:return
 operation	function:stdlib.io/file-read-chunk-bytes	surface:unsafe
+operation	function:stdlib.io/file-read-chunk-eof?	surface:begin
 operation	function:stdlib.io/file-read-chunk-eof?	surface:if
+operation	function:stdlib.io/file-read-chunk-eof?	surface:not
+operation	function:stdlib.io/file-read-chunk-eof?	surface:return
 operation	function:stdlib.io/file-read-chunk-eof?	surface:unsafe
-operation	function:stdlib.io/file-read-chunk-status	surface:<
-operation	function:stdlib.io/file-read-chunk-status	surface:=
-operation	function:stdlib.io/file-read-chunk-status	surface:__tl_array-data
-operation	function:stdlib.io/file-read-chunk-status	surface:__tl_make-array
+operation	function:stdlib.io/file-read-chunk-locked-status	surface:!=
+operation	function:stdlib.io/file-read-chunk-locked-status	surface:<
+operation	function:stdlib.io/file-read-chunk-locked-status	surface:=
+operation	function:stdlib.io/file-read-chunk-locked-status	surface:__tl_array-data
+operation	function:stdlib.io/file-read-chunk-locked-status	surface:__tl_make-array
+operation	function:stdlib.io/file-read-chunk-locked-status	surface:begin
+operation	function:stdlib.io/file-read-chunk-locked-status	surface:if
+operation	function:stdlib.io/file-read-chunk-locked-status	surface:return
+operation	function:stdlib.io/file-read-chunk-locked-status	surface:unsafe
 operation	function:stdlib.io/file-read-chunk-status	surface:begin
 operation	function:stdlib.io/file-read-chunk-status	surface:if
-operation	function:stdlib.io/file-read-chunk-status	surface:not
 operation	function:stdlib.io/file-read-chunk-status	surface:unsafe
 operation	function:stdlib.io/file-seek	surface:<
+operation	function:stdlib.io/file-seek	surface:>=
 operation	function:stdlib.io/file-seek	surface:begin
 operation	function:stdlib.io/file-seek	surface:if
+operation	function:stdlib.io/file-seek	surface:not
+operation	function:stdlib.io/file-seek	surface:return
 operation	function:stdlib.io/file-seek	surface:unsafe
 operation	function:stdlib.io/file-write	surface:=
 operation	function:stdlib.io/file-write	surface:if
 operation	function:stdlib.io/file-write	surface:unsafe
 operation	function:stdlib.io/file-write-status	surface:=
+operation	function:stdlib.io/file-write-status	surface:begin
 operation	function:stdlib.io/file-write-status	surface:if
 operation	function:stdlib.io/file-write-status	surface:not
+operation	function:stdlib.io/file-write-status	surface:return
 operation	function:stdlib.io/file-write-status	surface:unsafe
 operation	function:stdlib.io/float-bn-append-digit	surface:*
 operation	function:stdlib.io/float-bn-append-digit	surface:+
@@ -11655,9 +11683,6 @@ operation	function:stdlib.io/float-round-scaled-u64	surface:>=
 operation	function:stdlib.io/float-round-scaled-u64	surface:if
 operation	function:stdlib.io/format-stderr-write-raw	surface:unsafe
 operation	function:stdlib.io/format-stdout-write-raw	surface:unsafe
-operation	function:stdlib.io/format-write-raw-FileHandle	surface:=
-operation	function:stdlib.io/format-write-raw-FileHandle	surface:if
-operation	function:stdlib.io/format-write-raw-FileHandle	surface:not
 operation	function:stdlib.io/format-write-raw-FileHandle	surface:unsafe
 operation	function:stdlib.io/ftoa-msb-index	surface:+
 operation	function:stdlib.io/ftoa-msb-index	surface:>
@@ -11885,12 +11910,31 @@ operation	function:stdlib.io_caller_result/read-file-or-result-string	surface:if
 operation	function:stdlib.io_caller_result/test-fail	surface:/
 operation	function:stdlib.io_caller_result/test-fail	surface:begin
 operation	function:stdlib.io_caller_result/test-string-eq	surface:if
+operation	function:stdlib.io_core/io-file-acquire!	surface:<=
+operation	function:stdlib.io_core/io-file-acquire!	surface:=
+operation	function:stdlib.io_core/io-file-acquire!	surface:>=
+operation	function:stdlib.io_core/io-file-acquire!	surface:atomic-cas!
+operation	function:stdlib.io_core/io-file-acquire!	surface:begin
+operation	function:stdlib.io_core/io-file-acquire!	surface:if
+operation	function:stdlib.io_core/io-file-acquire!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-acquire!	surface:return
+operation	function:stdlib.io_core/io-file-acquire!	surface:unsafe
+operation	function:stdlib.io_core/io-file-acquire!	surface:while
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:%
 operation	function:stdlib.io_core/io-file-alloc-handle!	surface:+
-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:<
-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:>=
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:-
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:=
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:>
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-cas!
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-fetch-add!
 operation	function:stdlib.io_core/io-file-alloc-handle!	surface:begin
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:cast
 operation	function:stdlib.io_core/io-file-alloc-handle!	surface:if
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-addr-of
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:return
 operation	function:stdlib.io_core/io-file-alloc-handle!	surface:unsafe
+operation	function:stdlib.io_core/io-file-alloc-handle!	surface:while
 operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-cast
 operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-offset
 operation	function:stdlib.io_core/io-file-bool-ref	surface:ptr-read
@@ -11909,14 +11953,6 @@ operation	function:stdlib.io_core/io-file-eofs-ptr	surface:int->ptr
 operation	function:stdlib.io_core/io-file-eofs-ptr	surface:unsafe
 operation	function:stdlib.io_core/io-file-fds-ptr	surface:int->ptr
 operation	function:stdlib.io_core/io-file-fds-ptr	surface:unsafe
-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:+
-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:<
-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:=
-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:begin
-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:if
-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:return
-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:unsafe
-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:while
 operation	function:stdlib.io_core/io-file-handle-clear!	surface:unsafe
 operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-cast
 operation	function:stdlib.io_core/io-file-i64-ref	surface:ptr-offset
@@ -11934,26 +11970,36 @@ operation	function:stdlib.io_core/io-file-modes-ptr	surface:unsafe
 operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr->int
 operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr-cast
 operation	function:stdlib.io_core/io-file-ptr-addr	surface:unsafe
-operation	function:stdlib.io_core/io-file-release-handle!	surface:<
-operation	function:stdlib.io_core/io-file-release-handle!	surface:begin
-operation	function:stdlib.io_core/io-file-release-handle!	surface:if
-operation	function:stdlib.io_core/io-file-release-handle!	surface:unsafe
+operation	function:stdlib.io_core/io-file-set-state!	surface:atomic-store!
+operation	function:stdlib.io_core/io-file-set-state!	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-set-state!	surface:unsafe
 operation	function:stdlib.io_core/io-file-states-ptr	surface:int->ptr
 operation	function:stdlib.io_core/io-file-states-ptr	surface:unsafe
 operation	function:stdlib.io_core/io-file-table-init!	surface:+
 operation	function:stdlib.io_core/io-file-table-init!	surface:<
 operation	function:stdlib.io_core/io-file-table-init!	surface:=
+operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-cas!
+operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-store!
 operation	function:stdlib.io_core/io-file-table-init!	surface:begin
-operation	function:stdlib.io_core/io-file-table-init!	surface:cast
 operation	function:stdlib.io_core/io-file-table-init!	surface:if
+operation	function:stdlib.io_core/io-file-table-init!	surface:not
+operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-addr-of
 operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-cast
+operation	function:stdlib.io_core/io-file-table-init!	surface:return
 operation	function:stdlib.io_core/io-file-table-init!	surface:unsafe
 operation	function:stdlib.io_core/io-file-table-init!	surface:while
-operation	function:stdlib.io_core/io-file-valid-handle?	surface:<
+operation	function:stdlib.io_core/io-file-table-ready?	surface:=
+operation	function:stdlib.io_core/io-file-table-ready?	surface:atomic-load
+operation	function:stdlib.io_core/io-file-table-ready?	surface:ptr-addr-of
+operation	function:stdlib.io_core/io-file-table-ready?	surface:unsafe
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:<=
 operation	function:stdlib.io_core/io-file-valid-handle?	surface:=
-operation	function:stdlib.io_core/io-file-valid-handle?	surface:>
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:>=
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:atomic-load
 operation	function:stdlib.io_core/io-file-valid-handle?	surface:begin
 operation	function:stdlib.io_core/io-file-valid-handle?	surface:if
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-offset
+operation	function:stdlib.io_core/io-file-valid-handle?	surface:return
 operation	function:stdlib.io_core/io-file-valid-handle?	surface:unsafe
 operation	function:stdlib.iterator/into-iterator	surface:>
 operation	function:stdlib.iterator/into-iterator	surface:>=
@@ -17281,6 +17327,7 @@ operation	value:stdlib.io_core/io-file-last-bytes-addr	surface:cast
 operation	value:stdlib.io_core/io-file-last-ready-addr	surface:cast
 operation	value:stdlib.io_core/io-file-modes-addr	surface:cast
 operation	value:stdlib.io_core/io-file-states-addr	surface:cast
+operation	value:stdlib.io_core/io-file-ticket	surface:cast
 operation	value:stdlib.math/math-exp-f64-scale-bits	surface:array
 operation	value:stdlib.math/math-exp-f64-tail-bits	surface:array
 operation	value:stdlib.math/math-log-f32-invc-bits	surface:array
@@ -25256,20 +25303,20 @@ reaches-operation	function:stdlib.io/error-message	surface:string-from-bytes
 reaches-operation	function:stdlib.io/error-message	surface:unsafe
 reaches-operation	function:stdlib.io/error-message	surface:while
 reaches-operation	function:stdlib.io/file-close	surface:!=
-reaches-operation	function:stdlib.io/file-close	surface:+
 reaches-operation	function:stdlib.io/file-close	surface:-
 reaches-operation	function:stdlib.io/file-close	surface:<
 reaches-operation	function:stdlib.io/file-close	surface:<=
 reaches-operation	function:stdlib.io/file-close	surface:=
 reaches-operation	function:stdlib.io/file-close	surface:>
-reaches-operation	function:stdlib.io/file-close	surface:__tl_make-array
+reaches-operation	function:stdlib.io/file-close	surface:>=
 reaches-operation	function:stdlib.io/file-close	surface:__tl_string_length
+reaches-operation	function:stdlib.io/file-close	surface:atomic-cas!
 reaches-operation	function:stdlib.io/file-close	surface:atomic-load
+reaches-operation	function:stdlib.io/file-close	surface:atomic-store!
 reaches-operation	function:stdlib.io/file-close	surface:begin
 reaches-operation	function:stdlib.io/file-close	surface:cast
 reaches-operation	function:stdlib.io/file-close	surface:if
 reaches-operation	function:stdlib.io/file-close	surface:int->ptr
-reaches-operation	function:stdlib.io/file-close	surface:ptr->int
 reaches-operation	function:stdlib.io/file-close	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-close	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-close	surface:ptr-offset
@@ -25281,19 +25328,18 @@ reaches-operation	function:stdlib.io/file-close	surface:string-from-bytes
 reaches-operation	function:stdlib.io/file-close	surface:unsafe
 reaches-operation	function:stdlib.io/file-close	surface:while
 reaches-operation	function:stdlib.io/file-close-status	surface:!=
-reaches-operation	function:stdlib.io/file-close-status	surface:+
 reaches-operation	function:stdlib.io/file-close-status	surface:-
 reaches-operation	function:stdlib.io/file-close-status	surface:<
 reaches-operation	function:stdlib.io/file-close-status	surface:<=
 reaches-operation	function:stdlib.io/file-close-status	surface:=
-reaches-operation	function:stdlib.io/file-close-status	surface:>
-reaches-operation	function:stdlib.io/file-close-status	surface:__tl_make-array
+reaches-operation	function:stdlib.io/file-close-status	surface:>=
+reaches-operation	function:stdlib.io/file-close-status	surface:atomic-cas!
 reaches-operation	function:stdlib.io/file-close-status	surface:atomic-load
+reaches-operation	function:stdlib.io/file-close-status	surface:atomic-store!
 reaches-operation	function:stdlib.io/file-close-status	surface:begin
 reaches-operation	function:stdlib.io/file-close-status	surface:cast
 reaches-operation	function:stdlib.io/file-close-status	surface:if
 reaches-operation	function:stdlib.io/file-close-status	surface:int->ptr
-reaches-operation	function:stdlib.io/file-close-status	surface:ptr->int
 reaches-operation	function:stdlib.io/file-close-status	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-close-status	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-close-status	surface:ptr-offset
@@ -25355,6 +25401,7 @@ reaches-operation	function:stdlib.io/file-flush	surface:<
 reaches-operation	function:stdlib.io/file-flush	surface:<=
 reaches-operation	function:stdlib.io/file-flush	surface:=
 reaches-operation	function:stdlib.io/file-flush	surface:>
+reaches-operation	function:stdlib.io/file-flush	surface:>=
 reaches-operation	function:stdlib.io/file-flush	surface:__tl_string_length
 reaches-operation	function:stdlib.io/file-flush	surface:atomic-cas!
 reaches-operation	function:stdlib.io/file-flush	surface:atomic-load
@@ -25364,12 +25411,10 @@ reaches-operation	function:stdlib.io/file-flush	surface:cast
 reaches-operation	function:stdlib.io/file-flush	surface:if
 reaches-operation	function:stdlib.io/file-flush	surface:int->ptr
 reaches-operation	function:stdlib.io/file-flush	surface:not
-reaches-operation	function:stdlib.io/file-flush	surface:ptr->int
 reaches-operation	function:stdlib.io/file-flush	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-flush	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-flush	surface:ptr-offset
 reaches-operation	function:stdlib.io/file-flush	surface:ptr-read
-reaches-operation	function:stdlib.io/file-flush	surface:ptr-write!
 reaches-operation	function:stdlib.io/file-flush	surface:return
 reaches-operation	function:stdlib.io/file-flush	surface:string-data
 reaches-operation	function:stdlib.io/file-flush	surface:string-from-bytes
@@ -25381,7 +25426,7 @@ reaches-operation	function:stdlib.io/file-flush-status	surface:-
 reaches-operation	function:stdlib.io/file-flush-status	surface:<
 reaches-operation	function:stdlib.io/file-flush-status	surface:<=
 reaches-operation	function:stdlib.io/file-flush-status	surface:=
-reaches-operation	function:stdlib.io/file-flush-status	surface:>
+reaches-operation	function:stdlib.io/file-flush-status	surface:>=
 reaches-operation	function:stdlib.io/file-flush-status	surface:atomic-cas!
 reaches-operation	function:stdlib.io/file-flush-status	surface:atomic-load
 reaches-operation	function:stdlib.io/file-flush-status	surface:atomic-store!
@@ -25390,12 +25435,10 @@ reaches-operation	function:stdlib.io/file-flush-status	surface:cast
 reaches-operation	function:stdlib.io/file-flush-status	surface:if
 reaches-operation	function:stdlib.io/file-flush-status	surface:int->ptr
 reaches-operation	function:stdlib.io/file-flush-status	surface:not
-reaches-operation	function:stdlib.io/file-flush-status	surface:ptr->int
 reaches-operation	function:stdlib.io/file-flush-status	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-flush-status	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-flush-status	surface:ptr-offset
 reaches-operation	function:stdlib.io/file-flush-status	surface:ptr-read
-reaches-operation	function:stdlib.io/file-flush-status	surface:ptr-write!
 reaches-operation	function:stdlib.io/file-flush-status	surface:return
 reaches-operation	function:stdlib.io/file-flush-status	surface:unsafe
 reaches-operation	function:stdlib.io/file-flush-status	surface:while
@@ -25431,18 +25474,19 @@ reaches-operation	function:stdlib.io/file-nonempty?	surface:string-length
 reaches-operation	function:stdlib.io/file-nonempty?	surface:unsafe
 reaches-operation	function:stdlib.io/file-nonempty?	surface:while
 reaches-operation	function:stdlib.io/file-open	surface:!=
+reaches-operation	function:stdlib.io/file-open	surface:%
 reaches-operation	function:stdlib.io/file-open	surface:+
 reaches-operation	function:stdlib.io/file-open	surface:-
 reaches-operation	function:stdlib.io/file-open	surface:<
 reaches-operation	function:stdlib.io/file-open	surface:<=
 reaches-operation	function:stdlib.io/file-open	surface:=
 reaches-operation	function:stdlib.io/file-open	surface:>
-reaches-operation	function:stdlib.io/file-open	surface:>=
 reaches-operation	function:stdlib.io/file-open	surface:__tl_array-data
 reaches-operation	function:stdlib.io/file-open	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/file-open	surface:__tl_make-array
 reaches-operation	function:stdlib.io/file-open	surface:__tl_string_length
 reaches-operation	function:stdlib.io/file-open	surface:atomic-cas!
+reaches-operation	function:stdlib.io/file-open	surface:atomic-fetch-add!
 reaches-operation	function:stdlib.io/file-open	surface:atomic-load
 reaches-operation	function:stdlib.io/file-open	surface:atomic-store!
 reaches-operation	function:stdlib.io/file-open	surface:begin
@@ -25455,7 +25499,6 @@ reaches-operation	function:stdlib.io/file-open	surface:ptr->int
 reaches-operation	function:stdlib.io/file-open	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-open	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-open	surface:ptr-offset
-reaches-operation	function:stdlib.io/file-open	surface:ptr-read
 reaches-operation	function:stdlib.io/file-open	surface:ptr-write!
 reaches-operation	function:stdlib.io/file-open	surface:return
 reaches-operation	function:stdlib.io/file-open	surface:string-data
@@ -25464,16 +25507,18 @@ reaches-operation	function:stdlib.io/file-open	surface:string-length
 reaches-operation	function:stdlib.io/file-open	surface:unsafe
 reaches-operation	function:stdlib.io/file-open	surface:while
 reaches-operation	function:stdlib.io/file-open-status	surface:!=
+reaches-operation	function:stdlib.io/file-open-status	surface:%
 reaches-operation	function:stdlib.io/file-open-status	surface:+
 reaches-operation	function:stdlib.io/file-open-status	surface:-
 reaches-operation	function:stdlib.io/file-open-status	surface:<
 reaches-operation	function:stdlib.io/file-open-status	surface:<=
 reaches-operation	function:stdlib.io/file-open-status	surface:=
-reaches-operation	function:stdlib.io/file-open-status	surface:>=
+reaches-operation	function:stdlib.io/file-open-status	surface:>
 reaches-operation	function:stdlib.io/file-open-status	surface:__tl_array-data
 reaches-operation	function:stdlib.io/file-open-status	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/file-open-status	surface:__tl_make-array
 reaches-operation	function:stdlib.io/file-open-status	surface:atomic-cas!
+reaches-operation	function:stdlib.io/file-open-status	surface:atomic-fetch-add!
 reaches-operation	function:stdlib.io/file-open-status	surface:atomic-load
 reaches-operation	function:stdlib.io/file-open-status	surface:atomic-store!
 reaches-operation	function:stdlib.io/file-open-status	surface:begin
@@ -25486,7 +25531,6 @@ reaches-operation	function:stdlib.io/file-open-status	surface:ptr->int
 reaches-operation	function:stdlib.io/file-open-status	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-open-status	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-open-status	surface:ptr-offset
-reaches-operation	function:stdlib.io/file-open-status	surface:ptr-read
 reaches-operation	function:stdlib.io/file-open-status	surface:ptr-write!
 reaches-operation	function:stdlib.io/file-open-status	surface:return
 reaches-operation	function:stdlib.io/file-open-status	surface:string-data
@@ -25500,6 +25544,7 @@ reaches-operation	function:stdlib.io/file-read-chunk	surface:<
 reaches-operation	function:stdlib.io/file-read-chunk	surface:<=
 reaches-operation	function:stdlib.io/file-read-chunk	surface:=
 reaches-operation	function:stdlib.io/file-read-chunk	surface:>
+reaches-operation	function:stdlib.io/file-read-chunk	surface:>=
 reaches-operation	function:stdlib.io/file-read-chunk	surface:__tl_array-data
 reaches-operation	function:stdlib.io/file-read-chunk	surface:__tl_make-array
 reaches-operation	function:stdlib.io/file-read-chunk	surface:__tl_string_length
@@ -25513,7 +25558,6 @@ reaches-operation	function:stdlib.io/file-read-chunk	surface:cast
 reaches-operation	function:stdlib.io/file-read-chunk	surface:if
 reaches-operation	function:stdlib.io/file-read-chunk	surface:int->ptr
 reaches-operation	function:stdlib.io/file-read-chunk	surface:not
-reaches-operation	function:stdlib.io/file-read-chunk	surface:ptr->int
 reaches-operation	function:stdlib.io/file-read-chunk	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-read-chunk	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-read-chunk	surface:ptr-offset
@@ -25524,37 +25568,68 @@ reaches-operation	function:stdlib.io/file-read-chunk	surface:string-data
 reaches-operation	function:stdlib.io/file-read-chunk	surface:string-from-bytes
 reaches-operation	function:stdlib.io/file-read-chunk	surface:unsafe
 reaches-operation	function:stdlib.io/file-read-chunk	surface:while
-reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:+
 reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:<
+reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:<=
 reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:=
-reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:>
+reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:>=
 reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:__tl_make-array
+reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:atomic-cas!
+reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:atomic-load
+reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:atomic-store!
 reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:begin
-reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:cast
 reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:if
 reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:int->ptr
-reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:ptr->int
+reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:not
+reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:ptr-offset
 reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:ptr-read
-reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:ptr-write!
+reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:return
 reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:unsafe
 reaches-operation	function:stdlib.io/file-read-chunk-bytes	surface:while
-reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:+
-reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:<
+reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:<=
 reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:=
-reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:>
+reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:>=
+reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:atomic-cas!
+reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:atomic-load
+reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:atomic-store!
 reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:begin
-reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:cast
 reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:if
 reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:int->ptr
-reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:ptr->int
+reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:not
+reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:ptr-offset
 reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:ptr-read
-reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:ptr-write!
+reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:return
 reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:unsafe
 reaches-operation	function:stdlib.io/file-read-chunk-eof?	surface:while
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:!=
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:+
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:-
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:<
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:<=
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:=
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:>
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:__tl_array-data
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:__tl_make-array
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:array-length
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:array-ref
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:atomic-cas!
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:atomic-load
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:atomic-store!
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:begin
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:cast
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:if
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:int->ptr
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:ptr-addr-of
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:ptr-cast
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:ptr-offset
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:ptr-read
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:ptr-write!
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:return
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:unsafe
+reaches-operation	function:stdlib.io/file-read-chunk-locked-status	surface:while
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:!=
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:+
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:-
@@ -25562,6 +25637,7 @@ reaches-operation	function:stdlib.io/file-read-chunk-status	surface:<
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:<=
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:=
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:>
+reaches-operation	function:stdlib.io/file-read-chunk-status	surface:>=
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:__tl_array-data
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:__tl_make-array
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:array-length
@@ -25573,8 +25649,6 @@ reaches-operation	function:stdlib.io/file-read-chunk-status	surface:begin
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:cast
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:if
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:int->ptr
-reaches-operation	function:stdlib.io/file-read-chunk-status	surface:not
-reaches-operation	function:stdlib.io/file-read-chunk-status	surface:ptr->int
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-read-chunk-status	surface:ptr-offset
@@ -25590,6 +25664,7 @@ reaches-operation	function:stdlib.io/file-seek	surface:<
 reaches-operation	function:stdlib.io/file-seek	surface:<=
 reaches-operation	function:stdlib.io/file-seek	surface:=
 reaches-operation	function:stdlib.io/file-seek	surface:>
+reaches-operation	function:stdlib.io/file-seek	surface:>=
 reaches-operation	function:stdlib.io/file-seek	surface:__tl_array-data
 reaches-operation	function:stdlib.io/file-seek	surface:__tl_make-array
 reaches-operation	function:stdlib.io/file-seek	surface:__tl_string_length
@@ -25601,7 +25676,7 @@ reaches-operation	function:stdlib.io/file-seek	surface:begin
 reaches-operation	function:stdlib.io/file-seek	surface:cast
 reaches-operation	function:stdlib.io/file-seek	surface:if
 reaches-operation	function:stdlib.io/file-seek	surface:int->ptr
-reaches-operation	function:stdlib.io/file-seek	surface:ptr->int
+reaches-operation	function:stdlib.io/file-seek	surface:not
 reaches-operation	function:stdlib.io/file-seek	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-seek	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-seek	surface:ptr-offset
@@ -25619,6 +25694,7 @@ reaches-operation	function:stdlib.io/file-write	surface:<
 reaches-operation	function:stdlib.io/file-write	surface:<=
 reaches-operation	function:stdlib.io/file-write	surface:=
 reaches-operation	function:stdlib.io/file-write	surface:>
+reaches-operation	function:stdlib.io/file-write	surface:>=
 reaches-operation	function:stdlib.io/file-write	surface:__tl_array-data
 reaches-operation	function:stdlib.io/file-write	surface:__tl_make-array
 reaches-operation	function:stdlib.io/file-write	surface:__tl_string_length
@@ -25631,12 +25707,10 @@ reaches-operation	function:stdlib.io/file-write	surface:cast
 reaches-operation	function:stdlib.io/file-write	surface:if
 reaches-operation	function:stdlib.io/file-write	surface:int->ptr
 reaches-operation	function:stdlib.io/file-write	surface:not
-reaches-operation	function:stdlib.io/file-write	surface:ptr->int
 reaches-operation	function:stdlib.io/file-write	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-write	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-write	surface:ptr-offset
 reaches-operation	function:stdlib.io/file-write	surface:ptr-read
-reaches-operation	function:stdlib.io/file-write	surface:ptr-write!
 reaches-operation	function:stdlib.io/file-write	surface:return
 reaches-operation	function:stdlib.io/file-write	surface:string-data
 reaches-operation	function:stdlib.io/file-write	surface:string-from-bytes
@@ -25649,7 +25723,7 @@ reaches-operation	function:stdlib.io/file-write-status	surface:-
 reaches-operation	function:stdlib.io/file-write-status	surface:<
 reaches-operation	function:stdlib.io/file-write-status	surface:<=
 reaches-operation	function:stdlib.io/file-write-status	surface:=
-reaches-operation	function:stdlib.io/file-write-status	surface:>
+reaches-operation	function:stdlib.io/file-write-status	surface:>=
 reaches-operation	function:stdlib.io/file-write-status	surface:__tl_array-data
 reaches-operation	function:stdlib.io/file-write-status	surface:__tl_make-array
 reaches-operation	function:stdlib.io/file-write-status	surface:array-ref
@@ -25661,12 +25735,10 @@ reaches-operation	function:stdlib.io/file-write-status	surface:cast
 reaches-operation	function:stdlib.io/file-write-status	surface:if
 reaches-operation	function:stdlib.io/file-write-status	surface:int->ptr
 reaches-operation	function:stdlib.io/file-write-status	surface:not
-reaches-operation	function:stdlib.io/file-write-status	surface:ptr->int
 reaches-operation	function:stdlib.io/file-write-status	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-write-status	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-write-status	surface:ptr-offset
 reaches-operation	function:stdlib.io/file-write-status	surface:ptr-read
-reaches-operation	function:stdlib.io/file-write-status	surface:ptr-write!
 reaches-operation	function:stdlib.io/file-write-status	surface:return
 reaches-operation	function:stdlib.io/file-write-status	surface:string-data
 reaches-operation	function:stdlib.io/file-write-status	surface:string-length
@@ -25937,7 +26009,7 @@ reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:-
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:<
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:<=
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:=
-reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:>
+reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:>=
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:__tl_array-data
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:__tl_make-array
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:array-ref
@@ -25949,12 +26021,10 @@ reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:cast
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:if
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:int->ptr
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:not
-reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:ptr->int
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:ptr-cast
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:ptr-offset
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:ptr-read
-reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:ptr-write!
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:return
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:string-data
 reaches-operation	function:stdlib.io/format-write-raw-FileHandle	surface:string-length
@@ -26765,21 +26835,17 @@ reaches-operation	function:stdlib.io/try-write-file	surface:string-from-bytes
 reaches-operation	function:stdlib.io/try-write-file	surface:string-length
 reaches-operation	function:stdlib.io/try-write-file	surface:unsafe
 reaches-operation	function:stdlib.io/try-write-file	surface:while
-reaches-operation	function:stdlib.io/valid-handle?	surface:+
-reaches-operation	function:stdlib.io/valid-handle?	surface:<
+reaches-operation	function:stdlib.io/valid-handle?	surface:<=
 reaches-operation	function:stdlib.io/valid-handle?	surface:=
-reaches-operation	function:stdlib.io/valid-handle?	surface:>
+reaches-operation	function:stdlib.io/valid-handle?	surface:>=
+reaches-operation	function:stdlib.io/valid-handle?	surface:atomic-load
 reaches-operation	function:stdlib.io/valid-handle?	surface:begin
-reaches-operation	function:stdlib.io/valid-handle?	surface:cast
 reaches-operation	function:stdlib.io/valid-handle?	surface:if
 reaches-operation	function:stdlib.io/valid-handle?	surface:int->ptr
-reaches-operation	function:stdlib.io/valid-handle?	surface:ptr->int
-reaches-operation	function:stdlib.io/valid-handle?	surface:ptr-cast
+reaches-operation	function:stdlib.io/valid-handle?	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/valid-handle?	surface:ptr-offset
-reaches-operation	function:stdlib.io/valid-handle?	surface:ptr-read
-reaches-operation	function:stdlib.io/valid-handle?	surface:ptr-write!
+reaches-operation	function:stdlib.io/valid-handle?	surface:return
 reaches-operation	function:stdlib.io/valid-handle?	surface:unsafe
-reaches-operation	function:stdlib.io/valid-handle?	surface:while
 reaches-operation	function:stdlib.io/write-all-fd-status	surface:!=
 reaches-operation	function:stdlib.io/write-all-fd-status	surface:+
 reaches-operation	function:stdlib.io/write-all-fd-status	surface:-
@@ -27230,18 +27296,38 @@ reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:shr
 reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:string-data
 reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:unsafe
 reaches-operation	function:stdlib.io_caller_result/test-string-eq	surface:while
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:<=
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:=
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:>=
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:atomic-cas!
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:begin
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:if
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:return
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-acquire!	surface:while
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:%
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:+
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:-
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:<
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:=
-reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:>=
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:>
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-cas!
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-fetch-add!
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:atomic-store!
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:begin
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:cast
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:if
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:not
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr->int
+reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-addr-of
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-cast
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-offset
-reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-read
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:ptr-write!
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:return
 reaches-operation	function:stdlib.io_core/io-file-alloc-handle!	surface:unsafe
@@ -27264,21 +27350,6 @@ reaches-operation	function:stdlib.io_core/io-file-eofs-ptr	surface:int->ptr
 reaches-operation	function:stdlib.io_core/io-file-eofs-ptr	surface:unsafe
 reaches-operation	function:stdlib.io_core/io-file-fds-ptr	surface:int->ptr
 reaches-operation	function:stdlib.io_core/io-file-fds-ptr	surface:unsafe
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:+
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:<
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:=
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:begin
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:if
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:int->ptr
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:ptr-cast
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:ptr-offset
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:ptr-read
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:return
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:unsafe
-reaches-operation	function:stdlib.io_core/io-file-find-free-handle-from	surface:while
-reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:<
-reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:__tl_make-array
-reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:if
 reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:int->ptr
 reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:ptr-offset
 reaches-operation	function:stdlib.io_core/io-file-handle-clear!	surface:ptr-write!
@@ -27299,44 +27370,45 @@ reaches-operation	function:stdlib.io_core/io-file-modes-ptr	surface:unsafe
 reaches-operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr->int
 reaches-operation	function:stdlib.io_core/io-file-ptr-addr	surface:ptr-cast
 reaches-operation	function:stdlib.io_core/io-file-ptr-addr	surface:unsafe
-reaches-operation	function:stdlib.io_core/io-file-release-handle!	surface:<
-reaches-operation	function:stdlib.io_core/io-file-release-handle!	surface:__tl_make-array
-reaches-operation	function:stdlib.io_core/io-file-release-handle!	surface:begin
-reaches-operation	function:stdlib.io_core/io-file-release-handle!	surface:if
-reaches-operation	function:stdlib.io_core/io-file-release-handle!	surface:int->ptr
-reaches-operation	function:stdlib.io_core/io-file-release-handle!	surface:ptr-offset
-reaches-operation	function:stdlib.io_core/io-file-release-handle!	surface:ptr-write!
-reaches-operation	function:stdlib.io_core/io-file-release-handle!	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:atomic-store!
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:ptr-offset
+reaches-operation	function:stdlib.io_core/io-file-set-state!	surface:unsafe
 reaches-operation	function:stdlib.io_core/io-file-states-ptr	surface:int->ptr
 reaches-operation	function:stdlib.io_core/io-file-states-ptr	surface:unsafe
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:+
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:<
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:=
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-cas!
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:atomic-store!
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:begin
-reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:cast
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:if
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:int->ptr
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:not
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr->int
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-addr-of
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-cast
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-offset
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:return
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:unsafe
 reaches-operation	function:stdlib.io_core/io-file-table-init!	surface:while
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:+
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:<
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:=
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:atomic-load
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:ptr-addr-of
+reaches-operation	function:stdlib.io_core/io-file-table-ready?	surface:unsafe
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:<=
 reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:=
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:>
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:>=
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:atomic-load
 reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:begin
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:cast
 reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:if
 reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:int->ptr
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr->int
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-cast
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-addr-of
 reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-offset
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-read
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:ptr-write!
+reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:return
 reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:unsafe
-reaches-operation	function:stdlib.io_core/io-file-valid-handle?	surface:while
 reaches-operation	function:stdlib.iterator/into-iterator	surface:>
 reaches-operation	function:stdlib.iterator/into-iterator	surface:>=
 reaches-operation	function:stdlib.iterator/into-iterator	surface:if
@@ -44113,18 +44185,17 @@ reaches-operation	function:stdlib.text_buf/write-chunks	surface:cast
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:if
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:int->ptr
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:not
-reaches-operation	function:stdlib.text_buf/write-chunks	surface:ptr->int
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:ptr-addr-of
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:ptr-cast
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:ptr-offset
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:ptr-read
-reaches-operation	function:stdlib.text_buf/write-chunks	surface:ptr-write!
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:return
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:string-data
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:string-length
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf/write-chunks	surface:while
 reaches-operation	function:stdlib.text_buf/write-file	surface:!=
+reaches-operation	function:stdlib.text_buf/write-file	surface:%
 reaches-operation	function:stdlib.text_buf/write-file	surface:+
 reaches-operation	function:stdlib.text_buf/write-file	surface:-
 reaches-operation	function:stdlib.text_buf/write-file	surface:<
@@ -44141,6 +44212,7 @@ reaches-operation	function:stdlib.text_buf/write-file	surface:__tl_string_length
 reaches-operation	function:stdlib.text_buf/write-file	surface:array-length
 reaches-operation	function:stdlib.text_buf/write-file	surface:array-ref
 reaches-operation	function:stdlib.text_buf/write-file	surface:atomic-cas!
+reaches-operation	function:stdlib.text_buf/write-file	surface:atomic-fetch-add!
 reaches-operation	function:stdlib.text_buf/write-file	surface:atomic-load
 reaches-operation	function:stdlib.text_buf/write-file	surface:atomic-store!
 reaches-operation	function:stdlib.text_buf/write-file	surface:begin
@@ -47504,6 +47576,7 @@ reaches-operation	value:stdlib.io_core/io-file-last-bytes-addr	surface:cast
 reaches-operation	value:stdlib.io_core/io-file-last-ready-addr	surface:cast
 reaches-operation	value:stdlib.io_core/io-file-modes-addr	surface:cast
 reaches-operation	value:stdlib.io_core/io-file-states-addr	surface:cast
+reaches-operation	value:stdlib.io_core/io-file-ticket	surface:cast
 reaches-operation	value:stdlib.math/math-exp-f64-scale-bits	surface:array
 reaches-operation	value:stdlib.math/math-exp-f64-tail-bits	surface:array
 reaches-operation	value:stdlib.math/math-log-f32-invc-bits	surface:array
@@ -48702,6 +48775,7 @@ scc	function:stdlib.io/file-read-bytes	function:stdlib.io/file-read-bytes
 scc	function:stdlib.io/file-read-chunk	function:stdlib.io/file-read-chunk
 scc	function:stdlib.io/file-read-chunk-bytes	function:stdlib.io/file-read-chunk-bytes
 scc	function:stdlib.io/file-read-chunk-eof?	function:stdlib.io/file-read-chunk-eof?
+scc	function:stdlib.io/file-read-chunk-locked-status	function:stdlib.io/file-read-chunk-locked-status
 scc	function:stdlib.io/file-read-chunk-status	function:stdlib.io/file-read-chunk-status
 scc	function:stdlib.io/file-read-eof?	function:stdlib.io/file-read-eof?
 scc	function:stdlib.io/file-read-invalid-count-message	function:stdlib.io/file-read-invalid-count-message
@@ -48841,6 +48915,7 @@ scc	function:stdlib.io_caller_result/read-file-or-result-owned?	function:stdlib.
 scc	function:stdlib.io_caller_result/read-file-or-result-string	function:stdlib.io_caller_result/read-file-or-result-string
 scc	function:stdlib.io_caller_result/test-fail	function:stdlib.io_caller_result/test-fail
 scc	function:stdlib.io_caller_result/test-string-eq	function:stdlib.io_caller_result/test-string-eq
+scc	function:stdlib.io_core/io-file-acquire!	function:stdlib.io_core/io-file-acquire!
 scc	function:stdlib.io_core/io-file-alloc-handle!	function:stdlib.io_core/io-file-alloc-handle!
 scc	function:stdlib.io_core/io-file-bool-ref	function:stdlib.io_core/io-file-bool-ref
 scc	function:stdlib.io_core/io-file-bool-set!	function:stdlib.io_core/io-file-bool-set!
@@ -48848,7 +48923,6 @@ scc	function:stdlib.io_core/io-file-byte-buf-ref	function:stdlib.io_core/io-file
 scc	function:stdlib.io_core/io-file-byte-buf-set!	function:stdlib.io_core/io-file-byte-buf-set!
 scc	function:stdlib.io_core/io-file-eofs-ptr	function:stdlib.io_core/io-file-eofs-ptr
 scc	function:stdlib.io_core/io-file-fds-ptr	function:stdlib.io_core/io-file-fds-ptr
-scc	function:stdlib.io_core/io-file-find-free-handle-from	function:stdlib.io_core/io-file-find-free-handle-from
 scc	function:stdlib.io_core/io-file-handle-clear!	function:stdlib.io_core/io-file-handle-clear!
 scc	function:stdlib.io_core/io-file-i64-ref	function:stdlib.io_core/io-file-i64-ref
 scc	function:stdlib.io_core/io-file-i64-set!	function:stdlib.io_core/io-file-i64-set!
@@ -48856,9 +48930,10 @@ scc	function:stdlib.io_core/io-file-last-bytes-ptr	function:stdlib.io_core/io-fi
 scc	function:stdlib.io_core/io-file-last-ready-ptr	function:stdlib.io_core/io-file-last-ready-ptr
 scc	function:stdlib.io_core/io-file-modes-ptr	function:stdlib.io_core/io-file-modes-ptr
 scc	function:stdlib.io_core/io-file-ptr-addr	function:stdlib.io_core/io-file-ptr-addr
-scc	function:stdlib.io_core/io-file-release-handle!	function:stdlib.io_core/io-file-release-handle!
+scc	function:stdlib.io_core/io-file-set-state!	function:stdlib.io_core/io-file-set-state!
 scc	function:stdlib.io_core/io-file-states-ptr	function:stdlib.io_core/io-file-states-ptr
 scc	function:stdlib.io_core/io-file-table-init!	function:stdlib.io_core/io-file-table-init!
+scc	function:stdlib.io_core/io-file-table-ready?	function:stdlib.io_core/io-file-table-ready?
 scc	function:stdlib.io_core/io-file-valid-handle?	function:stdlib.io_core/io-file-valid-handle?
 scc	function:stdlib.iterator/into-iterator	function:stdlib.iterator/into-iterator
 scc	function:stdlib.iterator/into-next	function:stdlib.iterator/into-next
@@ -50827,14 +50902,19 @@ scc	value:stdlib.io/io-status-permission-denied	value:stdlib.io/io-status-permis
 scc	value:stdlib.io/io-status-unsupported	value:stdlib.io/io-status-unsupported
 scc	value:stdlib.io/io-stdin-eof-state	value:stdlib.io/io-stdin-eof-state
 scc	value:stdlib.io/io-windows-error-index	value:stdlib.io/io-windows-error-index
+scc	value:stdlib.io_core/io-file-busy	value:stdlib.io_core/io-file-busy
 scc	value:stdlib.io_core/io-file-eofs-addr	value:stdlib.io_core/io-file-eofs-addr
 scc	value:stdlib.io_core/io-file-fds-addr	value:stdlib.io_core/io-file-fds-addr
+scc	value:stdlib.io_core/io-file-free	value:stdlib.io_core/io-file-free
 scc	value:stdlib.io_core/io-file-handle-cap	value:stdlib.io_core/io-file-handle-cap
-scc	value:stdlib.io_core/io-file-handle-next	value:stdlib.io_core/io-file-handle-next
 scc	value:stdlib.io_core/io-file-last-bytes-addr	value:stdlib.io_core/io-file-last-bytes-addr
 scc	value:stdlib.io_core/io-file-last-ready-addr	value:stdlib.io_core/io-file-last-ready-addr
 scc	value:stdlib.io_core/io-file-modes-addr	value:stdlib.io_core/io-file-modes-addr
+scc	value:stdlib.io_core/io-file-open	value:stdlib.io_core/io-file-open
+scc	value:stdlib.io_core/io-file-publication	value:stdlib.io_core/io-file-publication
+scc	value:stdlib.io_core/io-file-reserved	value:stdlib.io_core/io-file-reserved
 scc	value:stdlib.io_core/io-file-states-addr	value:stdlib.io_core/io-file-states-addr
+scc	value:stdlib.io_core/io-file-ticket	value:stdlib.io_core/io-file-ticket
 scc	value:stdlib.json/number-max-significant-digits	value:stdlib.json/number-max-significant-digits
 scc	value:stdlib.math/math-exp-f64-scale-bits	value:stdlib.math/math-exp-f64-scale-bits
 scc	value:stdlib.math/math-exp-f64-tail-bits	value:stdlib.math/math-exp-f64-tail-bits
@@ -51829,6 +51909,7 @@ unsafe-declaration-path	function:stdlib.io/file-open-status	present
 unsafe-declaration-path	function:stdlib.io/file-read-chunk	present
 unsafe-declaration-path	function:stdlib.io/file-read-chunk-bytes	present
 unsafe-declaration-path	function:stdlib.io/file-read-chunk-eof?	present
+unsafe-declaration-path	function:stdlib.io/file-read-chunk-locked-status	present
 unsafe-declaration-path	function:stdlib.io/file-read-chunk-status	present
 unsafe-declaration-path	function:stdlib.io/file-seek	present
 unsafe-declaration-path	function:stdlib.io/file-write	present
@@ -51898,6 +51979,7 @@ unsafe-declaration-path	function:stdlib.io/write-print-unsigned	present
 unsafe-declaration-path	function:stdlib.io/write-string-fd-status	present
 unsafe-declaration-path	function:stdlib.io_caller_result/read-file-or-result	present
 unsafe-declaration-path	function:stdlib.io_caller_result/read-file-or-result-string	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-acquire!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-alloc-handle!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-bool-ref	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-bool-set!	present
@@ -51905,7 +51987,6 @@ unsafe-declaration-path	function:stdlib.io_core/io-file-byte-buf-ref	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-byte-buf-set!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-eofs-ptr	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-fds-ptr	present
-unsafe-declaration-path	function:stdlib.io_core/io-file-find-free-handle-from	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-handle-clear!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-i64-ref	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-i64-set!	present
@@ -51913,7 +51994,7 @@ unsafe-declaration-path	function:stdlib.io_core/io-file-last-bytes-ptr	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-last-ready-ptr	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-modes-ptr	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-ptr-addr	present
-unsafe-declaration-path	function:stdlib.io_core/io-file-release-handle!	present
+unsafe-declaration-path	function:stdlib.io_core/io-file-set-state!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-states-ptr	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-table-init!	present
 unsafe-declaration-path	function:stdlib.io_core/io-file-valid-handle?	present

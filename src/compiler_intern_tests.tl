@@ -1,6 +1,7 @@
 ;; compiler_intern_tests.tl - White-box tests for the interner: syntax ids,
 ;; id-space capacity, generated names, slices, persistent arenas, resets,
 ;; source-name sessions and qualified metadata.
+(import compiler_allocation_profile as allocation_profile)
 (import stdlib.iterator)
 (import compiler_intern as ci)
 (import compiler_str_cat as str_cat)
@@ -732,7 +733,14 @@
         (= floor.records-arena 0)
         (= floor.map-arena 0)
         (= (ci.intern-structural-generations-live) (+ live 2))
-        (>= (intern-structural-generation-fill! (&mut state) 8000000 600) 0)
+        (let
+          [first-after-reset : i64
+            (intern-structural-generation-fill! (&mut state) 8000000 600)]
+          (and
+            (>= first-after-reset 0)
+            (=
+              first-after-reset
+              (intern-structural-generation-fill! (&mut state) 8000000 1))))
         (= (ci.intern-structural-generations-live) (+ live 4)))]
     [_full : unit (ci.intern-compat-state-persistent-arena-reset! (&mut state))]
     [full : ci.InternStructuralTable
@@ -1161,13 +1169,24 @@
   (ci.intern-persistent-arena-reset!)
   (let
     [kept : i64 (ci.intern "floor_keep")]
+    [owner : i64 (ci.intern-persistent-arena-handle)]
+    [floor : i64
+      (allocation_profile.compiler-allocation-profile-arena-bump-bytes owner)]
     (ci.intern-persistent-arena-floor-refresh!)
     (let
       [drop-id : i64 (ci.intern "floor_drop")]
       [ok : bool true]
       (ci.intern-reset-to! (+ kept 1))
       (ci.intern-persistent-arena-reset-to-floor!)
-      (unless (= (ci.intern "floor_keep") kept) (set! ok false))
+      (unless
+        (and
+          (=
+            floor
+            (allocation_profile.compiler-allocation-profile-arena-bump-bytes
+              owner))
+          (string.eq (ci.intern-str kept) "floor_keep")
+          (= (ci.intern "floor_keep") kept))
+        (set! ok false))
       (match (ci.intern-lookup "floor_drop")
         [(InternLookupMissing) unit]
         [(InternLookupFound _) (set! ok false)])

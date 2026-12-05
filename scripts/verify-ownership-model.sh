@@ -176,7 +176,7 @@ rm -rf "$UNITS_DIR"
 mkdir -p "$UNITS_DIR"
 UNIT_COUNT=0
 
-# Register one independent (build, run, output-verify) unit. All 92 units are
+# Register one independent (build, run, output-verify) unit. All 101 units are
 # prepared up front and executed in parallel with isolated per-phase limits.
 register_unit() {
     _ru_phase=$1
@@ -251,7 +251,7 @@ for opt in 0 1 2; do
         fi
         if [ "$program" = loan-crosscheck ]; then
             source=$SOURCE_LOAN_COMPARE
-            expected='ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=17 paths=54 kill=17280 passed'
+            expected='ownership-loan-crosscheck-v1: direct=576 reborrow=137 three=3848 graphs=18 paths=58 kill=17280 holders=6480 interleaved=1080 passed'
         fi
         if [ "$program" = loan-mutation-controls ]; then
             source=$SOURCE_LOAN_MUTATION
@@ -408,7 +408,7 @@ for mutation in move join cleanup backedge; do
         "$phase failed without its specified semantic witness" "$phase detected"
 done
 
-for mutation in parent-retention shared-write end-demand loan-join second-successor backedge issue-conflict ancestor-retention grant-ancestors definition-retention parent-reissue kill-noop killed-descendants killed-child direct-issue; do
+for mutation in parent-retention shared-write end-demand loan-join second-successor backedge issue-conflict ancestor-retention grant-ancestors definition-retention parent-reissue kill-noop killed-descendants killed-child direct-issue lender-end lender-bridge window-issue holder-ancestors window-own; do
     mutant_dir="$WORKDIR/loan-mutation-$mutation"
     mkdir -p "$mutant_dir"
     copy_core_dependencies "$mutant_dir"
@@ -538,6 +538,42 @@ for mutation in parent-retention shared-write end-demand loan-join second-succes
             (bit-and'
             obligation='A direct issue after the overwrite reaches the new referent only'
             expected='ownership-loan-crosscheck kill mismatch: mode=3807'
+            ;;
+        lender-end)
+            original='                  [else unit]))]'
+            replacement='                  [else (ownership-live-use! body state loan)]))]'
+            obligation='A reborrow temporary holds no loan its lender no longer holds'
+            expected='ownership-loan-crosscheck graph mismatch: mode=17 expected=true'
+            ;;
+        lender-bridge)
+            original='                  [(>= found 0)
+                    (let'
+            replacement='                  [false
+                    (let'
+            obligation='A reborrow temporary keeps the loans its lender holds live through the reborrow'
+            expected='ownership-loan-crosscheck graph facts mismatch: mode=17 path=0'
+            ;;
+        window-issue)
+            original='                  [issued? (ownership-live-use! body state loan)]'
+            replacement='                  [false (ownership-live-use! body state loan)]'
+            obligation='A reborrow temporary keeps the reborrow it holds live from its issue'
+            expected='ownership-loan-crosscheck holder mismatch: mode=0'
+            ;;
+        holder-ancestors)
+            original='                          (if (or
+                            (array-ref killable holder.index)
+                            (array-ref lent holder.index))
+                            (ownership-loan-parent'
+            replacement='                          (if false
+                            (ownership-loan-parent'
+            obligation='A holder keeps the ancestors of a loan live only while it may hold that loan'
+            expected='ownership-loan-crosscheck graph mismatch: mode=17 expected=true'
+            ;;
+        window-own)
+            original='(when (= verdict 0) (set! (array-ref point-run point) -1))'
+            replacement='(when false (set! (array-ref point-run point) -1))'
+            obligation='A reborrow temporary whose window is not its lender'"'"'s reborrow keeps plain demands'
+            expected='ownership-loan-crosscheck interleaved mismatch: mode=0'
             ;;
     esac
     mutate_literal "$SOURCE_CORE" "$mutant_dir/compiler_ownership_core.tl" "$original" "$replacement"

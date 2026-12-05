@@ -2701,3 +2701,93 @@
           -1
           std-prov-id))
       (io.panic "test: tltest-tli-hydrated-extern-decl? guard/match failed"))))
+
+(test
+  test-cli-jobs-values-and-effective-bound
+  (unless
+    (and
+      (= (tltest.tltest-parse-jobs "auto") -1)
+      (= (tltest.tltest-parse-jobs "64") 64)
+      (= (tltest.tltest-parse-jobs "65") 0)
+      (= (tltest.tltest-parse-jobs "0") 0)
+      (= (tltest.tltest-parse-jobs "+2") 0)
+      (= (tltest.tltest-parse-jobs "-2") 0)
+      (= (tltest.tltest-parse-jobs "1.5") 0)
+      (= (tltest.tltest-parse-jobs "18446744073709551618") 0)
+      (= (tltest.tltest-effective-jobs 0 42 32 4) 1)
+      (= (tltest.tltest-effective-jobs 64 1 32 4) 1)
+      (= (tltest.tltest-effective-jobs -1 42 32 4) 4)
+      (= (tltest.tltest-effective-jobs -1 42 2 4) 2)
+      (= (tltest.tltest-effective-jobs -1 1 32 4) 1)
+      (= (tltest.tltest-effective-jobs -1 0 32 4) 0))
+    (io.panic "test CLI jobs bound or parsing mismatch")))
+
+(test
+  test-cli-staging-count-and-byte-boundaries
+  (let
+    [limits : tltest.TlTestStageLimits (tltest.TlTestStageLimits 2 10 1)]
+    [wide : tltest.TlTestStageLimits
+      (tltest.TlTestStageLimits 0x7fffffffffffffff 0x7fffffffffffffff 1)]
+    (unless
+      (and
+        (tltest.tltest-stage-fits? (& limits) 1 4 6)
+        (not (tltest.tltest-stage-fits? (& limits) 2 4 6))
+        (not (tltest.tltest-stage-fits? (& limits) 1 4 7))
+        (not (tltest.tltest-stage-fits? (& limits) 1 4 -1))
+        (tltest.tltest-stage-fits? (& wide) 0 0x7ffffffffffffffe 1)
+        (not (tltest.tltest-stage-fits? (& wide) 0 0x7ffffffffffffffe 2))
+        (not (tltest.tltest-stage-fits? (& wide) 0x7fffffffffffffff 0 1)))
+      (io.panic "test CLI staging ledger boundary mismatch"))))
+
+(define (tltest-stage-fixture [text : String]) : build_run_core.SourceToolTempFiles
+  (match (build_run_core.source-tool-create-temp-dir "tltest-stage-fixture")
+    [(Err message) (io.panic message)]
+    [(Ok dir)
+      (let
+        [files : build_run_core.SourceToolTempFiles
+          (build_run_core.source-tool-temp-files dir "fixture.tl" (Linux))]
+        (tltest-write-text (& files.bin) text)
+        files)]))
+
+(define (tltest-check-stage-cleanup [limits : tltest.TlTestStageLimits]) : unit
+  (let
+    [invocation : tltest.TestInvocation (tltest.tltest-invocation)]
+    [first : build_run_core.SourceToolTempFiles (tltest-stage-fixture "abc")]
+    [second : build_run_core.SourceToolTempFiles (tltest-stage-fixture "def")]
+    [extra : build_run_core.SourceToolTempFiles (tltest-stage-fixture "g")]
+    (set! invocation.staging.limits limits)
+    (let
+      [first-index : i64
+        (tltest.tltest-stage-executable
+          (&mut invocation.staging)
+          (& first)
+          (Linux))]
+      [second-index : i64
+        (tltest.tltest-stage-executable
+          (&mut invocation.staging)
+          (& second)
+          (Linux))]
+      [extra-index : i64
+        (tltest.tltest-stage-executable
+          (&mut invocation.staging)
+          (& extra)
+          (Linux))]
+      [retained : i64 invocation.staging.bytes]
+      [clean? : bool (tltest.tltest-stage-clean! (& invocation.staging))]
+      (unless
+        (and
+          (= first-index 0)
+          (= second-index 1)
+          (= extra-index -1)
+          (= retained 6)
+          clean?
+          (> (fs.file-kind-status (& first.dir)) 0)
+          (> (fs.file-kind-status (& second.dir)) 0)
+          (> (fs.file-kind-status (& extra.dir)) 0))
+        (io.panic
+          "test CLI staging rejection left artifacts or changed the ledger")))))
+
+(test
+  test-cli-staging-rejection-cleans-earlier-and-rejected-artifacts
+  (tltest-check-stage-cleanup (tltest.TlTestStageLimits 2 7 1))
+  (tltest-check-stage-cleanup (tltest.TlTestStageLimits 3 6 1)))

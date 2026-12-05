@@ -285,15 +285,12 @@ function:stdlib.io_core/io-file-handle-clear!	memory-validity	-	-
 function:stdlib.io_core/io-file-handle-clear!	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	fixture|tests/safety/io_core_raw_clear_safe_reject.tl|  (io_core.io-file-handle-clear! -1))
 function:stdlib.io_core/io-file-i64-ref	aliasing	-	-
 function:stdlib.io_core/io-file-i64-ref	memory-validity	fixture|tests/safety/io_raw_helper_unsafe_call_ok.tl|    (io_core.io-file-i64-ref data index)))	fixture|tests/safety/io_core_raw_table_safe_reject.tl|  (io_core.io-file-i64-ref (ptr-null : (MutPtr i64)) 0))
-function:stdlib.io_core/io-file-release-handle!	data-race-ordering	-	-
-function:stdlib.io_core/io-file-release-handle!	lifetime-ownership	-	-
-function:stdlib.io_core/io-file-release-handle!	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
-function:stdlib.io_core/io-file-table-init!	data-race-ordering	-	-
+function:stdlib.io_core/io-file-table-init!	data-race-ordering	fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))	-
 function:stdlib.io_core/io-file-table-init!	lifetime-ownership	-	-
 function:stdlib.io_core/io-file-table-init!	memory-validity	-	-
 function:stdlib.io_core/io-file-valid-handle?	data-race-ordering	-	-
 function:stdlib.io_core/io-file-valid-handle?	memory-validity	-	-
-function:stdlib.io_core/io-file-valid-handle?	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+function:stdlib.io_core/io-file-valid-handle?	resource-state	-	-
 function:stdlib.msvc/find-sdk-in-root	lifetime-ownership	-	-
 function:stdlib.msvc/find-sdk-in-root	resource-state	inline|stdlib/tests/msvc_api.tl|msvc-sdk-scan|linux-0	-
 function:stdlib.msvc/find-sdk-in-root	untrusted-input	inline|stdlib/tests/msvc_api.tl|msvc-sdk-scan|linux-0	-

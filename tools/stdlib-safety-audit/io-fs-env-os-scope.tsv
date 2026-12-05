@@ -427,16 +427,17 @@ function:stdlib.io/file-flush-status	unsafe	addendum	linux-0 unsafe declaration	
 function:stdlib.io/file-nonempty?	ordinary	addendum	linux-0 via function:stdlib.io/try-read-file => function:stdlib.io/try-read-file surface:__tl_array-data	windows-0 via function:stdlib.io/try-read-file => function:stdlib.io/try-read-file surface:__tl_array-data	-	linux,windows
 function:stdlib.io/file-open	ordinary	original	linux-0 via function:stdlib.io/file-open-status => function:stdlib.io/file-open-status surface:__tl_array-data	windows-0 via function:stdlib.io/file-open-status => function:stdlib.io/file-open-status surface:__tl_array-data	-	linux,windows
 function:stdlib.io/file-open-status	unsafe	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
-function:stdlib.io/file-read-chunk	ordinary	original	linux-0 via function:stdlib.io/file-read-chunk-bytes => function:stdlib.io/file-read-chunk-bytes unsafe declaration	windows-0 via function:stdlib.io/file-read-chunk-bytes => function:stdlib.io/file-read-chunk-bytes unsafe declaration	-	-
+function:stdlib.io/file-read-chunk	ordinary	original	linux-0 via function:stdlib.io/file-read-chunk-locked-status => function:stdlib.io/file-read-chunk-locked-status unsafe declaration	windows-0 via function:stdlib.io/file-read-chunk-locked-status => function:stdlib.io/file-read-chunk-locked-status unsafe declaration	-	-
 function:stdlib.io/file-read-chunk-bytes	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
 function:stdlib.io/file-read-chunk-eof?	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
-function:stdlib.io/file-read-chunk-status	unsafe	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.io/file-read-chunk-locked-status	unsafe	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.io/file-read-chunk-status	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
 function:stdlib.io/file-seek	unsafe	original	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
 function:stdlib.io/file-write	ordinary	original	linux-0 via function:stdlib.io/file-write-status => function:stdlib.io/file-write-status unsafe declaration	windows-0 via function:stdlib.io/file-write-status => function:stdlib.io/file-write-status unsafe declaration	-	linux,windows
 function:stdlib.io/file-write-status	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	linux,windows
 function:stdlib.io/format-stderr-write-raw	ordinary	unreviewed	linux-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
 function:stdlib.io/format-stdout-write-raw	ordinary	unreviewed	linux-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
-function:stdlib.io/format-write-raw-FileHandle	ordinary	unreviewed	linux-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/format-write-raw-FileHandle	ordinary	unreviewed	linux-0 via function:stdlib.io/file-write-status => function:stdlib.io/file-write-status unsafe declaration	windows-0 via function:stdlib.io/file-write-status => function:stdlib.io/file-write-status unsafe declaration	-	linux,windows
 function:stdlib.io/invalid-path-error	ordinary	unreviewed	linux-0 via function:stdlib.io/copy-path => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.io/copy-path => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	-
 function:stdlib.io/io-windows-access	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
 function:stdlib.io/io-windows-close	unsafe	addendum	-	windows-0 unsafe declaration	-	-
@@ -498,7 +499,7 @@ function:stdlib.io/try-file-exists?	ordinary	original	linux-0 via function:stdli
 function:stdlib.io/try-read-fd-to-byte-buf	unsafe	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
 function:stdlib.io/try-read-file	ordinary	original	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
 function:stdlib.io/try-write-file	ordinary	original	linux-0 via function:stdlib.io/write-file-status => function:stdlib.io/write-path-status surface:__tl_array-data	windows-0 via function:stdlib.io/write-file-status => function:stdlib.io/write-path-status surface:__tl_array-data	-	linux,windows
-function:stdlib.io/valid-handle?	ordinary	addendum	linux-0 via function:stdlib.io_core/io-file-valid-handle? => function:stdlib.io_core/io-file-i64-ref surface:ptr-cast	windows-0 via function:stdlib.io_core/io-file-valid-handle? => function:stdlib.io_core/io-file-i64-ref surface:ptr-cast	-	-
+function:stdlib.io/valid-handle?	ordinary	addendum	linux-0 via function:stdlib.io_core/io-file-valid-handle? => function:stdlib.io_core/io-file-valid-handle? surface:atomic-load	windows-0 via function:stdlib.io_core/io-file-valid-handle? => function:stdlib.io_core/io-file-valid-handle? surface:atomic-load	-	-
 function:stdlib.io/write-all-fd-status	unsafe	original	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
 function:stdlib.io/write-bytes-fd-status	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	linux,windows
 function:stdlib.io/write-file	ordinary	original	linux-0 via function:stdlib.io/platform-exit => function:stdlib.io/linux-exit surface:syscall	windows-0 via function:stdlib.io/print-error => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
@@ -513,6 +514,7 @@ function:stdlib.io/write-print-piece	ordinary	unreviewed	linux-0 via function:st
 function:stdlib.io/write-print-signed	ordinary	unreviewed	linux-0 via function:stdlib.string/int->string => function:stdlib.string/int->string surface:ptr-cast	windows-0 via function:stdlib.string/int->string => function:stdlib.string/int->string surface:ptr-cast	-	linux,windows
 function:stdlib.io/write-print-unsigned	ordinary	unreviewed	linux-0 via function:stdlib.format/format-u64-core => function:stdlib.format/format-u64-core surface:ptr-cast	windows-0 via function:stdlib.format/format-u64-core => function:stdlib.format/format-u64-core surface:ptr-cast	-	linux,windows
 function:stdlib.io/write-string-fd-status	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	linux,windows
+function:stdlib.io_core/io-file-acquire!	unsafe	unreviewed	linux-0 surface:atomic-cas!	windows-0 surface:atomic-cas!	-	-
 function:stdlib.io_core/io-file-alloc-handle!	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
 function:stdlib.io_core/io-file-bool-ref	unsafe	addendum	linux-0 surface:ptr-cast	windows-0 surface:ptr-cast	-	-
 function:stdlib.io_core/io-file-bool-set!	unsafe	addendum	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
@@ -520,7 +522,6 @@ function:stdlib.io_core/io-file-byte-buf-ref	unsafe	addendum	linux-0 surface:ptr
 function:stdlib.io_core/io-file-byte-buf-set!	unsafe	addendum	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
 function:stdlib.io_core/io-file-eofs-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
 function:stdlib.io_core/io-file-fds-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
-function:stdlib.io_core/io-file-find-free-handle-from	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
 function:stdlib.io_core/io-file-handle-clear!	unsafe	original	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
 function:stdlib.io_core/io-file-i64-ref	unsafe	original	linux-0 surface:ptr-cast	windows-0 surface:ptr-cast	-	-
 function:stdlib.io_core/io-file-i64-set!	unsafe	addendum	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
@@ -528,10 +529,11 @@ function:stdlib.io_core/io-file-last-bytes-ptr	unsafe	addendum	linux-0 surface:i
 function:stdlib.io_core/io-file-last-ready-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
 function:stdlib.io_core/io-file-modes-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
 function:stdlib.io_core/io-file-ptr-addr	unsafe	addendum	linux-0 surface:ptr->int	windows-0 surface:ptr->int	-	-
-function:stdlib.io_core/io-file-release-handle!	unsafe	original	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io_core/io-file-set-state!	unsafe	unreviewed	linux-0 surface:atomic-store!	windows-0 surface:atomic-store!	-	-
 function:stdlib.io_core/io-file-states-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
 function:stdlib.io_core/io-file-table-init!	ordinary	original	linux-0 surface:ptr-cast	windows-0 surface:ptr-cast	-	-
-function:stdlib.io_core/io-file-valid-handle?	ordinary	original	linux-0 via function:stdlib.io_core/io-file-i64-ref => function:stdlib.io_core/io-file-i64-ref surface:ptr-cast	windows-0 via function:stdlib.io_core/io-file-i64-ref => function:stdlib.io_core/io-file-i64-ref surface:ptr-cast	-	-
+function:stdlib.io_core/io-file-table-ready?	ordinary	unreviewed	linux-0 surface:atomic-load	windows-0 surface:atomic-load	-	-
+function:stdlib.io_core/io-file-valid-handle?	ordinary	original	linux-0 surface:atomic-load	windows-0 surface:atomic-load	-	-
 function:stdlib.msvc/auto-result	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-list-prepend-owned => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.msvc/path-list-prepend-owned => function:stdlib.string/concat3 surface:ptr-cast	-	linux,windows
 function:stdlib.msvc/configured-result	ordinary	addendum	linux-0 via function:stdlib.env/get => function:stdlib.env/getenv-ptr unsafe declaration	windows-0 via function:stdlib.env/get => function:stdlib.env/getenv-ptr unsafe declaration	-	linux,windows
 function:stdlib.msvc/digit-value	ordinary	unreviewed	present	present	installation version selection	-

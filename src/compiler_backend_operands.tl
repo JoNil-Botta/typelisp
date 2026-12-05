@@ -3891,9 +3891,11 @@
 (define (compiler-backend-two-exclude [r1 : (& str)] [r2 : (& str)]) : (__tl_dyn-array
     String)
   (let
+    [first : String (be_state.compiler-backend-string-shared-view r1)]
+    [second : String (be_state.compiler-backend-string-shared-view r2)]
     [a : (__tl_dyn-array String) (__tl_make-array String 2)]
-    (set! (array-ref a 0) (be_state.compiler-backend-string-shared-view r1))
-    (set! (array-ref a 1) (be_state.compiler-backend-string-shared-view r2))
+    (set! (array-ref a 0) first)
+    (set! (array-ref a 1) second)
     a))
 
 ;; Exclude three already-chosen or live-through registers without excluding

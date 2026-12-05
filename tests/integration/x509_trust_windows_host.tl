@@ -326,17 +326,31 @@
       (let
         [registry : windows.Registry (host.host-registry)]
         [limits : trust.Limits (trust.default-limits)]
-        [expected : MalformedEntry (catalog-error (& registry) limits)]
+        [require-success : bool (cfg require-system-anchors true false)]
+        [expected : MalformedEntry
+          (if require-success
+            (MalformedEntry -1 -1)
+            (catalog-error (& registry) limits))]
         (match (windows.system-anchors (& registry) limits)
           ;; Every anchor passed the strict DER parser while loading.
           [(windows.SystemOk loaded)
             (if (and
               (< expected.entry 0)
               (> (trust.count (& loaded.anchors)) 0))
-              42
+              (begin
+                (when
+                  require-success
+                  (io.println
+                    "Loaded {} Windows system anchors"
+                    (trust.count (& loaded.anchors))))
+                42)
               1)]
           [(windows.SystemErr error _)
-            (when (matches-catalog-error? expected (& error)) (return 42))
+            (when
+              (and
+                (not require-success)
+                (matches-catalog-error? expected (& error)))
+              (return 42))
             (io.println "{}" (trust.error-message (& error)))
             (report-malformed (& registry) (& error) limits)
             2])))

@@ -1,0 +1,44 @@
+name: Windows system anchors
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-system-anchors.yml'
+      - 'stdlib/**'
+      - 'src/**'
+      - 'tests/integration/x509_trust_windows_host.tl'
+
+permissions:
+  contents: read
+
+jobs:
+  servercore:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Build the live registry test
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/fetch-stage0.sh --at-commit "$(git rev-parse HEAD^1)"
+          scripts/build-stage0.sh target/stage0/typelisp.exe target/typelisp.exe
+          mkdir -p target/anchor-test
+          target/typelisp.exe build tests/integration/x509_trust_windows_host.tl \
+            --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows --cfg require-system-anchors \
+            --stdlib-root stdlib --no-prebuilt-stdlib -o target/anchor-test/host.exe
+
+      # Microsoft's amd64 Server Core LTSC 2025, build 10.0.26100.33828.
+      # Only the test executable is supplied. Every registry hive is the image's own.
+      - name: Load the complete Server Core system store
+        shell: pwsh
+        run: |
+          $image = 'mcr.microsoft.com/windows/servercore@sha256:e3945d74c66f90f05c156bf32ad22f6642f27166a090cbd45a2035aab054c83e'
+          $testDir = (Resolve-Path target/anchor-test).Path
+          docker run --rm --isolation=process --mount "type=bind,source=$testDir,target=C:\anchor-test,readonly" $image C:\anchor-test\host.exe
+          if ($LASTEXITCODE -ne 42) { throw "Server Core system load exited $LASTEXITCODE" }
+          exit 0

@@ -54,8 +54,8 @@
 (import (vector.vector pem.Block core) as pem_blocks)
 
 ;: Per-certificate DER, serial, extension and name budgets and PEM bundle caps.
-;: `zero-serial` admits zero certificate and AKI serials. The trust loader also
-;: admits canonical signed certificate serials when this option is enabled.
+;: `zero-serial` admits zero certificate serials. The trust loader also admits
+;: canonical signed certificate serials and zero AKI serials with this option.
 (defstruct Limits
   (der der.Limits)
   (max-serial-bytes i64)
@@ -901,7 +901,8 @@
   [input : (& input bytes)]
   [state : (&mut state der.Cursor)]
   [value : der.Tlv]
-  [limits : Limits]) : AuthorityKeyIdentifier
+  [limits : Limits]
+  [serial-policy : SerialPolicy]) : AuthorityKeyIdentifier
   (tag! state value 16 true)
   (let
     [position : i64 value.content]
@@ -931,14 +932,7 @@
           [(= field.tag 2)
             (set!
               serial
-              (serial!
-                input
-                state
-                field
-                limits.max-serial-bytes
-                (if limits.zero-serial
-                  (NonnegativeSerial)
-                  (PositiveSerial))))]
+              (serial! input state field limits.max-serial-bytes serial-policy))]
           [else unit])))
     (when
       (or
@@ -1053,6 +1047,7 @@
   [state : (&mut state der.Cursor)]
   [wrapper : der.Tlv]
   [limits : Limits]
+  [aki-policy : SerialPolicy]
   [out : (&mut out Certificate)]) : unit
   (let
     [outer : i64 wrapper.content]
@@ -1126,7 +1121,9 @@
                 (der.fail! state (der.InvalidValue) inner.content))
               (set! out.subject-key-id (der.contents inner))]
             [(= kind 35)
-              (set! out.authority-key-id (aki! input state inner limits))]
+              (set!
+                out.authority-key-id
+                (aki! input state inner limits aki-policy))]
             [(= kind 17)
               (tag! state inner 16 true)
               (set!
@@ -1254,7 +1251,7 @@
       (SignedSerial)
       (PositiveSerial))))
 
-;: The certificate serial policy does not apply to AKI, RSA keys or signatures.
+;: Only the legacy signed-anchor profile permits a zero AKI serial.
 (define (parse-der-with-serial-policy
   [input : (& input bytes)]
   [limits : Limits]
@@ -1392,7 +1389,15 @@
             (der.fail! (&mut state) (der.InvalidTag) optional.start))
           (set! previous optional.tag)
           (if (= optional.tag 3)
-            (extensions! input (&mut state) optional limits (&mut out))
+            (extensions!
+              input
+              (&mut state)
+              optional
+              limits
+              (match policy
+                [(SignedSerial) (NonnegativeSerial)]
+                [_ (PositiveSerial)])
+              (&mut out))
             (begin
               (der.bits! input (&mut state) optional)
               (if (= optional.tag 1)

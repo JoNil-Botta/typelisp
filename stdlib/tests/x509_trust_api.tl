@@ -627,18 +627,17 @@
     [certificate : byte_buf.ByteBuf (hex-bytes (& go-daddy-class2-hex))]
     [limits : trust.Limits (trust.default-limits)]
     (set! certificate (byte_buf.set! certificate 15 (cast 1 : u8)))
-    (match (x509.parse-der
-      (byte_buf.as-bytes (& certificate))
-      (x509.default-limits))
-      [(x509.CertificateErr error)
-        (match (& error.kind)
-          [(der.InvalidValue)
-            (test.assert-i64-eq
-              error.offset
-              737
-              "strict parser rejects zero AKI serial")]
-          [_ (test.assert-true false "strict AKI serial error kind")])]
-      [_ (test.assert-true false "strict AKI serial policy")])
+    (for [peer-limits (array (x509.default-limits) limits.certificate)]
+      (match (x509.parse-der (byte_buf.as-bytes (& certificate)) peer-limits)
+        [(x509.CertificateErr error)
+          (match (& error.kind)
+            [(der.InvalidValue)
+              (test.assert-i64-eq
+                error.offset
+                737
+                "strict parser rejects zero AKI serial")]
+            [_ (test.assert-true false "strict AKI serial error kind")])]
+        [_ (test.assert-true false "strict AKI serial policy")]))
     (expect-count
       (trust.load-der
         (trust.empty)
@@ -810,7 +809,7 @@
 
 ;; Fake hives. Each store is a string of entry codes; `scenario` selects:
 ;; 0 union, 1 current-user disabled, 2 AuthRoot disabled, 3 undecodable
-;; restriction, 4 AuthRoot denied, 5 truncated ROOT blob, 6 missing Blob,
+;; restriction, 4 excluded HKCU root followed by AuthRoot denied, 5 truncated ROOT blob, 6 missing Blob,
 ;; 7 bad Flags, 8 missing stores, 9 empty Root, 10 malformed disallowed DER,
 ;; 11 all roots excluded, 12 additional policy and enterprise Root stores,
 ;; 13 legacy roots with a root program policy on one of their copies.
@@ -819,7 +818,9 @@
     [(string.eq
         path
         "Software\\Microsoft\\SystemCertificates\\Root\\Certificates")
-      "c"]
+      (if (= scenario 4)
+        "G"
+        "c")]
     [(string.eq
         path
         "SOFTWARE\\Microsoft\\SystemCertificates\\ROOT\\Certificates")
@@ -1034,11 +1035,27 @@
       "malformed"
       "explicit:EC-ACC"
       "nonminimal signed anchor serial"))
-  (expect-system-error
-    4
-    "denied"
-    "store:HKLM\\SOFTWARE\\Microsoft\\SystemCertificates\\AuthRoot"
-    "denied store")
+  (match (windows.system-anchors (& (fake-registry 4)) (trust.default-limits))
+    [(windows.SystemErr error skipped)
+      (test.assert-string-eq
+        (& (kind-name (& error.kind)))
+        "denied"
+        "denied store")
+      (test.assert-string-eq
+        (& (source-name (& error.source)))
+        "store:HKLM\\SOFTWARE\\Microsoft\\SystemCertificates\\AuthRoot"
+        "later enumeration failure")
+      (let
+        [items (excluded.view (& skipped))]
+        (test.assert-i64-eq (length items) 1 "prior exclusion count")
+        (for [item items]
+          (test.assert-string-eq
+            (& item.store)
+            "HKCU\\Software\\Microsoft\\SystemCertificates\\Root"
+            "prior store")
+          (test.assert-string-eq (& item.entry) "G" "prior entry")
+          (test.assert-i64-eq item.property 83 "prior property")))]
+    [_ (test.assert-true false "access denied after exclusion")])
   (expect-system-error
     5
     "malformed"

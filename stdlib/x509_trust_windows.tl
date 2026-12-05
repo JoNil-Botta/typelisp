@@ -337,14 +337,12 @@
   (SystemErr trust.LoadError excluded.Vec))
 
 ;: Failure naming physical store `index`.
-(define (store-fail [kind : trust.FailureKind] [index : i64]) : SystemResult
-  (SystemErr
-    (trust.LoadError kind (trust.WindowsStore (store-name index)))
-    (excluded.with-capacity 0)))
+(define (store-error [kind : trust.FailureKind] [index : i64]) : trust.LoadError
+  (trust.LoadError kind (trust.WindowsStore (store-name index))))
 
 ;: Malformed-store failure for element `entry` at byte `offset`.
-(define (malformed [index : i64] [entry : i64] [offset : i64]) : SystemResult
-  (store-fail
+(define (malformed [index : i64] [entry : i64] [offset : i64]) : trust.LoadError
+  (store-error
     (trust.Malformed (der.Error (der.InvalidValue) offset) entry)
     index))
 
@@ -352,7 +350,7 @@
 (defenum EntryRead
   (EntryOk Element)
   (EntryExcluded i64 byte_buf.ByteBuf)
-  (EntryErr SystemResult))
+  (EntryErr trust.LoadError))
 
 ;: Read and validate every DER, including entries that will be removed.
 (define (read-entry
@@ -374,16 +372,16 @@
       cap)
       [(or (ValueMissing) (ValueMalformed))
         (EntryErr (malformed index entry 0))]
-      [(ValueDenied) (EntryErr (store-fail (trust.PermissionDenied) index))]
+      [(ValueDenied) (EntryErr (store-error (trust.PermissionDenied) index))]
       [(ValueFailed status)
-        (EntryErr (store-fail (trust.Unreadable status) index))]
-      [(ValueTooLarge) (EntryErr (store-fail (trust.LimitExceeded) index))]
+        (EntryErr (store-error (trust.Unreadable status) index))]
+      [(ValueTooLarge) (EntryErr (store-error (trust.LimitExceeded) index))]
       [(Value blob)
         (let
           [size : i64 (byte_buf.len (& blob))]
           (when
             (> size cap)
-            (return (EntryErr (store-fail (trust.LimitExceeded) index))))
+            (return (EntryErr (store-error (trust.LimitExceeded) index))))
           (set! (deref remaining) (- (deref remaining) size))
           (match (parse-element (byte_buf.as-bytes (& blob)))
             [(ElementMalformed offset)
@@ -393,7 +391,7 @@
                 (byte_buf.as-bytes (& certificate))
                 limits.certificate)
                 [(x509.CertificateErr error)
-                  (EntryErr (store-fail (trust.Malformed error entry) index))]
+                  (EntryErr (store-error (trust.Malformed error entry) index))]
                 [(x509.CertificateOk _) (EntryExcluded id certificate)])]
             [(ElementOk element) (EntryOk element)]))])))
 
@@ -401,7 +399,7 @@
 (defenum Listed
   (ListMissing)
   (ListOk strings.Vec)
-  (ListErr SystemResult))
+  (ListErr trust.LoadError))
 
 ;: Subkey names in lexicographic order, independent of registry enumeration.
 (define (store-entries
@@ -413,16 +411,17 @@
     (str_cat.str-cat (store-path index) "\\Certificates")
     limits.max-anchors)
     [(KeysMissing) (ListMissing)]
-    [(KeysDenied) (ListErr (store-fail (trust.PermissionDenied) index))]
-    [(KeysFailed status) (ListErr (store-fail (trust.Unreadable status) index))]
-    [(KeysTooMany) (ListErr (store-fail (trust.LimitExceeded) index))]
+    [(KeysDenied) (ListErr (store-error (trust.PermissionDenied) index))]
+    [(KeysFailed status)
+      (ListErr (store-error (trust.Unreadable status) index))]
+    [(KeysTooMany) (ListErr (store-error (trust.LimitExceeded) index))]
     [(KeysMalformed) (ListErr (malformed index -1 0))]
     [(Keys names)
       (let
         [ordered : strings.Vec names]
         (when
           (> (strings.len (& ordered)) limits.max-anchors)
-          (return (ListErr (store-fail (trust.LimitExceeded) index))))
+          (return (ListErr (store-error (trust.LimitExceeded) index))))
         (string-sort.sort! (&mut ordered) sort.string-less?)
         (ListOk ordered))]))
 
@@ -496,7 +495,7 @@
         (or (>= index 6) (store-enabled? index flags))
         (match (store-entries registry index limits)
           [(ListMissing) unit]
-          [(ListErr failure) (return failure)]
+          [(ListErr failure) (return (SystemErr failure skipped))]
           [(ListOk names)
             (when (< index 6) (set! present true))
             (let
@@ -509,7 +508,7 @@
                   entry
                   limits
                   (&mut remaining))
-                  [(EntryErr failure) (return failure)]
+                  [(EntryErr failure) (return (SystemErr failure skipped))]
                   [(EntryExcluded id certificate)
                     (when
                       (< index 6)
@@ -524,7 +523,9 @@
                         limits.certificate)
                         [(x509.CertificateErr error)
                           (return
-                            (store-fail (trust.Malformed error entry) index))]
+                            (SystemErr
+                              (store-error (trust.Malformed error entry) index)
+                              skipped))]
                         [(x509.CertificateOk _)
                           (ders.push! removed element.der)])
                       (pendings.push! pending (Pending index entry element)))])
@@ -534,7 +535,10 @@
         [der-bytes (byte_buf.as-bytes (& item.element.der))]
         (match (x509.parse-anchor-der der-bytes limits.certificate)
           [(x509.CertificateErr error)
-            (return (store-fail (trust.Malformed error item.entry) item.store))]
+            (return
+              (SystemErr
+                (store-error (trust.Malformed error item.entry) item.store)
+                skipped))]
           [(x509.CertificateOk certificate)
             (unless
               (disallowed? (& removed) der-bytes)
@@ -550,7 +554,10 @@
                       (trust.WindowsStore (store-name item.store))
                       kept)
                     limits)
-                  (return (store-fail (trust.LimitExceeded) item.store)))))])))
+                  (return
+                    (SystemErr
+                      (store-error (trust.LimitExceeded) item.store)
+                      skipped)))))])))
     (cond
       [(not present) (system-fail (trust.Unavailable) skipped)]
       [(= (trust.count (& out)) 0) (system-fail (trust.Empty) skipped)]

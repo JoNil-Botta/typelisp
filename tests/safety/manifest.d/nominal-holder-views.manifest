@@ -1,0 +1,3 @@
+nominal_holder_view_kept_reject|check-fail|tests/safety/nominal_holder_view_kept_reject.tl|tests/safety/nominal_holder_view_kept_reject.tl:19:11|error[E0207]: typecheck: cannot assign to borrowed place `h`
+nullary_variant_borrow_escape_reject|check-fail|tests/safety/nullary_variant_borrow_escape_reject.tl|tests/safety/nullary_variant_borrow_escape_reject.tl:9:16|error[E0207]: typecheck: temporary dropped while still borrowed
+nullary_variant_cleanup_effect_reject|check-fail|tests/safety/nullary_variant_cleanup_effect_reject.tl|tests/safety/nullary_variant_cleanup_effect_reject.tl:11:3|while global `g` is borrowed: it may assign `g` (via read-after -> close-item -> drop-word)

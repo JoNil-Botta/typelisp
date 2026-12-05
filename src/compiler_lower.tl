@@ -25763,15 +25763,15 @@
 
 ;; Whether any call argument borrows a temporary (section 3.10).
 (define (lower-call-args-borrow-temporary?
-  [ctx : tc_core.TcContext]
+  [scope : LowerExprScope]
   [args : (& args ast.AstExprList)]) : bool
   (let
-    [expr-bases : i64 (tc_core.tc-context-expr-bases ctx)]
     [index : i64 0]
     [found : bool false]
     (while (and (not found) (< index args.len))
       (if (tc_core.tc-call-temporary-borrow-arg-id?
-        expr-bases
+        scope.ctx
+        scope.type-env
         (ast.ast-expr-list-get args index 0))
         (set! found true)
         unit)
@@ -25810,7 +25810,8 @@
       (tc_core.tc-context-expr-get
         scope.ctx
         (tc_core.tc-call-temporary-borrow-operand-id
-          (tc_core.tc-context-expr-bases scope.ctx)
+          scope.ctx
+          scope.type-env
           (lower-global-shared-view arg)))]
     [hint : ast.AstMaybeType
       (tc_core.tc-call-temporary-referent-hint
@@ -25937,7 +25938,8 @@
       [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) true]
       [_ false])
     (tc_core.tc-call-temporary-borrow-arg?
-      (tc_core.tc-context-expr-bases scope.ctx)
+      scope.ctx
+      scope.type-env
       (lower-global-shared-view arg)))
     (lower-call-arg-temporary-borrow scope state arg arg-ty)
     (match (tc_core.tc-call-effective-arg-expr
@@ -26620,7 +26622,7 @@
   ;; (`lower-call-arg-temporary-borrow`), which only call-aware lowering keeps.
   (if (or
     (lower-call-type-list-needs-call-aware-args? scope.ctx types)
-    (lower-call-args-borrow-temporary? scope.ctx args))
+    (lower-call-args-borrow-temporary? scope args))
     (lower-call-args-as scope state args types)
     (match (lower-args-as scope state args types)
       [(ResultLowerArgs.Ok args-state values)
@@ -67967,7 +67969,7 @@
               ;; A borrowed temporary lives in this frame until the call
               ;; returns and may need cleanup afterwards, so the call cannot
               ;; replace the frame.
-              (not (lower-call-args-borrow-temporary? scope.ctx (& args))))
+              (not (lower-call-args-borrow-temporary? scope (& args))))
             (match (lower-tail-call-args-for-target scope state name args)
               [(ResultLowerArgs.Ok args-state values)
                 (match (lower-tail-call-prepend-current-sret-arg
@@ -68000,7 +68002,7 @@
                 scope.env
                 scope.type-env
                 name)
-              (not (lower-call-args-borrow-temporary? scope.ctx (& args))))
+              (not (lower-call-args-borrow-temporary? scope (& args))))
             (lower-tail-call-indirect-expr
               scope
               state
@@ -68012,7 +68014,7 @@
           [else (lower-return-expr scope state origin ret-ty sret-var)]))]
     [_
       (if (or
-        (lower-call-args-borrow-temporary? scope.ctx (& args))
+        (lower-call-args-borrow-temporary? scope (& args))
         (lower-tail-call-reference-capturing-lambda?
           scope.ctx
           scope.type-env

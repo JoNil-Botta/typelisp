@@ -87691,6 +87691,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [mode : TcPatternListMode]
+  [regions : TcNameIdList]
   [pattern : ast.AstPattern]
   [ty : ast.AstType]) : ResultTcEnv
   (match mode
@@ -87702,9 +87703,9 @@
               ctx
               (tc-global-shared-view pattern)
               (tc-global-shared-view ty)))]
-        (tc-bind-sub-pattern ctx env pattern ty))]
-    [(Element) (tc-bind-tuple-sub-pattern ctx env pattern ty)]
-    [(StructField) (tc-bind-struct-field-pattern ctx env pattern ty)]
+        (tc-bind-sub-pattern ctx env regions pattern ty))]
+    [(Element) (tc-bind-tuple-sub-pattern ctx env regions pattern ty)]
+    [(StructField) (tc-bind-struct-field-pattern ctx env regions pattern ty)]
     [(BorrowedSub lifetime)
       (let
         [_
@@ -87766,6 +87767,7 @@
               ctx
               env
               mode
+              regions
               pattern
               (tc-pattern-projected-type env mode regions ty)))]
         (tc-bind-pattern-list-at
@@ -87784,7 +87786,7 @@
 ;; those positions reject it.
 (defenum TcOrPatternSite
   (Arm)
-  (Payload TcPatternListMode))
+  (Payload TcPatternListMode TcNameIdList))
 
 (define (tc-or-pattern-position-message) : String
   (tc-kind-message
@@ -87799,8 +87801,8 @@
   [pattern : ast.AstPattern]) : ResultTcEnv
   (match site
     [(TcOrPatternSite.Arm) (tc-bind-match-pattern ctx env ty pattern)]
-    [(TcOrPatternSite.Payload mode)
-      (tc-bind-pattern-list-element ctx env mode pattern ty)]))
+    [(TcOrPatternSite.Payload mode regions)
+      (tc-bind-pattern-list-element ctx env mode regions pattern ty)]))
 
 (define (tc-or-alternative-bound-names
   [ctx : TcContext]
@@ -87809,7 +87811,7 @@
   [pattern : ast.AstPattern]) : TcNameIdList
   (match site
     [(TcOrPatternSite.Arm) (tc-borrow-check-pattern-bound-names ctx ty pattern)]
-    [(TcOrPatternSite.Payload _)
+    [(TcOrPatternSite.Payload _ _)
       (tc-pattern-add-bound-name-ids pattern TcNameIdList.Nil)]))
 
 ;; Whether `pattern` matches every value at its site, leaving nothing for a
@@ -87827,7 +87829,7 @@
         ctx
         (tc-match-coverage-type ctx ty)
         pattern)]
-    [(TcOrPatternSite.Payload _) (tc-sub-pattern-irrefutable? ctx pattern ty)]))
+    [(TcOrPatternSite.Payload _ _) (tc-sub-pattern-irrefutable? ctx pattern ty)]))
 
 (define (tc-or-binding-types [env : TcTypeEnv] [names : TcNameIdList]) : (__tl_dyn-array
     ast.AstType)
@@ -88209,6 +88211,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [mode : TcPatternListMode]
+  [regions : TcNameIdList]
   [patterns : (& patterns ast.AstPatternList)]
   [elem-ty : ast.AstType]
   [count : i64]
@@ -88226,6 +88229,7 @@
               ctx
               env
               mode
+              regions
               (ast.ast-pattern-list-get
                 patterns
                 index
@@ -88235,6 +88239,7 @@
           ctx
           next-env
           mode
+          regions
           patterns
           elem-ty
           count
@@ -88244,22 +88249,27 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [mode : TcPatternListMode]
+  [inherited-regions : TcNameIdList]
   [array-ty : ast.AstType]
   [patterns : ast.AstPatternList]) : ResultTcEnv
   (match (tc-array-pattern-info ctx (ast.clone-ast-type (& array-ty)))
     [(Ok elem-ty count)
-      (tc-bind-array-pattern-list-at
-        ctx
-        env
-        mode
-        (& patterns)
-        (tc-pattern-projected-type
+      ;; Fixed arrays of references carry no allocation tag. Their elements
+      ;; still borrow through the access path of the enclosing pattern.
+      (let
+        [regions
+          (tc-name-id-list-add-all
+            inherited-regions
+            (tc-type-outer-regions array-ty))]
+        (tc-bind-array-pattern-list-at
+          ctx
           env
           mode
-          (tc-type-outer-regions array-ty)
-          elem-ty)
-        count
-        0)]
+          regions
+          (& patterns)
+          (tc-pattern-projected-type env mode regions elem-ty)
+          count
+          0))]
     [(Err message) (Err message)]))
 
 (define (tc-bind-tuple-pattern
@@ -88352,7 +88362,7 @@
   [pattern : ast.AstPattern]
   [elem-ty : ast.AstType]) : ResultTcEnv
   (if (tc-type-copyable? ctx (tc-global-shared-view elem-ty))
-    (tc-bind-sub-pattern ctx env pattern elem-ty)
+    (tc-bind-sub-pattern ctx env Nil pattern elem-ty)
     (if mutable
       (match pattern
         [(Wildcard) (Ok env)]
@@ -88504,10 +88514,12 @@
 (define (tc-bind-tuple-sub-pattern
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [regions : TcNameIdList]
   [pattern : ast.AstPattern]
   [elem-ty : ast.AstType]) : ResultTcEnv
   (match (tc-global-shared-view pattern)
-    [(or (Var _ _) (Binding _)) (tc-bind-sub-pattern ctx env pattern elem-ty)]
+    [(or (Var _ _) (Binding _))
+      (tc-bind-sub-pattern ctx env regions pattern elem-ty)]
     [(Wildcard) (Ok env)]
     [(Tuple patterns-box)
       (tc-bind-tuple-pattern
@@ -88521,16 +88533,17 @@
         ctx
         env
         Element
+        regions
         elem-ty
         (ast.ast-pattern-list-box-shared-view patterns-box))]
     [(Variant name _)
       (match (tc-type-strip-region
         (tc-resolve-type ctx (tc-global-shared-view elem-ty)))
         [(or (Struct _) (StructArgs _ _))
-          (tc-bind-sub-pattern ctx env pattern elem-ty)]
+          (tc-bind-sub-pattern ctx env regions pattern elem-ty)]
         [(Box _)
           (if (tc-box-pattern-name? name)
-            (tc-bind-sub-pattern ctx env pattern elem-ty)
+            (tc-bind-sub-pattern ctx env regions pattern elem-ty)
             (Err
               (tc-kind-message
                 (Pattern)
@@ -88736,7 +88749,7 @@
               ctx
               (tc-global-shared-view inner)
               (tc-global-shared-view inner-ty))
-              (tc-bind-sub-pattern ctx env inner inner-ty)
+              (tc-bind-sub-pattern ctx env regions inner inner-ty)
               (ResultTcEnv.Err
                 (tc-kind-message
                   (cdiag.CompilerTypecheckKind.Pattern)
@@ -88911,6 +88924,7 @@
 (define (tc-bind-struct-field-pattern
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [regions : TcNameIdList]
   [pattern : ast.AstPattern]
   [field-ty : ast.AstType]) : ResultTcEnv
   (let
@@ -88930,6 +88944,7 @@
           ctx
           env
           Element
+          regions
           ty
           (ast.ast-pattern-list-box-shared-view patterns-box))]
       [(Variant name args-box)
@@ -88969,6 +88984,7 @@
 (define (tc-bind-sub-pattern
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [regions : TcNameIdList]
   [pattern : ast.AstPattern]
   [field-ty : ast.AstType]) : ResultTcEnv
   (let
@@ -89002,6 +89018,7 @@
           ctx
           env
           Element
+          regions
           ty
           (ast.ast-pattern-list-box-shared-view patterns-box))]
       [(Slice items-box has-rest)
@@ -89071,7 +89088,7 @@
         (tc-bind-or-pattern
           ctx
           env
-          (TcOrPatternSite.Payload TcPatternListMode.Sub)
+          (TcOrPatternSite.Payload TcPatternListMode.Sub regions)
           ty
           (ast.ast-pattern-list-box-shared-view alternatives-box))]
       [(ast.AstPattern.Fields entries-box)
@@ -89177,6 +89194,7 @@
         ctx
         env
         (TcPatternListMode.BorrowedElement lifetime)
+        Nil
         elem-ty
         (ast.ast-pattern-list-box-shared-view patterns-box))]
     [(ast.AstPattern.Variant name args-box)
@@ -89303,6 +89321,7 @@
           ctx
           env
           (TcPatternListMode.BorrowedElement lifetime)
+          Nil
           ty
           (ast.ast-pattern-list-box-shared-view patterns-box))]
       [(ast.AstPattern.Slice items-box has-rest)
@@ -89371,7 +89390,7 @@
         (tc-bind-or-pattern
           ctx
           env
-          (TcOrPatternSite.Payload (TcPatternListMode.BorrowedSub lifetime))
+          (TcOrPatternSite.Payload (TcPatternListMode.BorrowedSub lifetime) Nil)
           ty
           (ast.ast-pattern-list-box-shared-view alternatives-box))]
       [(ast.AstPattern.Fields entries-box)
@@ -89552,6 +89571,7 @@
                   ctx
                   env
                   (BorrowedElement lifetime)
+                  Nil
                   referent-ty
                   (ast.ast-pattern-list-box-shared-view patterns-box))]
               [(Slice items-box has-rest)
@@ -89693,6 +89713,7 @@
             ctx
             env
             Element
+            Nil
             scrut-ty
             (ast.ast-pattern-list-box-shared-view patterns-box))]
         [_

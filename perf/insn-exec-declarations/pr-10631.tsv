@@ -1,0 +1,3 @@
+benchmark/typelisp/hashmap_churn	+400	checked_size overflow checks on hashmap round-capacity/grow! (#7546): +168 Ir (+0.004%) measured against main 76633fe93
+benchmark/typelisp/hashmap_grow	+400	checked_size overflow checks on hashmap round-capacity/grow! (#7546): +182 Ir (+0.007%) measured against main 76633fe93
+benchmark/typelisp/spmd_reduce	+100	checked_size overflow check on vector growth (#7546): +32 Ir (+0.000002%) measured against main 76633fe93

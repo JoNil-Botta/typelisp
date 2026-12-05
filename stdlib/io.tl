@@ -118,8 +118,8 @@
 
 (cfg windows (extern (io-win-get-last-error) : i32 (:symbol "GetLastError")))
 
-;: Map a stdio fd (0/1/2) to its Windows standard handle; other fd values are
-;: already kernel32 handles and pass through. Matches the former `_write` shim.
+;: Map fd 0/1/2 to stdin/stdout/stderr. Windows file HANDLEs have 32
+;: significant bits. Sign-extend the i32 representation for the Win64 ABI.
 (cfg
   windows
   (define (io-windows-fd-handle [fd : i32]) : i64
@@ -187,17 +187,21 @@
                 (cast -1 : i32))))
           (array-ref nread 0))))))
 
-;: Windows `_close` replacement: std handles (fd 0/1/2) are a no-op, else
-;: CloseHandle. Always reports success, matching the former shim.
+;: Preserve standard handles. For a file, report the CloseHandle outcome.
 (cfg
   windows
   (unsafe
     (define (io-windows-close [fd : i32]) : i32
-      (if (<= fd (cast 2 : i32))
+      (if (<= (cast fd : u32) (cast 2 : u32))
         (cast 0 : i32)
-        (begin
+        (if (=
           (unsafe
             (io-win-close-handle (cast fd : i64)))
+          (cast 0 : i32))
+          (begin
+            (set-error-code
+              (io-windows-error-status (cast (io-win-get-last-error) : i64)))
+            (cast -1 : i32))
           (cast 0 : i32))))))
 
 ;: Windows `_lseeki64` replacement via SetFilePointerEx; returns offset or -1.
@@ -217,7 +221,8 @@
               whence))]
         (if (= ok (cast 0 : i32))
           (begin
-            (set-error-code (cast (io-win-get-last-error) : i64))
+            (set-error-code
+              (io-windows-error-status (cast (io-win-get-last-error) : i64)))
             -1)
           (array-ref newpos 0))))))
 
@@ -633,13 +638,23 @@
 (define (platform-exit [code : i64]) : never
   (cfg windows (io-windows-exit (cast code : i32)) (linux-exit code)))
 
-;: Dispatch a platform `open` call and return its file descriptor or negative status.
+;: Preserve the open failure sentinel and widen successful HANDLE bits to a
+;: non-negative descriptor. Win32 operations narrow it back to the same i32.
+(cfg
+  windows
+  (define (io-windows-open-descriptor [fd : i32]) : i64
+    (if (= fd (cast -1 : i32))
+      -1
+      (cast (cast fd : u32) : i64))))
+
+;: Dispatch a platform `open` call and return its file descriptor or -1 on failure.
 (unsafe
   (define (platform-open [path : (Ptr u8)] [flags : i64] [mode : i64]) : i64
     (unsafe
       (cfg
         windows
-        (cast (io-windows-open path (cast flags : i32) (cast mode : i32)) : i64)
+        (io-windows-open-descriptor
+          (io-windows-open path (cast flags : i32) (cast mode : i32)))
         (linux-syscall-open path flags mode)))))
 
 ;: Dispatch a platform `read` call and return its byte count or negative status.
@@ -2457,8 +2472,9 @@
 
 ;: Close a stdlib-managed file handle.
 ;:
-;: Closing a valid handle returns `OkIoUnit`. Closing an invalid or already
-;: closed handle returns `ErrIoUnit (IoUnsupported ...)` and never panics.
+;: A valid handle is retired after one close attempt, which returns
+;: `OkIoUnit` or the host error. An invalid or already closed handle
+;: returns `ErrIoUnit (IoUnsupported ...)`.
 (define (file-close [handle : FileHandle]) : ResultIoUnit
   (let
     [status : i64
@@ -3204,7 +3220,7 @@
 
 (cfg
   test
-  (define (exercise-linux-file-handles) : unit
+  (define (exercise-file-handles) : unit
     (let
       [read-handle : FileHandle
         (begin
@@ -3364,9 +3380,13 @@
             (io-handle-test-assert-ok-unit
               (io-handle-test-file-write append-handle "-tail")
               "write append tail: ")
-            (io-handle-test-assert-ok-unit
-              (file-flush append-handle)
-              "flush append handle: ")
+            ;; Win32 append handles have FILE_APPEND_DATA access only.
+            (cfg
+              windows
+              unit
+              (io-handle-test-assert-ok-unit
+                (file-flush append-handle)
+                "flush append handle: "))
             (io-handle-test-assert-ok-unit
               (file-close append-handle)
               "close append handle: ")
@@ -3385,9 +3405,12 @@
             (io-handle-test-assert-ok-unit
               (io-handle-test-file-write created-handle "created")
               "write append-created file: ")
-            (io-handle-test-assert-ok-unit
-              (file-flush created-handle)
-              "flush created handle: ")
+            (cfg
+              windows
+              unit
+              (io-handle-test-assert-ok-unit
+                (file-flush created-handle)
+                "flush created handle: "))
             (io-handle-test-assert-ok-unit
               (file-close created-handle)
               "close created handle: ")
@@ -3402,7 +3425,7 @@
 
 (cfg
   test
-  (define (exercise-linux-file-handle-reuse) : unit
+  (define (exercise-file-handle-reuse) : unit
     (let
       [i : i64 0]
       (begin
@@ -3426,26 +3449,133 @@
   test
   (test
     io-file-handle-api
-    (cfg
-      windows
-      (begin
-        (io-handle-test-assert-open-not-found
-          (io-handle-test-file-open (handle-missing-file) OpenRead)
-          "windows missing read handle reports not found")
-        (io-handle-test-assert-read-unsupported
-          (file-read-chunk (FileHandle 1) 1)
-          "windows file reads are unsupported")
-        (io-handle-test-assert-unit-unsupported
-          (io-handle-test-file-write (FileHandle 1) "x")
-          "write"
-          "windows file writes are unsupported")
-        (io-handle-test-assert-unit-unsupported
-          (file-flush (FileHandle 1))
-          "flush"
-          "windows file flush is unsupported"))
-      (begin
-        (exercise-linux-file-handles)
-        (exercise-linux-file-handle-reuse)))))
+    (begin
+      (exercise-file-handles)
+      (exercise-file-handle-reuse)
+      (cfg
+        windows
+        (unsafe
+          (exercise-windows-file-errors))
+        unit))))
+
+;; The embedded stdlib strips declarations with an outer `cfg test`.
+(cfg
+  test
+  (cfg
+    windows
+    (unsafe
+      (extern (io-test-set-handle-information
+        [handle : i64]
+        [mask : i32]
+        [flags : i32]) : i32 (:symbol "SetHandleInformation")))))
+
+(cfg
+  test
+  (cfg
+    windows
+    (unsafe
+      (define (exercise-windows-file-errors) : unit
+        (let
+          [handle : FileHandle
+            (io-handle-test-expect-open-ok
+              (io-handle-test-file-open (handle-read-file) OpenRead)
+              "open read-only fixture: ")]
+          [native : i64
+            (unsafe
+              (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) handle.id))]
+          [writer : FileHandle
+            (io-handle-test-expect-open-ok
+              (io-handle-test-file-open (handle-read-file) OpenWriteTruncate)
+              "open write-only fixture: ")]
+          [write-fd : i64
+            (unsafe
+              (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) writer.id))]
+          [buffer : (__tl_dyn-array u8) (__tl_make-array u8 1)]
+          [protect-from-close : i32 (cast 2 : i32)]
+          ;; Bypass the v1 mode checks to test Win32 failures with valid handles.
+          (set-error-code 2)
+          (test.assert-i64-eq
+            (unsafe
+              (platform-read write-fd (array-ptr buffer) 1))
+            -1
+            "ReadFile rejects write-only access")
+          (test.assert-i64-eq
+            (last-error-code)
+            13
+            "ReadFile maps access denied")
+          (set-error-code 2)
+          (test.assert-i64-eq
+            (unsafe
+              (platform-write native (array-const-ptr buffer) 1))
+            -1
+            "WriteFile rejects read-only access")
+          (test.assert-i64-eq
+            (last-error-code)
+            13
+            "WriteFile maps access denied")
+          (set-error-code 2)
+          (test.assert-i64-eq
+            (unsafe
+              (platform-flush native))
+            -1
+            "FlushFileBuffers rejects read-only access")
+          (test.assert-i64-eq
+            (last-error-code)
+            5
+            "FlushFileBuffers reports access denied")
+          (io-handle-test-assert-ok-unit
+            (file-close writer)
+            "close write-only fixture: ")
+          ;; Protect a real HANDLE so the test can close it after checking retirement.
+          (test.assert-i32-eq
+            (unsafe
+              (io-test-set-handle-information
+                native
+                protect-from-close
+                protect-from-close))
+            (cast 1 : i32)
+            "protect test handle from close")
+          (set-error-code 2)
+          (let
+            [failed-close : ResultIoUnit (file-close handle)]
+            [second-close : ResultIoUnit (file-close handle)]
+            (test.assert-i32-eq
+              (unsafe
+                (io-test-set-handle-information
+                  native
+                  protect-from-close
+                  (cast 0 : i32)))
+              (cast 1 : i32)
+              "remove close protection from test handle")
+            (test.assert-i64-eq
+              (unsafe
+                (platform-close native))
+              0
+              "close test handle")
+            (match failed-close
+              [(ErrIoUnit (IoSystemCode code _))
+                (test.assert-i64-eq
+                  code
+                  6
+                  "protected CloseHandle reports invalid host handle")]
+              [(ErrIoUnit error) (panic (error-message error))]
+              [(OkIoUnit) (panic "protected CloseHandle reported success")])
+            (io-handle-test-assert-close-unsupported
+              second-close
+              "failed close retired the slot")
+            (test.assert-i64-eq
+              (unsafe
+                (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) handle.id))
+              0
+              "retired slot dropped the native handle"))
+          (let
+            [reopened : FileHandle
+              (io-handle-test-expect-open-ok
+                (io-handle-test-file-open (handle-read-file) OpenRead)
+                "reopen after failed close: ")]
+            (io-handle-test-assert-ok-unit
+              (file-close reopened)
+              "close reopened file: ")))))))
 
 (cfg
   test

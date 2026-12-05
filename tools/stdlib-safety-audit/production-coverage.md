@@ -31,9 +31,9 @@ template program demonstrates concrete `eq`, `hash`, `option`, `queue`,
 also include generated declarations produced by stdlib imports and
 declaration-emitting macros.
 
-On main at `9a68c8372`, the default checks of `roots.tl` observe 52 of
-176 source files across both targets. The supplemental checks observe all
-176 on each target, including declarations
+In the replay on main `8017bad20`, the default checks of `roots.tl` observe
+52 of 177 source files across both targets. The supplemental checks observe
+all 177 on each target, including declarations
 under Linux and Windows cfg arms and the public test helper `stdlib/test.tl`.
 The counts reflect the available declarations under an explicit eager import.
 For example, `net_windows_socket.tl` contributes 11 declarations on Linux and
@@ -44,8 +44,8 @@ import and build routes.
 
 | Target | Baseline source declarations | Eager source declarations |
 | --- | ---: | ---: |
-| Linux | 3,030 | 7,553 |
-| Windows | 3,031 | 7,823 |
+| Linux | 3,030 | 7,583 |
+| Windows | 3,032 | 7,854 |
 
 These are observed source declarations, including type and macro declarations.
 The eight concrete specializations are listed by compiler key in

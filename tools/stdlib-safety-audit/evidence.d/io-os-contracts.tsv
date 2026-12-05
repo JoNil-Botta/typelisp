@@ -713,7 +713,7 @@ function:stdlib.io/io-windows-exit	abi-callback	-	-
 function:stdlib.io/io-windows-exit	resource-state	-	-
 function:stdlib.io/io-windows-lseek	abi-callback	-	-
 function:stdlib.io/io-windows-lseek	memory-validity	-	-
-function:stdlib.io/io-windows-lseek	resource-state	-	-
+function:stdlib.io/io-windows-lseek	resource-state	-	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek reader -1))
 function:stdlib.io/linux-exit	abi-callback	-	-
 function:stdlib.io/linux-exit	resource-state	-	-
 function:stdlib.io/linux-ptr-arg	abi-callback	-	-

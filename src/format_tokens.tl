@@ -51,10 +51,12 @@
   (col i64))
 
 (defenum ResultFormatTokenStream
+  (:must-use)
   (Ok FormatTokenStream)
   (Err FormatSourceError))
 
 (defenum ResultFmtMaybeCharEnd
+  (:must-use)
   (No)
   (Ok i64)
   (Err FormatSourceError))

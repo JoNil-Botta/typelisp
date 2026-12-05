@@ -158,7 +158,7 @@ ci_local_cache_store() {
         "$3"/stage2.obj "$3"/stage3.obj; do
         [ ! -f "$_clcs_file" ] || cp -p "$_clcs_file" "$_clcs_tmp/bootstrap-fixpoint/" || return 1
     done
-    for _clcs_dir in "$3"/stage2-object "$3"/stage3-object; do
+    for _clcs_dir in "$3"/stage2-object "$3"/stage3-object "$3"/stage2-embedded-stdlib; do
         [ ! -d "$_clcs_dir" ] || cp -Rp "$_clcs_dir" "$_clcs_tmp/bootstrap-fixpoint/" || return 1
     done
     cp -R "$3/lib" "$_clcs_tmp/bootstrap-fixpoint/lib" || return 1

@@ -74,18 +74,18 @@ programs for the default Linux and Windows configurations. It checks a
 separate set of concrete generator invocations. These graphs have their own
 snapshots and leave the v2 matrix and reviewed family identities intact.
 
-The replay on main `9a68c8372` covers 176 production source files,
-128 configurations and 32 distinct graphs. The original root observes 3,783
-owners. The joined family shards record 115 submitted, 1,959 blocked and
-1,709 unreviewed owners, with 5,914 owner/risk pairs and 358 reviewed generated
-identities. The format, runtime and I/O deltas add 81 submissions to the 34
+The replay on main `8017bad20` covers 177 production source files,
+128 configurations and 32 distinct graphs. The original root observes 3,784
+owners. The joined family shards record 116 submitted, 1,959 blocked and
+1,709 unreviewed owners, with 5,915 owner/risk pairs and 358 reviewed generated
+identities. The format, runtime and I/O deltas add 81 submissions to the 35
 already on main.
 
 | Reviewed scope | Submitted | Blocked | Unreviewed |
 | --- | ---: | ---: | ---: |
 | Runtime, FFI, profiling and core macros | 66 | 106 | 0 |
 | Format, JSON, serialization and adjacent codecs | 27 | 416 | 214 |
-| Nine I/O and OS issue modules | 3 | 567 | 466 |
+| Nine I/O and OS issue modules | 4 | 567 | 466 |
 
 See the [runtime review](runtime-proof-replay.md), [format review](format-serialization-audit.md),
 and [I/O review](io-os-contract-review.md) for the applicable open obligations.

@@ -86,8 +86,10 @@ awk -F '\t' '
                     prefix=substr(rest,1,RSTART-1)
                     sub(/["]?\$\{?ROOT\}?\/$/, "", prefix)
                     # --self-test inspects inventories and planner metadata;
-                    # its planner/probes do not execute primary fixtures.
-                    if(child == "scripts/ci-affected.sh" && substr(rest,RSTART+RLENGTH) ~ /^["]?[[:space:]]+--self-test([[:space:];]|$)/) {
+                    # its planner/probes do not execute primary fixtures, and
+                    # ci-verify.sh --list-gates only prints the gate table.
+                    if((child == "scripts/ci-affected.sh" && substr(rest,RSTART+RLENGTH) ~ /^["]?[[:space:]]+--self-test([[:space:];]|$)/) ||
+                        (child == "scripts/ci-verify.sh" && substr(rest,RSTART+RLENGTH) ~ /^["]?[[:space:]]+--list-gates([[:space:];]|$)/)) {
                         rest=substr(rest,RSTART+RLENGTH)
                         continue
                     }
@@ -815,7 +817,7 @@ vrepo="$work/verify-cache-repo"
 mkdir -p "$vrepo/scripts/ci-gates.d" "$vrepo/docs"
 printf '/target/\n' > "$vrepo/.gitignore"
 cp "$ROOT/scripts/ci-verify.sh" "$ROOT/scripts/lib-ci-gates.sh" "$ROOT/scripts/lib-ci-local.sh" \
-    "$ROOT/scripts/lib-linux-entry.sh" "$ROOT/scripts/lib-ci-timing.sh" "$ROOT/scripts/lib-benchmark.sh" \
+    "$ROOT/scripts/lib-ci-bootstrap-transport.sh" "$ROOT/scripts/lib-linux-entry.sh" "$ROOT/scripts/lib-ci-timing.sh" "$ROOT/scripts/lib-benchmark.sh" \
     "$ROOT/scripts/lib-bounded-pool.sh" "$ROOT/scripts/lib-gate.sh" "$vrepo/scripts/"
 printf 'tool\thosts\tgates\tcheck\tinstall\n' > "$vrepo/scripts/ci-host-tools.tsv"
 cat > "$vrepo/scripts/check-bootstrap-fixpoint.sh" <<'VBOOT'

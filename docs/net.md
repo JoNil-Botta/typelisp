@@ -75,7 +75,7 @@ Before each new host dispatch, cancellation precedes expiry, which precedes
 work exhaustion. Deadline comparison uses `now >= deadline` before subtraction.
 Wait slices reuse `local_ipc.wait-slice-ms`, at most 100 ms even without a caller
 deadline, and are recomputed after wakes. An unavailable required monotonic
-clock returns `UnsupportedTarget`, including a failure first observed while
+clock returns `UnsupportedTarget` with domain `MonotonicClock` and code zero, including a failure first observed while
 computing the next wait slice. Expiry remains `TimedOut`; neither condition
 dispatches a readiness wait. No host infinite-wait sentinel is generated.
 
@@ -180,6 +180,26 @@ policy. `tcp-stream-read-owned!` and `udp-receive-owned!` explicitly allocate a
 bounded output buffer; `tcp-stream-write-buffer!` borrows an existing `ByteBuf`.
 There is no implicit text encoding or String conversion. Keep owners and their
 adapters inside the arena that allocated them, as with local IPC.
+
+## Resolving and connecting to a host
+
+Both native resolver factories expose `resolve-and-connect!`. Pass the open
+resolver, host, port, a `connect.Request`, and the cancellation probe. The
+request supplies the family policy, absolute deadline in monotonic milliseconds,
+work allowance, and maximum number of addresses to try. A literal skips DNS.
+Host syntax is checked first, followed by cancellation and the deadline.
+Names use the resolver's hosts configuration and cache before a network lookup.
+
+DNS retries and each destination connection share the deadline. Each fresh DNS
+exchange consumes one work unit. Socket construction and peer lookup consume
+the calls reported by the adapter, with a minimum of one unit per dispatch.
+The helper tries addresses in resolver order and closes unsuccessful sockets
+without charging work for rollback. A successful connection to an unspecified
+destination such as `0.0.0.0` or `::` queries the socket for its concrete peer.
+`Connected` returns the owned stream and peer address after a final cancellation
+and deadline check. If that check stops a successful connection, the helper
+closes the stream and counts the attempt. `Stopped` also returns the last socket
+error category and the first socket error category for each address family.
 
 ## Checked Rust surface mapping
 

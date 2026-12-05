@@ -22,7 +22,10 @@ jobs:
   # Each host's gates run in two CI lanes (#7767 slice 2): scripts/ci-gates.d/*.tsv
   # defines every gate and assigns it to exactly one lane per host, and each
   # lane runs scripts/ci-verify.sh --gates with its own gates, their needs and
-  # its own bootstrap. No compiler passes between jobs. The gate is
+  # its own bootstrap, unless its sibling lane already uploaded its converged
+  # bootstrap set in this run attempt: then the lane reproduces that set's
+  # stage3 on its own runner instead (scripts/lib-ci-bootstrap-transport.sh)
+  # and the aggregator binds it to the digest the producing lane sealed. The gate is
   # fail-closed: Linux and Windows must run every applicable gate. Lane plans
   # can omit pure CI harness self-tests on PRs that leave their inputs alone.
   # Gates run four at a time on the runners' 4 vCPUs, within 14 GiB of memory
@@ -220,21 +223,54 @@ jobs:
           sde_bin=$(sh scripts/fetch-sde.sh)
           printf 'TYPELISP_SDE_BIN=%s\n' "$sde_bin" >> "$GITHUB_ENV"
 
-      - name: Compiler artifact envelope fail-closed fixtures
-        # The full suite, including the lane aggregator's, is host-independent
-        # (both binary headers, planted MSYS binary markers and LF/CRLF
-        # checkouts). Each Windows aggregator verifies actual producer bytes.
-        if: runner.os == 'Linux' && matrix.host_checks
+      # Checkout depth 2 includes the tested merge's base parent for lane
+      # scope, immutable stage0 selection and the cached self_compile check.
+      # ci-verify.sh runs in the background across the next steps
+      # (scripts/ci-lane.sh verify-*), so this lane can upload its bootstrap
+      # set for its sibling while its other gates keep running.
+      - name: Start CI verification
+        id: verification
         shell: bash
-        run: |
-          fixture_root="$PWD/target/exp/ci-compiler-artifact-fixtures"
-          scripts/run-memory-bounded.sh --limit-mib 512 --timeout-seconds 180 \
-            --report target/ci-compiler-artifact-fixtures.memory -- \
-            sh scripts/verify-ci-compiler-artifacts.sh "$fixture_root"
-          cp "$fixture_root/self-test.json" target/ci-compiler-artifact-fixtures.json
+        env:
+          TYPELISP_CI_TIMING: '1'
+          TYPELISP_CI_COMPILER_ENVELOPES: '1'
+          LANE_GATES: ${{ steps.plan.outputs.gates }}
+          GH_TOKEN: ${{ github.token }} # Authenticates stage0 release-list and compare requests and the sibling bootstrap set lookup.
+          TYPELISP_SELF_COMPILE_PR_NUMBER: ${{ github.event.pull_request.number }}
+          TYPELISP_SELF_COMPILE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci-lane.sh verify-start --gates "$LANE_GATES" --jobs 4 --memory-mib 14336
 
+      # Exporting is best effort: a missing set only makes the sibling lane
+      # bootstrap on its own.
+      - name: Wait for the bootstrap set
+        id: bootstrap_set
+        continue-on-error: true
+        shell: bash
+        run: scripts/ci-lane.sh verify-bootstrap-set >> "$GITHUB_OUTPUT"
+
+      - name: Upload the bootstrap set for the sibling lane
+        if: steps.bootstrap_set.outputs.ready == '1'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-bootstrap-${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
+          path: target/ci-bootstrap-transport/export/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Finish CI verification
+        shell: bash
+        run: scripts/ci-lane.sh verify-finish
+
+      # A cancelled or timed-out job must not leave ci-verify.sh running.
+      - name: Stop CI verification
+        if: always()
+        shell: bash
+        run: scripts/ci-lane.sh verify-stop
+
+      # scripts/ci-gates.d/ci-compiler-artifact-envelope-self-tests.tsv.
       - name: Upload compiler envelope fixture evidence
-        if: always() && runner.os == 'Linux' && matrix.host_checks
+        if: always() && contains(format(',{0},', steps.plan.outputs.gates), ',ci-compiler-artifact-envelope-self-tests,')
         uses: actions/upload-artifact@v4
         with:
           name: compiler-stage-envelope-fixtures-r${{ github.run_id }}-a${{ github.run_attempt }}
@@ -242,20 +278,6 @@ jobs:
             target/ci-compiler-artifact-fixtures.memory
             target/ci-compiler-artifact-fixtures.json
           if-no-files-found: warn
-
-      # Checkout depth 2 includes the tested merge's base parent for lane
-      # scope, immutable stage0 selection and the cached self_compile check.
-      - name: CI verification
-        id: verification
-        shell: bash
-        env:
-          TYPELISP_CI_TIMING: '1'
-          TYPELISP_CI_COMPILER_ENVELOPES: '1'
-          LANE_GATES: ${{ steps.plan.outputs.gates }}
-          GH_TOKEN: ${{ github.token }} # Authenticates stage0 release-list and compare requests.
-          TYPELISP_SELF_COMPILE_PR_NUMBER: ${{ github.event.pull_request.number }}
-          TYPELISP_SELF_COMPILE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci-verify.sh --gates "$LANE_GATES" --jobs 4 --memory-mib 14336
 
       # The lane receipt: this lane's plan, every gate's result and timing rows
       # and its compilers' hashes, sealed with its stage envelope.

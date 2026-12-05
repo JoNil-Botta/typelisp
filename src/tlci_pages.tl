@@ -16,10 +16,12 @@
   (executable bool))
 
 (defenum ResultTlciPageRegion
+  (:must-use)
   (Ok TlciPageRegion)
   (Err String))
 
 (defenum ResultTlciPageUnit
+  (:must-use)
   (Ok)
   (Err String))
 

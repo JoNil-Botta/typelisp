@@ -2197,7 +2197,7 @@ evidence	extern:stdlib.io/io-linux-error-word	data-race-ordering	fixture|tests/i
 evidence	extern:stdlib.io/io-linux-error-word	lifetime-ownership	-	-
 evidence	extern:stdlib.io/io-win-close-handle	abi-callback	-	-
 evidence	extern:stdlib.io/io-win-close-handle	lifetime-ownership	-	-
-evidence	extern:stdlib.io/io-win-close-handle	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (ok? (rooted.close-reader! (&mut reader)))	-
+evidence	extern:stdlib.io/io-win-close-handle	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (ok? (rooted.close-reader! (&mut reader)))	inline|stdlib/io.tl|io-file-handle-api|windows-0
 evidence	extern:stdlib.io/io-win-create-file	abi-callback	-	-
 evidence	extern:stdlib.io/io-win-create-file	resource-state	-	-
 evidence	extern:stdlib.io/io-win-create-file	untrusted-input	-	-
@@ -4347,7 +4347,7 @@ evidence	function:stdlib.io/error-message	lifetime-ownership	-	-
 evidence	function:stdlib.io/error-message	untrusted-input	-	-
 evidence	function:stdlib.io/file-close	data-race-ordering	-	-
 evidence	function:stdlib.io/file-close	lifetime-ownership	-	-
-evidence	function:stdlib.io/file-close	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+evidence	function:stdlib.io/file-close	resource-state	fixture|tests/integration/windows_file_errors.tl|      (expect-ok (io.file-close reader))	inline|stdlib/io.tl|io-file-handle-api|windows-0
 evidence	function:stdlib.io/file-close-status	data-race-ordering	-	-
 evidence	function:stdlib.io/file-close-status	lifetime-ownership	-	-
 evidence	function:stdlib.io/file-close-status	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	fixture|tests/safety/io_raw_handle_status_safe_reject.tl|  (io.file-close-status 1))
@@ -4411,7 +4411,7 @@ evidence	function:stdlib.io/io-windows-access	memory-validity	-	-
 evidence	function:stdlib.io/io-windows-access	resource-state	-	-
 evidence	function:stdlib.io/io-windows-access	untrusted-input	-	-
 evidence	function:stdlib.io/io-windows-close	abi-callback	-	-
-evidence	function:stdlib.io/io-windows-close	resource-state	-	-
+evidence	function:stdlib.io/io-windows-close	resource-state	fixture|tests/integration/windows_file_errors.tl|      (expect-ok (io.file-close reader))	inline|stdlib/io.tl|io-file-handle-api|windows-0
 evidence	function:stdlib.io/io-windows-error-index-for-write	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-error-index-for-write	data-race-ordering	-	-
 evidence	function:stdlib.io/io-windows-error-index-for-write	resource-state	-	-
@@ -4424,11 +4424,12 @@ evidence	function:stdlib.io/io-windows-flush	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-flush	resource-state	-	-
 evidence	function:stdlib.io/io-windows-lseek	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-lseek	memory-validity	-	-
-evidence	function:stdlib.io/io-windows-lseek	resource-state	-	-
+evidence	function:stdlib.io/io-windows-lseek	resource-state	-	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek reader -1))
 evidence	function:stdlib.io/io-windows-open	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-open	memory-validity	-	-
 evidence	function:stdlib.io/io-windows-open	resource-state	-	-
 evidence	function:stdlib.io/io-windows-open	untrusted-input	-	-
+evidence	function:stdlib.io/io-windows-open-descriptor	resource-state	fixture|tests/integration/windows_file_errors.tl|    (io.io-windows-open-descriptor (cast 0x80000004 : i32))	fixture|tests/integration/windows_file_errors.tl|    (io.io-windows-open-descriptor (cast -1 : i32))
 evidence	function:stdlib.io/io-windows-published-error-index	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-published-error-index	resource-state	fixture|tests/integration/io_error_status.tl|          (io.io-windows-published-error-index (cast 2147483647 : u32))	fixture|tests/integration/io_error_status.tl|          (io.io-windows-published-error-index (cast 4294967294 : u32))
 evidence	function:stdlib.io/io-windows-read	abi-callback	-	-
@@ -4470,13 +4471,13 @@ evidence	function:stdlib.io/platform-access	memory-validity	-	-
 evidence	function:stdlib.io/platform-access	resource-state	-	-
 evidence	function:stdlib.io/platform-access	untrusted-input	-	-
 evidence	function:stdlib.io/platform-close	lifetime-ownership	-	-
-evidence	function:stdlib.io/platform-close	resource-state	-	fixture|tests/safety/io_raw_resource_alias_safe_reject.tl|  (streams.platform-close -1))
+evidence	function:stdlib.io/platform-close	resource-state	fixture|tests/integration/windows_file_errors.tl|      (expect-ok (io.file-close reader))	fixture|tests/safety/io_raw_resource_alias_safe_reject.tl|  (streams.platform-close -1))
 evidence	function:stdlib.io/platform-exit	abi-callback	-	-
 evidence	function:stdlib.io/platform-exit	resource-state	-	-
 evidence	function:stdlib.io/platform-flush	abi-callback	-	-
 evidence	function:stdlib.io/platform-flush	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
 evidence	function:stdlib.io/platform-lseek	abi-callback	-	-
-evidence	function:stdlib.io/platform-lseek	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
+evidence	function:stdlib.io/platform-lseek	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek reader -1))
 evidence	function:stdlib.io/platform-open	abi-callback	-	-
 evidence	function:stdlib.io/platform-open	memory-validity	-	-
 evidence	function:stdlib.io/platform-open	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (= (io.read-file-status (& after)) 0) (return 24))	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (= (io.read-file-status (& before)) 2) (return 25))
@@ -8651,7 +8652,7 @@ proof	function:stdlib.io/error	safe-wrapper	blocked	The diagnostic is live durin
 proof	function:stdlib.io/error-from-label	safe-wrapper	blocked	The integer is the saved operation status. The path or fixed label is live for the copy.	Copy the path before dispatch. Preserve unknown codes in IoSystemCode. Zero selects IoUnknown and expected absence is target-specific.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/error-from-status	safe-wrapper	blocked	The integer is the saved operation status. The path or fixed label is live for the copy.	Copy the path before dispatch. Preserve unknown codes in IoSystemCode. Zero selects IoUnknown and expected absence is target-specific.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/error-message	safe-wrapper	blocked	The error and path bytes are owned for diagnostic construction.	Render the structured failure into a String. The message conveys neither a byte count nor rollback.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/file-close	safe-wrapper	blocked	A FileHandle identifies the slot to close.	Check occupancy, close the underlying file, and release the slot. Correct original-owner identity after slot reuse remains open.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/file-close	safe-wrapper	blocked	A FileHandle identifies the slot to close.	For an open slot, attempt host close once and retire the slot even on failure. Report success or the mapped host error. An invalid or vacant slot yields IoUnsupported. Original-owner identity after slot reuse remains open.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-close-status	unsafe-public-api	blocked	Raw slot number of the original owned file.	Acquire the open slot or return 38. Capture the host close status, clear its metadata and publish free even on close failure.	Establish original file identity and close authority before acquisition.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-exists-status	safe-wrapper	blocked	The encoded path must denote the intended host spelling and remain live through access.	The status concerns a point-in-time probe. The boolean facade maps expected absence and terminates on other errors.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-exists?	safe-wrapper	blocked	The encoded path must denote the intended host spelling and remain live through access.	The status concerns a point-in-time probe. The boolean facade maps expected absence and terminates on other errors.	-	JoNil-Botta/typelisp#7468
@@ -8672,13 +8673,14 @@ proof	function:stdlib.io/format-stdout-write-raw	safe-wrapper	blocked	Keep stand
 proof	function:stdlib.io/format-write-raw-FileHandle	safe-wrapper	blocked	The integer context must identify the formatter's original writable file, and the borrowed String must remain live through the call.	Pass the String's byte view to file-write-status. One slot acquisition covers mode lookup and the descriptor write, and the sink returns the write status.	Retain writer authority and original file identity across formatter use, including between separate writes.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/invalid-path-error	safe-wrapper	submitted	Supply a valid borrowed string, including a zero-length or interior view. The result belongs to the active arena.	Copy exactly the view length from offset zero of that view. No pointer into the source escapes in the owned diagnostic path.	-	-
 proof	function:stdlib.io/io-windows-access	unsafe-public-api	blocked	The native path is ready for an access query.	Query attributes regardless of the incoming mode. Save GetLastError on INVALID_FILE_ATTRIBUTES, otherwise return zero.	Use a terminated ANSI path readable for GetFileAttributesA.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/io-windows-close	unsafe-public-api	blocked	Descriptor is a standard stream or encodes an owned native handle.	Leave standard streams open. For other values call CloseHandle and return zero even when native close fails.	Own the encoded handle and exclude competing or repeated close. The return value cannot certify release.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/io-windows-close	unsafe-public-api	blocked	Descriptor is a standard stream or encodes an owned native handle.	Return zero for descriptors 0 through 2 and leave their streams open. For other values call CloseHandle once and return zero on success. On failure capture GetLastError immediately, save the mapped status and return -1.	For a file, supply the original handle bits and own the close attempt. Exclude competing users and repeated close. Read the saved status after -1 before another I/O operation can replace it.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/io-windows-error-index-for-write	safe-wrapper	blocked	Keep the allocated TLS index process-live. Check the allocation sentinel before accessing a thread value.	The table index is process-wide and the payload is thread-local. Failed allocation or set must not be interpreted as a saved diagnostic.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/io-windows-exit	safe-wrapper	blocked	All required cleanup must precede process termination.	The Windows exit code is narrowed to i32. Linux exit_group ends the process. Neither route returns a cleanup result.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/io-windows-fd-handle	safe-wrapper	blocked	Input encodes a representable native handle or one of the three standard descriptor numbers.	Map 0, 1 and 2 through GetStdHandle and sign-extend other values. This conversion does not retain a handle reference.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/io-windows-flush	unsafe-public-api	blocked	Descriptor encodes the intended writable handle.	Call FlushFileBuffers and preserve GetLastError on failure. Flushing does not close the handle.	Keep the writer live and serialize flush with writes requiring this durability boundary.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/io-windows-lseek	unsafe-public-api	blocked	The resource supports seeking with the given origin.	SetFilePointerEx writes the new position into a one-element i64 array. Only success permits using that position.	Retain the original handle with seek rights. Supply an admitted origin and representable signed offset.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/io-windows-lseek	unsafe-public-api	blocked	The resource supports seeking with the given origin.	On success, return the position written by SetFilePointerEx into a one-element i64 array. On failure, capture GetLastError immediately, save the mapped status and return -1.	Retain the original handle with seek rights. Supply an admitted origin and representable signed offset. Read the saved status after -1 before another I/O operation can replace it.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/io-windows-open	unsafe-public-api	blocked	Input is a terminated narrow path and supported open flags are representable.	Map access and disposition into CreateFileA. On success the native handle is narrowed to i32 for the descriptor layer.	Keep path bytes live and verify representability and ownership of the returned handle until close.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/io-windows-open-descriptor	safe-wrapper	submitted	Input is the i32 representation of a Windows open result.	Return -1 for the failure sentinel. Zero-extend every other i32 bit pattern to i64 so it remains nonnegative and narrows back to the same bits. The conversion carries no handle validation or ownership transfer.	-	-
 proof	function:stdlib.io/io-windows-published-error-index	safe-wrapper	blocked	The supplied DWORD is a successfully allocated TLS index.	Widen before adding one so zero remains the unpublished sentinel even across the signed 32-bit boundary.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/io-windows-read	unsafe-public-api	blocked	A synchronous handle and DWORD-sized writable output range are available.	Call ReadFile with separate progress storage. Convert broken pipe to EOF and record other failures before returning -1.	Bound the nonnegative count to the actual destination and keep the handle and exclusive buffer live.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/io-windows-write	unsafe-public-api	blocked	A synchronous writable handle and DWORD-sized readable range are available.	Call WriteFile and return the separate progress count on success, otherwise store the mapped last error.	Keep all requested bytes readable, bound the count and handle short progress in the caller.	JoNil-Botta/typelisp#7468
@@ -8695,11 +8697,11 @@ proof	function:stdlib.io/linux-syscall-status	safe-wrapper	blocked	Supply a raw 
 proof	function:stdlib.io/linux-syscall-write	unsafe-public-api	blocked	Descriptor permits writes and count fits the input span.	Linux returns accepted byte count or normalized error. A caller requesting completion must handle short progress.	Keep all requested bytes readable and stable until the call returns.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/panic	safe-wrapper	blocked	The diagnostic is live during the call.	Emit the panic text on stderr and terminate with status 134.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/platform-access	unsafe-public-api	blocked	The native path is ready for an access query.	The Linux access query and Windows attribute query observe the path at one instant.	Keep the path readable through its first NUL. The mode must be supported by the selected target.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/platform-close	unsafe-public-api	blocked	Live native descriptor owned by the caller.	Linux returns the translated close status. The Windows shim skips standard descriptors and reports success even when the host close result is discarded.	Transfer close authority once. Exclude other users and preserve the host descriptor representation.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/platform-close	unsafe-public-api	blocked	A live owned native descriptor or a Windows standard descriptor.	Linux returns the translated close status. Windows leaves descriptors 0 through 2 open and returns zero. Other Windows descriptors are narrowed to their original handle bits and closed once, returning zero on success or -1 with a mapped saved error on failure.	For a file, transfer close authority once. Exclude other users and preserve the host descriptor representation.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/platform-exit	safe-wrapper	blocked	All required cleanup must precede process termination.	The Windows exit code is narrowed to i32. Linux exit_group ends the process. Neither route returns a cleanup result.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/platform-flush	unsafe-public-api	blocked	Descriptor identifies the writable file on the selected backend.	Dispatch fsync or FlushFileBuffers, returning backend status without releasing the descriptor.	Maintain exclusive descriptor lifetime through the native flush.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/platform-lseek	unsafe-public-api	blocked	Descriptor and seek arguments can be represented on this backend.	Set native cursor position and report the resulting offset or failure. Windows narrows fd and whence.	Retain the same seekable descriptor and exclude conflicting reads and seeks during repositioning.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.io/platform-open	unsafe-public-api	blocked	Flags, mode and path use the selected backend ABI.	Return a descriptor or backend failure. Windows narrows flags and the returned handle representation requires a separate target check.	Keep a terminated path readable for the call and take responsibility for closing a successful descriptor.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/platform-lseek	unsafe-public-api	blocked	Descriptor and seek arguments can be represented on this backend.	Set the native cursor position and return the resulting offset or -1 on failure. Windows narrows fd and whence and saves the mapped GetLastError on failure.	Retain the same seekable descriptor and exclude conflicting reads and seeks during repositioning.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/platform-open	unsafe-public-api	blocked	Flags, mode and path use the selected backend ABI.	Return a descriptor or -1 on failure. Windows narrows flags and mode, preserves the -1 sentinel and zero-extends successful 32-bit handle bits for the i64 descriptor.	Keep a terminated path readable for the call. Adopt and close a successful descriptor through the same backend, preserving the handle bits.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/platform-read	unsafe-public-api	blocked	A readable descriptor and a writable buffer for the full native request.	Return host progress or error without taking ownership of the buffer or descriptor.	Keep descriptor and exclusive destination live. Establish a nonnegative representable count bounded by the writable extent.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/platform-write	unsafe-public-api	blocked	A writable descriptor and an initialized readable buffer.	Return the host byte count or error. A positive result can be shorter than the request.	Keep the descriptor and immutable input live for a nonnegative count representable by the host ABI and bounded by the readable extent.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/print-error	safe-wrapper	blocked	Text remains readable until the stderr write finishes.	Return on success or exit 134 on write failure.	-	JoNil-Botta/typelisp#7468

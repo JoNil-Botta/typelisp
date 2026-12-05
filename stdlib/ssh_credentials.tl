@@ -5,10 +5,10 @@
 (import stdlib.atomic)
 (import stdlib.byte_buf as buf)
 (import stdlib.comptime)
+(import stdlib.crypto_operation_poll as operation)
 (import stdlib.io)
 (import stdlib.ssh_key_blob as key)
 (import stdlib.ssh_wire_core as wire)
-(import stdlib.time)
 (import stdlib.vector)
 
 ;: The strong signing subset of the wire codec's open algorithm names.
@@ -159,18 +159,31 @@
   [work : i64]) : (CallControl cancel-life)
   (CallControl source deadline-ms work))
 
+;: Borrow the caller's cancellation source and deadline for synchronous crypto.
+(define (operation-control [control : (& (CallControl r))]) : (operation.Poll r)
+  (operation.until (& control.cancel.flag) control.deadline-ms))
+
+;: Translate a public operation stop into the credential vocabulary.
+(define (stop-failure [why : operation.StopReason]) : Failure
+  (match why
+    [(Canceled) Canceled]
+    [(Deadline) Deadline]
+    [(ClockUnavailable) Unavailable]))
+
+;: Check cancellation and deadline without spending work.
+(define (poll [control : (& (CallControl cancel-life))]) : Status
+  (match (operation.check-deadline (& control.cancel.flag) control.deadline-ms)
+    [(Continue) Done]
+    [(Stop why) (Failed (stop-failure why))]))
+
 ;: Cooperative checkpoint. Charge before bounded work, including any scans.
 ;: A noninterruptible backend operation must reserve its work before starting.
 (define (checkpoint!
   [control : (&mut ctl (CallControl cancel-life))]
   [work : i64]) : Status
-  (when
-    (not (= (atomic.atomic-i64-load (& control.cancel.flag) 0) 0))
-    (return (Failed Canceled)))
-  (match (time.monotonic-ms)
-    [(OkTimeMs now)
-      (when (>= now control.deadline-ms) (return (Failed Deadline)))]
-    [_ (return (Failed Unavailable))])
+  (match (poll (& (deref control)))
+    [(Failed why) (return (Failed why))]
+    [(Done) unit])
   (when
     (or (< work 0) (< control.work-left work))
     (return (Failed ResourceLimit)))

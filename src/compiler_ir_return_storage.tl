@@ -613,7 +613,7 @@
             (if (or
               (and (>= expected-c 0) (not (= decl.c-abi? (> expected-c 0))))
               (not
-                (match (ir.compiler-ir-global-shared-view decl.signature)
+                (match (& decl.signature)
                   [(ast.AstType.CFunc _ mode)
                     (and
                       (= expected-c 2)
@@ -728,7 +728,7 @@
               (ast.ast-type-segment-bases-get bases signature-id)]
             [found : ReturnStorageProof (ReturnStorageProof.Unavailable)]
             [i : i64 0]
-            (match (ir.compiler-ir-global-shared-view signature)
+            (match (& signature)
               [(ast.AstType.Func _ result-id)
                 (let
                   [source-result : ast.AstType
@@ -755,7 +755,7 @@
                             (match decl.storage
                               [(ir.CompilerIrReturnStorage.None) unit]
                               [(ir.CompilerIrReturnStorage.Some abi)
-                                (match (ir.compiler-ir-global-shared-view found)
+                                (match (& found)
                                   [(ReturnStorageProof.Known previous)
                                     (unless
                                       (ir.compiler-ir-return-storage-abi-equal?

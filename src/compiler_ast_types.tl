@@ -9874,12 +9874,6 @@
 (define (ast-expr-return [inner : i64]) : i64
   (ast-node-push (Return inner)))
 
-(define (ast-expr-ptr-read [ptr : i64]) : i64
-  (ast-node-push (PtrRead ptr)))
-
-(define (ast-expr-ptr-offset [ptr : i64] [offset : i64]) : i64
-  (ast-node-push (PtrOffset ptr offset)))
-
 (define (ast-expr-ptr-to-int [ptr : i64]) : i64
   (ast-node-push (PtrToInt ptr)))
 
@@ -12681,7 +12675,7 @@
     [current : AstExpr (owned_view.compiler-owned-reference-shared-view expr)]
     (while true
       ;; Only Copy wrapper IDs survive reassignment of this shallow snapshot.
-      (match (ast-place-shared-view current)
+      (match (& current)
         [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
           (set!
             current

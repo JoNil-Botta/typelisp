@@ -1,0 +1,5 @@
+path	required	advisory	reason
+stdlib/ssh_kex_exchange.tl	stage2-native-integration-corpus-opt-levels,stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Authenticated curve25519-sha256 client exchange, exchange hash and session key derivation.
+stdlib/tests/ssh_kex_exchange_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Recorded ssh-ed25519 and rsa-sha2-256 exchange vectors, mutations and composed rejections.
+stdlib/tests/ssh_kex_exchange_inline.tl	stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Byte-exact composed exchange through the fixed X25519 test factory.
+tests/integration/manifest.d/c149-ssh-kex-exchange.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the SSH key-exchange fixture for both native hosts at O0-O2.

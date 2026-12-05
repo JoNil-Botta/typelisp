@@ -268,7 +268,11 @@
 ;; element's is -1 - ordinal). Classes without a shape have no fields.
 (defstruct OwnershipNormalizeProduct
   (fields (__tl_dyn-array i64))
-  (names (__tl_dyn-array i64)))
+  (names (__tl_dyn-array i64))
+  ;; A struct whose cleanup obligation is discharged only whole, by its
+  ;; declared cleanup or a whole move (SPEC 4.7.1): a `(:cleanup f)` hook that
+  ;; does not only forward must still run, so its parts cannot discharge it.
+  (whole? bool))
 
 ;; The declared variance of struct and enum lifetime parameters, from typing
 ;; (`tc-nominal-lifetime-variance-at`): nominal `names[i]`'s parameter `k` is
@@ -1277,6 +1281,19 @@
     (>= type 0)
     (< type (array-length state.type-cleanups))
     (array-ref state.type-cleanups type)))
+
+(define (normalize-whole-cleanup-type?
+  [state : (& state NormalizeState)]
+  [type : i64]) : bool
+  (let
+    [key : i64
+      (if (and (>= type 0) (< type (array-length state.type-keys)))
+        (array-ref state.type-keys type)
+        -1)]
+    (and
+      (>= key 0)
+      (< key (array-length state.products))
+      (array-ref state.products key).whole?)))
 
 (define (normalize-copy-type? [state : (& state NormalizeState)] [type : i64]) : bool
   (array-ref state.body.types type).copy?)
@@ -3418,7 +3435,8 @@
       (set! cursor (+ cursor 1)))
     (NormalizeUnit.Ok unit)))
 
-;; Moving part `place` of owned box contents out consumes box `box`. The move
+;; Moving part `place` of owned box contents kept whole (reached as the whole
+;; box, #9292) out consumes box `box`. The move
 ;; takes the references the part holds, as `normalize-transfer!` does, so it
 ;; writes the referents behind them first (#10433); a sibling part left in the
 ;; box is dropped with it, not moved, so a reborrow through a reference it
@@ -4451,7 +4469,9 @@
 
 ;; At an exit of kind `exit` leaving box, array or tuple owner `owner`, the
 ;; parts of `place` (within it) that carry a cleanup obligation must have
-;; moved out; a part without one, such as a Copy tuple slot, may stay.
+;; moved out; a part without one, such as a Copy tuple slot, may stay. A
+;; struct discharged only whole must have moved out whole: a part moved out
+;; of it leaves it only partly discharged, as for a `let` owner of it.
 (define (normalize-exit-owning-parts!
   [state : (&mut state NormalizeState)]
   [block : i64]
@@ -4459,7 +4479,12 @@
   [place : i64]
   [exit : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
-  (if (normalize-expanded? (& state) place)
+  (if (and
+    (normalize-expanded? (& state) place)
+    (not
+      (normalize-whole-cleanup-type?
+        (& state)
+        (array-ref state.body.places place).type.index)))
     (let
       [count : i64
         (match (&
@@ -7173,8 +7198,8 @@
                 (normalize-arena-box-referent! state (& route) type use-source))]
             ;; Owned box contents are the box's one field when the body
             ;; dereferences it (`normalize-box-contents!`), else a part
-            ;; reached as the whole box. Moving a part of them out consumes
-            ;; the outermost box entered (`walk-box`).
+            ;; reached as the whole box. Moving a part reached so out
+            ;; consumes the outermost box entered (`walk-box`).
             [box-step?
               (let
                 [contents : i64
@@ -7551,11 +7576,16 @@
     [box : i64 state.formed-box]
     [fixed : bool state.formed-fixed]
     (unless (= formed.type node.type) (return (normalize-value-type-error)))
-    ;; Moving owned box contents out consumes the box.
+    ;; A part of owned box contents with a place of its own moves out as a
+    ;; tuple's part does, leaving the box partly moved: its siblings stay
+    ;; usable and only a use of the whole box is rejected (#9292). Contents
+    ;; kept whole (a payload, or a recursive type's) are reached as the whole
+    ;; box, so moving out of them consumes it.
     (when
       (and
         (>= box 0)
         (< loan 0)
+        indexed
         (not (normalize-copy-type? (& state) node.type)))
       ;; An owner-consuming part (one carrying a cleanup obligation) moves
       ;; out of the contents only by destructuring the whole box (a
@@ -10624,9 +10654,10 @@
                   "ownership normalization: pattern without a position")))
             (try
               (normalize-walk-child! state store lease (& node) 0 block depth)))]
-        ;; Owned box contents are reached through the whole box (a
-        ;; boxed route): a binding there reads the box for a Copy
-        ;; value and consumes it for a move-only one.
+        ;; Owned box contents kept whole are reached through the whole box
+        ;; (a boxed route): a binding there reads the box for a Copy value
+        ;; and consumes it for a move-only one. A part with a place of its
+        ;; own is bound as a tuple's part is (#9292).
         (when
           (or
             (>= state.formed-loan 0)
@@ -10634,7 +10665,7 @@
           (return
             (normalize-int-unsupported
               "ownership normalization: match on a place behind a reference or at an array element")))
-        (set! box state.formed-box)
+        (when state.formed-indexed (set! box state.formed-box))
         (set! position formed.place)))
     (match (& node.operation)
       [(NormalizeOperation.Pattern kind)

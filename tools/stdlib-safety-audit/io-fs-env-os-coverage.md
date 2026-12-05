@@ -86,3 +86,13 @@ UTF-16 System32 path passed to `LoadLibraryExW`. The loader row now covers
 under #7468 pending evidence for the updated ABI and the path-verification and
 release branches. The other new path-verification helpers remain unreviewed.
 The existing evidence selectors are retained.
+
+At registry revision `223609e05`, the register retires the free-slot search
+and cursor release helpers and adds four unreviewed owners for slot
+acquisition, state publication, table readiness and reading a claimed slot.
+The counts above describe the earlier checkpoint. The retained-reader fixture
+now reaches the locked read through the public API. The raw read wrappers
+and occupancy predicates need their own runtime witnesses. Independent
+clients exercise concurrent first opens, writes, reads, closes and missing
+opens in `io_registry_parallel.tl`. Those observations leave original file
+identity across slot reuse and cached-buffer lifetime open under #7468.

@@ -1,16 +1,21 @@
 ;# A scripted DNS peer on 127.0.0.1. Both protocols use the same ephemeral port.
 (import stdlib.atomic)
 (import stdlib.byte_buf)
+(cfg windows (import stdlib.io))
 (import stdlib.iterator)
 (import stdlib.net)
 (import stdlib.net.dns.wire)
 (import stdlib.net.ip)
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_config as config)
-(import stdlib.net.resolver_linux as native)
-(import stdlib.net.resolver_config_linux as sources)
+(cfg (not windows) (import stdlib.net.resolver_linux as native))
+(cfg windows (import stdlib.net.resolver_windows as native))
+(cfg (not windows) (import stdlib.net.resolver_windows as windows_factory))
+(cfg (not windows) (import stdlib.net.resolver_config_linux as sources))
+(cfg windows (import stdlib.net.resolver_config_windows as sources))
 (import stdlib.net.resolver_policy as policy)
-(import stdlib.net_linux as linux)
+(cfg (not windows) (import stdlib.net_linux as sockets))
+(cfg windows (import stdlib.net_windows as sockets))
 (import stdlib.string)
 (import stdlib.thread)
 (import stdlib.time)
@@ -213,7 +218,7 @@
   (let
     [other (byte_buf.from-bytes (byte_buf.as-bytes answer))]
     (set! (array-ref other.slots (- other.len 1)) 99)
-    (match (net.udp-bind (linux.adapter) (loopback 0) limits)
+    (match (net.udp-bind (sockets.adapter) (loopback 0) limits)
       [(UdpError _) (return false)]
       [(UdpOk sock)
         (with
@@ -411,7 +416,7 @@
 (define (bind-and-serve [deadline : i64]) : i64
   (let
     [limits (net.NetLimits (net.Deadline deadline) stop-server? 2048)]
-    [api (linux.adapter)]
+    [api (sockets.adapter)]
     [bind (loopback 0)]
     (for [_i (iterator.range 0 8)]
       (match (net.tcp-listener-bind api bind limits)
@@ -539,19 +544,41 @@
       (cache-miss? s "cache0.test." deadline)
       (single? (run s "cache1.test." (OnlyV4) deadline 0) v4))))
 
-(define (config-source [source : config.ConfigSource]) : sources.ConfigBytesResult
-  (match source
-    [(ConfigHosts)
-      (sources.ConfigBytesOk
-        (byte_buf.from-bytes
-          (byte_buf.str-as-bytes "192.0.2.9 replaced.test\n")))]
-    [(ConfigResolv) (sources.ConfigBytesOk (byte_buf.new))]
-    [_ (sources.ConfigBytesErr (sources.unavailable source 5))]))
+(cfg
+  (not windows)
+  (define (config-source [source : config.ConfigSource]) : sources.ConfigBytesResult
+    (match source
+      [(ConfigHosts)
+        (sources.ConfigBytesOk
+          (byte_buf.from-bytes
+            (byte_buf.str-as-bytes "192.0.2.9 replaced.test\n")))]
+      [(ConfigResolv) (sources.ConfigBytesOk (byte_buf.new))]
+      [_ (sources.ConfigBytesErr (sources.unavailable source 5))])))
 
-(define (unavailable-source [source : config.ConfigSource]) : sources.ConfigBytesResult
-  (if (= source (ConfigResolv))
-    (sources.ConfigBytesErr (sources.unavailable source 13))
-    (config-source source)))
+(cfg
+  (not windows)
+  (define (unavailable-source [source : config.ConfigSource]) : sources.ConfigBytesResult
+    (if (= source (ConfigResolv))
+      (sources.ConfigBytesErr (sources.unavailable source 13))
+      (config-source source))))
+
+(define (replacement [fail? : bool]) : config.ResolverConfigResult
+  (cfg
+    windows
+    (sources.load-with
+      (lambda () : config.HostsSnapshotResult
+        (config.parse-hosts (byte_buf.str-as-bytes "192.0.2.9 replaced.test\n")))
+      (lambda ([hosts : config.HostsSnapshot]) : config.ResolverConfigResult
+        (if fail?
+          (sources.load-adapters
+            hosts
+            (lambda ([_words : (&mut (__tl_dyn-array u64))]
+              [_size : (&mut u32)]) : u32
+              232))
+          (config.ResolverConfigOk (config.from-hosts hosts)))))
+    (if fail?
+      (sources.load-with-source unavailable-source)
+      (sources.load-with-source config-source))))
 
 (define (client [port : i64] [deadline : i64]) : i64
   (let
@@ -622,13 +649,15 @@
     (unless
       (single? (run (&mut s) "cache1.test." (OnlyV4) deadline 0) v4)
       (return 36))
-    ; The replacement hosts source succeeds but the resolv source fails.
-    (match (native.reload!
-      (&mut s)
-      (sources.load-with-source unavailable-source))
+    ; The hosts read succeeds, then the platform nameserver source fails.
+    (match (native.reload! (&mut s) (replacement true))
       [(ReloadFailed (ConfigUnavailable error))
         (unless
-          (and (= error.source (ConfigResolv)) (= error.host-code 13))
+          (and
+            (=
+              error.source
+              (cfg windows (config.ConfigAdapters) (config.ConfigResolv)))
+            (= error.host-code (cfg windows 232 13)))
           (return 37))]
       [_ (return 38)])
     (unless
@@ -638,7 +667,7 @@
       [(Reloaded) unit]
       [_ (return 22)])
     (unless (cache-miss? (&mut s) "cache1.test." deadline) (return 23))
-    (match (native.reload! (&mut s) (sources.load-with-source config-source))
+    (match (native.reload! (&mut s) (replacement false))
       [(Reloaded) unit]
       [_ (return 22)])
     (unless
@@ -654,7 +683,7 @@
   (for [_i (iterator.range 0 5000)]
     (let
       [port (atomic.atomic-i64-load (& control) 0)]
-      [now (linux.now-ms 0)]
+      [now (sockets.now-ms 0)]
       (when (!= port 0) (return port))
       (when (or (< now 0) (>= now deadline)) (return -1))
       (match (time.sleep-ms 1)
@@ -662,11 +691,50 @@
         [(time.ErrTimeUnit _) (return -1)])))
   -1)
 
+; The PE audit exercises the normal loopback path. Keep both system factory
+; entry points visible to the linker behind an explicit runtime mode.
+(cfg
+  windows
+  (define (system-factories) : i64
+    (match (native.open-system)
+      [(OpenFailed _) 1]
+      [(Opened state)
+        (match (native.reload-system! (&mut state))
+          [(Reloaded) 42]
+          [(ReloadFailed _) 2])])))
+
+(cfg
+  (not windows)
+  (define (unsupported-factory? [deadline : i64]) : bool
+    (match (windows_factory.open (snapshot 53))
+      [(Opened state)
+        (match (windows_factory.resolve!
+          (&mut state)
+          "network.test."
+          (resolver.Request (OnlyV4) deadline 3)
+          net.never-canceled)
+          [(ResolveFailed (TransportUnavailable (SocketError error)))
+            (and
+              (= error.kind (UnsupportedTarget))
+              (= error.domain (NoHostCode)))]
+          [_ false])]
+      [_ false])))
+
 (define (main) : i64
+  (cfg
+    windows
+    (when
+      (and
+        (= (io.arg-count) 2)
+        (let
+          [mode (io.arg 1)]
+          (string.eq (& mode) "--system")))
+      (return (system-factories))))
   (let
-    [now (linux.now-ms 0)]
+    [now (sockets.now-ms 0)]
     [deadline (+ now 30000)]
     (when (< now 0) (return 30))
+    (cfg (not windows) (unless (unsupported-factory? deadline) (return 33)))
     (match (unsafe
       (thread.spawn worker deadline))
       [(ThreadSpawnErr _) 31]

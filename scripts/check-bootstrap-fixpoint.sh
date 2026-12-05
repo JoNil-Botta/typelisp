@@ -26,6 +26,12 @@ set -eu
 # to persist the stage1 / converged compiler paths for callers that reuse the
 # freshly bootstrapped compilers.
 #
+# TYPELISP_BOOTSTRAP_SYSROOT_TARGET=<linux-x86_64|windows-x86_64> also builds
+# the opt2 prebuilt stdlib sysroot (scripts/build-stdlib-sysroot.sh) of the
+# converged compiler into the workdir, with TYPELISP_BOOTSTRAP_SYSROOT_JOBS
+# concurrent module assemblies. Stage2 builds it beside stage2 -> stage3.s; see
+# bootstrap_start_sysroot.
+#
 # TYPELISP_BOOTSTRAP_WORKDIR isolates a second bootstrap in the same job, and
 # TYPELISP_BOOTSTRAP_SKIP_CLI_SMOKE=1 skips the redundant stage1 CLI surface
 # checks for that second run. CI uses these together for the TLCI mutation
@@ -302,7 +308,13 @@ STAGE1_CLI_IR="$WORKDIR/stage1_cli_smoke.ir"
 
 BOOTSTRAP_BG_PID=
 BOOTSTRAP_BG_CHILD_PID=
+BOOTSTRAP_SYSROOT_PID=
 bootstrap_cleanup_bg() {
+    if [ -n "$BOOTSTRAP_SYSROOT_PID" ]; then
+        kill "$BOOTSTRAP_SYSROOT_PID" 2>/dev/null || true
+        wait "$BOOTSTRAP_SYSROOT_PID" 2>/dev/null || true
+        BOOTSTRAP_SYSROOT_PID=
+    fi
     if [ -n "$BOOTSTRAP_BG_CHILD_PID" ]; then
         kill "$BOOTSTRAP_BG_CHILD_PID" 2>/dev/null || true
     fi
@@ -321,6 +333,7 @@ bootstrap_cleanup_bg() {
 bootstrap_bg_install_traps() {
     BOOTSTRAP_BG_PID=
     BOOTSTRAP_BG_CHILD_PID=
+    BOOTSTRAP_SYSROOT_PID=
     trap 'bootstrap_cleanup_bg' EXIT
     trap 'trap "" HUP INT TERM; bootstrap_cleanup_bg; exit 1' HUP INT TERM
 }
@@ -878,7 +891,86 @@ bootstrap_stage3_compile() {
 }
 
 bootstrap_stage3_join_bg() {
-    bootstrap_join_bg "stage2 witness/smoke/image" "$_s2_aux_timing" "$_s2_aux_out" "$_s2_aux_err"
+    bootstrap_join_bg "stage2 witness/smoke/image" "$_s2_aux_timing" "$_s2_aux_out" "$_s2_aux_err" || return $?
+    bootstrap_join_sysroot
+}
+
+# The prebuilt stdlib sysroot every downstream gate finds beside the converged
+# compiler. Stage2 is that compiler byte for byte whenever stage2.s ==
+# stage3.s, so stage2 builds it while stage2 -> stage3.s compiles (the compile
+# leaves 3 of 4 CI vCPUs idle). It goes to a private directory: a sysroot
+# beside stage2 would change what every other stage2 command finds there. The
+# builder tool embeds the shared embedded-stdlib image, which only the stage1
+# image sync after stage2 -> stage3.s rewrites, so the build is joined before
+# that sync. bootstrap_publish_sysroot keeps it only when the converged
+# compiler and the image it embedded are unchanged, and otherwise builds it
+# again with the converged compiler, so the result is always the converged
+# compiler's sysroot in $WORKDIR/lib.
+BOOTSTRAP_SYSROOT_TARGET=${TYPELISP_BOOTSTRAP_SYSROOT_TARGET:-}
+BOOTSTRAP_SYSROOT_JOBS=${TYPELISP_BOOTSTRAP_SYSROOT_JOBS:-1}
+BOOTSTRAP_SYSROOT_STAGE2_DIR="$WORKDIR/stage2-sysroot"
+BOOTSTRAP_SYSROOT_STATUS=0
+BOOTSTRAP_SYSROOT_IMAGE_KEY=
+
+build_bootstrap_sysroot() {
+    ci_timing_run bootstrap-sysroot sysroot \
+        bootstrap_bg_run "$ROOT/scripts/build-stdlib-sysroot.sh" "$1" "$2" \
+        --target "$BOOTSTRAP_SYSROOT_TARGET" --opt-level 2 --jobs "$BOOTSTRAP_SYSROOT_JOBS"
+}
+
+# The embedded-stdlib image files build-stdlib-sysroot.sh compiles into its
+# builder tool.
+bootstrap_sysroot_image_key() {
+    for _bsik_name in stdlib.tlci stdlib.tlci.tlch source-hash.txt; do
+        if [ -f "$ROOT/target/embedded-stdlib-tlci/$_bsik_name" ]; then
+            sha256sum -b < "$ROOT/target/embedded-stdlib-tlci/$_bsik_name" || return $?
+        else
+            echo "missing $_bsik_name"
+        fi
+    done
+}
+
+bootstrap_start_sysroot() {
+    [ -n "$BOOTSTRAP_SYSROOT_TARGET" ] || return 0
+    BOOTSTRAP_SYSROOT_IMAGE_KEY=$(bootstrap_sysroot_image_key) || return $?
+    _sys_timing="$WORKDIR/bg-stage2-sysroot.timing"
+    _sys_out="$WORKDIR/bg-stage2-sysroot.stdout"
+    _sys_err="$WORKDIR/bg-stage2-sysroot.stderr"
+    : > "$_sys_timing"
+    mkdir -p "$BOOTSTRAP_SYSROOT_STAGE2_DIR"
+    (
+        bootstrap_bg_install_traps
+        if ci_timing_enabled; then
+            TYPELISP_CI_TIMING_FILE=$_sys_timing
+        fi
+        build_bootstrap_sysroot "$STAGE2_BIN" "$BOOTSTRAP_SYSROOT_STAGE2_DIR"
+    ) > "$_sys_out" 2> "$_sys_err" &
+    BOOTSTRAP_SYSROOT_PID=$!
+}
+
+bootstrap_join_sysroot() {
+    [ -n "$BOOTSTRAP_SYSROOT_PID" ] || return 0
+    BOOTSTRAP_BG_PID=$BOOTSTRAP_SYSROOT_PID
+    BOOTSTRAP_SYSROOT_PID=
+    BOOTSTRAP_SYSROOT_STATUS=0
+    bootstrap_join_bg "stage2 sysroot" "$_sys_timing" "$_sys_out" "$_sys_err" ||
+        BOOTSTRAP_SYSROOT_STATUS=$?
+}
+
+bootstrap_publish_sysroot() {
+    [ -n "$BOOTSTRAP_SYSROOT_TARGET" ] || return 0
+    _bps_image_key=$(bootstrap_sysroot_image_key) || return $?
+    if cmp -s "$STAGE2_BIN" "$BOOTSTRAP_COMPILER_BIN" &&
+        [ "$_bps_image_key" = "$BOOTSTRAP_SYSROOT_IMAGE_KEY" ]; then
+        [ "$BOOTSTRAP_SYSROOT_STATUS" -eq 0 ] || return "$BOOTSTRAP_SYSROOT_STATUS"
+        mv "$BOOTSTRAP_SYSROOT_STAGE2_DIR/lib" "$WORKDIR/lib" || return $?
+        rmdir "$BOOTSTRAP_SYSROOT_STAGE2_DIR" || return $?
+        echo "[bootstrap] kept the stdlib sysroot stage2 built: $BOOTSTRAP_COMPILER_STAGE is byte-identical to stage2"
+        return 0
+    fi
+    echo "[bootstrap] $BOOTSTRAP_COMPILER_STAGE or its embedded stdlib image differs from stage2's; rebuilding the stdlib sysroot"
+    rm -rf "$BOOTSTRAP_SYSROOT_STAGE2_DIR" || return $?
+    build_bootstrap_sysroot "$BOOTSTRAP_COMPILER_BIN" "$WORKDIR"
 }
 
 bootstrap_stage3_sync_image() {
@@ -986,6 +1078,7 @@ bootstrap_compiler_phase() {
         bootstrap_step stage2 image build_bootstrap_stage2_image "$_s2_img_dir" "$_s2_img_out"
     ) > "$_s2_aux_out" 2> "$_s2_aux_err" &
     BOOTSTRAP_BG_PID=$!
+    bootstrap_start_sysroot
 
     echo "[bootstrap] stage2 -> stage3.s"
     # stage2+ compile with the embedded stdlib (no stdlib root): the byte-equal
@@ -1008,6 +1101,8 @@ bootstrap_compiler_phase() {
             bootstrap_tlci_mutation_snapshot \
             "$BOOTSTRAP_COMPILER_STAGE" "$BOOTSTRAP_COMPILER_BIN"
     fi
+
+    bootstrap_publish_sysroot
 
     write_stage1_path
     publish_bootstrap_stage2_image

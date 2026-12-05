@@ -640,8 +640,9 @@ st_resolve() {
     st_eq "queued reference" "$(_st_scenario)" queued
     st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 in_progress "" > "$ST_API/$(st_api_file "$_jobs")"
     st_eq "running reference" "$(_st_scenario)" in_progress
-    st_eq "queued grace is capped by the overall wait" "$(sc_reference_poll_delay queued 0 2 120 60)" 2
-    st_fails "a zero queued grace disables queued polling" sc_reference_poll_delay queued 0 1800 0 60
+    st_fails "a queued reference is not polled" sc_reference_poll_delay queued 0 1800 60
+    st_eq "a running reference is polled" "$(sc_reference_poll_delay in_progress 0 1800 60)" 60
+    st_eq "a running reference's poll is capped by the overall wait" "$(sc_reference_poll_delay in_progress 0 2 60)" 2
     st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 completed failure > "$ST_API/$(st_api_file "$_jobs")"
     printf '{"artifacts": []}\n' > "$ST_API/$(st_api_file "$_arts")"
     st_eq "failed producing job" "$(_st_scenario)" rejected
@@ -1312,7 +1313,7 @@ st_e2e_check_repo() {
 # BASE_SOURCE: reference (B's verified reference), fallback (no reference;
 # the in-place measurement is replaced by a fixture record), or badstamp
 # (a fallback record stamped with another commit). In in_progress mode the
-# reference is still running. Queued and starts modes exercise polling.
+# reference is still running. Queued and running modes exercise polling.
 # MODE can exercise the cached or resume path.
 st_e2e_check() {
     _sec_dir=$ST_E2E/check-$1
@@ -1337,7 +1338,7 @@ st_e2e_check() {
             ir_count="$2" run.id=700 run.event=pull_request
         st_record "$_sec_dir/base.tsv" commit="$_sec_b" tree="$(st_tree "$_sec_b")" ir_count=116113939859 run.id=850
         case "$3" in
-            reference | in_progress | queued | starts) st_reference_api "$_sec_b" 850 "$_sec_dir/base.tsv" ;;
+            reference | in_progress | queued | running) st_reference_api "$_sec_b" 850 "$_sec_dir/base.tsv" ;;
         esac
         case "$3" in
             fallback | queued)
@@ -1352,10 +1353,10 @@ st_e2e_check() {
         printf '{"total_count": 0, "workflow_runs": []}\n' > "$_sec_dir/no-runs.json"
         case "$3" in
             reference) ;;
-            in_progress | queued | starts)
+            in_progress | queued | running)
                 _sec_job_endpoint="repos/$ST_REPO/actions/runs/850/jobs?filter=all&per_page=100"
                 _sec_status=$3
-                [ "$3" != starts ] || _sec_status=queued
+                [ "$3" != running ] || _sec_status=in_progress
                 st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 "$_sec_status" "" | st_api_put "$_sec_job_endpoint"
                 ;;
             *)
@@ -1367,18 +1368,16 @@ st_e2e_check() {
             cp "$_sec_dir/fallback.tsv" "$3"
         }
         case "$3" in
-            queued | starts)
+            queued | running)
                 SC_WAIT_SECONDS=60
-                SC_QUEUED_WAIT_SECONDS=2
                 SC_POLL_SECONDS=3
                 _sec_scenario=$3
                 _sec_sleeps=0
+                : > "$_sec_dir/sleeps"
                 sleep() {
                     _sec_sleeps=$((_sec_sleeps + 1))
                     case "$_sec_scenario/$_sec_sleeps/$1" in
-                        queued/1/2) ;;
-                        starts/1/2) st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 in_progress "" | st_api_put "$_sec_job_endpoint" ;;
-                        starts/2/3) st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 completed success | st_api_put "$_sec_job_endpoint" ;;
+                        running/1/3) st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 completed success | st_api_put "$_sec_job_endpoint" ;;
                         *) sc_fail "unexpected reference sleep $_sec_scenario/$_sec_sleeps/$1" ;;
                     esac
                     printf '%s\n' "$1" >> "$_sec_dir/sleeps"
@@ -2400,12 +2399,12 @@ st_e2e() {
     ST_E2E=$1
     st_eq "e2e check against a verified reference" "$(st_e2e_check ref 116113940859 reference)" "0 ok 1000"
     st_eq "e2e check through the in-place fallback" "$(st_e2e_check fb 116113940859 fallback)" "0 ok 1000"
-    st_eq "queued reference falls back in place after the grace period" \
+    st_eq "queued reference falls back in place at once" \
         "$(st_e2e_check queued 116113940859 queued)" "0 ok 1000"
-    st_eq "queued check sleeps only for the remaining grace" "$(cat "$ST_E2E/check-queued/sleeps")" 2
-    st_eq "reference that starts during the grace period can finish after it" \
-        "$(st_e2e_check starts 116113940859 starts)" "0 ok 1000"
-    st_eq "running reference polls beyond the grace period" "$(cat "$ST_E2E/check-starts/sleeps")" "$(printf '2\n3')"
+    st_eq "queued check never sleeps" "$(cat "$ST_E2E/check-queued/sleeps")" ""
+    st_eq "running reference is polled until it publishes" \
+        "$(st_e2e_check running 116113940859 running)" "0 ok 1000"
+    st_eq "running reference polls each interval" "$(cat "$ST_E2E/check-running/sleeps")" 3
     st_eq "e2e check fails a regression" "$(st_e2e_check reg 116694509559 reference)" "1 REGRESSION 580569700"
     st_eq "e2e check honours the PR's new declaration" \
         "$(st_e2e_check decl 116694509559 reference "$(printf 'self_compile/compile_cli_opt1\t+5000\tacknowledged\n')")" \

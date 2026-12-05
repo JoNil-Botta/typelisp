@@ -174,8 +174,12 @@
       (wire.limits-valid? (& limits))
       (hello.valid-offer? (& offer))
       (hello.fits? (& offer) 0 (& limits) budget.max-frame-body)
+      (>= limits.max-plaintext-fragment 5)
       (>= limits.max-ciphertext-fragment 22))
     (return (InvalidConfiguration)))
+  (when
+    (< budget.max-frame-body limits.max-handshake-body)
+    (set! limits.max-handshake-body budget.max-frame-body))
   (let
     [history
       (match (transcript.new budget)
@@ -545,6 +549,9 @@
         (match (wire.decode-certificate (held-body c) (& c.records.limits))
           [(wire.TlsCertificateErr error) (return error.alert)]
           [(wire.TlsCertificateOk chain)
+            (when
+              (= (array-length chain.entries) 0)
+              (return wire.alert-decode-error))
             (let
               [authenticate c.auth.verify]
               (match (authenticate
@@ -553,11 +560,7 @@
                 (& c.auth.references)
                 policy
                 c.auth.now-ms)
-                [(verify.Rejected code)
-                  (return
-                    (if (> code 0)
-                      code
-                      wire.alert-bad-certificate))]
+                [(verify.Rejected code) (return (verify.rejection-alert code))]
                 [(verify.Verified leaf) (set! c.identity (Leaf leaf))]))])
         (set! c.phase (CertificateVerify))]
       [(and

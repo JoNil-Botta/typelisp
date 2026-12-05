@@ -224,6 +224,9 @@
         [cookie
           (wire.find-extension (& hello.extensions) wire.extension-cookie)]
         (when
+          (and retry retried)
+          (return (NegotiationError wire.alert-unexpected-message)))
+        (when
           (< version 0)
           (return (NegotiationError wire.alert-protocol-version)))
         (match (wire.decode-selected-version
@@ -241,7 +244,7 @@
           (return (NegotiationError wire.alert-illegal-parameter)))
         (if retry
           (cond
-            [(or retried (>= share 0) (< cookie 0))
+            [(or (>= share 0) (< cookie 0))
               (NegotiationError wire.alert-illegal-parameter)]
             [(!= (array-length hello.extensions) 2)
               (NegotiationError wire.alert-unsupported-extension)]

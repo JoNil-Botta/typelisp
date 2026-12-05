@@ -33,3 +33,10 @@ client key adapter consumes the retried transcript, authenticates the
 encrypted server flight, verifies Finished and reproduces the exact encrypted
 client Finished. The crossed-update rows check a one-byte partial write,
 simultaneous update requests, both responses and the second traffic epoch.
+
+The limits trace reuses the captured handshake and traffic secrets. Its
+834-byte Certificate body has a four-byte handshake header split across two
+authenticated records. Separate rows carry the remaining body, an empty
+server certificate list, and expected fatal alert ciphertexts. The five-byte
+fragment rows replay the captured handshake at the minimum client record
+limits and give the expected first application-epoch KeyUpdate.

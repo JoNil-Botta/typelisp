@@ -33,6 +33,38 @@
   (Verified VerifiedLeaf)
   (Rejected i64))
 
+;: Only assigned fatal descriptions may be emitted for a verifier rejection.
+(define (rejection-alert [code : i64]) : i64
+  (if (or
+    (= code wire.alert-unexpected-message)
+    (= code wire.alert-bad-record-mac)
+    (= code wire.alert-record-overflow)
+    (= code wire.alert-handshake-failure)
+    (= code wire.alert-bad-certificate)
+    (= code wire.alert-unsupported-certificate)
+    (= code wire.alert-certificate-revoked)
+    (= code wire.alert-certificate-expired)
+    (= code wire.alert-certificate-unknown)
+    (= code wire.alert-illegal-parameter)
+    (= code wire.alert-unknown-ca)
+    (= code wire.alert-access-denied)
+    (= code wire.alert-decode-error)
+    (= code wire.alert-decrypt-error)
+    (= code wire.alert-protocol-version)
+    (= code wire.alert-insufficient-security)
+    (= code wire.alert-internal-error)
+    (= code wire.alert-inappropriate-fallback)
+    (= code wire.alert-missing-extension)
+    (= code wire.alert-unsupported-extension)
+    (= code wire.alert-unrecognized-name)
+    (= code wire.alert-bad-certificate-status-response)
+    (= code wire.alert-unknown-psk-identity)
+    (= code wire.alert-certificate-required)
+    (= code wire.alert-general-error)
+    (= code wire.alert-no-application-protocol))
+    code
+    wire.alert-bad-certificate))
+
 ;: Return the index in the caller's independent service reference list.
 (define (matched-reference [leaf : (& VerifiedLeaf)]) : i64
   leaf.reference-index)

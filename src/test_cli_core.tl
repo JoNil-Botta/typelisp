@@ -5279,6 +5279,10 @@
     (tltest-shuffle-string-vec! (&mut selected) invocation)
     selected))
 
+(define (tltest-write-integration-header [source : (& String)]) : unit
+  (cli_option.cli-tool-write-report
+    (string.concat3-borrowed "TypeLisp integration test file: " source "\n")))
+
 (define (tltest-package-run-integration
   [source : String]
   [decls : ast.AstDeclList]
@@ -5290,13 +5294,10 @@
   (:cold) : ResultTestPackageTotals
   (unless
     invocation.staging.active
-    (cli_option.cli-tool-write-report
-      (string.concat3-borrowed
-        "TypeLisp integration test file: "
-        (& source)
-        "\n")))
+    (tltest-write-integration-header (& source)))
   (unless
     (tltest-decls-have-main? (& decls))
+    (when invocation.staging.active (tltest-write-integration-header (& source)))
     (io.print-error
       (cdiag.compiler-diagnostic-tool-message
         (TestHarness)
@@ -5327,7 +5328,11 @@
               invocation)]
           (if (= status 0)
             (Ok 1 1)
-            (Err status)))]
+            (begin
+              (when
+                invocation.staging.active
+                (tltest-write-integration-header (& source)))
+              (Err status))))]
       [(Check)
         (let
           [cfgs : sym_i64_env.SymI64Env (tltest-cfgs target invocation)]

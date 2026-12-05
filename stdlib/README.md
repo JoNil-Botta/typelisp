@@ -900,6 +900,11 @@ randomness provider, wire limits and transcript limits. Supply
 AES-128-GCM/SHA-256 and a P-256 key share, with optional DNS SNI and one ALPN
 protocol. An empty string omits SNI and an empty byte buffer omits ALPN.
 
+KeyUpdate needs one record with five plaintext bytes. Startup requires fragment
+limits of at least 5 plaintext bytes and 22 ciphertext bytes (inner type and
+AES-GCM tag included). The smaller wire and transcript handshake-body limits
+apply as soon as the four-byte message header is complete.
+
 Build `Authentication` from explicit trust anchors, independent DNS/IP
 service references, certificate/path/identity limits, a Unix validation time
 in milliseconds, and `tls_client_verify.verify`. This verifier checks the path

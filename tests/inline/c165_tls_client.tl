@@ -61,7 +61,11 @@
 (define (key) : ecdh.KeyGenResult
   (ecdh.generate-from (ecdh.Injected 1 one!)))
 
-(define (authentication [host : (& str)] [now : i64] [ca : (& str)]) : tls.Authentication
+(define (make-authentication
+  [host : (& str)]
+  [now : i64]
+  [ca : (& str)]
+  [inject : bool]) : tls.Authentication
   (let
     [refs (x509.service-references-new)]
     [limits (x509.service-identity-default-limits)]
@@ -84,7 +88,12 @@
       refs
       (verify.Policy (x509.default-limits) (path.default-limits) limits)
       now
-      verify.verify)))
+      (if inject
+        injected-rejection
+        verify.verify))))
+
+(define (authentication [host : (& str)] [now : i64] [ca : (& str)]) : tls.Authentication
+  (make-authentication host now ca false))
 
 (define (open [host : (& str)] [now : i64]) : tls.Client
   (match (tls.start
@@ -331,7 +340,7 @@
     (tls.close c))
   (expect-alert
     (received (after-retry) (& (retry-data "hrr")) 4096)
-    wire.alert-illegal-parameter)
+    wire.alert-unexpected-message)
   (expect-alert
     (received
       (received (after-retry) (& (retry-data "server")) 1)
@@ -765,3 +774,161 @@
       0
       "terminal alert sent once")
     (tls.close c)))
+
+(include-str limit-trace "stdlib/tests/fixtures/tls_client/limits.trace.in")
+
+(define (limit-row [name : (& str)]) : buf.ByteBuf
+  (row (& limit-trace) name))
+
+(define (injected-rejection
+  [chain : (& chain wire.TlsCertificate)]
+  [_anchors : (& c trust.Anchors)]
+  [_references : (& c x509.ServiceReferences)]
+  [_policy : verify.Policy]
+  [code : i64]) : verify.Verification
+  (test.assert-true
+    (> (array-length chain.entries) 0)
+    "verifier received a leaf")
+  (test.assert-true (!= code -999) "verifier called before frame accepted")
+  (verify.Rejected code))
+
+(define (start-bounded
+  [auth : tls.Authentication]
+  [limits : wire.TlsWireLimits]
+  [budget : history.TlsTranscriptLimits]) : tls.Start
+  (tls.start
+    (hello.Offer "localhost" (buf.from-bytes (buf.str-as-bytes "h2")))
+    auth
+    (tls.Randomness nonce! key)
+    limits
+    budget))
+
+(define (wire-budget [n : i64]) : wire.TlsWireLimits
+  (let
+    [limits (wire.default-limits)]
+    (set! limits.max-handshake-body n)
+    limits))
+
+(define (frame-budget [n : i64]) : history.TlsTranscriptLimits
+  (let
+    [limits (history.default-limits)]
+    (set! limits.max-frame-body n)
+    limits))
+
+(define (verifier-client [wire-body : i64] [transcript-body : i64] [code : i64]) : tls.Client
+  (match (start-bounded
+    (make-authentication "localhost" code (& root) true)
+    (wire-budget wire-body)
+    (frame-budget transcript-body))
+    [(tls.Started c)
+      (received (sent c (& (data "client")) 1) (& (data "server")) 7)]
+    [_ (io.panic "bounded client start")]))
+
+(define (check-rejection
+  [injected : i64]
+  [expected : i64]
+  [alert-row : (& str)]) : unit
+  (let
+    [c (received (verifier-client 4096 4096 injected) (& (data "combined")) 17)]
+    (expect-alert (sent c (& (limit-row alert-row)) 1) expected)))
+
+(test
+  c165-tls-verifier-boundary
+  (let
+    [c
+      (received
+        (verifier-client 4096 4096 -999)
+        (& (limit-row "empty_server"))
+        1)]
+    (expect-alert
+      (sent c (& (limit-row "decode_alert")) 1)
+      wire.alert-decode-error))
+  (check-rejection
+    wire.alert-access-denied
+    wire.alert-access-denied
+    "denied_alert")
+  (check-rejection
+    wire.alert-close-notify
+    wire.alert-bad-certificate
+    "bad_cert_alert")
+  (check-rejection
+    wire.alert-user-canceled
+    wire.alert-bad-certificate
+    "bad_cert_alert")
+  (check-rejection 256 wire.alert-bad-certificate "bad_cert_alert")
+  (check-rejection -1 wire.alert-bad-certificate "bad_cert_alert")
+  (check-rejection 255 wire.alert-bad-certificate "bad_cert_alert"))
+
+(define (check-header-cap [wire-body : i64] [transcript-body : i64]) : unit
+  (let
+    [c
+      (received
+        (verifier-client wire-body transcript-body -999)
+        (& (limit-row "cert_prefix"))
+        1)]
+    (match (tls.poll (& c))
+      [(tls.NeedInput) unit]
+      [_ (io.panic "partial Certificate header")])
+    (expect-alert
+      (received c (& (limit-row "cert_header_end")) 1)
+      wire.alert-decode-error)
+    (expect-alert
+      (received
+        (verifier-client wire-body transcript-body -999)
+        (& (data "combined"))
+        65535)
+      wire.alert-decode-error)))
+
+(test
+  c165-tls-handshake-body-budget
+  ;; The captured Certificate has 834 body bytes plus its four-byte header.
+  (check-header-cap 4096 833)
+  (check-header-cap 833 4096)
+  (let
+    [c
+      (received
+        (verifier-client 834 834 wire.alert-access-denied)
+        (& (limit-row "cert_prefix"))
+        1)]
+    (set! c (received c (& (limit-row "cert_header_end")) 1))
+    (expect-alert
+      (received c (& (limit-row "cert_body")) 1)
+      wire.alert-access-denied)))
+
+(define (check-invalid-record-limit [plain : i64] [cipher : i64]) : unit
+  (let
+    [limits (wire.default-limits)]
+    (set! limits.max-plaintext-fragment plain)
+    (set! limits.max-ciphertext-fragment cipher)
+    (match (start-bounded
+      (authentication "localhost" now (& root))
+      limits
+      (history.default-limits))
+      [(tls.InvalidConfiguration) unit]
+      [_ (io.panic "undersized KeyUpdate limit accepted")])))
+
+(test
+  c165-tls-minimum-control-record
+  (check-invalid-record-limit 4 22)
+  (check-invalid-record-limit 5 21)
+  (let
+    [limits (wire.default-limits)]
+    (set! limits.max-plaintext-fragment 5)
+    (set! limits.max-ciphertext-fragment 22)
+    (match (start-bounded
+      (authentication "localhost" now (& root))
+      limits
+      (history.default-limits))
+      [(tls.Started c)
+        (set! c (sent c (& (limit-row "client5")) 1))
+        (set! c (received c (& (limit-row "server5")) 7))
+        (set! c (received c (& (limit-row "flight5")) 31))
+        (test.assert-true
+          (tls.authenticated? (& c))
+          "minimum record limits authenticate")
+        (let
+          [finished (buf.bytes-length (tls.pending (& c)))]
+          (set! c (tls.acknowledge c finished)))
+        (set! c (tls.schedule-update c false))
+        (tls.close (sent c (& (limit-row "update5")) 1))]
+      [_ (io.panic "minimum control record limits rejected")])))

@@ -2435,7 +2435,7 @@
 (define (compiler-parse-state-new-from-owner
   [owner : (__tl_dyn-array ci.InternCompatState)]) : CompilerParseState
   (let
-    [control : (__tl_dyn-array i64) (__tl_make-array i64 10)]
+    [control : (__tl_dyn-array i64) (__tl_make-array i64 11)]
     [origins : (__tl_dyn-array i64) (__tl_make-array i64 16)]
     [keys : (__tl_dyn-array i64) (__tl_make-array i64 512)]
     [tags : (__tl_dyn-array i64) (__tl_make-array i64 512)]
@@ -3219,9 +3219,24 @@
 ;; by intern ID for constant-time syntax lookup.
 (define compiler-parse-dispatch-index-capacity : i64
   512)
+(define compiler-parse-edit-owner : i64
+  0)
+(define compiler-parse-edit-generation : i64
+  0)
+(define compiler-parse-state-control-cache-edit : i64
+  10)
+
+(define (compiler-parse-edit-owner-set! [owner : i64]) : unit
+  (set! compiler-parse-edit-owner owner)
+  (+= compiler-parse-edit-generation 1))
 
 (define (compiler-parse-dispatch-index-current-control? [control : i64]) : bool
   (and
+    (=
+      (compiler-parse-raw-i64-ref
+        control
+        compiler-parse-state-control-cache-edit)
+      compiler-parse-edit-generation)
     (=
       (compiler-parse-raw-i64-ref
         control
@@ -3278,6 +3293,10 @@
     [table-id : i64 (compiler-parse-state-owner-table-id control)]
     [cursor : sym_i64_env.SymI64Env dispatch]
     [done : bool false]
+    (compiler-parse-raw-i64-set!
+      control
+      compiler-parse-state-control-cache-edit
+      compiler-parse-edit-generation)
     (compiler-parse-dispatch-index-clear! control)
     (compiler-parse-raw-i64-set!
       control
@@ -3529,7 +3548,9 @@
       [persistent-arena : arena.Arena
         (unsafe
           (arena.from-raw-handle
-            (compiler-parse-state-owner-persistent-arena control)))]
+            (if (> compiler-parse-edit-owner 0)
+              compiler-parse-edit-owner
+              (compiler-parse-state-owner-persistent-arena control))))]
       (in-arena
         persistent-arena
         (let
@@ -3547,7 +3568,9 @@
                       (compiler-parse-dispatch-binops seed))))))]
           (compiler-parse-dispatch-index-populate! control dispatch)
           (compiler-parse-dispatch-cache-set! control dispatch)
-          (compiler-parse-state-owner-floor-refresh! control)
+          (when
+            (= compiler-parse-edit-owner 0)
+            (compiler-parse-state-owner-floor-refresh! control))
           ;; Direct owner interning advances the state's scalar pool count.
           ;; When that owner is already installed, publish those scalars once
           ;; after the immutable dispatch is complete so subsequent source

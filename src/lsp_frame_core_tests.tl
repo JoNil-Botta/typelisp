@@ -2776,7 +2776,8 @@
               message
               state
               roots
-              (tc.tc-job-state-new))
+              (tc.tc-job-state-new)
+              (arena.tl_arena_current))
               [(Exit next)
                 (lsp.lsp-server-state-destroy! next)
                 false]
@@ -2823,9 +2824,40 @@
     (io.panic "invalid parameter dispatch changed state or notification output")))
 
 (cfg test (import compiler_allocation_profile as alloc))
+(cfg test (import compiler_ast_types as ast))
 (cfg test (import compiler_intern as ci))
 (cfg test (import read as reader))
 (cfg test (import stdlib.str_cat_runtime as cat))
+
+(cfg
+  test
+  (define (lsp-test-install-message
+    [msg : (& json.Json)]
+    [transport : arena.Arena]) : unit
+    (let
+      [body : String (json.stringify-ref msg)]
+      [wire : String
+        (cat.str-cat
+          "Content-Length: "
+          (string.int->string (string.string-length body))
+          "\r\n\r\n"
+          body
+          "")]
+      (lsp.lsp-frame-memory-install! wire (arena.raw-handle transport)))))
+
+(cfg
+  test
+  (define (lsp-test-next
+    [state : lvf.LspServerState]
+    [roots : (& lsp_svec.Vec)]
+    [job : tc.TcJobState]) : lvf.LspServerState
+    (let
+      [status : i64 0]
+      (match (lsp.lsp-frame-next state roots job (&mut status))
+        [(Continue next) next]
+        [(Exit next)
+          (io.panic "unexpected end of LSP input")
+          next]))))
 
 (cfg
   test
@@ -2835,22 +2867,9 @@
     [transport : arena.Arena]
     [job : tc.TcJobState]) : lvf.LspServerState
     (let
-      [body : String (json.stringify msg)]
-      [wire : String
-        (cat.str-cat
-          "Content-Length: "
-          (string.int->string (string.string-length body))
-          "\r\n\r\n"
-          body
-          "")]
       [roots : lsp_svec.Vec (lsp_svec.new)]
-      [status : i64 0]
-      (lsp.lsp-frame-memory-install! wire (arena.raw-handle transport))
-      (match (lsp.lsp-frame-next state (& roots) job (&mut status))
-        [(Continue next) next]
-        [(Exit next)
-          (io.panic "unexpected end of LSP input")
-          next]))))
+      (in-arena transport (lsp-test-install-message (& msg) transport))
+      (lsp-test-next state (& roots) job))))
 
 (cfg
   test
@@ -3020,6 +3039,59 @@
     (lsp.lsp-frame-fresh-session-reset!)))
 
 (test
+  lsp-expansion-checkpoint-preserves-admitted-origin-chain
+  (ci.intern-expansion-reset!)
+  (let
+    [parent : i64 0]
+    ;; Admit a chain that already extends beyond the static first segment.
+    (for [i (iterator.range 0 (+ ci.intern-expansion-segment-capacity 1))]
+      (set! parent (ci.intern-expansion-push parent 3 i 1 i 4 5 7)))
+    (let
+      [saved (ci.intern-expansion-checkpoint)]
+      [bytes
+        (alloc.compiler-allocation-profile-arena-bump-bytes
+          ci.intern-expansion-arena)]
+      [trace-bytes (ci.intern-expansion-bytes parent)]
+      [child parent]
+      (for [i (iterator.range 0 ci.intern-expansion-segment-capacity)]
+        (set! child (ci.intern-expansion-push child 8 i 1 i 4 9 10)))
+      (ci.intern-expansion-rollback! saved)
+      (let
+        [kept (ci.intern-expansion-at parent)]
+        (unless
+          (and
+            (=
+              bytes
+              (alloc.compiler-allocation-profile-arena-bump-bytes
+                ci.intern-expansion-arena))
+            (= trace-bytes (ci.intern-expansion-bytes parent))
+            (= kept.origin-path-id 5)
+            (= kept.macro-name-id 7)
+            (= (ci.intern-expansion-at kept.previous).macro-name-id 7)
+            (= (ci.intern-expansion-bytes child) 0))
+          (io.panic
+            "expansion rollback lost an admitted origin or retained the edit tail"))))
+    (ci.intern-expansion-reset!)))
+
+(cfg
+  test
+  (define (lsp-test-retained-owner-sizes [session : i64]) : (Array i64 8)
+    (array
+      (alloc.compiler-allocation-profile-arena-bump-bytes session)
+      (alloc.compiler-allocation-profile-arena-bump-bytes
+        (ast.ast-node-pool-base-arena-handle))
+      (alloc.compiler-allocation-profile-arena-bump-bytes
+        (ci.intern-persistent-arena-handle))
+      (alloc.compiler-allocation-profile-arena-bump-bytes
+        ci.intern-expansion-arena)
+      ci.intern-expansion-count
+      (alloc.compiler-allocation-profile-arena-bump-bytes
+        tc.tc-serial-job-state-arena)
+      (alloc.compiler-allocation-profile-arena-bump-bytes lsp.lsp-edit-arena)
+      (alloc.compiler-allocation-profile-arena-bump-bytes
+        lsp.lsp-file-reset-arena))))
+
+(test
   lsp-frame-ownership-warm-hit-then-cold-import
   (compiler_load.compiler-load-session-cache-disable-for-test!)
   (lsp.lsp-frame-session-cache-enable!)
@@ -3065,31 +3137,39 @@
           load)]
       [index-owner : i64
         (array-ref state.documents.slots 0).semantic.index.owner-arena]
-      (for [version (iterator.range 1 7)]
+      [root (arena.tl_arena_current)]
+      [check : json.Json
+        (lsp.lsp-json-obj
+          "jsonrpc"
+          (JsonString "2.0")
+          "method"
+          (JsonString "tl/check")
+          "id"
+          (lsp.lsp-json-number 1)
+          "params"
+          (lsp.lsp-json-obj "uri" (JsonString (string.copy (& second)))))]
+      [floor : (Array i64 8) (make-array i64 8)]
+      [roots : lsp_svec.Vec (lsp_svec.new)]
+      (for [version (iterator.range 1 13)]
         (let
-          [before
-            (alloc.compiler-allocation-profile-arena-bump-bytes
-              lsp.lsp-edit-arena)]
-          [root (arena.tl_arena_current)]
-          [prior (alloc.compiler-allocation-profile-arena-bump-bytes root)]
           [prior-stores
             (compiler_load.compiler-load-session-state-program-cache-store-count-value
               load)]
-          (set!
-            state
-            (lsp-test-deliver
-              state
-              (lsp-test-document-event
-                (if (= version 1)
-                  "textDocument/didOpen"
-                  "textDocument/didChange")
-                second
-                (if (< version 4)
-                  cold
-                  generated)
-                version)
-              transport
-              job))
+          (in-arena
+            transport
+            (lsp-test-install-message
+              (&
+                (lsp-test-document-event
+                  (if (= version 1)
+                    "textDocument/didOpen"
+                    "textDocument/didChange")
+                  second
+                  (if (< version 6)
+                    cold
+                    generated)
+                  version))
+              transport))
+          (set! state (lsp-test-next state (& roots) job))
           (unless
             (match (&
               (array-ref
@@ -3098,26 +3178,41 @@
               [(LspCheckCacheOk) true]
               [_ false])
             (io.panic "import check failed"))
-          (when
-            (or (= version 3) (= version 6))
-            (unless
-              (and
+          (in-arena transport (lsp-test-install-message (& check) transport))
+          (set! state (lsp-test-next state (& roots) job))
+          (unless
+            (in-arena
+              transport
+              (string.contains
+                (lsp.lsp-frame-memory-copy-stdout)
+                "\"success\":true"))
+            (io.panic "warm check lost its cached result"))
+          (cond
+            [(or (= version 3) (= version 8))
+              (set! floor (lsp-test-retained-owner-sizes root))]
+            [(or (= version 4) (= version 5) (> version 8))
+              (unless
                 (=
                   prior-stores
                   (compiler_load.compiler-load-session-state-program-cache-store-count-value
                     load))
-                (=
-                  before
-                  (alloc.compiler-allocation-profile-arena-bump-bytes
-                    lsp.lsp-edit-arena))
-                (<=
-                  (-
-                    (alloc.compiler-allocation-profile-arena-bump-bytes root)
-                    prior)
-                  65536))
-              (io.panic "warm import retained edit storage")))
+                (io.panic "warm edit admitted an import again"))
+              (let
+                [now (lsp-test-retained-owner-sizes root)]
+                (for [i (iterator.range 0 (array-length floor))]
+                  (unless
+                    (= (array-ref floor i) (array-ref now i))
+                    (io.print-format
+                      "owner {} at version {}: {} -> {}\n"
+                      i
+                      version
+                      (array-ref floor i)
+                      (array-ref now i))
+                    (io.panic
+                      "warm import owners exceeded their post-warmup sizes"))))]
+            [else unit])
           (when
-            (or (= version 2) (= version 5))
+            (or (= version 2) (= version 7))
             (unless
               (>
                 (compiler_load.compiler-load-session-state-program-cache-store-count-value

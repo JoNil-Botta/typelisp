@@ -13596,7 +13596,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)])
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [session : i64])
   (:cold) : LspDocumentHandleResult
   (match (lsp-json-string-field message "method")
     [(Ok method)
@@ -13639,7 +13640,7 @@
               lsp-document-cache-arena
               (if (> old-cache-arena 0)
                 old-cache-arena
-                enclosing))
+                session))
             (unsafe
               (arena.tl_arena_set scratch))
             (let
@@ -13652,7 +13653,7 @@
                   job-state
                   cfgs
                   project
-                  enclosing)]
+                  session)]
               (unsafe
                 (arena.tl_arena_set enclosing))
               (set! lsp-document-cache-arena old-cache-arena)
@@ -13777,6 +13778,40 @@
 (define lsp-edit-arena : i64
   0)
 
+;; Empty environments installed by the final file reset remain observable until
+;; the next reset has replaced them. Keep that generation alive across frames.
+(define lsp-file-reset-arena : i64
+  0)
+
+(define (lsp-reset-file-after-edit!) : unit
+  (let
+    [previous : i64 lsp-file-reset-arena]
+    [next : i64 (arena.tl_arena_make_small)]
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle next))
+      (tc.compiler-typecheck-reset-file-state!)
+      (tc.tc-macro-identity-reset-for-state!
+        (tc.tc-job-state-macro-state (tc.tc-serial-job-state))))
+    (set! lsp-file-reset-arena next)
+    (when
+      (> previous 0)
+      (unsafe
+        (arena.tl_arena_destroy previous)))
+    (cfg
+      compile-profile
+      (with-scratch
+        (let
+          [bytes (lsp_profile.compiler-driver-profile-arena-bytes next)]
+          (io.print-error
+            (lsp_profile.compiler-driver-profile-lifetime-line
+              "lsp-edit"
+              "typecheck-reset"
+              "next-reset"
+              bytes
+              bytes
+              bytes)))))))
+
 (define (lsp-document-event-method? [method : (& str)]) : bool
   (or
     (string.eq method "textDocument/didOpen")
@@ -13814,7 +13849,7 @@
           (json.clone-json params)
           state
           stdlib-roots))]
-    (tc.compiler-typecheck-reset-file-state!)
+    (lsp-reset-file-after-edit!)
     (let
       [_allocated : i64
         (cfg
@@ -14714,7 +14749,8 @@
   [message : json.Json]
   [state : lvf.LspServerState]
   [stdlib-roots : (& lsp_svec.Vec)]
-  [job-state : tc.TcJobState])
+  [job-state : tc.TcJobState]
+  [session : i64])
   (:cold) : LspHandleResult
   (match (lsp-message-envelope (& message))
     [(Invalid)
@@ -14808,7 +14844,8 @@
                     (lsp_svec.clone-vec (& resolved.stdlib-bindings))
                     job-state
                     (lsp-resolved-cfgs (& resolved.values))
-                    (& project))])]
+                    (& project)
+                    session)])]
             (if (lsp-tool-method-mutates-document? method)
               (lsp-server-state-copy-document-result state document-result true)
               (match document-result
@@ -14941,7 +14978,8 @@
     [done : bool false]
     [dispatch : bool false]
     [frame : i64 (arena.tl_arena_make)]
-    [edit : bool false]
+    [session (arena.tl_arena_current)]
+    [frame-dispatch : bool false]
     [message : json.Json
       (in-arena
         (unsafe
@@ -14952,9 +14990,14 @@
               [(OkJson message)
                 (set! dispatch true)
                 (set!
-                  edit
+                  frame-dispatch
                   (match (lsp-json-string-field message "method")
-                    [(Ok method) (lsp-document-event-method? (& method))]
+                    [(Ok method)
+                      (or
+                        (string.eq method "tl/check")
+                        (and
+                          (compiler_load.compiler-load-session-cache-enabled?)
+                          (lsp-document-event-method? (& method))))]
                     [(Missing) false]))
                 message]
               [(ErrJson message)
@@ -14973,14 +15016,17 @@
       (cond
         [done (Exit state)]
         [dispatch
-          ;; Document events acquire their parameters in the edit generation.
-          (lsp-handle-message
-            (if edit
-              message
-              (json.clone-json (& message)))
-            state
-            stdlib-roots
-            job)]
+          (if frame-dispatch
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle frame))
+              (lsp-handle-message message state stdlib-roots job session))
+            (lsp-handle-message
+              (json.clone-json (& message))
+              state
+              stdlib-roots
+              job
+              session))]
         [else (Continue state)])]
     (unsafe
       (arena.tl_arena_destroy frame))
@@ -15024,6 +15070,11 @@
   (ctfe.ctfe-builtin-reset!)
   (tc.compiler-typecheck-reset-file-state!)
   (ast.ast-node-pool-active-context-clear!)
+  (when
+    (> lsp-file-reset-arena 0)
+    (unsafe
+      (arena.tl_arena_destroy lsp-file-reset-arena))
+    (set! lsp-file-reset-arena 0))
   (when
     (> lsp-edit-arena 0)
     (unsafe

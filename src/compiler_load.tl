@@ -3597,10 +3597,13 @@
   false)
 (define compiler-load-edit-reader-floor : CompilerLoadReaderFloor
   (CompilerLoadReaderFloor 0 0 0 0 (parser.CompilerParseOriginCheckpoint 0 0 0)))
+(define compiler-load-edit-expansion-floor : ci.InternExpansionCheckpoint
+  (ci.intern-expansion-checkpoint))
 
 (define (compiler-load-edit-checkpoint!) : unit
   (when
     (> compiler-load-edit-owner 0)
+    (set! compiler-load-edit-expansion-floor (ci.intern-expansion-checkpoint))
     ;; A nested parser may have installed a different interner. Observe the
     ;; standalone sidecar without synchronizing it to that temporary table.
     (set!
@@ -3616,8 +3619,10 @@
 
 (define (compiler-load-edit-begin! [owner : i64]) : unit
   (ast.ast-node-pool-edit-owner-set! owner)
+  (parser.compiler-parse-edit-owner-set! owner)
   (set! compiler-load-edit-owner owner)
   (set! compiler-load-edit-can-rewind true)
+  (set! compiler-load-edit-expansion-floor (ci.intern-expansion-checkpoint))
   (set!
     compiler-load-edit-mark
     (in-arena
@@ -3626,14 +3631,18 @@
       (arena.tl_region_mark))))
 
 (define (compiler-load-edit-end!) : unit
+  (ast.ast-node-pool-edit-owner-set! 0)
+  (parser.compiler-parse-edit-owner-set! 0)
   (when
     compiler-load-edit-can-rewind
+    (ci.intern-expansion-rollback!
+      (unsafe
+        (ptr-read (ptr-addr-of compiler-load-edit-expansion-floor))))
     (in-arena
       (unsafe
         (arena.from-raw-handle compiler-load-edit-owner))
       (unsafe
         (arena.tl_region_reset compiler-load-edit-mark))))
-  (ast.ast-node-pool-edit-owner-set! 0)
   (set! compiler-load-edit-owner 0))
 
 (define (compiler-load-session-state-note-persistent!

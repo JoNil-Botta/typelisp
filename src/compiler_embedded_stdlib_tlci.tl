@@ -65,7 +65,7 @@
   (__tl_make-array 0))
 (define compiler-embedded-stdlib-tlci-session-image : (__tl_dyn-array
     loader.TlciLoadedImage)
-  (__tl_make-array loader.TlciLoadedImage 1))
+  (__tl_make-array loader.TlciLoadedImage 0))
 (define compiler-embedded-stdlib-tlci-session-error : (__tl_dyn-array String)
   (__tl_make-array ""))
 
@@ -124,36 +124,29 @@
         (__tl_array-data compiler-embedded-stdlib-tlci-session-image)
         index))))
 
-;; R3-P2d. The session is opened LAZILY, from inside whatever the compiler
-;; happens to be doing when the first embedded-stdlib macro fires, and it is
-;; then read by every later macro call in the pass. Under the R3-P1 macro walk
-;; that first call lands inside a firing declaration's arena generation, which
-;; is destroyed a couple of batches later -- so anything the session retains
-;; that was allocated in "whatever arena is current" is a use-after-free at the
-;; next dispatch (the freed host callback table, for example).
-;;
-;; The session therefore owns an arena, and that arena is created once and
-;; NEVER destroyed or reset -- the same shape, and for the same reason, as
-;; `compiler-ir-label-arena`. Two consequences are deliberate:
-;;
-;; * Nothing allocated here can ever dangle, whatever a later packet does to
-;;   the arenas around it. The hazard is a dangling read; an owner
-;;   that is never released cannot reintroduce one, and it needs no
-;;   head-tracking to keep an overflow segment reachable for a destroy that
-;;   does not happen (H4).
-;; * Loaded entry records, liveness cells and failure messages live here.
-;;   Executable mappings and their catalog indexes are still released at pass
-;;   close; compressed bytes are static and expanded groups have a separate
-;;   arena that is destroyed when macro expansion and lowering finish.
+;; Opening an image can run in a short-lived macro declaration generation.
+;; Keep the callback tables, liveness cells, image slots and sticky errors in
+;; an owner that outlives every dispatch in the pass. Resolved entries carry
+;; a generation and ordinal. Session close detaches their lookup before it
+;; retires this owner.
 (define compiler-embedded-stdlib-tlci-session-arena-handle : i64
   0)
 
 (define (compiler-embedded-stdlib-tlci-session-arena) : i64
-  (if (= compiler-embedded-stdlib-tlci-session-arena-handle 0)
-    (set!
-      compiler-embedded-stdlib-tlci-session-arena-handle
-      (arena.tl_arena_make_small))
-    unit)
+  (when
+    (= compiler-embedded-stdlib-tlci-session-arena-handle 0)
+    (let
+      [owner (arena.tl_arena_make_small)]
+      (ast.compiler-arena-debug-protect-never-reset! owner)
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle owner))
+        (set!
+          compiler-embedded-stdlib-tlci-session-image
+          (__tl_make-array
+            loader.TlciLoadedImage
+            (array-length compiler-embedded-stdlib-tlci-session-state))))
+      (set! compiler-embedded-stdlib-tlci-session-arena-handle owner)))
   compiler-embedded-stdlib-tlci-session-arena-handle)
 
 ;: A copy of `text` owned by the session arena. Loader messages are built in
@@ -290,9 +283,6 @@
           (set!
             compiler-embedded-stdlib-tlci-session-state
             (__tl_make-array i64 catalog.count))
-          (set!
-            compiler-embedded-stdlib-tlci-session-image
-            (__tl_make-array loader.TlciLoadedImage catalog.count))
           (set!
             compiler-embedded-stdlib-tlci-session-error
             (__tl_make-array String catalog.count))
@@ -765,7 +755,16 @@
     (set! (array-ref compiler-embedded-stdlib-tlci-session-state index) 0)
     (set! (array-ref compiler-embedded-stdlib-tlci-session-error index) ""))
   (set! compiler-embedded-stdlib-tlci-active-count 0)
-  (set! compiler-embedded-stdlib-tlci-last-image -1))
+  (set! compiler-embedded-stdlib-tlci-last-image -1)
+  (when
+    (> compiler-embedded-stdlib-tlci-session-arena-handle 0)
+    (let
+      [owner compiler-embedded-stdlib-tlci-session-arena-handle]
+      (set!
+        compiler-embedded-stdlib-tlci-session-image
+        (__tl_make-array loader.TlciLoadedImage 0))
+      (set! compiler-embedded-stdlib-tlci-session-arena-handle 0)
+      (ast.compiler-arena-retire-protected-owner! owner))))
 
 ;; Map the embedded image through the production W^X loader, execute its image
 ;; registration entry, validate every registered macro record, and release the

@@ -1,5 +1,42 @@
 # Sourced by the offline proof ledger verifier. Each checked program has
 # its own graph, including dependencies, SCCs and derived policy.
+
+# Keep runs that can nearly fill a batch together. Related module names
+# often share an eager dependency closure, so mixing a long run with its
+# neighbors can add substantial observer work. Plan once from the sorted
+# census so both targets use the same explicit imports.
+write_coverage_batches() {
+    awk -v prefix="$2" '
+        function stem(path) {
+            sub(/(_.*|[.]tl)$/, "", path)
+            return path
+        }
+        function flush() {
+            if (count) close(output)
+            count = 0
+        }
+        function append(path) {
+            if (!count) output = sprintf("%s%03d", prefix, batch++)
+            print path > output
+            if (++count == batch_size) flush()
+        }
+        { paths[NR] = $0 }
+        END {
+            batch_size = 6
+            for (start = 1; start <= NR; start = end) {
+                family = stem(paths[start])
+                for (end = start + 1; end <= NR && stem(paths[end]) == family; end++) {}
+
+                separate = (end - start >= batch_size - 1)
+                if (separate) flush()
+                for (i = start; i < end; i++) append(paths[i])
+                if (separate) flush()
+            }
+            flush()
+        }
+    ' "$1"
+}
+
 check_production_coverage() (
     coverage=$w/production-coverage
     mkdir "$coverage"
@@ -8,9 +45,7 @@ check_production_coverage() (
     allocation_limit=$((24 * 1024 * 1024 * 1024))
     # Keep compiler and graph limits fixed. The observer resolves each path
     # with the compiler's canonical module identity and disables lazy loading.
-    # Six imports per group keep the eager Windows resolver and its
-    # dependencies within the existing observer work budget.
-    split -l 6 -d -a 3 "$w/source-paths" "$coverage/modules-"
+    write_coverage_batches "$w/source-paths" "$coverage/modules-"
     : > "$coverage/declarations"
     : > "$coverage/policy"
     {

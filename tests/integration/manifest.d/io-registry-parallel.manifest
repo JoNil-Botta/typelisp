@@ -1,0 +1,1 @@
+io_registry_parallel|all|0,1,2|tests/integration/io_registry_parallel.tl|42|-|-|stdlib/io_core.tl stdlib/io.tl stdlib/thread.tl stdlib/fs.tl|-

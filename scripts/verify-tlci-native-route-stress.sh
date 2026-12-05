@@ -464,19 +464,20 @@ fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/and 2 \
     "$CORE_AND_CALLS" "$CORE_AND_CALLS" "$ROW_COUNT"
-# The Windows open-error mapping contributes two more `or` expansions
-# than Linux for every Windows compiler batch entry.
-CORE_OR_CALLS=24
+# The file registry adds two handle bounds checks and one open/busy check.
+# The Windows open-error mapping contributes two additional disjunctions.
+CORE_OR_CALLS=27
 if [ "$NL_HOST_OS" = windows ]; then
-    CORE_OR_CALLS=26
+    CORE_OR_CALLS=29
 fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/or 2 \
     "$CORE_OR_CALLS" "$CORE_OR_CALLS" "$ROW_COUNT"
 # Debug adds two `unless` calls for the default pointer width and the compact
-# entry separator, alongside the explicit `unless` in the fixture.
+# entry separator, alongside the explicit `unless` in the fixture and
+# the two file registry guards that check table publication.
 assert_macro_profile_counts \
-    "$NATIVE_STDERR" stdlib.core_macros/unless 2 3 3 "$ROW_COUNT"
+    "$NATIVE_STDERR" stdlib.core_macros/unless 2 5 5 "$ROW_COUNT"
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.hash/hash 1 1 1 "$ROW_COUNT"
 assert_macro_profile_counts \

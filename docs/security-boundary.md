@@ -7,7 +7,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 | Question | Current disposition |
 |---|---|
 | Is the report consistent with this checkout? | The `trusted-boundary-report` gate regenerates it, resolves its marked evidence references, and compares the bytes. |
-| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners: 2236. Blocked proofs: 1506. Submitted proofs awaiting substantive review: 34. Other production roots remain unassessed. |
+| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners: 2245. Blocked proofs: 1504. Submitted proofs awaiting substantive review: 34. Other production roots remain unassessed. |
 | Is the language ready for safety stabilization? | **Blocked.** Complete dispositions, resolved findings, substantive witnesses and passing gates for both supported hosts are required. |
 
 | Required input | Coverage in this report |
@@ -117,7 +117,7 @@ Identities in the [checked policy](../tools/public-language-surface/policy.tsv):
 
 The [ledger](../tools/stdlib-safety-audit/ledger.tsv) covers the import closure of [its roots](../tools/stdlib-safety-audit/roots.tl). Other production roots remain unassessed. Its `decl` and `coverage` records identify individual owners, including generated specializations.
 
-Disposition coverage in this import closure is incomplete. Unreviewed owners: 2236. Blocked proofs: 1506. Submitted proofs: 34. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
+Disposition coverage in this import closure is incomplete. Unreviewed owners: 2245. Blocked proofs: 1504. Submitted proofs: 34. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
 
 Distinct unresolved call sites (owner and site): 410. Owners with unresolved sites: 239. Owners with blocked call closures: 809. Counts combine identical records across graph profiles. An unresolved site key can name a location or a candidate declaration.
 
@@ -3680,11 +3680,11 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.io/file-open`, risk `untrusted-input`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io/file-open-status`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
+- Evidence for `function:stdlib.io/file-open-status`, risk `data-race-ordering`. Positive: [`fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))`](../tests/integration/io_registry_parallel.tl). Adversarial: missing.
 
 - Evidence for `function:stdlib.io/file-open-status`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io/file-open-status`, risk `resource-state`. Positive: [`fixture|tests/integration/fs_io_retained_reader.tl|    (unless (stream-ok? (& before)) (return 30))`](../tests/integration/fs_io_retained_reader.tl). Adversarial: missing.
+- Evidence for `function:stdlib.io/file-open-status`, risk `resource-state`. Positive: [`fixture|tests/integration/fs_io_retained_reader.tl|    (unless (stream-ok? (& before)) (return 30))`](../tests/integration/fs_io_retained_reader.tl). Adversarial: [`fixture|tests/integration/io_registry_parallel.tl|          [(ErrIoFile error) (unless (io.error-not-found? error) (return 3))]`](../tests/integration/io_registry_parallel.tl).
 
 - Evidence for `function:stdlib.io/file-read-chunk`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
 
@@ -3700,19 +3700,19 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.io/file-read-chunk-bytes`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io/file-read-chunk-bytes`, risk `memory-validity`. Positive: [`fixture|tests/integration/fs_io_retained_reader.tl|        (unless prefix (return false))`](../tests/integration/fs_io_retained_reader.tl). Adversarial: [`fixture|tests/integration/fs_io_retained_reader.tl|        (unless end (return false))`](../tests/integration/fs_io_retained_reader.tl).
+- Evidence for `function:stdlib.io/file-read-chunk-bytes`, risk `memory-validity`. Positive: missing. Adversarial: missing.
 
 - Evidence for `function:stdlib.io/file-read-chunk-eof?`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io/file-read-chunk-eof?`, risk `resource-state`. Positive: [`fixture|tests/integration/fs_io_retained_reader.tl|        (unless prefix (return false))`](../tests/integration/fs_io_retained_reader.tl). Adversarial: [`fixture|tests/integration/fs_io_retained_reader.tl|        (unless end (return false))`](../tests/integration/fs_io_retained_reader.tl).
+- Evidence for `function:stdlib.io/file-read-chunk-eof?`, risk `resource-state`. Positive: missing. Adversarial: missing.
 
 - Evidence for `function:stdlib.io/file-read-chunk-status`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
 
 - Evidence for `function:stdlib.io/file-read-chunk-status`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io/file-read-chunk-status`, risk `memory-validity`. Positive: [`fixture|tests/integration/fs_io_retained_reader.tl|        (unless prefix (return false))`](../tests/integration/fs_io_retained_reader.tl). Adversarial: missing.
+- Evidence for `function:stdlib.io/file-read-chunk-status`, risk `memory-validity`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io/file-read-chunk-status`, risk `resource-state`. Positive: [`fixture|tests/integration/fs_io_retained_reader.tl|        (unless prefix (return false))`](../tests/integration/fs_io_retained_reader.tl). Adversarial: [`fixture|tests/integration/fs_io_retained_reader.tl|        (unless end (return false))`](../tests/integration/fs_io_retained_reader.tl).
+- Evidence for `function:stdlib.io/file-read-chunk-status`, risk `resource-state`. Positive: missing. Adversarial: missing.
 
 - Evidence for `function:stdlib.io/file-seek`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
 
@@ -3892,7 +3892,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.io/valid-handle?`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io/valid-handle?`, risk `resource-state`. Positive: [`fixture|tests/integration/fs_io_retained_reader.tl|    (unless (stream-ok? (& before)) (return 30))`](../tests/integration/fs_io_retained_reader.tl). Adversarial: missing.
+- Evidence for `function:stdlib.io/valid-handle?`, risk `resource-state`. Positive: missing. Adversarial: missing.
 
 - Evidence for `function:stdlib.io/write-all-fd-status`, risk `abi-callback`. Positive: missing. Adversarial: missing.
 
@@ -3950,7 +3950,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.io_caller_result/read-file-or-result-string`, risk `memory-validity`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io_core/io-file-alloc-handle!`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
+- Evidence for `function:stdlib.io_core/io-file-alloc-handle!`, risk `data-race-ordering`. Positive: [`fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))`](../tests/integration/io_registry_parallel.tl). Adversarial: missing.
 
 - Evidence for `function:stdlib.io_core/io-file-alloc-handle!`, risk `resource-state`. Positive: [`fixture|tests/integration/fs_io_retained_reader.tl|    (unless (stream-ok? (& before)) (return 30))`](../tests/integration/fs_io_retained_reader.tl). Adversarial: missing.
 
@@ -3990,12 +3990,6 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.io_core/io-file-fds-ptr`, risk `memory-validity`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io_core/io-file-find-free-handle-from`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
-
-- Evidence for `function:stdlib.io_core/io-file-find-free-handle-from`, risk `memory-validity`. Positive: missing. Adversarial: missing.
-
-- Evidence for `function:stdlib.io_core/io-file-find-free-handle-from`, risk `resource-state`. Positive: missing. Adversarial: missing.
-
 - Evidence for `function:stdlib.io_core/io-file-handle-clear!`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
 
 - Evidence for `function:stdlib.io_core/io-file-handle-clear!`, risk `memory-validity`. Positive: missing. Adversarial: missing.
@@ -4032,19 +4026,13 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.io_core/io-file-ptr-addr`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io_core/io-file-release-handle!`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
-
-- Evidence for `function:stdlib.io_core/io-file-release-handle!`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
-
-- Evidence for `function:stdlib.io_core/io-file-release-handle!`, risk `resource-state`. Positive: [`inline|stdlib/io.tl|io-file-handle-api|linux-0`](../stdlib/io.tl). Adversarial: missing.
-
 - Evidence for `function:stdlib.io_core/io-file-states-ptr`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
 
 - Evidence for `function:stdlib.io_core/io-file-states-ptr`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
 
 - Evidence for `function:stdlib.io_core/io-file-states-ptr`, risk `memory-validity`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io_core/io-file-table-init!`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
+- Evidence for `function:stdlib.io_core/io-file-table-init!`, risk `data-race-ordering`. Positive: [`fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))`](../tests/integration/io_registry_parallel.tl). Adversarial: missing.
 
 - Evidence for `function:stdlib.io_core/io-file-table-init!`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
 
@@ -4054,7 +4042,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.io_core/io-file-valid-handle?`, risk `memory-validity`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io_core/io-file-valid-handle?`, risk `resource-state`. Positive: [`inline|stdlib/io.tl|io-file-handle-api|linux-0`](../stdlib/io.tl). Adversarial: missing.
+- Evidence for `function:stdlib.io_core/io-file-valid-handle?`, risk `resource-state`. Positive: missing. Adversarial: missing.
 
 - Evidence for `function:stdlib.json/char-code-at`, risk `memory-validity`. Positive: missing. Adversarial: missing.
 
@@ -10256,7 +10244,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - `function:stdlib.io/file-close` (safe-wrapper, blocked). Applicability: G1. Preconditions: A FileHandle identifies the slot to close.. Postconditions: Check occupancy, close the underlying file, and release the slot. Correct original-owner identity after slot reuse remains open.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io/file-close-status` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Raw slot number of the original owned file.. Postconditions: Test slot validity and release the slot after attempting host close.. Caller obligations: Establish original file identity and serialize close with reads, writes and reuse.. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io/file-close-status` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Raw slot number of the original owned file.. Postconditions: Acquire the open slot or return 38. Capture the host close status, clear its metadata and publish free even on close failure.. Caller obligations: Establish original file identity and close authority before acquisition.. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/file-flush` (safe-wrapper, blocked). Applicability: G1. Preconditions: Supply the designated file handle.. Postconditions: Check write mode and host flush status before reporting success.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
@@ -10266,7 +10254,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - `function:stdlib.io/file-open` (safe-wrapper, blocked). Applicability: G1. Preconditions: Provide a path view and OpenMode.. Postconditions: Return a managed slot on success and a structured error on invalid path or host failure.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io/file-open-status` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Owned path can be terminated. Mode code selects the table entry's intended access.. Postconditions: After native open reserve a slot, initialize descriptor, mode and cached-read state. Close the descriptor if reservation fails.. Caller obligations: Serialize reservation and publication, keep the same slot incarnation until close and pass a supported mode.. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io/file-open-status` (unsafe-public-api, blocked). Applicability: G1. Preconditions: An owned path can be terminated and the mode selects the intended access.. Postconditions: Reserve before the native open. Return negative status 38 if reservation fails. On host failure capture the negative status before publishing free. On success install descriptor and mode before publishing open.. Caller obligations: Pass a supported mode and keep the returned slot in the same incarnation through use.. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/file-read-chunk` (safe-wrapper, blocked). Applicability: G1. Preconditions: Supply a handle and signed request count.. Postconditions: Reject negative counts, require readable state, and expose only the returned prefix plus EOF.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
@@ -10340,7 +10328,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - `function:stdlib.io/try-write-file` (safe-wrapper, blocked). Applicability: G1. Preconditions: Keep path and byte view live for the call.. Postconditions: Reject an empty path and return the write status as a structured result.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io/valid-handle?` (safe-wrapper, blocked). Applicability: G1. Preconditions: Handle table initialization can complete.. Postconditions: Consult the state table only for a positive slot below capacity. An open bit cannot identify a previous incarnation.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io/valid-handle?` (safe-wrapper, blocked). Applicability: G1. Preconditions: Supply a signed slot number.. Postconditions: Report whether the published slot is currently open or busy. A true result supplies neither ownership nor original file identity.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/write-all-fd-status` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Live writable descriptor and initialized source extent.. Postconditions: Advance across positive partial writes and convert zero progress or host failure to an error status.. Caller obligations: Keep the source readable and the descriptor stable. Establish nonwrapping offsets and a representable native request for each remaining suffix.. Issue: JoNil-Botta/typelisp#7468.
 
@@ -10362,7 +10350,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - `function:stdlib.io_caller_result/read-file-or-result-string` (safe-wrapper, blocked). Applicability: G1. Preconditions: The discriminator and both fields describe a live result.. Postconditions: Move out the owned String on the owned branch. Copy fallback text to a new String on the borrowed branch.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io_core/io-file-alloc-handle!` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Initialization and free-slot selection can run exclusively.. Postconditions: Scan from the cursor and retry from one on exhaustion. Advance and wrap the cursor on success. Caller still has to publish the slot state.. Caller obligations: Serialize through installation of the descriptor and state so another opener cannot select this slot.. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io_core/io-file-alloc-handle!` (unsafe-public-api, blocked). Applicability: G1. Preconditions: The persistent registry can finish initialization.. Postconditions: Initialize the tables, select a ticket-based starting index and scan at most capacity minus one slots, wrapping past the last. Return the first slot atomically changed from free to reserved, or -1 after an unsuccessful scan.. Caller obligations: Keep exclusive ownership of the reservation. Install metadata before publishing open, or return the reservation to free on failure.. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io_core/io-file-bool-ref` (unsafe-public-api, blocked). Applicability: G1. Preconditions: An aligned bool table spans index + 1 elements and the index is nonnegative.. Postconditions: Load the selected bool value.. Caller obligations: Hold the table live and exclude concurrent writes to this slot during the load.. Issue: JoNil-Botta/typelisp#7468.
 
@@ -10376,9 +10364,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - `function:stdlib.io_core/io-file-fds-ptr` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Initialization published the persistent native descriptor table address.. Postconditions: Reconstitute the i64 pointer used to access the native descriptor for a numbered slot. This conversion supplies neither extent nor synchronization.. Caller obligations: Require completed table initialization and use only a live in-range slot while excluding competing table updates.. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io_core/io-file-find-free-handle-from` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Persistent state table has been initialized and start selects a nonnegative slot.. Postconditions: Scan up to capacity for a closed marker, returning -1 on exhaustion. The observation alone does not reserve anything.. Caller obligations: Start at a usable index and serialize scanning with release, reservation and publication.. Issue: JoNil-Botta/typelisp#7468.
-
-- `function:stdlib.io_core/io-file-handle-clear!` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Initialized tables and an exclusively held reusable slot.. Postconditions: Reset descriptor, mode, state, EOF, readiness and saved bytes for that slot.. Caller obligations: Establish a common in-range slot across all tables and exclude live users before clearing.. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io_core/io-file-handle-clear!` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Published tables and exclusive ownership of an in-range slot.. Postconditions: Zero descriptor and mode, clear EOF and invalidate cached bytes by clearing readiness. Leave the slot state and cached buffer descriptor untouched.. Caller obligations: Keep the slot exclusively owned through clearing and publish the next state separately.. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io_core/io-file-i64-ref` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Initialized i64 table element.. Postconditions: Read the indexed i64 through the supplied pointer.. Caller obligations: Prove bounds, alignment, initialization and lifetime and exclude conflicting writes.. Issue: JoNil-Botta/typelisp#7468.
 
@@ -10392,13 +10378,11 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - `function:stdlib.io_core/io-file-ptr-addr` (unsafe-public-api, blocked). Applicability: G1. Preconditions: The byte pointer identifies the table allocation that will be retained.. Postconditions: Convert its address to u64 for storage in the global table registry. The integer does not keep the backing allocation alive.. Caller obligations: Retain the table allocation independently and reconstruct only a correctly aligned pointer to the original live storage.. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io_core/io-file-release-handle!` (unsafe-public-api, blocked). Applicability: G1. Preconditions: An initialized table and a slot whose native close has been attempted.. Postconditions: Clear the slot and make it available to the allocation cursor.. Caller obligations: Require exclusive authority over this slot and exclude allocation or other outstanding accesses during release.. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io_core/io-file-states-ptr` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Initialization published the persistent slot-state table address.. Postconditions: Reconstitute the i64 pointer to the slot-state words.. Caller obligations: Keep the allocation live, prove the index is in range and use the registry's atomic state protocol after publication.. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io_core/io-file-states-ptr` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Initialization published the persistent open-slot marker table address.. Postconditions: Reconstitute the i64 pointer used to access the open-slot marker for a numbered slot. This conversion supplies neither extent nor synchronization.. Caller obligations: Require completed table initialization and use only a live in-range slot while excluding competing table updates.. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io_core/io-file-table-init!` (safe-wrapper, blocked). Applicability: G1. Preconditions: First use, initialization in progress, or already published tables.. Postconditions: One initializer claims the publication word, allocates persistent tables, restores the active arena and initializes slot metadata before publishing readiness. Other callers wait for publication or observe it on entry.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io_core/io-file-table-init!` (safe-wrapper, blocked). Applicability: G1. Preconditions: First use or already initialized table state.. Postconditions: On first use allocate all tables in persistent storage, restore the active arena and initialize slot metadata before use.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
-
-- `function:stdlib.io_core/io-file-valid-handle?` (safe-wrapper, blocked). Applicability: G1. Preconditions: Supply a signed slot number.. Postconditions: Test the state table only for indices strictly between zero and capacity. The result describes current occupancy.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io_core/io-file-valid-handle?` (safe-wrapper, blocked). Applicability: G1. Preconditions: Supply a signed slot number.. Postconditions: Return false outside the usable range or before table publication. An atomic state read reports true for open or busy. This snapshot supplies no claim on the slot.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.json/char-code-at` (safe-wrapper, blocked). Applicability: G1. Preconditions: Readable byte at the specified index.. Postconditions: Return the indexed byte as a character code.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7467.
 

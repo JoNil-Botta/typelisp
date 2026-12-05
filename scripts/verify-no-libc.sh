@@ -47,6 +47,24 @@ inspect_linux() {
     echo "ok [$_label]: no NEEDED libraries, no interpreter (freestanding)"
 }
 
+inspect_static_elf() (
+    bin=$1
+    readelf -lW "$bin" >"$bin.phdr" && readelf -dW "$bin" >"$bin.dynamic" &&
+        nm -P --defined-only "$bin" >"$bin.symbols" &&
+        nm -u "$bin" >"$bin.undefined" || exit 1
+    if ! grep -Eq '^[[:space:]]*LOAD[[:space:]]' "$bin.phdr" ||
+        grep -Eq '^[[:space:]]*(INTERP|DYNAMIC)[[:space:]]' "$bin.phdr" ||
+        grep -q '(NEEDED)' "$bin.dynamic" || [ -s "$bin.undefined" ]; then
+        echo 'FAIL [Linux ELF]: expected static ELF with no undefined symbols' >&2
+        exit 1
+    fi
+    # The final symbol table admits TypeLisp's code, globals, abort-site
+    # boundaries and entry point. This also catches statically linked CRT/NSS.
+    awk '$1 !~ /^(_tl_|tl_|__tl_|\.L_tl_|__start_tl_abort_sites$|__stop_tl_abort_sites$|main$)/ {
+             print "FAIL [Linux ELF]: unexpected native symbol " $1; bad=1
+         } END { exit bad }' "$bin.symbols" || exit 1
+)
+
 # Inspect the optimized, garbage-collected resolver executable. Save each
 # tool's output separately so an inspection failure cannot look like no imports.
 inspect_linux_resolver() (
@@ -54,20 +72,7 @@ inspect_linux_resolver() (
     "$COMPILER" build tests/no-libc/linux_resolver.tl -o "$bin" \
         --target linux-x86_64 --opt-level 2 --stdlib-root "$ROOT/stdlib" \
         --no-prebuilt-stdlib || exit 1
-    readelf -lW "$bin" >"$bin.phdr" && readelf -dW "$bin" >"$bin.dynamic" &&
-        nm -P --defined-only "$bin" >"$bin.symbols" &&
-        nm -u "$bin" >"$bin.undefined" || exit 1
-    if ! grep -Eq '^[[:space:]]*LOAD[[:space:]]' "$bin.phdr" ||
-        grep -Eq '^[[:space:]]*(INTERP|DYNAMIC)[[:space:]]' "$bin.phdr" ||
-        grep -q '(NEEDED)' "$bin.dynamic" || [ -s "$bin.undefined" ]; then
-        echo 'FAIL [Linux resolver]: expected static ELF with no undefined symbols' >&2
-        exit 1
-    fi
-    # The final symbol table admits TypeLisp's code, globals, abort-site
-    # boundaries and entry point. This also catches statically linked CRT/NSS.
-    awk '$1 !~ /^(_tl_|tl_|__tl_|\.L_tl_|__start_tl_abort_sites$|__stop_tl_abort_sites$|main$)/ {
-             print "FAIL [Linux resolver]: unexpected native symbol " $1; bad=1
-         } END { exit bad }' "$bin.symbols" || exit 1
+    inspect_static_elf "$bin" || exit 1
     # resolve-plan! walks search candidates and combines the address families.
     # This work remains in the linked image when O2 inlines the public entry.
     for symbol in net_resolver_linux_open_system net_resolver_config_linux_system_source \

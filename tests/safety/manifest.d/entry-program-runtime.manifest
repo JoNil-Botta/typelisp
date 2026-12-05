@@ -78,7 +78,7 @@ entry_value_scope_p08_named_import_ok|run-exit|tests/safety/entry_value_scope_p0
 entry_value_scope_p09_entry_self_ok|run-exit|tests/safety/entry_value_scope_p09_entry_self_ok.tl|42|-
 entry_value_scope_p10_string_length_ok|run-exit|tests/safety/entry_value_scope_p10_string_length_ok.tl|3|-
 entry_value_scope_p13_entry_expands_named_macro_reject|check-fail|tests/safety/entry_value_scope_p13_entry_expands_named_macro_reject.tl|tests/safety/entry_value_scope_p13_entry_expands_named_macro_reject_n.tl:3:5|typecheck: unbound name helper
-entry_value_scope_p14_type_control|check-fail|tests/safety/entry_value_scope_p14_type_control.tl|tests/safety/entry_value_scope_p14_type_control.tl:1:1|typecheck: unknown type Foo
+entry_value_scope_p14_type_control|check-fail|tests/safety/entry_value_scope_p14_type_control.tl|tests/safety/entry_value_scope_p14_type_control_nty.tl:2:20|typecheck: unknown type Foo
 entry_value_scope_p24_qualified_runtime_ok|run-exit|tests/safety/entry_value_scope_p24_qualified_runtime_ok.tl|24|-
 entry_value_scope_c2_cpuid_entry_i64_builtin_kept|run-exit|tests/safety/entry_value_scope_c2_cpuid_entry_i64_builtin_kept.tl|42|-
 entry_value_scope_c2b_cpuid_builtin_typed|check-fail|tests/safety/entry_value_scope_c2b_cpuid_builtin_typed.tl|tests/safety/entry_value_scope_c2b_cpuid_builtin_typed_n.tl:3:3|typecheck: return type mismatch: expected i64, found (Tuple i32 i32 i32 i32)

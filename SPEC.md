@@ -621,7 +621,8 @@ arena-owned handles.
 and `(&mut r T)` receivers the result is `T` (with the receiver's region or
 lifetime provenance retained where applicable). Copyable values are read
 without consuming the receiver. Moving a non-Copy value from an owned Box
-consumes the Box handle; moving a non-Copy value through either reference kind
+consumes the Box handle, and moving a non-Copy field or tuple element out of it
+leaves it partially moved (section 4.7.2, whole-place and path moves); moving a non-Copy value through either reference kind
 is rejected unless a future replacement operation explicitly supports it. The
 same rule covers an element read through a fixed-array or `Slice` reference
 (section 4.7.2). To copy such a value, pass the reference to an explicit
@@ -5478,11 +5479,19 @@ receiver path is supported; local dotted field sugar follows the same rule.
 Tuple-element assignment likewise reinitializes the selected literal-index
 path.
 Box-place assignment updates boxed storage but does not reinitialize a moved
-box handle; moving a non-Copy `(deref box)` result moves the whole Box handle.
-Projecting a field or tuple element through `(deref box)`, as in
-`(deref b).count`, reads the boxed storage in place: a `Copy` projection is
-copied without moving the box, so `b` stays usable, while moving a non-Copy
-projection out of the box is rejected. A `deref` projection reads the same way:
+box handle or a part moved out of it; moving a non-Copy `(deref box)` result
+moves the whole Box handle. Projecting a field or tuple element through
+`(deref box)`, as in `(deref b).count`, reads the boxed storage in place: a
+`Copy` projection is copied without moving the box, so `b` stays usable, while
+moving a non-Copy projection out of the box is a tracked path below the box
+contents, as for a struct field or tuple element of a local: `b` is partially
+moved, its other parts stay usable (a `box` pattern binds them the same way),
+and a later use of the whole box is rejected. The box storage itself is
+reclaimed with its arena; a part left in it that carries a cleanup obligation
+must still be discharged. Contents the checker keeps whole, an enum payload or
+a recursive type's contents, are reached through the whole box: moving a
+non-Copy part out of them moves the whole Box handle, and moving a part that
+carries cleanup out of them is rejected. A `deref` projection reads the same way:
 a `Copy` result of `(deref (deref b))` or `(deref (deref b).field)` is read
 through the inner Box or reference in place, so `b` stays usable whether it is
 an owned `(Box (Box T))` or a reference to a `(Box T)`; a non-Copy result keeps

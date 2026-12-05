@@ -102,6 +102,15 @@ prints one inventory summary line (candidates and rejection categories) on
 stderr;
 `--prefer-dotted-field` is a deprecated no-op because dotted projection is now
 the only public field syntax. `--name-case` enforces those naming conventions.
+`--noncanonical-boolean-expression` reports exactly `(not (= a b))`,
+`(not (!= a b))`, `(if c true false)` and `(if c false true)` written with the
+core operators, renders the replacement (`(!= a b)`, `(= a b)`, `c`,
+`(not c)`) and attaches a machine-applicable edit unless the replaced text
+holds a comment. `--identical-if-branches` reports an `if` whose two branches
+are structurally identical; it offers no edit because the condition is still
+evaluated. Both rules skip quoted data, macro expansions, and the `if` forms
+that `cond`, `when`, `unless`, `and` and `or` produce, and both default to
+`allow` until the repository is migrated.
 Legacy string-path imports are rejected by the parser rather than reported by
 an opt-in lint rule. Findings use rich source diagnostics by default,
 including the rule ID accepted by `;; lint-allow: <rule-id>` and a suggested

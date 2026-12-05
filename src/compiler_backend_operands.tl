@@ -151,35 +151,31 @@
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var : i64]) : compiler_regalloc.CompilerRegMaybeLocation
+  ;; Hot per-operand query: read the override lanes from one i64 lane view and
+  ;; fetch the assignment index only on the path that consults it.
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
+    [i64s : (__tl_dyn-array i64)
+      (be_state.compiler-backend-function-state-i64s function-state)]
     [override0-var : i64
-      (be_state.compiler-backend-function-state-i64
-        function-state
-        be_state.compiler-backend-function-i64-home-override0-var)]
+      (array-ref i64s be_state.compiler-backend-function-i64-home-override0-var)]
     [override1-var : i64
-      (be_state.compiler-backend-function-state-i64
-        function-state
-        be_state.compiler-backend-function-i64-home-override1-var)]
+      (array-ref i64s be_state.compiler-backend-function-i64-home-override1-var)]
     [rax-override-var : i64
-      (be_state.compiler-backend-function-state-i64
-        function-state
-        be_state.compiler-backend-function-i64-rax-override-var)]
-    [assignment-index : compiler_regalloc.CompilerRegAssignmentTable
-      (be_state.compiler-backend-function-state-assignment-index function-state)]
+      (array-ref i64s be_state.compiler-backend-function-i64-rax-override-var)]
     (cond
       [(and (>= override0-var 0) (= var override0-var))
         (Some
           (Register
-            (be_state.compiler-backend-function-state-i64
-              function-state
+            (array-ref
+              i64s
               be_state.compiler-backend-function-i64-home-override0-reg)))]
       [(and (>= override1-var 0) (= var override1-var))
         (Some
           (Register
-            (be_state.compiler-backend-function-state-i64
-              function-state
+            (array-ref
+              i64s
               be_state.compiler-backend-function-i64-home-override1-reg)))]
       [(and (>= rax-override-var 0) (= var rax-override-var))
         (Some (Register compiler_abi.compiler-reg-id-rax))]
@@ -187,7 +183,8 @@
           function-state
           be_state.compiler-backend-function-bool-emit-assignment-index-active)
         (compiler_regalloc.compiler-reg-assignment-table-lookup
-          assignment-index
+          (be_state.compiler-backend-function-state-assignment-index
+            function-state)
           var)]
       [else (compiler_regalloc.compiler-reg-assignment-lookup assignments var)])))
 
@@ -1759,18 +1756,22 @@
         (be_state.compiler-backend-asm-safe-symbol-flush-run name start n buf))
       name)))
 
-;; The text after the last `/` or `:`. Found from the end, so only the leaf is
-;; scanned rather than the whole qualified name.
-(define (compiler-backend-symbol-leaf [name : (& name str)]) : String
+;; Where the text after the last `/` or `:` starts. Found from the end, so
+;; only the leaf is scanned rather than the whole qualified name.
+(define (compiler-backend-symbol-leaf-start [name : (& name str)]) : i64
   (let
-    [n : i64 (string.string-length name)]
-    [start : i64 n]
+    [start : i64 (string.string-length name)]
     (while (and
       (> start 0)
       (not (= (string.string-ref name (- start 1)) '/'))
       (not (= (string.string-ref name (- start 1)) ':')))
       (-= start 1))
-    (string.substring name start (- n start))))
+    start))
+
+(define (compiler-backend-symbol-leaf [name : (& name str)]) : String
+  (let
+    [start : i64 (compiler-backend-symbol-leaf-start name)]
+    (string.substring name start (- (string.string-length name) start))))
 
 (define (compiler-backend-public-function-symbol? [name : (& name str)]) : bool
   (let
@@ -1813,15 +1814,27 @@
     [else ""]))
 
 (define (compiler-backend-runtime-prelude-string-helper-symbol [name : String]) : String
+  ;; Every helper leaf starts with `i`, `s` or `a`; test that byte in place
+  ;; before materializing the leaf for the name table.
   (let
-    [symbol : String
-      (compiler-backend-runtime-prelude-string-helper-symbol-for-leaf
-        (compiler-backend-symbol-leaf name))]
-    (if (and
-      (not (string.eq symbol ""))
-      (compiler-backend-stdlib-runtime-function-name? name))
-      symbol
-      "")))
+    [n : i64 (string.string-length name)]
+    [start : i64 (compiler-backend-symbol-leaf-start name)]
+    (if (or
+      (= start n)
+      (not
+        (let
+          [c : char (string.string-ref name start)]
+          (or (= c 'i') (= c 's') (= c 'a')))))
+      ""
+      (let
+        [symbol : String
+          (compiler-backend-runtime-prelude-string-helper-symbol-for-leaf
+            (string.substring name start (- n start)))]
+        (if (and
+          (not (string.eq symbol ""))
+          (compiler-backend-stdlib-runtime-function-name? name))
+          symbol
+          "")))))
 
 (define (compiler-backend-compact-function-symbol? [name : (& name str)]) : bool
   (and

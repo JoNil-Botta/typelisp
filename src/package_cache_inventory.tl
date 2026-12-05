@@ -185,12 +185,6 @@
     [(Regular) "100644 "]
     [(Executable) "100755 "]))
 
-(define (package-inventory-directory? [path : (& str)])
-  (:cold) : bool
-  (match (fs.try-file-kind-no-follow path)
-    [(OkFsFileKind kind) (fs.file-kind-directory? kind)]
-    [_ false]))
-
 (defstruct PackageBlobHash
   (sha1 sha1.GitSha1State)
   (sha256 sha256.Sha256State)
@@ -322,6 +316,7 @@
 
 (defstruct VerificationError
   (reason String)
+  (path String)
   (unavailable bool))
 
 (defenum ResultPackageInventoryWalk
@@ -329,10 +324,10 @@
   (Err VerificationError))
 
 (define (invalid [reason : String]) : VerificationError
-  (VerificationError reason false))
+  (VerificationError reason "" false))
 
 (define (unavailable [reason : String]) : VerificationError
-  (VerificationError reason true))
+  (VerificationError reason "" true))
 
 (define (package-inventory-check-directory [path : (& str)] [display : (& str)]) : ResultPackageInventoryWalk
   (match (fs.try-file-kind-no-follow path)
@@ -340,18 +335,19 @@
       (if (fs.file-kind-directory? kind)
         (Ok 0)
         (Err
-          (invalid
-            (package-inventory-mismatch "invalid checkout directory" display))))]
+          (package-inventory-mismatch
+            "invalid checkout directory"
+            display
+            false)))]
     [(ErrFsFileKind (IoNotFound _))
       (Err
-        (invalid
-          (package-inventory-mismatch "invalid checkout directory" display)))]
+        (package-inventory-mismatch "invalid checkout directory" display false))]
     [(ErrFsFileKind _)
       (Err
-        (unavailable
-          (package-inventory-mismatch
-            "cannot inspect checkout directory"
-            display)))]))
+        (package-inventory-mismatch
+          "cannot inspect checkout directory"
+          display
+          true))]))
 
 (define (package-inventory-directory-kind [path : (& str)] [root : bool])
   (:cold) : String
@@ -359,9 +355,22 @@
     "."
     (string.copy path)))
 
-(define (package-inventory-mismatch [action : (& str)] [path : (& str)])
-  (:cold) : String
-  (str_cat.str-cat-scoped "checkout inventory: " action " at `" path "`"))
+(define (package-inventory-mismatch
+  [action : (& str)]
+  [path : (& str)]
+  [unavailable? : bool])
+  (:cold) : VerificationError
+  (VerificationError
+    (str_cat.str-cat-scoped "checkout inventory: " action)
+    (string.copy path)
+    unavailable?))
+
+(define (verification-message
+  [failure : (& VerificationError)]
+  [path : (& str)]) : String
+  (if (string.eq path "")
+    (string.copy (& failure.reason))
+    (string.concat4-borrowed (& failure.reason) " at `" path "`")))
 
 ;; The decoder has already checked parent relationships and canonical order.
 ;; Each frame enumerates actual names byte-for-byte, then consumes exactly its
@@ -383,10 +392,10 @@
       (> depth fs.owned-tree-max-depth)
       (return
         (Err
-          (invalid
-            (package-inventory-mismatch
-              "invalid checkout directory"
-              (& display))))))
+          (package-inventory-mismatch
+            "invalid checkout directory"
+            (& display)
+            false))))
     (let
       [_ (try (package-inventory-check-directory dir (& display)))]
       [listing : fs.FsStringVector
@@ -394,9 +403,7 @@
           [(OkIoStringVector items) items]
           [_
             (return
-              (Err
-                (unavailable
-                  (package-inventory-mismatch "cannot list" (& display)))))])]
+              (Err (package-inventory-mismatch "cannot list" (& display) true)))])]
       [actual : name_map.Map
         (name_map.with-capacity (names.len (& listing.items)))]
       [actual-count : i64 0]
@@ -443,10 +450,10 @@
                 (< (string.index-of-byte name 0 (cast 58 : u8)) 0))
               (return
                 (Err
-                  (invalid
-                    (package-inventory-mismatch
-                      "missing or unsupported path"
-                      (& entry.path))))))
+                  (package-inventory-mismatch
+                    "missing or unsupported path"
+                    (& entry.path)
+                    false))))
             (when target (set! tracked-target true))
             (+= cursor 1)
             (+= expected-count 1)
@@ -473,17 +480,17 @@
                   [(BlobMismatch)
                     (return
                       (Err
-                        (invalid
-                          (package-inventory-mismatch
-                            "changed file"
-                            (& entry.path)))))]
+                        (package-inventory-mismatch
+                          "changed file"
+                          (& entry.path)
+                          false)))]
                   [(BlobUnavailable)
                     (return
                       (Err
-                        (unavailable
-                          (package-inventory-mismatch
-                            "cannot read file"
-                            (& entry.path)))))])))
+                        (package-inventory-mismatch
+                          "cannot read file"
+                          (& entry.path)
+                          true)))])))
             (buffer.byte-buf-builder-append-string
               (&mut raw)
               (package-inventory-mode (& entry.kind)))
@@ -505,18 +512,18 @@
           [(ErrFsFileKind _)
             (return
               (Err
-                (unavailable
-                  (package-inventory-mismatch
-                    "cannot inspect checkout directory"
-                    "target"))))]))
+                (package-inventory-mismatch
+                  "cannot inspect checkout directory"
+                  "target"
+                  true)))]))
       (unless
         (or derived (= actual-count expected-count))
         (return
           (Err
-            (invalid
-              (package-inventory-mismatch
-                "unexpected checkout entries"
-                (& display))))))
+            (package-inventory-mismatch
+              "unexpected checkout entries"
+              (& display)
+              false))))
       (let
         [body : String (buffer.byte-buf-builder-finish-string (& raw))]
         (match (package-inventory-object-id
@@ -527,10 +534,10 @@
             (if (string.eq (& id.binary) tree)
               (Ok cursor)
               (Err
-                (invalid
-                  (package-inventory-mismatch
-                    "Git tree ID mismatch"
-                    (& display)))))]
+                (package-inventory-mismatch
+                  "Git tree ID mismatch"
+                  (& display)
+                  false)))]
           [(Err message) (Err (invalid message))])))))
 
 (define (package-inventory-verify

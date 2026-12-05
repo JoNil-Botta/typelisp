@@ -25,6 +25,7 @@ stdout not-contains clean
 run __complete --prefix= cache
 stdout contains status
 stdout contains location
+stdout contains verify
 stdout not-contains --manifest-path
 run __complete --prefix= inspect sysroot
 stdout contains --sysroot
@@ -195,7 +196,7 @@ exit nonzero
 stderr not-contains Did you mean
 run cache statsu
 exit nonzero
-stderr contains expected 'location' or 'status'
+stderr contains expected 'location', 'status' or 'verify'
 stderr contains Did you mean 'status'?
 run help borrowing
 stderr contains SPEC.md

@@ -16,7 +16,7 @@ byte_buf_live_mut_empty_oversize|all|0,1,2|tests/integration/byte_buf_live_bound
 byte_buf_live_empty|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|42|-|9|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|-
 byte_buf_live_mut_empty|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|42|-|10|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|-
 byte_buf_live_append_negative|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|11|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
-byte_buf_live_append_overflow|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|12|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:tl: array index out of bounds\n
+byte_buf_live_append_overflow|all|0,1,2|tests/integration/byte_buf_live_bounds.tl|134|-|12|stdlib/io.tl stdlib/string.tl stdlib/byte_buf.tl|expected-stderr:size: arithmetic overflow\n
 argv|all|-|tests/integration/argv.tl|7|alpha\n|alpha beta|stdlib/io.tl stdlib/string.tl|-
 bytes_view_no_alloc|all|-|tests/integration/bytes_view_no_alloc.tl|42|-|-|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|-
 bytes_view_no_alloc|all|0,2|tests/integration/bytes_view_no_alloc.tl|42|-|-|stdlib/byte_buf.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|stage-stdlib

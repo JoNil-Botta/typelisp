@@ -7,4 +7,3 @@ JoNil-Botta/typelisp#7466
 JoNil-Botta/typelisp#7467
 JoNil-Botta/typelisp#7468
 JoNil-Botta/typelisp#7470
-JoNil-Botta/typelisp#7660

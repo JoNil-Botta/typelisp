@@ -8,10 +8,11 @@ index and complete supplemental graphs to stdout. `--emit-ledger` retains
 the v2 format consumed by the trusted-boundary report.
 
 The supplemental check partitions the sorted recursive census into groups
-of eight files. The observer uses the compiler's canonical path-to-module
-mapping, disables lazy imports, and checks each group with the compiler
-semantic observer. Both target configurations use the compiler's built-in
-predicates and no additional cfg flags. A file earns coverage through at
+of six files. This keeps the eager Windows resolver and its dependencies
+within the observer's existing work cap. The observer uses the compiler's
+canonical path-to-module mapping, disables lazy imports, and checks each
+group with the compiler semantic observer. Both target configurations use
+the compiler's built-in predicates and no additional cfg flags. A file earns coverage through at
 least one non-generated declaration event with that exact defining path
 in a successful check. If neither target produces such an event, verification
 fails with the file path. On a single target, a zero count records that the
@@ -30,9 +31,9 @@ template program demonstrates concrete `eq`, `hash`, `option`, `queue`,
 also include generated declarations produced by stdlib imports and
 declaration-emitting macros.
 
-On main at `b3d1d40e9`, the default checks of `roots.tl` observe 52 of
-174 source files across both targets. The supplemental checks observe all
-174 on each target, including declarations
+On main at `9a68c8372`, the default checks of `roots.tl` observe 52 of
+176 source files across both targets. The supplemental checks observe all
+176 on each target, including declarations
 under Linux and Windows cfg arms and the public test helper `stdlib/test.tl`.
 The counts reflect the available declarations under an explicit eager import.
 For example, `net_windows_socket.tl` contributes 11 declarations on Linux and
@@ -43,8 +44,8 @@ import and build routes.
 
 | Target | Baseline source declarations | Eager source declarations |
 | --- | ---: | ---: |
-| Linux | 3,023 | 7,538 |
-| Windows | 3,024 | 7,806 |
+| Linux | 3,030 | 7,553 |
+| Windows | 3,031 | 7,823 |
 
 These are observed source declarations, including type and macro declarations.
 The eight concrete specializations are listed by compiler key in

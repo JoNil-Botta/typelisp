@@ -8,7 +8,9 @@ check_production_coverage() (
     allocation_limit=$((24 * 1024 * 1024 * 1024))
     # Keep compiler and graph limits fixed. The observer resolves each path
     # with the compiler's canonical module identity and disables lazy loading.
-    split -l 8 -d -a 3 "$w/source-paths" "$coverage/modules-"
+    # Six imports per group keep the eager Windows resolver and its
+    # dependencies within the existing observer work budget.
+    split -l 6 -d -a 3 "$w/source-paths" "$coverage/modules-"
     : > "$coverage/declarations"
     : > "$coverage/policy"
     {

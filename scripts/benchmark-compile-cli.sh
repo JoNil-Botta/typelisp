@@ -332,15 +332,26 @@ append_profile_lifetime_rows() {
         >> "$PROFILE_LIFETIME_TSV"
 }
 
-write_profile_detail_top_rows() {
+write_profile_detail_top_rows() (
     tab=$(printf '\t')
+    sort_status_file="$WORKDIR/profile-detail-sort.status"
+    report_status=0
     {
-        printf 'build_opt_level\tworkload_opt_level\tphase\telapsed_ms\tname\n'
-        awk 'NR > 1 { print }' "$PROFILE_DETAIL_TSV" \
-            | sort -t "$tab" -k4,4nr \
-            | head -40
-    } > "$PROFILE_DETAIL_TOP_TSV"
-}
+        printf 'build_opt_level\tworkload_opt_level\tphase\telapsed_ms\tname\n' &&
+        {
+            # Keep the producer status as well as the POSIX pipeline status.
+            sort_status=0
+            { IFS= read -r header && sort -t "$tab" -k4,4nr; } \
+                < "$PROFILE_DETAIL_TSV" || sort_status=$?
+            printf '%s\n' "$sort_status" > "$sort_status_file"
+        } | awk 'NR <= 40'
+    } > "$PROFILE_DETAIL_TOP_TSV" || report_status=$?
+    if [ "$report_status" -eq 0 ]; then
+        read -r report_status < "$sort_status_file" || report_status=1
+    fi
+    rm -f "$sort_status_file"
+    return "$report_status"
+)
 
 profile_total_ms() {
     stderr=$1

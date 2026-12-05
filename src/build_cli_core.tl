@@ -3656,6 +3656,7 @@
   [obj-path : String]
   [artifact-path : String]
   [link-inputs : build_run_core.SourceToolLinkInputs]
+  [pdb-name : String]
   [external-fallback : (&mut bool)])
   (:cold) : build_run_core.SourceToolCommandStatus
   (match kind
@@ -3668,6 +3669,7 @@
         artifact-path
         link-inputs
         debug?
+        pdb-name
         external-fallback)]
     [(CompilerPkgKindLib)
       (build_run_core.source-tool-assemble-and-archive
@@ -3684,22 +3686,12 @@
 
 (define (build-package-pdb-path [artifact-path : (& str)])
   (:cold) : String
-  (build_run_core.source-tool-replace-extension
-    (string.copy artifact-path)
-    ".pdb"))
+  (build_run_core.source-tool-pdb-path artifact-path))
 
-(define (build-package-pdb-link-inputs
-  [inputs : build_run_core.SourceToolLinkInputs]
-  [artifact-path : (& str)]
-  [pdb-path : (& str)])
-  (:cold) : build_run_core.SourceToolLinkInputs
-  (if (string.eq pdb-path "")
-    inputs
-    (build_run_core.source-tool-link-inputs-add-raw-arg
-      (build_run_core.source-tool-link-inputs-add-raw-arg
-        inputs
-        (str_cat.str-cat "/PDB:" (build-package-pdb-path artifact-path)))
-      (str_cat.str-cat "/PDBALTPATH:" (fs.basename pdb-path)))))
+;; The staged image links as `r.exe`; its RSDS record names the published PDB.
+(define (build-package-pdb-name [artifact-path : (& str)])
+  (:cold) : String
+  (fs.basename (& (build-package-pdb-path artifact-path))))
 
 (define (build-package-graph-node-artifact-paths
   [node : BuildPackageGraphNode]
@@ -5143,10 +5135,7 @@
       (let
         [command-text
           (cond
-            [(build_run_core.source-tool-static-pe?
-                target
-                (& link-inputs)
-                debug?)
+            [(build_run_core.source-tool-static-pe? target (& link-inputs))
               (build-package-transcript-field
                 "runtime artifact tool"
                 "typelisp-static-pe-v1")]
@@ -5174,22 +5163,16 @@
                         command-inputs)]
                     [(Windows)
                       (let
-                        [pdb-path : String
-                          (if debug?
-                            (build-package-pdb-path (& artifact-path))
-                            "")]
-                        [inputs
-                          (build-package-pdb-link-inputs
-                            command-inputs
-                            (& artifact-path)
-                            (& pdb-path))]
+                        [pdb-name : String
+                          (build-package-pdb-name (& artifact-path))]
                         (try
                           (build_run_core.source-tool-windows-linker-command
                             tools
                             obj-path
                             artifact-path
-                            inputs
-                            debug?)))])]
+                            command-inputs
+                            debug?
+                            pdb-name)))])]
                 (try
                   (build-package-command-transcript
                     "runtime artifact tool"
@@ -6875,10 +6858,8 @@
                             (owned_view.compiler-owned-shared-view stage.obj)
                             (owned_view.compiler-owned-shared-view
                               stage.artifact)
-                            (build-package-pdb-link-inputs
-                              link-inputs
-                              (& stage.artifact)
-                              (& pdb-path))
+                            link-inputs
+                            (build-package-pdb-name (& artifact-path))
                             (&mut external-fallback))])
                       Ok)]
                   (match runtime-status

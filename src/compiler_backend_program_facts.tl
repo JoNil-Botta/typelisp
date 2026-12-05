@@ -1093,7 +1093,7 @@
       (be_state.compiler-backend-state-representations
         backend-state
         type-segment-bases
-        functions
+        (be_state.compiler-backend-global-shared-view functions)
         externs)]
     [tables : (Box be_state.CompilerBackendProgramTables)
       (box
@@ -1102,6 +1102,7 @@
           representations
           function-ids
           function-names
+          (__tl_make-array String function-count)
           function-signatures
           function-leading-sret
           extern-signature-ids
@@ -1126,6 +1127,18 @@
       (compiler-backend-state-set-emission-symbols!
         backend-state
         (be_state.CompilerBackendEmissionSymbols.Program index))
+      (let
+        [tables (be_state.compiler-backend-program-tables index)]
+        (for [slot (iterator.range 0 function-count)]
+          (match (& (array-ref functions.slots slot))
+            [(Function name _ _ _ _ _ _)
+              (owned_view.compiler-owned-cell-set!
+                tables.function-symbols
+                slot
+                (be_operand.compiler-backend-function-symbol-uncached
+                  index
+                  name
+                  slot))])))
       index)))
 
 (define (compiler-backend-group-representation-kind
@@ -2072,7 +2085,7 @@
 ;; code is emitted rather than linked against a missing symbol.
 (define (compiler-backend-extern-symbol-referenced?
   [runtime-index : (& runtime-index be_state.CompilerBackendRuntimeIndex)]
-  [referenced-functions : (& referenced-functions be_state.BackendSymbolSeq)]
+  [referenced-functions : (& referenced-functions backend_i64_i64_map.Map)]
   [extern-name-id : i64]
   [source-name-id : i64]
   [link-symbol-id : i64]) : bool
@@ -2080,11 +2093,9 @@
     (backend_i64_i64_map.contains? (& runtime-index.calls) extern-name-id)
     (backend_i64_i64_map.contains? (& runtime-index.calls) source-name-id)
     (backend_i64_i64_map.contains? (& runtime-index.calls) link-symbol-id)
-    (be_state.compiler-backend-symbol-list-contains-any-id3?
-      referenced-functions
-      extern-name-id
-      source-name-id
-      link-symbol-id)))
+    (backend_i64_i64_map.contains? referenced-functions extern-name-id)
+    (backend_i64_i64_map.contains? referenced-functions source-name-id)
+    (backend_i64_i64_map.contains? referenced-functions link-symbol-id)))
 
 (define (compiler-backend-validate-program
   [globals : compiler_ir_types.CompilerIrGlobalSeq]
@@ -2093,7 +2104,7 @@
   [plan : be_state.CompilerBackendRuntimePlan]
   [index : be_state.CompilerBackendProgramIndex]
   [runtime-index : (& be_state.CompilerBackendRuntimeIndex)]
-  [referenced : (& be_state.BackendSymbolSeq)]
+  [referenced : (& backend_i64_i64_map.Map)]
   [emit-entry : bool]) : be_state.ResultCompilerBackendSymbolValidation
   (for [position (iterator.range 0 externs.len)]
     (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs position)

@@ -103,7 +103,8 @@
         "input.obj"
         "output.exe"
         (build_run.source-tool-link-inputs-empty)
-        false)]
+        false
+        "")]
     (build_run.source-tool-string-list-contains?
       linker-args
       (build_run.source-tool-windows-stack-reserve-arg))))
@@ -115,7 +116,8 @@
         "input.obj"
         "output.exe"
         (build_run.source-tool-link-inputs-empty)
-        false)]
+        false
+        "")]
     (build_run.source-tool-string-list-contains? linker-args "/Brepro")))
 
 (define (source-tool-windows-debug-linker-smoke-ok?) : bool
@@ -125,15 +127,20 @@
         "input.obj"
         "output.exe"
         (build_run.source-tool-link-inputs-empty)
-        true)]
+        true
+        "app.pdb")]
     [release-args
       (build_run.source-tool-windows-linker-args
         "input.obj"
         "output.exe"
         (build_run.source-tool-link-inputs-empty)
-        false)]
+        false
+        "")]
     (and
       (build_run.source-tool-string-list-contains? debug-args "/DEBUG")
+      (build_run.source-tool-string-list-contains?
+        debug-args
+        "/PDBALTPATH:app.pdb")
       (not (build_run.source-tool-string-list-contains? release-args "/DEBUG")))))
 
 (define (source-tool-linux-assembly-object-smoke-ok?) : bool

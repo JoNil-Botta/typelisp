@@ -20,7 +20,8 @@
 (import compiler_semantic_lint_facts as facts)
 (import lint_core)
 (import cli_option_core as cli)
-(import lint_policy_core as policy)
+(import lint_policy_core as lint_policy)
+(import lint_result_core as lint_result)
 (import lint_baseline_core as baseline)
 (import lint_baseline_identity as identity)
 
@@ -513,8 +514,7 @@
 (define (collect!
   [address : i64]
   [file : (& File)]
-  [finding : lint_core.LintFinding]
-  [decisions : (& policy.LintPolicyDecisions)]) : unit
+  [item : (& lint_policy.LintPolicyResolvedFinding)]) : unit
   (let
     [run
       (unsafe
@@ -522,8 +522,12 @@
     [state
       (unsafe
         (ptr-read (ptr-cast run : (Ptr Run))))]
-    [level (policy.lint-policy-rule-level decisions (& finding.rule-id))]
-    [slot (finding-site (& finding))]
+    [slot (finding-site (& item.finding))]
+    [rank (lint_result.lint-result-level-rank item)]
+    [position
+      (+
+        (* (cast item.finding.span.start-line : i64) 2147483648)
+        (cast item.finding.span.start-col : i64))]
     [candidate
       (match (hints.get-borrowed (& file.sites) (& slot))
         [(LookupFound value) value]
@@ -536,7 +540,7 @@
             candidate)]
         [_ candidate])]
     (when
-      (and (string.eq (& key) "") (policy.lint-policy-level-enabled? level))
+      (string.eq (& key) "")
       (cli.cli-tool-write-report
         (cat.str-cat "ambiguous-or-unbaselineable " slot "\n")))
     (unsafe
@@ -545,10 +549,8 @@
         (baseline.record!
           (&mut state.current)
           (string.copy (& key))
-          level
-          (+
-            (* (cast finding.span.start-line : i64) 2147483648)
-            (cast finding.span.start-col : i64))))
+          rank
+          position))
       (set! (deref run).current state.current))))
 
 (define (error-status [reason : (& str)]) : i64
@@ -703,11 +705,13 @@
     (unsafe
       (set! (deref ptr).semantic state.semantic))))
 
-(define (collect-findings!
+;: Record every enabled finding of one composed file result in the run census
+;: under its canonical baseline identity. Site witnesses span the whole file,
+;: so every site is noted before any identity is chosen.
+(define (attach!
   [address : i64]
   [file : (&mut File)]
-  [items : (& lint_core.LintFindings)]
-  [decisions : (& policy.LintPolicyDecisions)]) : unit
+  [items : (& lint_result.LintResult)]) : unit
   (when
     (> items.len baseline.max-rows)
     (let
@@ -718,6 +722,6 @@
         (set! (deref run).current.overflow true)))
     (return unit))
   (for [i (iterator.range 0 items.len)]
-    (note-site! file (& (array-ref items.slots i))))
+    (note-site! file (& (array-ref items.items i).finding)))
   (for [i (iterator.range 0 items.len)]
-    (collect! address file (lint_core.lint-findings-ref items i) decisions)))
+    (collect! address file (& (array-ref items.items i)))))

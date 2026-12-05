@@ -46,7 +46,7 @@
       (base.record!
         (&mut current)
         (sample (& (array-ref rules.slots i).rule-id))
-        Warn
+        1
         0))
     (let
       [first (run (&mut current) (& empty) true false)]
@@ -70,7 +70,7 @@
     [old (strings.new)]
     [id (sample "nested-let")]
     (strings.push-ref! (&mut old) (string.copy (& id)))
-    (base.record! (&mut current) (string.copy (& id)) Allow 0)
+    (base.record! (&mut current) (string.copy (& id)) 0 0)
     (let
       [stale (run (&mut current) (& old) false false)]
       (test.assert-i64-eq stale.stale 1 "allow cannot consume debt")
@@ -78,18 +78,18 @@
     (test.assert-true
       (run (&mut current) (& old) false true).failed
       "strict stale")
-    (base.record! (&mut current) (string.copy (& id)) Deny 0)
+    (base.record! (&mut current) (string.copy (& id)) 2 0)
     (test.assert-false
       (run (&mut current) (& old) false true).failed
       "matched deny")
-    (base.record! (&mut current) (string.copy (& id)) Deny 0)
+    (base.record! (&mut current) (string.copy (& id)) 2 0)
     (let
       [result (run (&mut current) (& old) false true)]
       (test.assert-i64-eq result.fresh 1 "one new occurrence")
       (test.assert-true result.failed "new deny"))
     (let
       [absolute (base.new)]
-      (base.record! (&mut absolute) (string.copy (& id)) Forbid 0)
+      (base.record! (&mut absolute) (string.copy (& id)) 3 0)
       (test.assert-true
         (run (&mut absolute) (& old) false false).failed
         "matched forbid")
@@ -98,7 +98,7 @@
         "generate forbid"))
     (let
       [uncertain (base.new)]
-      (base.record! (&mut uncertain) "" Warn 0)
+      (base.record! (&mut uncertain) "" 1 0)
       (let
         [result (run (&mut uncertain) (& old) false false)]
         (test.assert-i64-eq result.stale 1 "ambiguous cannot consume a row")
@@ -107,7 +107,7 @@
       (test.assert-true
         (run (&mut uncertain) (& old) true false).failed
         "cannot generate ambiguous")
-      (base.record! (&mut uncertain) "" Deny 0)
+      (base.record! (&mut uncertain) "" 2 0)
       (test.assert-true
         (run (&mut uncertain) (& old) false false).failed
         "ambiguous deny"))))
@@ -293,7 +293,7 @@
     [current (base.new)]
     [old (strings.new)]
     (set! current.bytes base.max-bytes)
-    (base.record! (&mut current) (sample "nested-let") Warn 0)
+    (base.record! (&mut current) (sample "nested-let") 1 0)
     (test.assert-true current.overflow "refuse before allocating another key")
     (test.assert-i64-eq current.rows.len 0 "limit does not grow the row set")
     (test.assert-true
@@ -309,8 +309,8 @@
     [old (strings.new)]
     [id (sample "nested-let")]
     (strings.push-ref! (&mut old) (string.copy (& id)))
-    (base.record! (&mut current) (string.copy (& id)) Warn 100)
-    (base.record! (&mut current) (string.copy (& id)) Deny 50)
+    (base.record! (&mut current) (string.copy (& id)) 1 100)
+    (base.record! (&mut current) (string.copy (& id)) 2 50)
     (let
       [result (run (&mut current) (& old) false false)]
       (test.assert-false

@@ -7,6 +7,10 @@
 (import linker_pe_imports as imp)
 (import linker_pe_layout as layout)
 (import linker_pe_verify as verify)
+(import linker_pe_codeview as cv)
+(import linker_pe_pdb as pdb)
+(import linker_pdb_msf as msf)
+(import linker_pe_rsds as rsds)
 (import stdlib.process)
 (import stdlib.fs)
 (import stdlib.io)
@@ -15,6 +19,12 @@
 (import stdlib.byte_le as le)
 (import stdlib.string)
 (import stdlib.iterator)
+(cfg test (import stdlib.test))
+(cfg test (import linker_archive_core as archive))
+(cfg test (import stdlib.vector))
+(cfg test (import (vector.vector String core) as paths))
+(cfg test (import (vector.vector cv.Contribution core) as contributions))
+(cfg test (import (vector.vector cv.Line core) as lines))
 
 (defstruct Tls
   (directory i64)
@@ -26,11 +36,20 @@
   (Ok Tls)
   (Err String))
 
+(defstruct SelectedLayout
+  (graph graph.Graph)
+  (plan layout.Plan))
+
+(defenum Selection
+  (Omitted)
+  (Selected (Box SelectedLayout)))
+
 (defstruct VerifiedImage
   (bytes buf.ByteBuf)
   (entry i64)
   (tls layout.TlsClaim)
-  (thunk i64))
+  (thunk i64)
+  (selection Selection))
 
 (defenum ResultImage
   (Ok VerifiedImage)
@@ -101,8 +120,12 @@
         (try (imp.symbol! g "_tls_used" section 0 true))
         (Ok (Tls symbol idx start? true))))))
 
-(define (image! [g : (&mut g graph.Graph)] [s : (& imp.State)]) : ResultImage
+(define (image!
+  [selected-graph : graph.Graph]
+  [s : (& imp.State)]
+  [inspect? : bool]) : ResultImage
   (let
+    [g (&mut selected-graph)]
     [imports (try (imp.layout! g s))]
     [tls (try (prepare-tls! g))]
     [p (try (layout.plan! g))]
@@ -189,12 +212,25 @@
               (array-ref p.sections input.code).rva
               (array-ref g.sections.slots imports.thunks).offset))]
         (try (verify.verify (& out) s entry (& claim) thunk))
-        (Ok (VerifiedImage (buf.from-array out) entry claim thunk))))))
+        (Ok
+          (VerifiedImage
+            (buf.from-array out)
+            entry
+            claim
+            thunk
+            (if inspect?
+              (Selected (box (SelectedLayout selected-graph p)))
+              (Omitted))))))))
 
-(define (resolve-image
+(defenum ResultGraph
+  (Ok graph.Graph)
+  (Err String))
+
+(define (resolve-graph
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
-  [s : (&mut imp.State)]) : ResultImage
+  [s : (&mut imp.State)]
+  [inspect : (&mut resolve.Inspection)]) : ResultGraph
   (let
     [g (graph.new)]
     [libs (resolve.new)]
@@ -208,7 +244,12 @@
       [(ErrIoBytes error) (return (Err (io.error-message error)))]
       [(OkIoBytes contents)
         (try
-          (input.object! (&mut g) (&mut libs.keys) (& (buf.to-array contents))))])
+          (resolve.admit!
+            (&mut g)
+            (&mut libs.keys)
+            inspect
+            (input.primary)
+            (buf.to-array contents)))])
     (for [i (iterator.range 0 (process.args-count libraries))]
       (let
         [path (process.args-ref libraries i)]
@@ -223,8 +264,15 @@
                 0
                 "COFF archive exceeds input limit"))))
         (try (resolve.open! (&mut libs) (& path)))))
-    (try (resolve.select! (&mut g) (&mut libs) s))
-    (image! (&mut g) s)))
+    (try (resolve.select! (&mut g) (&mut libs) s inspect))
+    (Ok g)))
+
+(define (resolve-image
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [s : (&mut imp.State)]
+  [inspect : (&mut resolve.Inspection)]) : ResultImage
+  (image! (try (resolve-graph object libraries s inspect)) s inspect.enabled))
 
 (defenum ResultLink
   (Linked VerifiedImage)
@@ -234,9 +282,161 @@
 (define (link [object : (& str)] [libraries : (& process.ProcessStringList)]) : ResultLink
   (let
     [s (imp.new)]
-    (match (resolve-image object libraries (&mut s))
+    (match (resolve-image
+      object
+      libraries
+      (&mut s)
+      (&mut (resolve.inspection false)))
       [(Ok image) (Linked image)]
       [(Err message)
         (if s.needs-host
           (NeedsHost message)
           (Failed message))])))
+
+(defenum DebugDirectory
+  (NoDirectory)
+  (CodeView rsds.Request))
+
+(defstruct DebugInfo
+  (lines cv.Projection)
+  (pdb buf.ByteBuf))
+
+(defenum ResultDebugInfo
+  (Ok DebugInfo)
+  (Err msf.Failure))
+
+;; Pack the selected image's C13 lines into a PDB. A reserved CodeView
+;; directory receives the matching RSDS record in the image bytes.
+(define (debug-info!
+  [image : (&mut VerifiedImage)]
+  [inspect : (& resolve.Inspection)]
+  [request : (& DebugDirectory)]) : ResultDebugInfo
+  (match (& image.selection)
+    [(Selected selected)
+      (let
+        [lines
+          (match (cv.project
+            inspect
+            (& (deref selected).graph)
+            (& (deref selected).plan))
+            [(Ok lines) lines]
+            [(Err message) (return (Err (msf.failed message)))])]
+        [raw
+          (buf.from-array
+            (try
+              (pdb.build
+                (& lines)
+                (& image.bytes.slots)
+                (& (deref selected).graph)
+                (& (deref selected).plan))))]
+        (match request
+          [(NoDirectory) unit]
+          [(CodeView record)
+            (match (rsds.bind!
+              (&mut image.bytes.slots)
+              (& (deref selected).graph)
+              (& (deref selected).plan)
+              record
+              (& raw.slots))
+              [(Ok) unit]
+              [(Err message) (return (Err (msf.failed message)))])])
+        (Ok (DebugInfo lines raw)))]
+    [(Omitted) (Err (msf.failed "missing PE debug selection"))]))
+
+(defstruct DebugImage
+  (image VerifiedImage)
+  (pdb buf.ByteBuf))
+
+(defenum ResultDebugImage
+  (Ok DebugImage)
+  (Err msf.Failure))
+
+(define (resolve-debug-image
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [s : (&mut imp.State)]
+  [pdb-name : (& str)]) : ResultDebugImage
+  (let
+    [inspect (resolve.inspection true)]
+    [g
+      (match (resolve-graph object libraries s (&mut inspect))
+        [(Ok g) g]
+        [(Err message) (return (Err (msf.failed message)))])]
+    [request
+      (match (rsds.reserve! (&mut g) pdb-name)
+        [(Ok record) (CodeView record)]
+        [(Err message) (return (Err (msf.failed message)))])]
+    [image
+      (match (image! g s true)
+        [(Ok image) image]
+        [(Err message) (return (Err (msf.failed message)))])]
+    [info (try (debug-info! (&mut image) (& inspect) (& request)))]
+    (Ok (DebugImage image info.pdb))))
+
+(defenum ResultDebugLink
+  (Linked DebugImage)
+  (NeedsHost String)
+  (Failed String))
+
+;; A host linker can still link past a PDB format limit, as it can resolve an
+;; unsupported import.
+(define (debug-failure [s : (& imp.State)] [failure : msf.Failure]) : ResultDebugLink
+  (if (or s.needs-host failure.capacity)
+    (NeedsHost failure.message)
+    (Failed failure.message)))
+
+;; The image's RSDS record names `pdb-name`, which the caller places beside
+;; the image.
+(define (link-debug
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [pdb-name : (& str)]) : ResultDebugLink
+  (let
+    [s (imp.new)]
+    (match (resolve-debug-image object libraries (&mut s) pdb-name)
+      [(Ok pair) (Linked pair)]
+      [(Err failure) (debug-failure (& s) failure)])))
+
+(test
+  pdb-capacity-needs-host
+  ;; One compiland per archive member: one more module than u16 stream
+  ;; indices can name reaches the PDB builder's stream check.
+  (let
+    [modules (- msf.max-streams (- pdb.first-module-stream 1))]
+    [debug (cv.Projection (paths.new) (contributions.new) (lines.new))]
+    [state (imp.new)]
+    (for [i (iterator.range 0 modules)]
+      (contributions.push-ref!
+        (&mut debug.contributions)
+        (cv.Contribution
+          (input.ObjectOrigin
+            (archive.ArchiveMemberId (archive.ArchiveIdentity 0 0) i 0)
+            0)
+          0
+          0
+          0
+          0
+          0
+          0
+          1
+          0
+          1
+          0
+          0)))
+    (match (pdb.build
+      (& debug)
+      (& (__tl_make-array u8 0))
+      (& (graph.new))
+      (& (layout.Plan (make-array layout.Span 11) 0 0 4096 0 0)))
+      [(Ok _) (test.assert-true false "over-limit PDB accepted")]
+      [(Err failure)
+        (match (debug-failure (& state) failure)
+          [(NeedsHost message)
+            (test.assert-string-eq
+              (& message)
+              "PDB modules exceed u16 stream indices"
+              "capacity message")]
+          [_ (test.assert-true false "PDB capacity did not select the host")])])
+    (match (debug-failure (& state) (msf.failed "invalid C13"))
+      [(Failed _) unit]
+      [_ (test.assert-true false "malformed debug input selected the host")])))

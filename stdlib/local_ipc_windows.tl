@@ -655,7 +655,7 @@
 
 ;: Slices close waits for a pending operation before and after closing the pipe.
 (define close-drain-slices : i64
-  20)
+  local_ipc.pending-drain-slices)
 
 ;: Payload words of a slot: the pipe, its event, its allocation, the pending
 ;: kind and the pending byte count.
@@ -718,7 +718,15 @@
         (let
           [_waited : WinHostResult
             (unsafe
-              (host call-wait-object event local_ipc.wait-slice-ms 0 0 0 0 0))]
+              (host
+                call-wait-object
+                event
+                local_ipc.teardown-slice-ms
+                0
+                0
+                0
+                0
+                0))]
           (set! count (+ count 1))))
       (unsafe
         (completed? block)))))
@@ -773,6 +781,12 @@
             (settle-wait event block close-drain-slices)))]
       (if settled
         (begin
+          (when
+            pending
+            (unsafe
+              (local_ipc.wipe-staging!
+                (byte-at block staging-offset)
+                (slot-get slot word-requested))))
           (unsafe
             (host call-close-handle event 0 0 0 0 0 0))
           (unsafe
@@ -1233,23 +1247,39 @@
         writing)]
     (match outcome.step
       [(Pending) outcome]
-      [(Progress count)
-        (unsafe
-          (slot-set! slot word-pending pending-none))
-        (cond
-          [writing outcome]
-          [(and (buffer-sound? (& (deref buffer))) (<= count buffer.len))
-            (unsafe
-              (string.string-runtime-copy-bytes!
-                (__tl_array-data buffer.slots)
-                (ptr-cast (byte-at block staging-offset) : (Ptr u8))
-                count))
-            outcome]
-          [else (WinIoOutcome (IoFailed (corrupt)) slots.poison-corrupt)])]
       [_
-        (unsafe
-          (slot-set! slot word-pending pending-none))
-        outcome])))
+        (unless
+          (unsafe
+            (completed? block))
+          ;; An error querying the request can leave the host using its storage.
+          (return
+            (WinIoOutcome
+              (IoFailed (corrupt))
+              (if (= outcome.poison slots.poison-lost)
+                slots.poison-lost
+                slots.poison-corrupt))))
+        (let
+          [settled : WinIoOutcome
+            (match outcome.step
+              [(Progress count)
+                (cond
+                  [writing outcome]
+                  [(and
+                    (buffer-sound? (& (deref buffer)))
+                    (<= count buffer.len))
+                    (unsafe
+                      (string.string-runtime-copy-bytes!
+                        (__tl_array-data buffer.slots)
+                        (ptr-cast (byte-at block staging-offset) : (Ptr u8))
+                        count))
+                    outcome]
+                  [else
+                    (WinIoOutcome (IoFailed (corrupt)) slots.poison-corrupt)])]
+              [_ outcome])]
+          (unsafe
+            (local_ipc.wipe-staging! (byte-at block staging-offset) requested)
+            (slot-set! slot word-pending pending-none))
+          settled)])))
 
 ;: Issue one overlapped transfer on the held slot of at most
 ;: `local_ipc.transfer-max` bytes of `buffer` and settle it without waiting.
@@ -1319,6 +1349,8 @@
         (let
           [failed : WinIoOutcome
             (completion-outcome 0 issued.error 0 requested writing)]
+          (unsafe
+            (local_ipc.wipe-staging! (byte-at block staging-offset) requested))
           (match failed.step
             [(Pending) (WinIoOutcome (IoFailed (corrupt)) slots.poison-corrupt)]
             [_ failed]))))))

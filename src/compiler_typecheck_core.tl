@@ -866,6 +866,12 @@
             (ptr-cast (__tl_array-data cell) : (Ptr TcMacroCallSiteStateData))))
         : i64))))
 
+(define (tc-empty-index-map) : tc_i64_i64_map.Map
+  (tc_i64_i64_map.Map
+    (__tl_make-array tc_i64_i64_map.GeneratedHashmapSlot 0)
+    0
+    0))
+
 (define (tc-checked-let-binding-fact-state-new) : TcCheckedLetBindingFactState
   (let
     [cell : (__tl_dyn-array TcCheckedLetBindingFactStateData)
@@ -880,8 +886,8 @@
         (__tl_make-array TcCheckedLetBindingFact 0)
         0
         0
-        (tc_i64_i64_map.with-capacity 1)
-        (tc_i64_i64_map.with-capacity 1)
+        (tc-empty-index-map)
+        (tc-empty-index-map)
         (__tl_make-array TcCheckedBinaryFact 0)
         0
         0
@@ -2370,10 +2376,8 @@
             (set!
               (deref data).facts
               (__tl_make-array TcCheckedLetBindingFact 0))
-            (set! (deref data).by-hash (tc_i64_i64_map.with-capacity 1))
-            (set!
-              (deref data).declaration-ordinals
-              (tc_i64_i64_map.with-capacity 1))
+            (set! (deref data).by-hash (tc-empty-index-map))
+            (set! (deref data).declaration-ordinals (tc-empty-index-map))
             (set!
               (deref data).binary-facts
               (__tl_make-array TcCheckedBinaryFact 0))
@@ -3461,7 +3465,7 @@
 
 ;; The part of a typecheck context that every context derived from one root
 ;; shares. Only the root constructors allocate it, in the owning job's
-;; lifetime arena; the `tc-context-with-*` derivations reuse it. The leading
+;; arena (or the matching loader edit). Derived contexts reuse it. The leading
 ;; words hold the addresses of the three fields that accessors hand out by
 ;; reference, so each is one load at a constant offset (an address-taken local
 ;; would keep the accessor from being inlined); `symbols-address` comes first.
@@ -3901,15 +3905,24 @@
     "typecheck: a typecheck context was created while a compatibility pool context is active"
     ""))
 
-;; Allocate a root context's shared block in the job's lifetime arena, which
-;; outlives every context of the job (a caller's scratch arena might not).
+;; Root contexts for the edit's pools live through import admission or final
+;; result export. Other root contexts follow their owning job.
 (define (tc-context-shared-new
   [job-state : TcJobState]
   [shared : TcContextShared]) : u64
   (let
     [guard : String (tc-context-compat-guard-message)]
     [_guard : unit (when (> (string.string-length guard) 0) (io.panic guard))]
-    [owner : i64 (tc-job-state-field job-state owner-arena i64)]
+    [job-owner : i64 (tc-job-state-field job-state owner-arena i64)]
+    [owner : i64
+      (if (and
+        (> cload.compiler-load-edit-owner 0)
+        (= job-state.address (tc-serial-job-state).address))
+        (ast.ast-edit-capture-arena
+          (ast.ast-node-pool-context-expr-segment-bases shared.pools)
+          (ast.ast-type-pool-cell-read shared.pools.type-pool).revision-cell
+          job-owner)
+        job-owner)]
     [home : i64 (arena.tl_arena_current)]
     [_enter : unit
       (if (= owner 0)
@@ -46994,7 +47007,7 @@
     -1
     -1
     0
-    (tc_i64_i64_map.with-capacity 0)
+    (tc-empty-index-map)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
@@ -84919,7 +84932,7 @@
       (if (tc-macro-walk-field state ctfe-needs-metadata)
         (let
           [owner : i64
-            (ast.ast-node-pool-context-base-arena (tc-context-pools ctx))]
+            (ast.ast-node-pool-context-payload-arena (tc-context-pools ctx))]
           [built : ctfe_support.CtfeEnv
             (in-arena
               (unsafe
@@ -98134,7 +98147,14 @@
 
 (define (tc-macro-owner-text-copy [state : TcMacroState] [text : (& str)]) : String
   (let
-    [owner : i64 (tc-macro-state-owner-arena state)]
+    [owner : i64
+      (if (and
+        (> cload.compiler-load-edit-owner 0)
+        (=
+          state.address
+          (tc-job-state-macro-state (tc-serial-job-state)).address))
+        cload.compiler-load-edit-owner
+        (tc-macro-state-owner-arena state))]
     (in-arena
       (unsafe
         (arena.from-raw-handle owner))
@@ -106657,8 +106677,8 @@
             ;; Macro expansion itself runs in a reclaimable arena. The CTFE
             ;; metadata cache is the one session value reused by downstream
             ;; comptime checks, so keep both its initial build and any splice
-            ;; extension in the checked AST pool's durable base owner.
-            (ast.ast-node-pool-context-base-arena (tc-context-pools ctx))
+            ;; extension with the checked AST payloads.
+            (ast.ast-node-pool-context-payload-arena (tc-context-pools ctx))
             (tc-macro-walk-field state macro-expand-ctfe-env-owner-arena))]
         (in-arena
           (unsafe
@@ -111721,7 +111741,7 @@
   (let
     [_resume : unit
       (unsafe
-        (arena.tl_arena_set (ast.ast-node-pool-context-base-arena pools)))]
+        (arena.tl_arena_set (ast.ast-node-pool-context-payload-arena pools)))]
     [program : ast.AstProgram (ast.ast-program decls)]
     (match (ast.ast-program-copy-append-above-with-maps
       pools
@@ -111789,7 +111809,7 @@
                     [_resume : unit
                       (unsafe
                         (arena.tl_arena_set
-                          (ast.ast-node-pool-context-base-arena pools)))]
+                          (ast.ast-node-pool-context-payload-arena pools)))]
                     [owned-generator : String (string.copy (& generator))]
                     [owned-path : String (string.copy (& import-path))]
                     [_store : unit
@@ -133579,7 +133599,7 @@
           [base-arena : arena.Arena
             (unsafe
               (arena.from-raw-handle
-                (ast.ast-node-pool-context-base-arena pools)))]
+                (ast.ast-node-pool-context-payload-arena pools)))]
           (in-arena
             base-arena
             (match expanded
@@ -133608,7 +133628,8 @@
       (let
         [base-arena : arena.Arena
           (unsafe
-            (arena.from-raw-handle (ast.ast-node-pool-context-base-arena pools)))]
+            (arena.from-raw-handle
+              (ast.ast-node-pool-context-payload-arena pools)))]
         (in-arena
           base-arena
           (Err
@@ -133655,7 +133676,7 @@
             [_resume : unit
               (unsafe
                 (arena.tl_arena_set
-                  (ast.ast-node-pool-context-base-arena pools)))]
+                  (ast.ast-node-pool-context-payload-arena pools)))]
             [paths : ast.AstDeclPathList
               (macro-decl-generation-copy-paths expanded-paths)]
             (match copied
@@ -133665,7 +133686,7 @@
       (let
         [_resume : unit
           (unsafe
-            (arena.tl_arena_set (ast.ast-node-pool-context-base-arena pools)))]
+            (arena.tl_arena_set (ast.ast-node-pool-context-payload-arena pools)))]
         [owned : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-copy
             (cdiag.compiler-diagnostic-box-shared-view diag))]

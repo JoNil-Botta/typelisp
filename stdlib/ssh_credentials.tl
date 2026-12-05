@@ -331,6 +331,31 @@
         [(Failed why) (latch-failure! admission why)]
         [(Done) Done])]))
 
+;: Borrowed admission state for checking and charging bounded backend I/O.
+(defstruct WorkBudget
+  (:lifetimes r ctl cancel-life)
+  (admission (&mut r (Admission ctl cancel-life)) (:opaque)))
+
+;: The absolute monotonic deadline shared with cancellable backend I/O.
+(define (work-deadline-ms [budget : (& (WorkBudget r ctl cancel-life))]) : i64
+  budget.admission.control.deadline-ms)
+
+;: The caller's sticky cancellation source for backend I/O.
+(define (work-cancellation [budget : (& (WorkBudget r ctl cancel-life))]) : (&
+    cancel-life
+    atomic.AtomicI64Buffer)
+  (& budget.admission.control.cancel.flag))
+
+;: The amount of caller work available for backend I/O.
+(define (work-remaining [budget : (& (WorkBudget r ctl cancel-life))]) : i64
+  budget.admission.control.work-left)
+
+;: Charge caller work and retain the first failed checkpoint.
+(define (work-checkpoint!
+  [budget : (&mut (WorkBudget r ctl cancel-life))]
+  [work : i64]) : Status
+  (admission-checkpoint! budget.admission work))
+
 ;: Driver-owned identity admission state and immutable capacity limits.
 (defstruct IdentitySink
   (:lifetimes ctl cancel-life)
@@ -348,6 +373,13 @@
   [sink : (&mut (IdentitySink ctl cancel-life))]
   [work : i64]) : Status
   (admission-checkpoint! (&mut sink.admission) work))
+
+;: Borrow the caller's work and deadline during bounded enumeration I/O.
+(define (enumeration-budget [sink : (&mut s (IdentitySink ctl cancel-life))]) : (WorkBudget
+    s
+    ctl
+    cancel-life)
+  (WorkBudget (&mut sink.admission)))
 
 ;: Search only the retained identities for a duplicate backend source.
 (define (has-source? [snapshot : (& s Snapshot)] [source : i64]) : bool
@@ -485,6 +517,7 @@
   (admission (Admission ctl cancel-life))
   (algorithm i64)
   (width i64)
+  (retire bool)
   (draft Draft))
 
 ;: Charge backend work against the caller's signing budget.
@@ -492,6 +525,18 @@
   [sink : (&mut (SignSink ctl cancel-life))]
   [work : i64]) : Status
   (admission-checkpoint! (&mut sink.admission) work))
+
+;: Borrow the caller's work and deadline during bounded signing I/O.
+(define (signing-budget [sink : (&mut s (SignSink ctl cancel-life))]) : (WorkBudget
+    s
+    ctl
+    cancel-life)
+  (WorkBudget (&mut sink.admission)))
+
+;: Retire the provider after this call when its backend cannot be reused.
+;: The original failure is still reported to the caller.
+(define (retire-signing! [sink : (&mut (SignSink ctl cancel-life))]) : unit
+  (set! sink.retire true))
 
 ;: Check the selected algorithm, exact width and budget before encoding.
 (define (admit-signature!
@@ -1034,6 +1079,7 @@
                 (Admission control Done)
                 (algorithm-index (& algorithm))
                 width
+                false
                 Empty)
               algorithm))])]))
 
@@ -1043,6 +1089,10 @@
     (SignSink ctl cancel-life))
   (&mut call.sink))
 
+;: Whether the backend asked to retire after the current signing operation.
+(define (signing-retired? [call : (& (SigningCall ctl cancel-life))]) : bool
+  call.sink.retire)
+
 ;: Check the callback and caller control again before releasing any signature.
 (define (finish-signing!
   [call : (SigningCall ctl cancel-life)]
@@ -1051,7 +1101,13 @@
     [status
       (match (signing-checkpoint! (&mut call.sink) 0)
         [(Failed why) (Failed why)]
-        [(Done) callback])]
+        [(Done)
+          (match callback
+            [(Done)
+              (if call.sink.retire
+                (Failed Stale)
+                Done)]
+            [(Failed why) (Failed why)])])]
     (match call.sink.draft
       [(Empty)
         (match status
@@ -1195,11 +1251,12 @@
                   algorithm
                   preimage
                   (credentials.signing-sink (&mut call)))]
+              [retire (credentials.signing-retired? (& call))]
               [result (credentials.finish-signing! call callback)]
               (match (& result)
                 [(SignFailed why)
                   (when
-                    (credentials.terminal? (& why))
+                    (or retire (credentials.terminal? (& why)))
                     (let
                       [_closed (close! provider)]
                       unit))]

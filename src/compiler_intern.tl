@@ -5549,6 +5549,58 @@
 (define intern-expansion-last-bytes : i64
   0)
 
+(defstruct InternExpansionCheckpoint
+  (generation i64)
+  (count i64)
+  (used i64)
+  (current (__tl_dyn-array InternExpansionFrame))
+  (segments (__tl_dyn-array i64))
+  (owner i64)
+  (mark i64))
+
+;; Loader admissions can retain an expansion chain through a parsed node. Keep
+;; its segment directory and partially filled last segment at the same address.
+(define (intern-expansion-checkpoint) : InternExpansionCheckpoint
+  (InternExpansionCheckpoint
+    intern-expansion-generation
+    intern-expansion-count
+    intern-expansion-used
+    (unsafe
+      (ptr-read (ptr-addr-of intern-expansion-current)))
+    (unsafe
+      (ptr-read (ptr-addr-of intern-expansion-segments)))
+    intern-expansion-arena
+    (if (= intern-expansion-arena 0)
+      0
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle intern-expansion-arena))
+        (tl_region_mark)))))
+
+(define (intern-expansion-rollback! [saved : InternExpansionCheckpoint]) : unit
+  (when
+    (and
+      (= saved.generation intern-expansion-generation)
+      (< saved.count intern-expansion-count))
+    (set! intern-expansion-current saved.current)
+    (set! intern-expansion-segments saved.segments)
+    (set! intern-expansion-count saved.count)
+    (set! intern-expansion-used saved.used)
+    (set! intern-expansion-last-id 0)
+    (set! intern-expansion-last-bytes 0)
+    (when
+      (> intern-expansion-arena 0)
+      (if (= saved.owner 0)
+        (begin
+          (unsafe
+            (tl_arena_destroy intern-expansion-arena))
+          (set! intern-expansion-arena 0))
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle saved.owner))
+          (unsafe
+            (tl_region_reset saved.mark)))))))
+
 (define (intern-expansion-none) : i64
   0)
 

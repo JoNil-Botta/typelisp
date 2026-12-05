@@ -2564,7 +2564,7 @@
         assignments
         dst
         role
-        (be_state.compiler-backend-string-shared-view width))]))
+        width)]))
 
 (define (compiler-backend-vector-store-dst
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -8196,10 +8196,10 @@
               (not (string.eq dst-home guard-b)))))]
       [result-exclude : (__tl_dyn-array String)
         (be_operand.compiler-backend-four-exclude
-          (be_state.compiler-backend-global-shared-view true-home)
-          (be_state.compiler-backend-global-shared-view false-home)
-          (be_state.compiler-backend-global-shared-view dest-reg)
-          (be_state.compiler-backend-global-shared-view guard-b))]
+          true-home
+          false-home
+          dest-reg
+          guard-b)]
       [result-peek : String
         (if use-dst-home?
           (owned_view.compiler-owned-shared-view dst-home)
@@ -8221,10 +8221,10 @@
           (not (string.eq conditional-address "")))]
       [conditional-exclude : (__tl_dyn-array String)
         (be_operand.compiler-backend-four-exclude
-          (be_state.compiler-backend-global-shared-view result-peek)
-          (be_state.compiler-backend-global-shared-view false-home)
-          (be_state.compiler-backend-global-shared-view dest-reg)
-          (be_state.compiler-backend-global-shared-view guard-b))]
+          result-peek
+          false-home
+          dest-reg
+          guard-b)]
       [conditional-peek : String
         (if conditional-direct?
           ""

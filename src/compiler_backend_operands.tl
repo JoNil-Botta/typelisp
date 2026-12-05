@@ -239,7 +239,7 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var : i64]
   [role : String]
-  [width : String]) : be_state.ResultBackendReg
+  [width : (& str)]) : be_state.ResultBackendReg
   (let
     [home
       (try
@@ -248,7 +248,7 @@
           assignments
           var
           (& role)))]
-    [reg : String (compiler-backend-vector-home-to-reg home width)]
+    [reg : String (compiler-backend-vector-home-to-reg home (be_state.compiler-backend-string-shared-view width))]
     (if (= (string.string-length reg) 0)
       (Err (compiler-backend-vector-home-unavailable role))
       (Ok reg))))
@@ -531,7 +531,7 @@
                   assignments
                   var
                   role
-                  (be_state.compiler-backend-string-shared-view width)))]
+                  width))]
             (Ok (Use "" reg)))])]
     [_ (Err (compiler-backend-vector-unsupported-message (be_state.compiler-backend-string-shared-view width) role))]))
 
@@ -1215,14 +1215,14 @@
 (define (compiler-backend-emit-store-float-var
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]
-  [reg : String]
+  [reg : (& str)]
   [ty : (& compiler_ast_types.AstType)]
   [backend-state : be_state.CompilerBackendState]) : String
   (compiler-backend-emit-float-var-transfer
     false
     assignments
     var-id
-    reg
+    (be_state.compiler-backend-string-shared-view reg)
     ty
     backend-state))
 
@@ -3345,7 +3345,7 @@
     (compiler-backend-emit-store-float-var
       assignments
       var-id
-      (be_state.compiler-backend-string-shared-view reg)
+      reg
       ty
       backend-state)
     (compiler-backend-emit-store-var assignments var-id reg backend-state)))
@@ -3898,11 +3898,15 @@
 ;; needs both select operand homes AND both compare operand homes excluded at
 ;; once; "" entries are inert (no register spells as the empty string).
 (define (compiler-backend-four-exclude
-  [r1 : String]
-  [r2 : String]
-  [r3 : String]
-  [r4 : String]) : (__tl_dyn-array String)
-  (__tl_make-array r1 r2 r3 r4))
+  [r1 : (& str)]
+  [r2 : (& str)]
+  [r3 : (& str)]
+  [r4 : (& str)]) : (__tl_dyn-array String)
+  (__tl_make-array
+    (be_state.compiler-backend-string-shared-view r1)
+    (be_state.compiler-backend-string-shared-view r2)
+    (be_state.compiler-backend-string-shared-view r3)
+    (be_state.compiler-backend-string-shared-view r4)))
 
 (define (compiler-backend-emit-call-space-sub [space : i64]) : String
   (if (= space 0)

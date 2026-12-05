@@ -336,10 +336,10 @@
   [out : compiler_liveness.CompilerLiveI64Set]) : compiler_liveness.CompilerLiveI64Set
   (match blocks
     [(Array seq)
-      (compiler-backend-addressable-group-vars-block-seq (owned_view.compiler-owned-reference-shared-view groups) (owned_view.compiler-owned-reference-shared-view seq) out 0)]))
+      (compiler-backend-addressable-group-vars-block-seq groups (owned_view.compiler-owned-reference-shared-view seq) out 0)]))
 
 (define (compiler-backend-addressable-group-vars-block-seq
-  [groups : compiler_liveness.CompilerLiveI64Set]
+  [groups : (& compiler_liveness.CompilerLiveI64Set)]
   [blocks : compiler_ir_types.CompilerIrBlockSeq]
   [out : compiler_liveness.CompilerLiveI64Set]
   [index : i64]) : compiler_liveness.CompilerLiveI64Set
@@ -348,9 +348,9 @@
     (match (compiler_ir_types.compiler-ir-block-seq-ref blocks index)
       [(Block _ instrs)
         (compiler-backend-addressable-group-vars-block-seq
-          (be_state.compiler-backend-global-shared-view groups)
+          groups
           blocks
-          (compiler-backend-addressable-group-vars-seq groups out instrs)
+          (compiler-backend-addressable-group-vars-seq (owned_view.compiler-owned-reference-shared-view groups) out instrs)
           (+ index 1))])))
 
 ;; Late IR rewrites can introduce copies after the allocator's group-var set
@@ -9233,7 +9233,7 @@
         from-label
         assignments
         vars
-        (owned_view.compiler-owned-reference-shared-view ret-ty)
+        ret-ty
         false
         -1
         (Unit)
@@ -9247,7 +9247,7 @@
   [from-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
-  [ret-ty : compiler_ast_types.AstType]
+  [ret-ty : (& compiler_ast_types.AstType)]
   [forward-move? : bool]
   [moved-dst : i64]
   [moved-src : compiler_ir_types.CompilerIrValue]
@@ -9272,7 +9272,7 @@
             from-label
             assignments
             vars
-            ret-ty
+            (owned_view.compiler-owned-reference-shared-view ret-ty)
             forward-move?
             moved-dst
             moved-src
@@ -9300,7 +9300,7 @@
         from-label
         assignments
         vars
-        (owned_view.compiler-owned-reference-shared-view ret-ty)
+        ret-ty
         true
         moved-dst
         (owned_view.compiler-owned-reference-shared-view moved-src)
@@ -11921,7 +11921,7 @@
 
 (define (compiler-backend-emit-switch-case-edge-blocks-from
   [type-segment-bases : i64]
-  [function : String]
+  [function : (& str)]
   [current-label : i64]
   [cases : compiler_ir_types.CompilerIrSwitchCaseSeq]
   [index : i64]
@@ -11954,7 +11954,7 @@
                 (try
                   (compiler-backend-emit-switch-case-edge-blocks-from
                     type-segment-bases
-                    (be_state.compiler-backend-global-shared-view function)
+                    function
                     current-label
                     cases
                     (+ index 1)
@@ -11965,7 +11965,7 @@
               (Ok
                 (str_cat.str-cat
                   (compiler-backend-emit-switch-edge-block
-                    function
+                    (be_state.compiler-backend-string-shared-view function)
                     (be_facts.compiler-backend-switch-case-edge-label
                       current-label
                       tag)
@@ -11994,7 +11994,7 @@
   [vars : i64]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-switch-case-edge-blocks-from
     type-segment-bases
-    (be_state.compiler-backend-string-shared-view function)
+    function
     current-label
     cases
     0

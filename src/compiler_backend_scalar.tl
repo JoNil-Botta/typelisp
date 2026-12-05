@@ -10393,7 +10393,7 @@
 (define (compiler-backend-binop-immediate-shift-asm
   [type-segment-bases : i64]
   [mnemonic : String]
-  [lhs-ty : compiler_ast_types.AstType]
+  [lhs-ty : (& compiler_ast_types.AstType)]
   [count-ty : compiler_ast_types.AstType]
   [imm : String]
   [staging-reg : String]) : be_state.CompilerBackendMaybeAsm
@@ -10825,7 +10825,7 @@
       (compiler-backend-binop-immediate-shift-asm
         type-segment-bases
         "shl"
-        (owned_view.compiler-owned-reference-shared-view ty)
+        ty
         (compiler_ir_types.compiler-ir-binop-shift-count-type (& op))
         imm
         staging-reg)]
@@ -10836,7 +10836,7 @@
         (if (be_facts.compiler-backend-type-signed? type-segment-bases ty)
           "sar"
           "shr")
-        (owned_view.compiler-owned-reference-shared-view ty)
+        ty
         (compiler_ir_types.compiler-ir-binop-shift-count-type (& op))
         imm
         staging-reg)]
@@ -10844,7 +10844,7 @@
       (compiler-backend-binop-immediate-shift-asm
         type-segment-bases
         "ror"
-        (owned_view.compiler-owned-reference-shared-view ty)
+        ty
         ;; The immediate is in `(0, width)` by construction.
         (I64)
         imm
@@ -12060,7 +12060,7 @@
   [type-segment-bases : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
   [rhs : (& compiler_ir_types.CompilerIrValue)]
-  [ty : compiler_ast_types.AstType]
+  [ty : (& compiler_ast_types.AstType)]
   [backend-state : be_state.CompilerBackendState]) : bool
   (if (compiler-backend-binop-shift-op? op)
     (match (be_operand.compiler-backend-immediate-operand backend-state rhs)
@@ -12071,7 +12071,7 @@
             (string.substring imm 1 (- (string.string-length imm) 1)))
           (compiler_ir_types.compiler-ir-binop-rhs-type
             op
-            (be_state.compiler-backend-global-shared-view ty))
+            (owned_view.compiler-owned-reference-shared-view ty))
           ty)]
       [(No) false])
     false))
@@ -12580,7 +12580,7 @@
       type-segment-bases
       op
       rhs
-      (owned_view.compiler-owned-reference-shared-view ty)
+      ty
       backend-state)))
 
 (define (compiler-backend-emit-binop-spill-direct-immediate
@@ -13371,7 +13371,7 @@
                     type-segment-bases
                     op
                     rhs
-                    (be_state.compiler-backend-global-shared-view operand-ty)
+                    operand-ty
                     backend-state)
                   (compiler-backend-binop-rcx-shift?
                     backend-state
@@ -17051,7 +17051,7 @@
                 (be_operand.compiler-backend-emit-store-float-var
                   assignments
                   dst
-                  (be_state.compiler-backend-global-shared-view load-reg)
+                  load-reg
                   ty
                   backend-state)
                 "")]
@@ -17271,7 +17271,7 @@
   [backend-state : be_state.CompilerBackendState]
   [params : compiler_ir_types.CompilerIrParamSeq]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [out : (__tl_dyn-array String)]
+  [out : (& (__tl_dyn-array String))]
   [index : i64]
   [position : i64]) : i64
   (if (>= position params.len)
@@ -17282,7 +17282,7 @@
           backend-state
           params
           assignments
-          (be_state.compiler-backend-global-shared-view out)
+          out
           (match (be_operand.compiler-backend-emit-assignment-lookup
             backend-state
             assignments
@@ -17290,7 +17290,7 @@
             [(Some location)
               (compiler-backend-param-register-exclude-fill-location
                 location
-                out
+                (owned_view.compiler-owned-reference-shared-view out)
                 index)]
             [(No) index])
           (+ position 1))])))
@@ -17305,7 +17305,7 @@
     backend-state
     (owned_view.compiler-owned-reference-shared-view params)
     assignments
-    (owned_view.compiler-owned-reference-shared-view out)
+    out
     index
     0))
 

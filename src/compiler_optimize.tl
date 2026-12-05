@@ -63894,9 +63894,11 @@
   (exit i64)
   (mode i64))
 
-;; True when an ascending unit-step group of COPIES started at a constant SEED
-;; always falls out with the counter exactly at a constant BOUND: X's question
-;; is then answered (no trip is left) and the remainder is dead.
+;; True when a unit-step group of COPIES from a constant SEED to a constant
+;; BOUND runs a trip count that is a multiple of COPIES: the last group falls
+;; out with no trip left, X's question is answered and the remainder is dead.
+;; The latch tests the next counter, so `next < b` runs b-s trips, `next >= b`
+;; (descending) s-b+1 and `next > b` s-b. X is only reached after a group ran.
 (define (opt-unroll-done-spent?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [mode : i64]
@@ -63904,14 +63906,20 @@
   [bound : (& bound ir.CompilerIrValue)]
   [copies : i64]) : bool
   (and
-    (= mode 0)
     (> copies 0)
     (match (opt-unroll-const-nonneg-eval blocks seed 4)
       [(None) false]
       [(Some s)
         (match (opt-unroll-const-nonneg-eval blocks bound 4)
           [(None) false]
-          [(Some b) (and (>= b s) (= (% (- b s) copies) 0))])])))
+          [(Some b)
+            (let
+              [trips : i64
+                (cond
+                  [(= mode 1) (+ (- s b) 1)]
+                  [(= mode 2) (- s b)]
+                  [else (- b s)])]
+              (and (>= trips 0) (= (% trips copies) 0)))])])))
 
 (define (opt-unroll-done-block
   [done : OptUnrollDone]

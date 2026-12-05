@@ -89206,17 +89206,27 @@ inl.entry.0.cont:
 "))
       "bit_and %2, 63 : u64")
     "a loop guard below 64 proves the u64 shift count in range")
-  ;; A guard at 65 lets the count reach 64: no proof.
+  ;; With stride 7 from 0, a guard at 70 still caps `%2` at `0 + 7 * 9 = 63`.
+  (test.assert-true
+    (string.contains
+      (&
+        (opt-cvp-shift-loop-ir
+          "         %7 = ge %6, 70 : u64
+         branch %7, stop, cont
+"))
+      "bit_and %2, 63 : u64")
+    "a stride-aligned ceiling at 63 proves the u64 shift count in range")
+  ;; A guard at 71 lets the count reach 70 (>= 64): no proof.
   (test.assert-true
     (not
       (string.contains
         (&
           (opt-cvp-shift-loop-ir
-            "         %7 = ge %6, 65 : u64
+            "         %7 = ge %6, 71 : u64
          branch %7, stop, cont
 "))
         ", 63 : u64"))
-    "a guard admitting 64 leaves the shift count unproven")
+    "a guard admitting 70 leaves the shift count unproven")
   ;; No guard at all: no proof.
   (test.assert-true
     (not
@@ -89224,6 +89234,301 @@ inl.entry.0.cont:
         (& (opt-cvp-shift-loop-ir "         jump cont\n"))
         ", 63 : u64"))
     "an unguarded count stays unproven"))
+
+(test
+  cvp-range-stepped-iv-ceiling-and-known-bits
+  ;; 1. Stride-16 IV from 0 guarded by `next < 64` tightens to [0, 48] with low
+  ;;    4 bits known zero, proving both `iv + 8 < 64` (shift count masked) and
+  ;;    `(iv & 15) == 0` (bounds check on `iv & 15 < 1` discharged).
+  (let
+    [ir1 : String
+      (opt-cvp-range-test-render
+        "function @step16_shift(x=%0:u64, m=%1:u64) -> u64 vars 16 {
+         entry:
+           jump head
+         head:
+           %2 = phi [0, entry], [%6, cont] : u64
+           %3 = phi [0, entry], [%5, cont] : u64
+           %10 = bit_and %2, 15 : u64
+           %11 = cast %10 : u64 to i64
+           bounds_check %11, 1 message \"low4\"
+           %12 = add %2, 8 : u64
+           %4 = shr %0, %12 : u64
+           %5 = bit_or %3, %4 : u64
+           %8 = bit_and %5, %1 : u64
+           %9 = eq %8, 0 : u64
+           branch %9, done, step
+         step:
+           %6 = add %2, 16 : u64
+           %7 = lt %6, 64 : u64
+           branch %7, cont, stop
+         cont:
+           jump head
+         done:
+           return %5
+         stop:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& ir1) ", 63 : u64")
+      "stride-16 ceiling [0, 48] proves iv + 8 shift count in [0, 63]")
+    (test.assert-true
+      (not (string.contains (& ir1) "bounds_check"))
+      "stride-16 known low zero bits discharge (iv & 15) < 1 bounds check"))
+  ;; 2. Stride-8 IV from 3 guarded by `next < 64` tightens to [3, 59] with low
+  ;;    3 bits known equal to 3 (`0b011`), proving `iv + 4 < 64` and `(iv & 7) == 3`.
+  (let
+    [ir2 : String
+      (opt-cvp-range-test-render
+        "function @step8_off3(x=%0:u64, m=%1:u64) -> u64 vars 16 {
+         entry:
+           jump head
+         head:
+           %2 = phi [3, entry], [%6, cont] : u64
+           %3 = phi [0, entry], [%5, cont] : u64
+           %10 = bit_and %2, 7 : u64
+           %11 = sub %10, 3 : u64
+           %12 = cast %11 : u64 to i64
+           bounds_check %12, 1 message \"low3\"
+           %13 = add %2, 4 : u64
+           %4 = shr %0, %13 : u64
+           %5 = bit_or %3, %4 : u64
+           %8 = bit_and %5, %1 : u64
+           %9 = eq %8, 0 : u64
+           branch %9, done, step
+         step:
+           %6 = add %2, 8 : u64
+           %7 = lt %6, 64 : u64
+           branch %7, cont, stop
+         cont:
+           jump head
+         done:
+           return %5
+         stop:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& ir2) ", 63 : u64")
+      "stride-8 offset-3 ceiling [3, 59] proves iv + 4 shift count in [0, 63]")
+    (test.assert-true
+      (not (string.contains (& ir2) "bounds_check"))
+      "stride-8 offset-3 known low bits prove (iv & 7) - 3 == 0"))
+  ;; 3. Non-power-of-2 even stride 6 from 0 guarded by `next < 64` tightens to
+  ;;    [0, 60] (crossing 63 -> 60) with low 1 bit known zero, proving `iv + 3 < 64`.
+  (let
+    [ir3 : String
+      (opt-cvp-range-test-render
+        "function @step6_cross(x=%0:u64, m=%1:u64) -> u64 vars 16 {
+         entry:
+           jump head
+         head:
+           %2 = phi [0, entry], [%6, cont] : u64
+           %3 = phi [0, entry], [%5, cont] : u64
+           %10 = bit_and %2, 1 : u64
+           %11 = cast %10 : u64 to i64
+           bounds_check %11, 1 message \"even\"
+           %12 = add %2, 3 : u64
+           %4 = shr %0, %12 : u64
+           %5 = bit_or %3, %4 : u64
+           %8 = bit_and %5, %1 : u64
+           %9 = eq %8, 0 : u64
+           branch %9, done, step
+         step:
+           %6 = add %2, 6 : u64
+           %7 = lt %6, 64 : u64
+           branch %7, cont, stop
+         cont:
+           jump head
+         done:
+           return %5
+         stop:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& ir3) ", 63 : u64")
+      "stride-6 ceiling [0, 60] proves iv + 3 shift count in [0, 63]")
+    (test.assert-true
+      (not (string.contains (& ir3) "bounds_check"))
+      "stride-6 known low bit proves iv is even")))
+
+(test
+  cvp-range-stepped-iv-wrapping-and-negative-guards
+  ;; 1. `guard-hi > I64_MAX - step`: `iv + 16` can overflow signed i64 to
+  ;;    I64_MIN, which satisfies `<= I64_MAX - 8`. Must NOT discharge bounds check.
+  (let
+    [wrap-hi-ir : String
+      (opt-cvp-range-test-render
+        "function @wrap_hi(m=%0:i64) -> i64 vars 12 {
+         entry:
+           jump head
+         head:
+           %2 = phi [0, entry], [%6, cont] : i64
+           %3 = phi [0, entry], [%5, cont] : i64
+           bounds_check %2, 9223372036854775807 message \"wrap_hi\"
+           %5 = bit_xor %3, %2 : i64
+           %8 = bit_and %5, %0 : i64
+           %9 = eq %8, 0 : i64
+           branch %9, done, step
+         step:
+           %6 = add %2, 16 : i64
+           %7 = le %6, 9223372036854775799 : i64
+           branch %7, cont, stop
+         cont:
+           jump head
+         done:
+           return %5
+         stop:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& wrap-hi-ir) "bounds_check")
+      "stepped IV that can overflow guard-hi + step must keep bounds check"))
+  ;; 2. `c + step` overflows even though `guard-hi < c`: `I64_MAX - 5 + 16`
+  ;;    wraps to `I64_MIN + 10 <= 50`. Must NOT discharge bounds check.
+  (let
+    [wrap-c-ir : String
+      (opt-cvp-range-test-render
+        "function @wrap_c(m=%0:i64) -> i64 vars 12 {
+         entry:
+           jump head
+         head:
+           %2 = phi [9223372036854775802, entry], [%6, cont] : i64
+           %3 = phi [0, entry], [%5, cont] : i64
+           bounds_check %2, 9223372036854775807 message \"wrap_c\"
+           %5 = bit_xor %3, %2 : i64
+           %8 = bit_and %5, %0 : i64
+           %9 = eq %8, 0 : i64
+           branch %9, done, step
+         step:
+           %6 = add %2, 16 : i64
+           %7 = le %6, 50 : i64
+           branch %7, cont, stop
+         cont:
+           jump head
+         done:
+           return %5
+         stop:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& wrap-c-ir) "bounds_check")
+      "stepped IV whose initial c + step overflows must keep bounds check"))
+  ;; 3. Negative step `s <= 0`: `iv` counts down below 0; must NOT discharge
+  ;;    non-negative bounds check.
+  (let
+    [neg-step-ir : String
+      (opt-cvp-range-test-render
+        "function @neg_step(m=%0:i64) -> i64 vars 12 {
+         entry:
+           jump head
+         head:
+           %2 = phi [60, entry], [%6, cont] : i64
+           %3 = phi [0, entry], [%5, cont] : i64
+           bounds_check %2, 64 message \"neg_step\"
+           %5 = bit_xor %3, %2 : i64
+           %8 = bit_and %5, %0 : i64
+           %9 = eq %8, 0 : i64
+           branch %9, done, step
+         step:
+           %6 = add %2, -16 : i64
+           %7 = lt %6, 64 : i64
+           branch %7, cont, stop
+         cont:
+           jump head
+         done:
+           return %5
+         stop:
+           return 0
+         }")]
+    (test.assert-true
+      (string.contains (& neg-step-ir) "bounds_check")
+      "decrementing IV with s <= 0 must keep non-negative bounds check"))
+  ;; 4. `guard-hi < c` (wrapping-safe): `c = 100, s = 16, guard next < 50`.
+  ;;    Backedge is never taken (`116 < 50` is false), so `iv == 100` always:
+  ;;    `bounds_check %2, 101` discharges and `lt %2, 100` must NOT fold true.
+  (let
+    [hi-lt-c-ir : String
+      (opt-cvp-range-test-render
+        "function @hi_lt_c(m=%0:i64) -> i64 vars 12 {
+         entry:
+           jump head
+         head:
+           %2 = phi [100, entry], [%6, cont] : i64
+           %3 = phi [0, entry], [%5, cont] : i64
+           bounds_check %2, 101 message \"hi_lt_c\"
+           %5 = bit_xor %3, %2 : i64
+           %8 = bit_and %5, %0 : i64
+           %9 = eq %8, 0 : i64
+           branch %9, done, step
+         step:
+           %6 = add %2, 16 : i64
+           %7 = lt %6, 50 : i64
+           branch %7, cont, stop
+         cont:
+           jump head
+         done:
+           return %5
+         stop:
+           return 0
+         }")]
+    (test.assert-true
+      (not (string.contains (& hi-lt-c-ir) "bounds_check"))
+      "wrapping-safe guard-hi < c keeps iv == c without miscomputing hi < c")))
+
+(test
+  cvp-range-loop-blocks-above-64
+  ;; Natural loop with 74 blocks (36 side-effecting conditional diamonds plus
+  ;; header and latch): exceeds the old 64-block cap and must still tighten
+  ;; `iv = phi [0], [iv + 16]` with `next < 64` to prove `iv + 8 < 64`.
+  (let
+    [buf : byte_buf.ByteBuf
+      (byte_buf.append-string
+        (byte_buf.new)
+        "function @big_loop(x=%0:u64, m=%1:u64, p=%2:(MutPtr u64)) -> u64 vars 128 {\nentry:\n  jump head\nhead:\n  %3 = phi [0, entry], [%9, latch] : u64\n  %4 = phi [0, entry], [%5, latch] : u64\n  %6 = add %3, 8 : u64\n  %7 = shr %0, %6 : u64\n  %5 = bit_or %4, %7 : u64\n  %8 = bit_and %5, %1 : u64\n  %10 = eq %8, 0 : u64\n  branch %10, done, s0\n")]
+    (for [i (iterator.range 0 36)]
+      (let
+        [v-and : i64 (+ 16 (* i 2))]
+        [v-cmp : i64 (+ 17 (* i 2))]
+        (set!
+          buf
+          (byte_buf.append-string
+            buf
+            (str_cat.str-cat
+              "s"
+              (string.int->string i)
+              ":\n  %"
+              (string.int->string v-and)
+              " = bit_and %5, "
+              (string.int->string (+ i 1))
+              " : u64\n  %"
+              (string.int->string v-cmp)
+              " = eq %"
+              (string.int->string v-and)
+              ", 0 : u64\n  branch %"
+              (string.int->string v-cmp)
+              ", a"
+              (string.int->string i)
+              ", "
+              (if (= i 35)
+                "latch"
+                (str_cat.str-cat "s" (string.int->string (+ i 1))))
+              "\na"
+              (string.int->string i)
+              ":\n  store_ptr %2, %5 : u64\n  jump "
+              (if (= i 35)
+                "latch"
+                (str_cat.str-cat "s" (string.int->string (+ i 1))))
+              "\n")))))
+    (set!
+      buf
+      (byte_buf.append-string
+        buf
+        "latch:\n  %9 = add %3, 16 : u64\n  %11 = lt %9, 64 : u64\n  branch %11, head, stop\ndone:\n  return %5\nstop:\n  return 0\n}"))
+    (let
+      [big-ir : String (opt-cvp-range-test-render (byte_buf.to-string buf))]
+      (test.assert-true
+        (string.contains (& big-ir) ", 63 : u64")
+        "74-block loop still tightens stepped IV and proves iv + 8 < 64"))))
 
 (test
   cvp-range-wrapping-safe-and-rewrites

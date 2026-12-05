@@ -27836,8 +27836,15 @@ tl_shared_object_init:
                                         target)
                                       (be_state.compiler-backend-state-closed-executable?
                                         program-index.backend-state))
-                                    (be_state.compiler-backend-state-archive-runtime?
-                                      program-index.backend-state)
+                                    ;; COFF skips the assembly-level runtime
+                                    ;; prune, so each helper gets its own
+                                    ;; COMDAT (with associative `.pdata`) for
+                                    ;; the linker's section GC to drop.
+                                    (or
+                                      (be_state.compiler-backend-target-coff?
+                                        target)
+                                      (be_state.compiler-backend-state-archive-runtime?
+                                        program-index.backend-state))
                                     (not
                                       (or crt-entry target-policy.shared-object)))
                                   "")))

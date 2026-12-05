@@ -12677,7 +12677,7 @@
     [current : AstExpr (owned_view.compiler-owned-reference-shared-view expr)]
     (while true
       ;; Only Copy wrapper IDs survive reassignment of this shallow snapshot.
-      (match (ast-place-shared-view current)
+      (match (& current)
         [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
           (set!
             current

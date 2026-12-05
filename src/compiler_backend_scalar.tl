@@ -10236,13 +10236,15 @@
 (define (compiler-backend-binop-asm
   [type-segment-bases : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
-  [ty : compiler_ast_types.AstType]
+  [ty-ref : (& compiler_ast_types.AstType)]
   [rhs-reg : String]
   [staging-reg : (& str)]
   [planned-min : String]
   [planned-neg : String]
   [backend-state : be_state.CompilerBackendState]) : String
   (let
+    [ty : compiler_ast_types.AstType
+      (owned_view.compiler-owned-reference-shared-view ty-ref)]
     [size : i64 (be_operand.compiler-backend-type-size type-segment-bases ty)]
     [lhs : String (compiler-backend-register-part staging-reg size)]
     [rhs : String (compiler-backend-register-part rhs-reg size)]
@@ -13896,7 +13898,7 @@
         (compiler-backend-binop-asm
           type-segment-bases
           op
-          (owned_view.compiler-owned-reference-shared-view operand-ty)
+          operand-ty
           scratch
           "%rax"
           ""
@@ -14003,8 +14005,7 @@
                     (compiler-backend-binop-asm
                       type-segment-bases
                       op
-                      (owned_view.compiler-owned-reference-shared-view
-                        operand-ty)
+                      operand-ty
                       scav-rhs
                       "%rax"
                       scav-dividend

@@ -11907,7 +11907,7 @@
         "_switch_default"))))
 
 (define (compiler-backend-emit-switch-edge-block
-  [function : String]
+  [function : (& str)]
   [edge-label : i64]
   [target-label : i64]
   [copies : String]) : String
@@ -11965,7 +11965,7 @@
               (Ok
                 (str_cat.str-cat
                   (compiler-backend-emit-switch-edge-block
-                    (be_state.compiler-backend-string-shared-view function)
+                    function
                     (be_facts.compiler-backend-switch-case-edge-label
                       current-label
                       tag)
@@ -12540,7 +12540,7 @@
                   [(Ok copies)
                     (be_state.ResultCompilerBackend.Ok
                       (compiler-backend-emit-switch-edge-block
-                        (be_state.compiler-backend-global-shared-view function)
+                        function
                         (compiler-backend-switch-default-edge-label
                           current-label)
                         default-label

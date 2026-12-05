@@ -49,6 +49,14 @@
         (io.panic "directory opened as a file")])))
 
 (define (main) : i64
+  (test.assert-i64-eq
+    (io.io-windows-open-descriptor (cast 0x80000004 : i32))
+    0x80000004
+    "opening preserves high-bit handle bits in a non-negative descriptor")
+  (test.assert-i64-eq
+    (io.io-windows-open-descriptor (cast -1 : i32))
+    -1
+    "opening preserves the invalid handle sentinel")
   (let
     [root : String
       (match (fs.try-create-temp-dir-in "." "windows-file-errors")

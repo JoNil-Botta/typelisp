@@ -638,13 +638,23 @@
 (define (platform-exit [code : i64]) : never
   (cfg windows (io-windows-exit (cast code : i32)) (linux-exit code)))
 
-;: Dispatch a platform `open` call and return its file descriptor or negative status.
+;: Preserve the open failure sentinel and widen successful HANDLE bits to a
+;: non-negative descriptor. Win32 operations narrow it back to the same i32.
+(cfg
+  windows
+  (define (io-windows-open-descriptor [fd : i32]) : i64
+    (if (= fd (cast -1 : i32))
+      -1
+      (cast (cast fd : u32) : i64))))
+
+;: Dispatch a platform `open` call and return its file descriptor or -1 on failure.
 (unsafe
   (define (platform-open [path : (Ptr u8)] [flags : i64] [mode : i64]) : i64
     (unsafe
       (cfg
         windows
-        (cast (io-windows-open path (cast flags : i32) (cast mode : i32)) : i64)
+        (io-windows-open-descriptor
+          (io-windows-open path (cast flags : i32) (cast mode : i32)))
         (linux-syscall-open path flags mode)))))
 
 ;: Dispatch a platform `read` call and return its byte count or negative status.

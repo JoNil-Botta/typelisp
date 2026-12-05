@@ -309,11 +309,11 @@
 
 (define (compiler-backend-plan-body-reg-mask
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [params : compiler_ir_types.CompilerIrParamSeq]) : i64
   (let
     [seq : compiler_ir_types.CompilerIrBlockSeq
-      (compiler_liveness.compiler-live-ir-block-list-to-seq (& blocks))]
+      (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
     [count : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
     [out : i64 0]
     (for [position (iterator.range 0 params.len)]
@@ -1301,7 +1301,7 @@
   [frame : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
-  [push-regs : (__tl_dyn-array String)]
+  [push-regs : (& (__tl_dyn-array String))]
   [push-count : i64]) : String
   (compiler-backend-emit-function-entry-fpo-windows-anchored
     target-policy
@@ -1310,7 +1310,7 @@
     frame
     assignments
     vars
-    (& push-regs)
+    push-regs
     push-count
     -1))
 
@@ -3639,7 +3639,7 @@
 
 (define (compiler-backend-debug-instr-location
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
-  [instr : compiler_ir_types.CompilerIrInstr]) : String
+  [instr : (& compiler_ir_types.CompilerIrInstr)]) : String
   (match ctx
     [(fields backend-state target-policy program-index source-function)
       (if (not (be_state.compiler-backend-state-debug-info? backend-state))
@@ -3647,7 +3647,7 @@
         (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
           (& ctx.spans)
           (compiler_ir_types.compiler-ir-symbol-typed-id source-function)
-          (& instr))
+          instr)
           [(Some location)
             (compiler-backend-debug-location-directive
               target-policy.target
@@ -7352,8 +7352,8 @@
         "")]))
 
 (define (compiler-backend-magic-home-reg-name
-  [hoist : CompilerBackendConstHoistHome]) : String
-  (compiler-backend-hoisted-magic-register (& hoist)))
+  [hoist : (& CompilerBackendConstHoistHome)]) : String
+  (compiler-backend-hoisted-magic-register hoist))
 
 (define (compiler-backend-hoisted-magic-register
   [hoist : (& CompilerBackendConstHoistHome)]) : String
@@ -8027,7 +8027,7 @@
   [target : be_state.CompilerBackendTarget]
   [blocks : compiler_ir_types.CompilerIrBlockList]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [intervals : compiler_regalloc.CompilerRegIntervalSeq]
+  [intervals : (& compiler_regalloc.CompilerRegIntervalSeq)]
   [vars : i64]
   [frame-base-slots : i64]
   [function-state : be_state.CompilerBackendFunctionState]
@@ -8065,7 +8065,7 @@
               (compiler_regalloc.compiler-reg-loop-phi-mb-block-points orig)]
             [interval-index : compiler_regalloc.CompilerRegIntervalIndex
               (compiler_regalloc.compiler-reg-interval-index-build
-                (& intervals)
+                intervals
                 vars)]
             ;; At most one site can be published for each final IR
             ;; instruction. Use that function-derived bound for both site and
@@ -9953,7 +9953,7 @@
 (define (compiler-backend-shift-count-bounds
   [vars : i64]
   [params : compiler_ir_types.CompilerIrParamSeq]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : (__tl_dyn-array i64)
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : (__tl_dyn-array i64)
   (let
     [bounds : (__tl_dyn-array i64)
       (__tl_make-array
@@ -9964,7 +9964,7 @@
     [cast-defined : (__tl_dyn-array i64)
       (__tl_make-array i64 (array-length bounds))]
     [seq : compiler_ir_types.CompilerIrBlockSeq
-      (compiler_liveness.compiler-live-ir-block-list-to-seq (& blocks))]
+      (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
     [block-count : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
     (for [position (iterator.range 0 params.len)]
       (match (compiler_ir_types.compiler-ir-param-seq-borrow params position)

@@ -7767,12 +7767,12 @@
 (define (compiler-backend-jump-forward-build
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : (__tl_dyn-array i64)
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : (__tl_dyn-array i64)
   (let
     ;; Normalised to a seq: after stack colouring and the call-save rewrite the
     ;; emitted block list is not always the array form.
     [seq : compiler_ir_types.CompilerIrBlockSeq
-      (compiler_liveness.compiler-live-ir-block-list-to-seq (& blocks))]
+      (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
     [n : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
     [raw : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 n))]
     [used : i64 0]

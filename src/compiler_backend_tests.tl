@@ -6674,7 +6674,7 @@ high:
         frame
         assignments
         1
-        (owned_view.compiler-owned-shared-view push-regs)
+        push-regs
         push-count)]
     [safe-body : String
       "    movq %r12, -16(%rbp)

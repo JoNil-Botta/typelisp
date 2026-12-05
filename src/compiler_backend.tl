@@ -3785,16 +3785,16 @@
   [backend-state : be_state.CompilerBackendState]
   [vars : i64]
   [params : (& params compiler_ir_types.CompilerIrParamSeq)]
-  [blocks : compiler_ir_types.CompilerIrBlockList]
-  [use-counts : (__tl_dyn-array i64)]) : unit
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
+  [use-counts : (& (__tl_dyn-array i64))]) : unit
   (let
     [items : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [probe : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [unproven : bool
       (compiler-backend-addr-of-forwarding-record-blocks!
         (&mut items)
-        (& use-counts)
-        (& blocks)
+        use-counts
+        blocks
         (&mut probe)
         vars
         true)]
@@ -3809,7 +3809,7 @@
               params
               (&mut defs))
             (compiler_regalloc.compiler-reg-count-block-defs!
-              (& blocks)
+              blocks
               (&mut defs))
             (for [v (iterator.range 0 vars)]
               (when
@@ -3819,8 +3819,8 @@
             [_global : bool
               (compiler-backend-addr-of-forwarding-record-blocks!
                 (&mut items)
-                (& use-counts)
-                (& blocks)
+                use-counts
+                blocks
                 (&mut probe)
                 vars
                 false)]
@@ -4050,7 +4050,7 @@
         [location : String
           (be_scalar.compiler-backend-debug-instr-location
             ctx
-            (be_state.compiler-backend-global-shared-view instr))]
+            instr)]
         (if (> (string.string-length location) 0)
           (be_state.compiler-backend-asm-append out location)
           unit))
@@ -9720,7 +9720,7 @@
       (be_scalar.compiler-backend-const-hoist-here _ctx.function-state)]
     [hoist-reg : String
       (be_scalar.compiler-backend-magic-home-reg-name
-        (be_state.compiler-backend-global-shared-view hoist))]
+        hoist)]
     (if (be_scalar.compiler-backend-signed-literal-divmod-needs-material-reg?
       _ctx.type-segment-bases
       rhs
@@ -9813,7 +9813,7 @@
                 div-instr)))]
         [hoist-reg : String
           (be_scalar.compiler-backend-magic-home-reg-name
-            (be_scalar.compiler-backend-const-hoist-here function-state))]
+            (& (be_scalar.compiler-backend-const-hoist-here function-state)))]
         [_restore : unit
           (begin
             (be_state.compiler-backend-function-state-set-emit-current-count!
@@ -14247,7 +14247,7 @@
     (<= reg (compiler_abi.compiler-abi-mask-register-id 6))))
 
 (define (compiler-backend-spmd-mask-entry-move-duplicate-destination-before?
-  [moves : CompilerBackendSpmdMaskEntryMoveSeq]
+  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]
   [index : i64]
   [destination : i64]) : bool
   (for [cursor (iterator.range 0 index)]
@@ -14275,7 +14275,7 @@
               (compiler-backend-spmd-mask-entry-error
                 "backend: private AVX-512 SPMD mask entry destination is not %k1-%k6"))]
           [(compiler-backend-spmd-mask-entry-move-duplicate-destination-before?
-              (be_state.compiler-backend-global-shared-view moves)
+              moves
               index
               destination)
             (return
@@ -16362,7 +16362,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [params : compiler_ir_types.CompilerIrParamSeq]
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]
   [int-idx : i64]
   [float-idx : i64]
   [position : i64]
@@ -16394,8 +16394,8 @@
           type-segment-bases
           target
           assignments
-          (& params)
-          (& params)
+          params
+          params
           0
           int-idx
           float-idx
@@ -16473,8 +16473,8 @@
     [_ 0]))
 
 (define (compiler-backend-scavenge-location-mask
-  [location : compiler_regalloc.CompilerRegLocation]) : i64
-  (compiler-backend-scavenge-location-mask-ref (& location)))
+  [location : (& compiler_regalloc.CompilerRegLocation)]) : i64
+  (compiler-backend-scavenge-location-mask-ref location))
 
 (define compiler-backend-scavenge-ctz-table : (Array i64 64)
   (array
@@ -17004,9 +17004,7 @@
           (bit-or
             mask
             (compiler-backend-scavenge-location-mask
-              (be_state.compiler-backend-global-array-element-shared-view
-                items
-                var)))))
+              (& (array-ref items var))))))
       (set! var (+ var 1)))
     mask))
 
@@ -23121,7 +23119,7 @@
   ;; SWB-FIX-1: form (a)'s saving block (the single entry of ITS framed body),
   ;; or label-none when form (a) is not active for this function.
   [form-a-saving-label : i64]
-  [blocks : compiler_ir_types.CompilerIrBlockList]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [allow-mov-csr-epilogue? : bool]) : CompilerBackendSwbPlan
   (let
     [data : (Ptr u8)
@@ -23276,7 +23274,7 @@
                     0)]
                 [seq : compiler_ir_types.CompilerIrBlockSeq
                   (compiler_liveness.compiler-live-ir-block-list-to-seq
-                    (& blocks))]
+                    blocks)]
                 [block-count : i64
                   (compiler_ir_types.compiler-ir-block-seq-count seq)]
                 [block-index : (__tl_dyn-array i64)
@@ -24940,7 +24938,7 @@
           (if (compiler_regalloc.compiler-reg-debug-trace-homes?)
             (be_scalar.compiler-backend-plan-body-reg-mask
               assignments
-              (be_state.compiler-backend-global-shared-view emit-blocks-list)
+              emit-blocks-list
               (be_state.compiler-backend-global-shared-view emit-params))
             0)]
         [scavenge-selection
@@ -25214,7 +25212,7 @@
               target
               (be_state.compiler-backend-global-shared-view emit-blocks-list)
               assignments
-              (be_state.compiler-backend-global-shared-view scavenge-intervals)
+              scavenge-intervals
               emit-vars
               (be_scalar.compiler-backend-frame-slots-emergency-max
                 slot-vars
@@ -25330,8 +25328,7 @@
                 (be_calls.compiler-backend-jump-forward-build
                   program-index.backend-state
                   assignments
-                  (be_state.compiler-backend-global-shared-view
-                    emit-blocks-list)))]
+                  emit-blocks-list))]
             ;; Must precede the parameter spills: those store incoming registers
             ;; into frame slots, and their references have to count.
             [_frame-slot-flag : unit
@@ -25465,7 +25462,7 @@
                       type-segment-bases
                       target
                       assignments
-                      (be_state.compiler-backend-global-shared-view emit-params)
+                      emit-params
                       0
                       0
                       0
@@ -25490,8 +25487,8 @@
                 program-index.backend-state
                 emit-vars
                 (& emit-params)
-                (be_state.compiler-backend-global-shared-view emit-blocks-list)
-                (be_state.compiler-backend-global-shared-view use-counts))]
+                emit-blocks-list
+                use-counts)]
             [_fuse-need : unit
               (compiler-backend-fuse-need-enable!
                 program-index.backend-state
@@ -25506,8 +25503,7 @@
                   (be_scalar.compiler-backend-shift-count-bounds
                     emit-vars
                     emit-params
-                    (be_state.compiler-backend-global-shared-view
-                      emit-blocks-list))
+                    emit-blocks-list)
                   (__tl_make-array i64 0)))]
             [_shift-count-mask-free : unit
               (be_state.compiler-backend-function-state-set-i64-array!
@@ -26303,8 +26299,7 @@
                               (if shrinkwrap-active?
                                 shrinkwrap-saving-label
                                 (compiler_ir_types.compiler-ir-label-none))
-                              (be_state.compiler-backend-global-shared-view
-                                emit-blocks-list)
+                              emit-blocks-list
                               ;; Only traditional %rbp-framed functions reload
                               ;; CSRs with `movq D(%rbp), %CSR`; FPO and
                               ;; %rbp-anchored frames restore CSRs via `popq`.

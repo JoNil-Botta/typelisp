@@ -4795,39 +4795,63 @@
         [(Ok _ _) (io.panic "CTFE binary evaluation should exhaust its fuel")]))))
 
 ;; See tests/tlci/must-use-inventory.md for the decisions.
+(defstruct CtfeMustUseDecision
+  (name String)
+  (marked bool))
+
 (define (compiler-ctfe-check-must-use-inventory!) : unit
   (let
     [expected
       (array
         ;; Evaluation
-        "ResultCtfe"
-        "ResultCtfeUnit"
-        "ResultCtfeIfOperand"
+        (CtfeMustUseDecision "ResultCtfe" true)
+        (CtfeMustUseDecision "ResultCtfeUnit" true)
+        (CtfeMustUseDecision "ResultCtfeIfOperand" true)
         ;; Quote and construction
-        "ResultCtfeQuoteExpr"
-        "ResultCtfeQuoteExprList"
-        "ResultCtfeQuoteType"
-        "ResultCtfeQuoteTypeList"
-        "ResultCtfeQuoteLifetimeList"
-        "ResultCtfeQuoteMaybeType"
-        "ResultCtfeQuotePattern"
-        "ResultCtfeQuotePatternList"
-        "ResultCtfeQuotePatternBuild"
-        "ResultCtfeQuoteParams"
-        "ResultCtfeQuoteParamsBuild"
-        "ResultCtfeQuoteLetBindings"
-        "ResultCtfeQuoteLetBindingsBuild"
-        "ResultCtfeQuoteResourceBindings"
-        "ResultCtfeQuoteResourceBindingsBuild"
-        "CtfeBuilt"
+        (CtfeMustUseDecision "ResultCtfeQuoteExpr" true)
+        (CtfeMustUseDecision "ResultCtfeQuoteExprList" true)
+        (CtfeMustUseDecision "ResultCtfeQuoteType" true)
+        (CtfeMustUseDecision "ResultCtfeQuoteTypeList" true)
+        (CtfeMustUseDecision "ResultCtfeQuoteLifetimeList" true)
+        (CtfeMustUseDecision "ResultCtfeQuoteMaybeType" true)
+        (CtfeMustUseDecision "ResultCtfeQuotePattern" true)
+        (CtfeMustUseDecision "ResultCtfeQuotePatternList" true)
+        (CtfeMustUseDecision "ResultCtfeQuotePatternBuild" true)
+        (CtfeMustUseDecision "ResultCtfeQuoteParams" true)
+        (CtfeMustUseDecision "ResultCtfeQuoteParamsBuild" true)
+        (CtfeMustUseDecision "ResultCtfeQuoteLetBindings" true)
+        (CtfeMustUseDecision "ResultCtfeQuoteLetBindingsBuild" true)
+        (CtfeMustUseDecision "ResultCtfeQuoteResourceBindings" true)
+        (CtfeMustUseDecision "ResultCtfeQuoteResourceBindingsBuild" true)
+        (CtfeMustUseDecision "CtfeBuilt" true)
         ;; Reflection lookup
-        "ResultCtfeNameLookup"
-        "ResultCtfeTypeLookup"
-        "ResultCtfeTypeListLookup"
+        (CtfeMustUseDecision "ResultCtfeNameLookup" true)
+        (CtfeMustUseDecision "ResultCtfeTypeLookup" true)
+        (CtfeMustUseDecision "ResultCtfeTypeListLookup" true)
         ;; Argument validation
-        "ResultCtfeTypeArg"
-        "ResultCtfeStringArg"
-        "ResultCtfeNameArg")]
+        (CtfeMustUseDecision "ResultCtfeTypeArg" true)
+        (CtfeMustUseDecision "ResultCtfeStringArg" true)
+        (CtfeMustUseDecision "ResultCtfeNameArg" true)
+        ;; Observations and data descriptions
+        (CtfeMustUseDecision "CompilerCtfeValue" false)
+        (CtfeMustUseDecision "CtfeMaybeSyntaxPools" false)
+        (CtfeMustUseDecision "CtfeLayoutField" false)
+        (CtfeMustUseDecision "CtfeLayoutInfo" false)
+        (CtfeMustUseDecision "CtfeMaybeLayoutInfo" false)
+        (CtfeMustUseDecision "CtfeMaybeFieldName" false)
+        (CtfeMustUseDecision "CtfeReflectField" false)
+        (CtfeMustUseDecision "CtfeReflectVariant" false)
+        (CtfeMustUseDecision "CtfeReflectCleanup" false)
+        (CtfeMustUseDecision "CtfeReflectInfo" false)
+        (CtfeMustUseDecision "CtfeMaybeReflectInfo" false)
+        (CtfeMustUseDecision "CtfeMaybeValue" false)
+        (CtfeMustUseDecision "CtfeMaybeModuleValueType" false)
+        (CtfeMustUseDecision "CtfePatternMatch" false)
+        (CtfeMustUseDecision "CtfeMaybeNamed" false)
+        (CtfeMustUseDecision "CtfeMaybeNameId" false)
+        (CtfeMustUseDecision "CtfeSyntaxLeaf" false)
+        (CtfeMustUseDecision "CtfeResolvedModuleValue" false)
+        (CtfeMustUseDecision "CtfeMaybeLifetimeSyntaxName" false))]
     [seen (__tl_make-array bool (array-length expected))]
     [source (byte_buf.to-string (io.read-file "src/compiler_ctfe.tl"))]
     [pools (ast.ast-node-pool-context-new-with-capacities 16 16)]
@@ -4845,22 +4869,25 @@
           (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
             (let
               [decl (ast.ast-decl-list-ref-borrowed decls index)]
+              [marked (ast.ast-decl-must-use? decl)]
+              [name-id
+                (match decl
+                  [(or (DefEnum _ id _ _) (DefEnumLifetimes _ id _ _ _)) id]
+                  [(or (DefStruct _ id _ _ _) (DefStructLifetimes _ id _ _ _ _))
+                    (if marked
+                      id
+                      -1)]
+                  [_ -1])]
               (when
-                (ast.ast-decl-must-use? decl)
+                (>= name-id 0)
                 (let
-                  [name
-                    (match decl
-                      [(or (DefEnum _ id _ _) (DefEnumLifetimes _ id _ _ _)
-                           (DefStruct _ id _ _ _)
-                           (DefStructLifetimes _ id _ _ _ _))
-                        (ci.intern-str id)]
-                      [_
-                        (io.panic
-                          "CTFE must-use marker on a non-aggregate declaration")])]
+                  [name (ci.intern-str name-id)]
                   [slot : i64 -1]
                   (for [candidate (iterator.range 0 (array-length expected))]
                     (when
-                      (string.eq (& name) (& (array-ref expected candidate)))
+                      (string.eq
+                        (& name)
+                        (& (array-ref expected candidate).name))
                       (set! slot candidate)
                       (break)))
                   (when
@@ -4875,6 +4902,14 @@
                       (str_cat.str-cat
                         "Duplicate CTFE must-use declaration "
                         name)))
+                  (unless
+                    (= marked (array-ref expected slot).marked)
+                    (io.panic
+                      (str_cat.str-cat
+                        (if marked
+                          "Excluded CTFE declaration is marked must-use: "
+                          "CTFE must-use declaration missing or unmarked: ")
+                        name)))
                   (set! (array-ref seen slot) true))))))])
     (ast.ast-node-pool-context-destroy-storage! pools)
     (for [index (iterator.range 0 (array-length expected))]
@@ -4882,8 +4917,8 @@
         (array-ref seen index)
         (io.panic
           (str_cat.str-cat
-            "CTFE must-use declaration missing or unmarked: "
-            (string.copy (& (array-ref expected index)))))))))
+            "CTFE must-use declaration missing: "
+            (string.copy (& (array-ref expected index).name))))))))
 
 (cfg
   test

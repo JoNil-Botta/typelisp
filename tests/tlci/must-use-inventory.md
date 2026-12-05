@@ -9,8 +9,9 @@ carriers in the owned CTFE and TLCI modules at `c0c01648b`.
 Mark 25 declarations in `src/compiler_ctfe.tl`. The name inventory lives in
 `compiler-ctfe-check-must-use-inventory!` in
 [`src/compiler_ctfe_tests.tl`](../../src/compiler_ctfe_tests.tl). The CTFE
-self-test parses the production source and checks that each inventoried name
-is marked exactly once and every marked name has an inventory entry.
+self-test parses the production source and requires an explicit mark or
+exclude decision for every handwritten enum. It checks each decision and
+rejects missing or duplicate declarations and unlisted marked structs.
 
 | Role | Count | Rationale |
 | --- | ---: | --- |
@@ -30,8 +31,10 @@ attempt. Exclude the observation enums `CtfeMaybeSyntaxPools`,
 `CtfeMaybeValue`, `CtfeMaybeModuleValueType`, `CtfeMaybeNamed`,
 `CtfeMaybeNameId`, `CtfeMaybeLifetimeSyntaxName` and
 `CtfeResolvedModuleValue` because they report presence or shape.
-`CtfeReflectInfo`, `CtfeReflectCleanup` and `CtfeSyntaxLeaf` describe
-metadata or syntax kinds. The `result_ctfe_i64_arg` family is generated.
+`CtfeLayoutField`, `CtfeLayoutInfo`, `CtfeReflectField`, `CtfeReflectVariant`,
+`CtfeReflectInfo` and `CtfeReflectCleanup` describe layout or reflection
+metadata. `CompilerCtfeValue` and `CtfeSyntaxLeaf` represent values and syntax
+kinds. The `result_ctfe_i64_arg` family is generated.
 
 ## TLCI (#7460)
 
@@ -83,7 +86,8 @@ The `compiler-ctfe-must-use-lint` inline test checks a discarded result, an
 explicit acknowledgement and the excluded pattern observation through the
 typed lint collector.
 
-Run the dedicated lint transcript with
+The `stage2-must-use-metadata-and-abi-codegen` CI gate runs the dedicated lint
+transcript. To run it directly, use
 `TYPELISP_BIN=target/bootstrap-fixpoint/stage3 scripts/verify-codegen-cases.sh tests/tlci/must-use.cases`.
 It exercises actual imported carriers, including a fallible optional lookup,
 through source imports and hydrated interfaces. A second lint job verifies an

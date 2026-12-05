@@ -29587,15 +29587,18 @@
                   (match left-lowered
                     [(LowerExpr.Expr left-state left-value left-value-ty)
                       (let
-                        ;; Equality on memory-backed aggregates observes their
-                        ;; storage identity. Retain the address as a word,
-                        ;; since copying the bytes would change that identity.
+                        ;; A cleanup owner carried by address compares that
+                        ;; address. Retain it when snapshotting the operand,
+                        ;; since copying the bytes would change its identity.
                         [snapshot-ty : ast.AstType
                           (if (and
                             (lower-binop-group-eq? op)
                             (lower-inline-aggregate-abi-copy-needed?
                               scope.ctx
-                              (& left-value-ty)))
+                              (& left-value-ty))
+                            (tc_core.tc-cleanup-owning-aggregate-type?
+                              scope.ctx
+                              (ast.clone-ast-type (& left-value-ty))))
                             (U64)
                             left-value-ty)]
                         [left-fresh? : bool

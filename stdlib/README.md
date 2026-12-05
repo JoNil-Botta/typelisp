@@ -148,7 +148,7 @@ so this section only maps the modules by area. Import a module with
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
   `net/resolver_config_windows`, `net/resolver_hosts_windows`,
   `net/resolver_config/adapters_windows`, `net/resolver_iphelper_windows`,
-  `net/resolver`, `net/resolver_linux`, `net/resolver_policy`, `net/resolver_query`, `net/resolver_cache`,
+  `net/connect`, `net/resolver`, `net/resolver_linux`, `net/resolver_windows`, `net/resolver_policy`, `net/resolver_query`, `net/resolver_cache`,
   `net/tls_transcript`, `tls_schedule`, `tls_record`,
   `net/url`, `net_windows` (Windows x64 TCP/UDP adapter), `net_windows_tcp`
   (stream operations), `net_windows_udp` (UDP entry point),

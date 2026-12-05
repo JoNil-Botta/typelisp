@@ -15,6 +15,8 @@
 
 (defenum Reply
   (Addresses)
+  (UnspecifiedV4)
+  (TwoV4Addresses)
   (NameAbsent)
   (TypeAbsent)
   (AliasFirst)
@@ -175,6 +177,15 @@
   (match turn.reply
     [(Addresses)
       (answer-rr (wire.push-u16 (header turn 0x8180 1 0) 0xc00c) turn.qtype)]
+    [(UnspecifiedV4)
+      (put-u32
+        (rr-prefix (wire.push-u16 (header turn 0x8180 1 0) 0xc00c) 1 4)
+        0)]
+    [(TwoV4Addresses)
+      (let
+        [out : byte_buf.ByteBuf
+          (answer-rr (wire.push-u16 (header turn 0x8180 2 0) 0xc00c) 1)]
+        (put-u32 (rr-prefix (wire.push-u16 out 0xc00c) 1 4) 0xc0000208))]
     [(NameAbsent) (negative-soa (header turn 0x8183 0 1))]
     [(TypeAbsent) (negative-soa (header turn 0x8180 0 1))]
     [(AliasFirst)

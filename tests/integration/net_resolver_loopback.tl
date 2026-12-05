@@ -1,5 +1,8 @@
 ;# A scripted DNS peer on 127.0.0.1. Both protocols use the same ephemeral port.
+(import net_connect_loopback as connect_case)
 (import stdlib.atomic)
+(cfg (not windows) (import stdlib.fs))
+(import stdlib.net.connect)
 (import stdlib.byte_buf)
 (cfg windows (import stdlib.io))
 (import stdlib.iterator)
@@ -33,6 +36,7 @@
 
 (defenum Reply
   (Address)
+  (LoopbackAddress)
   (ShortLived)
   (UnrelatedFirst)
   (Truncated)
@@ -112,7 +116,8 @@
             (match (wire.decode-response (byte_buf.as-bytes (& out)))
               [(DnsComplete _) (byte_buf.push out 0)]
               [_ (byte_buf.new)]))]
-        [(or (Address) (ShortLived) (UnrelatedFirst) (Alias) (Garbage))
+        [(or (Address) (LoopbackAddress) (ShortLived) (UnrelatedFirst) (Alias)
+             (Garbage))
           (set! (array-ref out.slots 7) 1)
           (set! out (wire.push-u16 out 0xc00c))
           (when (= kind (Garbage)) (return out))
@@ -140,14 +145,28 @@
                   (set! out (byte_buf.push out (array-ref target.octets i))))
                 (return out)]
               [_ (return (byte_buf.new))]))
-          (if (= qtype 1)
-            (wire.push-u16 (wire.push-u16 (wire.push-u16 out 4) 0xc000) 0x0207)
-            (begin
-              (set! out (wire.push-u16 out 16))
-              (set! out (wire.push-u16 (wire.push-u16 out 0x2001) 0xdb8))
-              (for [_i (iterator.range 0 5)]
-                (set! out (wire.push-u16 out 0)))
-              (wire.push-u16 out 7)))]
+          (let
+            [loopback? (= kind (LoopbackAddress))]
+            (if (= qtype 1)
+              (if loopback?
+                (wire.push-u16 (wire.push-u16 (wire.push-u16 out 4) 0x7f00) 1)
+                (wire.push-u16
+                  (wire.push-u16 (wire.push-u16 out 4) 0xc000)
+                  0x0207))
+              (begin
+                (set! out (wire.push-u16 out 16))
+                (set!
+                  out
+                  (if loopback?
+                    (wire.push-u16 (wire.push-u16 out 0) 0)
+                    (wire.push-u16 (wire.push-u16 out 0x2001) 0xdb8)))
+                (for [_i (iterator.range 0 5)]
+                  (set! out (wire.push-u16 out 0)))
+                (wire.push-u16
+                  out
+                  (if loopback?
+                    1
+                    7)))))]
         [_ out]))))
 
 (define (loopback [port : i64]) : net.SocketAddr
@@ -389,6 +408,9 @@
   [tcp : (&mut net.TcpListener)]
   [limits : net.NetLimits]) : bool
   (and
+    (udp-turn udp limits "connect.test." 1 true (LoopbackAddress))
+    (udp-turn udp limits "connect.test." 28 true (LoopbackAddress))
+    (udp-turn udp limits "connect-timeout.test." 1 true (Drop))
     (udp-turn udp limits "dual.test." 1 true (Address))
     (fallback udp tcp limits "dual.test." 28 (Complete))
     (udp-turn udp limits "tuple.test." 1 true (UnrelatedFirst))
@@ -580,6 +602,51 @@
       (sources.load-with-source unavailable-source)
       (sources.load-with-source config-source))))
 
+; Leave completed connections on a private listener's accept queue.
+; Once that queue is full, a subsequent connection waits
+; past its deadline without depending on an external route or packet loss.
+(define (connect-timeout! [s : (&mut native.Resolver)] [deadline : i64]) : bool
+  (let
+    [limits (net.NetLimits (net.Deadline deadline) net.never-canceled 1024)]
+    (match (net.tcp-listener-bind (sockets.adapter) (loopback 0) limits)
+      [(ListenerError _) false]
+      [(ListenerOk sock)
+        (with
+          ([listener sock net.cleanup-tcp-listener])
+          (let
+            [port
+              (net.socket-addr-port
+                (connect_case.address
+                  (net.tcp-listener-local-address! (&mut listener))))]
+            (for [i (iterator.range 0 (+ net.listener-backlog 2))]
+              (let
+                [expiry (+ (sockets.now-ms 0) 250)]
+                (match (native.resolve-and-connect!
+                  s
+                  "127.0.0.1"
+                  (cast port : u16)
+                  (connect.Request (OnlyV4) expiry 1024 1)
+                  net.never-canceled)
+                  [(Connected stream _) (net.cleanup-tcp-stream stream)]
+                  [(Stopped (TimedOut) log)
+                    (return
+                      (and
+                        (> i 0)
+                        (= log.count 1)
+                        (>= (sockets.now-ms 0) expiry)
+                        (match log.last
+                          [(Failed (TimedOut)) true]
+                          [_ false])))]
+                  [_ (return false)])))
+            false))])))
+
+(cfg
+  (not windows)
+  (define (open-fds) : i64
+    (match (fs.try-read-dir "/proc/self/fd")
+      [(OkIoStringVector names) (fs.string-vector-len (& names))]
+      [_ -1])))
+
 (define (client [port : i64] [deadline : i64]) : i64
   (let
     [s
@@ -587,6 +654,28 @@
         [(Opened state) state]
         [_ (return 10)])]
     [v4 (ip.V4 (ip.ipv4 192 0 2 7))]
+    (let
+      [baseline (cfg windows 0 (open-fds))]
+      (when (< baseline 0) (return 43))
+      (connect_case.exercise! (&mut s) (sockets.adapter) deadline)
+      (let
+        [expiry (+ (sockets.now-ms 0) 250)]
+        (match (native.resolve-and-connect!
+          (&mut s)
+          "connect-timeout.test."
+          443
+          (connect.Request (OnlyV4) expiry 1024 2)
+          net.never-canceled)
+          [(Stopped (TimedOut) attempts)
+            (unless
+              (and (= attempts.count 0) (>= (sockets.now-ms 0) expiry))
+              (return 44))]
+          [(Connected stream _)
+            (net.cleanup-tcp-stream stream)
+            (return 45)]
+          [(Stopped _ _) (return 45)]))
+      (unless (connect-timeout! (&mut s) deadline) (return 47))
+      (cfg (not windows) (unless (= (open-fds) baseline) (return 46))))
     (unless
       (single? (run (&mut s) "local.test." (OnlyV4) deadline 0) v4)
       (return 11))

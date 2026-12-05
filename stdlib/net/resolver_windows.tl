@@ -5,6 +5,7 @@
 ;# and checks the caller's cancellation function through UDP and TCP waits.
 ;# reload-system! replaces the snapshot and cache after successful discovery.
 (import stdlib.net)
+(import stdlib.net.connect)
 (import stdlib.net_windows)
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_config)
@@ -44,6 +45,17 @@
   windows
   (define (reload-system! [state : (&mut Resolver)]) : resolver.ReloadResult
     (reload! state (resolver_config_windows.load-system))))
+
+;: Resolve and connect on the same native clock and descriptor table.
+(define (resolve-and-connect!
+  [state : (&mut Resolver)]
+  [input : (& str)]
+  [port : u16]
+  [request : connect.Request]
+  [canceled : (-> bool)]) : connect.Result
+  (let
+    [cap (resolver_socket.capabilities (& state.transport) canceled)]
+    (connect.resolve-and-connect! (&mut state.core) input port request cap)))
 
 ;: Resolve with an absolute monotonic millisecond deadline and per-call cancellation.
 (define (resolve!

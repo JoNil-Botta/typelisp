@@ -3141,11 +3141,6 @@
     [(or (Global _) (GlobalAddr _) (Function _) (RuntimeGlobal _)) -2]
     [_ -1]))
 
-;; A short operand: a non-negative var id, -1 for a constant, -2 for a symbol
-;; or a negative var id (so malformed vars fall through to full walks).
-(define (compiler-ir-value-short-use [value : (& value CompilerIrValue)]) : i64
-  (compiler-ir-value-short-use-inline value))
-
 (define (compiler-ir-value-push-var-id!
   [ids : (&mut ids CompilerIrIdList)]
   [value : (& value CompilerIrValue)]) : unit
@@ -3516,13 +3511,6 @@
             (compiler-ir-use-list-push-slow! out role (VarUse) id))))]
     [(I64 _) unit]
     [_ (compiler-ir-use-borrowed-push-non-var! out role value)]))
-
-(define (compiler-ir-use-push!
-  [out : (&mut out CompilerIrUseList)]
-  [vars? : bool]
-  [role : CompilerIrOperandRole]
-  [value : CompilerIrValue]) : unit
-  (compiler-ir-use-borrowed-push! out vars? role (& value)))
 
 ;; `value` as a use under `role`; a constant is a NoUse.
 (define (compiler-ir-value-use
@@ -4031,7 +4019,7 @@
 (define (compiler-ir-clone-spmd-private-param
   [pools : ast.AstNodePoolContext]
   [param : (& CompilerIrSpmdPrivateParam)]) : CompilerIrSpmdPrivateParam
-  (match (owned_view.compiler-owned-reference-shared-view param)
+  (match param
     [(Param ordinal role ty)
       (Param
         ordinal
@@ -4041,13 +4029,13 @@
             (Source
               source
               (compiler-ir-clone-spmd-value-class class)
-              (compiler-ir-clone-type pools source-ty))]
+              (compiler-ir-clone-type-ref pools source-ty))]
           [(IndexBase) (IndexBase)])
-        (compiler-ir-clone-type pools ty))]))
+        (compiler-ir-clone-type-ref pools ty))]))
 
 (define (compiler-ir-clone-spmd-private-abi
   [pools : ast.AstNodePoolContext]
-  [abi : CompilerIrSpmdPrivateAbi]) : CompilerIrSpmdPrivateAbi
+  [abi : (& CompilerIrSpmdPrivateAbi)]) : CompilerIrSpmdPrivateAbi
   (let
     [params : CompilerIrSpmdPrivateParamSeq
       (compiler-ir-spmd-private-param-seq-with-capacity abi.params.len)]
@@ -4073,20 +4061,23 @@
         [(Value class ty)
           (Value
             (compiler-ir-clone-spmd-value-class class)
-            (compiler-ir-clone-type pools ty))]))))
+            (compiler-ir-clone-type-ref pools ty))]))))
 
 (define (compiler-ir-clone-return-storage-abi
   [pools : ast.AstNodePoolContext]
-  [abi : CompilerIrReturnStorageAbi]) : CompilerIrReturnStorageAbi
+  [abi : (& CompilerIrReturnStorageAbi)]) : CompilerIrReturnStorageAbi
   (CompilerIrReturnStorageAbi
-    abi.convention
+    (match abi.convention
+      [(InternalLeading) (InternalLeading)]
+      [(SysV) (SysV)]
+      [(Win64) (Win64)])
     abi.index
     abi.bytes
     abi.alignment
-    (compiler-ir-clone-type pools abi.output)
-    (compiler-ir-clone-type pools abi.physical-result)
+    (compiler-ir-clone-type-ref pools (& abi.output))
+    (compiler-ir-clone-type-ref pools (& abi.physical-result))
     (compiler-ir-clone-type-list pools abi.physical-params)
-    (compiler-ir-clone-type pools abi.source-signature)))
+    (compiler-ir-clone-type-ref pools (& abi.source-signature))))
 
 (define (compiler-ir-clone-return-storage
   [pools : ast.AstNodePoolContext]
@@ -4095,30 +4086,28 @@
     [(CompilerIrReturnStorage.None) (CompilerIrReturnStorage.None)]
     [(CompilerIrReturnStorage.Some abi)
       (CompilerIrReturnStorage.Some
-        (box (compiler-ir-clone-return-storage-abi pools (deref abi))))]))
+        (box (compiler-ir-clone-return-storage-abi pools (& (deref abi)))))]))
 
 (define (compiler-ir-clone-function-abi
   [pools : ast.AstNodePoolContext]
   [abi : (& CompilerIrFunctionAbi)]) : CompilerIrFunctionAbi
-  (match (owned_view.compiler-owned-reference-shared-view abi)
+  (match abi
     [(Ordinary) (Ordinary)]
     [(ReturnStorage storage)
-      (ReturnStorage
-        (box (compiler-ir-clone-return-storage-abi pools (deref storage))))]
+      (ReturnStorage (box (compiler-ir-clone-return-storage-abi pools storage)))]
     [(SpmdPrivate private-box)
       (compiler-ir-function-abi-private
-        (compiler-ir-clone-spmd-private-abi pools (deref private-box)))]))
+        (compiler-ir-clone-spmd-private-abi pools private-box))]))
 
 (define (compiler-ir-clone-spmd-call-origin
   [pools : ast.AstNodePoolContext]
   [origin : (& CompilerIrSpmdCallOrigin)]) : CompilerIrSpmdCallOrigin
-  (match (owned_view.compiler-owned-reference-shared-view origin)
+  (match origin
     [(Private private-box)
       (compiler-ir-spmd-call-origin-private
-        (compiler-ir-clone-spmd-private-abi pools (deref private-box)))]
+        (compiler-ir-clone-spmd-private-abi pools private-box))]
     [(Imported selected-box)
-      (Imported
-        (box (clone-compiler-ir-imported-spmd-call (& (deref selected-box)))))]))
+      (Imported (box (clone-compiler-ir-imported-spmd-call selected-box)))]))
 
 ;; --- equality ---
 (define (compiler-ir-spmd-backend-eq?
@@ -4746,7 +4735,7 @@
     [found : bool false]
     [index : i64 0]
     (while (and (not found) (< index functions.len))
-      (match (compiler-ir-array-shared-view functions.slots index)
+      (match (& (array-ref functions.slots index))
         [(Function function-name _ _ _ _ _ _)
           (set! found (compiler-ir-symbol-eq? function-name name))])
       (+= index 1))
@@ -4841,7 +4830,7 @@
         [problem : String ""]
         [index : i64 0]
         (while (and (= (string.string-length problem) 0) (< index seq.len))
-          (match (compiler-ir-array-shared-view seq.slots index)
+          (match (& (array-ref seq.slots index))
             [(Block _ instrs)
               (set!
                 problem
@@ -4885,7 +4874,7 @@
       (+= index 1))
     (set! index 0)
     (while (and (= (string.string-length problem) 0) (< index functions.len))
-      (match (compiler-ir-array-shared-view functions.slots index)
+      (match (& (array-ref functions.slots index))
         [(Function name _ _ _ blocks _ _)
           (set!
             problem
@@ -5666,7 +5655,7 @@
 (define (compiler-ir-return-storage-foreign-signature
   [bases : i64]
   [signature : ast.AstType]) : ast.AstType
-  (match (compiler-ir-global-shared-view signature)
+  (match (& signature)
     [(ast.AstType.CFunc inner _) (ast.ast-type-segment-bases-get bases inner)]
     [_ signature]))
 
@@ -6293,11 +6282,6 @@
   [mask : i64]) : unit
   (ir_i64_i64_map.insert-ref! (&mut index.stable-word-masks) key mask))
 
-(define (compiler-ir-representation-index-header-mask-known?
-  [index : (& index CompilerIrRepresentationIndex)]
-  [key : i64]) : bool
-  (ir_i64_i64_map.contains? (& index.header-word-masks) key))
-
 (define (compiler-ir-representation-index-header-mask
   [index : (& index CompilerIrRepresentationIndex)]
   [key : i64]) : i64
@@ -6503,13 +6487,6 @@
   [cases : (& cases CompilerIrSwitchCaseSeq)]
   [index : i64]) : (& cases CompilerIrSwitchCase)
   (& (array-ref cases.slots index)))
-
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(define (compiler-ir-switch-case-seq-ref
-  [cases : (& cases CompilerIrSwitchCaseSeq)]
-  [index : i64]) : CompilerIrSwitchCase
-  (compiler-ir-array-shared-view cases.slots index))
 
 (compiler-ir-dense-builder
   CompilerIrSwitchCase
@@ -7186,18 +7163,6 @@
     (compiler-ir-value-builder-append-seq! (&mut builder) values)
     (compiler-ir-value-builder-to-seq builder)))
 
-(define (compiler-ir-value-seq-append-one
-  [values : (& CompilerIrValueSeq)]
-  [value : (& CompilerIrValue)]) : CompilerIrValueSeq
-  (let
-    [builder : CompilerIrValueBuilder
-      (compiler-ir-value-builder-with-capacity (+ values.len 1))]
-    (compiler-ir-value-builder-append-seq! (&mut builder) values)
-    (compiler-ir-value-builder-push!
-      (&mut builder)
-      (owned_view.compiler-owned-reference-shared-view value))
-    (compiler-ir-value-builder-to-seq builder)))
-
 (define (compiler-ir-value-seq-append
   [head : (& CompilerIrValueSeq)]
   [tail : (& CompilerIrValueSeq)]) : CompilerIrValueSeq
@@ -7569,14 +7534,15 @@
     [(RuntimeGlobal init) (RuntimeGlobal (compiler-ir-symbol-clone init))]
     [(Unit) (Unit)]))
 
-(define (compiler-ir-clone-spmd-backend [backend : CompilerIrSpmdBackend]) : CompilerIrSpmdBackend
+(define (compiler-ir-clone-spmd-backend [backend : (& CompilerIrSpmdBackend)]) : CompilerIrSpmdBackend
   (match backend
     [(Scalar) (Scalar)]
     [(Sse2) (Sse2)]
     [(Avx2) (Avx2)]
     [(Avx512) (Avx512)]))
 
-(define (compiler-ir-clone-spmd-value-class [class : CompilerIrSpmdValueClass]) : CompilerIrSpmdValueClass
+(define (compiler-ir-clone-spmd-value-class
+  [class : (& CompilerIrSpmdValueClass)]) : CompilerIrSpmdValueClass
   (match class
     [(Uniform) (Uniform)]
     [(Varying) (Varying)]
@@ -7585,12 +7551,12 @@
 (define (compiler-ir-clone-spmd-call-arg
   [pools : ast.AstNodePoolContext]
   [arg : (& CompilerIrSpmdCallArg)]) : CompilerIrSpmdCallArg
-  (match (owned_view.compiler-owned-reference-shared-view arg)
+  (match arg
     [(Arg class value ty)
       (Arg
         (compiler-ir-clone-spmd-value-class class)
         (compiler-ir-clone-value (& value))
-        (compiler-ir-clone-type pools ty))]))
+        (compiler-ir-clone-type-ref pools ty))]))
 
 (define (compiler-ir-clone-spmd-call-arg-seq-fill
   [pools : ast.AstNodePoolContext]
@@ -7622,13 +7588,13 @@
 (define (compiler-ir-clone-spmd-call-result
   [pools : ast.AstNodePoolContext]
   [result : (& CompilerIrSpmdCallResult)]) : CompilerIrSpmdCallResult
-  (match (owned_view.compiler-owned-reference-shared-view result)
+  (match result
     [(Unit) (Unit)]
     [(Value dst class ty)
       (Value
         dst
         (compiler-ir-clone-spmd-value-class class)
-        (compiler-ir-clone-type pools ty))]))
+        (compiler-ir-clone-type-ref pools ty))]))
 
 (define (compiler-ir-phi-input-seq-reverse-onto
   [inputs : (& CompilerIrPhiInputSeq)]
@@ -7657,8 +7623,8 @@
 (define (compiler-ir-clone-type-memo
   [pools : ast.AstNodePoolContext]
   [memo : (&mut memo ir_i64_i64_map.Map)]
-  [ty : ast.AstType]) : ast.AstType
-  (match (ast.ast-global-shared-view ty)
+  [ty : (& ast.AstType)]) : ast.AstType
+  (match ty
     [(Func args ret)
       (Func
         (box (compiler-ir-clone-type-list-memo pools memo (& (deref args))))
@@ -7680,7 +7646,7 @@
       (MutRef region (compiler-ir-clone-type-id pools memo inner))]
     [(Ptr elem) (Ptr (compiler-ir-clone-type-id pools memo elem))]
     [(MutPtr elem) (MutPtr (compiler-ir-clone-type-id pools memo elem))]
-    [_ (ast.clone-ast-type (& ty))]))
+    [_ (ast.clone-ast-type ty)]))
 
 ;; An unallocated memo: most types reach no compound node twice, so the first
 ;; insert pays for the table.
@@ -7708,7 +7674,7 @@
     (if (not (compiler-ir-type-branches? (& source)))
       (ast.ast-node-pool-context-type-push
         pools
-        (compiler-ir-clone-type-memo pools memo source))
+        (compiler-ir-clone-type-memo pools memo (& source)))
       (match (ir_i64_i64_map.get (& memo) id)
         [(LookupFound cloned) cloned]
         [(LookupMissing)
@@ -7716,21 +7682,26 @@
             [cloned : i64
               (ast.ast-node-pool-context-type-push
                 pools
-                (compiler-ir-clone-type-memo pools memo source))]
+                (compiler-ir-clone-type-memo pools memo (& source)))]
             (ir_i64_i64_map.insert-ref! memo id cloned)
             cloned)]))))
 
 (define (compiler-ir-clone-type
   [pools : ast.AstNodePoolContext]
   [ty : ast.AstType]) : ast.AstType
-  (match (& ty)
+  (compiler-ir-clone-type-ref pools (& ty)))
+
+(define (compiler-ir-clone-type-ref
+  [pools : ast.AstNodePoolContext]
+  [ty : (& ast.AstType)]) : ast.AstType
+  (match ty
     [(or (Func _ _) (Tuple _) (Array _ _) (DynArray _) (Slice _) (Box _)
          (Region _ _) (Invalidate _ _) (Ref _ _) (MutRef _ _) (Ptr _)
          (MutPtr _))
       (let
         [memo : ir_i64_i64_map.Map (compiler-ir-type-memo-empty)]
         (compiler-ir-clone-type-memo pools (&mut memo) ty))]
-    [_ (ast.clone-ast-type (& ty))]))
+    [_ (ast.clone-ast-type ty)]))
 
 (define (compiler-ir-clone-type-list-into
   [pools : ast.AstNodePoolContext]
@@ -7862,9 +7833,9 @@
 (define (compiler-ir-clone-param
   [pools : ast.AstNodePoolContext]
   [param : (& CompilerIrParam)]) : CompilerIrParam
-  (match (owned_view.compiler-owned-reference-shared-view param)
+  (match param
     [(Param name ty id)
-      (Param (string.copy name) (compiler-ir-clone-type pools ty) id)]))
+      (Param (string.copy name) (compiler-ir-clone-type-ref pools ty) id)]))
 
 (define (compiler-ir-clone-param-seq
   [pools : ast.AstNodePoolContext]
@@ -7883,12 +7854,12 @@
 (define (compiler-ir-clone-function
   [pools : ast.AstNodePoolContext]
   [func : (& CompilerIrFunction)]) : CompilerIrFunction
-  (match (owned_view.compiler-owned-reference-shared-view func)
+  (match func
     [(Function name params ret vars blocks function-abi cold?)
       (Function
         (compiler-ir-symbol-clone name)
         (compiler-ir-clone-param-seq pools (& params))
-        (compiler-ir-clone-type pools ret)
+        (compiler-ir-clone-type-ref pools ret)
         vars
         (compiler-ir-clone-block-list pools (& blocks))
         (compiler-ir-clone-function-abi pools (& function-abi))
@@ -7909,11 +7880,11 @@
 (define (compiler-ir-clone-global
   [pools : ast.AstNodePoolContext]
   [global : (& CompilerIrGlobal)]) : CompilerIrGlobal
-  (match (owned_view.compiler-owned-reference-shared-view global)
+  (match global
     [(Global name ty value storage)
       (Global
         (compiler-ir-symbol-clone name)
-        (compiler-ir-clone-type pools ty)
+        (compiler-ir-clone-type-ref pools ty)
         (compiler-ir-clone-value (& value))
         (compiler-ir-global-storage-clone (& storage)))]))
 
@@ -7952,7 +7923,7 @@
         name-id
         source-name-id
         (string.copy name)
-        (compiler-ir-clone-type pools ty)
+        (compiler-ir-clone-type-ref pools ty)
         (clone-ast-extern-abi (& abi))
         symbol-id
         (clone-ast-extern-link-input-list (& links))
@@ -9099,7 +9070,7 @@
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
   [arg : (& CompilerIrSpmdCallArg)]) : String
-  (match (owned_view.compiler-owned-reference-shared-view arg)
+  (match arg
     [(Arg class value ty)
       (str_cat.str-cat
         (compiler-ir-spmd-value-class-render class)
@@ -9317,7 +9288,7 @@
     (compiler-ir-type-render structural-session type-segment-bases ty)))
 
 (define (compiler-ir-maybe-value-render [value : (& CompilerIrMaybeValue)]) : String
-  (match (owned_view.compiler-owned-reference-shared-view value)
+  (match value
     [(No) ""]
     [(Some inner) (compiler-ir-value-render inner)]))
 
@@ -10131,7 +10102,7 @@
   [structural-session : cis.InternStructuralSessionHandle]
   [type-segment-bases : i64]
   [global : (& CompilerIrGlobal)]) : String
-  (match (owned_view.compiler-owned-reference-shared-view global)
+  (match global
     [(Global name ty value storage)
       (str_cat.str-cat
         "global @"
@@ -11271,10 +11242,7 @@
   (if (< index 0)
     (No)
     (let
-      [span-entry : CompilerSourceSpansEntry
-        (array-ref
-          (owned_view.compiler-owned-reference-shared-view slots)
-          index)]
+      [span-entry : CompilerSourceSpansEntry (array-ref slots index)]
       [entry-name : CompilerIrSymbolId span-entry.name]
       [span : ast.AstSourceSpan span-entry.span]
       (if (compiler-ir-symbol-id-eq? entry-name name)
@@ -11288,10 +11256,7 @@
   (if (< index 0)
     (No)
     (let
-      [span-entry : CompilerSourceSpansEntry
-        (array-ref
-          (owned_view.compiler-owned-reference-shared-view slots)
-          index)]
+      [span-entry : CompilerSourceSpansEntry (array-ref slots index)]
       [entry-name : CompilerIrSymbolId span-entry.name]
       [path-id : i64 span-entry.path-id]
       [span : ast.AstSourceSpan span-entry.span]
@@ -12690,7 +12655,7 @@
   [index : (& CompilerIrRepresentationIndex)]
   [types : (& CompilerIrRepresentationVarTypes)]
   [blocks : (& CompilerIrBlockList)]) : CompilerIrRepresentationIndex
-  (match (owned_view.compiler-owned-reference-shared-view blocks)
+  (match blocks
     [(Array seq)
       (compiler-ir-representation-collect-group-block-seq-from
         type-segment-bases
@@ -13022,7 +12987,7 @@
   [type-segment-bases : i64]
   [index : (& CompilerIrRepresentationIndex)]
   [blocks : (& CompilerIrBlockList)]) : CompilerIrRepresentationIndex
-  (match (owned_view.compiler-owned-reference-shared-view blocks)
+  (match blocks
     [(Array seq)
       (compiler-ir-representation-collect-one-block-seq-from
         type-segment-bases

@@ -274,11 +274,28 @@
           (+ (layout.compiler-object-layout-u32-at obj (+ header 20)) field)))
       -1)))
 
+(define (coff-symbol-section [obj : (& str)] [name : (& str)]) : i64
+  (let
+    [symbols (layout.compiler-object-layout-u32-at obj 8)]
+    [count (layout.compiler-object-layout-u32-at obj 12)]
+    [strtab (+ symbols (* 18 count))]
+    [i : i64 0]
+    (while (< i count)
+      (let
+        [row (+ symbols (* 18 i))]
+        [section (layout.compiler-object-layout-u16-at obj (+ row 12))]
+        (when
+          (and
+            (> section 0)
+            (< section 0xfffe)
+            (coff-symbol-name-matches? obj row strtab name))
+          (return (+ 20 (* 40 (- section 1)))))
+        (+= i (+ 1 (layout.compiler-object-layout-u8-at obj (+ row 17)))))))
+  -1)
+
 (define (startup-ranges-ok? [text : (& str)] [obj : (& str)]) : bool
   (let
     [parser (reader.new-windows-reader)]
-    [code (coff-section obj ".text")]
-    [pdata (coff-section obj ".pdata")]
     [xdata (coff-section obj ".xdata")]
     [names : (Array String 5)
       (array
@@ -287,7 +304,16 @@
         ".L_tl_stack_overflow_filter"
         "tl_tlci_call_image_entry"
         "tl_tlci_call_macro_entry")]
-    (unless (and (>= code 0) (>= pdata 0) (>= xdata 0)) (return false))
+    ;; Each runtime helper is its own COMDAT `.text`; the local fiber and
+    ;; filter frames share `_tl_start`'s section.
+    [owners : (Array String 5)
+      (array
+        "_tl_start"
+        "_tl_start"
+        "_tl_start"
+        "tl_tlci_call_image_entry"
+        "tl_tlci_call_macro_entry")]
+    (unless (>= xdata 0) (return false))
     ;; Mark the byte after each fixture's terminal instruction independently of
     ;; the emitted unwind directives. Labels consume no bytes. A body that ends
     ;; in a noreturn call is closed by a `ud2`, so the call's return address
@@ -336,9 +362,8 @@
         [(Ok _) unit]
         [(Err _) (return false)]))
     (let
-      [pdata-reloc (layout.compiler-object-layout-u32-at obj (+ pdata 24))]
       [xdata-raw (layout.compiler-object-layout-u32-at obj (+ xdata 20))]
-      [count (/ (layout.compiler-object-layout-u32-at obj (+ pdata 16)) 12)]
+      [sections (layout.compiler-object-layout-u16-at obj 2)]
       [shared-record : i64 -1]
       (for [i (iterator.range 0 5)]
         (let
@@ -355,8 +380,9 @@
               (sym.lookup
                 (& parser.image.table)
                 (str_cat.str-cat ".L_expected_end_" (string.int->string i)))]
+            [code (coff-symbol-section obj (& (array-ref owners i)))]
             [matches 0]
-            (when (< end-id 0) (return false))
+            (when (or (< end-id 0) (< code 0)) (return false))
             (let
               [pos
                 (& (array-ref parser.image.table.entries.slots end-id).position)]
@@ -364,49 +390,64 @@
                 (asm.label-address
                   (& (array-ref parser.image.items.slots pos.section))
                   pos)]
-              (for [row (iterator.range 0 count)]
+              (for [section (iterator.range 0 sections)]
                 (let
-                  [field (* row 12)]
-                  [reloc (+ pdata-reloc (* row 30))]
+                  [pdata (+ 20 (* section 40))]
+                  [pdata-reloc
+                    (layout.compiler-object-layout-u32-at obj (+ pdata 24))]
+                  [count
+                    (/
+                      (layout.compiler-object-layout-u32-at obj (+ pdata 16))
+                      12)]
                   (when
-                    (= (coff-relocated-offset obj pdata field reloc code) start)
-                    (let
-                      [end
-                        (coff-relocated-offset
-                          obj
-                          pdata
-                          (+ field 4)
-                          (+ reloc 10)
-                          code)]
-                      [record
-                        (coff-relocated-offset
-                          obj
-                          pdata
-                          (+ field 8)
-                          (+ reloc 20)
-                          xdata)]
-                      [at (+ xdata-raw record)]
-                      [action : i64
-                        (if (= i 4)
-                          0x6204
-                          0x4204)]
-                      (unless
-                        (and
-                          (= end expected-end)
-                          (>= record 0)
+                    (string.is-string-prefix-at obj ".pdata" pdata)
+                    (for [row (iterator.range 0 count)]
+                      (let
+                        [field (* row 12)]
+                        [reloc (+ pdata-reloc (* row 30))]
+                        (when
                           (=
-                            (layout.compiler-object-layout-u32-at obj at)
-                            (+ 0x10001 (* 4 256)))
-                          (=
-                            (layout.compiler-object-layout-u32-at obj (+ at 4))
-                            action))
-                        (return false))
-                      (when
-                        (< i 4)
-                        (if (= i 0)
-                          (set! shared-record record)
-                          (unless (= record shared-record) (return false))))
-                      (+= matches 1)))))
+                            (coff-relocated-offset obj pdata field reloc code)
+                            start)
+                          (let
+                            [end
+                              (coff-relocated-offset
+                                obj
+                                pdata
+                                (+ field 4)
+                                (+ reloc 10)
+                                code)]
+                            [record
+                              (coff-relocated-offset
+                                obj
+                                pdata
+                                (+ field 8)
+                                (+ reloc 20)
+                                xdata)]
+                            [at (+ xdata-raw record)]
+                            [action : i64
+                              (if (= i 4)
+                                0x6204
+                                0x4204)]
+                            (unless
+                              (and
+                                (= end expected-end)
+                                (>= record 0)
+                                (=
+                                  (layout.compiler-object-layout-u32-at obj at)
+                                  (+ 0x10001 (* 4 256)))
+                                (=
+                                  (layout.compiler-object-layout-u32-at
+                                    obj
+                                    (+ at 4))
+                                  action))
+                              (return false))
+                            (when
+                              (< i 4)
+                              (if (= i 0)
+                                (set! shared-record record)
+                                (unless (= record shared-record) (return false))))
+                            (+= matches 1))))))))
               (unless (= matches 1) (return false))))))
       true)))
 

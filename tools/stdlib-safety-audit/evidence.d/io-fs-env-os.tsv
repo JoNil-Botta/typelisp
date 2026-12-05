@@ -217,7 +217,7 @@ function:stdlib.io/c-string-length	lifetime-ownership	-	-
 function:stdlib.io/c-string-length	memory-validity	fixture|tests/safety/io_raw_helper_unsafe_call_ok.tl|    (io.c-string-length data)))	fixture|tests/safety/io_c_string_length_safe_reject.tl|  (io.c-string-length (ptr-null : (Ptr u8))))
 function:stdlib.io/file-close	data-race-ordering	-	-
 function:stdlib.io/file-close	lifetime-ownership	-	-
-function:stdlib.io/file-close	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+function:stdlib.io/file-close	resource-state	fixture|tests/integration/windows_file_errors.tl|      (expect-ok (io.file-close reader))	inline|stdlib/io.tl|io-file-handle-api|windows-0
 function:stdlib.io/file-close-status	data-race-ordering	-	-
 function:stdlib.io/file-close-status	lifetime-ownership	-	-
 function:stdlib.io/file-close-status	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	fixture|tests/safety/io_raw_handle_status_safe_reject.tl|  (io.file-close-status 1))
@@ -245,7 +245,7 @@ function:stdlib.io/last-error-code	data-race-ordering	fixture|tests/integration/
 function:stdlib.io/last-error-code	resource-state	fixture|tests/integration/io_error_status.tl|  (unless (= (io.last-error-code) 0) (return 1))	-
 function:stdlib.io/linux-syscall-status	resource-state	fixture|tests/integration/io_error_status.tl|        (= (io.linux-syscall-status -4096) -4096)	fixture|tests/integration/io_error_status.tl|        (= (io.linux-syscall-status -4095) -1)
 function:stdlib.io/platform-close	lifetime-ownership	-	-
-function:stdlib.io/platform-close	resource-state	-	fixture|tests/safety/io_raw_resource_alias_safe_reject.tl|  (streams.platform-close -1))
+function:stdlib.io/platform-close	resource-state	fixture|tests/integration/windows_file_errors.tl|      (expect-ok (io.file-close reader))	fixture|tests/safety/io_raw_resource_alias_safe_reject.tl|  (streams.platform-close -1))
 function:stdlib.io/platform-read	abi-callback	-	-
 function:stdlib.io/platform-read	aliasing	-	-
 function:stdlib.io/platform-read	lifetime-ownership	-	-

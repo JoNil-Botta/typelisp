@@ -88,11 +88,13 @@
               (syscall 231 125))
             unit]
           [(thread.ThreadSpawnOk task)
-            (unsafe
-              (thread.join task))
-            (unsafe
-              (syscall 231 126))
-            unit])
+            (let
+              [_joined
+                (unsafe
+                  (thread.join task))]
+              (unsafe
+                (syscall 231 126))
+              unit)])
         (return 126))
       (let
         [status : i64 0]

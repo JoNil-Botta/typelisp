@@ -1,0 +1,1 @@
+windows_file_errors|windows|0,2|tests/integration/windows_file_errors.tl|42|-|-|stdlib/byte_buf.tl stdlib/fs.tl stdlib/io.tl stdlib/test.tl|stage-stdlib

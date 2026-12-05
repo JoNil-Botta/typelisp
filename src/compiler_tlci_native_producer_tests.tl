@@ -53,14 +53,9 @@
   (producer-source-failure-sentinel!))
 
 ;; Parse real macro input and exercise the complete source producer, including
-;; native-entry accounting and its registration-shell fallback. Refs #9341.
-(define (producer-pattern-source! [pattern : String] [expected-native : i64]) : unit
+;; native-entry accounting and its registration-shell fallback.
+(define (producer-native-source! [source : String] [expected-native : i64]) : String
   (let
-    [source : String
-      (str_cat.str-cat
-        "(defmacro (probe [value : Expr]) : Expr (match value ["
-        pattern
-        " `(+ 1 2)] [_ `(+ 3 4)]))")]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [parse-state : parser.CompilerParseState
       (parser.compiler-parse-state-new-with-intern-state
@@ -96,7 +91,7 @@
               (test.assert-i64-eq
                 (array-ref producer.embedded-stdlib-tlci-native-report-count 0)
                 expected-native
-                "unsupported patterns must not count as native entries")
+                "native entry count")
               (test.assert-i64-eq
                 (occurrences (& generated) "$tlci-unsupported")
                 0
@@ -115,13 +110,26 @@
                       0))
                   "probe/probe\t")
                 (- 1 expected-native)
-                "only unsupported patterns report a registration shell")
+                "only unsupported bodies report a registration shell")
               (test.assert-i64-eq
                 (array-ref producer.embedded-native-local-len 0)
                 0
-                "failed and successful arm binding scopes are restored"))]
-          [_ (io.panic "pattern fixture must contain a macro")])]
-      [_ (io.panic "pattern fixture must contain a program")])))
+                "failed and successful binding scopes are restored")
+              generated)]
+          [_ (io.panic "source fixture must contain a macro")])]
+      [_ (io.panic "source fixture must contain a program")])))
+
+;; Refs #9341.
+(define (producer-pattern-source! [pattern : String] [expected-native : i64]) : unit
+  (let
+    [_generated : String
+      (producer-native-source!
+        (str_cat.str-cat
+          "(defmacro (probe [value : Expr]) : Expr (match value ["
+          pattern
+          " `(+ 1 2)] [_ `(+ 3 4)]))")
+        expected-native)]
+    unit))
 
 (define (producer-pattern-fallback!) : unit
   (producer-pattern-source! "(comptime.Expr.Call (comptime.Expr.Var f) args)" 0)
@@ -132,6 +140,63 @@
   (producer-pattern-source! "(comptime.Expr.Call _ _)" 1))
 
 (test native-source-call-pattern-fallback (producer-pattern-fallback!))
+
+(test
+  native-source-assignment-and-loop-conditions
+  (let
+    [session-set : String
+      (producer-native-source!
+        "(defmacro (probe [item : Expr]) : i64
+  (let [local : Expr item] [out : Expr `0]
+    (set! out (if (comptime.expr-string? local) `42 `19))
+    out))"
+        1)]
+    [scalar-set : String
+      (producer-native-source!
+        "(defmacro (probe [item : Expr]) : i64
+  (let [item : Expr `0]
+    [guard : bool (let [flag : bool (comptime.expr-string? item)]
+                        (if flag true false))]
+    [out : i64 0]
+    (set! out (+ 1 (if guard 41 18)))
+    (comptime.expr-int out)))"
+        1)]
+    [loop-let : String
+      (producer-native-source!
+        "(defmacro (probe [items : Expr ...]) : i64
+  (let [index : i64 (comptime.expr-list-length items)] [total : i64 0]
+    (while (> index 0)
+      (set! index (- index 1))
+      (let [item : Expr (comptime.expr-list-nth items index)]
+        [item : Expr item]
+        [guard : bool (let [literal? : bool (comptime.expr-string? item)]
+                        (if literal? true false))]
+        [index : i64 (+ index 1)]
+        (if guard
+          (set! total (+ total (* 10 index)))
+          (set! total (+ total index)))))
+    (comptime.expr-int total)))"
+        1)]
+    (test.assert-i64-eq
+      (occurrences (& session-set) "(comptime-host-local-expr-string? host")
+      1
+      "session assignment tests the local Expr")
+    (test.assert-i64-eq
+      (occurrences (& scalar-set) "(comptime-host-local-expr-string? host")
+      1
+      "a shadowed parameter resolves to the local Expr")
+    (test.assert-i64-eq
+      (occurrences (& scalar-set) "(comptime-host-local-bool-value host")
+      1
+      "scalar assignment tests the session Bool")
+    (test.assert-i64-eq
+      (occurrences (& loop-let) "(comptime-host-local-bool-value host")
+      1
+      "loop-local if tests the session Bool")
+    (test.assert-i64-eq
+      (occurrences (& loop-let) "(comptime-host-local-get host session 0 0 0)")
+      1
+      "a shadowing initializer reads the enclosing slot")))
 
 (define (platform-entry-source [live-results : i64]) : String
   (let

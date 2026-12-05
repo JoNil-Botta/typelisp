@@ -34871,6 +34871,33 @@
           (>= (tc-type-env-scoped-runtime-lookup-index env env-name-id) 0))
         (tc-name-bound-before-hygiene-global-boundary-id? env env-name-id)))))
 
+;; An unqualified import never rebinds a name its importer declares itself:
+;; the importer's own declaration shadows it, whichever is bound first (SPEC
+;; 4.4, #10669). Load rejects that overlap for source `.*` and `.item`
+;; imports, so in practice this is an unaliased generated-module import.
+;; A macro-generated declaration in a named module is excluded: lowering still
+;; resolves its calls to the import (#10696), so the import keeps the binding
+;; and typecheck rejects the mismatch instead.
+(define (tc-unqualified-import-shadowed?
+  [ctx : TcContext]
+  [importer-module-id : i64]
+  [import-unqualified : bool]
+  [name-id : i64]) : bool
+  (and
+    import-unqualified
+    (let
+      [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols (& ctx))]
+      [decl-index : i64
+        (csym.compiler-symbols-module-own-value-decl-index
+          symbols
+          importer-module-id
+          name-id)]
+      (and
+        (>= decl-index 0)
+        (or
+          (csym.compiler-symbol-root-module-id? importer-module-id)
+          (not (csym.compiler-symbols-decl-generated? symbols decl-index)))))))
+
 (define (tc-bind-import-alias-value-id
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -34880,15 +34907,22 @@
   [import-unqualified : bool]
   [name-id : i64]
   [ty : ast.AstType]) : TcTypeEnv
-  (tc-unqualified-import-note-value!
+  (if (tc-unqualified-import-shadowed?
     ctx
-    env
-    alias-id
     importer-module-id
-    source-module-id
     import-unqualified
     name-id)
-  (tc-bind-id env (tc-module-name-id-by-id alias-id name-id) ty))
+    env
+    (begin
+      (tc-unqualified-import-note-value!
+        ctx
+        env
+        alias-id
+        importer-module-id
+        source-module-id
+        import-unqualified
+        name-id)
+      (tc-bind-id env (tc-module-name-id-by-id alias-id name-id) ty))))
 
 (define (tc-bind-import-alias-value-unsafe-id
   [ctx : TcContext]
@@ -34899,15 +34933,22 @@
   [import-unqualified : bool]
   [name-id : i64]
   [ty : ast.AstType]) : TcTypeEnv
-  (tc-unqualified-import-note-value!
+  (if (tc-unqualified-import-shadowed?
     ctx
-    env
-    alias-id
     importer-module-id
-    source-module-id
     import-unqualified
     name-id)
-  (tc-bind-unsafe-id env (tc-module-name-id-by-id alias-id name-id) ty))
+    env
+    (begin
+      (tc-unqualified-import-note-value!
+        ctx
+        env
+        alias-id
+        importer-module-id
+        source-module-id
+        import-unqualified
+        name-id)
+      (tc-bind-unsafe-id env (tc-module-name-id-by-id alias-id name-id) ty))))
 
 (define (tc-struct-cleanup-function-type [struct-ty : ast.AstType]) : ast.AstType
   (tc-fn1 struct-ty (Unit)))

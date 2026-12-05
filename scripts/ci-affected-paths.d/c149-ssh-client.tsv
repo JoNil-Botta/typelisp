@@ -1,0 +1,5 @@
+path	required	advisory	reason
+stdlib/ssh_client_transport.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier,stage2-codegen-target-parity	@stdlib	Authenticated client transport composition: exchange events, host trust, rekey and the userauth handoff.
+stdlib/tests/ssh_client_transport_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Recorded exchange vectors over the engine transcript; a recorded reply refused before trust with a fresh ephemeral.
+stdlib/tests/ssh_client_transport_inline.tl	stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	End-to-end exchange, trust, userauth, exec, peer rekey and exit status over the fixed X25519 test factory.
+tests/integration/manifest.d/c149-ssh-client.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the authenticated client transport fixture for both native hosts at O0-O2.

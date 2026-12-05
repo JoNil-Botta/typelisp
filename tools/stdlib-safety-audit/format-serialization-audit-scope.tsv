@@ -1,6 +1,7 @@
 owner	review	direct_boundary_ids	reachable_boundary_ids	blocked_call_closure
 enum:stdlib.format/DebugBuilderKind	representation	-	-	0
 enum:stdlib.format/DebugIntegerMode	representation	-	-	0
+enum:stdlib.format/FormatLayout	representation	-	-	0
 enum:stdlib.format/FormatResult	representation	-	-	0
 enum:stdlib.json/Json	representation	-	-	0
 enum:stdlib.json/JsonCodepointStringResult	representation	-	-	0
@@ -131,7 +132,7 @@ function:stdlib.format/debug-tuple	blocked	-	-	1
 function:stdlib.format/debug-tuple-finish	blocked	-	-	1
 function:stdlib.format/debug-tuple-state	no observed boundary	-	-	0
 function:stdlib.format/debug-variant	blocked	-	-	1
-function:stdlib.format/format-apply-options	blocked	surface:ptr-cast surface:ptr-offset surface:ptr-write! surface:string-from-bytes	extern:stdlib.string/string-runtime-copy-bytes! function:stdlib.format/format-copy-rendered-range! function:stdlib.format/format-write-fill! function:stdlib.string/str-copy-bytes-into surface:ptr-cast surface:ptr-offset surface:ptr-write! surface:string-data surface:string-from-bytes tl_abort_string tl_alloc tl_memcpy tl_memcpy_fresh	0
+function:stdlib.format/format-apply-options	blocked	-	extern:stdlib.string/string-runtime-copy-bytes! function:stdlib.format/format-copy-rendered-range! function:stdlib.format/format-write-fill! function:stdlib.string/str-copy-bytes-into surface:ptr-cast surface:ptr-offset surface:ptr-write! surface:string-data surface:string-from-bytes tl_abort_string tl_alloc tl_memcpy tl_memcpy_fresh	0
 function:stdlib.format/format-array-const-ptr	blocked	surface:__tl_array-data surface:ptr-cast	surface:__tl_array-data surface:ptr-cast	0
 function:stdlib.format/format-char-string	blocked	-	extern:stdlib.string/string-runtime-copy-bytes! function:stdlib.string/str-copy-bytes-into function:stdlib.string/substring-copy-checked surface:ptr-cast surface:ptr-offset surface:string-data surface:string-from-bytes tl_abort_string tl_alloc tl_memcpy tl_memcpy_fresh tl_oob_abort	0
 function:stdlib.format/format-copy-rendered-range!	blocked	function:stdlib.format/format-copy-rendered-range! surface:ptr-offset surface:string-data	extern:stdlib.string/string-runtime-copy-bytes! function:stdlib.format/format-copy-rendered-range! function:stdlib.string/str-copy-bytes-into surface:ptr-offset surface:string-data tl_memcpy tl_memcpy_fresh	0
@@ -160,6 +161,7 @@ function:stdlib.format/format-float-fixed-core	blocked	-	extern:stdlib.string/st
 function:stdlib.format/format-float-fixed-parts	blocked	-	extern:stdlib.string/string-runtime-copy-bytes! function:stdlib.format/format-copy-rendered-range! function:stdlib.format/format-write-fill! function:stdlib.string/str-copy-bytes-into surface:__tl_array-data surface:ptr-cast surface:ptr-offset surface:ptr-write! surface:string-data surface:string-from-bytes tl_abort_string tl_alloc tl_memcpy tl_memcpy_fresh	0
 function:stdlib.format/format-float-parts	blocked	-	extern:stdlib.string/string-runtime-copy-bytes! function:stdlib.string/int->string-write-byte! function:stdlib.string/int->string-write-negative-digits! function:stdlib.string/str-copy-borrowed-bytes-into function:stdlib.string/str-copy-bytes-into function:stdlib.string/str-copy-owned-bytes-into function:stdlib.string/substring-copy-checked surface:__tl_array-data surface:ptr-cast surface:ptr-offset surface:ptr-read surface:ptr-write! surface:string-data surface:string-from-bytes tl_alloc tl_memcpy tl_memcpy_fresh tl_oob_abort	1
 function:stdlib.format/format-i64-exponent-core	blocked	-	surface:ptr-cast surface:ptr-offset surface:ptr-read surface:ptr-write! surface:string-from-bytes tl_abort_string tl_alloc	0
+function:stdlib.format/format-layout	blocked	surface:ptr-cast surface:ptr-offset surface:ptr-write! surface:string-from-bytes	extern:stdlib.string/string-runtime-copy-bytes! function:stdlib.format/format-copy-rendered-range! function:stdlib.format/format-write-fill! function:stdlib.string/str-copy-bytes-into surface:ptr-cast surface:ptr-offset surface:ptr-write! surface:string-data surface:string-from-bytes tl_abort_string tl_alloc tl_memcpy tl_memcpy_fresh	0
 function:stdlib.format/format-pointer-core	blocked	-	surface:ptr-cast surface:ptr-offset surface:ptr-write! surface:string-from-bytes tl_alloc	0
 function:stdlib.format/format-precision-count-runtime	blocked	-	tl_abort_string	0
 function:stdlib.format/format-rendered-display-length	blocked	-	-	0
@@ -544,7 +546,7 @@ macro:stdlib.format/format-materialize-at!	blocked	-	-	0
 macro:stdlib.format/format-parse	blocked	-	surface:ptr->int surface:ptr-cast surface:ptr-offset surface:ptr-read surface:string-data	0
 macro:stdlib.format/format-select-plain-template	blocked	-	-	0
 macro:stdlib.format/format-stream-direct-owner-at-resolved!	blocked	-	-	1
-macro:stdlib.format/format-stream-value-at!	blocked	-	-	0
+macro:stdlib.format/format-stream-value-at!	blocked	-	surface:ptr->int surface:ptr-cast surface:ptr-offset surface:ptr-read surface:string-data	1
 macro:stdlib.format/format-stream-value-at-default-resolved!	blocked	-	-	0
 macro:stdlib.format/format-stream-value-at-resolved!	blocked	-	surface:ptr->int surface:ptr-cast surface:ptr-offset surface:ptr-read surface:string-data	0
 macro:stdlib.format/format-value	blocked	-	-	0

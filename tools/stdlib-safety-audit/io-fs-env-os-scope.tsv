@@ -447,6 +447,7 @@ function:stdlib.io/io-windows-fd-handle	ordinary	addendum	-	windows-0 via extern
 function:stdlib.io/io-windows-flush	unsafe	addendum	-	windows-0 unsafe declaration	-	-
 function:stdlib.io/io-windows-lseek	unsafe	unreviewed	-	windows-0 surface:__tl_array-data	-	-
 function:stdlib.io/io-windows-open	unsafe	addendum	-	windows-0 unsafe declaration	-	-
+function:stdlib.io/io-windows-open-descriptor	ordinary	addendum	-	present	Windows open-result descriptor encoding	-
 function:stdlib.io/io-windows-published-error-index	ordinary	original	-	present	host status mapping	-
 function:stdlib.io/io-windows-read	unsafe	addendum	-	windows-0 surface:__tl_array-data	-	-
 function:stdlib.io/io-windows-write	unsafe	addendum	-	windows-0 surface:__tl_array-data	-	-

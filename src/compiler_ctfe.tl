@@ -3120,10 +3120,12 @@
 ;; fuel) or a diagnostic. Fuel is threaded so each evaluation step decrements a
 ;; shared budget across all sub-evaluations.
 (defenum ResultCtfe
+  (:must-use)
   (Ok CompilerCtfeValue i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeUnit
+  (:must-use)
   (Ok)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3132,62 +3134,77 @@
   (Matched CtfeEnv))
 
 (defenum ResultCtfeQuoteExpr
+  (:must-use)
   (Ok i64 ast.AstType i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuoteExprList
+  (:must-use)
   (Ok ast.AstExprList i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuoteType
+  (:must-use)
   (Ok ast.AstType i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuoteTypeList
+  (:must-use)
   (Ok ast.AstTypeList i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuoteLifetimeList
+  (:must-use)
   (Ok ast.AstLifetimeList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuoteMaybeType
+  (:must-use)
   (Ok ast.AstMaybeType i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuotePattern
+  (:must-use)
   (Ok ast.AstPattern i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuotePatternList
+  (:must-use)
   (Ok ast.AstPatternList i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuotePatternBuild
+  (:must-use)
   (Ok i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuoteParams
+  (:must-use)
   (Ok ast.AstParamList i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuoteParamsBuild
+  (:must-use)
   (Ok i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuoteLetBindings
+  (:must-use)
   (Ok ast.AstLetBindingList i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuoteLetBindingsBuild
+  (:must-use)
   (Ok i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuoteResourceBindings
+  (:must-use)
   (Ok ast.AstResourceBindingList i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeQuoteResourceBindingsBuild
+  (:must-use)
   (Ok i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3269,6 +3286,7 @@
   (fuel i64))
 
 (defenum ResultCtfeIfOperand
+  (:must-use)
   (Ok CtfeIfOperand)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3827,18 +3845,22 @@
     [(Err diag) (Err diag)]))
 
 (defenum ResultCtfeNameLookup
+  (:must-use)
   (Ok i64)
   (Err String))
 
 (defenum ResultCtfeTypeLookup
+  (:must-use)
   (Ok ast.AstType)
   (Err String))
 
 (defenum ResultCtfeTypeListLookup
+  (:must-use)
   (Ok ast.AstTypeList)
   (Err String))
 
 (defenum ResultCtfeTypeArg
+  (:must-use)
   (Ok ast.AstType i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3849,10 +3871,12 @@
 (import (result.result CtfeI64Arg (Box cdiag.CompilerDiagnostic)) as result_ctfe_i64_arg)
 
 (defenum ResultCtfeStringArg
+  (:must-use)
   (Ok String i64 i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (defenum ResultCtfeNameArg
+  (:must-use)
   (Ok i64 i64)
   (Err (Box cdiag.CompilerDiagnostic)))
 
@@ -3871,6 +3895,7 @@
 
 ;; A builder's result, or the authored diagnostic both routes report.
 (defenum CtfeBuilt
+  (:must-use)
   (Ok CompilerCtfeValue)
   (Err String))
 

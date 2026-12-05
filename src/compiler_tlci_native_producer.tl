@@ -582,6 +582,7 @@
 ;; Instance-proof producer result: callers across import spellings match on
 ;; this producer-owned enum and receive raw bytes.
 (defenum ResultProducerBytes
+  (:must-use)
   (Ok (__tl_dyn-array u8))
   (Err String))
 

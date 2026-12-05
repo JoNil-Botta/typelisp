@@ -114,8 +114,9 @@
             (json.sequence-finish items)
             unit)]
         [15
-          (begin
-            (array_json.decode (json.JsonValue (json.JsonArray (box items))))
+          (let
+            [_decoded
+              (array_json.decode (json.JsonValue (json.JsonArray (box items))))]
             unit)]
         [16
           (begin

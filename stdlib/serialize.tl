@@ -1357,6 +1357,7 @@
                 ,constructor-import
                 (stdlib.serialize.nested-imports ,format-module-expr ,T 0)
                 (defenum Result
+                  (:must-use)
                   (Ok ,T)
                   (Err String))
                 (define (is-ok? [result : Result]) : bool
@@ -1411,6 +1412,7 @@
                   ,T
                   ,root-alias)
                 (defenum Result
+                  (:must-use)
                   (Ok ,T)
                   (Err String))
                 (define (is-ok? [result : Result]) : bool

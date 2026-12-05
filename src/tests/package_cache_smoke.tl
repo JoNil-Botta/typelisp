@@ -219,10 +219,18 @@
     [manifest : String
       "(package (name \"inventory_fixture\") (version \"1\") (kind staticlib))\n"]
     [raw : String
-      "tree 6d3cabc84c53eea05e7998a00f402fd09a707361\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"]
+      "tree 1588cb5c17f5a41f720bc67daa296d638ec51ac6\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"]
     [row : String
       "100644 blob dc7768497192bea319b0e79bc584e02eb6841f2d      68\ttypelisp.pkg"]
     [out : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
+    (buffer.byte-buf-builder-append-string
+      (&mut out)
+      "040000 tree c21b2b64943bc265f7466fdf531d105376150bd2 -\tsrc")
+    (buffer.byte-buf-builder-push (&mut out) (cast 0 : u8))
+    (buffer.byte-buf-builder-append-string
+      (&mut out)
+      "100644 blob b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0 5\tsrc/leaf")
+    (buffer.byte-buf-builder-push (&mut out) (cast 0 : u8))
     (buffer.byte-buf-builder-append-string (&mut out) row)
     (buffer.byte-buf-builder-push (&mut out) (cast 0 : u8))
     (let
@@ -238,6 +246,8 @@
         (match (inventory.git-inventory-encode (& decoded))
           [(Ok value) value]
           [(Err message) (io.panic message)])]
+      [_ (try (fs.try-mkdir (& (fs.path-join root "src"))))]
+      [_ (try (cache.package-cache-write-file root "src/leaf" "hello"))]
       [_
         (try (cache.package-cache-write-file root "typelisp.pkg" (& manifest)))]
       (cache.package-cache-write-complete-marker
@@ -405,6 +415,119 @@
     (match (transaction-admit (& entry) key)
       [(Admitted _) unit]
       [_ (io.panic "repair retry did not publish an admitted entry")])))
+
+(define changed-path : String
+  "")
+(define change-on-repair : bool
+  false)
+
+(define (change-stage-at-checkpoint [phase : tx.Checkpoint]) : bool
+  (when
+    (match phase
+      [(LockSlot) (not change-on-repair)]
+      [(Quarantine) change-on-repair]
+      [_ false])
+    (package-cache-expect-ok
+      (cache.package-cache-write-file (& changed-path) "src/leaf" "world")
+      "change staged file: "))
+  false)
+
+(define (transaction-changed-stage
+  [staging : (& rooted.Directory)]
+  [staging-path : (& str)]
+  [destination : (& rooted.Directory)]
+  [destination-path : (& str)]
+  [key : (& cache.PackageCacheKey)]
+  [repair : bool]) : unit
+  (let
+    [slot : String
+      (if repair
+        "changed-repair"
+        "changed")]
+    [entry : String (fs.path-join destination-path (& slot))]
+    (when
+      repair
+      (package-cache-expect-ok
+        (fs.try-mkdir (& entry))
+        "create incomplete winner: "))
+    (with
+      ([stage (transaction-stage staging staging-path) tx.drop-stage])
+      (let
+        [path : String (string.copy (tx.stage-path (& stage)))]
+        (set! changed-path (string.copy (& path)))
+        (set! change-on-repair repair)
+        (package-cache-expect-ok
+          (package-cache-write-fixture (& path) key)
+          "write stage: ")
+        (match (tx.publish!
+          (&mut stage)
+          staging
+          destination
+          destination-path
+          (& slot)
+          key
+          change-stage-at-checkpoint
+          transaction-admit)
+          [(Ok _) (io.panic "published a changed nested file")]
+          [(Err message)
+            (transaction-require
+              (string.contains (& message) "src/leaf")
+              (& message))])
+        (transaction-finish (&mut stage) staging)
+        (transaction-require
+          (not (io.file-exists? path))
+          "failed stage remained")
+        (transaction-require
+          (not (io.file-exists? entry))
+          "changed stage was visible")))))
+
+(define admission-cancelled : bool
+  false)
+
+(define (cancel-during-admission
+  [candidate : (& str)]
+  [key : (& cache.PackageCacheKey)]) : tx.Admission
+  (let
+    [admission : tx.Admission (transaction-admit candidate key)]
+    (set! admission-cancelled true)
+    admission))
+
+(define (transaction-cancel-during-admission
+  [staging : (& rooted.Directory)]
+  [staging-path : (& str)]
+  [destination : (& rooted.Directory)]
+  [destination-path : (& str)]
+  [key : (& cache.PackageCacheKey)]) : unit
+  (with
+    ([stage (transaction-stage staging staging-path) tx.drop-stage])
+    (let
+      [path : String (string.copy (tx.stage-path (& stage)))]
+      (package-cache-expect-ok
+        (package-cache-write-fixture (& path) key)
+        "write stage: ")
+      (set! admission-cancelled false)
+      (match (tx.publish!
+        (&mut stage)
+        staging
+        destination
+        destination-path
+        "cancelled"
+        key
+        (lambda ([_phase : tx.Checkpoint]) : bool
+          admission-cancelled)
+        cancel-during-admission)
+        [(Ok _) (io.panic "published after cancellation during admission")]
+        [(Err reason)
+          (transaction-require
+            (string.contains (& reason) "cancelled")
+            (& reason))])
+      (transaction-finish (&mut stage) staging)
+      (transaction-require
+        (not (io.file-exists? path))
+        "cancelled stage remained")
+      (transaction-require
+        (not (io.file-exists? (fs.path-join destination-path "cancelled")))
+        "cancelled stage was visible"))))
 
 (define (transaction-exercise
   [root-path : (& str)]
@@ -575,6 +698,26 @@
               (io.file-exists?
                 (fs.path-join (& destination-path) "never-published")))
             "failed attempt exposed a final path")))
+      (transaction-cancel-during-admission
+        (& staging)
+        (& staging-path)
+        (& destination)
+        (& destination-path)
+        key)
+      (transaction-changed-stage
+        (& staging)
+        (& staging-path)
+        (& destination)
+        (& destination-path)
+        key
+        false)
+      (transaction-changed-stage
+        (& staging)
+        (& staging-path)
+        (& destination)
+        (& destination-path)
+        key
+        true)
       (transaction-repair
         (& staging)
         (& staging-path)
@@ -595,7 +738,7 @@
     [missing : String (cache.package-cache-entry-path root (& key))]
     [complete-key : cache.PackageCacheKey
       (package-cache-expect-key
-        "https://github.com/owner/repo.git#rev=0737927dc24f6c6fcc390e9fe6bad5a8029d34f0")]
+        "https://github.com/owner/repo.git#rev=b921d026e0289e054b417ce7dcbab47c4985a484")]
     [partial-key : cache.PackageCacheKey
       (package-cache-expect-key "https://github.com/owner/repo.git#rev=feed01")]
     [mismatch-key : cache.PackageCacheKey

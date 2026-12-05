@@ -1,5 +1,6 @@
 ;; The reader census checks predicate coverage before cfg filtering. Function
 ;; ownership and call evidence come exclusively from the checked observer.
+(import cost)
 (import compiler_builtin_ids as builtin)
 (import compiler_cfg_core as cfg_core)
 (import compiler_intern as intern)
@@ -22,6 +23,7 @@
   [form : reader.SpannedSexpr]
   [depth : i64]
   [kinds : (& kinds index.Map)]) : unit
+  (cost.charge!)
   (when (> depth 64) (io.panic "proof-ledger: cfg predicate depth"))
   (match (reader.spanned-sexpr-view form)
     [(Sym id _)
@@ -58,6 +60,7 @@
   [form : reader.SpannedSexpr]
   [depth : i64]
   [kinds : (& kinds index.Map)]) : unit
+  (cost.charge!)
   (when (> depth 256) (io.panic "proof-ledger: reader depth cap"))
   (match (reader.spanned-sexpr-view form)
     [(List (slice (Sym head _) condition & _) _)
@@ -74,6 +77,7 @@
     [_ unit]))
 
 (define (main) : i64
+  (cost.start! 32768)
   (unless (= (io.arg-count) 3) (io.panic "usage: configs SOURCE MATRIX"))
   (builtin.compiler-builtin-initialize-for-parse!)
   (let
@@ -121,4 +125,5 @@
               [(Ok form) (walk (& path) form 0 (& kinds))])
             (reader.sp-node-pool-truncate! mark))
           (io.print "source\t{}\n" path)
+          (cost.report "configs" (* 48 1048576))
           0)])))

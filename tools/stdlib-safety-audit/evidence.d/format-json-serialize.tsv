@@ -1,0 +1,593 @@
+owner	risk	positive	adversarial
+enum:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/Result	lifetime-ownership	-	-
+enum:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/Result	resource-state	-	-
+extern:stdlib.format/format-runtime-abort-string	abi-callback	-	-
+extern:stdlib.format/format-runtime-abort-string	lifetime-ownership	-	-
+extern:stdlib.format/format-runtime-abort-string	resource-state	-	-
+extern:stdlib.format_writer_core/format-writer-registry-abort	abi-callback	-	-
+extern:stdlib.format_writer_core/format-writer-registry-abort	lifetime-ownership	-	-
+extern:stdlib.format_writer_core/format-writer-registry-abort	resource-state	-	-
+function:stdlib.format/arguments-renderer-call-at	abi-callback	fixture|tests/integration/format_arguments.tl|      (string.eq second first)	-
+function:stdlib.format/arguments-renderer-call-at	aliasing	-	-
+function:stdlib.format/arguments-renderer-call-at	lifetime-ownership	-	-
+function:stdlib.format/arguments-renderer-call-at	memory-validity	-	-
+function:stdlib.format/arguments-string-write-capability	aliasing	-	-
+function:stdlib.format/arguments-string-write-capability	data-race-ordering	-	-
+function:stdlib.format/arguments-string-write-capability	lifetime-ownership	-	-
+function:stdlib.format/arguments-string-write-capability	resource-state	fixture|tests/integration/format_arguments.tl|      (string.eq second first)	-
+function:stdlib.format/arguments-string-write-raw	aliasing	-	-
+function:stdlib.format/arguments-string-write-raw	lifetime-ownership	-	-
+function:stdlib.format/arguments-string-write-raw	memory-validity	fixture|tests/integration/format_arguments.tl|      (string.eq second first)	-
+function:stdlib.format/arguments-string-write-raw	resource-state	-	-
+function:stdlib.format/bn-decimal-string	lifetime-ownership	-	-
+function:stdlib.format/bn-decimal-string	memory-validity	-	-
+function:stdlib.format/bn-decimal-string	untrusted-input	-	-
+function:stdlib.format/debug-byte-ref	lifetime-ownership	-	-
+function:stdlib.format/debug-byte-ref	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	-
+function:stdlib.format/debug-bytes-entry!	abi-callback	-	-
+function:stdlib.format/debug-bytes-entry!	lifetime-ownership	-	-
+function:stdlib.format/debug-bytes-entry!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	fixture|tests/integration/format_debug_byte_guards.tl|    [(not (element-guard?)) 2]
+function:stdlib.format/debug-bytes-entry!	resource-state	-	-
+function:stdlib.format/debug-float32	memory-validity	-	-
+function:stdlib.format/debug-float32	untrusted-input	-	-
+function:stdlib.format/debug-float64	memory-validity	-	-
+function:stdlib.format/debug-float64	untrusted-input	-	-
+function:stdlib.format/debug-formatter-ready?	lifetime-ownership	fixture|tests/integration/format_writer_contracts.tl|          (= initial-ready true)	fixture|tests/integration/format_writer_contracts.tl|          (not (format.debug-formatter-ready? (& sink)))
+function:stdlib.format/debug-formatter-ready?	resource-state	fixture|tests/integration/format_writer_contracts.tl|          (= initial-ready true)	fixture|tests/integration/format_writer_contracts.tl|          (not (format.debug-formatter-ready? (& sink)))
+function:stdlib.format/debug-integer	memory-validity	-	-
+function:stdlib.format/debug-integer	untrusted-input	-	-
+function:stdlib.format/debug-note-result!	aliasing	fixture|tests/integration/format_writer_contracts.tl|          (= first-error -9223372036854775808)	fixture|tests/integration/format_writer_contracts.tl|          (= other.status 0)
+function:stdlib.format/debug-note-result!	lifetime-ownership	fixture|tests/integration/format_writer_contracts.tl|          (= first-error -9223372036854775808)	fixture|tests/integration/format_writer_contracts.tl|          (= other.status 0)
+function:stdlib.format/debug-note-result!	resource-state	fixture|tests/integration/format_writer_contracts.tl|          (= first-error -9223372036854775808)	fixture|tests/integration/format_writer_contracts.tl|          (= sink.status first-error)
+function:stdlib.format/debug-pointer	memory-validity	-	-
+function:stdlib.format/debug-pointer	untrusted-input	-	-
+function:stdlib.format/debug-render-bytes!	abi-callback	-	-
+function:stdlib.format/debug-render-bytes!	aliasing	-	-
+function:stdlib.format/debug-render-bytes!	lifetime-ownership	-	-
+function:stdlib.format/debug-render-bytes!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	fixture|tests/integration/format_debug_byte_guards.tl|    [(not (element-guard?)) 2]
+function:stdlib.format/debug-render-bytes!	resource-state	-	-
+function:stdlib.format/debug-render-mut-bytes!	abi-callback	-	-
+function:stdlib.format/debug-render-mut-bytes!	aliasing	-	-
+function:stdlib.format/debug-render-mut-bytes!	lifetime-ownership	-	-
+function:stdlib.format/debug-render-mut-bytes!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	fixture|tests/integration/format_debug_byte_guards.tl|    [(not (element-guard?)) 2]
+function:stdlib.format/debug-render-mut-bytes!	resource-state	-	-
+function:stdlib.format/debug-render-str!	abi-callback	-	-
+function:stdlib.format/debug-render-str!	lifetime-ownership	-	-
+function:stdlib.format/debug-render-str!	memory-validity	-	-
+function:stdlib.format/debug-render-str!	resource-state	-	-
+function:stdlib.format/format-apply-options	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+function:stdlib.format/format-apply-options	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+function:stdlib.format/format-array-const-ptr	aliasing	-	-
+function:stdlib.format/format-array-const-ptr	lifetime-ownership	-	-
+function:stdlib.format/format-array-const-ptr	memory-validity	-	-
+function:stdlib.format/format-char-string	memory-validity	-	-
+function:stdlib.format/format-copy-rendered-range!	aliasing	-	-
+function:stdlib.format/format-copy-rendered-range!	lifetime-ownership	-	-
+function:stdlib.format/format-copy-rendered-range!	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+function:stdlib.format/format-debug-bytes-core	lifetime-ownership	-	-
+function:stdlib.format/format-debug-bytes-core	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq quoted "\"a\\n\\\"\"")	-
+function:stdlib.format/format-debug-bytes-core	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq empty "\"\"")	-
+function:stdlib.format/format-debug-char-core	memory-validity	-	-
+function:stdlib.format/format-debug-char-core	untrusted-input	-	-
+function:stdlib.format/format-debug-checked-length-add	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq quoted "\"a\\n\\\"\"")	-
+function:stdlib.format/format-debug-rendered-length	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq quoted "\"a\\n\\\"\"")	-
+function:stdlib.format/format-debug-rendered-length	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq empty "\"\"")	-
+function:stdlib.format/format-debug-source-byte	lifetime-ownership	-	-
+function:stdlib.format/format-debug-source-byte	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq quoted "\"a\\n\\\"\"")	-
+function:stdlib.format/format-debug-string-core	lifetime-ownership	-	-
+function:stdlib.format/format-debug-string-core	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq quoted "\"a\\n\\\"\"")	-
+function:stdlib.format/format-debug-string-core	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq empty "\"\"")	-
+function:stdlib.format/format-debug-write-byte!	aliasing	-	-
+function:stdlib.format/format-debug-write-byte!	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq quoted "\"a\\n\\\"\"")	-
+function:stdlib.format/format-debug-write-byte!	untrusted-input	-	-
+function:stdlib.format/format-debug-write-code!	aliasing	-	-
+function:stdlib.format/format-debug-write-code!	memory-validity	-	-
+function:stdlib.format/format-exponent-layout	memory-validity	-	-
+function:stdlib.format/format-exponent-layout	untrusted-input	-	-
+function:stdlib.format/format-exponent-normalize	memory-validity	-	-
+function:stdlib.format/format-exponent-normalize	untrusted-input	-	-
+function:stdlib.format/format-f32-core	memory-validity	-	-
+function:stdlib.format/format-f32-core	untrusted-input	-	-
+function:stdlib.format/format-f32-debug-core	memory-validity	-	-
+function:stdlib.format/format-f32-debug-core	untrusted-input	-	-
+function:stdlib.format/format-f32-exponent-core	memory-validity	-	-
+function:stdlib.format/format-f32-exponent-core	untrusted-input	-	-
+function:stdlib.format/format-f32-fixed-core	memory-validity	-	-
+function:stdlib.format/format-f32-fixed-core	untrusted-input	-	-
+function:stdlib.format/format-float-core	memory-validity	-	-
+function:stdlib.format/format-float-core	untrusted-input	-	-
+function:stdlib.format/format-float-debug-core	memory-validity	-	-
+function:stdlib.format/format-float-debug-core	untrusted-input	-	-
+function:stdlib.format/format-float-exponent-core	memory-validity	-	-
+function:stdlib.format/format-float-exponent-core	untrusted-input	-	-
+function:stdlib.format/format-float-exponent-exact	memory-validity	-	-
+function:stdlib.format/format-float-exponent-exact	untrusted-input	-	-
+function:stdlib.format/format-float-fixed-core	memory-validity	-	-
+function:stdlib.format/format-float-fixed-core	untrusted-input	-	-
+function:stdlib.format/format-float-fixed-parts	memory-validity	-	-
+function:stdlib.format/format-float-fixed-parts	untrusted-input	-	-
+function:stdlib.format/format-float-parts	memory-validity	-	-
+function:stdlib.format/format-float-parts	untrusted-input	fixture|tests/integration/stdlib_json.tl|    [(OkJsonNumberText text) (string.eq text "0.125")]	-
+function:stdlib.format/format-i64-exponent-core	memory-validity	-	-
+function:stdlib.format/format-i64-exponent-core	untrusted-input	-	-
+function:stdlib.format/format-pointer-core	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq address "0x0")	-
+function:stdlib.format/format-precision-count-runtime	untrusted-input	-	-
+function:stdlib.format/format-rendered-display-length	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+function:stdlib.format/format-u64-core	memory-validity	-	-
+function:stdlib.format/format-u64-core	untrusted-input	fixture|tests/integration/stdlib_json.tl|      (json-test-u64-round-trip? max "18446744073709551615")	-
+function:stdlib.format/format-u64-exponent-core	memory-validity	-	-
+function:stdlib.format/format-u64-exponent-core	untrusted-input	-	-
+function:stdlib.format/format-u64-radix-core	memory-validity	fixture|tests/integration/format_integer_radix_counts.tl|      (string.eq core "2a")	-
+function:stdlib.format/format-u64-radix-core	untrusted-input	-	-
+function:stdlib.format/format-width-count-runtime	untrusted-input	-	-
+function:stdlib.format/format-write-fill!	aliasing	-	-
+function:stdlib.format/format-write-fill!	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+function:stdlib.format/formatter-borrow	aliasing	fixture|tests/integration/format_writer_contracts.tl|          (= first-error -9223372036854775808)	fixture|tests/integration/format_writer_contracts.tl|          (= other.status 0)
+function:stdlib.format/formatter-borrow	lifetime-ownership	fixture|tests/integration/format_writer_contracts.tl|          (= first-error -9223372036854775808)	fixture|tests/integration/format_writer_contracts.tl|          (= other.status 0)
+function:stdlib.format/formatter-result	lifetime-ownership	fixture|tests/integration/format_writer_contracts.tl|          (ok? initial-result)	fixture|tests/integration/format_writer_contracts.tl|          (min-error? (format.formatter-result (& sink))))))))
+function:stdlib.format/formatter-result	resource-state	fixture|tests/integration/format_writer_contracts.tl|          (ok? initial-result)	fixture|tests/integration/format_writer_contracts.tl|          (min-error? (format.formatter-result (& sink))))))))
+function:stdlib.format/formatter-result-at	lifetime-ownership	-	-
+function:stdlib.format/formatter-result-at	memory-validity	-	-
+function:stdlib.format/formatter-result-at	resource-state	-	fixture|tests/integration/format_writer_error.tl|    [(FormatErr status) (= status 77)]))
+function:stdlib.format/formatter-resume!	aliasing	fixture|tests/integration/format_writer_contracts.tl|      (= cleared-context 42)	fixture|tests/integration/format_writer_contracts.tl|      (= other.context 4)
+function:stdlib.format/formatter-resume!	lifetime-ownership	fixture|tests/integration/format_writer_contracts.tl|      (= cleared-context 42)	fixture|tests/integration/format_writer_contracts.tl|      (= other.context 4)
+function:stdlib.format/formatter-resume!	resource-state	fixture|tests/integration/format_writer_contracts.tl|      (= cleared-status 0)	fixture|tests/integration/format_writer_contracts.tl|      (= sink.status 9223372036854775807)
+function:stdlib.format/formatter-status-at	lifetime-ownership	-	-
+function:stdlib.format/formatter-status-at	memory-validity	-	-
+function:stdlib.format/formatter-status-at	resource-state	-	-
+function:stdlib.format/formatter-write-raw!	abi-callback	fixture|tests/integration/format_writer_contracts.tl|              (= raw.status -9223372036854775808)	-
+function:stdlib.format/formatter-write-raw!	aliasing	-	-
+function:stdlib.format/formatter-write-raw!	lifetime-ownership	-	-
+function:stdlib.format/formatter-write-raw!	resource-state	fixture|tests/integration/format_writer_contracts.tl|              (ok? raw-ok)	fixture|tests/integration/format_writer_contracts.tl|              (= raw.status -9223372036854775808)
+function:stdlib.format/formatter-write-raw-at!	abi-callback	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	-
+function:stdlib.format/formatter-write-raw-at!	aliasing	-	-
+function:stdlib.format/formatter-write-raw-at!	lifetime-ownership	-	-
+function:stdlib.format/formatter-write-raw-at!	memory-validity	-	-
+function:stdlib.format/formatter-write-raw-at!	resource-state	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	fixture|tests/integration/format_writer_error.tl|    [(FormatErr status) (= status 77)]))
+function:stdlib.format/formatter-write-string!	abi-callback	fixture|tests/integration/format_writer_contracts.tl|              (= text.status 9223372036854775807))))))))	-
+function:stdlib.format/formatter-write-string!	aliasing	-	-
+function:stdlib.format/formatter-write-string!	lifetime-ownership	-	-
+function:stdlib.format/formatter-write-string!	resource-state	fixture|tests/integration/format_writer_contracts.tl|              (ok? text-ok)	fixture|tests/integration/format_writer_contracts.tl|              (= text.status 9223372036854775807))))))))
+function:stdlib.format/formatter-write-string-at!	abi-callback	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	-
+function:stdlib.format/formatter-write-string-at!	aliasing	-	-
+function:stdlib.format/formatter-write-string-at!	lifetime-ownership	-	-
+function:stdlib.format/formatter-write-string-at!	memory-validity	-	-
+function:stdlib.format/formatter-write-string-at!	resource-state	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	fixture|tests/integration/format_writer_error.tl|    [(FormatErr status) (= status 77)]))
+function:stdlib.format/ftoa-fixed-output-length	memory-validity	-	-
+function:stdlib.format/ftoa-fixed-output-length	untrusted-input	-	-
+function:stdlib.format/ftoa-render	memory-validity	-	-
+function:stdlib.format/ftoa-render	untrusted-input	-	-
+function:stdlib.format/ftoa-render-fixed	memory-validity	-	-
+function:stdlib.format/ftoa-render-fixed	untrusted-input	-	-
+function:stdlib.format/ftoa-shortest	memory-validity	-	-
+function:stdlib.format/ftoa-shortest	untrusted-input	fixture|tests/integration/stdlib_json.tl|    [(OkJsonNumberText text) (string.eq text "0.125")]	-
+function:stdlib.format/ftoa-strip-zeros	memory-validity	-	-
+function:stdlib.format/ftoa-strip-zeros	untrusted-input	-	-
+function:stdlib.format/ftoa-zeros	lifetime-ownership	-	-
+function:stdlib.format/ftoa-zeros	memory-validity	-	-
+function:stdlib.format/ftoa-zeros	untrusted-input	-	-
+function:stdlib.format_writer_core/format-writer-acquire-address	aliasing	-	-
+function:stdlib.format_writer_core/format-writer-acquire-address	data-race-ordering	fixture|tests/integration/format_writer_capabilities.tl|        (= current-valid 0)	fixture|tests/integration/format_writer_capabilities.tl|        (= thread-busy format_writer_core.invalid-context-status)
+function:stdlib.format_writer_core/format-writer-acquire-address	lifetime-ownership	-	-
+function:stdlib.format_writer_core/format-writer-acquire-address	resource-state	fixture|tests/integration/format_writer_capabilities.tl|        (= current-valid 0)	fixture|tests/integration/format_writer_capabilities.tl|        (= wrong-writer format_writer_core.invalid-context-status)
+function:stdlib.format_writer_core/format-writer-register	aliasing	-	-
+function:stdlib.format_writer_core/format-writer-register	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-register	lifetime-ownership	-	-
+function:stdlib.format_writer_core/format-writer-register	resource-state	fixture|tests/integration/format_writer_capabilities.tl|        (= current-valid 0)	-
+function:stdlib.format_writer_core/format-writer-registry-find-free-from	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-registry-find-free-from	memory-validity	-	-
+function:stdlib.format_writer_core/format-writer-registry-find-free-from	resource-state	-	-
+function:stdlib.format_writer_core/format-writer-registry-i64-ref	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-registry-i64-ref	lifetime-ownership	-	-
+function:stdlib.format_writer_core/format-writer-registry-i64-ref	memory-validity	-	-
+function:stdlib.format_writer_core/format-writer-registry-i64-set!	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-registry-i64-set!	lifetime-ownership	-	-
+function:stdlib.format_writer_core/format-writer-registry-i64-set!	memory-validity	-	-
+function:stdlib.format_writer_core/format-writer-registry-key-ref	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-registry-key-ref	lifetime-ownership	-	-
+function:stdlib.format_writer_core/format-writer-registry-key-ref	memory-validity	-	-
+function:stdlib.format_writer_core/format-writer-registry-key-set!	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-registry-key-set!	lifetime-ownership	-	-
+function:stdlib.format_writer_core/format-writer-registry-key-set!	memory-validity	-	-
+function:stdlib.format_writer_core/format-writer-registry-lock!	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-registry-lock!	resource-state	-	-
+function:stdlib.format_writer_core/format-writer-registry-make-i64-table	lifetime-ownership	-	-
+function:stdlib.format_writer_core/format-writer-registry-make-i64-table	memory-validity	-	-
+function:stdlib.format_writer_core/format-writer-registry-make-key-table	lifetime-ownership	-	-
+function:stdlib.format_writer_core/format-writer-registry-make-key-table	memory-validity	-	-
+function:stdlib.format_writer_core/format-writer-registry-unlock!	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-registry-unlock!	resource-state	-	-
+function:stdlib.format_writer_core/format-writer-release	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-release	lifetime-ownership	-	-
+function:stdlib.format_writer_core/format-writer-release	resource-state	fixture|tests/integration/format_writer_capabilities.tl|        (= teardown-status 91)	-
+function:stdlib.format_writer_core/format-writer-unregister	data-race-ordering	-	-
+function:stdlib.format_writer_core/format-writer-unregister	lifetime-ownership	-	-
+function:stdlib.format_writer_core/format-writer-unregister	resource-state	fixture|tests/integration/format_writer_capabilities.tl|        (= teardown-status 91)	fixture|tests/integration/format_writer_capabilities.tl|        (= stale-after-unregister format_writer_core.invalid-context-status)
+function:stdlib.json/char-code-at	memory-validity	-	-
+function:stdlib.json/char-code-at	untrusted-input	-	-
+function:stdlib.json/char-code-eq-at	memory-validity	-	-
+function:stdlib.json/char-code-eq-at	untrusted-input	-	-
+function:stdlib.json/clone-json	lifetime-ownership	fixture|tests/integration/stdlib_json.tl|        (unless (json-test-stringify doc) (return 4))	-
+function:stdlib.json/clone-json	memory-validity	-	-
+function:stdlib.json/clone-json	resource-state	-	-
+function:stdlib.json/clone-json-member	lifetime-ownership	fixture|tests/integration/stdlib_json.tl|        (unless (json-test-stringify doc) (return 4))	-
+function:stdlib.json/clone-json-member	memory-validity	-	-
+function:stdlib.json/clone-json-member	resource-state	-	-
+function:stdlib.json/clone-json-member-seq	lifetime-ownership	-	-
+function:stdlib.json/clone-json-member-seq	memory-validity	-	-
+function:stdlib.json/clone-json-member-seq	resource-state	-	-
+function:stdlib.json/clone-json-seq	lifetime-ownership	-	-
+function:stdlib.json/clone-json-seq	memory-validity	-	-
+function:stdlib.json/clone-json-seq	resource-state	-	-
+function:stdlib.json/codepoint-string	lifetime-ownership	-	-
+function:stdlib.json/codepoint-string	memory-validity	-	-
+function:stdlib.json/codepoint-string	untrusted-input	fixture|tests/integration/json_unicode_escapes.tl|      (with-arena scratch (assert-pair index))	-
+function:stdlib.json/composite-item-count	memory-validity	-	-
+function:stdlib.json/composite-item-count	resource-state	-	-
+function:stdlib.json/composite-item-count	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+function:stdlib.json/consume-digits	memory-validity	-	-
+function:stdlib.json/consume-digits	untrusted-input	-	-
+function:stdlib.json/control-escape	memory-validity	-	-
+function:stdlib.json/control-escape	untrusted-input	fixture|tests/integration/stdlib_json.tl|    (unless (json-test-string-escapes) (return 12))	-
+function:stdlib.json/digit-at?	memory-validity	-	-
+function:stdlib.json/digit-at?	untrusted-input	-	-
+function:stdlib.json/escape-char	memory-validity	-	-
+function:stdlib.json/escape-char	untrusted-input	fixture|tests/integration/stdlib_json.tl|    (unless (json-test-string-escapes) (return 12))	-
+function:stdlib.json/escape-string	lifetime-ownership	-	-
+function:stdlib.json/escape-string	memory-validity	-	-
+function:stdlib.json/escape-string	untrusted-input	fixture|tests/integration/stdlib_json.tl|    (unless (json-test-string-escapes) (return 12))	-
+function:stdlib.json/f32->number	memory-validity	-	-
+function:stdlib.json/f32->number	untrusted-input	-	-
+function:stdlib.json/f32->number-text	memory-validity	-	-
+function:stdlib.json/f32->number-text	untrusted-input	-	fixture|tests/integration/stdlib_json.tl|    (unless (json-test-nonfinite-render) (return 16))
+function:stdlib.json/f64->number	memory-validity	-	-
+function:stdlib.json/f64->number	untrusted-input	-	-
+function:stdlib.json/f64->number-text	memory-validity	-	-
+function:stdlib.json/f64->number-text	untrusted-input	-	fixture|tests/integration/stdlib_json.tl|    (unless (json-test-nonfinite-render) (return 16))
+function:stdlib.json/i64->number	memory-validity	-	-
+function:stdlib.json/i64->number	untrusted-input	-	-
+function:stdlib.json/list-concat	lifetime-ownership	-	-
+function:stdlib.json/list-concat	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/list-concat	untrusted-input	-	-
+function:stdlib.json/list-cons	lifetime-ownership	-	-
+function:stdlib.json/list-cons	memory-validity	-	-
+function:stdlib.json/list-cons	untrusted-input	-	-
+function:stdlib.json/list-count	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/list-count	untrusted-input	-	-
+function:stdlib.json/list-count-ref	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/list-count-ref	untrusted-input	-	-
+function:stdlib.json/list-empty	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/list-get-index	lifetime-ownership	-	-
+function:stdlib.json/list-get-index	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/list-get-index	untrusted-input	-	-
+function:stdlib.json/list-get-index-owned	lifetime-ownership	-	-
+function:stdlib.json/list-get-index-owned	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/list-get-index-owned	untrusted-input	-	-
+function:stdlib.json/list-rest	lifetime-ownership	-	-
+function:stdlib.json/list-rest	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/list-reverse	lifetime-ownership	-	-
+function:stdlib.json/list-reverse	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/member-cons	lifetime-ownership	-	-
+function:stdlib.json/member-cons	memory-validity	-	-
+function:stdlib.json/member-cons	untrusted-input	-	-
+function:stdlib.json/member-list-count	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/member-list-count	untrusted-input	-	-
+function:stdlib.json/member-list-count-ref	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/member-list-count-ref	untrusted-input	-	-
+function:stdlib.json/member-list-empty	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/member-list-get	lifetime-ownership	-	-
+function:stdlib.json/member-list-get	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/member-list-get	untrusted-input	-	-
+function:stdlib.json/member-list-get-owned	lifetime-ownership	-	-
+function:stdlib.json/member-list-get-owned	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/member-list-get-owned	untrusted-input	-	-
+function:stdlib.json/member-list-get-value-owned	lifetime-ownership	-	-
+function:stdlib.json/member-list-get-value-owned	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/member-list-get-value-owned	untrusted-input	-	-
+function:stdlib.json/member-list-reverse	lifetime-ownership	-	-
+function:stdlib.json/member-list-reverse	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/member-vec-to-list	lifetime-ownership	-	-
+function:stdlib.json/member-vec-to-list	memory-validity	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+function:stdlib.json/number->f32	abi-callback	-	-
+function:stdlib.json/number->f32	untrusted-input	-	-
+function:stdlib.json/number->f64	abi-callback	-	-
+function:stdlib.json/number->f64	memory-validity	-	-
+function:stdlib.json/number->f64	untrusted-input	fixture|tests/integration/stdlib_json.tl|      [(OkJsonNumberF64 value) (= value -2500.0)]	-
+function:stdlib.json/number->i64	memory-validity	-	-
+function:stdlib.json/number->i64	untrusted-input	fixture|tests/integration/stdlib_json.tl|        [(OkJsonNumberI64 value) (= value -42)]	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-invalid-integer-ok?) (return 5))
+function:stdlib.json/number->u64	memory-validity	-	-
+function:stdlib.json/number->u64	untrusted-input	fixture|tests/integration/stdlib_json.tl|      (json-test-u64-round-trip? max "18446744073709551615")	fixture|tests/integration/stdlib_json.tl|      (json-test-u64-rejects? "-1" "json: negative number outside u64 range")
+function:stdlib.json/number-decimal-f64-result	abi-callback	-	-
+function:stdlib.json/number-decimal-f64-result	memory-validity	-	-
+function:stdlib.json/number-decimal-f64-result	untrusted-input	fixture|tests/integration/stdlib_json.tl|      [(OkJsonNumberF64 value) (= value -2500.0)]	-
+function:stdlib.json/number-digits-gt-limit?	memory-validity	-	-
+function:stdlib.json/number-digits-gt-limit?	untrusted-input	fixture|tests/integration/stdlib_json.tl|        [(OkJsonNumberI64 value) (= value -42)]	-
+function:stdlib.json/number-i64-range?	memory-validity	-	-
+function:stdlib.json/number-i64-range?	untrusted-input	fixture|tests/integration/stdlib_json.tl|        [(OkJsonNumberI64 value) (= value -42)]	-
+function:stdlib.json/number-integer-text?	memory-validity	-	-
+function:stdlib.json/number-integer-text?	untrusted-input	fixture|tests/integration/stdlib_json.tl|        [(OkJsonNumberI64 value) (= value -42)]	fixture|tests/integration/stdlib_json.tl|      (json-test-u64-rejects? "1.5" "json: expected integer number")
+function:stdlib.json/number-owned->i64	memory-validity	-	-
+function:stdlib.json/number-owned->i64	untrusted-input	fixture|tests/integration/stdlib_json.tl|        [(OkJsonNumberI64 value) (= value -42)]	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-invalid-integer-ok?) (return 5))
+function:stdlib.json/number-owned->u64	memory-validity	-	-
+function:stdlib.json/number-owned->u64	untrusted-input	fixture|tests/integration/stdlib_json.tl|      (json-test-u64-round-trip? max "18446744073709551615")	fixture|tests/integration/stdlib_json.tl|      (json-test-u64-rejects? "-1" "json: negative number outside u64 range")
+function:stdlib.json/number-shape	memory-validity	-	-
+function:stdlib.json/number-shape	untrusted-input	-	-
+function:stdlib.json/number-text-result->json	resource-state	-	-
+function:stdlib.json/number-text-result->json	untrusted-input	-	-
+function:stdlib.json/number-validated-text	lifetime-ownership	-	-
+function:stdlib.json/number-validated-text	memory-validity	-	-
+function:stdlib.json/number-validated-text	untrusted-input	fixture|tests/integration/stdlib_json.tl|      (json-test-u64-round-trip? max "18446744073709551615")	fixture|tests/integration/stdlib_json.tl|      (json-test-u64-rejects-any? "01")
+function:stdlib.json/object-get	lifetime-ownership	-	-
+function:stdlib.json/object-get	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/object-get	untrusted-input	-	-
+function:stdlib.json/object-get-owned	lifetime-ownership	-	-
+function:stdlib.json/object-get-owned	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/object-get-owned	untrusted-input	-	-
+function:stdlib.json/object-get-value-owned	lifetime-ownership	-	-
+function:stdlib.json/object-get-value-owned	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/object-get-value-owned	untrusted-input	-	-
+function:stdlib.json/object-get-value-owned-ref	lifetime-ownership	-	-
+function:stdlib.json/object-get-value-owned-ref	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/object-get-value-owned-ref	untrusted-input	-	-
+function:stdlib.json/parse	lifetime-ownership	-	-
+function:stdlib.json/parse	memory-validity	-	-
+function:stdlib.json/parse	resource-state	-	-
+function:stdlib.json/parse	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	fixture|tests/integration/stdlib_json.tl|    (unless (json-test-invalid) (return 13))
+function:stdlib.json/parse-array	lifetime-ownership	-	-
+function:stdlib.json/parse-array	memory-validity	-	-
+function:stdlib.json/parse-array	resource-state	-	-
+function:stdlib.json/parse-array	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	fixture|tests/integration/stdlib_json.tl|    (unless (json-test-invalid) (return 13))
+function:stdlib.json/parse-escape	lifetime-ownership	-	-
+function:stdlib.json/parse-escape	memory-validity	-	-
+function:stdlib.json/parse-escape	untrusted-input	fixture|tests/integration/json_unicode_escapes.tl|      (with-arena scratch (assert-pair index))	fixture|tests/integration/json_unicode_escapes.tl|      (test.assert-string-eq (& error) message "located surrogate error")]
+function:stdlib.json/parse-keyword	memory-validity	-	-
+function:stdlib.json/parse-keyword	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+function:stdlib.json/parse-number	lifetime-ownership	-	-
+function:stdlib.json/parse-number	memory-validity	-	-
+function:stdlib.json/parse-number	untrusted-input	fixture|tests/integration/stdlib_json.tl|        [(OkJsonNumberI64 value) (= value -42)]	-
+function:stdlib.json/parse-object	lifetime-ownership	-	-
+function:stdlib.json/parse-object	memory-validity	-	-
+function:stdlib.json/parse-object	resource-state	-	-
+function:stdlib.json/parse-object	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	fixture|tests/integration/stdlib_json.tl|    (unless (json-test-invalid) (return 13))
+function:stdlib.json/parse-string	lifetime-ownership	-	-
+function:stdlib.json/parse-string	memory-validity	-	-
+function:stdlib.json/parse-string	untrusted-input	fixture|tests/integration/json_unicode_escapes.tl|      (with-arena scratch (assert-pair index))	fixture|tests/integration/json_unicode_escapes.tl|      (test.assert-string-eq (& error) message "located surrogate error")]
+function:stdlib.json/parse-unicode-escape	lifetime-ownership	-	-
+function:stdlib.json/parse-unicode-escape	memory-validity	-	-
+function:stdlib.json/parse-unicode-escape	untrusted-input	fixture|tests/integration/json_unicode_escapes.tl|      (with-arena scratch (assert-pair index))	fixture|tests/integration/json_unicode_escapes.tl|      (test.assert-string-eq (& error) message "located surrogate error")]
+function:stdlib.json/parse-value	lifetime-ownership	-	-
+function:stdlib.json/parse-value	memory-validity	-	-
+function:stdlib.json/parse-value	resource-state	-	-
+function:stdlib.json/parse-value	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	fixture|tests/integration/stdlib_json.tl|    (unless (json-test-invalid) (return 13))
+function:stdlib.json/skip-ws	memory-validity	-	-
+function:stdlib.json/skip-ws	untrusted-input	fixture|tests/integration/stdlib_json.tl|        (unless (json-test-stringify doc) (return 4))	-
+function:stdlib.json/string-prefix-at?	memory-validity	-	-
+function:stdlib.json/string-prefix-at?	untrusted-input	-	-
+function:stdlib.json/stringify	lifetime-ownership	-	-
+function:stdlib.json/stringify	memory-validity	-	-
+function:stdlib.json/stringify	resource-state	-	-
+function:stdlib.json/stringify	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+function:stdlib.json/stringify-list	lifetime-ownership	-	-
+function:stdlib.json/stringify-list	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/stringify-list	untrusted-input	-	-
+function:stdlib.json/stringify-list-into	lifetime-ownership	-	-
+function:stdlib.json/stringify-list-into	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/stringify-list-into	resource-state	-	-
+function:stdlib.json/stringify-list-into-ref	lifetime-ownership	-	-
+function:stdlib.json/stringify-list-into-ref	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/stringify-list-into-ref	resource-state	-	-
+function:stdlib.json/stringify-list-ref	lifetime-ownership	-	-
+function:stdlib.json/stringify-list-ref	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+function:stdlib.json/stringify-list-ref	untrusted-input	-	-
+function:stdlib.json/stringify-members	lifetime-ownership	-	-
+function:stdlib.json/stringify-members	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/stringify-members	untrusted-input	-	-
+function:stdlib.json/stringify-members-into	lifetime-ownership	-	-
+function:stdlib.json/stringify-members-into	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/stringify-members-into	resource-state	-	-
+function:stdlib.json/stringify-members-into-ref	lifetime-ownership	-	-
+function:stdlib.json/stringify-members-into-ref	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/stringify-members-into-ref	resource-state	-	-
+function:stdlib.json/stringify-members-ref	lifetime-ownership	-	-
+function:stdlib.json/stringify-members-ref	memory-validity	inline|stdlib/tests/json_sequence_api.tl|members|linux-0	-
+function:stdlib.json/stringify-members-ref	untrusted-input	-	-
+function:stdlib.json/stringify-ref	lifetime-ownership	-	-
+function:stdlib.json/stringify-ref	memory-validity	-	-
+function:stdlib.json/stringify-ref	resource-state	-	-
+function:stdlib.json/stringify-ref	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+function:stdlib.json/u64->number	memory-validity	-	-
+function:stdlib.json/u64->number	untrusted-input	-	-
+function:stdlib.json/unicode-code-unit	memory-validity	-	-
+function:stdlib.json/unicode-code-unit	untrusted-input	fixture|tests/integration/json_unicode_escapes.tl|      (with-arena scratch (assert-pair index))	-
+function:stdlib.json/unicode-escape-error	lifetime-ownership	-	-
+function:stdlib.json/unicode-escape-error	untrusted-input	-	fixture|tests/integration/json_unicode_escapes.tl|      (test.assert-string-eq (& error) message "located surrogate error")]
+function:stdlib.json/vec-to-list	lifetime-ownership	-	-
+function:stdlib.json/vec-to-list	memory-validity	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	abi-callback	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	lifetime-ownership	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	memory-validity	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/decode	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (= (array-ref value.samples 1) 19))]	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode	abi-callback	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode	lifetime-ownership	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode	memory-validity	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	abi-callback	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	lifetime-ownership	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	memory-validity	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/encode-ref	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/error-or	lifetime-ownership	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/error-or	resource-state	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/from-json	abi-callback	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/from-json	lifetime-ownership	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/from-json	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (= value.number -7)	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/is-ok?	resource-state	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/to-json	abi-callback	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/to-json	lifetime-ownership	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/to-json	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/value-or	lifetime-ownership	-	-
+function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/value-or	resource-state	-	-
+function:stdlib.serialize/copy-string	lifetime-ownership	-	-
+function:stdlib.serialize/copy-string	memory-validity	-	-
+macro:stdlib.format/args	abi-callback	-	-
+macro:stdlib.format/args	lifetime-ownership	fixture|tests/integration/format_arguments.tl|      (string.eq second first)	-
+macro:stdlib.format/args	untrusted-input	fixture|tests/integration/format_arguments.tl|      (= value-evaluations 1)	-
+macro:stdlib.format/format	abi-callback	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	-
+macro:stdlib.format/format	lifetime-ownership	fixture|tests/integration/format_arguments.tl|      (string.eq second first)	-
+macro:stdlib.format/format	memory-validity	-	-
+macro:stdlib.format/format	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+macro:stdlib.format/format-arguments-materialize	abi-callback	-	-
+macro:stdlib.format/format-arguments-materialize	aliasing	-	-
+macro:stdlib.format/format-arguments-materialize	lifetime-ownership	fixture|tests/integration/format_arguments.tl|      (string.eq second first)	-
+macro:stdlib.format/format-arguments-materialize	memory-validity	-	-
+macro:stdlib.format/format-arguments-materialize	resource-state	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	-
+macro:stdlib.format/format-arguments-package	abi-callback	-	-
+macro:stdlib.format/format-arguments-package	lifetime-ownership	fixture|tests/integration/format_arguments.tl|      (string.eq second first)	-
+macro:stdlib.format/format-arguments-package	untrusted-input	fixture|tests/integration/format_arguments.tl|      (= value-evaluations 1)	-
+macro:stdlib.format/format-materialize-at!	abi-callback	-	-
+macro:stdlib.format/format-materialize-at!	aliasing	-	-
+macro:stdlib.format/format-materialize-at!	lifetime-ownership	fixture|tests/integration/format_arguments.tl|      (string.eq second first)	-
+macro:stdlib.format/format-materialize-at!	memory-validity	-	-
+macro:stdlib.format/format-materialize-at!	resource-state	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	-
+macro:stdlib.format/format-parse	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+macro:stdlib.format/format-value-resolved	lifetime-ownership	-	-
+macro:stdlib.format/format-value-resolved	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq address "0x0")	-
+macro:stdlib.format/format-value-resolved	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+macro:stdlib.format/format-write-expand	abi-callback	fixture|tests/integration/format_writer_capabilities.tl|        (= current-valid 0)	-
+macro:stdlib.format/format-write-expand	aliasing	-	-
+macro:stdlib.format/format-write-expand	data-race-ordering	-	-
+macro:stdlib.format/format-write-expand	lifetime-ownership	-	-
+macro:stdlib.format/format-write-expand	memory-validity	-	-
+macro:stdlib.format/format-write-expand	resource-state	fixture|tests/integration/format_writer_capabilities.tl|        (= teardown-status 91)	fixture|tests/integration/format_writer_capabilities.tl|        (= stale-after-unregister format_writer_core.invalid-context-status)
+macro:stdlib.format/write!	abi-callback	-	-
+macro:stdlib.format/write!	aliasing	-	-
+macro:stdlib.format/write!	lifetime-ownership	-	-
+macro:stdlib.format/write!	resource-state	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	fixture|tests/integration/format_writer_error.tl|    [(FormatErr status) (= status 77)]))
+macro:stdlib.format/writeln!	abi-callback	-	-
+macro:stdlib.format/writeln!	aliasing	-	-
+macro:stdlib.format/writeln!	lifetime-ownership	-	-
+macro:stdlib.format/writeln!	resource-state	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	fixture|tests/integration/format_writer_error.tl|    [(FormatErr status) (= status 77)]))
+macro:stdlib.format_writer_core/format-writer-key	abi-callback	-	-
+macro:stdlib.format_writer_core/format-writer-key	resource-state	fixture|tests/integration/format_writer_capabilities.tl|        (= current-valid 0)	fixture|tests/integration/format_writer_capabilities.tl|        (= wrong-writer format_writer_core.invalid-context-status)
+macro:stdlib.json/checked-live-prefix-length	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
+macro:stdlib.json/checked-live-prefix-length	untrusted-input	-	-
+macro:stdlib.json/decode-bool	abi-callback	-	-
+macro:stdlib.json/decode-bool	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (not (tuple-ref value.flags 1))	-
+macro:stdlib.json/decode-float	abi-callback	-	-
+macro:stdlib.json/decode-float	untrusted-input	-	-
+macro:stdlib.json/decode-int	abi-callback	-	-
+macro:stdlib.json/decode-int	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (= value.number -7)	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-invalid-integer-ok?) (return 5))
+macro:stdlib.json/decode-string	abi-callback	-	-
+macro:stdlib.json/decode-string	lifetime-ownership	-	-
+macro:stdlib.json/decode-string	untrusted-input	-	-
+macro:stdlib.json/encode-bool	abi-callback	-	-
+macro:stdlib.json/encode-bool	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (not (tuple-ref value.flags 1))	-
+macro:stdlib.json/encode-float	abi-callback	-	-
+macro:stdlib.json/encode-float	untrusted-input	-	-
+macro:stdlib.json/encode-int	abi-callback	-	-
+macro:stdlib.json/encode-int	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (= value.number -7)	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-invalid-integer-ok?) (return 5))
+macro:stdlib.json/encode-string	abi-callback	-	-
+macro:stdlib.json/encode-string	lifetime-ownership	-	-
+macro:stdlib.json/encode-string	untrusted-input	-	-
+macro:stdlib.json/expect-object	abi-callback	-	-
+macro:stdlib.json/expect-object	lifetime-ownership	-	-
+macro:stdlib.json/expect-object	memory-validity	-	-
+macro:stdlib.json/expect-object	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (= value.number -7)	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-missing-field-ok?) (return 3))
+macro:stdlib.json/extra-decls	abi-callback	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+macro:stdlib.json/extra-decls	lifetime-ownership	-	-
+macro:stdlib.json/extra-decls	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (= (array-ref value.samples 1) 19))]	-
+macro:stdlib.json/field-value	abi-callback	-	-
+macro:stdlib.json/field-value	lifetime-ownership	-	-
+macro:stdlib.json/field-value	memory-validity	-	-
+macro:stdlib.json/field-value	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (= value.number -7)	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-missing-field-ok?) (return 3))
+macro:stdlib.json/object-empty	abi-callback	-	-
+macro:stdlib.json/object-empty	lifetime-ownership	-	-
+macro:stdlib.json/object-empty	memory-validity	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+macro:stdlib.json/object-field	abi-callback	-	-
+macro:stdlib.json/object-field	lifetime-ownership	-	-
+macro:stdlib.json/object-field	memory-validity	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+macro:stdlib.json/object-finish	abi-callback	-	-
+macro:stdlib.json/object-finish	lifetime-ownership	-	-
+macro:stdlib.json/object-finish	memory-validity	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+macro:stdlib.json/sequence-element	abi-callback	-	-
+macro:stdlib.json/sequence-element	lifetime-ownership	-	-
+macro:stdlib.json/sequence-element	memory-validity	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+macro:stdlib.json/sequence-element-value	abi-callback	-	-
+macro:stdlib.json/sequence-element-value	lifetime-ownership	-	-
+macro:stdlib.json/sequence-element-value	memory-validity	fixture|tests/integration/format_json_audit_record.tl|                (= (array-ref value.samples 1) 19))]	-
+macro:stdlib.json/sequence-element-value	untrusted-input	inline|stdlib/tests/json_sequence_api.tl|strategy|linux-0	-
+macro:stdlib.json/sequence-empty	abi-callback	-	-
+macro:stdlib.json/sequence-empty	lifetime-ownership	-	-
+macro:stdlib.json/sequence-empty	memory-validity	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+macro:stdlib.json/sequence-finish	abi-callback	-	-
+macro:stdlib.json/sequence-finish	lifetime-ownership	-	-
+macro:stdlib.json/sequence-finish	memory-validity	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+macro:stdlib.json/sequence-length	abi-callback	-	-
+macro:stdlib.json/sequence-length	lifetime-ownership	-	-
+macro:stdlib.json/sequence-length	memory-validity	fixture|tests/integration/format_json_audit_record.tl|                (= (array-ref value.samples 1) 19))]	-
+macro:stdlib.json/sequence-length	untrusted-input	inline|stdlib/tests/json_sequence_api.tl|strategy|linux-0	-
+macro:stdlib.serialize/array-fixed-length	memory-validity	-	-
+macro:stdlib.serialize/array-fixed-length	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (= (array-ref value.samples 1) 19))]	-
+macro:stdlib.serialize/decode-enum-payload-items	abi-callback	-	-
+macro:stdlib.serialize/decode-enum-payload-items	lifetime-ownership	-	-
+macro:stdlib.serialize/decode-enum-payload-items	memory-validity	-	-
+macro:stdlib.serialize/decode-enum-payload-items	untrusted-input	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-status-wide-roundtrip-ok?) (return 17))	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-status-invalid-tag-ok?) (return 13))
+macro:stdlib.serialize/decode-enum-variants	abi-callback	-	-
+macro:stdlib.serialize/decode-enum-variants	lifetime-ownership	-	-
+macro:stdlib.serialize/decode-enum-variants	memory-validity	-	-
+macro:stdlib.serialize/decode-enum-variants	untrusted-input	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-status-wide-roundtrip-ok?) (return 17))	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-status-invalid-tag-ok?) (return 13))
+macro:stdlib.serialize/decode-field	abi-callback	-	-
+macro:stdlib.serialize/decode-field	lifetime-ownership	-	-
+macro:stdlib.serialize/decode-field	memory-validity	-	-
+macro:stdlib.serialize/decode-field	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (= value.number -7)	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-missing-field-ok?) (return 3))
+macro:stdlib.serialize/decode-fields	abi-callback	-	-
+macro:stdlib.serialize/decode-fields	lifetime-ownership	-	-
+macro:stdlib.serialize/decode-fields	memory-validity	-	-
+macro:stdlib.serialize/decode-fields	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (= value.number -7)	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-missing-field-ok?) (return 3))
+macro:stdlib.serialize/decode-tuple-items	abi-callback	-	-
+macro:stdlib.serialize/decode-tuple-items	lifetime-ownership	-	-
+macro:stdlib.serialize/decode-tuple-items	memory-validity	-	-
+macro:stdlib.serialize/decode-tuple-items	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (not (tuple-ref value.flags 1))	-
+macro:stdlib.serialize/decode-value	abi-callback	-	-
+macro:stdlib.serialize/decode-value	lifetime-ownership	-	-
+macro:stdlib.serialize/decode-value	memory-validity	-	-
+macro:stdlib.serialize/decode-value	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|                (= (array-ref value.samples 1) 19))]	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-invalid-integer-ok?) (return 5))
+macro:stdlib.serialize/encode-enum-dispatch	abi-callback	-	-
+macro:stdlib.serialize/encode-enum-dispatch	lifetime-ownership	-	-
+macro:stdlib.serialize/encode-enum-dispatch	untrusted-input	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-status-wide-roundtrip-ok?) (return 17))	-
+macro:stdlib.serialize/encode-enum-payload-elements	abi-callback	-	-
+macro:stdlib.serialize/encode-enum-payload-elements	lifetime-ownership	-	-
+macro:stdlib.serialize/encode-enum-payload-elements	untrusted-input	fixture|tests/integration/stdlib_serialize_json.tl|  (unless (serialize-json-status-wide-roundtrip-ok?) (return 17))	-
+macro:stdlib.serialize/encode-field	abi-callback	-	-
+macro:stdlib.serialize/encode-field	lifetime-ownership	-	-
+macro:stdlib.serialize/encode-field	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+macro:stdlib.serialize/encode-fields	abi-callback	-	-
+macro:stdlib.serialize/encode-fields	lifetime-ownership	-	-
+macro:stdlib.serialize/encode-fields	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+macro:stdlib.serialize/encode-tuple-elements	abi-callback	-	-
+macro:stdlib.serialize/encode-tuple-elements	lifetime-ownership	-	-
+macro:stdlib.serialize/encode-tuple-elements	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+macro:stdlib.serialize/encode-value	abi-callback	-	-
+macro:stdlib.serialize/encode-value	lifetime-ownership	-	-
+macro:stdlib.serialize/encode-value	memory-validity	-	-
+macro:stdlib.serialize/encode-value	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+macro:stdlib.serialize/enum-source-import	abi-callback	-	-
+macro:stdlib.serialize/nested-import-for-type	abi-callback	-	-
+macro:stdlib.serialize/nested-imports	abi-callback	-	-
+macro:stdlib.serialize/nested-imports-for-enum	abi-callback	-	-
+macro:stdlib.serialize/nested-imports-for-enum-payloads	abi-callback	-	-
+macro:stdlib.serialize/nested-imports-for-tuple	abi-callback	-	-
+macro:stdlib.serialize/serialize	abi-callback	-	-
+macro:stdlib.serialize/serialize	lifetime-ownership	fixture|tests/integration/format_json_audit_record.tl|                (= (array-ref value.samples 1) 19))]	-
+macro:stdlib.serialize/serialize	untrusted-input	fixture|tests/integration/format_json_audit_record.tl|        "{\"number\":-7,\"flags\":[true,false],\"samples\":[11,19]}")	-
+value:stdlib.format_writer_core/format-writer-registry-addresses	data-race-ordering	-	-
+value:stdlib.format_writer_core/format-writer-registry-addresses	lifetime-ownership	-	-
+value:stdlib.format_writer_core/format-writer-registry-addresses	memory-validity	-	-
+value:stdlib.format_writer_core/format-writer-registry-generations	data-race-ordering	-	-
+value:stdlib.format_writer_core/format-writer-registry-generations	lifetime-ownership	-	-
+value:stdlib.format_writer_core/format-writer-registry-generations	memory-validity	-	-
+value:stdlib.format_writer_core/format-writer-registry-keys	data-race-ordering	-	-
+value:stdlib.format_writer_core/format-writer-registry-keys	lifetime-ownership	-	-
+value:stdlib.format_writer_core/format-writer-registry-keys	memory-validity	-	-
+value:stdlib.format_writer_core/format-writer-registry-states	data-race-ordering	-	-
+value:stdlib.format_writer_core/format-writer-registry-states	lifetime-ownership	-	-
+value:stdlib.format_writer_core/format-writer-registry-states	memory-validity	-	-

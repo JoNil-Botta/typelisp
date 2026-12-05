@@ -1,0 +1,19 @@
+owner	risk	positive	adversarial
+macro:stdlib.core_macros/+=	aliasing	fixture|tests/integration/core_macros_compound_assign.tl|        [(not (= index-evaluations 3)) 6]	-
+macro:stdlib.core_macros/-=	aliasing	fixture|tests/integration/core_macros_compound_assign.tl|        [(not (= index-evaluations 3)) 6]	-
+macro:stdlib.core_macros/__tl-box-place	memory-validity	-	-
+macro:stdlib.core_macros/__tl-clone-out	lifetime-ownership	fixture|tests/integration/with_escape_clone_out.tl|      (outcome-ok? scratch-bundle-out 130)	-
+macro:stdlib.core_macros/__tl-project-field	aliasing	-	-
+macro:stdlib.core_macros/__tl-project-field-name	aliasing	-	-
+macro:stdlib.core_macros/__tl-project-set-field	aliasing	-	-
+macro:stdlib.core_macros/__tl-project-set-field-name	aliasing	-	-
+macro:stdlib.core_macros/all?	resource-state	fixture|tests/integration/core_macros_any_all.tl|          [(not (= all-even 3)) 2]	fixture|tests/integration/core_macros_any_all.tl|          [(not vacuous) 5]
+macro:stdlib.core_macros/and	resource-state	inline|stdlib/core_macros.tl|core-macros-api|linux-0	-
+macro:stdlib.core_macros/any?	resource-state	fixture|tests/integration/core_macros_any_all.tl|          [(not (= found-even 3)) 1]	fixture|tests/integration/core_macros_any_all.tl|          [none 4]
+macro:stdlib.core_macros/cond	resource-state	inline|stdlib/core_macros.tl|core-macros-api|linux-0	-
+macro:stdlib.core_macros/for	lifetime-ownership	-	-
+macro:stdlib.core_macros/for	resource-state	fixture|tests/integration/for_range_lean.tl|    (unless (= (bounds-once) 1406) (+= bad 100))	fixture|tests/integration/for_range_lean.tl|    (unless (= (local-range) 6) (+= bad 1000000000))
+macro:stdlib.core_macros/for	untrusted-input	fixture|tests/integration/for_distinct_binding_scopes.tl|      (for [x (array 10)]	fixture|tests/safety/for_duplicate_binding_reject.tl|    [item : i32 (array 5 6)]
+macro:stdlib.core_macros/or	resource-state	inline|stdlib/core_macros.tl|core-macros-api|linux-0	-
+macro:stdlib.core_macros/unless	resource-state	inline|stdlib/core_macros.tl|core-macros-api|linux-0	-
+macro:stdlib.core_macros/when	resource-state	inline|stdlib/core_macros.tl|core-macros-api|linux-0	-

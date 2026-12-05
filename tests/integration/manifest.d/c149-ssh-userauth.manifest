@@ -1,0 +1,1 @@
+c149_ssh_userauth|all|0,1,2|stdlib/tests/ssh_userauth_client_api.tl|42|-|-|stdlib/ssh_userauth_client.tl stdlib/ssh_auth_policy.tl stdlib/ssh_credentials.tl stdlib/ssh_transport.tl stdlib/ssh_codec.tl stdlib/ssh_userauth.tl stdlib/tests/ssh_transport_api.tl stdlib/tests/ssh_transport_policy_api.tl stdlib/tests/ssh_wire_core_api.tl|stage-stdlib

@@ -1,0 +1,5 @@
+owner	class	disposition	preconditions	postconditions	caller_obligations	issue
+function:stdlib.io_caller_result/read-file-or-borrowed-result	safe-wrapper	blocked	Fallback text is borrowed for the result lifetime.	Retain the fallback view, initialize owned text to empty and clear is-owned.	-	JoNil-Botta/typelisp#7468
+function:stdlib.io_caller_result/read-file-or-owned-result-like	safe-wrapper	blocked	The caller transfers a live String and supplies a fallback view.	Move the String into owned, preserve the fallback borrow and set is-owned.	-	JoNil-Botta/typelisp#7468
+function:stdlib.io_caller_result/read-file-or-result	safe-wrapper	blocked	The path is readable as text during the call. The fallback borrow remains live in either result.	On successful binary read, return owned text materialized from the contents. On a structured read error, select the original fallback.	-	JoNil-Botta/typelisp#7468
+function:stdlib.io_caller_result/read-file-or-result-string	safe-wrapper	blocked	The discriminator and both fields describe a live result.	Move out the owned String on the owned branch. Copy fallback text to a new String on the borrowed branch.	-	JoNil-Botta/typelisp#7468

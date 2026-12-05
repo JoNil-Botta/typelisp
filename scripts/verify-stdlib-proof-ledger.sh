@@ -17,6 +17,84 @@ trap 'rm -rf "$w"' EXIT
 tab=$(printf '\t')
 die() { echo "proof-ledger: $*" >&2; exit 1; }
 
+# Intersect sorted, unique row sets for a single target.
+write_shared_rows() (
+    shared=$1; shift
+    cp "$1" "$shared"
+    shift
+    for rows do
+        comm -12 "$shared" "$rows" > "$shared.next"
+        mv "$shared.next" "$shared"
+    done
+)
+
+write_policy_commitments() (
+    for body in "$1"/*.rows; do
+        profile=${body##*/}; profile=${profile%.rows}
+        digest=$(sha256sum < "$body")
+        count=$(wc -l < "$body")
+        printf 'profile\t%s\t%d\t%s\n' "$profile" "$count" "${digest%% *}"
+    done
+)
+
+write_policy_authority() (
+    # Expose verbatim authority metadata and the distinct unresolved IDs.
+    # Per-profile commitments also bind all owner-to-ID associations.
+    awk -F '\t' '
+        $1 == "authority" || $1 == "authority-columns" { print }
+        $1 == "missing-policy" { print "missing-id\t" $4 }
+    ' "$1"/*.rows | sort -u
+)
+
+compare_snapshot() {
+    [ -f "$1" ] && [ ! -L "$1" ] || die "$3: missing or nonregular file $1"
+    if ! diff -u "$1" "$2" > "$w/drift"; then
+        sed -n '1,30p' "$w/drift" >&2
+        die "$3: $1"
+    fi
+}
+
+compare_snapshot_entries() {
+    [ -d "$1" ] && [ ! -L "$1" ] || die "$3: missing or nonregular directory $1"
+    (cd "$1" && find . -mindepth 1 -print) > "$w/tracked-paths"
+    (cd "$2" && find . -mindepth 1 -print) > "$w/generated-paths"
+    sort "$w/tracked-paths" > "$w/tracked-shards"
+    sort "$w/generated-paths" > "$w/generated-shards"
+    compare_snapshot "$w/tracked-shards" "$w/generated-shards" "$3"
+}
+
+check_policy_snapshot() {
+    compare_snapshot_entries "$1" "$2" 'missing or orphan policy snapshot file'
+    compare_snapshot "$1/authority.tsv" "$2/authority.tsv" 'boundary authority drift'
+    compare_snapshot "$1/profiles.tsv" "$2/profiles.tsv" 'boundary projection drift'
+}
+
+# Collect exactly one runtime sample for every successful production invocation.
+# Keep diagnostics out of ledger stdout, and preserve the original error on failure.
+total_allocated=0
+measure() {
+    phase=$1; shift
+    if "$w/$phase$suffix" "$@" 2>"$w/sample"; then
+        # Require one complete sample. Surface unexpected stderr verbatim.
+        if ! { IFS="$tab" read -r tag measured work allocated peak elapsed extra &&
+               [ "$tag" = audit-cost ] && [ "$measured" = "$phase" ] &&
+               [ -z "$extra" ] && ! IFS= read -r extra; } < "$w/sample"; then
+            cat "$w/sample" >&2
+            die "invalid accounting for $phase"
+        fi
+        for counter in "$work" "$allocated" "$peak" "$elapsed"; do
+            case "$counter" in ''|*[!0-9]*) die "invalid $phase counter: $counter";; esac
+        done
+        total_allocated=$((total_allocated + allocated))
+        [ "$total_allocated" -le $((96 * 1024 * 1024 * 1024)) ] ||
+            die "production tool allocation cap exceeded after $phase: $total_allocated bytes"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$phase" "$work" "$allocated" "$peak" "$elapsed" >> "$w/costs"
+    else
+        cat "$w/sample" >&2
+        die "$phase failed"
+    fi
+}
+
 # Use the same recursive production source universe for checking and updating.
 # Keep discovery separate from sort so traversal failures cannot be hidden.
 list_census_sources() {
@@ -25,7 +103,7 @@ list_census_sources() {
 }
 
 read_census_source() {
-    "$w/configs$suffix" "$1" "$tool/configuration.tsv" > "$w/raw-census" || die "cannot read census source: $1"
+    measure configs "$1" "$tool/configuration.tsv" > "$w/raw-census" || die "cannot read census source: $1"
     # A predicate may occur multiple times in one source. The census records
     # each distinct atom and its disposition once.
     sort -u "$w/raw-census" > "$w/source-census"
@@ -148,14 +226,18 @@ END
         ;;
       fixture:tests/integration/*.tl|fixture:tests/safety/*.tl|gate:scripts/*.sh)
         [ "$value" = "$kind|$path|$selector" ] || die "invalid evidence ID: $value"
-        number=$(SELECTOR="$selector" awk '$0==ENVIRON["SELECTOR"] {n++; line=NR} END {if(n==1) print line}' "$path")
+        number=$(SELECTOR="$selector" awk '
+            { sub(/\r$/, "") }
+            $0==ENVIRON["SELECTOR"] {n++; line=NR}
+            END {if(n==1) print line}
+        ' "$path")
         [ -n "$number" ] || die "missing or ambiguous evidence line: $value"
         witness=$path
         if [ "$kind" = fixture ]; then
             anchors="$w/sites/$path"
             if [ ! -f "$anchors" ]; then
                 mkdir -p "$(dirname "$anchors")"
-                "$w/anchors$suffix" "$path" > "$anchors" || die "unreadable fixture: $path"
+                measure anchors "$path" > "$anchors" || die "unreadable fixture: $path"
             fi
             site=$(awk -v line="$number" '$1==line {code=1; if ($2 && !seen[$2]++) {n++; site=$2}}
                 END {if (!code) exit 1; if (n==1) print site}' "$anchors") || die "no source expression at evidence line: $value"
@@ -209,8 +291,8 @@ done < "$w/evidence"
 
 mkdir "$w/profiles"
 : > "$w/matrix"
-: > "$w/all"
 policy=${2:-tools/public-language-surface/policy.tsv}
+snapshot=$tool/policy.d
 [ "$mode" != --policy ] || [ -f "$policy" ] || die "missing policy $policy"
 for target in linux windows; do
     mask=0
@@ -222,7 +304,7 @@ for target in linux windows; do
         for arg in $cfg_args; do
             [ "$arg" = --cfg ] || set -- "$@" "$arg"
         done
-        "$w/observe$suffix" "$tool/roots.tl" "$target" "$@" > "$w/raw"
+        measure observe "$tool/roots.tl" "$target" "$@" > "$w/raw"
         sort -u "$w/raw" > "$w/events"
         group=
         for sample in "$w/profiles"/*.events; do
@@ -232,62 +314,167 @@ for target in linux windows; do
         if [ -z "$group" ]; then
             group=$key
             cp "$w/events" "$w/profiles/$group.events"
-            "$w/graph$suffix" "$w/events" > "$w/reach"
+            measure graph "$w/events" > "$w/reach"
             sort -u "$w/events" "$w/reach" > "$w/profiles/$group.graph"
-            cat "$w/profiles/$group.graph" >> "$w/all"
         fi
         printf 'configuration\t%s\t%s\t%s\t%s\n' "$key" "$target" "${*:-none}" "$group" >> "$w/matrix"
         mask=$((mask+1))
     done
 done
-"$w/observe$suffix" "$tool/roots.tl" linux > "$w/repeat"
+measure observe "$tool/roots.tl" linux > "$w/repeat"
 sort -u "$w/repeat" > "$w/repeat.sorted"
 cmp "$w/profiles/linux-0.events" "$w/repeat.sorted" || die "nondeterministic checked facts"
-sort -u "$w/all" > "$w/union"
-"$w/verify$suffix" "$w/union" "$w/rows" "$w/evidence" "$tool/open-gaps.txt" "$w/identities" > "$w/proofs"
-{
-    printf 'schema\tstdlib-proof-ledger-v1\nscope\tchecked-import-closure\t%s/roots.tl\n' "$tool"
-    cat "$w/matrix"
-    for profile in "$w/profiles"/*.graph; do
-        group=${profile##*/}; group=${group%.graph}
-        printf 'profile\t%s\n' "$group"
-        cat "$profile"
+sort -mu "$w/profiles"/*.graph > "$w/union"
+measure verify "$w/union" "$w/rows" "$w/evidence" "$tool/open-gaps.txt" "$w/identities" > "$w/proofs"
+# Factor each representative graph by target. Identical configurations on
+# either target already use the same representative in the matrix.
+write_profiles() {
+    for platform in linux windows; do
+        set -- "$w/profiles/$platform"-*.graph
+        [ -f "$1" ] || continue
+        write_shared_rows "$w/$platform.shared" "$@"
+        printf 'shared\t%s\n' "$platform"
+        cat "$w/$platform.shared"
     done
+    for graph in "$w/profiles"/*.graph; do
+        key=${graph##*/}; key=${key%.graph}; platform=${key%-*}
+        printf 'profile\t%s\t%s\n' "$key" "$platform"
+        comm -23 "$graph" "$w/$platform.shared"
+    done
+}
+
+# Decode the serialized sections. cmp checks both ordering and multiplicity,
+# so a fact duplicated between the shared section and delta also fails.
+check_profiles() (
+    encoded=$1; matrix=$2; graphs=$3; expected_union=$4
+    decoded=$(mktemp -d "$w/decoded.XXXXXXXX")
+    awk -F '\t' -v dir="$decoded" '
+        $1 == "configuration" { print > (dir "/matrix"); next }
+        $1 == "proofs" { exit }
+        $1 == "shared" || $1 == "profile" {
+            if (out != "") close(out)
+            if ($1 == "shared") {
+                if (NF != 2 || $2 !~ /^(linux|windows)$/ || shared[$2]++) exit 1
+            } else {
+                if (NF != 3 || $2 !~ /^(linux|windows)-[0-9]+$/ ||
+                    !($3 in shared) || index($2, $3 "-") != 1 || profile[$2]++) exit 1
+                used[$3] = 1
+                print $2 "\t" $3 > (dir "/refs")
+            }
+            out = dir "/" $2
+            printf "%s", "" > out
+            next
+        }
+        out != "" { print > out }
+        END { for (target in shared) if (!(target in used)) exit 1 }
+    ' "$encoded" || die 'invalid shared/profile section'
+    cmp "$matrix" "$decoded/matrix" || die 'configuration mapping differs'
+    cut -f5 "$matrix" | sort -u > "$decoded/expected"
+    cut -f1 "$decoded/refs" | sort > "$decoded/found"
+    cmp "$decoded/expected" "$decoded/found" || die 'missing or extra profile'
+    while IFS="$tab" read -r profile shared; do
+        sort -m "$decoded/$shared" "$decoded/$profile" > "$decoded/$profile.graph"
+    done < "$decoded/refs"
+    while IFS="$tab" read -r tag config platform flags profile; do
+        cmp "$decoded/$profile.graph" "$graphs/$profile.graph" || die "profile differs for $config"
+    done < "$matrix"
+    sort -mu "$decoded"/*.graph > "$decoded/union"
+    cmp "$expected_union" "$decoded/union" || die 'profile union differs'
+)
+
+{
+    printf 'schema\tstdlib-proof-ledger-v2\nscope\tchecked-import-closure\t%s/roots.tl\n' "$tool"
+    cat "$w/matrix"
+    write_profiles
     printf 'proofs\tpartial\n'
     sort -u "$w/proofs"
 } > "$w/ledger"
-if [ -f "$policy" ]; then
-    for profile in "$w/profiles"/*.graph; do
-        group=${profile##*/}
-        printf 'profile\t%s\n' "${group%.graph}"
-        "$w/policy$suffix" "$profile" "$policy" > "$w/join" || exit 1
-        sort -u "$w/join"
-    done > "$w/policy.snapshot.tsv"
+check_profiles "$w/ledger" "$w/matrix" "$w/profiles" "$w/union"
+[ -f "$policy" ] || die "missing public language policy: $policy"
+mkdir "$w/policy-rows" "$w/policy-commitments"
+for profile in "$w/profiles/"*.graph; do
+    group=${profile##*/}
+    measure policy "$profile" "$policy" > "$w/join"
+    sort -u "$w/join" > "$w/policy-rows/${group%.graph}.rows"
+done
+case "$mode" in
+    --policy)
+        for body in "$w/policy-rows/"*.rows; do
+            group=${body##*/}
+            printf 'profile\t%s\n' "${group%.rows}"
+            cat "$body"
+        done
+        ;;
+    *)
+        write_policy_authority "$w/policy-rows" > "$w/policy-commitments/authority.tsv"
+        write_policy_commitments "$w/policy-rows" > "$w/policy-commitments/profiles.tsv"
+        if [ "$mode" = --regenerate ]; then
+            mkdir -p "$snapshot"
+            mv "$w/policy-commitments/"*.tsv "$snapshot/"
+        else
+            check_policy_snapshot "$snapshot" "$w/policy-commitments"
+        fi
+        ;;
+esac
+awk -F '\t' '
+    {
+        p=$1; n[p]++; work[p]+=$2; alloc[p]+=$3; ms[p]+=$5
+        if ($2 > maxwork[p]) maxwork[p]=$2
+        if ($3 > maxalloc[p]) maxalloc[p]=$3
+        if ($4 > peak[p]) peak[p]=$4
+    }
+    END {
+        for (p in n)
+            printf "audit-cost %s processes=%d work=%.0f max_work=%.0f allocated_bytes=%.0f max_allocated_bytes=%.0f max_peak_live_bytes=%.0f tool_ms=%.0f\n",
+                p, n[p], work[p], maxwork[p], alloc[p], maxalloc[p], peak[p], ms[p]
+    }
+' "$w/costs" >&2
+echo "audit-cost production_tool_allocated_bytes=$total_allocated" >&2
+write_ledger_snapshot() (
+    mkdir "$w/ledger.d"
+    awk -F '\t' -v dir="$w/ledger.d" '
+        $1 == "shared" || $1 == "profile" {
+            if (out != "") close(out)
+            out = dir "/" $1 "-" $2 ".tsv"
+            print > out
+            print
+            next
+        }
+        $1 == "proofs" { close(out); out = "" }
+        out != "" { print > out; next }
+        { print }
+    ' "$w/ledger" > "$w/ledger-index.tsv"
+)
+
+if [ "$mode" != --policy ]; then
+    write_ledger_snapshot
     case "$mode" in
-        --policy) cat "$w/policy.snapshot.tsv" ;;
-        --regenerate) mv "$w/policy.snapshot.tsv" "$tool/policy.snapshot.tsv" ;;
+        --regenerate)
+            mkdir -p "$tool/ledger.d"
+            for old in "$tool/ledger.d/"*.tsv; do
+                [ -f "$old" ] || continue
+                [ -f "$w/ledger.d/${old##*/}" ] || rm "$old"
+            done
+            mv "$w/ledger.d/"*.tsv "$tool/ledger.d/"
+            mv "$w/ledger-index.tsv" "$tool/ledger.tsv"
+            ;;
         --verify|--emit-ledger)
-            diff -u "$tool/policy.snapshot.tsv" "$w/policy.snapshot.tsv" || die "boundary projection drift"
+            compare_snapshot "$tool/ledger.tsv" "$w/ledger-index.tsv" 'checked ledger drift'
+            compare_snapshot_entries "$tool/ledger.d" "$w/ledger.d" 'missing or orphan graph shard'
+            while IFS= read -r name; do
+                compare_snapshot "$tool/ledger.d/${name#./}" "$w/ledger.d/${name#./}" 'checked graph drift'
+            done < "$w/generated-shards"
             ;;
     esac
-elif [ -f "$tool/policy.snapshot.tsv" ]; then
-    die "missing pinned public language policy"
-else
-    echo 'proof-ledger: boundary authority pending (#7069), operation safety unclassified' >&2
 fi
-case "$mode" in
-    --policy) exit 0 ;;
-    --regenerate) mv "$w/ledger" "$tool/ledger.tsv" ;;
-    --verify|--emit-ledger) diff -u "$tool/ledger.tsv" "$w/ledger" || die "checked ledger drift" ;;
-esac
 if [ "$mode" = --verify ]; then
     . "$ROOT/scripts/lib-stdlib-proof-ledger-tests.sh"
 fi
 if [ "$mode" = --emit-ledger ]; then
-    # Preserve the full legacy stream for census consumers, at the same
-    # section boundary as before. Both inputs passed strict verification.
+    # The complete stream places the verified census before the first
+    # shared graph section.
     awk -v census="$w/census" '
-        !emitted && /^profile\t/ {
+        !emitted && /^shared\t/ {
             while ((status = getline row < census) > 0) print row
             if (status < 0) exit 1
             close(census)

@@ -1,3 +1,4 @@
+(import cost)
 (import table)
 (import stdlib.hashmap)
 (import stdlib.io)
@@ -77,6 +78,7 @@
   [issues : (& issues strings.Vec)]
   [identities : (& identities strings.Vec)]) : unit
   (let
+    [declaration-lines (strings.new)]
     [decls (index.with-capacity 128)]
     [owners (index.with-capacity 32)]
     [pins (index.with-capacity 32)]
@@ -86,15 +88,18 @@
     [has-risk (__tl_make-array bool (strings.len rows))]
     [blocked (__tl_make-array bool (strings.len rows))]
     (for [i (iterator.range 0 (strings.len issues))]
+      (cost.charge!)
       (let
         [issue (col issues i)]
         (add! (&mut gaps) (& issue) i)))
     (for [i (iterator.range 0 (strings.len facts))]
+      (cost.charge!)
       (let
         [line (col facts i)]
         [f (table.fields (& line))]
         (cond
           [(string.eq (col (& f) 0) "decl")
+            (strings.push-ref! (&mut declaration-lines) line)
             (let
               [owner (col (& f) 1)]
               [prior (table.lookup (& decls) (& owner))]
@@ -112,6 +117,7 @@
             (index.insert-ref! (&mut unknown) (col (& f) 1) i)]
           [else unit])))
     (for [i (iterator.range 0 (strings.len rows))]
+      (cost.charge!)
       (let
         [line (col rows i)]
         [f (checked-fields (& line) 7)]
@@ -149,6 +155,7 @@
               (reject "missing contract" (& owner)))))
         (io.print "proof\t{}\n" line)))
     (for [i (iterator.range 0 (strings.len identities))]
+      (cost.charge!)
       (let
         [line (col identities i)]
         [f (checked-fields (& line) 4)]
@@ -158,6 +165,7 @@
           (reject "identity without proof owner" (& owner)))
         (add! (&mut pins) (& owner) i)))
     (for [i (iterator.range 0 (strings.len evidence))]
+      (cost.charge!)
       (let
         [line (col evidence i)]
         [f (checked-fields (& line) 4)]
@@ -184,22 +192,23 @@
               (& owner))))
         (io.print "evidence\t{}\n" line)))
     (for [i (iterator.range 0 (strings.len rows))]
+      (cost.charge!)
       (unless
         (array-ref has-risk i)
         (reject "proof has no risk record" (& (col rows i)))))
-    (for [i (iterator.range 0 (strings.len facts))]
+    ;; Preserve every declaration observation for the identity check.
+    (for [i (iterator.range 0 (strings.len (& declaration-lines)))]
+      (cost.charge!)
       (let
-        [line (col facts i)]
+        [line (col (& declaration-lines) i)]
         [f (table.fields (& line))]
-        (when
-          (string.eq (col (& f) 0) "decl")
-          (let
-            [owner (col (& f) 1)]
-            (if (< (table.lookup (& owners) (& owner)) 0)
-              (io.print "coverage\t{}\tunreviewed\n" owner)
-              (check-identity (& owner) (& f) (& pins) identities))))))))
+        [owner (col (& f) 1)]
+        (if (< (table.lookup (& owners) (& owner)) 0)
+          (io.print "coverage\t{}\tunreviewed\n" owner)
+          (check-identity (& owner) (& f) (& pins) identities))))))
 
 (define (main) : i64
+  (cost.start! 131072)
   (unless
     (= (io.arg-count) 6)
     (io.panic "usage: verify FACTS ROWS EVIDENCE OPEN-GAPS IDENTITIES"))
@@ -210,4 +219,5 @@
     [issues (table.lines (io.arg 4))]
     [identities (table.lines (io.arg 5))]
     (verify (& facts) (& rows) (& evidence) (& issues) (& identities))
+    (cost.report "verify" (* 80 1048576))
     0))

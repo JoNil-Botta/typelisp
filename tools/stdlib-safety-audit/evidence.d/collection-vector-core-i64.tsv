@@ -1,0 +1,50 @@
+owner	risk	positive	adversarial
+extern:stdlib.vector/tl_oob_abort	abi-callback	-	-
+extern:stdlib.vector/tl_oob_abort	resource-state	-	-
+function:stdlib.vector.generated.core.i64/allocate-slots	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.capacity (& fresh)) 4) (return 1))	-
+function:stdlib.vector.generated.core.i64/allocate-slots	untrusted-input	-	-
+function:stdlib.vector.generated.core.i64/capacity	resource-state	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.capacity (& v)) 2) (return 8))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.capacity (& fresh)) 4) (return 1))
+function:stdlib.vector.generated.core.i64/copy-range!	aliasing	-	-
+function:stdlib.vector.generated.core.i64/copy-range!	lifetime-ownership	-	-
+function:stdlib.vector.generated.core.i64/copy-range!	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|      (unless (= (array-ref live 1) 37) (return 14)))	-
+function:stdlib.vector.generated.core.i64/copy-range!	untrusted-input	-	-
+function:stdlib.vector.generated.core.i64/get	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 1 101) 37) (return 10))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 2 101) 101) (return 17))
+function:stdlib.vector.generated.core.i64/get	untrusted-input	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 0 101) 20) (return 9))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) -1 101) 101) (return 16))
+function:stdlib.vector.generated.core.i64/grow	aliasing	-	-
+function:stdlib.vector.generated.core.i64/grow	lifetime-ownership	-	-
+function:stdlib.vector.generated.core.i64/grow	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|      (unless (= (array-ref live 1) 37) (return 14)))	-
+function:stdlib.vector.generated.core.i64/grow	resource-state	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (array-length (values.slots (& v))) 4) (return 11))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& v)) 2) (return 12))
+function:stdlib.vector.generated.core.i64/grow	untrusted-input	-	-
+function:stdlib.vector.generated.core.i64/len	resource-state	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& v)) 2) (return 7))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& fresh)) 0) (return 2))
+function:stdlib.vector.generated.core.i64/new	lifetime-ownership	-	-
+function:stdlib.vector.generated.core.i64/new	resource-state	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.capacity (& fresh)) 4) (return 1))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& fresh)) 0) (return 2))
+function:stdlib.vector.generated.core.i64/push-ref!	aliasing	-	-
+function:stdlib.vector.generated.core.i64/push-ref!	lifetime-ownership	-	-
+function:stdlib.vector.generated.core.i64/push-ref!	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 1 101) 37) (return 10))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 0 101) 20) (return 9))
+function:stdlib.vector.generated.core.i64/push-ref!	resource-state	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& v)) 2) (return 7))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.capacity (& v)) 2) (return 8))
+function:stdlib.vector.generated.core.i64/push-ref!	untrusted-input	-	-
+function:stdlib.vector.generated.core.i64/set-ref!	aliasing	-	-
+function:stdlib.vector.generated.core.i64/set-ref!	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 0 101) 18) (return 15))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 1 101) 37) (return 22))
+function:stdlib.vector.generated.core.i64/set-ref!	untrusted-input	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 0 101) 18) (return 15))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& v)) 2) (return 21))
+function:stdlib.vector.generated.core.i64/slots	aliasing	-	-
+function:stdlib.vector.generated.core.i64/slots	lifetime-ownership	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (array-length (values.slots (& v))) 4) (return 11))	-
+function:stdlib.vector.generated.core.i64/view	aliasing	-	-
+function:stdlib.vector.generated.core.i64/view	lifetime-ownership	fixture|tests/integration/collection_core_i64_contract.tl|      (unless (= (array-ref live 1) 37) (return 14)))	-
+function:stdlib.vector.generated.core.i64/view	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|      (unless (= (array-length live) 2) (return 13))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (array-length (values.view (& v))) 0) (return 4))
+function:stdlib.vector.generated.core.i64/view-mut	aliasing	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 1 101) 24) (return 19))	-
+function:stdlib.vector.generated.core.i64/view-mut	lifetime-ownership	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 1 101) 24) (return 19))	-
+function:stdlib.vector.generated.core.i64/view-mut	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|      (unless (= (array-length live) 2) (return 18))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (array-length (values.view-mut (&mut v))) 0) (return 5))
+function:stdlib.vector.generated.core.i64/with-capacity	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.capacity (& fresh)) 4) (return 1))	-
+function:stdlib.vector.generated.core.i64/with-capacity	resource-state	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& fresh)) 0) (return 2))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.capacity (& v)) 1) (return 3))
+function:stdlib.vector.generated.core.i64/with-capacity	untrusted-input	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.capacity (& fresh)) 4) (return 1))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.capacity (& v)) 1) (return 3))
+macro:stdlib.vector.generated.core.i64/push!	aliasing	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& v)) 2) (return 7))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= call-order 12) (return false))
+macro:stdlib.vector.generated.core.i64/push!	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& v)) 2) (return 7))	-
+macro:stdlib.vector.generated.core.i64/push!	resource-state	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& v)) 2) (return 7))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= call-order 12) (return false))
+macro:stdlib.vector.generated.core.i64/set!	aliasing	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 0 101) 18) (return 15))	fixture|tests/integration/collection_core_i64_contract.tl|    (and (= call-order 123) (= (values.get (& (array-ref v 0)) 0 0) 42))))
+macro:stdlib.vector.generated.core.i64/set!	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 0 101) 18) (return 15))	-
+macro:stdlib.vector.generated.core.i64/set!	resource-state	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.get (& v) 0 101) 18) (return 15))	fixture|tests/integration/collection_core_i64_contract.tl|    (and (= call-order 123) (= (values.get (& (array-ref v 0)) 0 0) 42))))
+macro:stdlib.vector/vector	lifetime-ownership	-	-
+macro:stdlib.vector/vector	memory-validity	-	-
+macro:stdlib.vector/vector	resource-state	fixture|tests/integration/collection_core_i64_contract.tl|(import (vector.vector i64 core) as values)	fixture|tests/safety/vector_invalid_capability_reject.tl|(import (vector.vector i64 42) as vec)
+struct:stdlib.vector.generated.core.i64/Vec	memory-validity	fixture|tests/integration/collection_core_i64_contract.tl|      (unless (= (array-ref live 1) 37) (return 14)))	-
+struct:stdlib.vector.generated.core.i64/Vec	resource-state	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& v)) 2) (return 12))	fixture|tests/integration/collection_core_i64_contract.tl|    (unless (= (values.len (& fresh)) 0) (return 2))

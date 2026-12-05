@@ -1,0 +1,33 @@
+# stage2-public-tool-cli-transcripts-4
+# #10669: a generated module's own `len` beside its flat generated import.
+# Known gap #10696: lowering would still call the import's `len`, so the build
+# must keep rejecting the call instead of producing a binary that calls the
+# wrong function. `check` accepts this program; only the build rejects it.
+do none
+case generated-importer-local-value-shadow
+target linux-x86_64 windows-x86_64
+file main.tl
+(defmacro (gen-b [key : String]) : Module
+  `(begin
+    (module generated.b)
+    (define (len [v : bool]) : bool
+      v)))
+
+(defmacro (gen-a [key : String]) : Module
+  `(begin
+    (module generated.a)
+    (import (gen-b "b"))
+    (define (len [x : i64]) : i64
+      (+ x 1))
+    (define (val) : i64
+      (len 40))))
+
+(import (gen-a "a") as ga)
+
+(define (main) : i64
+  (+ (ga.val) 1))
+end-file
+step build
+run build "{{dir}}/main.tl" --target {{host-target}} -o "{{dir}}/shadow{{exe}}"
+exit 1
+stderr contains error[E0206]: typecheck: call `len` argument 1 (parameter `x`) type mismatch: expected bool, found i32

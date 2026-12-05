@@ -213,6 +213,7 @@ net/resolver.tl
 net/resolver_config/adapters_windows.tl
 net/resolver_config.tl
 net/resolver_config_linux.tl
+net/resolver_linux.tl
 net/resolver_cache.tl
 net/resolver_config_windows.tl
 net/resolver_hosts_windows.tl

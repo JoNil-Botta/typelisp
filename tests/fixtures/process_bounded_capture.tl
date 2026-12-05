@@ -117,8 +117,7 @@
     [(string.eq mode "live")
       (await-release)
       (emit false (cast 67 : u8) 1)
-      (time.sleep-ms 7000)
-      unit]
+      (pause 7000)]
     [(string.eq mode "shrink")
       (cfg
         (any process-linux-test-hooks process-windows-test-hooks)
@@ -127,9 +126,7 @@
           (shrink-stdout)
           (pause 7000))
         unit)]
-    [(string.eq mode "hold")
-      (time.sleep-ms 7000)
-      unit]
+    [(string.eq mode "hold") (pause 7000)]
     [(string.eq mode "noisy")
       (let
         [start : i64 (now)]

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/process-random-time-must-use.cases	stage2-process-random-time-must-use	@corpus	Source and embedded process, random and time outcome and ownership cases.

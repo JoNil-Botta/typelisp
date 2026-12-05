@@ -1,6 +1,7 @@
 (module spmd_fixture)
 
 (import stdlib.math)
+(import stdlib.comptime)
 
 ;; The consumer package exercises dependency-catalog selection after ordinary
 ;; qualified resolution chooses these physical source declarations. The three
@@ -23,7 +24,26 @@
       `0)))
 
 (defmacro (package-increment [value : i64]) : i64
-  `(+ ,value 1))
+  (let
+    [increment : Expr `(+ ,value 1)]
+    [value : Expr `"shadow"]
+    [guard : bool
+      (let
+        [flag : bool (comptime.expr-string? value)]
+        (if flag
+          true
+          false))]
+    [out : i64 0]
+    (set!
+      out
+      (+
+        1
+        (if guard
+          41
+          18)))
+    (if (= out 42)
+      increment
+      `0)))
 
 (defmacro (package-module) : Module
   `(begin

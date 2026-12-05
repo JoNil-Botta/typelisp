@@ -1,0 +1,4 @@
+path	required	advisory	reason
+scripts/verify-pe-debug-build.sh	stage2-static-pe-link	-	Public Win64 --debug PE/PDB pairs read back through the oracle and LLVM tools.
+src/linker_pe_pair.tl	stage2-static-pe-link	-	The public --debug route and the PE oracle share the PE/PDB pair check.
+scripts/lib-pe-debug-directory.sh	stage2-static-pe-link	-	Canonical RSDS GUID from old and new llvm-readobj debug-directory output.

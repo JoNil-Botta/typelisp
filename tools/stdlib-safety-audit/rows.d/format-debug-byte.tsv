@@ -1,0 +1,3 @@
+owner	class	disposition	preconditions	postconditions	caller_obligations	issue
+function:stdlib.format/format-debug-byte-class	safe-wrapper	submitted	Any source byte and delimiter byte.	Selects classes 1 through 5 for NUL, tab, LF, CR and backslash in that order. Every other delimiter match is class 6. Remaining printable ASCII is class 0 and every other byte is class 7.	-	-
+function:stdlib.format/format-debug-byte-width	safe-wrapper	submitted	Any signed class code.	Returns one byte for class 0 and four for class 7. Every other code has width two, including out-of-range signed inputs. Performs no allocation or write.	-	-

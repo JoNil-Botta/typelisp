@@ -22,7 +22,7 @@
     (roots.push-ref! (&mut search) (io.arg 6))
     (match (build.source-tool-emit-program-assembly
       (io.arg 2)
-      (build.SourceToolProgram.Source search (cfg.sym-i64-empty) "")
+      (build.SourceToolProgram.Source search (cfg.sym-i64-empty))
       target
       (string.>int (io.arg 3))
       (be_state.CompilerBackendMode.Scalar)

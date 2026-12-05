@@ -1,0 +1,6 @@
+# Native integration cases: an unaliased generated import is shadowed by the importer's own declarations (SPEC 4.4, #10669).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+generated_import_local_shadow_before|all|0,1,2|tests/integration/generated_import_local_shadow_before.tl|42|-|-|-|-
+generated_import_local_shadow_after|all|0,1,2|tests/integration/generated_import_local_shadow_after.tl|42|-|-|-|-
+generated_import_alias_beside_local_type|all|0,1,2|tests/integration/generated_import_alias_beside_local_type.tl|42|-|-|-|-

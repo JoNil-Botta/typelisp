@@ -63,6 +63,27 @@ cp src/compiler_embedded_stdlib_tlci.tl "$fixture/src/"
 printf '%s\n' '{{audit-status}}' '{{inventories}}' '{{callbacks}}' > "$fixture/template"
 generate_fixture() (
     cd "$fixture"
+    audit=tools/stdlib-safety-audit
+    if [ -f "$audit/ledger.tsv" ]; then
+        mkdir -p "$audit/ledger.d"
+        mv "$audit/ledger.tsv" "$audit/fixture.tsv"
+        trap 'mv "$audit/fixture.tsv" "$audit/ledger.tsv"' EXIT
+        awk -F '\t' -v dir="$audit/ledger.d" '
+            $1 == "shared" || $1 == "profile" {
+                if (out != "") close(out)
+                out = dir "/" $1 "-" $2 ".tsv"
+                print > out
+                print
+                next
+            }
+            $1 == "proofs" { if (out != "") close(out); out = "" }
+            out != "" { print > out; next }
+            { print }
+        ' "$audit/fixture.tsv" > "$audit/ledger.tsv"
+        if [ -n "${omit_fixture_shard:-}" ]; then
+            rm "$audit/ledger.d/$omit_fixture_shard"
+        fi
+    fi
     "$ROOT/$exe" template report.md
 )
 expected() { grep -Fq "$1" "$fixture/report.md" || { echo "missing report text: $1" >&2; exit 1; }; }
@@ -112,12 +133,16 @@ POLICY
 generate_fixture
 expected 'The surface policy is available. The proof ledger is absent.'
 cat > "$ledger" <<'LEDGER'
-schema	stdlib-proof-ledger-v1
+schema	stdlib-proof-ledger-v2
 scope	checked-import-closure	owner.tl
 configuration	linux-0	linux	none	linux-0
-profile	linux-0
+configuration	linux-1	linux	compiler-backtrace	linux-1
+configuration	windows-0	windows	none	linux-0
+shared	linux
 decl	function:example/owner	function	owner.tl	1	1	ordinary	-	-	-
+profile	linux-0	linux
 operation	function:example/owner	surface:Example?
+profile	linux-1	linux
 proofs	partial
 evidence	function:example/owner	memory-validity	inline|owner.tl|example-positive|linux-0	inline|owner.tl|example-negative|linux-0
 proof	function:example/owner	safe-wrapper	submitted	pre	post	-	-
@@ -127,6 +152,9 @@ generate_fixture
 expected 'The proof ledger is available. The surface policy is absent.'
 mv "$work/policy" "$policy"
 generate_fixture
+expected 'function:example/owner` (safe-wrapper, submitted). Applicability: G1.'
+expected '| G1 | shared linux |'
+expected '| windows-0 | windows | none | linux-0 | shared linux |'
 expected '1 of 1 distinct observed operations match the surface policy.'
 expected 'policy.tsv): 1.'
 expected 'Every owner in this import closure has an explicit disposition.'
@@ -161,26 +189,40 @@ sed 's/|owner.tl|/|absent-source.tl|/' "$work/blocked" > "$ledger"
 reject_fixture 'unbound witness'
 sed 's/linux-0	linux	none/linux-0		none/' "$work/blocked" > "$ledger"
 reject_fixture 'missing target applicability'
+awk -F '\t' '$1 == "shared" {skip=1; next} $1 == "profile" {skip=0} !skip' "$work/blocked" > "$ledger"
+reject_fixture 'invalid shared section reference'
+sed '/^shared[[:space:]]/p' "$work/blocked" > "$ledger"
+reject_fixture 'duplicate identity'
+sed '/^profile[[:space:]]/p' "$work/blocked" > "$ledger"
+reject_fixture 'duplicate identity'
+cp "$work/blocked" "$ledger"
+omit_fixture_shard=profile-linux-0.tsv reject_fixture 'missing or mismatched graph shard'
+sed 's/^profile\tlinux-0\t/profile\tlinux-invalid\t/' "$work/blocked" > "$ledger"
+reject_fixture 'invalid graph shard identity'
+sed '/^profile[[:space:]]/d' "$work/blocked" > "$ledger"
+reject_fixture 'configuration references missing profile'
+awk 'BEGIN { FS = "\t" } $1 == "proofs" { print "shared\twindows" } { print }' "$work/blocked" > "$ledger"
+reject_fixture 'shared section has no profile'
 # Two profiles share a call site and a blocked caller. Only the Linux
 # graph declares the forwarding wrapper. Its closure contains the gap.
 cat > "$fixture/owner.tl" <<'SOURCE'
 (define (owner [f : (-> i64)]) : i64
   (+ (f) (+ (f) (f))))
 (cfg linux (define (forward [f : (-> i64)]) : i64 (owner f)))
-(cfg linux (define (leaf) : i64 1))
-(cfg linux (test example-positive (= (leaf) 1)))
-(cfg linux (test example-negative (not (= (leaf) 2))))
+(cfg linux (cfg (not compiler-backtrace) (define (leaf) : i64 1)))
+(cfg linux (cfg (not compiler-backtrace) (test example-positive (= (leaf) 1))))
+(cfg linux (cfg (not compiler-backtrace) (test example-negative (not (= (leaf) 2)))))
 SOURCE
 cat > "$ledger" <<'GRAPH'
-schema	stdlib-proof-ledger-v1
+schema	stdlib-proof-ledger-v2
 scope	checked-import-closure	owner.tl
 configuration	linux-0	linux	none	linux-0
-configuration	linux-1	linux	compiler-backtrace	linux-0
+configuration	linux-1	linux	compiler-backtrace	linux-1
+configuration	linux-2	linux	compile-profile	linux-0
 configuration	windows-0	windows	none	windows-0
-profile	linux-0
+shared	linux
 decl	function:example/owner	function	owner.tl	1	1	ordinary	-	-	-
 decl	function:example/forward	function	owner.tl	3	12	ordinary	-	-	-
-decl	function:example/leaf	function	owner.tl	4	12	ordinary	-	-	-
 call	function:example/forward	function:example/owner
 operation	function:example/owner	surface:+
 unresolved-call	function:example/owner	unknown@2:6
@@ -188,13 +230,17 @@ unresolved-call	function:example/owner	unknown@2:13
 unresolved-call	function:example/owner	unknown@2:17
 blocked-call-closure	function:example/owner	unknown
 blocked-call-closure	function:example/forward	unknown
-profile	windows-0
+shared	windows
 decl	function:example/owner	function	owner.tl	1	1	ordinary	-	-	-
 operation	function:example/owner	surface:+
 unresolved-call	function:example/owner	unknown@2:6
 unresolved-call	function:example/owner	unknown@2:13
 unresolved-call	function:example/owner	unknown@2:17
 blocked-call-closure	function:example/owner	unknown
+profile	linux-0	linux
+decl	function:example/leaf	function	owner.tl	4	12	ordinary	-	-	-
+profile	linux-1	linux
+profile	windows-0	windows
 proofs	partial
 proof	function:example/owner	safe-wrapper	blocked	-	post	-	fixture#2
 coverage	function:example/forward	unreviewed
@@ -205,10 +251,10 @@ generate_fixture
 expected 'Distinct unresolved call sites (owner and site): 3. Owners with unresolved sites: 1. Owners with blocked call closures: 2.'
 expected 'Unreviewed owners: 1. Blocked proofs: 1. Submitted proofs: 1.'
 expected 'function:example/owner` (safe-wrapper, blocked). Applicability: G1.'
-expected '| G1 | linux-0, windows-0 |'
+expected '| G1 | shared linux, shared windows |'
 expected 'function:example/leaf` (safe-wrapper, submitted). Applicability: G2.'
 expected '| G2 | linux-0 |'
-expected '| linux-1 | linux | compiler-backtrace | linux-0 |'
+expected '| linux-2 | linux | compile-profile | linux-0 | shared linux |'
 # A graph gap persists when the affected owner has no submitted proof.
 awk -F '\t' '$1 == "proof" && $2 == "function:example/owner" {
     print "coverage\t" $2 "\tunreviewed"; next

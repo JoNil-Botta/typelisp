@@ -1336,3 +1336,107 @@ stderr empty
 stdout not-contains unreachable_arm.tl:8:
 stdout contains unreachable_arm.tl:14:6: unreachable match arm: arm 1 (line 13) already matches every value this arm matches
 stdout contains lint: 1 finding(s)
+
+case lint-covered-match-arm
+file covered_match_arm.tl
+(import covered_match_arm_ext)
+
+(defenum Kind (Name) (Ipv6) (Tilde))
+(defenum Src (Original) (Mated))
+(defenum St (Queenright i64 Src) (Empty))
+(defenum Pair (P Src Src))
+;; Spelled like a variant of the imported enum: a name-based enumeration
+;; would take `(Foo)` below as this enum's only variant.
+(defenum Mine (Foo))
+
+(define (wild-after-all [k : (& k Kind)]) : i64
+  (match k
+    [(Name) 1]
+    [(Ipv6) 2]
+    [(Tilde) 3]
+    [_ 4]))
+
+(define (or-enumeration [k : Kind]) : i64
+  (match k
+    [(or (Name) (Kind.Ipv6)) 1]
+    [(Tilde) 3]
+    [_ 4]))
+
+(define (split-payload [p : Pair]) : i64
+  (match p
+    [(P (Original) _) 1]
+    [(P (Mated) _) 2]
+    [(P _ (Mated)) 3]
+    [(P _ _) 4]))
+
+;; The last Queenright arm is unreachable, but the checker's exhaustiveness
+;; rule still needs it, so it is not reported.
+(define (nested-required [s : St]) : i64
+  (match s
+    [(Queenright d (Original)) d]
+    [(Queenright d (Mated)) (+ d 1)]
+    [(Queenright d _) (+ d 2)]
+    [(Empty) 0]))
+
+(define (partial [k : Kind]) : i64
+  (match k
+    [(Name) 1]
+    [(Ipv6) 2]
+    [_ 4]))
+
+(define (imported [e : covered_match_arm_ext.Ext]) : i64
+  (match e
+    [(Foo) 1]
+    [_ 2]))
+
+(define (local [m : Mine]) : i64
+  (match m
+    [(Foo) 1]
+    [_ 2]))
+
+(define (opaque [n : i64]) : i64
+  (match n
+    [0 1]
+    [_ 2]))
+
+(define (main) : i64
+  (+
+    (wild-after-all (& (Name)))
+    (or-enumeration (Tilde))
+    (split-payload (P (Mated) (Mated)))
+    (nested-required (Empty))
+    (partial (Tilde))
+    (imported (covered_match_arm_ext.make-ext))
+    (local (Foo))
+    (opaque 3)
+    (imported-all (covered_match_arm_ext.make-ext))))
+
+(define (imported-all [e : covered_match_arm_ext.Ext]) : i64
+  (match e
+    [(Foo) 1]
+    [(covered_match_arm_ext.Ext.Baz) 2]
+    [_ 3]))
+end-file
+file covered_match_arm_ext.tl
+(defenum Ext (Foo) (Baz))
+
+(define (make-ext) : Ext (Baz))
+end-file
+step lint-covered-match-arm-off-by-default
+run lint "{{dir}}/covered_match_arm.tl" --format flat
+exit 0
+stdout not-contains covered match arm
+step lint-covered-match-arm
+run lint "{{dir}}/covered_match_arm.tl" --covered-match-arm --format flat
+exit 0
+stdout contains covered_match_arm.tl:16:6: covered match arm: arms 1 to 3 (lines 13 to 15) together already match every value this arm matches
+stdout contains covered_match_arm.tl:22:6: covered match arm: arms 1 to 2 (lines 20 to 21) together already match every value this arm matches
+stdout contains covered_match_arm.tl:28:6: covered match arm: arms 1 to 2 (lines 26 to 27) together already match every value this arm matches
+stdout contains covered_match_arm.tl:54:6: covered match arm: arm 1 (line 53) already matches every value this arm matches
+stdout contains covered_match_arm.tl:77:6: covered match arm: arms 1 to 2 (lines 75 to 76) together already match every value this arm matches
+stdout count = 5 covered match arm
+stdout contains lint: 5 finding(s)
+step lint-covered-match-arm-check
+run lint "{{dir}}/covered_match_arm.tl" --covered-match-arm --format flat --check
+exit nonzero
+stdout contains covered_match_arm.tl:16:6: covered match arm

@@ -5314,6 +5314,7 @@
 (define (lower-name-cache-resolve-symbol-id
   [cache : (& cache LowerNameCache)]
   [source-id : i64]
+  [logical-id : i64]
   [fallback : i64]) : i64
   ;; Specialization adds private functions after this cache's declaration
   ;; index was built. A rewritten alias call already carries the exact
@@ -5339,11 +5340,9 @@
               (lower-module-name-key-id-by-id module target)
               target
               (csym.compiler-symbol-module-key-by-id module target)))))))
-  (let
-    [logical-id : i64 (lower-name-cache-resolve-logical-id cache source-id -1)]
-    (if (< logical-id 0)
-      fallback
-      (lower-name-cache-lookup-symbol-id cache logical-id fallback))))
+  (if (< logical-id 0)
+    fallback
+    (lower-name-cache-lookup-symbol-id cache logical-id fallback)))
 
 (define (lower-name-cache-contains-local-id?
   [cache : (& cache LowerNameCache)]
@@ -5355,12 +5354,21 @@
 (define (lower-name-cache-resolve-id-display-ref
   [cache : (& LowerNameCache)]
   [source-id : i64]) : tc_core.TcMaybeString
+  (lower-name-cache-logical-id-display
+    cache
+    source-id
+    (lower-name-cache-resolve-logical-id cache source-id -1)))
+
+;; The display of SOURCE-ID, whose resolved logical ID is LOGICAL-ID.
+(define (lower-name-cache-logical-id-display
+  [cache : (& LowerNameCache)]
+  [source-id : i64]
+  [logical-id : i64]) : tc_core.TcMaybeString
   (let
     [source-key-id : i64
       (tc_core.tc-env-name-key-id
         (lower-name-cache-structural-session cache)
         source-id)]
-    [logical-id : i64 (lower-name-cache-resolve-logical-id cache source-id -1)]
     (if (< logical-id 0)
       (No)
       (if (= logical-id source-key-id)
@@ -6450,32 +6458,71 @@
 
 (define (lower-resolve-name-id [state : LowerState] [source-id : i64]) : String
   (let
-    [names : LowerNameCache (lower-state-names state)]
-    (if (and (>= source-id 0) (< source-id (ci.intern-capacity)))
-      (match (lower-name-cache-resolve-id-display-ref (& names) source-id)
-        [(Some logical-name) logical-name]
-        [(No) (lower-name-cache-intern-str (& names) source-id)])
-      (match (lower-name-cache-lookup-id-ref (& names) source-id)
-        [(Some logical-name) logical-name]
-        [(No)
-          (tc_core.tc-nominal-name-id-display-for-session
-            (lower-name-cache-structural-session (& names))
-            source-id)]))))
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [names (& (__tl-project-field (__tl-box-place data) names))]
+    (lower-name-cache-display-name
+      names
+      source-id
+      (if (and (>= source-id 0) (< source-id (ci.intern-capacity)))
+        (lower-name-cache-resolve-logical-id names source-id -1)
+        -1))))
+
+;; The display of SOURCE-ID, whose resolved logical ID is LOGICAL-ID.
+(define (lower-name-cache-display-name
+  [names : (& LowerNameCache)]
+  [source-id : i64]
+  [logical-id : i64]) : String
+  (if (and (>= source-id 0) (< source-id (ci.intern-capacity)))
+    (match (lower-name-cache-logical-id-display names source-id logical-id)
+      [(Some logical-name) logical-name]
+      [(No) (lower-name-cache-intern-str names source-id)])
+    (match (lower-name-cache-lookup-id-ref names source-id)
+      [(Some logical-name) logical-name]
+      [(No)
+        (tc_core.tc-nominal-name-id-display-for-session
+          (lower-name-cache-structural-session names)
+          source-id)])))
+
+;; Resolve a non-local SOURCE-ID once; its display name is rendered only for
+;; a derived symbol. With WITH-DISPLAY?, DISPLAY-NAME is the spelling of an
+;; unresolved in-capacity name.
+(define (lower-resolve-name-symbol-id-with
+  [state : LowerState]
+  [source-id : i64]
+  [display-name : (& str)]
+  [with-display? : bool]) : i64
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [names (& (__tl-project-field (__tl-box-place data) names))]
+    [resolved-id : i64 (lower-name-cache-resolve-logical-id names source-id -1)]
+    [logical-id : i64
+      (if (< resolved-id 0)
+        source-id
+        resolved-id)]
+    [symbol-id : i64
+      (lower-name-cache-resolve-symbol-id names source-id resolved-id -1)]
+    (cond
+      [(>= symbol-id 0) symbol-id]
+      [(lower-logical-symbol-id-direct? logical-id source-id) logical-id]
+      [with-display?
+        (lower-derived-symbol-id
+          (match (lower-name-cache-logical-id-display
+            names
+            source-id
+            resolved-id)
+            [(Some resolved-name) resolved-name]
+            [(No)
+              (if (>= source-id (ci.intern-capacity))
+                (tc_core.tc-env-key-display
+                  (lower-name-cache-structural-session names)
+                  source-id)
+                (string.copy display-name))]))]
+      [else
+        (lower-derived-symbol-id
+          (lower-name-cache-display-name names source-id resolved-id))])))
 
 (define (lower-resolve-name-symbol-id [state : LowerState] [source-id : i64]) : i64
-  (let
-    [names : LowerNameCache (lower-state-names state)]
-    [logical-id : i64
-      (lower-name-cache-resolve-logical-id (& names) source-id source-id)]
-    [resolved-name : String (lower-resolve-name-id state source-id)]
-    [symbol-id : i64
-      (lower-name-cache-resolve-symbol-id (& names) source-id -1)]
-    (if (>= symbol-id 0)
-      symbol-id
-      (lower-logical-symbol-id-select
-        resolved-name
-        logical-id
-        (lower-logical-symbol-id-direct? logical-id source-id)))))
+  (lower-resolve-name-symbol-id-with state source-id "" false))
 
 (define (lower-name-cache-ir-symbol
   [names : (& names LowerNameCache)]
@@ -6551,79 +6598,31 @@
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [source-id : i64]) : i64
-  (let
-    [local? : bool (sym_i64_env.sym-i64-contains-id env source-id)]
-    [state-names : LowerNameCache (lower-state-names state)]
-    [logical-id : i64
-      (if local?
-        source-id
-        (lower-name-cache-resolve-logical-id
-          (& state-names)
-          source-id
-          source-id))]
-    [source-name : String
-      (if (and (>= source-id 0) (< source-id (ci.intern-capacity)))
-        (lower-name-cache-intern-str (& state-names) source-id)
-        (tc_core.tc-nominal-name-id-display-for-session
-          (lower-name-cache-structural-session (& state-names))
-          source-id))]
-    [resolved-name : String
-      (if local?
-        source-name
-        (if (and (>= source-id 0) (< source-id (ci.intern-capacity)))
-          (lower-resolve-name-id state source-id)
-          (match (lower-name-cache-lookup-id-ref (& state-names) source-id)
-            [(Some logical-name) logical-name]
-            [(No) source-name])))]
-    [symbol-id : i64
-      (if local?
-        -1
-        (lower-name-cache-resolve-symbol-id (& state-names) source-id -1))]
-    (if (>= symbol-id 0)
-      symbol-id
-      (lower-logical-symbol-id-select
-        resolved-name
-        logical-id
-        (lower-logical-symbol-id-direct? logical-id source-id)))))
+  (cond
+    [(not (sym_i64_env.sym-i64-contains-id env source-id))
+      (lower-resolve-name-symbol-id state source-id)]
+    [(lower-logical-symbol-id-direct? source-id source-id) source-id]
+    [else
+      (let
+        [data : (Box LowerStateData) (lower-state-box state)]
+        [names (& (__tl-project-field (__tl-box-place data) names))]
+        (lower-derived-symbol-id
+          (if (and (>= source-id 0) (< source-id (ci.intern-capacity)))
+            (lower-name-cache-intern-str names source-id)
+            (tc_core.tc-nominal-name-id-display-for-session
+              (lower-name-cache-structural-session names)
+              source-id))))]))
 
 (define (lower-resolve-call-name-id-with-display
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [source-id : i64]
   [display-name : String]) : i64
-  (let
-    [local? : bool (sym_i64_env.sym-i64-contains-id env source-id)]
-    [state-names : LowerNameCache (lower-state-names state)]
-    [logical-id : i64
-      (if local?
-        source-id
-        (lower-name-cache-resolve-logical-id
-          (& state-names)
-          source-id
-          source-id))]
-    [logical-display : String
-      (if local?
-        display-name
-        (match (lower-name-cache-resolve-id-display-ref
-          (& state-names)
-          source-id)
-          [(Some resolved-name) resolved-name]
-          [(No)
-            (if (>= source-id (ci.intern-capacity))
-              (tc_core.tc-env-key-display
-                (lower-name-cache-structural-session (& state-names))
-                source-id)
-              display-name)]))]
-    [symbol-id : i64
-      (if local?
-        -1
-        (lower-name-cache-resolve-symbol-id (& state-names) source-id -1))]
-    (if (>= symbol-id 0)
-      symbol-id
-      (lower-logical-symbol-id-select
-        logical-display
-        logical-id
-        (lower-logical-symbol-id-direct? logical-id source-id)))))
+  (cond
+    [(not (sym_i64_env.sym-i64-contains-id env source-id))
+      (lower-resolve-name-symbol-id-with state source-id (& display-name) true)]
+    [(lower-logical-symbol-id-direct? source-id source-id) source-id]
+    [else (lower-derived-symbol-id display-name)]))
 
 (define (lower-path-separator? [c : char]) : bool
   (or (= c '/') (= c '\\')))
@@ -9044,6 +9043,15 @@
       [(MacroExpansion inner _ _) (lower-context-expr-get ctx inner)]
       [_ expr])))
 
+;; `lower-context-expr-get` through a segment-bases token hoisted by a
+;; read-only walk over one pool.
+(define (lower-expr-row [bases : i64] [id : i64]) : ast.AstExpr
+  (let
+    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases id)]
+    (match (& expr)
+      [(MacroExpansion inner _ _) (lower-expr-row bases inner)]
+      [_ expr])))
+
 ;; The node `lower-context-expr-get` reads for ID: ID itself, or the generated
 ;; node under its expansion wrappers.
 (define (lower-context-expr-transparent-id [ctx : tc_core.TcContext] [id : i64]) : i64
@@ -10560,18 +10568,31 @@
       (if (>= hygiene-logical-id 0)
         hygiene-logical-id
         (lower-name-cache-resolve-logical-id (& names) mapped-source-id -1))]
-    (lower-reach-add-runtime-prelude-string-helper-resolved-id
-      all-functions
-      names
+    [reached : LowerReachState
+      (lower-reach-add-logical all-functions state logical-id)]
+    ;; Most names are no runtime prelude helper; classify the name once.
+    (if (<
+      (lower-runtime-prelude-string-helper-id
+        (lower-name-cache-structural-session (& names))
+        source-id)
+      0)
       (lower-reach-add-stdlib-string-public-helper-id
         all-functions
         names
-        (lower-reach-add-runtime-prelude-string-helper-id
-          all-functions
-          (lower-reach-add-logical all-functions state logical-id)
-          source-id)
+        reached
         source-id)
-      source-id)))
+      (lower-reach-add-runtime-prelude-string-helper-resolved-id
+        all-functions
+        names
+        (lower-reach-add-stdlib-string-public-helper-id
+          all-functions
+          names
+          (lower-reach-add-runtime-prelude-string-helper-id
+            all-functions
+            reached
+            source-id)
+          source-id)
+        source-id))))
 
 (define (lower-reach-add-stdlib-string-public-helper-id
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
@@ -12974,8 +12995,11 @@
 
 (define (lower-state-owner [state : LowerState]) : CompilerLowerState
   (let
-    [names (lower-state-names state)]
-    (compiler-lower-state-from-name-cache names)))
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (compiler-lower-state-from-address
+      (__tl-project-field
+        (__tl-project-field (__tl-box-place data) names)
+        owner-address))))
 
 (define (lower-state-current-source-path-id [state : LowerState]) : i64
   (compiler-lower-state-current-source-path-id (lower-state-owner state)))
@@ -18199,6 +18223,8 @@
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]
   [stack : (& LowerIdSet)]) : bool
+  ;; A primitive leaf resolves to itself and holds no reference.
+  (when (> (lower-leaf-type-tag (& ty)) 0) (return true))
   (let
     [resolved : ast.AstType
       (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))]
@@ -25172,7 +25198,9 @@
   (names lower_i64_i64_map.Map)
   (loop-set-values lower_i64_i64_map.Map)
   ;; Each recursive frame appends its children after the pending siblings.
-  (child-ids ast.AstExprList))
+  (child-ids ast.AstExprList)
+  ;; The walked pool's segment-bases token.
+  (bases i64))
 
 ;; Exposure follows the standalone pre-check: -1 below a boundary, 0
 ;; outside a repeating region and 1 inside one. Syntactic loop membership
@@ -25271,7 +25299,7 @@
         (return
           (lower-body-proof-node!
             ctx
-            (lower-context-expr-get ctx child)
+            (lower-expr-row scan.bases child)
             child-exposure
             child-loop?
             (if read-first-child?
@@ -25292,7 +25320,7 @@
             (unless
               (lower-body-proof-node!
                 ctx
-                (lower-context-expr-get ctx id)
+                (lower-expr-row scan.bases id)
                 child-exposure
                 child-loop?
                 (if (and read-first-child? (= index start))
@@ -25325,7 +25353,8 @@
         lower-written-roots-scan-budget
         (lower_i64_i64_map.with-capacity 16)
         (lower_i64_i64_map.with-capacity 8)
-        (ast.ast-expr-list-empty-shared))]
+        (ast.ast-expr-list-empty-shared)
+        (tc_core.tc-context-expr-segment-bases ctx))]
     [complete : bool
       (lower-body-proof-node!
         ctx
@@ -25356,7 +25385,7 @@
               (/ lower-raw-address-scan-budget 2))))
         (lower-body-raw-address-free? ctx (lower-clone-ast-expr body))))
     (match scan
-      [(LowerBodyProofScan _ _ _ _ _ names values _)
+      [(LowerBodyProofScan _ _ _ _ _ names values _ _)
         (compiler-lower-function-state-written-roots-set!
           function-state
           names
@@ -28225,27 +28254,46 @@
   [function-state : CompilerLowerFunctionState]
   [receiver : (& ast.AstExpr)]
   [field : i64]) : tc_core.ResultTcType
-  (let
-    [receiver-ty : ast.AstType
-      (try
-        (lower-expr-result-type-fast scope type-cache function-state receiver))]
-    (match (lower-resolve-strip-region-borrowed scope.ctx (& receiver-ty))
-      [(Struct struct-name)
-        (let
-          [field-ty : ast.AstType
-            (try (tc_core.tc-struct-field-type-id scope.ctx struct-name field))]
-          (Ok (lower-projected-result-type-fast scope.ctx receiver-ty field-ty)))]
-      [(StructArgs struct-name lifetimes)
-        (let
-          [field-ty : ast.AstType
-            (try
-              (tc_core.tc-struct-field-type-with-args-id
-                scope.ctx
-                struct-name
-                (deref lifetimes)
-                field))]
-          (Ok (lower-projected-result-type-fast scope.ctx receiver-ty field-ty)))]
-      [_ (Err "lower: field projection result type is not fast-pathable")])))
+  (lower-struct-field-result-type-fast
+    scope.ctx
+    (try (lower-expr-result-type-fast scope type-cache function-state receiver))
+    field))
+
+;; A field read through a reference is the referent's field tagged with the
+;; reference's lifetime, which lowering strips. Function-typed fields join
+;; regions instead, so they keep the checked path.
+(define (lower-struct-field-result-type-fast
+  [ctx : tc_core.TcContext]
+  [receiver-ty : ast.AstType]
+  [field : i64]) : tc_core.ResultTcType
+  (match (lower-resolve-strip-region-borrowed ctx (& receiver-ty))
+    [(Struct struct-name)
+      (let
+        [field-ty : ast.AstType
+          (try (tc_core.tc-struct-field-type-id ctx struct-name field))]
+        (Ok (lower-projected-result-type-fast ctx receiver-ty field-ty)))]
+    [(StructArgs struct-name lifetimes)
+      (let
+        [field-ty : ast.AstType
+          (try
+            (tc_core.tc-struct-field-type-with-args-id
+              ctx
+              struct-name
+              (deref lifetimes)
+              field))]
+        (Ok (lower-projected-result-type-fast ctx receiver-ty field-ty)))]
+    [(or (Ref _ referent) (MutRef _ referent))
+      (let
+        [field-ty : ast.AstType
+          (try
+            (lower-struct-field-result-type-fast
+              ctx
+              (tc_core.tc-context-type-get ctx referent)
+              field))]
+        (match (& field-ty)
+          [(Func _ _) (Err "lower: function field read is not fast-pathable")]
+          [_ (Ok field-ty)]))]
+    [_ (Err "lower: field projection result type is not fast-pathable")]))
 
 (define (lower-box-get-result-type-fast
   [scope : LowerExprScope]
@@ -28315,6 +28363,14 @@
         (& (lower-context-expr-get scope.ctx inner-box)))]
     [(Literal lit) (Ok (tc_core.tc-literal-type (ast.clone-ast-literal lit)))]
     [(BinaryData _) (Ok (ast.ast-ty-dyn-array (& (U8))))]
+    [(StringData _) (Ok (ast.ast-ty-ptr (& (U8))))]
+    [(MakeArray elem-id _)
+      (Ok
+        (tc_core.tc-type-without-regions
+          (tc_core.tc-resolve-type
+            scope.ctx
+            (ast.ast-ty-dyn-array
+              (& (tc_core.tc-context-type-get scope.ctx elem-id))))))]
     [(or (SpmdProgramIndex) (SpmdProgramCount)) (Ok (I64))]
     [(Var name)
       (let
@@ -28330,6 +28386,47 @@
     ;; These raw-pointer operations have explicit result types. The checker
     ;; has already verified the operand and the enclosing unsafe context.
     [(PtrNullCheck _) (Ok (Bool))]
+    [(or (PtrRead operand-box) (PtrOffset operand-box _) (ArrayData operand-box)
+         (PtrAddrOf operand-box))
+      (let
+        [operand-ty : ast.AstType
+          (lower-resolve-strip-region-borrowed
+            scope.ctx
+            (&
+              (try
+                (lower-expr-result-type-fast
+                  scope
+                  type-cache
+                  function-state
+                  (& (lower-context-expr-get scope.ctx operand-box))))))]
+        (match expr
+          [(PtrRead _)
+            (match (& operand-ty)
+              [(or (Ptr elem) (MutPtr elem))
+                (Ok
+                  (tc_core.tc-type-without-regions
+                    (tc_core.tc-resolve-type
+                      scope.ctx
+                      (tc_core.tc-context-type-get scope.ctx elem))))]
+              [_ (Err "lower: ptr-read result type is not fast-pathable")])]
+          [(PtrOffset _ _)
+            (match (& operand-ty)
+              [(or (Ptr _) (MutPtr _)) (Ok operand-ty)]
+              [_ (Err "lower: ptr-offset result type is not fast-pathable")])]
+          [(PtrAddrOf _)
+            (Ok
+              (ast.ast-ty-mut-ptr
+                (&
+                  (tc_core.tc-type-without-regions
+                    (tc_core.tc-resolve-type scope.ctx operand-ty)))))]
+          [_
+            (match (& operand-ty)
+              [(or (Array elem _) (DynArray elem))
+                (Ok
+                  (tc_core.tc-type-without-regions
+                    (ast.ast-ty-mut-ptr
+                      (& (tc_core.tc-context-type-get scope.ctx elem)))))]
+              [_ (Err "lower: array-data result type is not fast-pathable")])]))]
     [(PtrToInt _) (Ok (U64))]
     [(PtrWrite _ _) (Ok (Unit))]
     [(or (Ann _ ty-id) (Cast _ ty-id) (PtrNull ty-id) (PtrCast _ ty-id)
@@ -30764,23 +30861,43 @@
   [state : LowerState]
   [expr : ast.AstExpr]
   [expected-ty : (& ast.AstType)]) : ResultLowerExpr
-  (match (lower-query-with-visible-lifetimes
-    scope.type-env
-    (tc_core.tc-expr-with-expected-or-actual
-      scope.ctx
-      scope.type-env
-      (lower-global-shared-view expr)
-      (ast.clone-ast-type expected-ty)))
-    [(Ok actual-ty)
-      (lower-expr-with-type-and-coerce
+  ;; When the syntactic result type already is the expected type, the
+  ;; contextual query would return that same type; skip re-checking.
+  (let
+    [expected : ast.AstType
+      (tc_core.tc-type-without-regions
+        (tc_core.tc-resolve-type scope.ctx (ast.clone-ast-type expected-ty)))]
+    [fast? : bool
+      (match (lower-expr-result-type-fast
         scope
-        state
-        (lower-global-shared-view expr)
-        expr
-        (tc_core.tc-type-without-regions
-          (tc_core.tc-resolve-type scope.ctx actual-ty))
-        (ast.clone-ast-type expected-ty))]
-    [(Err message) (Err (lower-err-at scope.ctx expr message))]))
+        (& (lower-state-type-cache state))
+        (lower-state-function-state state)
+        (& expr))
+        [(Ok fast-ty) (lower-type-eq-borrowed (& fast-ty) (& expected))]
+        [(Err _) false])]
+    [checked : tc_core.ResultTcType
+      (if fast?
+        (Ok expected)
+        (lower-query-with-visible-lifetimes
+          scope.type-env
+          (tc_core.tc-expr-with-expected-or-actual
+            scope.ctx
+            scope.type-env
+            (lower-global-shared-view expr)
+            (ast.clone-ast-type expected-ty))))]
+    (match checked
+      [(Ok actual-ty)
+        (lower-expr-with-type-and-coerce
+          scope
+          state
+          (lower-global-shared-view expr)
+          expr
+          (if fast?
+            actual-ty
+            (tc_core.tc-type-without-regions
+              (tc_core.tc-resolve-type scope.ctx actual-ty)))
+          (ast.clone-ast-type expected-ty))]
+      [(Err message) (Err (lower-err-at scope.ctx expr message))])))
 
 ;; The expected enum type supplies constructor resolution. For an ordinary
 ;; named call, reuse its declared return only when it agrees with the expected
@@ -35003,9 +35120,15 @@
 (define (lower-constructor-callee-id?
   [ctx : tc_core.TcContext]
   [raw-name-id : i64]
-  [lookup-id : i64]) : bool
-  (if (tc_core.tc-root-identity-names-entry-value? ctx raw-name-id)
-    false
+  [lookup-id : i64]
+  [struct-handle : i64]) : bool
+  ;; Test the struct handle first: most callees are not constructors.
+  (and
+    (csym.compiler-symbols-handle-found? struct-handle)
+    (=
+      (csym.compiler-symbol-handle-kind struct-handle)
+      (csym.compiler-symbol-kind-defstruct))
+    (not (tc_core.tc-root-identity-names-entry-value? ctx raw-name-id))
     (or
       (tc_core.tc-constructor-name-id? ctx raw-name-id)
       (and
@@ -36401,15 +36524,11 @@
             variant-handle
             args
             result-ty)
-          (if (and
-            (lower-constructor-callee-id?
-              scope.ctx
-              names.source-id
-              callable-lookup-id)
-            (csym.compiler-symbols-handle-found? struct-handle)
-            (=
-              (csym.compiler-symbol-handle-kind struct-handle)
-              (csym.compiler-symbol-kind-defstruct)))
+          (if (lower-constructor-callee-id?
+            scope.ctx
+            names.source-id
+            callable-lookup-id
+            struct-handle)
             (lower-construct-struct
               scope
               state
@@ -36540,15 +36659,11 @@
             variant-handle
             args
             result-ty))
-        (if (and
-          (lower-constructor-callee-id?
-            scope.ctx
-            raw-name-id
-            callable-lookup-id)
-          (csym.compiler-symbols-handle-found? struct-handle)
-          (=
-            (csym.compiler-symbol-handle-kind struct-handle)
-            (csym.compiler-symbol-kind-defstruct)))
+        (if (lower-constructor-callee-id?
+          scope.ctx
+          raw-name-id
+          callable-lookup-id
+          struct-handle)
           (lower-direct-store-result
             (lower-construct-struct-into
               scope
@@ -42515,7 +42630,12 @@
     (>= body-id 0)
     (compiler-lower-function-state-raw-address-free? function-state)
     (let
-      [proof : LowerAliasProof (LowerAliasProof ctx type-env name)]
+      [proof : LowerAliasProof
+        (LowerAliasProof
+          ctx
+          type-env
+          name
+          (tc_core.tc-context-expr-segment-bases ctx))]
       ;; Reuse one backing array across the binding and body scans.
       [child-ids : ast.AstExprList (ast.ast-expr-list-empty-shared)]
       [budget : i64 lower-snapshot-scan-budget]
@@ -42552,7 +42672,8 @@
 (defstruct LowerAliasProof
   (ctx tc_core.TcContext)
   (type-env tc_core.TcTypeEnv)
-  (name i64))
+  (name i64)
+  (bases i64))
 
 ;; -1 means sharing is unsafe or unproven. Otherwise the result records
 ;; whether memory may have been written by the time the expression completes.
@@ -42567,7 +42688,7 @@
   (when (<= (deref budget) 0) (return -1))
   (set! (deref budget) (- (deref budget) 1))
   (let
-    [expr : ast.AstExpr (lower-context-expr-get proof.ctx expr-id)]
+    [expr : ast.AstExpr (lower-expr-row proof.bases expr-id)]
     [children-in-call? : bool in-call?]
     [writes? : bool false]
     [captures? : bool false]
@@ -66616,12 +66737,11 @@
             lookup-name-id
             ret-ty
             (csym.compiler-symbols-missing-handle))]
-        (if (and
-          (lower-constructor-callee-id? scope.ctx raw-name-id lookup-name-id)
-          (csym.compiler-symbols-handle-found? struct-handle)
-          (=
-            (csym.compiler-symbol-handle-kind struct-handle)
-            (csym.compiler-symbol-kind-defstruct)))
+        (if (lower-constructor-callee-id?
+          scope.ctx
+          raw-name-id
+          lookup-name-id
+          struct-handle)
           (match slot
             [(LowerSlotDest.Given dst)
               (match (lower-construct-struct-into
@@ -69380,11 +69500,7 @@
         (unless
           (and
             (>= name-id 0)
-            (csym.compiler-symbols-handle-found? handle)
-            (=
-              (csym.compiler-symbol-handle-kind handle)
-              (csym.compiler-symbol-kind-defstruct))
-            (lower-constructor-callee-id? ctx name-id name-id))
+            (lower-constructor-callee-id? ctx name-id name-id handle))
           (return false))
         ;; Field annotations resolve in the declaring module, as for
         ;; `lower-construct-struct`.

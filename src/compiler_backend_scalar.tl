@@ -1243,13 +1243,13 @@
   [backend-state : be_state.CompilerBackendState]
   [symbol : String]
   [frame : i64]
-  [push-regs : (__tl_dyn-array String)]
+  [push-regs : (& (__tl_dyn-array String))]
   [push-count : i64]) : String
   (compiler-backend-emit-function-entry-fpo-push-anchored
     backend-state
     symbol
     frame
-    (& push-regs)
+    push-regs
     push-count
     -1))
 
@@ -9441,7 +9441,7 @@
   [type-segment-bases : i64]
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
   [rhs : (& compiler_ir_types.CompilerIrValue)]
-  [ty : compiler_ast_types.AstType]
+  [ty : (& compiler_ast_types.AstType)]
   [scratch-reg : String]
   [dividend-reg : String]
   [mask-reg : String]
@@ -9465,7 +9465,7 @@
           (compiler-backend-constant-safe-divmod-asm
             type-segment-bases
             n
-            ty
+            (owned_view.compiler-owned-reference-shared-view ty)
             (compiler-backend-binop-wants-remainder? op)
             scratch-reg
             dividend-reg
@@ -9801,7 +9801,7 @@
             type-segment-bases
             op
             rhs
-            (owned_view.compiler-owned-reference-shared-view ty)
+            ty
             magic
             dividend
             mask
@@ -14023,7 +14023,7 @@
             type-segment-bases
             op
             rhs
-            (owned_view.compiler-owned-reference-shared-view operand-ty)
+            operand-ty
             (be_state.compiler-backend-global-shared-view scav-rhs)
             (be_state.compiler-backend-global-shared-view scav-dividend)
             (be_state.compiler-backend-global-shared-view scav-mask)

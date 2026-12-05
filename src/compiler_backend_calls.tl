@@ -987,13 +987,13 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [c-abi? : bool]
-  [ty : compiler_ast_types.AstType]) : bool
+  [ty : (& compiler_ast_types.AstType)]) : bool
   (and
     c-abi?
     (be_state.compiler-backend-target-sysv-aggregates? target (Platform))
     (not
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name type-segment-bases ty)
+        (be_facts.compiler-backend-aggregate-type-name type-segment-bases (owned_view.compiler-owned-reference-shared-view ty))
         ""))))
 
 (define (compiler-backend-c-memory-aggregate-marker-size
@@ -1241,7 +1241,7 @@
           type-segment-bases
           target
           c-abi?
-          (be_state.compiler-backend-global-shared-view arg-ty))]
+          arg-ty)]
       [memory-size : i64
         (if memory-aggregate?
           (compiler-backend-c-memory-aggregate-marker-size args (+ arg-index 1))
@@ -1914,7 +1914,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [types : compiler_ast_types.AstTypeList]
   [c-abi? : bool]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
@@ -1924,7 +1924,7 @@
         type-segment-bases
         target
         convention
-        args
+        (owned_view.compiler-owned-reference-shared-view args)
         types
         c-abi?
         0
@@ -1954,7 +1954,7 @@
       type-segment-bases
       target
       convention
-      (owned_view.compiler-owned-reference-shared-view args)
+      args
       (owned_view.compiler-owned-reference-shared-view types)
       c-abi?
       program-index)))
@@ -2134,7 +2134,7 @@
     type-segment-bases
     target
     (Platform)
-    (be_state.compiler-backend-global-shared-view args)
+    args
     (compiler-backend-effective-c-abi-indirect-param-types
       type-segment-bases
       types
@@ -3237,7 +3237,7 @@
           type-segment-bases
           target
           c-abi?
-          (be_state.compiler-backend-global-shared-view arg-ty))]
+          arg-ty)]
       [memory-size : i64
         (if memory-aggregate?
           (compiler-backend-c-memory-aggregate-marker-size args (+ arg-index 1))
@@ -5392,7 +5392,7 @@
   [float-idx : i64]
   [position : i64]
   [stack-idx : i64]
-  [func-diag : compiler_diagnostic.CompilerDiagnostic]
+  [func-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
@@ -5417,7 +5417,7 @@
           float-idx
           position
           stack-idx
-          func-diag
+          (owned_view.compiler-owned-reference-shared-view func-diag)
           program-index
           vars
           backend-state))]
@@ -10110,7 +10110,7 @@
       0
       0
       0
-      (be_state.compiler-backend-global-shared-view instr-diag)
+      instr-diag
       program-index
       vars
       backend-state)
@@ -12632,15 +12632,15 @@
 (define (compiler-backend-effective-c-abi-indirect-param-types
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [func : compiler_ir_types.CompilerIrValue]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [func : (& compiler_ir_types.CompilerIrValue)]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
   (let
     [declared-param-types : compiler_ast_types.AstTypeList
       (compiler-backend-indirect-call-param-types
         type-segment-bases
         types
-        func
+        (owned_view.compiler-owned-reference-shared-view func)
         program-index)]
     (if (be_facts.compiler-backend-type-list-has-aggregate?
       type-segment-bases

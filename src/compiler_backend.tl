@@ -2334,24 +2334,29 @@
     [(Err message) (Err message)]))
 
 (define (compiler-backend-emit-instr
-  [ctx : be_state.CompilerBackendEmissionContext]
+  [ctx : (& be_state.CompilerBackendEmissionContext)]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
-  [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
-  (cond
-    [(match (& instr)
-        [(BinOp _ op _ _ _) (compiler_ir_types.compiler-ir-binop-shift? (& op))]
-        [_ false])
-      (compiler-backend-emit-instr-with-shift-bound ctx fallthrough instr)]
-    [(match (& instr)
-        [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
-             (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
-             (SpmdCall _) (TailCall _ _ _) (TailCallIndirect _ _ _))
-          true]
-        [_ false])
-      (compiler-backend-vzeroupper-before-call
-        ctx.backend-state
-        (compiler-backend-emit-instr-with-bound ctx fallthrough instr))]
-    [else (compiler-backend-emit-instr-with-bound ctx fallthrough instr)]))
+  [instr : (& compiler_ir_types.CompilerIrInstr)]) : be_state.ResultCompilerBackend
+  (let
+    [ctx : be_state.CompilerBackendEmissionContext
+      (owned_view.compiler-owned-reference-shared-view ctx)]
+    [instr : compiler_ir_types.CompilerIrInstr
+      (owned_view.compiler-owned-reference-shared-view instr)]
+    (cond
+      [(match (& instr)
+          [(BinOp _ op _ _ _) (compiler_ir_types.compiler-ir-binop-shift? (& op))]
+          [_ false])
+        (compiler-backend-emit-instr-with-shift-bound ctx fallthrough instr)]
+      [(match (& instr)
+          [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+               (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
+               (SpmdCall _) (TailCall _ _ _) (TailCallIndirect _ _ _))
+            true]
+          [_ false])
+        (compiler-backend-vzeroupper-before-call
+          ctx.backend-state
+          (compiler-backend-emit-instr-with-bound ctx fallthrough instr))]
+      [else (compiler-backend-emit-instr-with-bound ctx fallthrough instr)])))
 
 (define (compiler-backend-emit-instr-with-shift-bound
   [ctx : be_state.CompilerBackendEmissionContext]
@@ -3140,7 +3145,7 @@
         (compiler-backend-emit-instr
           ctx
           fallthrough
-          (Branch cond true-label false-label))]
+          (& (compiler_ir_types.CompilerIrInstr.Branch cond true-label false-label)))]
       [(Return value)
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-return
@@ -4073,11 +4078,11 @@
     [head
       (try
         (compiler-backend-emit-instr
-          (be_state.compiler-backend-global-shared-view ctx)
+          ctx
           (if (< index instrs.len)
             (No)
             fallthrough)
-          (be_state.compiler-backend-global-shared-view instr)))]
+          instr))]
     (compiler-backend-emit-instrs-after-emitted ctx instr index head out)))
 
 (define (compiler-backend-emit-fused-result-rest
@@ -5019,8 +5024,7 @@
                           addr1)
                           [(Ok pair-asm)
                             (match (compiler-backend-emit-instr
-                              (owned_view.compiler-owned-reference-shared-view
-                                ctx)
+                              ctx
                               (No)
                               div-instr)
                               [(Ok div-asm)
@@ -8486,8 +8490,8 @@
 (define (compiler-backend-effective-normal-indirect-param-types
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [func : compiler_ir_types.CompilerIrValue]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [func : (& compiler_ir_types.CompilerIrValue)]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [_functions : (& _functions compiler_ir_types.CompilerIrFunctionSeq)]
   [_externs : (& _externs compiler_ir_types.CompilerIrExternSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
@@ -8496,7 +8500,7 @@
       (be_calls.compiler-backend-indirect-call-param-types
         type-segment-bases
         types
-        (be_state.compiler-backend-global-shared-view func)
+        (owned_view.compiler-owned-reference-shared-view func)
         program-index)]
     (match func
       ;; A known function's program-index signature is already the physical
@@ -8507,7 +8511,7 @@
         (if (or
           (not
             (=
-              (compiler_ir_types.compiler-ir-call-args-count (& args))
+              (compiler_ir_types.compiler-ir-call-args-count args)
               (be_facts.compiler-backend-type-list-count declared)))
           (compiler-backend-type-list-has-top-level-structural-source-at?
             type-segment-bases
@@ -8603,8 +8607,8 @@
       (compiler-backend-effective-normal-indirect-param-types
         type-segment-bases
         types
-        (owned_view.compiler-owned-reference-shared-view func)
-        (owned_view.compiler-owned-reference-shared-view args)
+        func
+        args
         functions
         externs
         program-index)]
@@ -8640,7 +8644,7 @@
       0
       1
       0
-      (be_state.compiler-backend-global-shared-view instr-diag)
+      instr-diag
       program-index
       ;; vars must be the real frame var count: group-word1 slots live at
       ;; -(8*(vars+var+1))(%rbp), so 0 here would make a stack-homed group arg
@@ -8798,8 +8802,8 @@
       (compiler-backend-effective-normal-indirect-param-types
         type-segment-bases
         types
-        (be_state.compiler-backend-global-shared-view func)
-        (be_state.compiler-backend-global-shared-view args)
+        func
+        args
         functions
         externs
         program-index)]
@@ -8959,8 +8963,8 @@
       (be_calls.compiler-backend-effective-c-abi-indirect-param-types
         type-segment-bases
         types
-        (be_state.compiler-backend-global-shared-view func)
-        (be_state.compiler-backend-global-shared-view args)
+        func
+        args
         program-index)]
     [call-space : i64
       (be_operand.compiler-backend-call-arg-space
@@ -9155,8 +9159,8 @@
       (be_calls.compiler-backend-effective-c-abi-indirect-param-types
         type-segment-bases
         types
-        (be_state.compiler-backend-global-shared-view func)
-        (be_state.compiler-backend-global-shared-view args)
+        func
+        args
         program-index)]
     [call-space : i64
       (be_calls.compiler-backend-call-stack-arg-layout-space
@@ -9961,7 +9965,7 @@
               -1
               "")
             (match (compiler-backend-emit-instr
-              (owned_view.compiler-owned-reference-shared-view ctx)
+              ctx
               (No)
               div-instr)
               [(Ok div-asm)
@@ -10063,7 +10067,7 @@
               ctx.function-state
               (- saved-count 1))
             (match (compiler-backend-emit-instr
-              (be_state.compiler-backend-global-shared-view ctx)
+              ctx
               (No)
               div-instr)
               [(Ok div-asm) (Ok (str_cat.str-cat producer-asm div-asm))]
@@ -10152,7 +10156,7 @@
                   function-state
                   (- saved-count 1))
                 (match (compiler-backend-emit-instr
-                  (owned_view.compiler-owned-reference-shared-view ctx)
+                  ctx
                   (No)
                   div-instr)
                   [(Ok div-asm)
@@ -13228,9 +13232,9 @@
             [head
               (try
                 (compiler-backend-emit-instr
-                  (be_state.compiler-backend-global-shared-view ctx)
+                  ctx
                   (No)
-                  (be_state.compiler-backend-global-shared-view instr)))]
+                  instr))]
             (if (compiler-backend-asm-tail-setcc-materializes? head setcc)
               (begin
                 (let
@@ -14314,7 +14318,7 @@
     (pmove.compiler-parallel-move-decision edges edges)))
 
 (define (compiler-backend-spmd-mask-entry-move-find
-  [moves : CompilerBackendSpmdMaskEntryMoveSeq]
+  [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]
   [wanted : i64]) : CompilerBackendMaybeSpmdMaskEntryMove
   (for [index (iterator.range 0 moves.len)]
     (let
@@ -14384,7 +14388,7 @@
     [(CompilerParallelMoveDone) (Ok "")]
     [(CompilerParallelMoveUnblocked move-id)
       (match (compiler-backend-spmd-mask-entry-move-find
-        (be_state.compiler-backend-global-shared-view moves)
+        moves
         move-id)
         [(SomeSpmdMaskEntryMove move)
           (match move
@@ -14406,7 +14410,7 @@
             move-id)])]
     [(CompilerParallelMoveCycle move-id)
       (match (compiler-backend-spmd-mask-entry-move-find
-        (be_state.compiler-backend-global-shared-view moves)
+        moves
         move-id)
         [(SomeSpmdMaskEntryMove move)
           (match move
@@ -19960,8 +19964,8 @@
 ;; SPMD payload forms -- makes its loop decline rather than guess.
 ;; -1: defines no variable. -2: defines one this pass cannot name.
 (define (compiler-backend-placement-instr-dst
-  [instr : compiler_ir_types.CompilerIrInstr]) : i64
-  (match (& instr)
+  [instr : (& compiler_ir_types.CompilerIrInstr)]) : i64
+  (match instr
     ;; A TailCall's callee and a Store's global are symbol ids; this pass reads
     ;; them as destinations.
     [(or (TailCall name _ _) (Store name _ _)) name]
@@ -19994,9 +19998,7 @@
             (let
               [dst : i64
                 (compiler-backend-placement-instr-dst
-                  (be_state.compiler-backend-global-array-element-shared-view
-                    instrs.slots
-                    k))]
+                  (& (array-ref instrs.slots k)))]
               (when
                 (>= dst 0)
                 (match (backend_label_i64_map.get (& out.slots) dst)
@@ -20105,9 +20107,7 @@
             (let
               [dst : i64
                 (compiler-backend-placement-instr-dst
-                  (be_state.compiler-backend-global-array-element-shared-view
-                    instrs.slots
-                    k))]
+                  (& (array-ref instrs.slots k)))]
               (if (= dst (- 0 2))
                 (set! ok false)
                 (compiler-backend-placement-stamp!

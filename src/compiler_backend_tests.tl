@@ -6061,7 +6061,7 @@ high:
         backend-state
         "_tl_gap1_push_unit"
         64
-        (owned_view.compiler-owned-shared-view push-regs)
+        push-regs
         push-count)]
     [post-prologue : String
       "    movq %r12, -32(%rbp)
@@ -6446,7 +6446,7 @@ high:
         backend-state
         "_tl_rg1_trim_unit"
         64
-        (owned_view.compiler-owned-shared-view trim-regs)
+        trim-regs
         trim-count)]
     [untrimmed-text : String untrimmed.text]
     [trimmed-text : String trimmed.text]
@@ -6536,7 +6536,7 @@ high:
         backend-state
         "_tl_qsc_dead_slots"
         0
-        (owned_view.compiler-owned-shared-view push-regs)
+        push-regs
         push-count)]
     [dead-result : be_peephole.CompilerBackendRspRebaseResult
       (be_peephole.compiler-backend-rsp-rebase-full-result
@@ -6553,7 +6553,7 @@ high:
         backend-state
         "_tl_qsc_live_slots"
         16
-        (owned_view.compiler-owned-shared-view push-regs)
+        push-regs
         push-count)]
     [live-result : be_peephole.CompilerBackendRspRebaseResult
       (be_peephole.compiler-backend-rsp-rebase-full-result

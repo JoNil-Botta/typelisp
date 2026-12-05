@@ -297,7 +297,14 @@
       (= flags udp-flags))
     "scripted UDP receive ABI")
   (+= data-calls 1)
-  (when (!= udp-error 0) (set! error-code udp-error) (return udp-result))
+  (when
+    (!= udp-error 0)
+    (set! error-code udp-error)
+    (when
+      (and (> udp-result n) (> n 0))
+      (unsafe
+        (ptr-write! data 213)))
+    (return udp-result))
   (when (= udp-queued -1) (set! error-code 10035) (return -1))
   (let
     [count
@@ -2041,39 +2048,40 @@
         data-calls
         before-data
         "invalid ranges skip data call"))
-    (let
-      [before-data data-calls]
-      [before-peers peer-calls]
-      [before-waits waits]
-      (set! udp-width 2)
-      (set! udp-result 1)
+    (set! udp-width 2)
+    (for [n (iterator.range 0 2)]
       (let
-        [result
-          (if connected?
-            (net.udp-send!
-              s
-              (buf.as-bytes (& (deref data)))
-              0
-              2
-              (net.default-limits))
-            (net.udp-send-to!
-              s
-              (buf.as-bytes (& (deref data)))
-              0
-              2
-              (script-peer 40000)
-              (net.default-limits)))]
-        (expect-udp-error result (net.PartialDatagram) 0)
-        (test.assert-i64-eq result.count 1 "positive short count preserved"))
-      (test.assert-i64-eq
-        data-calls
-        (+ before-data 1)
-        "partial send is never retried")
-      (test.assert-i64-eq
-        peer-calls
-        (+ before-peers 1)
-        "partial send has one preflight")
-      (test.assert-i64-eq waits before-waits "partial send never waits"))
+        [before-data data-calls]
+        [before-peers peer-calls]
+        [before-waits waits]
+        (set! udp-result (cast n : i32))
+        (let
+          [result
+            (if connected?
+              (net.udp-send!
+                s
+                (buf.as-bytes (& (deref data)))
+                0
+                2
+                (net.default-limits))
+              (net.udp-send-to!
+                s
+                (buf.as-bytes (& (deref data)))
+                0
+                2
+                (script-peer 40000)
+                (net.default-limits)))]
+          (expect-udp-error result (net.PartialDatagram) 0)
+          (test.assert-i64-eq result.count n "short count preserved"))
+        (test.assert-i64-eq
+          data-calls
+          (+ before-data 1)
+          "partial send is never retried")
+        (test.assert-i64-eq
+          peer-calls
+          (+ before-peers 1)
+          "partial send has one preflight")
+        (test.assert-i64-eq waits before-waits "partial send never waits")))
     (set! udp-result 3)
     (expect-udp-error
       (one-udp-attempt s data send-op 2 1)
@@ -2081,11 +2089,32 @@
       0)
     (set! udp-width 1)
     (set! udp-result 2)
-    (set! udp-error 1)
-    (expect-udp-error
-      (one-udp-attempt s data read-op 1 1)
-      (net.AdapterCorrupt)
-      0)
+    (set! udp-error 10040)
+    (set! (array-ref (deref data).slots 0) 17)
+    (let
+      [before-data data-calls]
+      [before-peers peer-calls]
+      [before-waits waits]
+      [result
+        (if connected?
+          (net.udp-receive! s (buf.as-mut-bytes data) 0 1 (net.default-limits))
+          (net.udp-receive-from!
+            s
+            (buf.as-mut-bytes data)
+            0
+            1
+            (net.default-limits)))]
+      (expect-udp-error result (net.CommittedMetadata) 0)
+      (test.assert-true
+        (and (= result.count 0) (not result.truncated?) (not result.eof?))
+        "impossible receive count trusts no bytes")
+      (test.assert-i64-eq
+        (cast (buf.ref (& (deref data)) 0) : i64)
+        17
+        "impossible receive count leaves output untouched")
+      (test.assert-i64-eq data-calls (+ before-data 1) "no receive retry")
+      (test.assert-i64-eq peer-calls (+ before-peers 1) "one receive preflight")
+      (test.assert-i64-eq waits before-waits "no receive wait"))
     (set! udp-error 10054)
     (set! udp-result -1)
     (let

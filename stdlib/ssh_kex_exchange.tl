@@ -137,7 +137,7 @@
 
 ;: Structurally admitted host key and the signature bytes span in the reply.
 (defenum Admission
-  (Admitted HostCandidate wire.SshSpan)
+  (Admitted buf.ByteBuf wire.SshSpan)
   (Refused KexError))
 
 ;: Whether one SHA-256 update was accepted.
@@ -356,9 +356,7 @@
                 (Refused (SignatureMismatch))]
               [else
                 (Admitted
-                  (HostCandidate
-                    host
-                    (buf.from-bytes (wire.span-bytes payload key-span)))
+                  (buf.from-bytes (wire.span-bytes payload key-span))
                   sig.signature)]))])]))
 
 ;: Public reply admission: exact lengths, nonzero K and the host blobs.
@@ -407,28 +405,28 @@
             [_ (Failed (BadSignature))])])]
     [(OtherFormat _) (Failed (HostKeyMismatch))]))
 
-;: Re-read the candidate's own blob copy and verify its signature over H.
+;: Re-read the admitted blob copy and verify its signature over H.
 (define (verify-host
-  [c : (& HostCandidate)]
+  [key-bytes : (& buf.ByteBuf)]
   [payload : (& bytes)]
   [sig-span : (& wire.SshSpan)]
   [h : (& bytes)]
   [lim : (& wire.SshWireLimits)]) : Check
   (match (blob.key-blob
-    (buf.as-bytes (& c.blob))
-    (& (wire.SshSpan 0 (buf.len (& c.blob))))
+    (buf.as-bytes key-bytes)
+    (& (wire.SshSpan 0 (buf.len key-bytes)))
     lim)
     [(InvalidKey _) (Failed (MalformedHostKey))]
     [(Key key)
       (verify-key
         key.key
-        (buf.as-bytes (& c.blob))
+        (buf.as-bytes key-bytes)
         h
         (wire.span-bytes payload sig-span))]))
 
 ;: Verify over a stack copy of H that is wiped exactly once afterwards.
 (define (check-signature
-  [c : (& HostCandidate)]
+  [key-bytes : (& buf.ByteBuf)]
   [payload : (& bytes)]
   [sig-span : (& wire.SshSpan)]
   [h : (& secret.SecretFixed)]
@@ -445,7 +443,12 @@
               data
               (ptr-cast (ptr-addr-of scratch) : (MutPtr u8))
               32))
-          (verify-host c payload sig-span (__tl_bytes-view scratch 0 32) lim)])]
+          (verify-host
+            key-bytes
+            payload
+            sig-span
+            (__tl_bytes-view scratch 0 32)
+            lim)])]
     (unsafe
       (secret.wipe-words! (ptr-cast (ptr-addr-of scratch) : (MutPtr u64)) 4))
     result))
@@ -492,19 +495,14 @@
       (secret.close-bytes k)
       (close-mode mode)
       (VerifyErr e)]
-    [(Admitted host-candidate signature)
+    [(Admitted key-bytes signature)
       (match (exchange-hash t q-c payload key-span point-span (& k))
         [(DerivedErr e)
           (secret.close-bytes k)
           (close-mode mode)
           (VerifyErr e)]
         [(DerivedOk h)
-          (match (check-signature
-            (& host-candidate)
-            payload
-            (& signature)
-            (& h)
-            lim)
+          (match (check-signature (& key-bytes) payload (& signature) (& h) lim)
             [(Failed e)
               (secret.close-bytes k)
               (secret.close-fixed h)
@@ -517,7 +515,8 @@
                   (secret.close-fixed h)
                   (VerifyErr e)]
                 [(SessionOk session)
-                  (VerifyOk (Verified k h session host-candidate))])])])]))
+                  (VerifyOk
+                    (Verified k h session (HostCandidate host key-bytes)))])])])]))
 
 ;: One direction: IV = first 12 bytes of K1(iv-letter), key = first 16 of K1(key-letter).
 (define (direction-material

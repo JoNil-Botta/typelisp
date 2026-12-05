@@ -1,0 +1,6 @@
+path	required	advisory	reason
+stdlib/ssh_known_hosts.tl	stage2-inline-typelisp-tests	@stdlib	Strict known_hosts callback and decision report are exercised by the recorded transport exchange.
+stdlib/ssh_known_hosts_hash.tl	stage2-inline-typelisp-tests	@stdlib	Bounded batch results and the independent HMAC call count are exercised by inline tests.
+stdlib/ssh_known_hosts_parse.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus-opt-levels	@stdlib	Parser input reaches the strict callback, hashed batch tests and the pinned OpenSSH crypto consumer.
+stdlib/tests/ssh_known_hosts_api.tl	stage2-inline-typelisp-tests	@stdlib	Shared known_hosts fixtures feed the hashed batch tests and the transport acceptance and refusal tests.
+stdlib/tests/ssh_known_hosts_hash_inline.tl	stage2-inline-typelisp-tests	@stdlib	Inline execution enables the HMAC invocation counter used by the hash batch work tests.

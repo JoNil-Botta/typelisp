@@ -15,20 +15,24 @@
 (import stdlib.crypto_x25519 as x25519)
 (import stdlib.ssh_codec as codec)
 (import stdlib.ssh_kex_exchange as kex)
+(import stdlib.ssh_known_hosts as hosts)
 (import stdlib.ssh_transport as tr)
 (import stdlib.ssh_auth_policy as policy)
 (import stdlib.ssh_userauth_client as ua)
 (import stdlib.io)
 
-;: The caller's host-key trust decision. `decide` receives its context and
-;: only the post-verification candidate; true trusts the host.
-(defstruct Trust
-  (context i64 (:opaque))
-  (decide (-> i64 (& c kex.HostCandidate) bool) (:opaque)))
+;: The caller's host-key trust decision on a post-verification candidate.
+(defenum Trust
+  (ContextTrust i64 (-> i64 (& c kex.HostCandidate) bool))
+  (KnownHostsTrust hosts.Policy))
+
+;: Bind strict host trust to one prepared policy for the requested endpoint.
+(define (known-hosts-trust [policy : hosts.Policy]) : Trust
+  (KnownHostsTrust policy))
 
 ;: Bind a trust callback to its context.
 (define (trust [context : i64] [decide : (-> i64 (& c kex.HostCandidate) bool)]) : Trust
-  (Trust context decide))
+  (ContextTrust context decide))
 
 ;: Why an exchange step was refused. The caller answers with kex-reject.
 (defenum Refusal
@@ -45,6 +49,11 @@
   (Idle)
   (Waiting kex.Pending (:owned)))
 
+;: The first exchange's known_hosts report, when that policy was used.
+(defenum TrustReport
+  (NoTrustReport)
+  (KnownHostsReport hosts.Report))
+
 ;: Exchange driver for one connection. It owns at most one pending exchange,
 ;: whose ephemeral and transcript copy are wiped when it is dropped.
 (defstruct Exchanger
@@ -52,15 +61,20 @@
   (slot Slot (:owned) (:opaque))
   (trust Trust (:opaque))
   (ephemeral (-> x25519.KeyResult) (:opaque))
-  (refused Refusal (:opaque)))
+  (refused Refusal (:opaque))
+  (trust-report TrustReport (:opaque)))
 
 ;: A driver with no exchange in progress.
 (define (exchanger [t : Trust] [ephemeral : (-> x25519.KeyResult)]) : Exchanger
-  (Exchanger (Idle) t ephemeral (NotRefused)))
+  (Exchanger (Idle) t ephemeral (NotRefused) (NoTrustReport)))
 
 ;: The reason of the latest refused step, or NotRefused.
 (define (refusal [x : (& x Exchanger)]) : (& x Refusal)
   (& x.refused))
+
+;: Borrow the initial known_hosts result after acceptance or rejection.
+(define (trust-report [x : (& x Exchanger)]) : (& x TrustReport)
+  (& x.trust-report))
 
 ;: The answer owed to the transport: an init payload for kex-init!, trusted
 ;: keys for kex-keys, or a refusal for kex-reject.
@@ -77,8 +91,12 @@
   (step Step (:owned)))
 
 ;: Record a refusal on an idle driver.
-(define (refuse [t : Trust] [ephemeral : (-> x25519.KeyResult)] [why : Refusal]) : Answered
-  (Answered (Exchanger (Idle) t ephemeral why) (Refuse)))
+(define (refuse
+  [t : Trust]
+  [ephemeral : (-> x25519.KeyResult)]
+  [why : Refusal]
+  [report : TrustReport]) : Answered
+  (Answered (Exchanger (Idle) t ephemeral why report) (Refuse)))
 
 ;: Answer NeedKexInit: bind a fresh ephemeral to the transport's transcript
 ;: and negotiated host algorithm and return KEX_ECDH_INIT.
@@ -86,21 +104,22 @@
   (match x.slot
     [(Waiting p)
       (kex.close-pending p)
-      (refuse x.trust x.ephemeral (OutOfOrder))]
+      (refuse x.trust x.ephemeral (OutOfOrder) x.trust-report)]
     [(Idle)
       (let
         [mode
           (if (tr.has-session? t)
             (match (kex.carry-session-id (tr.session-id t))
               [(SessionErr e)
-                (return (refuse x.trust x.ephemeral (Exchange e)))]
+                (return
+                  (refuse x.trust x.ephemeral (Exchange e) x.trust-report))]
               [(SessionOk id) (kex.Rekey id)])
             (kex.Initial))]
         [limits : (& r tr.Limits) (tr.configured-limits t)]
         (match (x.ephemeral)
           [(KeyErr _)
             (kex.close-mode mode)
-            (refuse x.trust x.ephemeral (EphemeralFailed))]
+            (refuse x.trust x.ephemeral (EphemeralFailed) x.trust-report)]
           [(KeyOk key)
             (match (kex.start
               (tr.host-key t)
@@ -108,51 +127,69 @@
               key
               mode
               (& limits.wire))
-              [(StartErr e) (refuse x.trust x.ephemeral (Exchange e))]
+              [(StartErr e)
+                (refuse x.trust x.ephemeral (Exchange e) x.trust-report)]
               [(Started payload pending)
                 (Answered
-                  (Exchanger (Waiting pending) x.trust x.ephemeral (NotRefused))
+                  (Exchanger
+                    (Waiting pending)
+                    x.trust
+                    x.ephemeral
+                    (NotRefused)
+                    x.trust-report)
                   (Init payload))])]))]))
 
 ;: Whether the verified host may be trusted: the caller decides on the first
 ;: exchange; a rekey must present the already trusted blob.
-(define (trusted?
-  [x : (& Exchanger)]
+(define (trust-host!
+  [x : (&mut Exchanger)]
   [t : (& tr.Transport)]
   [c : (& c kex.HostCandidate)]) : bool
   (if (tr.has-session? t)
     (ua.same-bytes? (kex.candidate-blob c) (tr.host-blob t))
-    (x.trust.decide x.trust.context c)))
+    (match x.trust
+      [(KnownHostsTrust policy)
+        (let
+          [report (hosts.evaluate (& policy) c)]
+          [accepted
+            (match (& report.decision)
+              [(Trusted) true]
+              [_ false])]
+          (set! x.trust-report (KnownHostsReport report))
+          accepted)]
+      [(ContextTrust context decide) (decide context c)])))
+
+;: Return a refused step while retaining the idle driver's trust policy.
+(define (refuse-idle [idle : Exchanger] [why : Refusal]) : Answered
+  (set! idle.refused why)
+  (Answered idle (Refuse)))
 
 ;: Answer NeedKexReply: decode the transport's exact KEX_ECDH_REPLY, verify
 ;: it, ask trust, and derive the direction keys only for a trusted host.
 (define (reply [x : Exchanger] [t : (& r tr.Transport)]) : Answered
   (match x.slot
-    [(Idle) (refuse x.trust x.ephemeral (OutOfOrder))]
+    [(Idle) (refuse x.trust x.ephemeral (OutOfOrder) x.trust-report)]
     [(Waiting p)
       (let
         [payload : (& r bytes) (tr.kex-reply t)]
         [limits : (& r tr.Limits) (tr.configured-limits t)]
         [lim (& limits.wire)]
-        [idle (Exchanger (Idle) x.trust x.ephemeral (NotRefused))]
+        [idle
+          (Exchanger (Idle) x.trust x.ephemeral (NotRefused) x.trust-report)]
         (match (codec.decode
           payload
           (& (codec.Context false true false false false))
           lim)
           [(Frame message)
             (match (kex.finish p (& message) payload lim)
-              [(VerifyErr e)
-                (close-exchanger idle)
-                (refuse x.trust x.ephemeral (Exchange e))]
+              [(VerifyErr e) (refuse-idle idle (Exchange e))]
               [(VerifyOk v)
                 (unless
-                  (trusted? (& idle) t (kex.candidate (& v)))
+                  (trust-host! (&mut idle) t (kex.candidate (& v)))
                   (kex.close-verified v)
-                  (close-exchanger idle)
                   (return
-                    (refuse
-                      x.trust
-                      x.ephemeral
+                    (refuse-idle
+                      idle
                       (if (tr.has-session? t)
                         (HostChanged)
                         (Untrusted)))))
@@ -160,9 +197,7 @@
                   [blob
                     (buf.from-bytes (kex.candidate-blob (kex.candidate (& v))))]
                   (match (kex.accept v)
-                    [(AcceptErr e)
-                      (close-exchanger idle)
-                      (refuse x.trust x.ephemeral (Exchange e))]
+                    [(AcceptErr e) (refuse-idle idle (Exchange e))]
                     [(AcceptOk est)
                       (Answered
                         idle
@@ -174,8 +209,7 @@
                             (kex.release-session-id est.session))))]))])]
           [_
             (kex.close-pending p)
-            (close-exchanger idle)
-            (refuse x.trust x.ephemeral (Exchange (kex.UnexpectedMessage)))]))]))
+            (refuse-idle idle (Exchange (kex.UnexpectedMessage)))]))]))
 
 ;: Hand one answer to the transport. A refusal poisons it.
 (define (answer [t : tr.Transport] [s : Step]) : tr.Transport

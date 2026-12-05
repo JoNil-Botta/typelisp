@@ -115,8 +115,8 @@
 
 ;: Ordered checked record collection. Only `[0, len)` is live.
 (defstruct KnownHostsRecords
-  (slots (__tl_dyn-array KnownHostsRecord))
-  (len i64))
+  (slots (__tl_dyn-array KnownHostsRecord) (:opaque))
+  (len i64 (:opaque)))
 
 ;: Whole-snapshot parse result. Policy-wide failures publish no records.
 (defenum KnownHostsScanResult
@@ -449,6 +449,18 @@
             ":"
             port-text)]
         (KnownHostsLookupOk token)))))
+
+;: Maximum number of ordered sources in one composed host policy.
+(define max-sources : i64
+  16)
+
+;: Allocate a bounded set of initially empty parser collections for composition.
+(define (source-slots [count : i64]) : (__tl_dyn-array KnownHostsRecords)
+  (__tl_make-array
+    KnownHostsRecords
+    (if (and (>= count 0) (<= count max-sources))
+      count
+      0)))
 
 ;: Number of checked records.
 (define (records-len [records : (& records KnownHostsRecords)]) : i64
@@ -882,6 +894,15 @@
               (copy-byte-range input (+ first-delimiter 1) second-delimiter)
               (copy-byte-range input (+ second-delimiter 1) end))))))))
 
+;: Check that the complete marker token is printable ASCII.
+(define (marker-visible? [input : (& bytes)] [start : i64] [end : i64]) : bool
+  (let
+    [index start]
+    (while (< index end)
+      (unless (visible-ascii? (byte_buf.bytes-ref input index)) (return false))
+      (+= index 1))
+    true))
+
 ;: Parse the optional exact marker and leave the cursor at the selector.
 (define (parse-marker
   [input : (& input bytes)]
@@ -903,7 +924,9 @@
             (KnownHostsMarkerParse
               (KnownHostsMarkerIndeterminate (KnownHostsMarkerTooLong))
               next)]
-          [(= marker-length 1)
+          [(or
+              (= marker-length 1)
+              (not (marker-visible? input cursor marker-end)))
             (KnownHostsMarkerParse
               (KnownHostsMarkerIndeterminate (KnownHostsMalformedMarker))
               next)]
@@ -1046,14 +1069,22 @@
       selector.status
       key)))
 
-;: Parse one immutable known_hosts snapshot after validating all local inputs.
-;: Whole-input limits/newlines/counts are preflighted before record/DP storage
-;: is allocated, so a policy-wide failure never publishes a partial prefix.
+;: Parse one immutable snapshot using an owned source label and identity.
 (define (scan
   [input : (& input bytes)]
   [source-id : String]
   [identity : KnownHostsIdentity]
   [limits : KnownHostsLimits]) : KnownHostsScanResult
+  (scan-borrowed input (& source-id) (& identity) (& limits)))
+
+;: Parse one immutable known_hosts snapshot after validating all local inputs.
+;: Whole-input limits/newlines/counts are preflighted before record/DP storage
+;: is allocated, so a policy-wide failure never publishes a partial prefix.
+(define (scan-borrowed
+  [input : (& input bytes)]
+  [source-id : (& source-id str)]
+  [identity : (& identity KnownHostsIdentity)]
+  [limits : (& limits KnownHostsLimits)]) : KnownHostsScanResult
   (cond
     [(not (limits-valid? (& limits)))
       (KnownHostsScanErr (known-hosts-error (KnownHostsInvalidLimits) 0 0))]

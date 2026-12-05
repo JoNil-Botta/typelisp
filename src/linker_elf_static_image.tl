@@ -1,6 +1,7 @@
 ;; Layout and relocate the selected graph for TypeLisp's non-PIE syscall ABI.
 (import compiler_object_layout as object_layout)
 (import linker_static_graph as graph)
+(import linker_gc_core as gc)
 (import linker_elf_static_input as input)
 (import linker_elf_static_dwarf as dwarf)
 (import linker_elf_static_backtrace as backtrace)
@@ -69,7 +70,9 @@
               [sec : (& g graph.LinkSection)
                 (& (array-ref g.sections.slots sym.section))]
               (unless
-                (and sec.live (= tls (= sec.class input.tbss)))
+                (and
+                  (graph.section-live? g sec)
+                  (= tls (= sec.class input.tbss)))
                 (return (Err "invalid relocation symbol section")))
               (+= value (+ plan.image-base sec.offset)))]
           [(> (plan.boundary-class sym.section) 0)
@@ -303,7 +306,7 @@
       (let
         [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
         (when
-          s.live
+          (graph.section-live? g s)
           (when
             (> (array-length s.bytes) 0)
             (object_layout.compiler-object-layout-copy-bytes!
@@ -346,7 +349,8 @@
     (let
       [section : i64 (array-ref g.symbols.slots entry).section]
       (unless (>= section 0) (return (Err "invalid ELF entry symbol")))
-      (graph.select! g section))
+      (graph.root! g section (gc.Entry))
+      (try (graph.mark! g)))
     (let
       [p : plan.Plan (try (plan-selected! g entry))]
       [metadata : tables.Tables (try (tables.build g (& p)))]

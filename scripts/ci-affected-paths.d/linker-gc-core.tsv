@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/linker_gc_core_tests.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Typed linker GC core ledger over synthetic graphs and the ELF retention root.

@@ -309,7 +309,7 @@
               [file : (&mut files FileEntry)
                 (&mut (array-ref (deref files) canonical))]
               (when
-                (and owner.live (< file.file 0))
+                (and (graph.section-live? g owner) (< file.file 0))
                 (let
                   [path (buf.byte-buf-builder-with-capacity file.size)]
                   (buf.byte-buf-builder-append-array-range
@@ -351,7 +351,7 @@
                       (Err (error-at c (+ col 2) "invalid C13 column range"))))
                   (set! previous delta)
                   (when
-                    owner.live
+                    (graph.section-live? g owner)
                     (when
                       (> out.lines.len first)
                       (set!
@@ -372,7 +372,7 @@
                         end-col))))))
             (+= block length)))
         (when
-          (and owner.live (> out.lines.len first))
+          (and (graph.section-live? g owner) (> out.lines.len first))
           (let
             [span : (& p layout.Span) (& (array-ref p.sections owner.class))]
             [offset (+ owner.offset value)]

@@ -1,6 +1,7 @@
 ;; Slot 6 for one mapped CodeView record. The directory owns its table,
 ;; alignment and file/RVA translations. The consumer owns the payload format.
 (import linker_static_graph as graph)
+(import linker_gc_core as gc)
 (import linker_pe_input as input)
 (import linker_pe_layout as layout)
 (import linker_pe_verify as verify)
@@ -37,7 +38,8 @@
       (string.copy (& contribution-name))
       input.rodata
       4
-      (+ entry-size size))
+      (+ entry-size size)
+      (gc.TargetRuntime))
     (Ok (Claim id))))
 
 ;; Decode the final PE section table independently of Plan. This profile places
@@ -97,7 +99,7 @@
         (&mut sections)))
     (unless
       (and
-        owner.live
+        (graph.section-live? g owner)
         (= owner.class input.rodata)
         (string.eq (& owner.name) (& contribution-name))
         (= owner.size (+ entry-size size))

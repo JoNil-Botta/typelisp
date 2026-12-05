@@ -2,16 +2,110 @@
 set -eu
 # Extract complete retained/inlined AES/GCM bodies and verify structural
 # constant-time, completeness, wipe, and verify-before-decrypt contracts.
-# Invariant to benign backend shifts (spill offsets, registers, .L labels,
-# tail-merge unconditional jmps, abort-stub forms, and __tl_arg_entry ordinals)
-# while failing closed on any symbol, branch, table, wipe, or call-order drift.
+# The general checks tolerate benign backend shifts. The ticket checks pin the
+# instruction paths that reserve and propagate the generation.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 usage() {
     echo 'usage: check-crypto-aes-shape.sh --self-test' >&2
+    echo '       check-crypto-aes-shape.sh --generation <assembly> <target> <opt> <output-dir>' >&2
     echo '       check-crypto-aes-shape.sh <assembly> <fresh-output-dir> <target> <opt> [aes|gcm]' >&2
     exit 2
+}
+
+# Check only the allocator. Every path uses the RMW result, with an explicit
+# spill/reload at O0/O1 and a callee-saved register at O2.
+verify_generation() {
+    awk -v target="$2" -v opt="$3" '
+    BEGIN {
+        symbol = "_tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation"
+        counter = "_tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip)"
+        win = target == "windows-x86_64"
+        address = win ? "%rcx" : "%rdi"
+        increment = win ? "%rdx" : "%rsi"
+        one = "movl $1, " (win ? "%edx" : "%esi")
+    }
+    function reserve(load) {
+        return "leaq " counter ", " address "\n" load "\nmovq " increment ", %rax\nlock xaddq %rax, (" address ")\n"
+    }
+    { sub(/\r$/, "") }
+    $0 == symbol ":" { active = 1; bodies++; next }
+    active && /^[[:space:]]*\.(size|pushsection|globl)[[:space:]]/ { active = 0; next }
+    active {
+        sub(/^[[:space:]]+/, "")
+        sub(/[[:space:]]+$/, "")
+        if ($0 ~ /^[^[:space:]]+:$/) labels[substr($0, 1, length($0) - 1)] = n + 1
+        else if ($0 !~ /^(#|;|$)/) code[++n] = $0
+    }
+    END {
+        if (opt == 2) {
+            step = reserve(one) "movq %rax, %r12\ntestq %r12, %r12\n"
+            want = "pushq %r12\n" step "jne @done\n@retry\n" step "je @retry\n"
+            want = want "@done\nmovq %r12, %rax\npopq %r12\nret"
+        } else {
+            ticket = (opt == 0 ? (win ? 24 : -8) : (win ? 16 : -16)) "(%rsp)"
+            save = "movq %rax, %r8\nmovq %r8, " ticket "\n"
+            if (opt == 0) {
+                scratch = (win ? 16 : -16) "(%rsp)"
+                want = "movq $1, " ticket "\n" reserve("movq " ticket ", " increment)
+                want = want "movq %rax, " scratch "\n" save
+                want = want "@test\nmovq $0, " scratch "\nmovq " scratch ", %r8\ncmpq %r8, " ticket "\n"
+                retry = "movq $1, " scratch "\n" reserve("movq " scratch ", " increment)
+            } else {
+                want = reserve(one) save "@test\ncmpq $0, " ticket "\n"
+                retry = reserve(one)
+            }
+            want = want "jne @done\n" retry save "jmp @test\n@done\nmovq " ticket ", %rax\n"
+            want = (win ? "subq $40, %rsp\n" : "") want (win ? "addq $40, %rsp\n" : "") "ret"
+        }
+        count = split(want, expected, /\n/)
+        for (i = 1; i <= count; i++) {
+            if (expected[i] ~ /^@/) destinations[expected[i]] = j + 1
+            else pattern[++j] = expected[i]
+        }
+        for (i = 1; i <= j; i++) {
+            if (pattern[i] ~ / @/) {
+                split(pattern[i], branch, / /)
+                split(code[i], actual, / /)
+                if (branch[1] == actual[1] && labels[actual[2]] == destinations[branch[2]] &&
+                    code[i] == actual[1] " " actual[2]) continue
+            } else if (code[i] == pattern[i]) continue
+            mismatch = 1
+            break
+        }
+        if (bodies != 1 || n != j || mismatch) {
+            print symbol ": invalid atomic ticket reservation or provenance (" target "/opt" opt "): " code[i] > "/dev/stderr"
+            exit 1
+        }
+    }
+    ' "$1"
+}
+
+# Mutate the emitted allocator itself, leaving the input used by the positive
+# check untouched. Exercise the ticket flow into the zero test and the return.
+test_generation() {
+    verify_generation "$1" "$2" "$3" || return 1
+    mkdir -p "$4"
+    for mutation in test return; do
+        awk -v mutation="$mutation" -v target="$2" '
+            /^_tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation:$/ { active = 1 }
+            active && mutation == "test" && /movq %rax, %r(8|12)$/ {
+                address = target == "windows-x86_64" ? "%rcx" : "%rdi"
+                sub(/%rax/, "(" address ")")
+            }
+            active && mutation == "return" && /movq (-?[0-9]+\(%rsp\)|%r12), %rax$/ {
+                sub(/movq .*%rax$/, "movq $1, %rax")
+            }
+            active && /^[[:space:]]+ret$/ { active = 0 }
+            { print }
+        ' "$1" > "$4/$mutation.s"
+        if verify_generation "$4/$mutation.s" "$2" "$3" 2> "$4/$mutation.err"; then
+            echo "generation $mutation provenance mutation unexpectedly passed" >&2
+            return 1
+        fi
+        grep -Fq 'invalid atomic ticket reservation or provenance' "$4/$mutation.err" || return 1
+    done
 }
 
 verify_shape() {
@@ -32,9 +126,8 @@ verify_shape() {
 
     # Extract all audited function bodies and validate private argument-copy
     # entry stubs. CR normalization makes the same target host-independent.
-    awk -v output="$v_work" -v family="$v_family" -v opt="$v_opt" '
+    awk -v output="$v_work" -v family="$v_family" '
     function selected(name) {
-        if (opt == "2" && name == "_tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation") return 1
         if (family == "gcm") {
             return name ~ /^_tl_stdlib_crypto_(aes_core|aes128_gcm|ghash_core|stack_scrub)_/ \
                 || name ~ /^gcm_audit_(seal|open)(\$typelisp)?$/ \
@@ -242,7 +335,6 @@ verify_shape() {
         B = "_tl_stdlib_byte_buf_stdlib_byte_buf_"
         is_win = (target == "windows-x86_64")
         is_opt1 = (opt == "1")
-        if (!is_opt1) expected[S "next_generation"] = 1
 
         # --- Shared AES core + stack scrub (present in both AES and GCM) ---
         if (is_opt1) {
@@ -449,51 +541,42 @@ verify_shape() {
         }
         return 1
     }
-    # The only data input is the old value returned by the locked increment.
-    # Pin both attempts, the zero-only retry edges, and the returned ticket.
-    function audit_generation(sym,   path, line, code, labels, n, addr, add32, add64, stamp, counter, retry, done, i) {
+    function audit_constructor_generation(sym, callee,   path, line, code, n, arg, size, storage, spill) {
         path = work "/" sym ".body"
         n = 0
         while ((getline line < path) > 0) {
+            if (line ~ ("^[[:space:]]+callq?[[:space:]]+" callee "[[:space:]]*$")) break
+        }
+        while (n < 11 && (getline line < path) > 0) {
             sub(/^[[:space:]]+/, "", line)
-            sub(/[[:space:]]+$/, "", line)
-            if (line ~ /^[^[:space:]]+:$/) {
-                labels[substr(line, 1, length(line) - 1)] = n + 1
-            } else {
-                gsub(/[[:space:]]+/, " ", line)
-                code[++n] = line
-            }
+            gsub(/\( +/, "(", line)
+            code[++n] = line
         }
         close(path)
-        addr = target == "windows-x86_64" ? "%rcx" : "%rdi"
-        add32 = target == "windows-x86_64" ? "%edx" : "%esi"
-        add64 = target == "windows-x86_64" ? "%rdx" : "%rsi"
-        counter = "_tl_stdlib_crypto_secret_stdlib_crypto_secret_secret_generation(%rip)"
-        stamp = substr(code[1], 7)
-        done = substr(code[8], 5)
-        retry = substr(code[15], 4)
-        if (n != 18 || code[1] !~ /^pushq %(rbx|rbp|r1[2-5])$/ ||
-            code[8] != "jne " done || labels[done] != 16 ||
-            code[15] != "je " retry || labels[retry] != 9 ||
-            code[16] != "movq " stamp ", %rax" || code[17] != "popq " stamp || code[18] != "ret") {
-            fail(sym ": invalid ticket return or zero-retry control flow")
+        arg = target == "windows-x86_64" ? "%rdx" : "%rsi"
+        size = target == "windows-x86_64" ? "%rcx" : "%rdi"
+        storage = target == "windows-x86_64" ? "%rcx" : "%rsi"
+        if (code[4] != "call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_new") {
+            fail(sym ": missing storage allocation on the ticket path")
         }
-        for (i = 2; i <= 9; i += 7) {
-            if (code[i] != "leaq " counter ", " addr || code[i + 1] != "movl $1, " add32 ||
-                code[i + 2] != "movq " add64 ", %rax" || code[i + 3] != "lock xaddq %rax, (" addr ")" ||
-                code[i + 4] != "movq %rax, " stamp || code[i + 5] != "testq " stamp ", " stamp) {
-                fail(sym ": invalid atomic ticket reservation")
+        if (family == "aes") {
+            if (code[1] != "movq %rax, %rbx" || code[2] != "movq %r15, " size ||
+                code[3] != "movq %rbx, " arg || code[5] != "movq %rax, 8(%r12)" ||
+                code[6] != "movq %rbx, 16(%r12)" || code[7] != "movq $0, (%r12)" ||
+                code[8] !~ /^jmp \.L[^[:space:]]+\.cont$/) {
+                fail(sym ": generation ticket does not reach storage and the retained handle")
+            }
+        } else {
+            spill = substr(code[1], 12)
+            if (code[1] !~ /^movq %rax, [0-9]+\(%rsp\)$/ ||
+                code[2] != "movl $176, " (target == "windows-x86_64" ? "%ecx" : "%edi") ||
+                code[3] != "movq %rax, " arg || code[5] != "movq %rax, " storage ||
+                code[6] != "leaq 8(%rbp), %rax" || code[7] != "movq " storage ", (%rax)" ||
+                code[8] != "movq " spill ", %r8" || code[9] != "movq %r8, 16(%rbp)" ||
+                code[10] != "movq $0, (%rbp)" || code[11] !~ /^\.L[^[:space:]]+\.cont:$/) {
+                fail(sym ": generation ticket does not reach storage and the retained handle")
             }
         }
-    }
-    function count_direct_calls(sym, callee,   path, line, count) {
-        path = work "/" sym ".body"
-        count = 0
-        while ((getline line < path) > 0) {
-            if (line ~ ("^[[:space:]]+callq?[[:space:]]+" callee "[[:space:]]*$")) count++
-        }
-        close(path)
-        return count
     }
     function audit_function(sym,   path, line, lbl, op, ops, rest, target_lbl, norm_t,
                             op_arr, op_n, oi, operand, is_direct_ctrl,
@@ -717,9 +800,10 @@ verify_shape() {
 
         # Mandatory wipe, loop-bound, and verify-before-decrypt ordering checks.
         if (opt == "2" && (sym == A "construct_schedule" || sym == G "construct_key_operation")) {
-            if (calls_seen[S "next_generation"] != 1 || count_direct_calls(sym, S "next_generation") != 1) {
+            if (calls_seen[S "next_generation"] != 1) {
                 fail(sym ": expected exactly one direct next_generation call")
             }
+            audit_constructor_generation(sym, S "next_generation")
             check_order(sym, call_seq, call_n, S "next_generation," S "storage_new," A "expand_bang")
         }
         if (sym == A "cipher_bang") {
@@ -781,13 +865,14 @@ verify_shape() {
             if (!(sym in expected)) fail("unexpected audited symbol: " sym)
         }
         for (sym in actual) {
-            if (!(sym in expected)) continue
-            if (sym == "_tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation") audit_generation(sym)
-            else audit_function(sym)
+            if (sym in expected) audit_function(sym)
         }
         exit failed
     }
-    ' "$v_work/sorted-symbols"
+    ' "$v_work/sorted-symbols" || return 1
+    if [ "$v_opt" = 2 ]; then
+        verify_generation "$v_assembly" "$v_target" "$v_opt"
+    fi
 }
 
 emit_synth_aes_linux_opt2() {
@@ -831,7 +916,15 @@ _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang:
 _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_construct_schedule:
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_check_fixed
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation
+    movq %rax, %rbx
+    movq %r15, %rdi
+    movq %rbx, %rsi
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_new
+    movq %rax, 8(%r12)
+    movq %rbx, 16(%r12)
+    movq $0, (%r12)
+    jmp .L_aes_ctor.cont
+.L_aes_ctor.cont:
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_bytes_set_length_bang
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_live_question
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_expand_bang
@@ -994,7 +1087,17 @@ _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key:
 _tl_stdlib_crypto_aes128_gcm_stdlib_crypto_aes128_gcm_construct_key_operation:
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_check_fixed
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_next_generation
+    movq %rax, 32(%rsp)
+    movl $176, %edi
+    movq %rax, %rsi
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_storage_new
+    movq %rax, %rsi
+    leaq 8(%rbp), %rax
+    movq %rsi, (%rax)
+    movq 32(%rsp), %r8
+    movq %r8, 16(%rbp)
+    movq $0, (%rbp)
+.L_gcm_ctor.cont:
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_encrypt_checked_bang
     call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_expand_bang
     call _tl_stdlib_crypto_secret_stdlib_crypto_secret_bytes_set_length_bang
@@ -1473,12 +1576,23 @@ EOF
     sed 's/movq %rax, %r12$/movq (%rdi), %r12/' "$work/gcm.s" > "$work/m-gen-reread.s"
     expect_reject generation-reloads-ticket gcm "$work/m-gen-reread.s" "next_generation: invalid atomic ticket reservation"
 
+    awk -v gen="$gen" '$1 == "call" && $2 == gen { print; print "    xorl %eax, %eax"; next } { print }' "$work/aes.s" > "$work/m-gen-clobber.s"
+    expect_reject generation-call-result-clobbered aes "$work/m-gen-clobber.s" "construct_schedule: generation ticket does not reach storage and the retained handle"
+    sed 's/movq %rbx, %rsi$/movq $1, %rsi/' "$work/aes.s" > "$work/m-gen-arg.s"
+    expect_reject generation-argument-clobbered aes "$work/m-gen-arg.s" "construct_schedule: generation ticket does not reach storage and the retained handle"
+    sed 's/movq %r8, 16(%rbp)$/movq $1, 16(%rbp)/' "$work/gcm.s" > "$work/m-gen-handle.s"
+    expect_reject generation-handle-clobbered gcm "$work/m-gen-handle.s" "construct_key_operation: generation ticket does not reach storage and the retained handle"
+
     rm -rf -- "${work:?}"
-    echo 'crypto-shape self-test passed (5 positive/benign controls + 44 fail-closed mutations)'
+    echo 'crypto-shape self-test passed (5 positive/benign controls + 47 fail-closed mutations)'
 }
 
 if [ "$#" -eq 1 ] && [ "$1" = --self-test ]; then
     run_self_test
+    exit 0
+fi
+if [ "$#" -eq 5 ] && [ "$1" = --generation ]; then
+    test_generation "$2" "$3" "$4" "$5"
     exit 0
 fi
 

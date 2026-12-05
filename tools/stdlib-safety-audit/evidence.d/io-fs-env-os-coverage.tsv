@@ -301,18 +301,18 @@ function:stdlib.io/file-flush-status	data-race-ordering	-	-
 function:stdlib.io/file-flush-status	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
 function:stdlib.io/file-nonempty?	lifetime-ownership	-	-
 function:stdlib.io/file-nonempty?	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (test-file-nonempty? (io-smoke-path)) (return 20))	fixture|tests/integration/stdlib_io.tl|  (when (test-file-nonempty? (io-absent-path)) (return 10))
-function:stdlib.io/file-open-status	data-race-ordering	-	-
+function:stdlib.io/file-open-status	data-race-ordering	fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))	-
 function:stdlib.io/file-open-status	lifetime-ownership	-	-
-function:stdlib.io/file-open-status	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|    (unless (stream-ok? (& before)) (return 30))	-
+function:stdlib.io/file-open-status	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|    (unless (stream-ok? (& before)) (return 30))	fixture|tests/integration/io_registry_parallel.tl|          [(ErrIoFile error) (unless (io.error-not-found? error) (return 3))]
 function:stdlib.io/file-read-chunk-bytes	data-race-ordering	-	-
 function:stdlib.io/file-read-chunk-bytes	lifetime-ownership	-	-
-function:stdlib.io/file-read-chunk-bytes	memory-validity	fixture|tests/integration/fs_io_retained_reader.tl|        (unless prefix (return false))	fixture|tests/integration/fs_io_retained_reader.tl|        (unless end (return false))
+function:stdlib.io/file-read-chunk-bytes	memory-validity	-	-
 function:stdlib.io/file-read-chunk-eof?	data-race-ordering	-	-
-function:stdlib.io/file-read-chunk-eof?	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|        (unless prefix (return false))	fixture|tests/integration/fs_io_retained_reader.tl|        (unless end (return false))
+function:stdlib.io/file-read-chunk-eof?	resource-state	-	-
 function:stdlib.io/file-read-chunk-status	data-race-ordering	-	-
 function:stdlib.io/file-read-chunk-status	lifetime-ownership	-	-
-function:stdlib.io/file-read-chunk-status	memory-validity	fixture|tests/integration/fs_io_retained_reader.tl|        (unless prefix (return false))	-
-function:stdlib.io/file-read-chunk-status	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|        (unless prefix (return false))	fixture|tests/integration/fs_io_retained_reader.tl|        (unless end (return false))
+function:stdlib.io/file-read-chunk-status	memory-validity	-	-
+function:stdlib.io/file-read-chunk-status	resource-state	-	-
 function:stdlib.io/file-write-status	data-race-ordering	-	-
 function:stdlib.io/file-write-status	memory-validity	-	-
 function:stdlib.io/file-write-status	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
@@ -360,7 +360,7 @@ function:stdlib.io/try-read-fd-to-byte-buf	lifetime-ownership	-	-
 function:stdlib.io/try-read-fd-to-byte-buf	memory-validity	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
 function:stdlib.io/try-read-fd-to-byte-buf	resource-state	-	-
 function:stdlib.io/valid-handle?	data-race-ordering	-	-
-function:stdlib.io/valid-handle?	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|    (unless (stream-ok? (& before)) (return 30))	-
+function:stdlib.io/valid-handle?	resource-state	-	-
 function:stdlib.io/write-bytes-fd-status	lifetime-ownership	-	-
 function:stdlib.io/write-bytes-fd-status	memory-validity	fixture|tests/integration/fs_io_retained_reader.tl|        (unless prefix (return false))	-
 function:stdlib.io/write-bytes-fd-status	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|      (= (io.write-file-status (& before) (byte_buf.str-as-bytes "abc")) 0)	-
@@ -373,7 +373,7 @@ function:stdlib.io/write-path-status	resource-state	fixture|tests/integration/fs
 function:stdlib.io/write-string-fd-status	lifetime-ownership	-	-
 function:stdlib.io/write-string-fd-status	memory-validity	-	-
 function:stdlib.io/write-string-fd-status	resource-state	-	-
-function:stdlib.io_core/io-file-alloc-handle!	data-race-ordering	-	-
+function:stdlib.io_core/io-file-alloc-handle!	data-race-ordering	fixture|tests/integration/io_registry_parallel.tl|        (unless (write-one path payload (= i 0)) (return 1))	-
 function:stdlib.io_core/io-file-alloc-handle!	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|    (unless (stream-ok? (& before)) (return 30))	-
 function:stdlib.io_core/io-file-bool-ref	data-race-ordering	-	-
 function:stdlib.io_core/io-file-bool-ref	lifetime-ownership	-	-
@@ -393,9 +393,6 @@ function:stdlib.io_core/io-file-eofs-ptr	memory-validity	-	-
 function:stdlib.io_core/io-file-fds-ptr	data-race-ordering	-	-
 function:stdlib.io_core/io-file-fds-ptr	lifetime-ownership	-	-
 function:stdlib.io_core/io-file-fds-ptr	memory-validity	-	-
-function:stdlib.io_core/io-file-find-free-handle-from	data-race-ordering	-	-
-function:stdlib.io_core/io-file-find-free-handle-from	memory-validity	-	-
-function:stdlib.io_core/io-file-find-free-handle-from	resource-state	-	-
 function:stdlib.io_core/io-file-i64-set!	data-race-ordering	-	-
 function:stdlib.io_core/io-file-i64-set!	memory-validity	-	-
 function:stdlib.io_core/io-file-last-bytes-ptr	data-race-ordering	-	-

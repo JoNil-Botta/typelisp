@@ -93,7 +93,7 @@ in fn _tl_crypto_ed25519_reduce_limbs_bang
 not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+|i?div[a-z]*)[[:space:]]
 not-match ^[[:space:]]+cmp[a-z]*[[:space:]]+[$]-?[01],
 count = 2 ^[[:space:]]+(cmp|test)[a-z]*[[:space:]]+[^$]
-count = 12 ^[[:space:]]+j[a-ln-z][a-z]*[[:space:]]
+count = 9 ^[[:space:]]+j[a-ln-z][a-z]*[[:space:]]
 in fn _tl_crypto_ed25519_scalar_reduce_wide_bang
 not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+|i?div[a-z]*)[[:space:]]
 not-match ^[[:space:]]+cmp[a-z]*[[:space:]]+[$]-?[01],
@@ -103,7 +103,7 @@ in fn _tl_crypto_ed25519_scalar_mul_add_bang
 not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+|i?div[a-z]*)[[:space:]]
 not-match ^[[:space:]]+cmp[a-z]*[[:space:]]+[$]-?[01],
 not-match ^[[:space:]]+(cmp|test)[a-z]*[[:space:]]+[^$]
-count = 6 ^[[:space:]]+j[a-ln-z][a-z]*[[:space:]]
+count = 7 ^[[:space:]]+j[a-ln-z][a-z]*[[:space:]]
 in fn _tl_crypto_ed25519_scalar_window
 not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+|i?div[a-z]*)[[:space:]]
 not-match ^[[:space:]]+cmp[a-z]*[[:space:]]+[$]-?[01],

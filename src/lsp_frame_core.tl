@@ -14819,9 +14819,7 @@
     ;; callbacks may publish data during dispatch and use the session arena.
     [message : json.Json
       (with-scratch
-        (match (unsafe
-          ;; unsafe: input advances the memory transport's scalar cursor.
-          (lsp-frame-read-message))
+        (match (lsp-frame-read-message)
           [(Ok payload)
             (match (json.parse (& payload))
               [(OkJson message)

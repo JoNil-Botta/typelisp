@@ -1,4 +1,4 @@
-;# Checked socket setup and readiness with synthetic descriptors and scripted host calls.
+;# Checked socket setup and readiness with scripted calls and native loopback.
 (import stdlib.net)
 (import stdlib.net.ip)
 (cfg windows (import stdlib.net_windows as windows))
@@ -238,6 +238,53 @@
         "exact tagged error")]
     [_ (io.panic "operation unexpectedly succeeded")]))
 
+(defstruct WsaMapping
+  (code i64)
+  (kind net.NetErrorKind))
+
+(define (wsa-mapping-cases) : unit
+  (let
+    [cases
+      (array
+        (WsaMapping 10004 (net.Interrupted))
+        (WsaMapping 10013 (net.PermissionDenied))
+        (WsaMapping 10024 (net.ResourceExhausted))
+        (WsaMapping 10035 (net.WouldBlock))
+        (WsaMapping 10036 (net.WouldBlock))
+        (WsaMapping 10037 (net.WouldBlock))
+        (WsaMapping 10040 (net.MessageTooLarge))
+        (WsaMapping 10047 (net.UnsupportedAddressFamily))
+        (WsaMapping 10048 (net.AddressInUse))
+        (WsaMapping 10049 (net.AddressNotAvailable))
+        (WsaMapping 10050 (net.Unavailable))
+        (WsaMapping 10051 (net.NetworkUnreachable))
+        (WsaMapping 10053 (net.ConnectionReset))
+        (WsaMapping 10054 (net.ConnectionReset))
+        (WsaMapping 10055 (net.ResourceExhausted))
+        (WsaMapping 10056 (net.AlreadyConnected))
+        (WsaMapping 10057 (net.NotConnected))
+        (WsaMapping 10058 (net.BrokenPipe))
+        (WsaMapping 10060 (net.TimedOut))
+        (WsaMapping 10061 (net.ConnectionRefused))
+        (WsaMapping 10065 (net.NetworkUnreachable))
+        (WsaMapping 10067 (net.ResourceExhausted))
+        (WsaMapping 10091 (net.Unavailable))
+        (WsaMapping 10092 (net.Unavailable))
+        (WsaMapping 10093 (net.Unavailable))
+        (WsaMapping 10022 (net.HostFailure))
+        (WsaMapping 4294967294 (net.HostFailure)))]
+    (for [i (iterator.range 0 (length cases))]
+      (let
+        [entry (array-ref cases i)]
+        [code entry.code]
+        [mapped (core.wsa-error (cast code : i32))]
+        (test.assert-true
+          (and
+            (= mapped.kind entry.kind)
+            (= mapped.domain (net.WindowsWsa))
+            (= mapped.code code))
+          "Winsock error mapping for {code}")))))
+
 (define (setup-failure
   [token : i64]
   [failure : Fault]
@@ -328,7 +375,8 @@
   (BadCount)
   (ForeignSocket)
   (BadSum)
-  (Revoke))
+  (Revoke)
+  (Native ws.WinsockTable))
 
 (define wait-script : WaitScript
   (ReadReady))
@@ -373,10 +421,17 @@
         100000))
     "bounded select timeout")
   (match wait-script
+    [(Native table)
+      (unsafe
+        (table.select nfds read-set write-set except-set timeout))]
     [(or (WriteReady) (ConnectReady))
       (test.assert-true (ptr-null? read-set) "read interest omitted")
       (check-set write-set)
-      (when (= wait-script (ConnectReady)) (check-set except-set) (return 2))
+      (match wait-script
+        [(ConnectReady)
+          (check-set except-set)
+          (return 2)]
+        [_ unit])
       (test.assert-true (ptr-null? except-set) "write-only interest")
       1]
     [_
@@ -486,7 +541,121 @@
       (check-error (dispatch 0 req (buf.new)).step (net.error (net.Closed)))
       (test.assert-i64-eq trace 687 "stale wait cannot touch closed descriptor"))))
 
+(cfg
+  windows
+  (define (check-native-inheritance [token : i64]) : unit
+    (unsafe
+      (match (core.lock-token token)
+        [(Locked slot)
+          (match (core.borrow-locked slot)
+            [(Owner owner)
+              (let
+                [flags : u32 0]
+                [ok (core.handle-information owner.socket (ptr-addr-of flags))]
+                (test.assert-true
+                  (and (!= ok 0) (= (bit-and flags 1) 0))
+                  "published SOCKET has HANDLE_FLAG_INHERIT clear"))]
+            [_ (io.panic "borrow the published socket")])
+          (core.unlock slot)]
+        [_ (io.panic "claim the published socket")]))))
+
+(cfg
+  windows
+  (define (native-dispatch [request : net.NetRequest]) : net.NetReply
+    (let
+      [req request]
+      (set! req.limits (net.NetLimits (net.NoDeadline) net.never-canceled 8))
+      (windows.dispatch 0 req (buf.new)))))
+
+(cfg
+  windows
+  (define (close-native [kind : net.SocketKind] [token : i64]) : unit
+    (match (native-dispatch (net.request (net.Close) kind token)).step
+      [(Complete) unit]
+      [_ (io.panic "close the native socket")])))
+
+(cfg
+  windows
+  (define (native-cases
+    [original : ws.WinsockTable]
+    [select-table : ws.WinsockTable]) : unit
+    (let
+      [create (net.request (net.Create) (net.Listener) -1)]
+      (set! create.address (address))
+      (let
+        [listener
+          (match (native-dispatch create).step
+            [(Created token) token]
+            [_ (io.panic "create a native loopback listener")])]
+        [wait (net.request (net.WaitRead) (net.Listener) listener)]
+        [before waits]
+        (check-native-inheritance listener)
+        (set!
+          wait.value
+          (match (net.wait-slice (windows.adapter) wait.limits)
+            [(SliceMs ms) ms]
+            [_ (io.panic "compute the no-deadline wait slice")]))
+        (set! wait-script (Native original))
+        (unsafe
+          (ws.winsock-write-published-table! select-table))
+        (let
+          [start (windows.now-ms 0)]
+          [reply (native-dispatch wait)]
+          [finish (windows.now-ms 0)]
+          (unsafe
+            (ws.winsock-write-published-table! original))
+          (match reply.step
+            [(Blocked) unit]
+            [_ (io.panic "native select must time out on an idle listener")])
+          (test.assert-i64-eq (+ before 1) waits "one native select call")
+          (test.assert-i64-eq 1 reply.calls "one charged host call")
+          (test.assert-true
+            (and
+              (>= start 0)
+              (>= (- finish start) 50)
+              (< finish (+ start 10000)))
+            "native select waits and returns within the global deadline"))
+        (let
+          [local
+            (match (native-dispatch
+              (net.request (net.LocalAddress) (net.Listener) listener)).step
+              [(Endpoint endpoint) endpoint]
+              [_ (io.panic "read the native listener endpoint")])]
+          (with
+            ([client
+                (match (net.tcp-stream-connect
+                  (windows.adapter)
+                  local
+                  (net.NetLimits
+                    (net.Deadline (+ (windows.now-ms 0) 10000))
+                    net.never-canceled
+                    1024))
+                  [(StreamOk stream) stream]
+                  [_ (io.panic "connect to the native listener")])
+                net.cleanup-tcp-stream])
+            (let
+              [deadline (+ (windows.now-ms 0) 10000)]
+              (while (match (native-dispatch wait).step
+                [(Complete) false]
+                [(Blocked)
+                  (let
+                    [now (windows.now-ms 0)]
+                    (test.assert-true
+                      (and (>= now 0) (< now deadline))
+                      "connected peer reaches the native listener"))
+                  true]
+                [_ (io.panic "wait for the native loopback connection")])
+                unit))
+            (match (native-dispatch
+              (net.request (net.Accept) (net.Listener) listener)).step
+              [(Accepted child _)
+                (check-native-inheritance child)
+                (close-native (net.Stream) child)]
+              [_ (io.panic "accept the native loopback connection")])))
+        (close-native (net.Listener) listener)))))
+
 (define (main) : i64
+  (wsa-mapping-cases)
   (cfg
     windows
     (match (unsafe
@@ -542,5 +711,9 @@
           (readiness-cases table)
           (unsafe
             (ws.winsock-write-published-table! original))
+          (let
+            [select-table original]
+            (set! select-table.select table.select)
+            (native-cases original select-table))
           42)])
     42))

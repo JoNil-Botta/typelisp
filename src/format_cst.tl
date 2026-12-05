@@ -35,18 +35,22 @@
   (ParsedList FormatCstList i64))
 
 (defenum ResultFormatCst
+  (:must-use)
   (Ok FormatCst)
   (Err tokens.FormatSourceError))
 
 (defenum ResultFormatParsedCst
+  (:must-use)
   (Ok FormatParsedCst)
   (Err tokens.FormatSourceError))
 
 (defenum ResultFormatParsedCstList
+  (:must-use)
   (Ok FormatParsedCstList)
   (Err tokens.FormatSourceError))
 
 (defenum ResultFormatParseSeqEnd
+  (:must-use)
   (Ok i64)
   (Err tokens.FormatSourceError))
 

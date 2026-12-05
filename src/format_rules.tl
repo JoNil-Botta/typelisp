@@ -18,6 +18,7 @@
   (limit i64))
 
 (defenum ResultFormatString
+  (:must-use)
   (Ok String)
   (Err tokens.FormatSourceError))
 

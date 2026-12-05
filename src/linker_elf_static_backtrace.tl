@@ -2,6 +2,7 @@
 ;; source coordinates. Bind the addresses to physical input sections (including
 ;; a one-past-end label), independently of global symbol resolution.
 (import linker_static_graph as graph)
+(import linker_gc_core as gc)
 (import linker_elf_static_input as input)
 (import linker_elf_static_layout as layout)
 (import stdlib.byte_le as le)
@@ -117,18 +118,16 @@
     (for [i (iterator.range 0 g.sections.len)]
       (when
         (and
-          (array-ref g.sections.slots i).live
+          (graph.live? g i)
           (= (array-ref g.sections.slots i).class input.backtrace-strings))
         (return (Err "direct reference to backtrace string contribution"))))
     (for [i (iterator.range 0 g.associated.len)]
       (let
         [fixups : graph.AssociatedFixups (array-ref g.associated.slots i)]
         (when
-          (and
-            (>= fixups.owner 0)
-            (array-ref g.sections.slots fixups.section).live)
+          (and (>= fixups.owner 0) (graph.live? g fixups.section))
           (unless
-            (array-ref g.sections.slots fixups.owner).live
+            (graph.live? g fixups.owner)
             (return (Err "backtrace map has no live owner")))
           (set! present true)
           (+= total (array-ref g.sections.slots fixups.section).size)
@@ -139,7 +138,7 @@
           (try (prepare-map! g fixups (&mut strings))))))
     (when
       present
-      (graph.add-section!
+      (graph.add-synthetic-section!
         g
         (graph.LinkSection
           "tl_backtrace_string_data"
@@ -149,10 +148,8 @@
           (buf.byte-buf-builder-to-array (& strings))
           -1
           -1
-          -1
-          -1
-          true
-          0)))
+          0)
+        (gc.TargetRuntime)))
     (Ok)))
 
 (define (relocate!
@@ -165,7 +162,7 @@
       [map : (& g graph.LinkSection)
         (& (array-ref g.sections.slots fixups.section))]
       (when
-        (and (>= fixups.owner 0) map.live)
+        (and (>= fixups.owner 0) (graph.section-live? g map))
         (let
           [code : i64
             (+

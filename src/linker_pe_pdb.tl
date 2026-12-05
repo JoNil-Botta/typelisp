@@ -656,7 +656,7 @@
               (& (array-ref g.sections.slots sym.section))]
             (unless
               (and
-                section.live
+                (graph.section-live? g section)
                 (> section.class 0)
                 (!= section.class input.pdata))
               (continue))

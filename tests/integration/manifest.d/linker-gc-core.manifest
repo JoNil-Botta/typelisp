@@ -1,0 +1,3 @@
+# Native integration case: typed linker GC core over synthetic graphs.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+linker_gc_ledger|all|-|src/linker_gc_core_tests.tl|42|-|-|linker_gc_core.tl linker_elf_static_input.tl|stage-stdlib

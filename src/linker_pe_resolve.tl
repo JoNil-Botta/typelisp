@@ -8,6 +8,7 @@
 (import linker_pe_input as input)
 (import linker_pe_imports as imp)
 (import linker_static_graph as graph)
+(import linker_gc_core as gc)
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_le as le)
 (import stdlib.io)
@@ -19,7 +20,6 @@
 (import (hashmap.hashmap String SymbolHint) as hints)
 (import (vector.vector Member core) as members)
 (import (vector.vector Library core) as files)
-(import (vector.vector i64 core) as work)
 (import (vector.vector Object core) as objects)
 
 (defstruct Object
@@ -264,23 +264,12 @@
     (set! (array-ref libs.members.slots id).loaded true)
     (Ok)))
 
-(define (enqueue-children!
-  [g : (&mut graph.Graph)]
-  [q : (&mut work.Vec)]
-  [owner : i64]
-  [stop : i64]) : unit
-  (let
-    [child (array-ref g.sections.slots owner).first-child]
-    (while (!= child stop)
-      (graph.enqueue! g q child)
-      (set! child (array-ref g.sections.slots child).next-child))))
-
 (define (select-symbol!
   [g : (&mut graph.Graph)]
   [s : (&mut imp.State)]
-  [q : (&mut work.Vec)]
   [replaceable : (&mut names.Map)]
-  [id : i64]) : unit
+  [id : i64]
+  [source : i64]) : graph.Status
   (let
     [dest (array-ref g.symbols.slots id).section]
     [row (array-ref g.symbols.slots id).info]
@@ -298,83 +287,90 @@
         (string.copy (& (array-ref g.symbols.slots id).name))
         id))
     (when (> row 0) (set! (array-ref s.rows.slots (- row 1)).needs-thunk true))
-    (when (>= dest 0) (graph.enqueue! g q dest))))
+    (if (>= dest 0)
+      (coff-status
+        (gc.follow! (&mut g.gc) source (graph.node g dest) (gc.Relocation)))
+      (Ok))))
 
+;; Marking fails only when an edge reaches a discarded COMDAT loser or
+;; CodeView metadata, neither of which may enter the image.
+(define (coff-status [status : gc.Status]) : graph.Status
+  (match status
+    [(Ok) (Ok)]
+    [(Err _) (Err "reference to discarded COFF section")]))
+
+;; Marking drives archive extraction: an unresolved relocation loads its
+;; member, whose sections enter as typed roots before the walk continues.
 (define (select!
   [g : (&mut graph.Graph)]
   [libs : (&mut Libraries)]
   [s : (&mut imp.State)]
   [inspect : (&mut Inspection)]) : graph.Status
   (let
-    [q (work.new)]
     [replaceable (names.with-capacity 8)]
-    [at : i64 0]
-    (enqueue-children! g (&mut q) 0 -1)
+    (try (graph.flush-roots! g))
     (let
       [start (graph.global g (& runtime.windows-process-entry))]
       (when
         (or (< start 0) (< (array-ref g.symbols.slots start).section 0))
         (return (Err "missing _tl_start")))
-      (select-symbol! g s (&mut q) (&mut replaceable) start))
-    (while (< at q.len)
-      (let
-        [src (array-ref q.slots at)]
-        [peer (array-ref g.sections.slots src).group-peer]
-        [e (array-ref g.sections.slots src).first-edge]
-        (when
-          (< (array-ref g.sections.slots src).class 0)
-          (return (Err "reference to discarded COFF section")))
-        (enqueue-children! g (&mut q) src -1)
-        (when (>= peer 0) (graph.enqueue! g (&mut q) peer))
-        (while (>= e 0)
-          (let
-            [ref (array-ref g.edges.slots e).symbol]
-            [id (graph.winner g ref)]
-            (when
-              (< id 0)
-              (let
-                [name (string.copy (& (array-ref g.symbols.slots ref).name))]
-                [hint
-                  (hints.lookup-value-or
-                    (hints.get-borrowed (& libs.index) (& name))
-                    (SymbolHint -1 0 0))]
-                [first g.symbols.len]
-                [previous (array-ref g.sections.slots 0).first-child]
-                (if (>= hint.member 0)
-                  (try (extract! g libs s inspect hint))
-                  (if (string.eq (& name) "_tls_index")
-                    (let
-                      [sec g.sections.len]
-                      (imp.section! g ".data" input.data 4 4)
-                      (try (imp.symbol! g name sec 0 true)))
-                    (try (imp.builtin! g s (& name)))))
-                ;; Only the new symbols can have displaced a visited winner.
-                (unless
-                  (names.is-empty? (& replaceable))
-                  (for [i (iterator.range first g.symbols.len)]
-                    (when
-                      (and
-                        (array-ref g.symbols.slots i).global
-                        (names.contains-borrowed?
-                          (& replaceable)
-                          (& (array-ref g.symbols.slots i).name))
-                        (= i (graph.winner g i)))
-                      (select-symbol! g s (&mut q) (&mut replaceable) i))))
-                (enqueue-children! g (&mut q) 0 previous)
-                (set! id (graph.winner g ref))
-                (when
-                  (< id 0)
+      (graph.root! g (array-ref g.symbols.slots start).section (gc.Entry))
+      (select-symbol! g s (&mut replaceable) start -1)
+      (try (graph.flush-roots! g)))
+    (let
+      [node (gc.next! (&mut g.gc))]
+      (while (>= node 0)
+        (try (coff-status (gc.expand! (&mut g.gc) node)))
+        (let
+          [e (array-ref g.sections.slots (gc.subject (& g.gc) node)).first-edge]
+          (while (>= e 0)
+            (let
+              [ref (array-ref g.edges.slots e).symbol]
+              [id (graph.winner g ref)]
+              (when
+                (< id 0)
+                (let
+                  [name (string.copy (& (array-ref g.symbols.slots ref).name))]
+                  [hint
+                    (hints.lookup-value-or
+                      (hints.get-borrowed (& libs.index) (& name))
+                      (SymbolHint -1 0 0))]
+                  [first g.symbols.len]
+                  (if (>= hint.member 0)
+                    (try (extract! g libs s inspect hint))
+                    (if (string.eq (& name) "_tls_index")
+                      (let
+                        [sec g.sections.len]
+                        (imp.section! g ".data" input.data 4 4 (gc.Tls))
+                        (try (imp.symbol! g name sec 0 true)))
+                      (try (imp.builtin! g s (& name)))))
+                  ;; Only the new symbols can have displaced a visited winner.
+                  (unless
+                    (names.is-empty? (& replaceable))
+                    (for [i (iterator.range first g.symbols.len)]
+                      (when
+                        (and
+                          (array-ref g.symbols.slots i).global
+                          (names.contains-borrowed?
+                            (& replaceable)
+                            (& (array-ref g.symbols.slots i).name))
+                          (= i (graph.winner g i)))
+                        (try (select-symbol! g s (&mut replaceable) i node)))))
+                  (try (graph.flush-roots! g))
+                  (set! id (graph.winner g ref))
                   (when
-                    (>= hint.member 0)
-                    (let
-                      [file (array-ref libs.members.slots hint.member).file]
-                      (return
-                        (missing-definition
-                          (& (array-ref libs.files.slots file).path)
-                          hint))))
-                  (return
-                    (Err "archive member does not define requested symbol")))))
-            (select-symbol! g s (&mut q) (&mut replaceable) id)
-            (set! e (array-ref g.edges.slots e).next)))
-        (+= at 1)))
-    (Ok)))
+                    (< id 0)
+                    (when
+                      (>= hint.member 0)
+                      (let
+                        [file (array-ref libs.members.slots hint.member).file]
+                        (return
+                          (missing-definition
+                            (& (array-ref libs.files.slots file).path)
+                            hint))))
+                    (return
+                      (Err "archive member does not define requested symbol")))))
+              (try (select-symbol! g s (&mut replaceable) id node))
+              (set! e (array-ref g.edges.slots e).next))))
+        (set! node (gc.next! (&mut g.gc)))))
+    (graph.gc-status (gc.finish! (&mut g.gc)))))

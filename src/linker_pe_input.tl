@@ -3,6 +3,7 @@
 (import linker_coff_import_reader as coff)
 (import linker_archive_core as ar)
 (import linker_static_graph as graph)
+(import linker_gc_core as gc)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
 (import stdlib.byte_buf_core as buf)
@@ -255,22 +256,23 @@
               raw
               offset
               size))
-          (graph.add-section!
-            g
-            (graph.LinkSection
-              name
-              class
-              (if (= align-code 0)
-                16
-                (shl 1 (- align-code 1)))
-              size
-              payload
-              -1
-              -1
-              -1
-              -1
-              false
-              0)))
+          (let
+            [section
+              (graph.LinkSection
+                name
+                class
+                (if (= align-code 0)
+                  16
+                  (shl 1 (- align-code 1)))
+                size
+                payload
+                -1
+                -1
+                0)]
+            ;; CodeView describes code but never contributes to the image.
+            (if (= class codeview)
+              (graph.add-metadata-section! g section)
+              (graph.add-section! g section))))
         (set! (array-ref sections i).flags flags)))
     ;; Record selection before admitting any symbols so a duplicate associative
     ;; child cannot become the winner just because it precedes its parent.
@@ -352,14 +354,17 @@
                 (= (array-ref sections p).kind 2))
               (return (Err "invalid associative COMDAT chain")))
             (set! (array-ref sections i).discard (array-ref sections p).discard)
-            (graph.associate! g (+ base p) (+ base i))
-            (set! (array-ref g.sections.slots (+ base i)).group-peer (+ base p))))
+            ;; The child follows its owner; the pair is one COMDAT group. The
+            ;; owner is never associative itself, so every chain is one level
+            ;; and acyclic by construction; marking needs no owner validation.
+            (try (graph.link! g (+ base p) (+ base i) (gc.Associative)))
+            (try (graph.link! g (+ base i) (+ base p) (gc.GroupMember)))))
         (when
           (array-ref sections i).discard
-          (set! (array-ref g.sections.slots (+ base i)).class -1))
-        ;; Section zero is the linker's synthetic root. Non-COMDAT sections
-        ;; of an extracted object and prevailing callback slots are roots.
-        ;; Associative slots already follow their owner through first-child.
+          (set! (array-ref g.sections.slots (+ base i)).class -1)
+          (graph.discard! g (+ base i)))
+        ;; Non-COMDAT sections of an extracted object and prevailing callback
+        ;; slots are roots. Associative slots follow their owner.
         (when
           (and
             (or
@@ -368,7 +373,12 @@
                 (!= kind 5)
                 (= (array-ref g.sections.slots (+ base i)).class callbacks)))
             (!= (array-ref g.sections.slots (+ base i)).class codeview))
-          (graph.associate! g 0 (+ base i)))))
+          (graph.root!
+            g
+            (+ base i)
+            (if (= (array-ref g.sections.slots (+ base i)).class callbacks)
+              (gc.TlsCallback)
+              (gc.Forced))))))
     (let
       [mapping (__tl_make-array i64 count)]
       [i : i64 0]
@@ -417,9 +427,6 @@
                   (__tl_make-array u8 0)
                   -1
                   -1
-                  -1
-                  -1
-                  false
                   0))))
           (set! (array-ref mapping i) (+ g.symbols.len 1))
           (try
@@ -555,6 +562,15 @@
                     (set!
                       (array-ref used byte)
                       (bit-or (array-ref used byte) mask))))
+                ;; CodeView depends on the code it describes, never the reverse.
+                (let
+                  [owner
+                    (array-ref g.symbols.slots (- (array-ref mapping idx) 1)).section]
+                  (when
+                    (and
+                      (= (array-ref g.sections.slots section).class codeview)
+                      (>= owner 0))
+                    (try (graph.link! g owner section (gc.DebugDependency)))))
                 (graph.add-edge!
                   g
                   section

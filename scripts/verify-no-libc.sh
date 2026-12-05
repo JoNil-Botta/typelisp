@@ -26,6 +26,7 @@ case "$(uname -s)" in
 esac
 
 . "$ROOT/scripts/lib-native-link.sh"
+. "$ROOT/scripts/lib-network-artifacts.sh"
 gate_compiler
 gate_require_compiler
 
@@ -49,13 +50,14 @@ inspect_linux() {
 
 inspect_static_elf() (
     bin=$1
-    readelf -lW "$bin" >"$bin.phdr" && readelf -dW "$bin" >"$bin.dynamic" &&
+    LC_ALL=C readelf -lW "$bin" >"$bin.phdr" && LC_ALL=C readelf -dW "$bin" >"$bin.dynamic" &&
         nm -P --defined-only "$bin" >"$bin.symbols" &&
         nm -u "$bin" >"$bin.undefined" || exit 1
     if ! grep -Eq '^[[:space:]]*LOAD[[:space:]]' "$bin.phdr" ||
         grep -Eq '^[[:space:]]*(INTERP|DYNAMIC)[[:space:]]' "$bin.phdr" ||
-        grep -q '(NEEDED)' "$bin.dynamic" || [ -s "$bin.undefined" ]; then
-        echo 'FAIL [Linux ELF]: expected static ELF with no undefined symbols' >&2
+        grep -q '(NEEDED)' "$bin.dynamic" || [ -s "$bin.undefined" ] ||
+        [ ! -s "$bin.symbols" ]; then
+        echo "FAIL [$bin]: expected static ELF with a symbol table and no undefined symbols" >&2
         exit 1
     fi
     # The final symbol table admits TypeLisp's code, globals, abort-site
@@ -69,10 +71,7 @@ inspect_static_elf() (
 # tool's output separately so an inspection failure cannot look like no imports.
 inspect_linux_resolver() (
     bin="$WORKDIR/linux-resolver"
-    "$COMPILER" build tests/no-libc/linux_resolver.tl -o "$bin" \
-        --target linux-x86_64 --opt-level 2 --stdlib-root "$ROOT/stdlib" \
-        --no-prebuilt-stdlib || exit 1
-    inspect_static_elf "$bin" || exit 1
+    build_linux_network tests/no-libc/linux_resolver.tl "$bin" || exit 1
     # resolve-plan! walks search candidates and combines the address families.
     # This work remains in the linked image when O2 inlines the public entry.
     for symbol in net_resolver_linux_open_system net_resolver_config_linux_system_source \
@@ -86,7 +85,29 @@ inspect_linux_resolver() (
     status=0
     "$bin" proof.test || status=$?
     [ "$status" -eq 42 ] || { echo "FAIL [Linux resolver]: fixture exited $status" >&2; exit 1; }
-    echo "ok [Linux resolver]: $(wc -c <"$bin") bytes, system and UDP/TCP paths retained"
+    echo "ok [Linux resolver]: $(wc -c <"$bin") bytes, empty native link plan, system and UDP/TCP paths retained"
+)
+
+build_linux_network() (
+    bin=$2
+    "$COMPILER" build "$1" -o "$bin" \
+        --target linux-x86_64 --opt-level 2 --stdlib-root "$ROOT/stdlib" \
+        --no-prebuilt-stdlib --message-format json >"$bin.events" || {
+        cat "$bin.events" >&2
+        exit 1
+    }
+    require_empty_network_link_plan linux-x86_64 <"$bin.events" || exit 1
+    inspect_static_elf "$bin"
+)
+
+inspect_linux_loopback() (
+    transport=$1
+    bin="$WORKDIR/linux-$transport"
+    build_linux_network "tests/integration/net_linux_$transport.tl" "$bin" || exit 1
+    status=0
+    "$bin" || status=$?
+    [ "$status" -eq 42 ] || { echo "FAIL [Linux $transport]: fixture exited $status" >&2; exit 1; }
+    echo "ok [Linux $transport]: static ELF, empty native link plan, loopback passed"
 )
 
 inspect_windows() {
@@ -122,9 +143,11 @@ inspect_resolver_config() {
     scripts/verify-windows-resolver-sdk.sh "$_clang" || return 1
     _resolver="$WORKDIR/resolver.exe"
     "$COMPILER" build tests/integration/windows_resolver_config.tl -o "$_resolver" \
-        --target windows-x86_64 --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib || return 1
-    inspect_windows "$_resolver" "resolver PE" || return 1
+        --target windows-x86_64 --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib \
+        --message-format json >"$_resolver.events" || { cat "$_resolver.events" >&2; return 1; }
+    require_empty_network_link_plan windows-x86_64 <"$_resolver.events" || return 1
     llvm-readobj --coff-imports "$_resolver" > "$WORKDIR/resolver-imports.txt" || return 1
+    require_kernel32_network_imports <"$WORKDIR/resolver-imports.txt" || return 1
     for _symbol in LoadLibraryExW GetModuleFileNameW CompareStringOrdinal GetProcAddress \
         FreeLibrary GetLastError GetSystemDirectoryW CreateFileW GetFileType GetFileSizeEx ReadFile CloseHandle; do
         grep -F "Symbol: $_symbol " "$WORKDIR/resolver-imports.txt" >/dev/null || {
@@ -215,17 +238,25 @@ inspect_winsock_capability() {
     else
         "$COMPILER" build "$_source" -o "$_exe" \
             --target windows-x86_64 --opt-level 2 --stdlib-root "$ROOT/stdlib" \
-            >"$WORKDIR/winsock-build.out" 2>&1 || {
+            --message-format json >"$_exe.events" || {
             echo "FAIL: building the Winsock capability PE failed:" >&2
-            sed 's/^/  /' "$WORKDIR/winsock-build.out" >&2
+            sed 's/^/  /' "$_exe.events" >&2
             return 1
         }
     fi
-    inspect_windows "$_exe" "winsock PE" || return 1
-    llvm-readobj --coff-imports "$_exe" >"$WORKDIR/winsock-imports.txt" || return 1
+    _imports="$_exe.imports"
+    llvm-readobj --coff-imports "$_exe" >"$_imports" || return 1
+    case "$_stem" in
+        windows-tcp-loopback | windows-udp-loopback)
+            require_empty_network_link_plan windows-x86_64 <"$_exe.events" || return 1
+            require_kernel32_network_imports <"$_imports" || return 1
+            echo "ok [$_stem]: Kernel32-only PE and empty native link plan"
+            ;;
+        *) inspect_windows "$_exe" "winsock PE" || return 1 ;;
+    esac
     for _symbol in LoadLibraryExW GetModuleFileNameW GetSystemDirectoryW \
         CompareStringOrdinal GetProcAddress FreeLibrary GetLastError; do
-        if ! grep -F "Symbol: $_symbol" "$WORKDIR/winsock-imports.txt" >/dev/null; then
+        if ! grep -F "Symbol: $_symbol" "$_imports" >/dev/null; then
             echo "FAIL [winsock PE]: missing kernel32 loader import $_symbol" >&2
             return 1
         fi
@@ -362,8 +393,11 @@ measure_winsock_capability() {
     sed 's/^/[winsock measurement] /' "$WORKDIR/winsock-measure.out"
 }
 
+check_network_artifact_rejections "$HOST_OS-x86_64"
 rc=0
 if [ "$HOST_OS" = linux ]; then
+    inspect_linux_loopback tcp || rc=1
+    inspect_linux_loopback udp || rc=1
     inspect_linux "$COMPILER" "compiler" || rc=1
     PROBE="$WORKDIR/probe"
     build_probe linux-x86_64 "$PROBE" || rc=1

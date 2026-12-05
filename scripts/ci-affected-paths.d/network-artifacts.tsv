@@ -1,0 +1,5 @@
+path	required	advisory	reason
+scripts/lib-network-artifacts.sh	no-libc-dependency-guard,windows-resolver-pe	-	Shared network import and link-plan assertions and rejection controls.
+scripts/verify-no-libc.sh	no-libc-dependency-guard	-	Final executable dependency gate and native fixtures.
+tests/integration/net_linux_tcp.tl	no-libc-dependency-guard	@corpus	Public TCP loopback is built, inspected and run by the ELF guard.
+tests/integration/net_linux_udp.tl	no-libc-dependency-guard	@corpus	Public UDP loopback is built, inspected and run by the ELF guard.

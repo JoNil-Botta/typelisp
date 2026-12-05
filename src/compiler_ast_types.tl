@@ -9874,11 +9874,7 @@
 (define (ast-expr-return [inner : i64]) : i64
   (ast-node-push (Return inner)))
 
-(define (ast-expr-ptr-read [ptr : i64]) : i64
-  (ast-node-push (PtrRead ptr)))
 
-(define (ast-expr-ptr-offset [ptr : i64] [offset : i64]) : i64
-  (ast-node-push (PtrOffset ptr offset)))
 
 (define (ast-expr-ptr-to-int [ptr : i64]) : i64
   (ast-node-push (PtrToInt ptr)))

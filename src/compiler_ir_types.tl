@@ -3141,10 +3141,6 @@
     [(or (Global _) (GlobalAddr _) (Function _) (RuntimeGlobal _)) -2]
     [_ -1]))
 
-;; A short operand: a non-negative var id, -1 for a constant, -2 for a symbol
-;; or a negative var id (so malformed vars fall through to full walks).
-(define (compiler-ir-value-short-use [value : (& value CompilerIrValue)]) : i64
-  (compiler-ir-value-short-use-inline value))
 
 (define (compiler-ir-value-push-var-id!
   [ids : (&mut ids CompilerIrIdList)]
@@ -3517,12 +3513,6 @@
     [(I64 _) unit]
     [_ (compiler-ir-use-borrowed-push-non-var! out role value)]))
 
-(define (compiler-ir-use-push!
-  [out : (&mut out CompilerIrUseList)]
-  [vars? : bool]
-  [role : CompilerIrOperandRole]
-  [value : CompilerIrValue]) : unit
-  (compiler-ir-use-borrowed-push! out vars? role (& value)))
 
 ;; `value` as a use under `role`; a constant is a NoUse.
 (define (compiler-ir-value-use
@@ -6293,10 +6283,6 @@
   [mask : i64]) : unit
   (ir_i64_i64_map.insert-ref! (&mut index.stable-word-masks) key mask))
 
-(define (compiler-ir-representation-index-header-mask-known?
-  [index : (& index CompilerIrRepresentationIndex)]
-  [key : i64]) : bool
-  (ir_i64_i64_map.contains? (& index.header-word-masks) key))
 
 (define (compiler-ir-representation-index-header-mask
   [index : (& index CompilerIrRepresentationIndex)]
@@ -6504,12 +6490,6 @@
   [index : i64]) : (& cases CompilerIrSwitchCase)
   (& (array-ref cases.slots index)))
 
-;; A by-value shallow copy of the element, for the callers that still
-;; need an owned value; it reads without a bounds check.
-(define (compiler-ir-switch-case-seq-ref
-  [cases : (& cases CompilerIrSwitchCaseSeq)]
-  [index : i64]) : CompilerIrSwitchCase
-  (compiler-ir-array-shared-view cases.slots index))
 
 (compiler-ir-dense-builder
   CompilerIrSwitchCase
@@ -7186,17 +7166,6 @@
     (compiler-ir-value-builder-append-seq! (&mut builder) values)
     (compiler-ir-value-builder-to-seq builder)))
 
-(define (compiler-ir-value-seq-append-one
-  [values : (& CompilerIrValueSeq)]
-  [value : (& CompilerIrValue)]) : CompilerIrValueSeq
-  (let
-    [builder : CompilerIrValueBuilder
-      (compiler-ir-value-builder-with-capacity (+ values.len 1))]
-    (compiler-ir-value-builder-append-seq! (&mut builder) values)
-    (compiler-ir-value-builder-push!
-      (&mut builder)
-      (owned_view.compiler-owned-reference-shared-view value))
-    (compiler-ir-value-builder-to-seq builder)))
 
 (define (compiler-ir-value-seq-append
   [head : (& CompilerIrValueSeq)]

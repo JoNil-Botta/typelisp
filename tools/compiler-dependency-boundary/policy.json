@@ -50,6 +50,11 @@
     "Standard-library implementation or implicit runtime/macro prelude reached by the core IR closure."
   ],
   [
+    "stdlib/checked_size.tl",
+    "support",
+    "Standard-library implementation or implicit runtime/macro prelude reached by the core IR closure."
+  ],
+  [
     "stdlib/clone.tl",
     "support",
     "Standard-library implementation or implicit runtime/macro prelude reached by the core IR closure."

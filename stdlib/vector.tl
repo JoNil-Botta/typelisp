@@ -92,6 +92,9 @@
 ;; lint-allow: unused-import
 (import stdlib.clone)
 
+;; lint-allow: unused-import
+(import stdlib.checked_size)
+
 ;: Bounds trap for malformed public vector representations.
 (extern (tl_oob_abort) : never)
 
@@ -565,12 +568,16 @@
             (let
               [index : i64 v.len]
               (begin
+                ;; Growth checks the new length and doubled capacity before
+                ;; any field changes; a push within capacity cannot overflow.
                 (if (>= index v.capacity)
-                  (set!
-                    v.capacity
-                    (if (< v.capacity 1)
-                      1
-                      (* v.capacity 2)))
+                  (let
+                    [next-capacity : i64
+                      (if (< v.capacity 1)
+                        1
+                        (stdlib.checked_size.add v.capacity v.capacity))]
+                    (stdlib.checked_size.add index 1)
+                    (set! v.capacity next-capacity))
                   unit)
                 (__tl_array-push! v.state.slots value)
                 (__tl_array-push! v.state.live true)
@@ -644,7 +651,7 @@
               [new-cap : i64
                 (if (< old-cap 1)
                   1
-                  (* old-cap 2))]
+                  (stdlib.checked_size.add old-cap old-cap))]
               [bigger : (__tl_dyn-array ,T) (allocate-slots new-cap)]
               (begin
                 (unsafe
@@ -657,7 +664,7 @@
               ;; Backing capacity is nonnegative, so the unsigned comparison
               ;; also rejects negative indices. Only a full vector may grow:
               ;; its live prefix fits the old backing and doubling leaves a
-              ;; spare slot. The allocator traps if the new capacity overflows.
+              ;; spare slot. Checked growth traps if the new capacity overflows.
               (if (< (cast index : u64) (cast cap : u64))
                 unit
                 (if (= index cap)

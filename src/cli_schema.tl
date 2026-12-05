@@ -107,20 +107,23 @@ Summary:
   (CommandPage
     "cache"
     "Inspect the package cache"
-    "location status"
+    "location status verify"
     "Usage:
     typelisp cache location [options]
     typelisp cache status [options]
+    typelisp cache verify [options]
 
 Commands:
     location  Show the effective package cache root
     status    Observe lock references, cache metadata, sizes and orphan entries
+    verify    Verify the checkout of every locked cache reference
 "
     "    --manifest-path <path>\t        Select a package manifest
     --message-format <human|json>\t Write schema-1 NDJSON with json
 "
     "
-Both commands are read-only. Status observes metadata without verifying source integrity.
+All commands are read-only. Status observes metadata without verifying source integrity.
+Verify exits nonzero if any locked checkout fails verification.
 "))
 
 (define (cli-check-page) : CommandPage

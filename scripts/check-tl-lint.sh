@@ -16,7 +16,7 @@ cd "$ROOT"
 . "$ROOT/scripts/lib-ci-timing.sh"
 
 case "$(uname -s)" in
-    Linux* | MINGW* | MSYS* | CYGWIN*) LINT_POOL_DEFAULT_BUDGET_MIB=3584 ;;
+    Linux* | MINGW* | MSYS* | CYGWIN*) LINT_POOL_DEFAULT_BUDGET_MIB=5376 ;;
     *)
         echo "TypeLisp lint check is unsupported on this host" >&2
         exit 1
@@ -226,7 +226,7 @@ elif ! grep -q '^lint: 0 finding(s)$' "$NAME_CASE_PROBE_STDOUT"; then
 fi
 
 count=$(wc -l < "$FILES" | tr -d ' ')
-LINT_BATCH_SIZE=${TYPELISP_LINT_BATCH_SIZE-32}
+LINT_BATCH_SIZE=${TYPELISP_LINT_BATCH_SIZE-64}
 case "$LINT_BATCH_SIZE" in
     '' | *[!0-9]*)
         echo "TYPELISP_LINT_BATCH_SIZE must be a positive integer" >&2
@@ -299,12 +299,15 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
         test_cfg = ($0 in test_cfg_files)
         test_tli = (!windows_compiler_consumer && tli != "" && (source_rules || compiler_consumer) &&
                     (test_cfg || $0 in inline_tests))
+        # Keep test-interface batches narrow to bound the hydrated graph and
+        # leave enough independent chunks to occupy the pool.
+        chunk_size = (test_tli && size > 32 ? 32 : size)
         # These compiler integration tests load larger test-only dependency
         # graphs in addition to the compiler interfaces.
         large = (tli != "" && ($0 ~ /^src\/tests\/(backend_|compiler_(codegen_|copy_env_|ctfe_|driver_|package_|semantic_|spmd_))/ ||
                                $0 ~ /^src\/test_cli_core/))
         group = windows_compiler_consumer ? 4 : 2 * large + test_tli
-        if (count[group] == 0 || count[group] == size || source_rules != previous_rules[group] ||
+        if (count[group] == 0 || count[group] == chunk_size || source_rules != previous_rules[group] ||
             compiler_consumer != previous_consumer[group] || test_cfg != previous_test_cfg[group]) {
             if (count[group] != 0) close(paths_by_group[group])
             count[group] = 0
@@ -349,10 +352,9 @@ LINT_POOL_OTHER_QUEUE="$WORKDIR/pool-other.queue"
 : > "$LINT_POOL_TEST_QUEUE"
 : > "$LINT_POOL_OTHER_QUEUE"
 
-# Schedule src/ chunks first (LPT) so heavier compiler-source chunks start
-# immediately while lighter stdlib/test/tool chunks pack around them. The
-# default allows three source chunks to fit within the 3840 MiB gate
-# reservation on both Linux and Windows.
+# Produce both compiler interfaces first. Within the dependent work,
+# prioritize larger chunks while independent stdlib and fixture jobs fill
+# spare capacity.
 LINT_POOL_BUDGET_MIB=${TYPELISP_LINT_BUDGET_MIB:-$LINT_POOL_DEFAULT_BUDGET_MIB}
 case "$LINT_POOL_BUDGET_MIB" in
     '' | *[!0-9]* | 0*)
@@ -360,15 +362,19 @@ case "$LINT_POOL_BUDGET_MIB" in
         exit 2
         ;;
 esac
-LINT_SRC_CAP_MIB=1024
+LINT_SRC_CAP_MIB=1280
 if [ "$LINT_SRC_CAP_MIB" -gt "$LINT_POOL_BUDGET_MIB" ]; then
     LINT_SRC_CAP_MIB=$LINT_POOL_BUDGET_MIB
 fi
-LINT_LARGE_CAP_MIB=1536
+LINT_LARGE_CAP_MIB=1792
 if [ "$LINT_LARGE_CAP_MIB" -gt "$LINT_POOL_BUDGET_MIB" ]; then
     LINT_LARGE_CAP_MIB=$LINT_POOL_BUDGET_MIB
 fi
-LINT_OTHER_CAP_MIB=256
+LINT_WINDOWS_CAP_MIB=2048
+if [ "$LINT_WINDOWS_CAP_MIB" -gt "$LINT_POOL_BUDGET_MIB" ]; then
+    LINT_WINDOWS_CAP_MIB=$LINT_POOL_BUDGET_MIB
+fi
+LINT_OTHER_CAP_MIB=512
 if [ "$LINT_OTHER_CAP_MIB" -gt "$LINT_POOL_BUDGET_MIB" ]; then
     LINT_OTHER_CAP_MIB=$LINT_POOL_BUDGET_MIB
 fi
@@ -376,13 +382,14 @@ LINT_TLI_NEED=-
 : > "$LINT_POOL_QUEUE"
 if [ -n "$SRC_CORE_TLI" ]; then
     LINT_TLI_NEED=compiler-interface
-    # The two emits run sequentially and leave room for one independent
-    # stdlib or fixture job in the default pool.
-    LINT_EMIT_CAP_MIB=$LINT_POOL_BUDGET_MIB
-    if [ "$LINT_EMIT_CAP_MIB" -gt 1024 ]; then
-        LINT_EMIT_CAP_MIB=$((LINT_EMIT_CAP_MIB - LINT_OTHER_CAP_MIB))
+    # The two emits run sequentially. Ordinary compiler consumers can start
+    # alongside the test emit when their reservations fit the pool.
+    LINT_EMIT_CAP_MIB=3328
+    if [ "$LINT_EMIT_CAP_MIB" -gt "$LINT_POOL_BUDGET_MIB" ]; then
+        LINT_EMIT_CAP_MIB=$LINT_POOL_BUDGET_MIB
     fi
     printf '%s|%s\n' "$LINT_TLI_NEED" "$LINT_EMIT_CAP_MIB" >> "$LINT_POOL_QUEUE"
+    printf 'compiler-interface-test|%s|%s\n' "$LINT_EMIT_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_QUEUE"
 fi
 
 lint_chunk_index=0
@@ -400,7 +407,7 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
     done < "$lint_chunk"
     if [ -f "$lint_chunk.windows" ]; then
         # Source-only compiler consumers use the compiler reservation without a TLI dependency.
-        printf '%s|%s\n' "$chunk_id" "$LINT_SRC_CAP_MIB" >> "$LINT_POOL_SRC_QUEUE"
+        printf '%s|%s\n' "$chunk_id" "$LINT_WINDOWS_CAP_MIB" >> "$LINT_POOL_SRC_QUEUE"
     elif [ "$chunk_is_src" -eq 1 ] ||
         { [ -f "$lint_chunk.compiler" ] && [ -n "$SRC_CORE_TLI" ]; }; then
         if [ "$chunk_is_src" -eq 1 ]; then
@@ -414,6 +421,7 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
             chunk_queue=$LINT_POOL_LARGE_QUEUE
         fi
         if [ -f "$lint_chunk.test-tli" ]; then
+            chunk_cap=$LINT_LARGE_CAP_MIB
             chunk_queue=$LINT_POOL_TEST_QUEUE
             chunk_need=compiler-interface-test
         fi
@@ -422,13 +430,10 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
         printf '%s|%s\n' "$chunk_id" "$LINT_OTHER_CAP_MIB" >> "$LINT_POOL_OTHER_QUEUE"
     fi
 done
-cat "$LINT_POOL_LARGE_QUEUE" "$LINT_POOL_SRC_QUEUE" >> "$LINT_POOL_QUEUE"
-if [ -n "$SRC_CORE_TLI" ]; then
-    # Test extraction is serialized after ordinary extraction. Ordinary
-    # chunks can start as soon as their own interface is ready.
-    printf 'compiler-interface-test|%s|%s\n' "$LINT_EMIT_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_QUEUE"
-fi
+# Start test consumers early so their larger dependency graphs drain alongside
+# the ordinary compiler chunks.
 LC_ALL=C sort -t '|' -k2,2nr -k1,1 "$LINT_POOL_TEST_QUEUE" >> "$LINT_POOL_QUEUE"
+cat "$LINT_POOL_LARGE_QUEUE" "$LINT_POOL_SRC_QUEUE" >> "$LINT_POOL_QUEUE"
 cat "$LINT_POOL_OTHER_QUEUE" >> "$LINT_POOL_QUEUE"
 
 bounded_pool_run_job() {

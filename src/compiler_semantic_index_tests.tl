@@ -3262,8 +3262,12 @@
         path
         "\"unterminated"
         (svec.new))
-        [(Err diagnostics)
-          (> (cdiag.compiler-diagnostic-list-count (deref diagnostics)) 0)]
+        [(Err failure)
+          (and
+            (not failure.parser-budget-exhausted)
+            (>
+              (cdiag.compiler-diagnostic-list-count (deref failure.diagnostics))
+              0))]
         [(Ok _ unexpected)
           (sem.compiler-semantic-source-index-release! (&mut unexpected))
           false]

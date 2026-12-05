@@ -267,6 +267,7 @@ write_differential_rows nt_create_file "$NT_CREATE_FILE_SOURCE"
 write_differential_rows rooted_create tests/fixtures/fs_rooted_windows_create.tl
 write_differential_rows rooted_publication tests/fixtures/fs_rooted_windows.tl
 write_differential_rows rooted_portable tests/fixtures/fs_rooted.tl
+write_differential_rows rooted_race tests/fixtures/fs_rooted_windows_race.tl
 write_differential_rows resolver_config tests/integration/windows_resolver_config.tl
 write_differential_rows nt_open_file "$NT_OPEN_FILE_SOURCE"
 write_differential_rows float_position "$FLOAT_POSITION_SOURCE"
@@ -313,6 +314,7 @@ write_differential_expected nt_create_file "$NT_CREATE_FILE_SOURCE"
 write_differential_expected rooted_create tests/fixtures/fs_rooted_windows_create.tl
 write_differential_expected rooted_publication tests/fixtures/fs_rooted_windows.tl
 write_differential_expected rooted_portable tests/fixtures/fs_rooted.tl
+write_differential_expected rooted_race tests/fixtures/fs_rooted_windows_race.tl
 write_differential_expected resolver_config tests/integration/windows_resolver_config.tl
 write_differential_expected nt_open_file "$NT_OPEN_FILE_SOURCE"
 write_differential_expected float_position "$FLOAT_POSITION_SOURCE"
@@ -329,7 +331,7 @@ cmp "$DIFFERENTIAL_EXPECTED" "$DIFFERENTIAL_PLAN" ||
     fail "Windows COFF differential plan changed classification"
 
 for differential_case in resolver_config ordinary string_data string_record_extent \
-    allowed_external nt_create_file rooted_create rooted_publication rooted_portable nt_open_file float_position runtime_trap \
+    allowed_external nt_create_file rooted_create rooted_publication rooted_portable rooted_race nt_open_file float_position runtime_trap \
     wide_immediate branch_phi_switch tail_call register_group pointer_copy \
     bounds_check string_match u64_float_casts; do
     [ -s "$WORKDIR/$differential_case.direct.obj" ] ||
@@ -540,6 +542,14 @@ if [ "$HOST_OS" = windows ]; then
                 -Directory "$(cygpath -aw "$WORKDIR/portable-tree-$route-$scenario")" \
                 -Scenario "$scenario"
         done
+    done
+    "$CLANG" --target=x86_64-pc-windows-msvc -c "$WORKDIR/rooted_race.forced.s" -o "$WORKDIR/rooted_race.forced.obj"
+    for route in direct forced; do
+        exe="$WORKDIR/rooted_race.$route.exe"
+        link_differential_object "$WORKDIR/rooted_race.$route.obj" "$exe"
+        assert_ntdll_imports "$exe" NtCreateFile
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -aw "$ROOT/scripts/verify-fs-rooted-windows.ps1")" \
+            -Executable "$(cygpath -aw "$exe")" -Directory "$(cygpath -aw "$WORKDIR/race-tree-$route")" -Scenario race
     done
 
     echo "[compile-batch-windows-coff] direct-object/forced-assembly differential"

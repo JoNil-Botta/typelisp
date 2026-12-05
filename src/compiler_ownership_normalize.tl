@@ -6645,6 +6645,25 @@
     (= (array-ref state.classes container).reference 0)
     (>= (array-ref state.classes container).referent 0)))
 
+;; Whether a dereference of the place at `route` to type `type` names that
+;; place itself: the place is no reference, has type `type`, and its typed
+;; type `container` is a represented value class with no referent (no view,
+;; no box contents).
+(define (normalize-owned-deref?
+  [state : (& state NormalizeState)]
+  [route : (& route NormalizePlaceRoute)]
+  [container : i64]
+  [type : i64]) : bool
+  (and
+    (>= route.place 0)
+    (>= container 0)
+    (< container (array-length state.classes))
+    (>= (array-ref state.classes container).key 0)
+    (= (array-ref state.classes container).reference 0)
+    (< (array-ref state.classes container).referent 0)
+    (= (normalize-reference-kind state route.place) 0)
+    (= (array-ref state.body.places route.place).type.index type)))
+
 ;; The referent of a reference parameter, reached through its entry loan, or
 ;; of a local reference binder holding exactly one loan (`local-referents`),
 ;; reached through that loan. Any other reference's referent is outside the
@@ -7396,6 +7415,14 @@
                       route.binder
                       false
                       route.boxed)]))]
+            ;; A dereference typing records on an owned value (a field read
+            ;; through an arena-tagged parameter, #10491): a value holding no
+            ;; reference, view or box contents is its own referent.
+            [(and
+                (= step.ordinal -1)
+                (not arena-box-step?)
+                (normalize-owned-deref? (& state) (& route) step.container type))
+              route]
             ;; A reference whose loan holds a larger place (box contents, an
             ;; element) reaches a part of it.
             [(= step.ordinal -1)

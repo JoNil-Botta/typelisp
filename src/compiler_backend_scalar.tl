@@ -3448,28 +3448,32 @@
         function))))
 
 (define (compiler-backend-debug-instr-location
-  [ctx : be_state.CompilerBackendEmissionContext]
+  [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
   [instr : compiler_ir_types.CompilerIrInstr]) : String
-  (if (not (be_state.compiler-backend-state-debug-info? ctx.backend-state))
-    ""
-    (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
-      (& ctx.spans)
-      (compiler_ir_types.compiler-ir-symbol-typed-id ctx.source-function)
-      (& instr))
-      [(Some location)
-        (compiler-backend-debug-location-directive
-          ctx.target-policy.target
-          ctx.program-index
-          ctx.source-function
-          (&
-            (compiler-backend-debug-position (& ctx.span-index) (Some location))))]
-      [(No)
-        (compiler-backend-debug-function-location
-          ctx.target-policy.target
-          ctx.program-index
-          (& ctx.span-index)
+  (match ctx
+    [(fields backend-state target-policy program-index source-function)
+      (if (not (be_state.compiler-backend-state-debug-info? backend-state))
+        ""
+        (match (compiler_ir_types.compiler-source-spans-lookup-instr-location
           (& ctx.spans)
-          ctx.source-function)])))
+          (compiler_ir_types.compiler-ir-symbol-typed-id source-function)
+          (& instr))
+          [(Some location)
+            (compiler-backend-debug-location-directive
+              target-policy.target
+              program-index
+              source-function
+              (&
+                (compiler-backend-debug-position
+                  (& ctx.span-index)
+                  (Some location))))]
+          [(No)
+            (compiler-backend-debug-function-location
+              target-policy.target
+              program-index
+              (& ctx.span-index)
+              (& ctx.spans)
+              source-function)]))]))
 
 (define (compiler-backend-debug-trailer
   [target : be_state.CompilerBackendTarget]

@@ -7,7 +7,7 @@ extern:stdlib.format/format-runtime-abort-string	resource-state	-	-
 extern:stdlib.format_writer_core/format-writer-registry-abort	abi-callback	-	-
 extern:stdlib.format_writer_core/format-writer-registry-abort	lifetime-ownership	-	-
 extern:stdlib.format_writer_core/format-writer-registry-abort	resource-state	-	-
-function:stdlib.format/arguments-renderer-call-at	abi-callback	fixture|tests/integration/format_arguments.tl|      (string.eq second first)	-
+function:stdlib.format/arguments-renderer-call-at	abi-callback	-	-
 function:stdlib.format/arguments-renderer-call-at	aliasing	-	-
 function:stdlib.format/arguments-renderer-call-at	lifetime-ownership	-	-
 function:stdlib.format/arguments-renderer-call-at	memory-validity	-	-
@@ -23,10 +23,10 @@ function:stdlib.format/bn-decimal-string	lifetime-ownership	-	-
 function:stdlib.format/bn-decimal-string	memory-validity	-	-
 function:stdlib.format/bn-decimal-string	untrusted-input	-	-
 function:stdlib.format/debug-byte-ref	lifetime-ownership	-	-
-function:stdlib.format/debug-byte-ref	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	-
+function:stdlib.format/debug-byte-ref	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|          (string.eq (fmt.format "{:x?}" (& nested)) "[22, 5c, 7f]"))	-
 function:stdlib.format/debug-bytes-entry!	abi-callback	-	-
 function:stdlib.format/debug-bytes-entry!	lifetime-ownership	-	-
-function:stdlib.format/debug-bytes-entry!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	fixture|tests/integration/format_debug_byte_guards.tl|    [(not (element-guard?)) 2]
+function:stdlib.format/debug-bytes-entry!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|          (string.eq (fmt.format "{:x?}" (& nested)) "[22, 5c, 7f]"))	-
 function:stdlib.format/debug-bytes-entry!	resource-state	-	-
 function:stdlib.format/debug-float32	memory-validity	-	-
 function:stdlib.format/debug-float32	untrusted-input	-	-
@@ -44,12 +44,12 @@ function:stdlib.format/debug-pointer	untrusted-input	-	-
 function:stdlib.format/debug-render-bytes!	abi-callback	-	-
 function:stdlib.format/debug-render-bytes!	aliasing	-	-
 function:stdlib.format/debug-render-bytes!	lifetime-ownership	-	-
-function:stdlib.format/debug-render-bytes!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	fixture|tests/integration/format_debug_byte_guards.tl|    [(not (element-guard?)) 2]
+function:stdlib.format/debug-render-bytes!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|          (string.eq (fmt.format "{:x?}" (& nested)) "[22, 5c, 7f]"))	-
 function:stdlib.format/debug-render-bytes!	resource-state	-	-
 function:stdlib.format/debug-render-mut-bytes!	abi-callback	-	-
 function:stdlib.format/debug-render-mut-bytes!	aliasing	-	-
 function:stdlib.format/debug-render-mut-bytes!	lifetime-ownership	-	-
-function:stdlib.format/debug-render-mut-bytes!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	fixture|tests/integration/format_debug_byte_guards.tl|    [(not (element-guard?)) 2]
+function:stdlib.format/debug-render-mut-bytes!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|          (string.eq (fmt.format "{:X?}" (&mut nested)) "[22, FF, 7F]")	-
 function:stdlib.format/debug-render-mut-bytes!	resource-state	-	-
 function:stdlib.format/debug-render-str!	abi-callback	-	-
 function:stdlib.format/debug-render-str!	lifetime-ownership	-	-

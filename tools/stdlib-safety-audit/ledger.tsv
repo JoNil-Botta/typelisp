@@ -3066,7 +3066,7 @@ evidence	function:stdlib.ffi/test-string-with-nul	memory-validity	fixture|tests/
 evidence	function:stdlib.ffi/test-write-u8!	aliasing	fixture|tests/integration/ffi_byte_observers.tl|    (unless (= (array-ref storage 2) (cast 51 : u8)) (return 7))	fixture|tests/safety/ffi_write_u8_effect.tl|    (ffi.test-write-u8! p 0 7)
 evidence	function:stdlib.ffi/test-write-u8!	lifetime-ownership	fixture|tests/integration/ffi_byte_observers.tl|    (unless (= (array-ref storage 1) (cast 255 : u8)) (return 5))	fixture|tests/safety/ffi_write_u8_effect.tl|    (ffi.test-write-u8! p 0 7)
 evidence	function:stdlib.ffi/test-write-u8!	memory-validity	fixture|tests/integration/ffi_byte_observers.tl|    (unless (= (array-ref storage 1) (cast 255 : u8)) (return 5))	fixture|tests/integration/ffi_byte_observers.tl|    (unless (= (array-ref storage 0) (cast 17 : u8)) (return 6))
-evidence	function:stdlib.format/arguments-renderer-call-at	abi-callback	fixture|tests/integration/format_arguments.tl|      (string.eq second first)	-
+evidence	function:stdlib.format/arguments-renderer-call-at	abi-callback	-	-
 evidence	function:stdlib.format/arguments-renderer-call-at	aliasing	-	-
 evidence	function:stdlib.format/arguments-renderer-call-at	lifetime-ownership	-	-
 evidence	function:stdlib.format/arguments-renderer-call-at	memory-validity	-	-
@@ -3135,10 +3135,10 @@ evidence	function:stdlib.format/debug-byte-list-open?	abi-callback	-	-
 evidence	function:stdlib.format/debug-byte-list-open?	lifetime-ownership	-	-
 evidence	function:stdlib.format/debug-byte-list-open?	untrusted-input	-	-
 evidence	function:stdlib.format/debug-byte-ref	lifetime-ownership	-	-
-evidence	function:stdlib.format/debug-byte-ref	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	-
+evidence	function:stdlib.format/debug-byte-ref	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|          (string.eq (fmt.format "{:x?}" (& nested)) "[22, 5c, 7f]"))	-
 evidence	function:stdlib.format/debug-bytes-entry!	abi-callback	-	-
 evidence	function:stdlib.format/debug-bytes-entry!	lifetime-ownership	-	-
-evidence	function:stdlib.format/debug-bytes-entry!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	fixture|tests/integration/format_debug_byte_guards.tl|    [(not (element-guard?)) 2]
+evidence	function:stdlib.format/debug-bytes-entry!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|          (string.eq (fmt.format "{:x?}" (& nested)) "[22, 5c, 7f]"))	-
 evidence	function:stdlib.format/debug-bytes-entry!	resource-state	-	-
 evidence	function:stdlib.format/debug-entry-field	abi-callback	-	-
 evidence	function:stdlib.format/debug-entry-field	lifetime-ownership	-	-
@@ -3174,12 +3174,12 @@ evidence	function:stdlib.format/debug-pointer	untrusted-input	-	-
 evidence	function:stdlib.format/debug-render-bytes!	abi-callback	-	-
 evidence	function:stdlib.format/debug-render-bytes!	aliasing	-	-
 evidence	function:stdlib.format/debug-render-bytes!	lifetime-ownership	-	-
-evidence	function:stdlib.format/debug-render-bytes!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	fixture|tests/integration/format_debug_byte_guards.tl|    [(not (element-guard?)) 2]
+evidence	function:stdlib.format/debug-render-bytes!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|          (string.eq (fmt.format "{:x?}" (& nested)) "[22, 5c, 7f]"))	-
 evidence	function:stdlib.format/debug-render-bytes!	resource-state	-	-
 evidence	function:stdlib.format/debug-render-mut-bytes!	abi-callback	-	-
 evidence	function:stdlib.format/debug-render-mut-bytes!	aliasing	-	-
 evidence	function:stdlib.format/debug-render-mut-bytes!	lifetime-ownership	-	-
-evidence	function:stdlib.format/debug-render-mut-bytes!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|      (string.eq (fmt.format "{:?}" buf) "[1, 0, 9, 10, 13, 34, 92, 127]")	fixture|tests/integration/format_debug_byte_guards.tl|    [(not (element-guard?)) 2]
+evidence	function:stdlib.format/debug-render-mut-bytes!	memory-validity	fixture|tests/integration/format_debug_byte_lists.tl|          (string.eq (fmt.format "{:X?}" (&mut nested)) "[22, FF, 7F]")	-
 evidence	function:stdlib.format/debug-render-mut-bytes!	resource-state	-	-
 evidence	function:stdlib.format/debug-render-str!	abi-callback	-	-
 evidence	function:stdlib.format/debug-render-str!	lifetime-ownership	-	-

@@ -41872,30 +41872,28 @@
 ;; of `receiver` that can be lowered as a value update of the register-resident
 ;; root local instead of a store through the root's address.
 ;;
-;; Legality. A register-resident local is an IR value; its frame slot exists
-;; only once something addresses it, and lowering marks every such address
-;; (`lower-state-address-taken-mark`; the exposure census seeds the marks of
-;; raw addresses inside loops before the local's first use). Borrows of a
-;; by-value local copy it to a fresh slot and write mutable call borrows back
-;; with a plain assignment (`lower-exposure-has-address?`), so they never
-;; address the local itself. Hence while the root is not marked address-taken
-;; and is neither a view nor a pattern place, no pointer to its words exists,
-;; and nothing but the root's own value can observe them. The path stays inside
-;; those words (`Inline` with a known offset), so the store changes exactly
-;; bytes [offset, offset+size) of that value and nothing else. The stored value
-;; is evaluated first and the root is read after it, so effects of the value
-;; on the root (a `&mut` call borrow's write-back) are kept, as they are by the
-;; store through the address. A value that could take a raw address keeps the
-;; address path, since that address could reach the root before the update.
-;; The field is a scalar, so it carries no ownership and the old field needs
-;; no drop, and it lies in one word of the root.
+;; Legality. The update reads the root's words as a value and assigns the
+;; rebuilt value back to the root local, so it is right whenever the root's
+;; value holds the bytes the store through its address would change. By the IR
+;; rule for address-taken locals (docs/compiler-invariants.md), a local whose
+;; address is taken anywhere in the function is memory, not a value: reading
+;; `Var` loads its storage and assigning it stores there, so a write through an
+;; address, taken before the update or within the stored value, is seen by the
+;; read. The stored value is evaluated first and the root is read after it, so
+;; effects of the value on the root (a raw write through its address, a `&mut`
+;; call borrow's write-back) are kept, as they are by the store through the
+;; address. A root already marked address-taken, a view or a pattern place
+;; keeps the store through its address. The path stays inside the root's words
+;; (`Inline` with a known offset), so the update changes exactly bytes
+;; [offset, offset+size) of the root and nothing else. The field is a scalar,
+;; so it carries no ownership and the old field needs no drop, and it lies in
+;; one word of the root.
 (define (lower-register-root-update-target
   [scope : LowerExprScope]
   [state : LowerState]
   [receiver : (& ast.AstExpr)]
   [field : i64]
-  [kind : i64]
-  [value : (& ast.AstExpr)]) : LowerRegisterRootUpdate
+  [kind : i64]) : LowerRegisterRootUpdate
   (let
     [ctx : tc_core.TcContext scope.ctx]
     (match (lower-store-path-step
@@ -41925,17 +41923,10 @@
                     scope.env
                     root-id
                     (csym.compiler-symbols-missing-handle))]
-                [budget : i64 lower-written-roots-scan-budget]
                 (if (and
                   (csym.compiler-symbols-handle-found? local-id)
                   (= (lower-state-pattern-place state local-id) 0)
-                  (not (lower-state-address-taken-var? state local-id))
-                  (not
-                    (lower-exposure-has-address?
-                      ctx
-                      (lower-clone-ast-expr value)
-                      false
-                      (&mut budget))))
+                  (not (lower-state-address-taken-var? state local-id)))
                   (match (tc_core.tc-lookup-id scope.type-env root-id)
                     [(Ok root-ty)
                       (let
@@ -41990,84 +41981,74 @@
                     packed-ty
                     word-ty)])])]))))
 
-;; Lower the store `update` describes: evaluate `value`, read the root's word
-;; that holds the field, insert the value, and assign the rebuilt root.
+;; Lower the store `lower-register-root-update-target` found: evaluate `value`,
+;; read the word of root local `local-id` (of type `root-ty`) that holds the
+;; field of type `field-ty` at byte `offset`, insert the value, and assign the
+;; rebuilt root.
 (define (lower-register-root-field-update
   [scope : LowerExprScope]
   [state : LowerState]
-  [update : LowerRegisterRootUpdate]
+  [local-id : i64]
+  [root-ty : ast.AstType]
+  [field-ty : ast.AstType]
+  [offset : i64]
   [value : (& ast.AstExpr)]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (let
     [ctx : tc_core.TcContext scope.ctx]
-    (match update
-      [(Update local-id root-ty field-ty offset)
-        (match (try
-          (lower-expr-expected scope state value (& field-ty) (& origin)))
-          [(Expr value-state stored stored-ty)
-            (when
-              (lower-never-type? (& stored-ty))
-              (return (Ok (Expr value-state Unit (Never)))))
-            (let
-              [index : i64 (/ offset 8)]
-              [group? : bool (lower-type-register-group? ctx (& root-ty))]
-              [word-ty : ast.AstType
-                (lower-register-word-type ctx (& root-ty) index)]
-              ;; A whole-word field replaces its word, which is not read.
-              (match (if (and group? (< (lower-type-size ctx (& field-ty)) 8))
-                (lower-emit-word
-                  value-state
-                  (& (Var local-id))
-                  index
-                  (& word-ty))
-                (Expr
-                  value-state
-                  (Var local-id)
-                  (ast.clone-ast-type (& word-ty))))
-                [(Expr word-state word _)
-                  (match (lower-insert-word-field
-                    ctx
-                    word-state
-                    word
-                    word-ty
-                    (- offset (* index 8))
-                    stored
-                    field-ty)
-                    [(Expr inserted-state inserted _)
-                      (match (if group?
-                        (let
-                          [other : i64 (- 1 index)]
-                          (match (lower-emit-word
-                            inserted-state
-                            (& (Var local-id))
-                            other
-                            (& (lower-register-word-type ctx (& root-ty) other)))
-                            [(Expr other-state other-word _)
-                              (lower-emit-pack
-                                other-state
-                                (if (= index 0)
-                                  (ir.compiler-ir-value-seq2
-                                    inserted
-                                    other-word)
-                                  (ir.compiler-ir-value-seq2
-                                    other-word
-                                    inserted))
-                                (& root-ty))]))
+    (match (try (lower-expr-expected scope state value (& field-ty) (& origin)))
+      [(Expr value-state stored stored-ty)
+        (when
+          (lower-never-type? (& stored-ty))
+          (return (Ok (Expr value-state Unit (Never)))))
+        (let
+          [index : i64 (/ offset 8)]
+          [group? : bool (lower-type-register-group? ctx (& root-ty))]
+          [word-ty : ast.AstType
+            (lower-register-word-type ctx (& root-ty) index)]
+          ;; A whole-word field replaces its word, which is not read.
+          (match (if (and group? (< (lower-type-size ctx (& field-ty)) 8))
+            (lower-emit-word value-state (& (Var local-id)) index (& word-ty))
+            (Expr value-state (Var local-id) (ast.clone-ast-type (& word-ty))))
+            [(Expr word-state word _)
+              (match (lower-insert-word-field
+                ctx
+                word-state
+                word
+                word-ty
+                (- offset (* index 8))
+                stored
+                field-ty)
+                [(Expr inserted-state inserted _)
+                  (match (if group?
+                    (let
+                      [other : i64 (- 1 index)]
+                      (match (lower-emit-word
+                        inserted-state
+                        (& (Var local-id))
+                        other
+                        (& (lower-register-word-type ctx (& root-ty) other)))
+                        [(Expr other-state other-word _)
+                          (lower-emit-pack
+                            other-state
+                            (if (= index 0)
+                              (ir.compiler-ir-value-seq2 inserted other-word)
+                              (ir.compiler-ir-value-seq2 other-word inserted))
+                            (& root-ty))]))
+                    (Expr
+                      inserted-state
+                      inserted
+                      (ast.clone-ast-type (& root-ty))))
+                    [(Expr rebuilt-state rebuilt _)
+                      (Ok
                         (Expr
-                          inserted-state
-                          inserted
-                          (ast.clone-ast-type (& root-ty))))
-                        [(Expr rebuilt-state rebuilt _)
-                          (Ok
-                            (Expr
-                              (lower-state-emit-at-expr
-                                ctx
-                                rebuilt-state
-                                (Mov local-id rebuilt root-ty)
-                                origin)
-                              Unit
-                              (Unit)))])])]))])]
-      [(No) (Err (lower-err "lower: no register-root update to lower"))])))
+                          (lower-state-emit-at-expr
+                            ctx
+                            rebuilt-state
+                            (Mov local-id rebuilt root-ty)
+                            origin)
+                          Unit
+                          (Unit)))])])]))])))
 
 ;; A store whose path stays inside a register-resident root's own words wrote
 ;; the root's address-taken home, so the root's register copy is reloaded from
@@ -42247,14 +42228,16 @@
         state
         (& receiver)
         index
-        1
-        (& value))
+        1)
         [(Update local-id root-ty field-ty offset)
           (return
             (lower-register-root-field-update
               scope
               state
-              (Update local-id root-ty field-ty offset)
+              local-id
+              root-ty
+              field-ty
+              offset
               (& value)
               origin))]
         [(No) unit])
@@ -42388,14 +42371,16 @@
                 state
                 (& receiver)
                 field-id
-                0
-                (& value))
+                0)
                 [(Update local-id root-ty field-ty offset)
                   (return
                     (lower-register-root-field-update
                       scope
                       state
-                      (Update local-id root-ty field-ty offset)
+                      local-id
+                      root-ty
+                      field-ty
+                      offset
                       (& value)
                       origin))]
                 [(No) unit])

@@ -73,6 +73,19 @@
     (set! st.root (arena-alloc (&mut st) st.root))
     (and (= st.count 2) (= st.root 103))))
 
+;; The stored value writes a neighbouring field through a raw address it takes
+;; of the root: the update reads the root after the value, so the write stays.
+(define (raw-address-ok) : bool
+  (let
+    [c : Arena (Arena 1 2)]
+    (set!
+      c.count
+      (begin
+        (unsafe
+          (ptr-write! (ptr-addr-of c.root) 99))
+        7))
+    (and (= c.count 7) (= c.root 99))))
+
 (define (loop-sum [n : i64]) : i64
   (let
     [m : Mixed (Mixed 0 0 0 false 0)]
@@ -93,6 +106,7 @@
     (outer-ok -1)
     (outer-ok 32767)
     (arena-ok)
+    (raw-address-ok)
     (= (loop-sum 10) 54))
     42
     1))

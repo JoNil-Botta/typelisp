@@ -1,0 +1,4 @@
+(package
+  (name "quasiquote_producer")
+  (version "0.1.0")
+  (kind "lib"))

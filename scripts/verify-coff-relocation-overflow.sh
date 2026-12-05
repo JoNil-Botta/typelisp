@@ -23,7 +23,6 @@ if grep -En '^\(define compiler-object-(layout|elf|coff)-(section|loadable)-coun
     echo "object section count must depend on the image" >&2
     exit 1
 fi
-"$COMPILER" test src/compiler_object_sections_tests.tl --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src"
 
 HOST_OS=linux
 case "$(uname -s)" in

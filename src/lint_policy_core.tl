@@ -15,7 +15,6 @@
 ;# M group members, and A assignments with the fixed registry. Finding lookup
 ;# is O(F) with the fixed rule decision table.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import lint_core)
 (import stdlib.clone)
 (import stdlib.str_cat_runtime as str_cat)
@@ -102,14 +101,16 @@
 
 (clone.gen-clone LintPolicyAssignment)
 
+(clone.gen-clone LintPolicyDecision)
+
 (defstruct LintPolicyAssignments
   (slots (__tl_dyn-array LintPolicyAssignment))
   (len i64))
 
 (define (lint-policy-assignments-ref
   [items : (& items LintPolicyAssignments)]
-  [index : i64]) : LintPolicyAssignment
-  (owned_view.compiler-owned-array-element-shared-view items.slots index))
+  [index : i64]) : (& items LintPolicyAssignment)
+  (& (array-ref items.slots index)))
 
 (defenum LintPolicyGroupMember
   (Rule String)
@@ -121,8 +122,8 @@
 
 (define (lint-policy-group-members-ref
   [items : (& items LintPolicyGroupMembers)]
-  [index : i64]) : LintPolicyGroupMember
-  (owned_view.compiler-owned-array-element-shared-view items.slots index))
+  [index : i64]) : (& items LintPolicyGroupMember)
+  (& (array-ref items.slots index)))
 
 (defstruct LintPolicyGroup
   (name String)
@@ -139,8 +140,8 @@
 
 (define (lint-policy-groups-ref
   [items : (& items LintPolicyGroups)]
-  [index : i64]) : LintPolicyGroup
-  (owned_view.compiler-owned-array-element-shared-view items.slots index))
+  [index : i64]) : (& items LintPolicyGroup)
+  (& (array-ref items.slots index)))
 
 (defenum LintPolicyDiagnosticKind
   (UnknownRule)
@@ -171,11 +172,11 @@
         capacity))
     0))
 
-(define (lint-policy-diagnostics-add
-  [items : LintPolicyDiagnostics]
-  [diagnostic : LintPolicyDiagnostic]) : LintPolicyDiagnostics
+(define (lint-policy-diagnostics-add!
+  [items : (&mut items LintPolicyDiagnostics)]
+  [diagnostic : LintPolicyDiagnostic]) : unit
   (set! (array-ref items.slots items.len) diagnostic)
-  (LintPolicyDiagnostics items.slots (+ items.len 1)))
+  (+= items.len 1))
 
 (defstruct LintPolicyDecision
   (rule-id String)
@@ -190,8 +191,8 @@
 
 (define (lint-policy-decisions-ref
   [items : (& items LintPolicyDecisions)]
-  [index : i64]) : LintPolicyDecision
-  (owned_view.compiler-owned-array-element-shared-view items.slots index))
+  [index : i64]) : (& items LintPolicyDecision)
+  (& (array-ref items.slots index)))
 
 (defenum LintMaybePolicyDecision
   (NotFound)
@@ -229,12 +230,11 @@
 (define (lint-policy-trace-count [items : (& items LintPolicyTrace)]) : i64
   items.len)
 
-(define (lint-policy-trace-add
-  [items : LintPolicyTrace]
-  [entry : LintPolicyTraceEntry]) : LintPolicyTrace
+(define (lint-policy-trace-add!
+  [items : (&mut items LintPolicyTrace)]
+  [entry : LintPolicyTraceEntry]) : unit
   (set! (array-ref items.slots items.len) entry)
-  (set! items.len (+ items.len 1))
-  items)
+  (+= items.len 1))
 
 ;: Deterministic work census used by bounded-overhead tests and measurements.
 (defstruct LintPolicyStats
@@ -268,7 +268,8 @@
       (lint_policy_string_i64_map.with-capacity (+ groups.len 1))]
     (for [index (iterator.range 0 groups.len)]
       (let
-        [group : LintPolicyGroup (lint-policy-groups-ref groups index)]
+        [group : (& groups LintPolicyGroup)
+          (lint-policy-groups-ref groups index)]
         (lint_policy_string_i64_map.insert-if-absent-ref!
           (&mut index-map)
           (string.copy group.name)
@@ -298,33 +299,38 @@
 
 (define (lint-policy-diagnostic
   [kind : LintPolicyDiagnosticKind]
-  [subject : String]
+  [subject : (& str)]
   [layer : LintPolicyLayer]
-  [origin : LintPolicyOrigin]
+  [origin : (& origin LintPolicyOrigin)]
   [message : String]) : LintPolicyDiagnostic
-  (LintPolicyDiagnostic kind subject layer origin message))
+  (LintPolicyDiagnostic
+    kind
+    (string.copy subject)
+    layer
+    (clone-lint-policy-origin origin)
+    message))
 
 (define (lint-policy-unknown-rule-diagnostic
-  [name : String]
+  [name : (& str)]
   [layer : LintPolicyLayer]
-  [origin : LintPolicyOrigin]) : LintPolicyDiagnostic
+  [origin : (& origin LintPolicyOrigin)]) : LintPolicyDiagnostic
   (lint-policy-diagnostic
     UnknownRule
-    (owned_view.compiler-owned-shared-view name)
+    name
     layer
     origin
-    (str_cat.str-cat "unknown lint rule: " name)))
+    (str_cat.str-cat "unknown lint rule: " (string.copy name))))
 
 (define (lint-policy-unknown-group-diagnostic
-  [name : String]
+  [name : (& str)]
   [layer : LintPolicyLayer]
-  [origin : LintPolicyOrigin]) : LintPolicyDiagnostic
+  [origin : (& origin LintPolicyOrigin)]) : LintPolicyDiagnostic
   (lint-policy-diagnostic
     UnknownGroup
-    (owned_view.compiler-owned-shared-view name)
+    name
     layer
     origin
-    (str_cat.str-cat "unknown lint group: " name)))
+    (str_cat.str-cat "unknown lint group: " (string.copy name))))
 
 (defstruct LintPolicyGroupValidation
   (valid (__tl_dyn-array bool))
@@ -332,112 +338,103 @@
   (member-count i64)
   (index-map lint_policy_string_i64_map.Map))
 
+(define (lint-policy-group-diagnostic
+  [kind : LintPolicyDiagnosticKind]
+  [group : (& group LintPolicyGroup)]
+  [prefix : (& str)]) : LintPolicyDiagnostic
+  (lint-policy-diagnostic
+    kind
+    group.name
+    (clone.deep group.layer)
+    group.origin
+    (str_cat.str-cat (string.copy prefix) (string.copy (& group.name)))))
+
 (define (lint-policy-validate-group-names
   [groups : (& groups LintPolicyGroups)]
-  [index-map : (& index-map lint_policy_string_i64_map.Map)]
+  [index-map : (& lint_policy_string_i64_map.Map)]
   [valid : (&mut valid (__tl_dyn-array bool))]
-  [diagnostics : LintPolicyDiagnostics]) : LintPolicyDiagnostics
-  (let
-    [out : LintPolicyDiagnostics diagnostics]
-    (for [index (iterator.range 0 groups.len)]
-      (let
-        [group : LintPolicyGroup (lint-policy-groups-ref groups index)]
-        [first : i64 (lint-policy-group-indexed index-map group.name)]
-        (when
-          (> (lint_core.lint-built-in-group-mask group.name) 0)
-          (set! (array-ref valid index) false)
-          (set!
-            out
-            (lint-policy-diagnostics-add
-              out
-              (lint-policy-diagnostic
-                DuplicateGroup
-                (owned_view.compiler-owned-shared-view group.name)
-                group.layer
-                (owned_view.compiler-owned-shared-view group.origin)
-                (str_cat.str-cat
-                  "custom lint group redefines built-in group: "
-                  (owned_view.compiler-owned-shared-view group.name))))))
-        (when
-          (and (>= first 0) (not (= first index)))
-          (set! (array-ref valid first) false)
-          (set! (array-ref valid index) false)
-          (set!
-            out
-            (lint-policy-diagnostics-add
-              out
-              (lint-policy-diagnostic
-                DuplicateGroup
-                (owned_view.compiler-owned-shared-view group.name)
-                group.layer
-                (owned_view.compiler-owned-shared-view group.origin)
-                (str_cat.str-cat "duplicate lint group definition: " group.name)))))))
-    out))
+  [out : (&mut out LintPolicyDiagnostics)]) : unit
+  (for [index (iterator.range 0 groups.len)]
+    (let
+      [group : (& groups LintPolicyGroup) (lint-policy-groups-ref groups index)]
+      [first : i64 (lint-policy-group-indexed index-map group.name)]
+      (when
+        (> (lint_core.lint-built-in-group-mask group.name) 0)
+        (set! (array-ref valid index) false)
+        (lint-policy-diagnostics-add!
+          out
+          (lint-policy-group-diagnostic
+            DuplicateGroup
+            group
+            "custom lint group redefines built-in group: ")))
+      (when
+        (and (>= first 0) (not (= first index)))
+        (set! (array-ref valid first) false)
+        (set! (array-ref valid index) false)
+        (lint-policy-diagnostics-add!
+          out
+          (lint-policy-group-diagnostic
+            DuplicateGroup
+            group
+            "duplicate lint group definition: "))))))
 
 (define (lint-policy-validate-group-members
   [rules : (& rules lint_core.LintRuleList)]
   [groups : (& groups LintPolicyGroups)]
-  [index-map : (& index-map lint_policy_string_i64_map.Map)]
+  [index-map : (& lint_policy_string_i64_map.Map)]
   [valid : (&mut valid (__tl_dyn-array bool))]
-  [diagnostics : LintPolicyDiagnostics]) : LintPolicyDiagnostics
-  (let
-    [out : LintPolicyDiagnostics diagnostics]
-    (for [group-index (iterator.range 0 groups.len)]
-      (let
-        [group : LintPolicyGroup (lint-policy-groups-ref groups group-index)]
-        (for [member-index (iterator.range 0 group.members.len)]
-          (match (lint-policy-group-members-ref group.members member-index)
-            [(Rule name)
-              (when
-                (< (lint-policy-rule-index rules name) 0)
-                (set! (array-ref valid group-index) false)
-                (set!
-                  out
-                  (lint-policy-diagnostics-add
-                    out
-                    (lint-policy-unknown-rule-diagnostic
-                      name
-                      group.layer
-                      (owned_view.compiler-owned-shared-view group.origin)))))]
-            [(Group name)
-              (when
-                (and
-                  (= (lint_core.lint-built-in-group-mask name) 0)
-                  (< (lint-policy-group-indexed index-map name) 0))
-                (set! (array-ref valid group-index) false)
-                (set!
-                  out
-                  (lint-policy-diagnostics-add
-                    out
-                    (lint-policy-unknown-group-diagnostic
-                      name
-                      group.layer
-                      (owned_view.compiler-owned-shared-view group.origin)))))]))))
-    out))
+  [out : (&mut out LintPolicyDiagnostics)]) : unit
+  (for [group-index (iterator.range 0 groups.len)]
+    (let
+      [group : (& groups LintPolicyGroup)
+        (lint-policy-groups-ref groups group-index)]
+      (for [member-index (iterator.range 0 group.members.len)]
+        (match (lint-policy-group-members-ref group.members member-index)
+          [(Rule name)
+            (when
+              (< (lint-policy-rule-index rules name) 0)
+              (set! (array-ref valid group-index) false)
+              (lint-policy-diagnostics-add!
+                out
+                (lint-policy-unknown-rule-diagnostic
+                  name
+                  (clone.deep group.layer)
+                  group.origin)))]
+          [(Group name)
+            (when
+              (and
+                (= (lint_core.lint-built-in-group-mask name) 0)
+                (< (lint-policy-group-indexed index-map name) 0))
+              (set! (array-ref valid group-index) false)
+              (lint-policy-diagnostics-add!
+                out
+                (lint-policy-unknown-group-diagnostic
+                  name
+                  (clone.deep group.layer)
+                  group.origin)))])))))
 
-;; A graph walk returns an owned diagnostic buffer plus an in-flight cycle
-;; root while unwinding. The root clears propagation, so groups that merely
+;; A graph walk appends diagnostics and returns an in-flight cycle root while
+;; unwinding. The root clears propagation, so groups that merely
 ;; depend on a cycle receive InvalidGroupReference rather than GroupCycle.
 (defstruct LintPolicyGroupGraphWalk
-  (diagnostics LintPolicyDiagnostics)
   (cycle-root i64)
   (propagating-cycle bool))
 
 (define (lint-policy-validate-group-graph-from
   [groups : (& groups LintPolicyGroups)]
-  [index-map : (& index-map lint_policy_string_i64_map.Map)]
+  [index-map : (& lint_policy_string_i64_map.Map)]
   [valid : (&mut valid (__tl_dyn-array bool))]
   [colors : (&mut colors (__tl_dyn-array i64))]
   [current : i64]
-  [diagnostics : LintPolicyDiagnostics]) : LintPolicyGroupGraphWalk
+  [out : (&mut out LintPolicyDiagnostics)]) : LintPolicyGroupGraphWalk
   (if (= (array-ref colors current) 1)
-    (LintPolicyGroupGraphWalk diagnostics current true)
+    (LintPolicyGroupGraphWalk current true)
     (if (= (array-ref colors current) 2)
-      (LintPolicyGroupGraphWalk diagnostics -1 false)
+      (LintPolicyGroupGraphWalk -1 false)
       (let
-        [group : LintPolicyGroup (lint-policy-groups-ref groups current)]
+        [group : (& groups LintPolicyGroup)
+          (lint-policy-groups-ref groups current)]
         [member-index : i64 0]
-        [out : LintPolicyDiagnostics diagnostics]
         [cycle-root : i64 -1]
         [propagating : bool false]
         [cycle-here : bool false]
@@ -468,8 +465,7 @@
                               valid
                               colors
                               child
-                              (owned_view.compiler-owned-shared-view out))]
-                          (set! out child-walk.diagnostics)
+                              out)]
                           (if child-walk.propagating-cycle
                             (begin
                               (set! cycle-root child-walk.cycle-root)
@@ -482,18 +478,12 @@
                     (when
                       (array-ref valid current)
                       (set! (array-ref valid current) false)
-                      (set!
+                      (lint-policy-diagnostics-add!
                         out
-                        (lint-policy-diagnostics-add
-                          out
-                          (lint-policy-diagnostic
-                            GroupCycle
-                            (owned_view.compiler-owned-shared-view group.name)
-                            group.layer
-                            (owned_view.compiler-owned-shared-view group.origin)
-                            (str_cat.str-cat
-                              "cyclic lint group definition: "
-                              (owned_view.compiler-owned-shared-view group.name))))))
+                        (lint-policy-group-diagnostic
+                          GroupCycle
+                          group
+                          "cyclic lint group definition: ")))
                     (set! cycle-here true)
                     (set! done true)
                     (when (= current cycle-root) (set! propagating false)))))])
@@ -501,43 +491,35 @@
         (when
           (and invalid-reference (not cycle-here) (array-ref valid current))
           (set! (array-ref valid current) false)
-          (set!
+          (lint-policy-diagnostics-add!
             out
-            (lint-policy-diagnostics-add
-              out
-              (lint-policy-diagnostic
-                InvalidGroupReference
-                (owned_view.compiler-owned-shared-view group.name)
-                group.layer
-                (owned_view.compiler-owned-shared-view group.origin)
-                (str_cat.str-cat
-                  "lint group depends on an invalid group: "
-                  (owned_view.compiler-owned-shared-view group.name))))))
+            (lint-policy-group-diagnostic
+              InvalidGroupReference
+              group
+              "lint group depends on an invalid group: ")))
         (set! (array-ref colors current) 2)
-        (LintPolicyGroupGraphWalk out cycle-root propagating)))))
+        (LintPolicyGroupGraphWalk cycle-root propagating)))))
 
 (define (lint-policy-validate-group-graph
   [groups : (& groups LintPolicyGroups)]
-  [index-map : (& index-map lint_policy_string_i64_map.Map)]
+  [index-map : (& lint_policy_string_i64_map.Map)]
   [valid : (&mut valid (__tl_dyn-array bool))]
-  [diagnostics : LintPolicyDiagnostics]) : LintPolicyDiagnostics
+  [out : (&mut out LintPolicyDiagnostics)]) : unit
   (let
     [colors : (__tl_dyn-array i64) (__tl_make-array i64 groups.len)]
-    [out : LintPolicyDiagnostics diagnostics]
     (for [index (iterator.range 0 groups.len)]
       (when
         (and (array-ref valid index) (= (array-ref colors index) 0))
         (let
-          [walk : LintPolicyGroupGraphWalk
+          [_walk : LintPolicyGroupGraphWalk
             (lint-policy-validate-group-graph-from
               groups
               index-map
               valid
               (&mut colors)
               index
-              (owned_view.compiler-owned-shared-view out))]
-          (set! out walk.diagnostics))))
-    out))
+              out)]
+          unit)))))
 
 (define (lint-policy-validate-groups
   [rules : (& rules lint_core.LintRuleList)]
@@ -551,28 +533,22 @@
       (lint-policy-diagnostics-with-capacity capacity)]
     (for [index (iterator.range 0 groups.len)]
       (set! (array-ref valid index) true))
-    (set!
-      diagnostics
-      (lint-policy-validate-group-names
-        groups
-        index-map
-        (&mut valid)
-        diagnostics))
-    (set!
-      diagnostics
-      (lint-policy-validate-group-members
-        rules
-        groups
-        index-map
-        (&mut valid)
-        diagnostics))
-    (set!
-      diagnostics
-      (lint-policy-validate-group-graph
-        groups
-        index-map
-        (&mut valid)
-        diagnostics))
+    (lint-policy-validate-group-names
+      groups
+      (& index-map)
+      (&mut valid)
+      (&mut diagnostics))
+    (lint-policy-validate-group-members
+      rules
+      groups
+      (& index-map)
+      (&mut valid)
+      (&mut diagnostics))
+    (lint-policy-validate-group-graph
+      groups
+      (& index-map)
+      (&mut valid)
+      (&mut diagnostics))
     (LintPolicyGroupValidation
       valid
       diagnostics
@@ -601,7 +577,8 @@
         false]
       [else
         (let
-          [group : LintPolicyGroup (lint-policy-groups-ref groups group-index)]
+          [group : (& groups LintPolicyGroup)
+            (lint-policy-groups-ref groups group-index)]
           [rule : lint_core.LintRule
             (lint_core.lint-rule-list-ref rules rule-index)]
           (set! (array-ref states slot) 1)
@@ -699,20 +676,25 @@
             (lint-policy-built-in-origin)))))
     (LintPolicyDecisions slots count)))
 
-(define (lint-policy-decision-find-from
+(define (lint-policy-decision-index
   [decisions : (& decisions LintPolicyDecisions)]
-  [rule-id : (& rule-id str)]) : LintMaybePolicyDecision
+  [rule-id : (& rule-id str)]) : i64
   (for [index (iterator.range 0 decisions.len)]
-    (let
-      [decision : LintPolicyDecision
-        (lint-policy-decisions-ref decisions index)]
-      (when (string.eq decision.rule-id rule-id) (return (Found decision)))))
-  NotFound)
+    (when
+      (string.eq (lint-policy-decisions-ref decisions index).rule-id rule-id)
+      (return index)))
+  -1)
 
 (define (lint-policy-decision-find
   [resolution : (& resolution LintPolicyResolution)]
   [rule-id : (& rule-id str)]) : LintMaybePolicyDecision
-  (lint-policy-decision-find-from resolution.decisions rule-id))
+  (let
+    [index : i64 (lint-policy-decision-index resolution.decisions rule-id)]
+    (if (< index 0)
+      NotFound
+      (Found
+        (clone-lint-policy-decision
+          (lint-policy-decisions-ref resolution.decisions index))))))
 
 (define (lint-policy-assignment-key
   [assignment : (& assignment LintPolicyAssignment)]
@@ -735,18 +717,16 @@
 
 (define (lint-policy-validate-assignments
   [rules : (& rules lint_core.LintRuleList)]
-  [groups : (& groups LintPolicyGroups)]
-  [index-map : (& index-map lint_policy_string_i64_map.Map)]
+  [index-map : (& lint_policy_string_i64_map.Map)]
   [valid-groups : (& valid-groups (__tl_dyn-array bool))]
   [assignments : (& assignments LintPolicyAssignments)]
-  [diagnostics : LintPolicyDiagnostics]) : LintPolicyDiagnostics
+  [out : (&mut out LintPolicyDiagnostics)]) : unit
   (let
-    [out : LintPolicyDiagnostics diagnostics]
     [seen : lint_policy_string_i64_map.Map
       (lint_policy_string_i64_map.with-capacity (+ assignments.len 1))]
     (for [index (iterator.range 0 assignments.len)]
       (let
-        [assignment : LintPolicyAssignment
+        [assignment : (& assignments LintPolicyAssignment)
           (lint-policy-assignments-ref assignments index)]
         [subject-name : String (lint-policy-subject-name assignment.subject)]
         [assignment-key : String
@@ -758,169 +738,150 @@
               (& seen)
               (& assignment-key))
             -1)]
-        (match assignment.subject
+        (match (& assignment.subject)
           [(Rule name)
-            (if (< (lint-policy-rule-index rules name) 0)
-              (set!
+            (when
+              (< (lint-policy-rule-index rules name) 0)
+              (lint-policy-diagnostics-add!
                 out
-                (lint-policy-diagnostics-add
-                  out
-                  (lint-policy-unknown-rule-diagnostic
-                    name
-                    assignment.layer
-                    (owned_view.compiler-owned-shared-view assignment.origin))))
-              unit)]
+                (lint-policy-unknown-rule-diagnostic
+                  name
+                  (clone.deep assignment.layer)
+                  assignment.origin)))]
           [(Group name)
             (let
               [custom : i64 (lint-policy-group-indexed index-map name)]
               (if (and
                 (= (lint_core.lint-built-in-group-mask name) 0)
                 (< custom 0))
-                (set!
+                (lint-policy-diagnostics-add!
                   out
-                  (lint-policy-diagnostics-add
+                  (lint-policy-unknown-group-diagnostic
+                    name
+                    (clone.deep assignment.layer)
+                    assignment.origin))
+                (when
+                  (and (>= custom 0) (not (array-ref valid-groups custom)))
+                  (lint-policy-diagnostics-add!
                     out
-                    (lint-policy-unknown-group-diagnostic
+                    (lint-policy-diagnostic
+                      InvalidGroupReference
                       name
-                      assignment.layer
-                      (owned_view.compiler-owned-shared-view assignment.origin))))
-                (if (and (>= custom 0) (not (array-ref valid-groups custom)))
-                  (set!
-                    out
-                    (lint-policy-diagnostics-add
-                      out
-                      (lint-policy-diagnostic
-                        InvalidGroupReference
-                        (owned_view.compiler-owned-shared-view name)
-                        assignment.layer
-                        (owned_view.compiler-owned-shared-view
-                          assignment.origin)
-                        (str_cat.str-cat
-                          "lint assignment references invalid group: "
-                          name))))
-                  unit)))])
+                      (clone.deep assignment.layer)
+                      assignment.origin
+                      (str_cat.str-cat
+                        "lint assignment references invalid group: "
+                        (string.copy name)))))))])
         (when
           assignment.selected
           (if (>= prior-signature 0)
             (when
               (not (= prior-signature signature))
-              (set!
+              (lint-policy-diagnostics-add!
                 out
-                (lint-policy-diagnostics-add
-                  out
-                  (lint-policy-diagnostic
-                    ContradictoryAssignment
-                    (owned_view.compiler-owned-shared-view subject-name)
-                    assignment.layer
-                    assignment.origin
-                    (str_cat.str-cat
-                      "contradictory lint assignments in "
-                      (lint-policy-layer-name assignment.layer)
-                      " layer for "
-                      subject-name)))))
+                (lint-policy-diagnostic
+                  ContradictoryAssignment
+                  subject-name
+                  (clone.deep assignment.layer)
+                  assignment.origin
+                  (str_cat.str-cat
+                    "contradictory lint assignments in "
+                    (lint-policy-layer-name (clone.deep assignment.layer))
+                    " layer for "
+                    (string.copy subject-name)))))
             (lint_policy_string_i64_map.insert-ref!
               (&mut seen)
               assignment-key
-              signature)))))
-    out))
+              signature)))))))
 
 (defstruct LintPolicyApplyState
   (diagnostics LintPolicyDiagnostics)
   (trace LintPolicyTrace)
   (expanded-rule-updates i64))
 
-(define (lint-policy-trace-entry
+(define (lint-policy-trace-add-entry!
+  [trace : (&mut trace LintPolicyTrace)]
   [assignment-index : i64]
-  [rule-id : String]
+  [rule-id : (& str)]
   [effective-level : lint_core.LintLevel]
-  [assignment : LintPolicyAssignment]
+  [assignment : (& assignment LintPolicyAssignment)]
   [outcome : LintPolicyTraceOutcome]
-  [reason : String]) : LintPolicyTraceEntry
-  (LintPolicyTraceEntry
-    assignment-index
-    rule-id
-    assignment.layer
-    assignment.level
-    effective-level
-    outcome
-    assignment.origin
-    reason))
+  [reason : String]) : unit
+  (lint-policy-trace-add!
+    trace
+    (LintPolicyTraceEntry
+      assignment-index
+      (string.copy rule-id)
+      (clone.deep assignment.layer)
+      (clone.deep assignment.level)
+      effective-level
+      outcome
+      (clone-lint-policy-origin assignment.origin)
+      reason)))
 
 (define (lint-policy-apply-to-rule
   [decisions : (&mut decisions LintPolicyDecisions)]
   [rule-index : i64]
-  [assignment : LintPolicyAssignment]
+  [assignment : (& assignment LintPolicyAssignment)]
   [assignment-index : i64]
-  [state : LintPolicyApplyState]) : LintPolicyApplyState
+  [state : (&mut state LintPolicyApplyState)]) : unit
   (let
-    [current : LintPolicyDecision
+    [current : (& decisions LintPolicyDecision)
       (lint-policy-decisions-ref decisions rule-index)]
-    [current-rank : i64 (lint_core.lint-level-rank current.level)]
+    [current-level : lint_core.LintLevel (clone.deep current.level)]
+    [current-rank : i64 (lint_core.lint-level-rank current-level)]
     [requested-rank : i64 (lint_core.lint-level-rank assignment.level)]
     [is-minimum : bool
       (match assignment.mode
         [(Minimum) true]
         [_ false])]
-    [forbid-lowering : bool
-      (and (= current-rank 3) (not is-minimum) (< requested-rank current-rank))]
-    (if forbid-lowering
-      (LintPolicyApplyState
-        (lint-policy-diagnostics-add
-          state.diagnostics
+    (+= state.expanded-rule-updates 1)
+    (cond
+      [(and (= current-rank 3) (not is-minimum) (< requested-rank current-rank))
+        (lint-policy-diagnostics-add!
+          (&mut state.diagnostics)
           (lint-policy-diagnostic
             ForbidLowering
-            (owned_view.compiler-owned-shared-view current.rule-id)
-            assignment.layer
-            (owned_view.compiler-owned-shared-view assignment.origin)
+            current.rule-id
+            (clone.deep assignment.layer)
+            assignment.origin
             (str_cat.str-cat
               "lint level forbid cannot be lowered for rule: "
-              (owned_view.compiler-owned-shared-view current.rule-id))))
-        (lint-policy-trace-add
-          state.trace
-          (lint-policy-trace-entry
-            assignment-index
-            current.rule-id
-            current.level
-            assignment
-            Rejected
-            "forbid cannot be lowered"))
-        (+ state.expanded-rule-updates 1))
-      (if (and is-minimum (>= current-rank requested-rank))
-        (LintPolicyApplyState
-          state.diagnostics
-          (lint-policy-trace-add
-            state.trace
-            (lint-policy-trace-entry
-              assignment-index
-              current.rule-id
-              current.level
-              assignment
-              Shadowed
-              "minimum already satisfied"))
-          (+ state.expanded-rule-updates 1))
-        (begin
-          (set!
-            (array-ref decisions.slots rule-index)
-            (LintPolicyDecision
-              (owned_view.compiler-owned-shared-view current.rule-id)
-              assignment.level
-              assignment.layer
-              assignment-index
-              (owned_view.compiler-owned-shared-view assignment.origin)))
-          (LintPolicyApplyState
-            state.diagnostics
-            (lint-policy-trace-add
-              state.trace
-              (lint-policy-trace-entry
-                assignment-index
-                current.rule-id
-                assignment.level
-                assignment
-                Applied
-                (if is-minimum
-                  "minimum raised effective level"
-                  "exact assignment")))
-            (+ state.expanded-rule-updates 1)))))))
+              (string.copy (& current.rule-id)))))
+        (lint-policy-trace-add-entry!
+          (&mut state.trace)
+          assignment-index
+          current.rule-id
+          current-level
+          assignment
+          Rejected
+          "forbid cannot be lowered")]
+      [(and is-minimum (>= current-rank requested-rank))
+        (lint-policy-trace-add-entry!
+          (&mut state.trace)
+          assignment-index
+          current.rule-id
+          current-level
+          assignment
+          Shadowed
+          "minimum already satisfied")]
+      [else
+        (lint-policy-trace-add-entry!
+          (&mut state.trace)
+          assignment-index
+          current.rule-id
+          (clone.deep assignment.level)
+          assignment
+          Applied
+          (if is-minimum
+            "minimum raised effective level"
+            "exact assignment"))
+        (let
+          [decision (&mut (array-ref decisions.slots rule-index))]
+          (set! decision.level (clone.deep assignment.level))
+          (set! decision.layer (clone.deep assignment.layer))
+          (set! decision.assignment-index assignment-index)
+          (set! decision.origin (clone-lint-policy-origin assignment.origin)))])))
 
 (define (lint-policy-group-assignment-valid?
   [groups : (& groups LintPolicyGroups)]
@@ -957,33 +918,28 @@
 (define (lint-policy-apply-group-assignment
   [rules : (& rules lint_core.LintRuleList)]
   [groups : (& groups LintPolicyGroups)]
-  [index-map : (& index-map lint_policy_string_i64_map.Map)]
+  [index-map : (& lint_policy_string_i64_map.Map)]
   [valid-groups : (& valid-groups (__tl_dyn-array bool))]
   [membership : (& membership (__tl_dyn-array bool))]
   [decisions : (&mut decisions LintPolicyDecisions)]
-  [assignment : LintPolicyAssignment]
+  [assignment : (& assignment LintPolicyAssignment)]
   [assignment-index : i64]
-  [state : LintPolicyApplyState]) : LintPolicyApplyState
-  (match (owned_view.compiler-owned-shared-view assignment.subject)
-    [(Rule _) state]
+  [state : (&mut state LintPolicyApplyState)]) : unit
+  (match (& assignment.subject)
+    [(Rule _) unit]
     [(Group name)
       (if (not
         (lint-policy-group-assignment-valid? groups index-map valid-groups name))
-        (LintPolicyApplyState
-          state.diagnostics
-          (lint-policy-trace-add
-            state.trace
-            (lint-policy-trace-entry
-              assignment-index
-              ""
-              (Allow)
-              assignment
-              Rejected
-              "unknown or invalid group"))
-          state.expanded-rule-updates)
+        (lint-policy-trace-add-entry!
+          (&mut state.trace)
+          assignment-index
+          ""
+          (Allow)
+          assignment
+          Rejected
+          "unknown or invalid group")
         (let
           [matched : bool false]
-          [out : LintPolicyApplyState state]
           (for [rule-index
             (iterator.range 0 (lint_core.lint-rule-list-count rules))]
             (when
@@ -996,54 +952,43 @@
                 name
                 rule-index)
               (set! matched true)
-              (set!
-                out
-                (lint-policy-apply-to-rule
-                  decisions
-                  rule-index
-                  (owned_view.compiler-owned-shared-view assignment)
-                  assignment-index
-                  out))))
-          (if matched
-            out
-            (LintPolicyApplyState
-              out.diagnostics
-              (lint-policy-trace-add
-                out.trace
-                (lint-policy-trace-entry
-                  assignment-index
-                  ""
-                  assignment.level
-                  assignment
-                  Shadowed
-                  "group expands to no rules"))
-              out.expanded-rule-updates))))]))
+              (lint-policy-apply-to-rule
+                decisions
+                rule-index
+                assignment
+                assignment-index
+                state)))
+          (unless
+            matched
+            (lint-policy-trace-add-entry!
+              (&mut state.trace)
+              assignment-index
+              ""
+              (clone.deep assignment.level)
+              assignment
+              Shadowed
+              "group expands to no rules"))))]))
 
 (define (lint-policy-apply-rule-assignment
   [rules : (& rules lint_core.LintRuleList)]
   [decisions : (&mut decisions LintPolicyDecisions)]
-  [assignment : LintPolicyAssignment]
+  [assignment : (& assignment LintPolicyAssignment)]
   [assignment-index : i64]
-  [state : LintPolicyApplyState]) : LintPolicyApplyState
-  (match (owned_view.compiler-owned-shared-view assignment.subject)
-    [(Group _) state]
+  [state : (&mut state LintPolicyApplyState)]) : unit
+  (match (& assignment.subject)
+    [(Group _) unit]
     [(Rule name)
       (let
         [rule-index : i64 (lint-policy-rule-index rules name)]
         (if (< rule-index 0)
-          (begin
-            (set!
-              state.trace
-              (lint-policy-trace-add
-                state.trace
-                (lint-policy-trace-entry
-                  assignment-index
-                  name
-                  (Allow)
-                  assignment
-                  Rejected
-                  "unknown rule")))
-            state)
+          (lint-policy-trace-add-entry!
+            (&mut state.trace)
+            assignment-index
+            name
+            (Allow)
+            assignment
+            Rejected
+            "unknown rule")
           (lint-policy-apply-to-rule
             decisions
             rule-index
@@ -1054,71 +999,60 @@
 (define (lint-policy-apply-layer-kind
   [rules : (& rules lint_core.LintRuleList)]
   [groups : (& groups LintPolicyGroups)]
-  [index-map : (& index-map lint_policy_string_i64_map.Map)]
+  [index-map : (& lint_policy_string_i64_map.Map)]
   [valid-groups : (& valid-groups (__tl_dyn-array bool))]
   [membership : (& membership (__tl_dyn-array bool))]
   [assignments : (& assignments LintPolicyAssignments)]
   [decisions : (&mut decisions LintPolicyDecisions)]
   [layer-rank : i64]
   [rules-only : bool]
-  [state : LintPolicyApplyState]) : LintPolicyApplyState
-  (let
-    [out : LintPolicyApplyState state]
-    (for [index (iterator.range 0 assignments.len)]
-      (let
-        [assignment : LintPolicyAssignment
-          (lint-policy-assignments-ref assignments index)]
-        (if (and
+  [state : (&mut state LintPolicyApplyState)]) : unit
+  (for [index (iterator.range 0 assignments.len)]
+    (let
+      [assignment : (& assignments LintPolicyAssignment)
+        (lint-policy-assignments-ref assignments index)]
+      (when
+        (and
           assignment.selected
           (= (lint-policy-layer-rank assignment.layer) layer-rank)
           (if rules-only
             (lint-policy-subject-is-rule? assignment.subject)
             (not (lint-policy-subject-is-rule? assignment.subject))))
-          (set!
-            out
-            (if rules-only
-              (lint-policy-apply-rule-assignment
-                rules
-                decisions
-                assignment
-                index
-                out)
-              (lint-policy-apply-group-assignment
-                rules
-                groups
-                index-map
-                valid-groups
-                membership
-                decisions
-                assignment
-                index
-                out)))
-          unit)))
-    out))
+        (if rules-only
+          (lint-policy-apply-rule-assignment
+            rules
+            decisions
+            assignment
+            index
+            state)
+          (lint-policy-apply-group-assignment
+            rules
+            groups
+            index-map
+            valid-groups
+            membership
+            decisions
+            assignment
+            index
+            state))))))
 
 (define (lint-policy-record-inactive-assignments
   [assignments : (& assignments LintPolicyAssignments)]
-  [trace : LintPolicyTrace]) : LintPolicyTrace
-  (let
-    [out : LintPolicyTrace trace]
-    (for [index (iterator.range 0 assignments.len)]
-      (let
-        [assignment : LintPolicyAssignment
-          (lint-policy-assignments-ref assignments index)]
-        (unless
-          assignment.selected
-          (set!
-            out
-            (lint-policy-trace-add
-              out
-              (lint-policy-trace-entry
-                index
-                ""
-                (Allow)
-                assignment
-                Inactive
-                "cfg input not selected"))))))
-    out))
+  [trace : (&mut trace LintPolicyTrace)]) : unit
+  (for [index (iterator.range 0 assignments.len)]
+    (let
+      [assignment : (& assignments LintPolicyAssignment)
+        (lint-policy-assignments-ref assignments index)]
+      (unless
+        assignment.selected
+        (lint-policy-trace-add-entry!
+          trace
+          index
+          ""
+          (Allow)
+          assignment
+          Inactive
+          "cfg input not selected")))))
 
 (define (lint-policy-resolve
   [groups : LintPolicyGroups]
@@ -1133,14 +1067,7 @@
       (lint-policy-validate-groups rules groups diagnostic-capacity)]
     [valid-groups : (__tl_dyn-array bool) validation.valid]
     [group-index-map : lint_policy_string_i64_map.Map validation.index-map]
-    [diagnostics : LintPolicyDiagnostics
-      (lint-policy-validate-assignments
-        rules
-        groups
-        group-index-map
-        valid-groups
-        assignments
-        validation.diagnostics)]
+    [diagnostics : LintPolicyDiagnostics validation.diagnostics]
     [membership : (__tl_dyn-array bool)
       (lint-policy-build-group-membership
         rules
@@ -1149,14 +1076,18 @@
         valid-groups)]
     [decisions : LintPolicyDecisions (lint-policy-default-decisions rules)]
     [trace : LintPolicyTrace
-      (lint-policy-record-inactive-assignments
-        assignments
-        (lint-policy-trace-with-capacity
-          (+ 1 (* assignments.len (+ rule-count 1)))))]
-    [state : LintPolicyApplyState (LintPolicyApplyState diagnostics trace 0)]
-    (for [layer (iterator.range 0 (+ 1 (lint-policy-layer-rank (& (Local)))))]
-      (set!
-        state
+      (lint-policy-trace-with-capacity
+        (+ 1 (* assignments.len (+ rule-count 1))))]
+    (lint-policy-validate-assignments
+      rules
+      (& group-index-map)
+      (& valid-groups)
+      (& assignments)
+      (&mut diagnostics))
+    (lint-policy-record-inactive-assignments (& assignments) (&mut trace))
+    (let
+      [state : LintPolicyApplyState (LintPolicyApplyState diagnostics trace 0)]
+      (for [layer (iterator.range 0 (+ 1 (lint-policy-layer-rank (& (Local)))))]
         (lint-policy-apply-layer-kind
           rules
           groups
@@ -1167,9 +1098,7 @@
           (&mut decisions)
           layer
           false
-          state))
-      (set!
-        state
+          (&mut state))
         (lint-policy-apply-layer-kind
           rules
           groups
@@ -1180,22 +1109,22 @@
           (&mut decisions)
           layer
           true
-          state)))
-    (let
-      [trace-count : i64 (lint-policy-trace-count state.trace)]
-      [assignment-count : i64 assignments.len]
-      (LintPolicyResolution
-        assignments
-        decisions
-        state.diagnostics
-        state.trace
-        (LintPolicyStats
-          rule-count
-          groups.len
-          validation.member-count
-          assignment-count
-          state.expanded-rule-updates
-          trace-count)))))
+          (&mut state)))
+      (let
+        [trace-count : i64 (lint-policy-trace-count state.trace)]
+        [assignment-count : i64 assignments.len]
+        (LintPolicyResolution
+          assignments
+          decisions
+          state.diagnostics
+          state.trace
+          (LintPolicyStats
+            rule-count
+            groups.len
+            validation.member-count
+            assignment-count
+            state.expanded-rule-updates
+            trace-count))))))
 
 (define (lint-policy-rule-assignment
   [name : String]
@@ -1210,18 +1139,22 @@
   (> (lint_core.lint-level-rank level) 0))
 
 (define (lint-policy-rule-level
-  [decisions : (& LintPolicyDecisions)]
+  [decisions : (& decisions LintPolicyDecisions)]
   [rule-id : (& str)]) : lint_core.LintLevel
-  (match (lint-policy-decision-find-from decisions rule-id)
-    [(Found decision) decision.level]
-    [(NotFound) Allow]))
+  (let
+    [index : i64 (lint-policy-decision-index decisions rule-id)]
+    (if (< index 0)
+      Allow
+      (let
+        [decision : (& decisions LintPolicyDecision)
+          (lint-policy-decisions-ref decisions index)]
+        (clone.deep decision.level)))))
 
 (define (lint-policy-rule-enabled?
   [resolution : (& resolution LintPolicyResolution)]
   [rule-id : (& rule-id str)]) : bool
-  (match (lint-policy-decision-find resolution rule-id)
-    [(NotFound) false]
-    [(Found decision) (lint-policy-level-enabled? decision.level)]))
+  (lint-policy-level-enabled?
+    (lint-policy-rule-level resolution.decisions rule-id)))
 
 (define (lint-policy-legacy-assignment-add
   [slots : (&mut slots (__tl_dyn-array LintPolicyAssignment))]
@@ -1383,7 +1316,7 @@
 ;: finding. Unknown collector rule ids fail closed to `allow`; registry-aware
 ;: composition services should diagnose such collector bugs separately.
 (define (lint-policy-resolve-finding
-  [resolution : (& LintPolicyResolution)]
+  [resolution : (& resolution LintPolicyResolution)]
   [finding : lint_core.LintFinding]) : LintPolicyResolvedFinding
   (let
     [rule-id : String (string.copy (& finding.rule-id))]

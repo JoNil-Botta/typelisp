@@ -1,0 +1,2 @@
+generated_module_name_reject|check-fail|tests/safety/generated_module_name_reject.tl|tests/safety/generated_module_name_reject.tl:2:9|invalid generated module name: `family..member`
+generated_module_name_reflection_check|check-ok|tests/integration/generated_module_name_reflection.tl|-|-

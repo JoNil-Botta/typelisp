@@ -248,6 +248,8 @@ ssh_extensions.tl
 ssh_kex.tl
 ssh_kex_exchange.tl
 ssh_key_blob.tl
+ssh_known_hosts.tl
+ssh_known_hosts_hash.tl
 ssh_known_hosts_parse.tl
 ssh_message_fields.tl
 ssh_proposal.tl
@@ -303,6 +305,8 @@ x509_path.tl
 x509_time.tl
 x509_trust.tl
 x509_trust_linux.tl
+x509_trust_windows.tl
+x509_trust_windows_host.tl
 EOF
 }
 
@@ -402,6 +406,8 @@ stdlib/tests/ssh_kex_exchange_api.tl|42|-|-|-
 stdlib/tests/ssh_userauth_client_api.tl|42|-|-|-
 stdlib/tests/ssh_exec_api.tl|42|-|-|-
 stdlib/tests/ssh_client_transport_api.tl|42|-|-|-
+stdlib/tests/ssh_known_hosts_api.tl|42|-|-|-
+stdlib/tests/ssh_known_hosts_hash_inline.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
 stdlib/tests/ssh_session_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-

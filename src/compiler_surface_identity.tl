@@ -246,8 +246,8 @@
 ;; the image identity count as its portable stride. The appended ranges preserve
 ;; template provenance, macro ownership/depth, and structural-local ordinals;
 ;; hydration reconstructs them with the current session stride while retaining
-;; one-word AST name fields in the frontend section. At the maximum 2^17 intern
-;; count the complete portable layout ends below 3.5e18, within signed i64.
+;; one-word AST name fields in the frontend section. The intern pool capacity
+;; bounds the pair, triple, and fresh-local range arithmetic to signed i64.
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (defstruct SurfaceIdentitySelection
@@ -565,6 +565,12 @@
   (:cold) : i64
   (let
     [image-stride : i64 (array-length remap)]
+    ;; An empty image has no names. Bound the stride before computing offsets
+    ;; or unpacking an ID into remap indices.
+    [_check-stride : unit
+      (when
+        (or (= image-stride 0) (> image-stride (ci.intern-capacity)))
+        (return -1))]
     [image-stride2 : i64 (* image-stride image-stride)]
     [image-triple-offset : i64 (+ image-stride image-stride2)]
     [image-triple-end : i64 (surface-identity-portable-triple-end image-stride)]

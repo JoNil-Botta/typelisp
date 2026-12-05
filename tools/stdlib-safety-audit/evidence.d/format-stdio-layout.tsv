@@ -7,6 +7,12 @@ function:stdlib.io/format-stdio-write-piece!	lifetime-ownership	fixture|tests/in
 function:stdlib.io/format-stdio-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
 function:stdlib.io/format-stdout-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))	-
 function:stdlib.io/format-stdout-write-piece!	resource-state	fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))	-
-macro:stdlib.format/format-stream-value-at!	abi-callback	fixture|tests/integration/format_stdio_live_writer.tl|    [(format.FormatErr status) (= status 77)]	-
-macro:stdlib.format/format-stream-value-at!	lifetime-ownership	-	-
-macro:stdlib.format/format-stream-value-at!	untrusted-input	-	-
+macro:stdlib.format/format-stream-plan!	abi-callback	fixture|tests/integration/format_stdio_live_writer.tl|    [(format.FormatErr status) (= status 77)]	-
+macro:stdlib.format/format-stream-plan!	lifetime-ownership	-	-
+macro:stdlib.format/format-stream-plan!	untrusted-input	-	-
+function:stdlib.format/format-write-layout!	abi-callback	-	-
+function:stdlib.format/format-write-layout!	lifetime-ownership	-	-
+macro:stdlib.io/print-to-fd-resolved	abi-callback	-	-
+macro:stdlib.io/print-to-fd-resolved	lifetime-ownership	-	-
+macro:stdlib.io/println-to-fd-resolved	abi-callback	-	-
+macro:stdlib.io/println-to-fd-resolved	lifetime-ownership	-	-

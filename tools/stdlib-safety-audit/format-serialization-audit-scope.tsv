@@ -546,7 +546,8 @@ macro:stdlib.format/format-materialize-at!	blocked	-	-	0
 macro:stdlib.format/format-parse	blocked	-	surface:ptr->int surface:ptr-cast surface:ptr-offset surface:ptr-read surface:string-data	0
 macro:stdlib.format/format-select-plain-template	blocked	-	-	0
 macro:stdlib.format/format-stream-direct-owner-at-resolved!	blocked	-	-	1
-macro:stdlib.format/format-stream-value-at!	blocked	-	surface:ptr->int surface:ptr-cast surface:ptr-offset surface:ptr-read surface:string-data	1
+macro:stdlib.format/format-stream-plan!	blocked	-	surface:ptr->int surface:ptr-cast surface:ptr-offset surface:ptr-read surface:string-data	1
+macro:stdlib.format/format-stream-value-at!	blocked	-	-	0
 macro:stdlib.format/format-stream-value-at-default-resolved!	blocked	-	-	0
 macro:stdlib.format/format-stream-value-at-resolved!	blocked	-	surface:ptr->int surface:ptr-cast surface:ptr-offset surface:ptr-read surface:string-data	0
 macro:stdlib.format/format-value	blocked	-	-	0

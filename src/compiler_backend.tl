@@ -4333,7 +4333,7 @@
         op
         lhs
         rhs
-        (be_state.compiler-backend-global-shared-view ty))]
+        ty)]
     ;; Cross-edge flags carry: this comparison, the block's own first
     ;; instruction when `index` is 2, either spends the flags the
     ;; layout-previous block's tail branch left live or records its own for the
@@ -13194,7 +13194,7 @@
             op
             lhs
             rhs
-            (owned_view.compiler-owned-reference-shared-view ty))]
+            ty)]
         [setcc : String
           (be_scalar.compiler-backend-compare-setcc
             ctx.type-segment-bases

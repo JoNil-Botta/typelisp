@@ -65701,6 +65701,7 @@
   [want : ast.AstType]) : ResultTcType
   ;; Slice formals require an already-borrowed argument.  Do not run the
   ;; ordinary immutable-reference auto-borrow path for them.
+  (try (tc-call-borrow-variant-retarget! ctx env (& arg) (& want)))
   (if (tc-call-slice-ref-formal? ctx (tc-global-shared-view want))
     (tc-call-arg-expr-type ctx env arg)
     (if (tc-call-immutable-ref-formal? ctx (tc-global-shared-view want))
@@ -65799,6 +65800,7 @@
   [arg-id : i64]
   [arg : ast.AstExpr]
   [want : ast.AstType]) : ResultTcExpr
+  (try (tc-call-borrow-variant-retarget! ctx env (& arg) (& want)))
   (if (tc-call-slice-ref-formal? ctx (tc-global-shared-view want))
     (Ok arg)
     (if (tc-call-immutable-ref-formal? ctx (tc-global-shared-view want))
@@ -87082,6 +87084,58 @@
     (and
       (>= name 0)
       (tc-bare-variant-declared-name? ctx (ci.intern-dotted-final-id name)))))
+
+;; Resolve the borrowed name while the call formal is available. The ordinary
+;; enum resolver records its choice on the operand, so subsequent place and
+;; temporary checks (including lowering) see the same constructor.
+(define (tc-call-borrow-variant-retarget!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [arg : (& arg ast.AstExpr)]
+  [want : (& want ast.AstType)]) : ResultTcUnit
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-bases ctx)
+    arg)
+    [(Borrow _ _ operand)
+      (let
+        [id : i64 operand]
+        [annotation : i64 -1]
+        (while true
+          (match (tc-context-expr-get ctx id)
+            [(or (Spanned inner _) (MacroExpansion inner _ _)) (set! id inner)]
+            [(Ann inner ty)
+              (set! annotation ty)
+              (set! id inner)]
+            [(Var name)
+              (when
+                (and
+                  (tc-bare-variant-name-gate? ctx name)
+                  (tc-bare-variant-name-id? name)
+                  (not (tc-name-lexically-bound-id? env name)))
+                (let
+                  [expected : i64
+                    (if (>= annotation 0)
+                      annotation
+                      (match (tc-type-strip-region
+                        (tc-resolve-type ctx (ast.clone-ast-type want)))
+                        [(or (Ref _ inner) (MutRef _ inner)) inner]
+                        [_ -1]))]
+                  (when
+                    (>= expected 0)
+                    (let
+                      [_
+                        (try
+                          (tc-expected-bare-variant-retarget!
+                            ctx
+                            env
+                            id
+                            name
+                            (tc-context-type-get ctx expected)))]
+                      unit))))
+              (return Ok)]
+            [_ (return Ok)]))
+        Ok)]
+    [_ Ok]))
 
 ;; A resolved name needs its lexical environment to distinguish a value
 ;; constructor from a place. Without it this is the conservative effect scan.

@@ -134,6 +134,26 @@
       (assert-name (& (array-ref cases index))))))
 
 (test
+  generated-module-name-segments
+  (let
+    [invalid : (Array String 5)
+      (array "" ".family" "family." "family..member" "family.member..detail")]
+    [valid : (Array String 3)
+      (array "family" "family.member.detail" "family.i64.0_10_LocalValue")]
+    (for [index (iterator.range 0 (array-length invalid))]
+      (let
+        [name : (& invalid str) (& (array-ref invalid index))]
+        (test.assert-true
+          (not (module_name.compiler-module-name-valid? name))
+          (string.copy name))))
+    (for [index (iterator.range 0 (array-length valid))]
+      (let
+        [name : (& valid str) (& (array-ref valid index))]
+        (test.assert-true
+          (module_name.compiler-module-name-valid? name)
+          (string.copy name))))))
+
+(test
   dotted-import-long-name-boundary
   (let
     [name : String "probe"]

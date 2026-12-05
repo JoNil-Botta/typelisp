@@ -66009,15 +66009,13 @@
                         (lower-match-variant-final
                           scope
                           state
-                          layout.scrut-var
+                          layout
                           scrut-ty
                           variant-name
                           variant-args
                           body
                           body-box
-                          cont
-                          layout.borrow-lifetime
-                          layout.scrut-reg-group?)
+                          cont)
                         (lower-match-variant-arm
                           scope
                           state
@@ -66035,15 +66033,13 @@
 (define (lower-match-variant-final
   [scope : LowerExprScope]
   [state : LowerState]
-  [scrut-var : i64]
+  [layout : LowerEnumMatchLayout]
   [scrut-ty : ast.AstType]
   [variant-name-id : i64]
   [args : ast.AstPatternList]
   [body : ast.AstExpr]
   [body-id : i64]
-  [cont : LowerMatchCont]
-  [borrow-lifetime : tc_core.TcMaybeNameId]
-  [scrut-reg-group? : bool]) : ResultLowerExpr
+  [cont : LowerMatchCont]) : ResultLowerExpr
   (let
     [symbols : csym.CompilerSymbols (tc_core.tc-context-symbols-view scope.ctx)]
     (match (lower-variant-arm-resolution
@@ -66066,14 +66062,42 @@
           scope.ctx
           args
           resolved-fields)
-          (Err
-            (lower-err
-              "lower: refutable payload pattern in final match arm requires a trailing catch-all"))
+          ;; The remaining values are covered by this arm. Reuse the final
+          ;; or-pattern path to bind through payload tests with an unreachable
+          ;; failure edge.
+          (let
+            [alternatives : ast.AstPatternList
+              (ast.ast-pattern-list-with-capacity 1)]
+            (ast.ast-pattern-list-push
+              (&mut alternatives)
+              (ast.ast-pat-variant-id variant-name-id args))
+            (match (lower-or-arm-body-start
+              scope
+              state
+              layout.scrut-var
+              (& scrut-ty)
+              (LowerOrScrutinee.Enum
+                layout.tag-var
+                layout.borrow-lifetime
+                layout.scrut-reg-group?)
+              alternatives
+              true
+              -1
+              false
+              -2
+              body-id)
+              [(ResultLowerEnv.Ok body-start body-env body-type-env)
+                (lower-match-arm-final
+                  (LowerExprScope scope.ctx body-env body-type-env)
+                  body-start
+                  body
+                  cont)]
+              [(ResultLowerEnv.Err message) (Err message)]))
           (match (lower-bind-match-variant-payloads
             scope
             state
-            borrow-lifetime
-            (Var scrut-var)
+            layout.borrow-lifetime
+            (Var layout.scrut-var)
             args
             resolved-fields
             (lower-state-mode state)
@@ -66087,7 +66111,7 @@
               [(Value merge-label _ _) merge-label]
               [(Place merge-label _ _ _) merge-label]
               [(Tail _ _) (lower-state-current-label state)])
-            scrut-reg-group?
+            layout.scrut-reg-group?
             body-id)
             [(Ok body-start body-env body-type-env)
               (lower-match-arm-final

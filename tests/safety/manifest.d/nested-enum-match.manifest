@@ -1,4 +1,4 @@
 # Exhaustiveness of nested enum variant partitions (#10647).
-nested_enum_match_exhaustive_ok|check-ok|tests/safety/nested_enum_match_exhaustive_ok.tl|-|-
+nested_enum_match_exhaustive_ok|run-exit|tests/safety/nested_enum_match_exhaustive_ok.tl|42|-
 nested_enum_match_partial_reject|check-fail|tests/safety/nested_enum_match_partial_reject.tl|-|typecheck: non-exhaustive match
 nested_enum_match_correlated_reject|check-fail|tests/safety/nested_enum_match_correlated_reject.tl|-|typecheck: non-exhaustive match

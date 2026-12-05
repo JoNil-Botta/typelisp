@@ -1,9 +1,12 @@
 ;# Open one caller-selected OpenSSH Ed25519 credential from armored bytes.
 ;# Supports clear keys and bcrypt/aes256-ctr. The passphrase callback transfers
 ;# one secret owner per unlock, and is called only for an admitted encrypted key.
-;# Use the same call control across retries to enforce an aggregate budget.
-;# Cancellation and deadlines are checked around each bounded synchronous
-;# operation. Use a callback that honors the caller's own deadline.
+;# Reuse both the caller's call control and an `Attempts` owner across retries.
+;# Construct the allowance with `(attempts count)`. Each admitted callback
+;# spends one attempt, including a decline or an empty passphrase (`Locked`).
+;# A supplied password that fails decryption or key validation yields `Corrupt`.
+;# Clear keys spend no attempts. Bcrypt units and AES blocks poll the caller's
+;# cancellation and deadline. Use a callback that honors that same deadline.
 ;# CTR provides confidentiality. The key checks validate the decoded contents.
 ;# Keep the unlocked key in scope and register its exclusive context with
 ;# `ssh_credentials.backend`. Use `stdlib.ssh_private_key` as the adapter module,
@@ -12,13 +15,14 @@
 ;# shows the complete registration.
 ;# Call `(provider.open (private_key.context (&mut key)) limits)`, then use the
 ;# normal credential enumeration, signing and close operations. Closing the
-;# provider retires the key. Close the key owner to wipe the signer once the
-;# registration ends, or use a `with` scope to release it automatically.
+;# provider retires the key and wipes the signer immediately. Failed registration
+;# also retires the key. Use a `with` scope to release an unregistered key.
 ;# The caller owns the original armor and any copies held by the callback.
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_aes256_ctr as ctr)
 (import stdlib.crypto_bcrypt_pbkdf as bcrypt)
 (import stdlib.crypto_ed25519 as ed)
+(import stdlib.crypto_operation_poll as operation)
 (import stdlib.crypto_secret as secret)
 (import stdlib.ssh_credentials as credentials)
 (import stdlib.ssh_key_blob as blob)
@@ -32,6 +36,14 @@
   (Declined)
   (PassphraseCanceled)
   (PassphraseUnavailable))
+
+;: An allowance for callbacks across unlock calls, independent of work.
+(defstruct Attempts
+  (left i64 (:opaque)))
+
+;: Allow at most this many passphrase requests. Zero or less disallows prompts.
+(define (attempts [count : i64]) : Attempts
+  (Attempts count))
 
 ;: Exclusive, cleanup-owned signing state and the canonical public identity.
 (defstruct Key
@@ -58,7 +70,7 @@
     [(UnsupportedKey) Unsupported]
     [(ResourcePolicy) ResourceLimit]
     [(PassphraseRequired) Locked]
-    [(WrongPassphraseOrCorruptKey) Locked]
+    [(WrongPassphraseOrCorruptKey) Corrupt]
     [(Malformed) Corrupt]))
 
 ;: Copy an exact admitted range between live secret owners without exposing bytes.
@@ -117,7 +129,7 @@
   [ciphertext : (& secret.SecretBytes)]
   [key : secret.SecretFixed]
   [counter : secret.SecretFixed]
-  [cancelled? : (-> bool)]) : ctr.CtrResult
+  [control : (& (operation.Poll r))]) : ctr.CtrResult
   (let
     [length (secret.bytes-length ciphertext)]
     [witness : String ""]
@@ -128,19 +140,19 @@
         (secret.close-fixed counter)
         (ctr.CtrErr (ctr.CtrSecret error))]
       [(SecretReadOk data)
-        (ctr.decrypt
+        (ctr.decrypt-controlled
           key
           counter
           (unsafe
             (buf.tl_bytes_view_from_str_parts data length (& witness)))
           length
-          cancelled?)])))
+          control)])))
 
 ;: Split the bcrypt output into AES key and counter and wipe intermediate storage.
 (define (decrypt-derived
   [derived : bcrypt.BcryptPbkdfKey]
   [ciphertext : (& secret.SecretBytes)]
-  [cancelled? : (-> bool)]) : ctr.CtrResult
+  [control : (& (operation.Poll r))]) : ctr.CtrResult
   (let
     [material
       (match (secret.bytes-new 48)
@@ -164,7 +176,7 @@
               (copy-fixed! (& material) 32 (&mut counter) 16))]
           (secret.close-bytes material)
           (if ok
-            (decrypt ciphertext key counter cancelled?)
+            (decrypt ciphertext key counter control)
             (begin
               (secret.close-fixed key)
               (secret.close-fixed counter)
@@ -175,7 +187,8 @@
 (define (unlock-encrypted
   [input : (& e format.Envelope)]
   [ask : (-> Passphrase)]
-  [control : (&mut (credentials.CallControl cancel-life))]) : UnlockResult
+  [control : (&mut (credentials.CallControl cancel-life))]
+  [attempts : (&mut Attempts)]) : UnlockResult
   (let
     [h : (& e format.Header) (format.header input)]
     [ciphertext : (& e secret.SecretBytes) (format.payload input)]
@@ -183,6 +196,7 @@
     (when
       (or (> h.rounds policy.max-rounds) (> h.salt.len policy.max-salt-bytes))
       (return (Rejected ResourceLimit)))
+    (when (<= attempts.left 0) (return (Rejected ResourceLimit)))
     (match (credentials.checkpoint!
       control
       (+
@@ -190,29 +204,32 @@
         (+ (secret.bytes-length ciphertext) policy.max-passphrase-bytes)))
       [(Failed why) (return (Rejected why))]
       [(Done) unit])
+    (-= attempts.left 1)
     (let
-      [passphrase
-        (match (ask)
-          [(Declined) (return (Rejected Locked))]
-          [(PassphraseCanceled) (return (Rejected Canceled))]
-          [(PassphraseUnavailable) (return (Rejected Unavailable))]
-          [(Supplied owner) owner])]
+      [response (ask)]
       (match (credentials.poll control)
         [(Failed why)
-          (secret.close-bytes passphrase)
+          (close-passphrase response)
           (return (Rejected why))]
         [(Done) unit])
       (let
-        [length (secret.bytes-length (& passphrase))]
-        (when
-          (or (= length 0) (> length policy.max-passphrase-bytes))
-          (secret.close-bytes passphrase)
-          (return
-            (Rejected
-              (if (= length 0)
-                Locked
-                ResourceLimit)))))
-      (decrypt-and-validate input passphrase (& policy) control))))
+        [passphrase
+          (match response
+            [(Declined) (return (Rejected Locked))]
+            [(PassphraseCanceled) (return (Rejected Canceled))]
+            [(PassphraseUnavailable) (return (Rejected Unavailable))]
+            [(Supplied owner) owner])]
+        (let
+          [length (secret.bytes-length (& passphrase))]
+          (when
+            (or (= length 0) (> length policy.max-passphrase-bytes))
+            (secret.close-bytes passphrase)
+            (return
+              (Rejected
+                (if (= length 0)
+                  Locked
+                  ResourceLimit)))))
+        (decrypt-and-validate input passphrase (& policy) control)))))
 
 ;: Consume the passphrase and use an immutable control borrow during crypto.
 (define (decrypt-and-validate
@@ -223,16 +240,20 @@
   (let
     [h : (& e format.Header) (format.header input)]
     [ciphertext : (& e secret.SecretBytes) (format.payload input)]
+    [operation (credentials.operation-control control)]
     [derived
-      (bcrypt.derive
+      (bcrypt.derive-controlled
         (& passphrase)
         (buf.as-bytes (& h.salt))
         h.rounds
         48
         policy
-        ctr.never-cancelled)]
+        (& operation))]
     (secret.close-bytes passphrase)
     (match derived
+      [(BcryptPbkdfErr (BcryptPbkdfCancelled _)) (Rejected Canceled)]
+      [(BcryptPbkdfErr (BcryptPbkdfInterrupted why _))
+        (Rejected (credentials.stop-failure why))]
       [(BcryptPbkdfErr _) (Rejected Corrupt)]
       [(BcryptPbkdfOk key)
         (match (credentials.poll control)
@@ -240,7 +261,10 @@
             (bcrypt.close-key key)
             (return (Rejected why))]
           [(Done) unit])
-        (match (decrypt-derived key ciphertext ctr.never-cancelled)
+        (match (decrypt-derived key ciphertext (& operation))
+          [(CtrErr (CtrCancelled _)) (Rejected Canceled)]
+          [(CtrErr (CtrInterrupted why _))
+            (Rejected (credentials.stop-failure why))]
           [(CtrErr _) (Rejected Corrupt)]
           [(CtrPlaintextOk plain)
             (match (credentials.poll control)
@@ -250,7 +274,7 @@
               [(Done) unit])
             (match (format.parse-decrypted input plain)
               [(ErrKey why) (Rejected (format-failure why))]
-              [(OkKey raw) (make-key raw Locked)])])])))
+              [(OkKey raw) (make-key raw Corrupt)])])])))
 
 ;: Read one explicit key file. Charge armor bytes and one key validation unit
 ;: before parsing. A protected key charges ciphertext bytes, the passphrase
@@ -259,7 +283,8 @@
   [armor : (& bytes)]
   [limits : (& format.KeyLimits)]
   [ask : (-> Passphrase)]
-  [control : (&mut (credentials.CallControl cancel-life))]) : UnlockResult
+  [control : (&mut (credentials.CallControl cancel-life))]
+  [attempts : (&mut Attempts)]) : UnlockResult
   (match (credentials.checkpoint! control (buf.bytes-length armor))
     [(Failed why) (return (Rejected why))]
     [(Done) unit])
@@ -284,7 +309,10 @@
                 [(Bcrypt)
                   (with
                     ([owned envelope format.close-envelope])
-                    (unlock-encrypted (& owned) ask control))])])])]
+                    (unlock-encrypted (& owned) ask control attempts))])])])]
+    (match (& result)
+      [(Rejected (or (Canceled) (Deadline) (Unavailable))) (return result)]
+      [_ unit])
     (match (credentials.poll control)
       [(Done) result]
       [(Failed why)
@@ -335,7 +363,15 @@
         Ed25519
         (__tl_bytes-view signature 0 64))]))
 
-;: Retire the exclusive registration. The outer key owner wipes the signer.
+;: Retire the exclusive registration and wipe any signer it held.
 (define (close! [context : (&mut (Context key-life))]) : credentials.Status
-  (set! context.key.active false)
+  (when
+    context.key.active
+    (set! context.key.active false)
+    (ed.retire-signer! (&mut context.key.signer)))
   Done)
+
+(cfg
+  test
+  (define (signer-retired? [key : (& Key)]) : bool
+    (ed.signer-retired? (& key.signer))))

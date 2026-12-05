@@ -153,6 +153,7 @@ crypto_ghash_core.tl
 crypto_hkdf_sha256.tl
 crypto_hmac_sha256.tl
 crypto_known_hosts_hmac_sha1.tl
+crypto_operation_poll.tl
 crypto_p256.tl
 crypto_p256_ecdh.tl
 crypto_p256_ecdsa.tl

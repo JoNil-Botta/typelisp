@@ -225,14 +225,25 @@ repeatable
 # encrypt-256!, its preflight, the stream wipe and the increment are inlined;
 # only the shared cipher body and its checks stay calls. The conditional
 # branch count is pinned: a carry-dependent exit or a data-dependent XOR
-# branch adds one.
+# branch adds one. Loop rotation emits an entry guard on zero versus the
+# public ciphertext length, in addition to the latch on the public offset.
 in fn _tl_stdlib_crypto_aes256_ctr_stdlib_crypto_aes256_ctr_apply_keystream_bang
 not-match ^[[:space:]]+(call|jmp) (_tl_stdlib_crypto_aes256_ctr_stdlib_crypto_aes256_ctr_increment_counter_bang|_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_encrypt_256_bang|_tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_encrypt_checked_bang|_tl_stdlib_crypto_secret_stdlib_crypto_secret_wipe_words_bang)$
 match ^[[:space:]]+call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_cipher_bang$
 match ^[[:space:]]+call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_check_fixed$
 match ^[[:space:]]+call _tl_stdlib_crypto_aes_core_stdlib_crypto_aes_core_overlap_question$
 not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+)
-count = 24 ^[[:space:]]+j(a|ae|b|be|c|e|g|ge|l|le|nc|ne|ns|nz|o|no|p|np|s|z)[[:space:]]
+capture ctr_length_slot ^[[:space:]]+cmpq ([0-9]+)\(%rsp\), %r9$
+capture ctr_exit ^(\.Lf[0-9]+_while_exit\.2):$
+capture ctr_body ^(\.Lf[0-9]+_while_body\.1):$
+after ^[[:space:]]+xorl %r9d, %r9d$
+next-line ^[[:space:]]+cmpq {{ctr_length_slot}}\(%rsp\), %r9$
+after ^[[:space:]]+cmpq {{ctr_length_slot}}\(%rsp\), %r9$
+next-line ^[[:space:]]+jge {{ctr_exit}}$
+after ^[[:space:]]+cmpq {{ctr_length_slot}}\(%rsp\), %r15$
+next-line ^[[:space:]]+jl {{ctr_body}}$
+count = 1 ^[[:space:]]+jge {{ctr_exit}}$
+count = 25 ^[[:space:]]+j(a|ae|b|be|c|e|g|ge|l|le|nc|ne|ns|nz|o|no|p|np|s|z)[[:space:]]
 metric backward-branches >= 4
 contains $15
 count >= 2 ^[[:space:]]+shrl \$8, %[a-z0-9]+$

@@ -108,6 +108,12 @@ It is never polled inside a unit. A `true` result returns
 wiped. The latency is therefore at most one unit, about 2.5 ms at opt2 on the
 machine below.
 
+`derive-controlled` accepts a borrowed `crypto_operation_poll.Poll` at the
+same checkpoints. A caller can use `poll.until` with its sticky cancellation
+flag and absolute monotonic deadline. A missed deadline or clock failure
+returns `BcryptPbkdfInterrupted` with the public stop reason and completed
+units. Cancellation still returns `BcryptPbkdfCancelled`.
+
 ## Vectors
 
 The tests in `tests/inline/bcrypt_pbkdf.tl` check the following vectors:

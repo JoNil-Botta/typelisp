@@ -157,7 +157,8 @@ so this section only maps the modules by area. Import a module with
   `ssh_transport` (client transport engine over an injected duplex stream),
   `ssh_kex_exchange` (authenticated curve25519-sha256 client exchange),
   `ssh_aes128_gcm` (RFC 5647 packet protection with per-key limits),
-  `ssh_private_key` (caller-selected OpenSSH Ed25519 credential provider),
+  `ssh_private_key` (caller-selected OpenSSH Ed25519 credential provider with
+  a work budget, deadline, and passphrase attempt allowance shared across retries),
   `ssh_userauth_client` (public-key userauth over a handed-off transport session),
   `ssh_exec` (one session channel and one exec over the authenticated connection),
   `ssh_client_transport` (authenticated client transport: exchange events, host trust and the userauth handoff),
@@ -166,6 +167,7 @@ so this section only maps the modules by area. Import a module with
   `crypto_p256`, `crypto_p256_ecdsa`, `crypto_ed25519`, `crypto_secret`, `crypto_aes_core`,
   `crypto_aes128_gcm`, `crypto_ghash_core`, `crypto_hkdf_sha256`,
   `crypto_hmac_sha256`, `crypto_bcrypt_pbkdf`, `crypto_aes256_ctr`, `crypto_known_hosts_hmac_sha1`,
+  `crypto_operation_poll` (borrowed cancellation and deadline checks),
   `x509_time`, `x509` (owned certificate models,
   exact signed bytes and parsed extensions; no trust/signature decisions),
   `x509_trust` (bounded, deduplicated trust-anchor sets from explicit DER/PEM

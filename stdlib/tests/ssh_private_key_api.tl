@@ -48,6 +48,17 @@
 (define (incorrect) : private_key.Passphrase
   (supply "wrong"))
 
+(define (empty) : private_key.Passphrase
+  (match (secret.bytes-new 0)
+    [(SecretBytesOk passphrase)
+      (+= prompts 1)
+      (Supplied passphrase)]
+    [(SecretBytesErr _) (io.panic "fixture allocation failed")]))
+
+(define (decline) : private_key.Passphrase
+  (+= prompts 1)
+  (Declined))
+
 (define (assert-passphrase-wiped) : unit
   (test.assert-false
     (unsafe
@@ -165,22 +176,105 @@
   (let
     [cancel (credentials.cancellation)]
     [control (credentials.call-control (& cancel) 9223372036854775807 4096)]
+    [attempts (private_key.attempts expected-prompts)]
     (set! prompts 0)
     (match (private_key.unlock
       (buf.str-as-bytes armor)
       (& (format.default-limits))
       correct
-      (&mut control))
+      (&mut control)
+      (&mut attempts))
       [(Rejected _) (io.panic "fixture unlock failed")]
       [(Unlocked key)
         (with
           ([owned key private_key.close-key])
-          (exercise (&mut owned) (&mut control)))])
+          (cfg
+            test
+            (test.assert-false
+              (private_key.signer-retired? (& owned))
+              "live signer")
+            unit)
+          (exercise (&mut owned) (&mut control))
+          (cfg
+            test
+            (test.assert-true
+              (private_key.signer-retired? (& owned))
+              "close retired owned signer")
+            unit)
+          (assert-stale (&mut owned) (&mut control)))])
     (test.assert-i64-eq
       prompts
       expected-prompts
       "one callback only for encrypted armor")
     (when (= expected-prompts 1) (assert-passphrase-wiped))))
+
+(define (assert-stale
+  [key : (&mut key-life private_key.Key)]
+  [control : (&mut (credentials.CallControl cancel-life))]) : unit
+  (match (provider.open (private_key.context key) (credentials.default-limits))
+    [(OpenFailed _) (io.panic "registration rejected retired context")]
+    [(Opened opened)
+      (with
+        ([live opened provider.release-provider])
+        (match (provider.enumerate! (&mut live) control)
+          [(Failed (Stale)) unit]
+          [_ (io.panic "retired key offered an identity")]))]))
+
+(define (failed-registration) : unit
+  (let
+    [cancel (credentials.cancellation)]
+    [control (credentials.call-control (& cancel) 9223372036854775807 4096)]
+    [attempts (private_key.attempts 0)]
+    [limits (credentials.default-limits)]
+    (set! limits.identities -1)
+    (match (private_key.unlock
+      (buf.str-as-bytes (& clear))
+      (& (format.default-limits))
+      correct
+      (&mut control)
+      (&mut attempts))
+      [(Rejected _) (io.panic "fixture unlock failed")]
+      [(Unlocked key)
+        (with
+          ([owned key private_key.close-key])
+          (match (provider.open (private_key.context (&mut owned)) limits)
+            [(OpenFailed (ResourceLimit)) unit]
+            [(OpenFailed _) (io.panic "unexpected registration failure")]
+            [(Opened unexpected)
+              (provider.release-provider unexpected)
+              (io.panic "invalid limits admitted")])
+          (cfg
+            test
+            (test.assert-true
+              (private_key.signer-retired? (& owned))
+              "failed open retired owned signer")
+            unit)
+          (assert-stale (&mut owned) (&mut control)))])))
+
+(define (reject-with-control
+  [armor : (& str)]
+  [callback : (-> private_key.Passphrase)]
+  [why : credentials.Failure]
+  [control : (&mut (credentials.CallControl cancel-life))]
+  [attempts : (&mut private_key.Attempts)]) : unit
+  (match (private_key.unlock
+    (buf.str-as-bytes armor)
+    (& (format.default-limits))
+    callback
+    control
+    attempts)
+    [(Unlocked key)
+      (private_key.close-key key)
+      (io.panic "invalid fixture published a signer")]
+    [(Rejected actual)
+      (let
+        [actual-label (credentials.failure-label actual)]
+        [expected-label (credentials.failure-label why)]
+        (test.assert-true
+          (credentials.same-preimage?
+            (buf.str-as-bytes (& actual-label))
+            (buf.str-as-bytes (& expected-label)))
+          "redacted failure category"))]))
 
 (define (reject
   [armor : (& str)]
@@ -192,40 +286,70 @@
   (let
     [cancel (credentials.cancellation)]
     [control (credentials.call-control (& cancel) deadline work)]
+    [attempts (private_key.attempts 1)]
     (set! prompts 0)
-    (match (private_key.unlock
-      (buf.str-as-bytes armor)
-      (& (format.default-limits))
-      callback
-      (&mut control))
-      [(Unlocked key)
-        (private_key.close-key key)
-        (io.panic "invalid fixture published a signer")]
-      [(Rejected actual)
-        (let
-          [actual-label (credentials.failure-label actual)]
-          [expected-label (credentials.failure-label why)]
-          (test.assert-true
-            (credentials.same-preimage?
-              (buf.str-as-bytes (& actual-label))
-              (buf.str-as-bytes (& expected-label)))
-            "redacted failure category"))])
+    (reject-with-control armor callback why (&mut control) (&mut attempts))
     (test.assert-i64-eq
       prompts
       expected-prompts
       "callback bounded by preflight")
     (when (= expected-prompts 1) (assert-passphrase-wiped))))
 
+(define (repeated-unlock) : unit
+  (let
+    [cancel (credentials.cancellation)]
+    [control (credentials.call-control (& cancel) 9223372036854775807 32768)]
+    [attempts (private_key.attempts 3)]
+    (set! prompts 0)
+    (reject-with-control
+      (& encrypted)
+      decline
+      Locked
+      (&mut control)
+      (&mut attempts))
+    (reject-with-control
+      (& encrypted)
+      empty
+      Locked
+      (&mut control)
+      (&mut attempts))
+    (reject-with-control
+      (& encrypted)
+      incorrect
+      Corrupt
+      (&mut control)
+      (&mut attempts))
+    (assert-passphrase-wiped)
+    (reject-with-control
+      (& encrypted)
+      correct
+      ResourceLimit
+      (&mut control)
+      (&mut attempts))
+    (test.assert-i64-eq
+      prompts
+      3
+      "aggregate attempts exhausted with work remaining")
+    (credentials.cancel! (& cancel))
+    (reject-with-control
+      (& encrypted)
+      correct
+      Canceled
+      (&mut control)
+      (&mut attempts))))
+
 (define (main) : i64
   (let
     [deadline : i64 9223372036854775807]
     (success (& clear) 0)
     (success (& encrypted) 1)
-    (reject (& encrypted) incorrect Locked 4096 deadline 1)
+    (failed-registration)
+    (repeated-unlock)
+    (reject (& encrypted) incorrect Corrupt 4096 deadline 1)
     (reject (& encrypted) private_key.no-passphrase Locked 4096 deadline 0)
-    (reject (& bad-checkints) correct Locked 4096 deadline 1)
-    (reject (& bad-padding) correct Locked 4096 deadline 1)
-    (reject (& bad-encrypted-seed) correct Locked 4096 deadline 1)
+    (reject (& bad-checkints) correct Corrupt 4096 deadline 1)
+    (reject (& bad-padding) correct Corrupt 4096 deadline 1)
+    (reject (& bad-encrypted-seed) correct Corrupt 4096 deadline 1)
     (reject (& bad-seed) correct Corrupt 4096 deadline 0)
     (reject (& bad-public) correct Corrupt 4096 deadline 0)
     (reject (& bad-cipher) correct Unsupported 4096 deadline 0)
@@ -234,3 +358,8 @@
     (reject (& encrypted) correct ResourceLimit 1000 deadline 0)
     (reject (& encrypted) correct Deadline 4096 -1 0)
     42))
+
+(test
+  ssh-private-key-retires-signer-before-key-close
+  (success (& clear) 0)
+  (failed-registration))

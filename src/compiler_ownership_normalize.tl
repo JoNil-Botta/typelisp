@@ -15730,6 +15730,26 @@
                 (= (array-ref shapes.lens.items from-shape) 0)
                 (= (array-ref shapes.lens.items to-shape) 0))
               unit]
+            ;; Typing retains the view tag on a copied pattern field. Its
+            ;; canonical Copy value carries no loan when the tag is its only
+            ;; region and its class holds no references. Equating that tag
+            ;; with the whole payload would keep the match borrowed (#10688).
+            [(and
+                (not shapes.lender?)
+                (>= from-shape 0)
+                (array-ref shapes.views.items from-shape)
+                (>= to-shape 0)
+                (array-ref shapes.views.items to-shape)
+                (= (array-ref shapes.lens.items to-shape) 1)
+                (= (normalize-reference-kind state to) 0)
+                (normalize-copy-type?
+                  state
+                  (array-ref state.body.places to).type.index)
+                (> (normalize-binder-of state to) 0)
+                (normalize-view-loan?
+                  state
+                  (normalize-route-parent state (- -2 to))))
+              unit]
             [else
               (normalize-relate-heads!
                 (&mut edges)

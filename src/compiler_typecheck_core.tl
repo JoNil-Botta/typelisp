@@ -3,6 +3,7 @@
 (import stdlib.io)
 (import stdlib.arena)
 (import stdlib.comptime)
+(import stdlib.dense_list)
 (import compiler_owned_view as owned_view)
 (import compiler_typed_occurrence as typed)
 (import compiler_ownership_core as ownership)
@@ -91111,14 +91112,12 @@
     (No)))
 
 ;; Variant registries retain declaration-spelled payload types. Resolve them in
-;; the enum owner's module just as binding does before recursively deciding
-;; whether the payload pattern covers the whole variant.
-(define (tc-variant-pattern-irrefutable-id?
+;; the enum owner's module just as binding does before checking coverage.
+(define (tc-variant-coverage-types
   [ctx : TcContext]
   [enum-id : i64]
   [variant-id : i64]
-  [enum-lifetimes : (& ast.AstLifetimeList)]
-  [args : ast.AstPatternList]) : bool
+  [enum-lifetimes : (& ast.AstLifetimeList)]) : ResultTcVariantPayloadTypes
   (let
     [handle : i64
       (tc-source-variant-handle-for-enum-id-or
@@ -91138,18 +91137,25 @@
             (tc-context-symbols ctx)
             handle)
             [(Ok fields)
-              (match (tc-variant-pattern-payload-types
+              (tc-variant-pattern-payload-types
                 ctx
                 owner-id
                 (csym.compiler-registry-handle-owner-index handle)
                 enum-lifetimes
-                fields)
-                [(Ok payload-fields)
-                  (tc-pattern-list-irrefutable? ctx args payload-fields)]
-                [(Err _) false])]
-            [(Err _) false])
-          false))
-      false)))
+                fields)]
+            [(Err message) (Err message)])
+          (Err "typecheck: invalid variant owner")))
+      (Err "typecheck: unknown variant"))))
+
+(define (tc-variant-pattern-irrefutable-id?
+  [ctx : TcContext]
+  [enum-id : i64]
+  [variant-id : i64]
+  [enum-lifetimes : (& ast.AstLifetimeList)]
+  [args : ast.AstPatternList]) : bool
+  (match (tc-variant-coverage-types ctx enum-id variant-id enum-lifetimes)
+    [(Ok payload-fields) (tc-pattern-list-irrefutable? ctx args payload-fields)]
+    [(Err _) false]))
 
 (define (tc-struct-pattern-irrefutable?
   [ctx : TcContext]
@@ -91556,6 +91562,276 @@
             enum-lifetimes
             (+ index 1)))])))
 
+(defstruct TcPayloadRows
+  (slots (__tl_dyn-array ast.AstPatternList))
+  (len i64))
+
+(dense_list.compiler-dense-list-operations
+  ast.AstPatternList
+  TcPayloadRows
+  tc-payload-rows
+  caller-provided-fallback
+  minimum-one
+  compiler-dense-list-unused-shared-zero-storage)
+
+(defenum TcPayloadHead
+  (Default)
+  (Variant i64 i64)
+  (BoolValue bool))
+
+;; Keep each arm's payload patterns in one row. Specializing the first
+;; column keeps only rows that cover the chosen constructor, followed by
+;; their remaining columns. This preserves correlations between payloads.
+(define (tc-payload-coverage-add!
+  [ctx : TcContext]
+  [pattern : ast.AstPattern]
+  [row : (& ast.AstPatternList)]
+  [ty-id : i64]
+  [head : TcPayloadHead]
+  [arity : i64]
+  [out : (&mut out TcPayloadRows)]) : bool
+  (match pattern
+    [(ast.AstPattern.Or alternatives-box)
+      (let
+        [alternatives (& (deref alternatives-box))]
+        [specific? : bool false]
+        (for [index (iterator.range 0 alternatives.len)]
+          (when
+            (tc-payload-coverage-add!
+              ctx
+              (ast.ast-pattern-list-get
+                alternatives
+                index
+                (ast.ast-pattern-fallback))
+              row
+              ty-id
+              head
+              arity
+              out)
+            (set! specific? true)))
+        specific?)]
+    [_
+      (let
+        [next : ast.AstPatternList
+          (ast.ast-pattern-list-with-capacity (+ arity (- row.len 1)))]
+        [specific? : bool
+          (if (match (& pattern)
+            [(or (ast.AstPattern.Wildcard) (ast.AstPattern.Binding _)
+                 (ast.AstPattern.Var _ _))
+              true]
+            [(ast.AstPattern.Literal _) false]
+            [_
+              (tc-sub-pattern-irrefutable?
+                ctx
+                (ast.clone-ast-pattern (& pattern))
+                (ast.ty-node-get ty-id))])
+            (begin
+              (for [_index (iterator.range 0 arity)]
+                (ast.ast-pattern-list-push
+                  (&mut next)
+                  (ast.AstPattern.Wildcard)))
+              false)
+            (match head
+              [(TcPayloadHead.Variant enum-id variant-id)
+                (match pattern
+                  [(ast.AstPattern.Variant name args-box)
+                    (unless
+                      (tc-variant-name-matches-id? ctx enum-id name variant-id)
+                      (return false))
+                    (ast.ast-pattern-list-append-from
+                      (&mut next)
+                      (& (deref args-box))
+                      0)
+                    true]
+                  [_ (return false)])]
+              [(TcPayloadHead.BoolValue want)
+                (unless (tc-pattern-covers-bool? pattern want) (return false))
+                true]
+              [(TcPayloadHead.Default) (return false)]))]
+        (ast.ast-pattern-list-append-from (&mut next) row 1)
+        (tc-payload-rows-push out next)
+        specific?)]))
+
+(define (tc-payload-coverage-specialize!
+  [ctx : TcContext]
+  [rows : (& rows TcPayloadRows)]
+  [ty-id : i64]
+  [head : TcPayloadHead]
+  [arity : i64]
+  [out : (&mut out TcPayloadRows)]) : bool
+  (let
+    [specific? : bool false]
+    (for [index (iterator.range 0 rows.len)]
+      (let
+        [row : ast.AstPatternList
+          (tc-payload-rows-get rows index (ast.ast-pattern-list-new))]
+        (when
+          (tc-payload-coverage-add!
+            ctx
+            (ast.ast-pattern-list-get (& row) 0 (ast.ast-pattern-fallback))
+            (& row)
+            ty-id
+            head
+            arity
+            out)
+          (set! specific? true))))
+    specific?))
+
+(define (tc-payload-coverage-branch?
+  [ctx : TcContext]
+  [rows : (& rows TcPayloadRows)]
+  [types : (& types ast.AstTypeList)]
+  [ty-id : i64]
+  [head : TcPayloadHead]
+  [fields : ast.AstTypeList]) : bool
+  (let
+    [next : TcPayloadRows (tc-payload-rows-with-capacity rows.len)]
+    ;; The default rows already failed on the remaining columns. A branch
+    ;; with only those rows cannot fill the gap. This also avoids repeatedly
+    ;; expanding wildcard payloads of recursive variants.
+    (and
+      (tc-payload-coverage-specialize!
+        ctx
+        rows
+        ty-id
+        head
+        fields.len
+        (&mut next))
+      (let
+        [next-types : ast.AstTypeList
+          (ast.ast-type-list-with-capacity (+ fields.len (- types.len 1)))]
+        (ast.ast-type-list-append-from (&mut next-types) (& fields) 0)
+        (ast.ast-type-list-append-from (&mut next-types) types 1)
+        (tc-payload-rows-exhaustive? ctx (& next) (& next-types))))))
+
+(define (tc-payload-coverage-enum?
+  [ctx : TcContext]
+  [rows : (& rows TcPayloadRows)]
+  [types : (& types ast.AstTypeList)]
+  [ty-id : i64]
+  [enum-id : i64]
+  [lifetimes : (& ast.AstLifetimeList)]) : bool
+  (match (tc-context-enum-variants-id
+    ctx
+    enum-id
+    (tc-nominal-name-id-display enum-id))
+    [(Ok variants)
+      (for [index (iterator.range 0 variants.len)]
+        (match (ast.ast-variant-def-list-get
+          (& variants)
+          index
+          (ast.ast-variant-def-fallback))
+          [(Def variant-id _ _)
+            (match (tc-variant-coverage-types ctx enum-id variant-id lifetimes)
+              [(Ok fields)
+                (unless
+                  (tc-payload-coverage-branch?
+                    ctx
+                    rows
+                    types
+                    ty-id
+                    (TcPayloadHead.Variant enum-id variant-id)
+                    fields)
+                  (return false))]
+              [(Err _) (return false)])]))
+      true]
+    [(Err _) false]))
+
+(define (tc-payload-rows-exhaustive?
+  [ctx : TcContext]
+  [rows : (& rows TcPayloadRows)]
+  [types : (& types ast.AstTypeList)]) : bool
+  (cond
+    [(= rows.len 0) false]
+    [(= types.len 0) true]
+    [else
+      (let
+        [ty-id : i64 (ast.ast-type-list-get types 0 (ast.ast-type-id-fallback))]
+        [defaults : TcPayloadRows (tc-payload-rows-with-capacity rows.len)]
+        [_
+          (tc-payload-coverage-specialize!
+            ctx
+            rows
+            ty-id
+            (TcPayloadHead.Default)
+            0
+            (&mut defaults))]
+        (when
+          (> defaults.len 0)
+          (let
+            [rest-types : ast.AstTypeList
+              (ast.ast-type-list-with-capacity (- types.len 1))]
+            (ast.ast-type-list-append-from (&mut rest-types) types 1)
+            (when
+              (tc-payload-rows-exhaustive? ctx (& defaults) (& rest-types))
+              (return true))))
+        (match (tc-type-strip-region
+          (tc-resolve-type ctx (ast.ty-node-get ty-id)))
+          [(ast.AstType.Enum enum-id)
+            (tc-payload-coverage-enum?
+              ctx
+              rows
+              types
+              ty-id
+              enum-id
+              (& (ast.ast-lifetime-list-new)))]
+          [(ast.AstType.EnumArgs enum-id lifetimes)
+            (tc-payload-coverage-enum?
+              ctx
+              rows
+              types
+              ty-id
+              enum-id
+              (& (deref lifetimes)))]
+          [(ast.AstType.Bool)
+            (and
+              (tc-payload-coverage-branch?
+                ctx
+                rows
+                types
+                ty-id
+                (TcPayloadHead.BoolValue true)
+                (ast.ast-type-list-new))
+              (tc-payload-coverage-branch?
+                ctx
+                rows
+                types
+                ty-id
+                (TcPayloadHead.BoolValue false)
+                (ast.ast-type-list-new)))]
+          [_ false]))]))
+
+(define (tc-match-arms-cover-variant-payloads?
+  [ctx : TcContext]
+  [arms : (& arms ast.AstMatchArmList)]
+  [enum-id : i64]
+  [variant-id : i64]
+  [lifetimes : (& ast.AstLifetimeList)]) : bool
+  (let
+    [rows : TcPayloadRows (tc-payload-rows-with-capacity arms.len)]
+    (for [index (iterator.range 0 arms.len)]
+      (match (ast.ast-match-arm-list-get
+        arms
+        index
+        (ast.ast-match-arm-fallback))
+        [(Arm pattern _)
+          (match pattern
+            [(ast.AstPattern.Variant name args-box)
+              (when
+                (tc-variant-name-matches-id? ctx enum-id name variant-id)
+                (let
+                  [args (& (deref args-box))]
+                  [row : ast.AstPatternList
+                    (ast.ast-pattern-list-with-capacity args.len)]
+                  (ast.ast-pattern-list-append-from (&mut row) args 0)
+                  (tc-payload-rows-push (&mut rows) row)))]
+            [_ unit])]))
+    (if (= rows.len 0)
+      false
+      (match (tc-variant-coverage-types ctx enum-id variant-id lifetimes)
+        [(Ok types) (tc-payload-rows-exhaustive? ctx (& rows) (& types))]
+        [(Err _) false]))))
+
 (define (tc-match-missing-variant-message [variant-name : String]) : String
   (str_cat.str-cat
     (cdiag.compiler-diagnostic-typecheck-tag (NonExhaustiveMatch))
@@ -91685,16 +91961,23 @@
       index
       (ast.ast-variant-def-fallback))
       [(Def name _ _)
-        (if (tc-match-arms-cover-variant-at?
-          ctx
-          (& arms)
-          arm-names
-          enum-id
-          name
-          (tc-variant-name-handle ctx enum-id name)
-          (tc-variant-member-name-id (tc-context-structural-session ctx) name)
-          (tc-global-shared-view enum-lifetimes)
-          0)
+        (if (or
+          (tc-match-arms-cover-variant-at?
+            ctx
+            (& arms)
+            arm-names
+            enum-id
+            name
+            (tc-variant-name-handle ctx enum-id name)
+            (tc-variant-member-name-id (tc-context-structural-session ctx) name)
+            (tc-global-shared-view enum-lifetimes)
+            0)
+          (tc-match-arms-cover-variant-payloads?
+            ctx
+            (& arms)
+            enum-id
+            name
+            (& enum-lifetimes)))
           (tc-enum-variants-exhaustive-ok-at
             ctx
             enum-id

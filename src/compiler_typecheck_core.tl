@@ -15833,6 +15833,23 @@
         (& (ast.ast-ty-array (& (ast.AstType.Bool)) capability))
         list))))
 
+;; An arena-owned slot may have a region tag the ordinary admission test
+;; cannot classify. Use the same arena erasure as the ownership graph, keeping
+;; the original slot types for contextual inference and region escape checks.
+(define (tc-selected-arena-tuple-type-ok?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [sink : (& sink (TcSelectedSink store lease intern bind))]) : bool
+  (match sink
+    [(TcSelectedSink.Capture store _ _)
+      (tc-selected-call-type-ok?
+        ctx
+        (tc-selected-arena-erase
+          ctx
+          (& (typed.typed-arena-regions-copy (& (deref (deref store)))))
+          (ast.clone-ast-type ty)))]
+    [_ false]))
+
 ;; `(tuple a b ...)` (SPEC tuples): legacy typing decides the tuple type; each
 ;; element is inferred against its slot type and moved into the tuple (form
 ;; 129: a mutable reference element moves, it is not reborrowed).
@@ -15856,7 +15873,8 @@
           [(TcSelectedSink.Query) true]
           [_ false])
         (return (tc-selected-unrepresented (ResultTcType.Ok ty) sink)))
-      (match (tc-resolve-type ctx (tc-global-shared-view ty))
+      (match (tc-type-strip-region
+        (tc-resolve-type ctx (tc-global-shared-view ty)))
         [(ast.AstType.Tuple elems)
           (let
             [slots : ast.AstTypeList (ast.ast-type-list-box-shared-view elems)]
@@ -15864,7 +15882,10 @@
               (!=
                 (ast.ast-type-list-len (& slots))
                 (ast.ast-expr-list-len items))
-              (not (tc-selected-call-type-ok? ctx (tc-global-shared-view ty))))
+              (not
+                (or
+                  (tc-selected-call-type-ok? ctx (tc-global-shared-view ty))
+                  (tc-selected-arena-tuple-type-ok? ctx (& ty) (& sink)))))
               (tc-selected-unrepresented (ResultTcType.Ok ty) sink)
               (match (tc-infer-selected-tuple-items
                 ctx

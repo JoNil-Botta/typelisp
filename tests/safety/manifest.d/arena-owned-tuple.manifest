@@ -1,0 +1,8 @@
+arena_owned_tuple_escape_element|check-fail|tests/safety/arena_owned_tuple_escape_element.tl|tests/safety/arena_owned_tuple_escape_element.tl:6:5|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'phase'
+arena_owned_tuple_escape_element_windows|check-fail-windows|tests/safety/arena_owned_tuple_escape_element.tl|-|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'phase'
+arena_owned_tuple_escape_tuple|check-fail|tests/safety/arena_owned_tuple_escape_tuple.tl|tests/safety/arena_owned_tuple_escape_tuple.tl:6:5|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'phase'
+arena_owned_tuple_escape_tuple_windows|check-fail-windows|tests/safety/arena_owned_tuple_escape_tuple.tl|-|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'phase'
+arena_owned_tuple_move|check-fail|tests/safety/arena_owned_tuple_move.tl|tests/safety/arena_owned_tuple_move.tl:9:32|error[E0208]: typecheck: use of moved value `s`
+arena_owned_tuple_move_windows|check-fail-windows|tests/safety/arena_owned_tuple_move.tl|-|error[E0208]: typecheck: use of moved value `s`
+arena_owned_tuple_undischarged|check-fail|tests/safety/arena_owned_tuple_undischarged.tl|tests/safety/arena_owned_tuple_undischarged.tl:15:7|error[E0211]: typecheck: cleanup obligation of `t` is not discharged at the end of its let scope
+arena_owned_tuple_undischarged_windows|check-fail-windows|tests/safety/arena_owned_tuple_undischarged.tl|-|error[E0211]: typecheck: cleanup obligation of `t` is not discharged at the end of its let scope

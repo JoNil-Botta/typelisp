@@ -122,12 +122,22 @@ printf "tlmem-terminal-v1 %s %s\n" "$_tlmem_owner" "$_tlmem_status" > "$_tlmem_t
 exit "$_tlmem_status"'
 
 linux_memory_limit_validate_bytes() {
-    case "$1" in
+    _linux_memory_limit_bytes=${1#"${1%%[!0]*}"}
+    case "$_linux_memory_limit_bytes" in
         "" | *[!0-9]* | 0)
             echo "Linux memory limit must be a positive byte count: $1" >&2
             return 2
             ;;
     esac
+    if ! [ "$_linux_memory_limit_bytes" -le 9223372036854775807 ] 2>/dev/null; then
+        echo "Linux memory limit exceeds the signed 64-bit byte range: $1" >&2
+        return 2
+    fi
+    if [ "${2:-0}" -eq 1 ] &&
+        [ "$_linux_memory_limit_bytes" -gt "$((9223372036854775807 - 67108864))" ]; then
+        echo "Linux memory limiting cannot reserve sampler headroom for $1 bytes" >&2
+        return 2
+    fi
 }
 
 # The cgroup v2 directory of the calling process, in
@@ -268,13 +278,18 @@ linux_memory_limit_finish() {
         fi
         echo "[memory-limit] OOM peak sources: cgroup memory.peak $_linux_memory_limit_cgroup_bytes (oom_kill $_linux_memory_limit_cgroup_kills), $_linux_memory_limit_summary_label $_linux_memory_limit_summary_bytes, sampler $_linux_memory_limit_sampled_bytes; $_linux_memory_limit_evidence" >&2
     fi
-    if [ "$_linux_memory_limit_sampled" -eq 1 ] &&
-        [ "$_linux_memory_limit_finish_status" -eq 2 ] &&
-        [ "$_linux_memory_limit_sampled_bytes" -eq 0 ] &&
-        [ "$_linux_memory_limit_oom" -eq 0 ]; then
-        # A failed sampler setup must not turn the launcher's own memory into
-        # evidence that the requested workload ran under an established cap.
-        _linux_memory_limit_peak_bytes=0
+    if [ "$_linux_memory_limit_oom" -eq 0 ] &&
+        [ "$_linux_memory_limit_sampled" -eq 1 ] &&
+        [ "$_linux_memory_limit_finish_status" -ne 124 ] &&
+        [ "$_linux_memory_limit_finish_status" -ne 137 ]; then
+        if ! IFS= read -r _linux_memory_limit_completion < "$_linux_memory_limit_sampler_result" ||
+            [ "$_linux_memory_limit_completion" != "completed $_linux_memory_limit_finish_status" ]; then
+            # The launcher's peak is not a measurement of a completed workload.
+            echo "process-group sampler did not record workload completion" >&2
+            _linux_memory_limit_peak_bytes=0
+            _linux_memory_limit_terminal_invalid=1
+            [ "$_linux_memory_limit_finish_status" -ne 0 ] || _linux_memory_limit_finish_status=2
+        fi
     fi
     if [ -n "${TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE:-}" ]; then
         printf '%s\n' "$_linux_memory_limit_peak_bytes" \
@@ -347,15 +362,12 @@ linux_memory_limit_run_systemd() {
     # The bounded runner's explicit sampler re-establishes its own destination
     # from an argument; ordinary nested helpers must choose a fresh one.
     set -- env -u TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE \
-        -u TYPELISP_LINUX_MEMORY_LIMIT_CGROUP_PEAK_FILE "$@"
+        -u TYPELISP_LINUX_MEMORY_LIMIT_CGROUP_PEAK_FILE \
+        -u TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT "$@"
     if [ "$_linux_memory_limit_sampled" -eq 1 ]; then
         # The workload keeps its exact requested ceiling. The separate sampler
         # leaf has bounded headroom outside the workload's OOM domain.
         _linux_memory_limit_service_bytes=$((_linux_memory_limit_bytes + 67108864))
-        [ "$_linux_memory_limit_service_bytes" -gt "$_linux_memory_limit_bytes" ] || {
-            echo "Linux memory limiting cannot reserve sampler headroom" >&2
-            return 2
-        }
         _linux_memory_limit_subgroup=sampler
     else
         set -- sh -c "$_linux_memory_limit_launch_program" sh \
@@ -500,6 +512,24 @@ linux_memory_limit_run_systemd() {
         "$_linux_memory_limit_hook_text"
 }
 
+# Wait at most 10 seconds for a cgroup subtree to empty.
+linux_memory_limit_wait_for_empty_node() {
+    _linux_memory_limit_empty_attempt=0
+    while [ "$_linux_memory_limit_empty_attempt" -lt 200 ]; do
+        if [ -r "$1/cgroup.events" ]; then
+            while read -r _linux_memory_limit_key _linux_memory_limit_value; do
+                if [ "$_linux_memory_limit_key" = populated ] &&
+                    [ "$_linux_memory_limit_value" = 0 ]; then
+                    return 0
+                fi
+            done < "$1/cgroup.events"
+        fi
+        _linux_memory_limit_empty_attempt=$((_linux_memory_limit_empty_attempt + 1))
+        sleep 0.05
+    done
+    return 1
+}
+
 # Kill everything left in nested node $2 of enclosing workload node $1, which
 # this invocation created, wait until it is empty and remove it with every
 # cgroup below it. Anything but a cgroup path without `.` or `..` components
@@ -527,21 +557,7 @@ linux_memory_limit_release_node() {
     set -- "$1/$2"
     [ -d "$1" ] || return 0
     printf '1\n' > "$1/cgroup.kill" 2>/dev/null || true
-    _linux_memory_limit_release_attempt=0
-    while :; do
-        _linux_memory_limit_populated=1
-        if [ -r "$1/cgroup.events" ]; then
-            while read -r _linux_memory_limit_key _linux_memory_limit_value; do
-                if [ "$_linux_memory_limit_key" = populated ]; then
-                    _linux_memory_limit_populated=$_linux_memory_limit_value
-                fi
-            done < "$1/cgroup.events"
-        fi
-        [ "$_linux_memory_limit_populated" != 0 ] || break
-        [ "$_linux_memory_limit_release_attempt" -lt 200 ] || break
-        _linux_memory_limit_release_attempt=$((_linux_memory_limit_release_attempt + 1))
-        sleep 0.05
-    done
+    linux_memory_limit_wait_for_empty_node "$1" || true
     find "$1" -depth -type d -exec rmdir -- {} + 2>/dev/null || {
         echo "Linux memory limiting could not remove nested cgroup $1; its enclosing workload's teardown removes it" >&2
         return 1
@@ -562,10 +578,6 @@ linux_memory_limit_run_nested() {
         # The sampled shape of a top-level unit: a sampler leaf with bounded
         # headroom beside the workload node the sampler creates.
         _linux_memory_limit_node_bytes=$((_linux_memory_limit_bytes + 67108864))
-        [ "$_linux_memory_limit_node_bytes" -gt "$_linux_memory_limit_bytes" ] || {
-            echo "Linux memory limiting cannot reserve sampler headroom" >&2
-            return 2
-        }
         _linux_memory_limit_node_oom_group=0
         _linux_memory_limit_node_leaf=sampler
     fi
@@ -615,7 +627,8 @@ linux_memory_limit_run_nested() {
         "$_linux_memory_limit_nested/$_linux_memory_limit_node_leaf" \
         "$_linux_memory_limit_node_env" \
         env -u TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE \
-        -u TYPELISP_LINUX_MEMORY_LIMIT_CGROUP_PEAK_FILE "$@" ||
+        -u TYPELISP_LINUX_MEMORY_LIMIT_CGROUP_PEAK_FILE \
+        -u TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT "$@" ||
         _linux_memory_limit_status=$?
 
     linux_memory_limit_read_oom_kills "$_linux_memory_limit_workload/tlmem-run" ||
@@ -1046,6 +1059,31 @@ linux_memory_limit_release_gate() {
     rmdir -- "${_linux_memory_limit_gate_dir:?}"
 }
 
+# Terminate the entire workload cgroup. With the gate still closed, the
+# launcher may not have reached the cgroup yet. Bound both cleanup waits.
+linux_memory_limit_cleanup_failed_sample() {
+    if [ "${1:-}" = gated ]; then
+        kill -KILL "$_linux_memory_limit_pid" 2>/dev/null || true
+    fi
+    if ! printf '1\n' > "$_linux_memory_limit_workload/cgroup.kill" ||
+        ! linux_memory_limit_wait_for_empty_node "$_linux_memory_limit_workload"; then
+        echo "process-group sampler could not empty $_linux_memory_limit_workload; backend teardown will retry" >&2
+    fi
+    _linux_memory_limit_reap_attempt=0
+    while kill -0 "$_linux_memory_limit_pid" 2>/dev/null; do
+        if linux_memory_limit_read_proc_stat "$_linux_memory_limit_pid"; then
+            case $_linux_memory_limit_proc_state in Z | X) break ;; esac
+        fi
+        if [ "$_linux_memory_limit_reap_attempt" -ge 100 ]; then
+            echo "process-group sampler could not reap workload PID $_linux_memory_limit_pid within 5 seconds" >&2
+            return 1
+        fi
+        _linux_memory_limit_reap_attempt=$((_linux_memory_limit_reap_attempt + 1))
+        sleep 0.05
+    done
+    wait "$_linux_memory_limit_pid" 2>/dev/null || true
+}
+
 linux_memory_limit_wait_for_process_group() {
     _linux_memory_limit_isolation_ms=0
     while :; do
@@ -1067,8 +1105,73 @@ linux_memory_limit_wait_for_process_group() {
     done
 }
 
+linux_memory_limit_open_gate() {
+    if ! linux_memory_limit_wait_for_process_group "$1"; then
+        echo "process-group sampler failed to isolate command process group after ${_linux_memory_limit_isolation_ms} ms (limit 5000 ms)" >&2
+        return 1
+    fi
+    if [ -z "$_linux_memory_limit_pgid" ]; then
+        echo "process-group sampler lost its launcher before opening the gate" >&2
+        return 2
+    fi
+    echo "process-group sampler isolated command process group after ${_linux_memory_limit_isolation_ms} ms" >&2
+
+    _linux_memory_limit_sample_attempt=0
+    _linux_memory_limit_rss=0
+    while [ "$_linux_memory_limit_rss" -eq 0 ] \
+        && [ "$_linux_memory_limit_sample_attempt" -lt 100 ]; do
+        linux_memory_limit_read_process_group_rss_kib \
+            "$_linux_memory_limit_pid" "$_linux_memory_limit_workload" || {
+                echo "process-group sampler failed to read initial process memory" >&2
+                return 2
+            }
+        _linux_memory_limit_rss=$_linux_memory_limit_rss_kib
+        if [ "$_linux_memory_limit_rss" -eq 0 ]; then
+            if ! linux_memory_limit_read_proc_stat "$_linux_memory_limit_pid" ||
+                [ "$_linux_memory_limit_proc_state" = Z ] ||
+                [ "$_linux_memory_limit_proc_state" = X ]; then
+                break
+            fi
+            sleep 0.01
+        fi
+        _linux_memory_limit_sample_attempt=$((_linux_memory_limit_sample_attempt + 1))
+    done
+    if [ "$_linux_memory_limit_rss" -eq 0 ]; then
+        echo "process-group sampler failed to establish initial memory measurement" >&2
+        return 2
+    fi
+    _linux_memory_limit_peak_rss=$_linux_memory_limit_rss
+    if [ "$_linux_memory_limit_rss" -gt "$_linux_memory_limit_kib" ]; then
+        echo "memory limit exceeded before command launch: aggregate RSS ${_linux_memory_limit_rss} KiB > ${_linux_memory_limit_kib} KiB (process-group sampler)" >&2
+        if [ -n "${TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE:-}" ]; then
+            printf '%s\n' "$((_linux_memory_limit_peak_rss * 1024))" \
+                > "$TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE"
+        fi
+        return 137
+    fi
+    if ! printf '' > "$_linux_memory_limit_gate"; then
+        echo "process-group sampler failed to open launch gate" >&2
+        return 2
+    fi
+}
+
 linux_memory_limit_sample_process_group() {
-    _linux_memory_limit_bytes=$1
+    _linux_memory_limit_sampler_failed=1
+    _linux_memory_limit_measure_status=0
+    linux_memory_limit_sample_workload "$@" || _linux_memory_limit_measure_status=$?
+    case $_linux_memory_limit_measure_status in
+        124 | 137) return "$_linux_memory_limit_measure_status" ;;
+    esac
+    if [ "$_linux_memory_limit_sampler_failed" -eq 0 ] &&
+        [ -n "${TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT:-}" ]; then
+        printf 'completed %s\n' "$_linux_memory_limit_measure_status" \
+            > "$TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT" || return 2
+    fi
+    return "$_linux_memory_limit_measure_status"
+}
+
+linux_memory_limit_sample_workload() {
+    linux_memory_limit_validate_bytes "$1" 1 || return $?
     shift
     _linux_memory_limit_kib=$(((_linux_memory_limit_bytes + 1023) / 1024))
     _linux_memory_limit_poll=${TYPELISP_LINUX_MEMORY_LIMIT_POLL_SECONDS:-}
@@ -1139,79 +1242,31 @@ linux_memory_limit_sample_process_group() {
             exit 2
         }
         while [ ! -e "$gate" ]; do sleep 0.01; done
-        unset TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE
+        unset TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT
         TYPELISP_LINUX_MEMORY_LIMIT_NODE=$node
         export TYPELISP_LINUX_MEMORY_LIMIT_NODE
         exec "$@"
     ' sh "$_linux_memory_limit_gate" "$_linux_memory_limit_leaf" \
         "$_linux_memory_limit_workload" "$@" &
     _linux_memory_limit_pid=$!
-    if ! linux_memory_limit_wait_for_process_group "$_linux_memory_limit_isolation_start"; then
-        kill "$_linux_memory_limit_pid" 2>/dev/null || true
-        wait "$_linux_memory_limit_pid" 2>/dev/null || true
+    _linux_memory_limit_gate_status=0
+    linux_memory_limit_open_gate "$_linux_memory_limit_isolation_start" ||
+        _linux_memory_limit_gate_status=$?
+    if [ "$_linux_memory_limit_gate_status" -ne 0 ]; then
+        linux_memory_limit_cleanup_failed_sample gated || true
         linux_memory_limit_release_gate || true
-        echo "process-group sampler failed to isolate command process group after ${_linux_memory_limit_isolation_ms} ms (limit 5000 ms)" >&2
-        return 1
-    fi
-
-    if [ -z "$_linux_memory_limit_pgid" ]; then
-        if wait "$_linux_memory_limit_pid"; then
-            _linux_memory_limit_status=0
-        else
-            _linux_memory_limit_status=$?
+        if linux_memory_limit_read_oom_kills "$_linux_memory_limit_leaf" &&
+            [ "$_linux_memory_limit_oom_kills" -gt "$_linux_memory_limit_oom_kills_before" ]; then
+            linux_memory_limit_record_oom_peak "$_linux_memory_limit_workload"
+            _linux_memory_limit_gate_status=137
         fi
-        if [ -n "${TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE:-}" ]; then
-            printf '0\n' > "$TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE"
+        if [ "$_linux_memory_limit_gate_status" -eq 137 ]; then
+            _linux_memory_limit_sampler_failed=0
         fi
-        linux_memory_limit_release_gate || true
-        return "$_linux_memory_limit_status"
+        return "$_linux_memory_limit_gate_status"
     fi
-    echo "process-group sampler isolated command process group after ${_linux_memory_limit_isolation_ms} ms" >&2
-
-    _linux_memory_limit_sample_attempt=0
-    _linux_memory_limit_rss=0
-    while [ "$_linux_memory_limit_rss" -eq 0 ] \
-        && [ "$_linux_memory_limit_sample_attempt" -lt 100 ]; do
-        linux_memory_limit_read_process_group_rss_kib \
-            "$_linux_memory_limit_pid" "$_linux_memory_limit_workload" || {
-                kill -TERM "-$_linux_memory_limit_pid" 2>/dev/null || true
-                wait "$_linux_memory_limit_pid" 2>/dev/null || true
-                linux_memory_limit_release_gate || true
-                echo "process-group sampler failed to read initial process memory" >&2
-                return 1
-            }
-        _linux_memory_limit_rss=$_linux_memory_limit_rss_kib
-        if [ "$_linux_memory_limit_rss" -eq 0 ]; then
-            if ! linux_memory_limit_read_proc_stat "$_linux_memory_limit_pid" ||
-                [ "$_linux_memory_limit_proc_state" = Z ] ||
-                [ "$_linux_memory_limit_proc_state" = X ]; then
-                break
-            fi
-            sleep 0.01
-        fi
-        _linux_memory_limit_sample_attempt=$((_linux_memory_limit_sample_attempt + 1))
-    done
-    if [ "$_linux_memory_limit_rss" -eq 0 ]; then
-        kill -TERM "-$_linux_memory_limit_pid" 2>/dev/null || true
-        wait "$_linux_memory_limit_pid" 2>/dev/null || true
-        linux_memory_limit_release_gate || true
-        echo "process-group sampler failed to establish initial memory measurement" >&2
-        return 1
-    fi
-    _linux_memory_limit_peak_rss=$_linux_memory_limit_rss
-    if [ "$_linux_memory_limit_rss" -gt "$_linux_memory_limit_kib" ]; then
-        echo "memory limit exceeded before command launch: aggregate RSS ${_linux_memory_limit_rss} KiB > ${_linux_memory_limit_kib} KiB (process-group sampler)" >&2
-        kill -TERM "-$_linux_memory_limit_pid" 2>/dev/null || true
-        wait "$_linux_memory_limit_pid" 2>/dev/null || true
-        linux_memory_limit_release_gate || true
-        if [ -n "${TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE:-}" ]; then
-            printf '%s\n' "$((_linux_memory_limit_peak_rss * 1024))" \
-                > "$TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE"
-        fi
-        return 137
-    fi
-    : > "$_linux_memory_limit_gate"
     _linux_memory_limit_rss_excess_pending=0
+    _linux_memory_limit_sample_failed=0
 
     while :; do
         if linux_memory_limit_read_oom_kills "$_linux_memory_limit_leaf" &&
@@ -1220,6 +1275,7 @@ linux_memory_limit_sample_process_group() {
             wait "$_linux_memory_limit_pid" 2>/dev/null || true
             linux_memory_limit_release_gate || true
             linux_memory_limit_record_oom_peak "$_linux_memory_limit_workload"
+            _linux_memory_limit_sampler_failed=0
             return 137
         fi
         if [ "$_linux_memory_limit_rss_excess_pending" -gt 0 ]; then
@@ -1236,15 +1292,15 @@ linux_memory_limit_sample_process_group() {
                 printf '%s\n' "$((_linux_memory_limit_peak_rss * 1024))" \
                     > "$TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE"
             fi
+            _linux_memory_limit_sampler_failed=0
             return 137
         fi
         linux_memory_limit_read_process_group_rss_kib \
             "$_linux_memory_limit_pid" "$_linux_memory_limit_workload" || {
-                kill -TERM "-$_linux_memory_limit_pid" 2>/dev/null || true
-                wait "$_linux_memory_limit_pid" 2>/dev/null || true
-                linux_memory_limit_release_gate || true
-                echo "process-group sampler failed to read process memory" >&2
-                return 1
+                _linux_memory_limit_sample_failed=1
+                echo "process-group sampler failed to read process memory after launch in $_linux_memory_limit_workload; inspect cgroup v2 memory.current and cgroup.procs access" >&2
+                linux_memory_limit_cleanup_failed_sample || true
+                break
             }
         _linux_memory_limit_rss=$_linux_memory_limit_rss_kib
         if [ "$_linux_memory_limit_rss" -eq 0 ]; then
@@ -1274,10 +1330,9 @@ linux_memory_limit_sample_process_group() {
         fi
     done
 
-    if wait "$_linux_memory_limit_pid"; then
+    if [ "$_linux_memory_limit_sample_failed" -eq 0 ]; then
         _linux_memory_limit_status=0
-    else
-        _linux_memory_limit_status=$?
+        wait "$_linux_memory_limit_pid" || _linux_memory_limit_status=$?
     fi
     linux_memory_limit_release_gate || true
     # The group can empty between two polls because of an OOM kill.
@@ -1285,8 +1340,10 @@ linux_memory_limit_sample_process_group() {
         [ "$_linux_memory_limit_oom_kills" -gt "$_linux_memory_limit_oom_kills_before" ]; then
         printf '1\n' > "$_linux_memory_limit_workload/cgroup.kill"
         linux_memory_limit_record_oom_peak "$_linux_memory_limit_workload"
+        _linux_memory_limit_sampler_failed=0
         return 137
     fi
+    [ "$_linux_memory_limit_sample_failed" -eq 0 ] || return 2
     # The process-group samples count nested library calls, which stay in
     # the caller's group, but miss nested wrapper calls, whose samplers start
     # their own groups; the workload node's memory.peak is the measured peak
@@ -1300,6 +1357,7 @@ linux_memory_limit_sample_process_group() {
         printf '%s\n' "$_linux_memory_limit_final_peak" \
             > "$TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE"
     fi
+    _linux_memory_limit_sampler_failed=0
     return "$_linux_memory_limit_status"
 }
 
@@ -1310,9 +1368,8 @@ linux_memory_limit_run() {
         echo "usage: linux_memory_limit_run <bytes> <command> [arg ...]" >&2
         return 2
     fi
-    _linux_memory_limit_bytes=$1
+    linux_memory_limit_validate_bytes "$1" "$_linux_memory_limit_sampled" || return $?
     shift
-    linux_memory_limit_validate_bytes "$_linux_memory_limit_bytes" || return $?
     linux_memory_limit_enclosing_node || return 2
     if [ -n "$_linux_memory_limit_node" ]; then
         linux_memory_limit_run_nested "$_linux_memory_limit_bytes" "$@"
@@ -1330,9 +1387,26 @@ linux_memory_limit_run() {
 # terminating the sampler when the workload OOMs; the sampler records the
 # workload's peak and kills it.
 linux_memory_limit_run_sampled() {
+    LINUX_MEMORY_LIMIT_REASON=wrapper-failure
+    if [ "$#" -lt 2 ]; then
+        linux_memory_limit_run "$@"
+        return $?
+    fi
+    _linux_memory_limit_sampler_result_parent=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P) || return 2
+    # The sampler confirms workload completion even when peak reporting is disabled.
+    _linux_memory_limit_sampler_result=$(mktemp \
+        "$_linux_memory_limit_sampler_result_parent/typelisp-memory-sampler-result.XXXXXX") || {
+        echo "Linux memory limiting failed to create sampler result evidence" >&2
+        return 2
+    }
     _linux_memory_limit_sampled=1
     _linux_memory_limit_sampled_status=0
-    linux_memory_limit_run "$@" || _linux_memory_limit_sampled_status=$?
+    _linux_memory_limit_sampled_bytes_arg=$1
+    shift
+    linux_memory_limit_run "$_linux_memory_limit_sampled_bytes_arg" \
+        env "TYPELISP_LINUX_MEMORY_LIMIT_SAMPLER_RESULT=$_linux_memory_limit_sampler_result" \
+        "$@" || _linux_memory_limit_sampled_status=$?
     _linux_memory_limit_sampled=0
+    rm -f -- "$_linux_memory_limit_sampler_result"
     return "$_linux_memory_limit_sampled_status"
 }

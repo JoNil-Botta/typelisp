@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/linker_pdb_msf.tl	stage2-static-pe-link	-	The private PE oracle validates MSF directory, block allocation and payload bytes.

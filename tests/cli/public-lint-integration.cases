@@ -197,6 +197,34 @@ exit 1
 stdout contains forbid
 sh test ! -f "{{dir}}/pkg/floor.jsonl"
 
+case lint-suppression-deny-and-forbid
+file pkg/typelisp.pkg
+(package (name "allow-floor") (version "1")
+  (lint (rule unused-variable deny) (rule unused-must-use-value deny)))
+end-file
+file pkg/src/main.tl
+(defstruct Marked (:must-use) (number i64))
+(define (make) : Marked (Marked 1))
+;; lint-allow: unused-variable
+(define (main [unused : i64]) : i64
+  ;; lint-allow: unused-must-use-value
+  (make)
+  0)
+end-file
+cwd pkg
+step denied-local-allow
+exec "{{compiler}}" lint
+stdout not-contains unused-variable
+stdout not-contains unused-must-use-value
+stdout contains lint: 0 finding(s)
+step forbidden-local-allow
+sh sed -i 's/ deny)/ forbid)/g' "{{dir}}/pkg/typelisp.pkg"
+exec "{{compiler}}" lint
+exit 1
+stdout contains error[unused-variable]
+stdout contains error[unused-must-use-value]
+stdout contains lint: 2 finding(s)
+
 case lint-cfg-baseline
 file pkg/typelisp.pkg
 (package (name "selected") (version "1")

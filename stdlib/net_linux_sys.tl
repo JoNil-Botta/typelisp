@@ -4,6 +4,30 @@
 (import stdlib.net.ip)
 (import stdlib.local_ipc_linux as linux)
 (import stdlib.byte_buf)
+(cfg (not windows) (import stdlib.crypto_random))
+
+;: Linux x86-64 getrandom with GRND_NONBLOCK. An unseeded kernel reports
+;: EAGAIN. Only EINTR can retry through the bounded checked fill driver.
+(cfg
+  (not windows)
+  (define (resolver-random-step [chunk : (&mut chunk bytes)]) : crypto_random.CryptoRandomHostStep
+    (let
+      [status : i64
+        (unsafe
+          (linux.host-raw
+            318
+            (linux.ptr-arg (byte_buf.bytes-mut-data chunk))
+            (byte_buf.bytes-mut-length chunk)
+            1
+            0
+            0
+            0))]
+      (cond
+        [(= status -4) (crypto_random.CryptoRandomHostInterrupted)]
+        [(< status 0)
+          (crypto_random.CryptoRandomHostFailure
+            (crypto_random.CryptoRandomLinuxSystemError status))]
+        [else (crypto_random.CryptoRandomHostFilled status)]))))
 
 ;: sockaddr_in and sockaddr_in6 share family and big-endian port. Bytes 4..7
 ;: are the IPv4 address or zero IPv6 flowinfo. The kernel takes 16 or 28 bytes.

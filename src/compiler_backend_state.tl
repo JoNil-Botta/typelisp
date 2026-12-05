@@ -785,6 +785,32 @@
       (compiler-backend-asm-copy-part! dst oe e ne))
     (set! buf.len end-off)))
 
+(define (compiler-backend-asm-append-movq!
+  [buf : (&mut buf CompilerBackendAsmBuf)]
+  [src : String]
+  [dst : String]) : unit
+  (let
+    [src-len : i64 (string.string-length src)]
+    [dst-len : i64 (string.string-length dst)]
+    [start : i64 buf.len]
+    [src-start : i64 (+ start 9)]
+    [comma : i64 (+ src-start src-len)]
+    [dst-start : i64 (+ comma 2)]
+    [newline : i64 (+ dst-start dst-len)]
+    [end : i64 (+ newline 1)]
+    (compiler-backend-asm-buf-reserve! buf end)
+    (let
+      [data : (MutPtr u8) buf.data]
+      [head : String "    movq "]
+      (compiler-backend-asm-copy-part! data start head 9)
+      (compiler-backend-asm-copy-part! data src-start src src-len)
+      (unsafe
+        (ptr-write! (ptr-offset data comma) (cast 44 : u8))
+        (ptr-write! (ptr-offset data (+ comma 1)) (cast 32 : u8))
+        (ptr-write! (ptr-offset data newline) (cast 10 : u8)))
+      (compiler-backend-asm-copy-part! data dst-start dst dst-len))
+    (set! buf.len end)))
+
 ;; Append a block label `.L<symbol>_<label>:\n`. The function symbol is
 ;; borrowed so one assembly-safe spelling serves every block of a function.
 (define (compiler-backend-asm-append-block-label!
@@ -1090,6 +1116,7 @@
   ;; Scalar register allocation is a per-job option.  Keep it alongside the
   ;; exact intern capability so concurrent backend jobs never consult a
   ;; process-global opt-level switch.
+  (opt1 bool)
   (scalar-registers-enabled bool)
   (tail-merging-enabled bool)
   ;; Hot-loop and function-entry alignment (`compiler-backend-loop-align-text`,
@@ -1370,6 +1397,7 @@
         (compiler-backend-global-shared-view intern-state)
         owner-arena
         0
+        false
         false
         false
         false
@@ -2000,6 +2028,7 @@
     (compiler-backend-state-set-scalar-registers-enabled! state high-quality?)
     (compiler-backend-state-set-tail-merging-enabled! state high-quality?)
     (unsafe
+      (set! (deref (compiler-backend-state-ptr state)).opt1 (= opt-level 1))
       (set!
         (deref (compiler-backend-state-ptr state)).unoptimized
         (= opt-level 0))
@@ -2169,6 +2198,7 @@
   (representations compiler_ir_types.CompilerIrRepresentationIndex)
   (functions backend_i64_i64_map.Map)
   (function-names (__tl_dyn-array String))
+  (function-symbols (__tl_dyn-array String))
   (function-signatures (__tl_dyn-array CompilerBackendMaybeSignature))
   ;; By function slot: the hidden-argument index of an internal leading
   ;; return-storage function, which returns that argument as `u64` on every
@@ -2692,29 +2722,35 @@
 ;; invariant the reader has to reconstruct.
 ;; The trampoline carries no buffer across a continue step: the whole block
 ;; spine appends into ONE body buffer that the loop already holds, so the only
-;; loop-carried emission state is the mode and the cursor.
-(define (compiler-backend-emit-instrs-continue-at!
+;; loop-carried emission state is the mode and the cursor. A normal continue
+;; clears any pending mode so a stale one cannot leak into the next step.
+(define (compiler-backend-emit-instrs-continue-normal!
   [function-state : CompilerBackendFunctionState]
-  [mode : CompilerBackendEmitInstrsMode]
   [index : i64]) : ResultCompilerBackend
   (compiler-backend-function-state-set-bool!
     function-state
-    compiler-backend-function-bool-emit-instrs-continue-pending
-    true)
-  (compiler-backend-function-state-set-next-mode! function-state mode)
+    compiler-backend-function-bool-emit-instrs-next-has-mode
+    false)
   (compiler-backend-function-state-set-i64!
     function-state
     compiler-backend-function-i64-emit-instrs-next-index
     index)
   (Ok ""))
 
-(define (compiler-backend-emit-instrs-set-continue!
+(define (compiler-backend-emit-instrs-continue-mode!
   [function-state : CompilerBackendFunctionState]
   [mode : CompilerBackendEmitInstrsMode]
-  [instrs : compiler_ir_types.CompilerIrInstrSeq]
   [index : i64]) : ResultCompilerBackend
-  (compiler-backend-function-state-set-next-instrs! function-state instrs)
-  (compiler-backend-emit-instrs-continue-at! function-state mode index))
+  (compiler-backend-function-state-set-next-mode! function-state mode)
+  (compiler-backend-function-state-set-bool!
+    function-state
+    compiler-backend-function-bool-emit-instrs-next-has-mode
+    true)
+  (compiler-backend-function-state-set-i64!
+    function-state
+    compiler-backend-function-i64-emit-instrs-next-index
+    index)
+  (Ok ""))
 
 (defenum ResultBackendRuntimePlan
   (Ok CompilerBackendRuntimePlan)
@@ -2989,8 +3025,16 @@
   23)
 (define compiler-backend-function-i64-abort-site-path-id : i64
   24)
-(define compiler-backend-function-i64-count : i64
+(define compiler-backend-function-i64-emit-plan-address : i64
   25)
+(define compiler-backend-function-i64-emit-callee-mask : i64
+  26)
+
+;; 0 selects the explicit table; -1 is an installed table with no locations.
+(define compiler-backend-function-i64-emit-assignment-address : i64
+  27)
+(define compiler-backend-function-i64-count : i64
+  28)
 (define compiler-backend-function-bool-current-fn-win64 : i64
   0)
 (define compiler-backend-function-bool-addr-of-forwarding-enabled : i64
@@ -3001,7 +3045,7 @@
   3)
 (define compiler-backend-function-bool-emit-instrs-loop-active : i64
   4)
-(define compiler-backend-function-bool-emit-instrs-continue-pending : i64
+(define compiler-backend-function-bool-emit-instrs-next-has-mode : i64
   5)
 (define compiler-backend-function-bool-identity-tail-forwarder-active : i64
   6)
@@ -3013,7 +3057,7 @@
   9)
 (define compiler-backend-function-bool-fpo-bare-frame : i64
   10)
-(define compiler-backend-function-bool-emit-plan-reg-mask-active : i64
+(define compiler-backend-function-bool-emit-callee-mask-ready : i64
   11)
 (define compiler-backend-function-bool-gep-fold-ready : i64
   12)
@@ -3724,7 +3768,11 @@
   [value : compiler_regalloc.CompilerRegAssignmentTable]) : unit
   (set!
     (array-ref (compiler-backend-function-state-assignment-indexes state) 0)
-    value))
+    value)
+  (compiler-backend-function-state-set-i64!
+    state
+    compiler-backend-function-i64-emit-assignment-address
+    (cast value.address : i64)))
 
 (define (compiler-backend-function-state-live-set
   [state : CompilerBackendFunctionState]
@@ -3861,6 +3909,9 @@
     (set!
       (array-ref i64s compiler-backend-function-i64-current-block-label)
       (compiler_ir_types.compiler-ir-label-none))
+    (set!
+      (array-ref i64s compiler-backend-function-i64-emit-instrs-next-index)
+      -1)
     (set! (array-ref i64s compiler-backend-function-i64-rax-override-var) -1)
     (set!
       (array-ref i64s compiler-backend-function-i64-rax-forward-pending-var)
@@ -4456,19 +4507,6 @@
           needle-id)
         (return true)))
     false))
-
-;; One pass for any of three ids (an extern's name, source and link symbol).
-(define (compiler-backend-symbol-list-contains-any-id3?
-  [items : (& items BackendSymbolSeq)]
-  [a : i64]
-  [b : i64]
-  [c : i64]) : bool
-  (for [i (iterator.range 0 items.len)]
-    (let
-      [id : i64
-        (compiler_ir_types.compiler-ir-symbol-id (array-ref items.slots i))]
-      (when (or (= id a) (= id b) (= id c)) (return true))))
-  false)
 
 (defstruct BackendStringSet
   (seen backend_string_i64_map.Map)

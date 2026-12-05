@@ -1,0 +1,3 @@
+path	required	advisory	reason
+src/lint_result_core.tl	lint-baseline	@compiler	Owned lint result composition consumed by lint and the baseline matcher.
+src/lint_result_core_tests.tl	lint-baseline	-	Owned lint result composition coverage.

@@ -167,36 +167,34 @@
 (define (record!
   [current : (&mut Census)]
   [identity : String]
-  [level : lint_core.LintLevel]
+  [rank : i64]
   [position : i64]) : unit
-  (let
-    [rank (lint_core.lint-level-rank level)]
-    (unless
-      (= rank 0)
-      (cond
-        [(or
-            current.overflow
-            (< position 0)
-            (>= (+ current.rows.len current.ambiguous) max-rows)
-            (> (+ current.bytes (string-length identity) 20) max-bytes))
-          (set! current.overflow true)]
-        [(string.eq (& identity) "")
-          (+= current.ambiguous 1)
-          (when (>= rank 2) (set! current.failed true))]
-        [else
-          (+= current.bytes (+ (string-length identity) 20))
-          (strings.push-ref!
-            (&mut current.rows)
-            (let
-              [digits (string.int->string position)]
-              (cat.str-cat
-                identity
-                (string.substring
-                  "0000000000000000000"
-                  0
-                  (- 19 (string-length digits)))
-                digits
-                (string.int->string rank))))]))))
+  (unless
+    (= rank 0)
+    (cond
+      [(or
+          current.overflow
+          (< position 0)
+          (>= (+ current.rows.len current.ambiguous) max-rows)
+          (> (+ current.bytes (string-length identity) 20) max-bytes))
+        (set! current.overflow true)]
+      [(string.eq (& identity) "")
+        (+= current.ambiguous 1)
+        (when (>= rank 2) (set! current.failed true))]
+      [else
+        (+= current.bytes (+ (string-length identity) 20))
+        (strings.push-ref!
+          (&mut current.rows)
+          (let
+            [digits (string.int->string position)]
+            (cat.str-cat
+              identity
+              (string.substring
+                "0000000000000000000"
+                0
+                (- 19 (string-length digits)))
+              digits
+              (string.int->string rank))))])))
 
 (define (header [package : (& str)]) : String
   (cat.str-cat

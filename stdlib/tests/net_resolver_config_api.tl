@@ -627,15 +627,24 @@
           [(ConfigBytesOk _) (io.panic "directory read")]
           [(ConfigBytesErr _) unit]))]))
 
-(define (snapshot-checks) : unit
+(define (prepare-snapshot) : config.ResolverConfigResult
   (let
     [hosts : String
       "# comment\r\n192.0.2.2 EXAMPLE Alias\r\n::2 example\n::1 ALIAS example\n192.0.2.2 example"]
     [resolv : String
       "nameserver 192.0.2.53\nnameserver ::1\nnameserver 192.0.2.53\nsearch OLD.example\ndomain FINAL.example.\noptions timeout:30 attempts:9 ndots:9\n"]
-    (match (config.parse-linux
+    (config.parse-linux
       (byte_buf.str-as-bytes (& hosts))
-      (byte_buf.str-as-bytes (& resolv)))
+      (byte_buf.str-as-bytes (& resolv)))))
+
+(define (snapshot-checks) : unit
+  (let
+    [before (profile.alloc-live)]
+    [prepared (with-scratch (prepare-snapshot))]
+    (test.assert-true
+      (< (- (profile.alloc-live) before) 2048)
+      "compact published snapshot")
+    (match prepared
       [(ResolverConfigErr _) (io.panic "valid snapshot")]
       [(ResolverConfigOk snapshot)
         (test.assert-i64-eq (config.server-count (& snapshot)) 2 "server dedup")

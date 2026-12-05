@@ -20,6 +20,37 @@
 (import (vector.vector Member core) as members)
 (import (vector.vector Library core) as files)
 (import (vector.vector i64 core) as work)
+(import (vector.vector Object core) as objects)
+
+(defstruct Object
+  (origin input.ObjectOrigin)
+  (first-section i64)
+  (raw (__tl_dyn-array u8)))
+
+(defstruct Inspection
+  (enabled bool)
+  (objects objects.Vec))
+
+(define (inspection [enabled : bool]) : Inspection
+  (Inspection
+    enabled
+    (if enabled
+      (objects.new)
+      (objects.Vec (__tl_make-array Object 0) 0))))
+
+(define (admit!
+  [g : (&mut graph.Graph)]
+  [keys : (&mut names.Map)]
+  [inspect : (&mut Inspection)]
+  [origin : input.ObjectOrigin]
+  [raw : (__tl_dyn-array u8)]) : graph.Status
+  (let
+    [first g.sections.len]
+    (try (input.object! g keys (& raw) (& origin) inspect.enabled))
+    (when
+      inspect.enabled
+      (objects.push-ref! (&mut inspect.objects) (Object origin first raw)))
+    (Ok)))
 
 (defstruct Member
   (file i64)
@@ -186,6 +217,7 @@
   [g : (&mut graph.Graph)]
   [libs : (&mut lib Libraries)]
   [s : (&mut imp.State)]
+  [inspect : (&mut Inspection)]
   [hint : SymbolHint]) : graph.Status
   (let
     [id hint.member]
@@ -220,7 +252,12 @@
                 -1
                 m.offset
                 "unsupported COFF import member")))])
-      (match (input.object! g (&mut libs.keys) (& raw))
+      (match (admit!
+        g
+        (&mut libs.keys)
+        inspect
+        (input.ObjectOrigin (ar.clone-archive-member-id (& m.id)) m.offset)
+        raw)
         [(Ok) unit]
         [(Err reason)
           (return (Err (index.diagnostic path m.id.ordinal -1 m.offset reason)))]))
@@ -266,7 +303,8 @@
 (define (select!
   [g : (&mut graph.Graph)]
   [libs : (&mut Libraries)]
-  [s : (&mut imp.State)]) : graph.Status
+  [s : (&mut imp.State)]
+  [inspect : (&mut Inspection)]) : graph.Status
   (let
     [q (work.new)]
     [replaceable (names.with-capacity 8)]
@@ -303,7 +341,7 @@
                 [first g.symbols.len]
                 [previous (array-ref g.sections.slots 0).first-child]
                 (if (>= hint.member 0)
-                  (try (extract! g libs s hint))
+                  (try (extract! g libs s inspect hint))
                   (if (string.eq (& name) "_tls_index")
                     (let
                       [sec g.sections.len]

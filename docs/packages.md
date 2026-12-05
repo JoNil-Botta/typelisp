@@ -66,13 +66,14 @@ Package libraries use the target's archive format (`.lib` for Win64 and
 copying an ELF executable from Windows to Linux, set its mode with
 `chmod +x app` if needed.
 
-Eligible closed non-debug builds use TypeLisp's assembler and static linker.
+Eligible closed builds, with or without `--debug`, use TypeLisp's assembler
+and static linker.
 They require no Clang, GNU `ld`, `lld-link`, MinGW, or Windows SDK. On
 Windows, the ELF route accepts at most one archive. A package executable
 can link one compiler-built dependency archive with source stdlib. A package
 archive plus a separate prebuilt stdlib archive, or multiple package
-archives, requires an external linker for Linux. Debug builds and builds
-with native link options also require a linker for the target.
+archives, requires an external linker for Linux. Builds with native link
+options also require a linker for the target.
 
 Set `--sysroot <dir>` to require a valid bundle for the target under
 `<dir>/lib/<triple>/`. Automatic discovery uses `TYPELISP_SYSROOT` if set,

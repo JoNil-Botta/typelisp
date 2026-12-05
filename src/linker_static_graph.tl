@@ -1,6 +1,9 @@
 ;; Selected input sections and symbol identities for a static link. ELF
 ;; adapters assign storage classes and relocation kinds; graph traversal does
 ;; not interpret either. Local relocation targets retain their object index.
+;; Liveness belongs to the typed GC core: adapters add roots and edges here.
+(import linker_gc_core as gc)
+(import compiler_eh_frame as eh)
 (import stdlib.vector)
 (import stdlib.hashmap)
 (import stdlib.string)
@@ -9,7 +12,7 @@
 (import (vector.vector LinkSection core) as sections)
 (import (vector.vector LinkSymbol core) as symbols)
 (import (vector.vector LinkEdge core) as edges)
-(import (vector.vector i64 core) as queue)
+(import stdlib.iterator)
 
 (defstruct LinkSection
   (name String)
@@ -17,11 +20,9 @@
   (alignment i64)
   (size i64)
   (bytes (__tl_dyn-array u8))
-  (group-peer i64)
   (first-edge i64)
-  (first-child i64)
-  (next-child i64)
-  (live bool)
+  ;; GC node, assigned by `add-section!`.
+  (node i64)
   (offset i64))
 
 (defstruct LinkSymbol
@@ -45,19 +46,26 @@
 
 ;; Associated metadata relocations describe a selected owner. They are applied
 ;; after GC, and never participate in the ordinary relocation worklist.
+;; `records` is the first GC node of per-record subsections, or -1. `image`
+;; indexes `unwind-images`: a frame table decoded once at input, or -1.
 (defstruct AssociatedFixups
   (owner i64)
   (section i64)
-  (first-edge i64))
+  (first-edge i64)
+  (records i64)
+  (image i64))
 
 (import (vector.vector AssociatedFixups core) as associations)
+(import (vector.vector eh.CompilerEhFrameImage core) as unwind-images)
 
 (defstruct Graph
   (sections sections.Vec)
   (symbols symbols.Vec)
   (edges edges.Vec)
   (associated associations.Vec)
+  (unwind-images unwind-images.Vec)
   (globals names.Map)
+  (gc gc.Core)
   ;; Dense winner per symbol, valid while `winners-current` holds.
   (winners (__tl_dyn-array i32))
   (winners-current bool)
@@ -82,7 +90,9 @@
     (symbols.new)
     (edges.new)
     (associations.new)
+    (unwind-images.new)
     (names.with-capacity 256)
+    (gc.new)
     (__tl_make-array i32 0)
     false
     false))
@@ -94,29 +104,94 @@
 (define (global [g : (& Graph)] [name : (& str)]) : i64
   (names.lookup-value-or (names.get-borrowed (& g.globals) name) absent))
 
-(define (add-section! [g : (&mut Graph)] [s : LinkSection]) : unit
-  (sections.push-ref! (&mut g.sections) s))
-
-(define (associate! [g : (&mut Graph)] [owner : i64] [child : i64]) : unit
+(define (push-section! [g : (&mut Graph)] [s : LinkSection] [kind : i64]) : i64
   (let
-    [previous : i64 (array-ref g.sections.slots owner).first-child]
-    (set! (array-ref g.sections.slots child).next-child previous)
-    (set! (array-ref g.sections.slots owner).first-child child)))
+    [id : i64 (gc.add-node! (&mut g.gc) kind g.sections.len)]
+    (set! s.node id)
+    (sections.push-ref! (&mut g.sections) s)
+    id))
+
+(define (add-section! [g : (&mut Graph)] [s : LinkSection]) : unit
+  (push-section! g s gc.section)
+  unit)
+
+;; Debug metadata is retained only through its owners and never feeds layout.
+(define (add-metadata-section! [g : (&mut Graph)] [s : LinkSection]) : unit
+  (push-section! g s gc.metadata)
+  unit)
+
+;; A linker-generated contribution, live with a typed root reason.
+(define (add-synthetic-section!
+  [g : (&mut Graph)]
+  [s : LinkSection]
+  [root : gc.Root]) : unit
+  (let
+    [id : i64 (push-section! g s gc.section)]
+    (gc.add-synthetic! (&mut g.gc) id root)))
+
+(define (node [g : (& Graph)] [section : i64]) : i64
+  (array-ref g.sections.slots section).node)
+
+(define (live? [g : (& Graph)] [section : i64]) : bool
+  (gc.live? (& g.gc) (array-ref g.sections.slots section).node))
+
+(define (section-live? [g : (& Graph)] [s : (& LinkSection)]) : bool
+  (gc.live? (& g.gc) s.node))
+
+(define (root! [g : (&mut Graph)] [section : i64] [root : gc.Root]) : unit
+  (gc.add-root! (&mut g.gc) (node g section) root))
+
+(define (discard! [g : (&mut Graph)] [section : i64]) : unit
+  (gc.discard! (&mut g.gc) (node g section)))
+
+;; Whether marking could still reach and expand this section.
+(define (expandable? [g : (& Graph)] [section : i64]) : bool
+  (let
+    [id : i64 (node g section)]
+    (and
+      (= (gc.kind (& g.gc) id) gc.section)
+      (!= (gc.outcome (& g.gc) id) gc.discarded))))
+
+;; A typed structural edge between two sections.
+(define (link!
+  [g : (&mut Graph)]
+  [source : i64]
+  [target : i64]
+  [edge : gc.Edge]) : Status
+  (match (gc.add-edge! (&mut g.gc) (node g source) (node g target) edge)
+    [(Ok) (Ok)]
+    [(Err reason) (Err reason)]))
 
 ;; Ownership is per record for a contribution such as an ELF frame table.
 (define per-record-owner : i64
   -1)
 
-(define (defer-associated! [g : (&mut Graph)] [owner : i64] [section : i64]) : unit
+;; Keep a frame table decoded at input for the unwind stage; returns its index.
+(define (keep-unwind-image!
+  [g : (&mut Graph)]
+  [image : eh.CompilerEhFrameImage]) : i64
+  (unwind-images.push-ref! (&mut g.unwind-images) image)
+  (- g.unwind-images.len 1))
+
+(define (defer-associated!
+  [g : (&mut Graph)]
+  [owner : i64]
+  [section : i64]
+  [records : i64]
+  [image : i64]) : Status
   (associations.push-ref!
     (&mut g.associated)
     (AssociatedFixups
       owner
       section
-      (array-ref g.sections.slots section).first-edge))
+      (array-ref g.sections.slots section).first-edge
+      records
+      image))
   (set! (array-ref g.sections.slots section).first-edge -1)
   ;; A multi-owner section selects individual records after GC.
-  (when (>= owner 0) (associate! g owner section)))
+  (if (>= owner 0)
+    (link! g owner section (gc.Associative))
+    (Ok)))
 
 (define (add-edge! [g : (&mut Graph)] [source : i64] [edge : LinkEdge]) : unit
   (set! edge.next (array-ref g.sections.slots source).first-edge)
@@ -199,39 +274,66 @@
     (set! (deref g).winners table)
     (set! (deref g).winners-current true)))
 
-(define (enqueue! [g : (&mut Graph)] [work : (&mut queue.Vec)] [section : i64]) : unit
-  (unless
-    (array-ref g.sections.slots section).live
-    (set! (array-ref g.sections.slots section).live true)
-    (queue.push-ref! work section)))
-
-(define (select! [g : (&mut Graph)] [entry : i64]) : unit
-  (resolve-winners! g)
+;; Follow the relocations of a live section to their resolved winners.
+;; Linker-provided boundaries have values only after liveness. Unresolved
+;; targets have no graph edge and are checked at fixup.
+(define (expand-relocations! [g : (&mut Graph)] [source : i64]) : Status
+  (when (!= (gc.kind (& g.gc) source) gc.section) (return (Ok)))
   (let
-    [work : queue.Vec (queue.new)]
-    [index : i64 0]
-    (enqueue! g (&mut work) entry)
-    (while (< index work.len)
+    [edge : i64
+      (array-ref g.sections.slots (gc.subject (& g.gc) source)).first-edge]
+    (while (>= edge 0)
       (let
-        [source : i64 (array-ref work.slots index)]
-        [peer : i64 (array-ref g.sections.slots source).group-peer]
-        [child : i64 (array-ref g.sections.slots source).first-child]
-        [edge : i64 (array-ref g.sections.slots source).first-edge]
-        (when (>= peer 0) (enqueue! g (&mut work) peer))
-        (while (>= child 0)
-          (enqueue! g (&mut work) child)
-          (set! child (array-ref g.sections.slots child).next-child))
-        (while (>= edge 0)
+        [id : i64 (resolved g (array-ref g.edges.slots edge).symbol)]
+        (when
+          (>= id 0)
           (let
-            [ref : i64 (array-ref g.edges.slots edge).symbol]
-            [id : i64 (resolved g ref)]
-            ;; Linker-provided boundaries have values only after liveness.
-            ;; Unresolved targets have no graph edge and are checked at fixup.
+            [section : i64 (array-ref g.symbols.slots id).section]
             (when
-              (>= id 0)
-              (let
-                [section : i64 (array-ref g.symbols.slots id).section]
-                (when (>= section 0) (enqueue! g (&mut work) section))))
-            (set! edge (array-ref g.edges.slots edge).next))))
-      (+= index 1))
-    unit))
+              (>= section 0)
+              (match (gc.follow!
+                (&mut g.gc)
+                source
+                (node g section)
+                (gc.Relocation))
+                [(Ok) unit]
+                [(Err reason) (return (Err reason))]))))
+        (set! edge (array-ref g.edges.slots edge).next)))
+    (Ok)))
+
+(define (gc-status [status : gc.Status]) : Status
+  (match status
+    [(Ok) (Ok)]
+    [(Err reason) (Err reason)]))
+
+;; Admit pending roots. A GC-disabled link roots every admissible node.
+(define (flush-roots! [g : (&mut Graph)]) : Status
+  (unless (gc.enabled? (& g.gc)) (gc.retain-all! (&mut g.gc)))
+  (gc-status (gc.flush-roots! (&mut g.gc))))
+
+;; Mark everything reachable from the pending roots and freeze the ledger.
+(define (mark! [g : (&mut Graph)]) : Status
+  (resolve-winners! g)
+  (try (gc-status (gc.validate! (&mut g.gc))))
+  (try (flush-roots! g))
+  (let
+    [at : i64 (gc.next! (&mut g.gc))]
+    (while (>= at 0)
+      (try (gc-status (gc.expand! (&mut g.gc) at)))
+      (try (expand-relocations! g at))
+      (set! at (gc.next! (&mut g.gc)))))
+  (gc-status (gc.finish! (&mut g.gc))))
+
+;; Live and dead sections and edges, relocation edges included.
+(define (summary [g : (& Graph)]) : gc.Summary
+  (let
+    [live-edges : i64 0]
+    (for [i (iterator.range 0 g.sections.len)]
+      (when
+        (live? g i)
+        (let
+          [edge : i64 (array-ref g.sections.slots i).first-edge]
+          (while (>= edge 0)
+            (+= live-edges 1)
+            (set! edge (array-ref g.edges.slots edge).next)))))
+    (gc.summary (& g.gc) live-edges g.edges.len)))

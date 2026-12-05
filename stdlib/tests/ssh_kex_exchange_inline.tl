@@ -22,7 +22,13 @@
     (match (x25519.test-key (buf.as-bytes (& scalar)))
       [(KeyErr _) (io.panic "test scalar")]
       [(KeyOk key)
-        (match (kex.start (proposal.Ed25519) (& t) key (kex.Initial) (& lim))
+        (match (kex.start
+          (& (fixture.identity))
+          (proposal.Ed25519)
+          (& t)
+          key
+          (kex.Initial)
+          (& lim))
           [(StartErr _) (io.panic "start")]
           [(Started init pending)
             (for [i (iterator.range 0 32)]

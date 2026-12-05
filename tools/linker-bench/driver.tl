@@ -11,6 +11,7 @@
 (import linker_elf_static_tables as tables)
 (import linker_elf_static_verify as verify)
 (import linker_static_graph as graph)
+(import linker_gc_core as gc)
 (import native_link_manifest_builder as builder)
 (import native_link_manifest_core as manifest)
 (import stdlib.arena)
@@ -606,7 +607,8 @@
       (let
         [section : i64 (array-ref g.symbols.slots entry).section]
         (unless (>= section 0) (return (Err "invalid ELF entry symbol")))
-        (graph.select! (&mut g) section))
+        (graph.root! (&mut g) section (gc.Entry))
+        (try (graph.mark! (&mut g))))
       (let
         [t-after-gc : i64 (profile.now-ticks)]
         [ns-gc-select : i64 (- t-after-gc t-render-start)]

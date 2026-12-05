@@ -425,6 +425,9 @@
   [_context : i64]
   [req : net.NetRequest]
   [buffer : byte_buf.ByteBuf]) : net.NetReply
+  (when
+    canceled?
+    (expect (= req.operation (Close)) "only cleanup after cancellation"))
   (+= events 1)
   (when (= events cancel-at) (set! canceled? true))
   (when

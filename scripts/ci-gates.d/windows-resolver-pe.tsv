@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+windows-resolver-pe	705	windows	Windows resolver loopback and PE imports	bootstrap-compiler	stage2	1792	-	scripts/verify-windows-resolver-pe.sh	-	windows-2	compiler,stdlib,corpus	Executes the native resolver and checks its final PE imports and declared link requirements.

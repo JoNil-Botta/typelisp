@@ -20,8 +20,8 @@
 ;#     42))
 ;# ```
 (cfg windows (import stdlib.byte_buf))
-(cfg windows (import stdlib.iterator))
-(cfg windows (import stdlib.string))
+(import stdlib.iterator)
+(import stdlib.string)
 (cfg windows (import stdlib.vector))
 (cfg windows (import stdlib.x509_trust_windows as windows))
 (cfg windows (import (vector.vector String) as strings))

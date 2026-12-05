@@ -14958,18 +14958,14 @@
                     [(Missing) false]))
                 message]
               [(ErrJson message)
-                (unsafe
-                  ;; unsafe: the memory transport copies the response into its own arena.
-                  (lsp-write-parse-error message))
+                (lsp-write-parse-error message)
                 JsonNull])]
           [(Eof)
             (set! done true)
             JsonNull]
           [(Err message)
-            (unsafe
-              ;; unsafe: the memory transport owns both output buffers.
-              (lsp-write-parse-error message)
-              (lsp-frame-stderr-write message))
+            (lsp-write-parse-error message)
+            (lsp-frame-stderr-write message)
             (set! (deref status) 1)
             (set! done true)
             JsonNull]))]

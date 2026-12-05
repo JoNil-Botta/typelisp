@@ -5235,6 +5235,35 @@
         (opt-agsplit-load 4 3)
         (ir.CompilerIrInstr.Return (Some (Var 4)))))))
 
+;; POSITIVE word class. A field `set!` stores word 0 as `u64` and a
+;; whole-struct read through the same borrow loads it as `i64`; both are the
+;; same 64 bits, so the split takes the object and the read becomes a cast.
+(define (opt-agsplit-word-mix-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (opt-agsplit-block
+      "entry"
+      (opt-test-instrs
+        (opt-agsplit-alloc 1 16)
+        (opt-agsplit-gep 2 1 0)
+        (ir.CompilerIrInstr.StorePtr (Var 2) (I64 9) (U64))
+        (opt-agsplit-gep 3 1 0)
+        (opt-agsplit-load 4 3)
+        (ir.CompilerIrInstr.Return (Some (Var 4)))))))
+
+;; NEGATIVE: access:word-type. A float is not in the word class: a word
+;; stored as `u64` and read as `f64` stays in memory.
+(define (opt-agsplit-float-mix-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (opt-agsplit-block
+      "entry"
+      (opt-test-instrs
+        (opt-agsplit-alloc 1 16)
+        (opt-agsplit-gep 2 1 0)
+        (ir.CompilerIrInstr.StorePtr (Var 2) (I64 9) (U64))
+        (opt-agsplit-gep 3 1 0)
+        (ir.CompilerIrInstr.Load 4 (Var 3) (F64))
+        (ir.CompilerIrInstr.Return (Some (I64 0)))))))
+
 ;; NEGATIVE: access:copy-lanes. A whole-object copy over a word of lanes would
 ;; have to carry the bytes no lane names.
 (define (opt-agsplit-copy-lanes-blocks) : ir.CompilerIrBlockList
@@ -5315,6 +5344,12 @@
       (opt-agsplit-split (opt-agsplit-partial-copy-blocks) 6)]
     [stored-pointer : ir.CompilerIrFunction
       (opt-agsplit-split (opt-agsplit-stored-pointer-blocks) 5)]
+    [word-mix : ir.CompilerIrFunction
+      (opt-agsplit-split (opt-agsplit-word-mix-blocks) 5)]
+    [word-mix-opt : ir.CompilerIrFunction
+      (opt-agsplit-optimized (opt-agsplit-word-mix-blocks) 5)]
+    [float-mix : ir.CompilerIrFunction
+      (opt-agsplit-split (opt-agsplit-float-mix-blocks) 5)]
     (cond
       ;; POSITIVE join: the memory object and every access to it are gone.
       [(!=
@@ -5416,6 +5451,27 @@
           (opt-agsplit-count-function stored-pointer (opt-agsplit-kind-load) 0)
           1)
         17]
+      ;; POSITIVE word class: no memory object or access is left, and the
+      ;; `u64` literal reaches the `i64` return through the cast.
+      [(!= (opt-agsplit-count-function word-mix (opt-agsplit-kind-load) 0) 0)
+        23]
+      [(!=
+          (opt-agsplit-count-function word-mix (opt-agsplit-kind-store-ptr) 0)
+          0)
+        24]
+      [(!=
+          (opt-agsplit-count-function word-mix (opt-agsplit-kind-tl-alloc) 0)
+          0)
+        25]
+      [(!=
+          (opt-agsplit-count-function
+            word-mix-opt
+            (opt-agsplit-kind-return-literal)
+            9)
+          1)
+        26]
+      [(!= (opt-agsplit-count-function float-mix (opt-agsplit-kind-load) 0) 1)
+        27]
       [else 42])))
 
 ;; Reuse the branch/copy/escape fixtures with the runtime String descriptor

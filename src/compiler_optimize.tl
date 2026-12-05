@@ -4506,10 +4506,15 @@
 ;;
 ;; ACCESSES. A whole-word `load` / `store_ptr` at a literal byte offset that is
 ;; a multiple of 8 inside the allocation, whose type is one of the 8-byte
-;; general-purpose word types (`opt-aggregate-split-word-type?`); all accesses
-;; at one word must agree on that type, because the split replaces the memory
-;; object and a narrower store would no longer leave the wider read undefined in
-;; the same way. A `copy_bytes` of a whole number of words with the allocation
+;; general-purpose word types (`opt-aggregate-split-word-type?`). Accesses at one
+;; word may mix those types -- a field `set!` stores the field's `u64` while a
+;; whole-struct read through the same borrow loads the word as `i64` -- because
+;; every one of them is the same 64 bits in the same register class: the first
+;; access decides the var's type and a differently typed access is rewritten
+;; to a `cast` (a reinterpretation), so each read and write keeps its own type.
+;; Nothing narrower than a word, and no float, joins the class: a narrower
+;; store would no longer leave the wider read undefined in the same way, and a
+;; float lives in a vector register. A `copy_bytes` of a whole number of words with the allocation
 ;; at offset 0 on either or both sides becomes word loads, word stores, or
 ;; register moves.
 ;;
@@ -5066,28 +5071,13 @@
       (set! index (+ index 1)))
     plan))
 
-;; The word type an access must agree with: the first admitted access decides
-;; it, and an unaccessed word keeps `i64`, which is what a `copy_bytes`-fed word
-;; is moved as.
+;; The word var's type: the first admitted access decides it, and an unaccessed
+;; word keeps `i64`, which is what a `copy_bytes`-fed word is moved as. A later
+;; access of another word type is admitted and becomes a `cast` (see ACCESSES).
 (define (opt-aggregate-split-word-index [index : i64] [word : i64]) : i64
   (+ (* index (opt-aggregate-split-word-limit)) word))
 
-(define (opt-aggregate-split-ptr-u64-compat?
-  [a : (& ast.AstType)]
-  [b : (& ast.AstType)]) : bool
-  (match a
-    [(or (Ptr _) (MutPtr _))
-      (match b
-        [(U64) true]
-        [_ false])]
-    [(U64)
-      (match b
-        [(or (Ptr _) (MutPtr _)) true]
-        [_ false])]
-    [_ false]))
-
 (define (opt-aggregate-split-bind-word!
-  [type-segment-bases : i64]
   [plan : (&mut plan OptSplitPlan)]
   [index : i64]
   [word : i64]
@@ -5103,17 +5093,7 @@
       [(= (array-ref plan.word-set slot) 0)
         (set! (array-ref plan.word-ty slot) ty)
         (set! (array-ref plan.word-set slot) 1)]
-      [(and
-          (= (array-ref plan.word-set slot) 1)
-          (or
-            (opt-type-eq
-              type-segment-bases
-              (array-ref plan.word-ty slot)
-              (& ty))
-            (opt-aggregate-split-ptr-u64-compat?
-              (& (array-ref plan.word-ty slot))
-              (& ty))))
-        unit]
+      [(= (array-ref plan.word-set slot) 1) unit]
       [else
         (opt-aggregate-split-refuse!
           (&mut plan.cand)
@@ -5414,7 +5394,6 @@
   1)
 
 (define (opt-aggregate-split-check-access!
-  [type-segment-bases : i64]
   [plan : (&mut plan OptSplitPlan)]
   [index : i64]
   [offset : i64]
@@ -5449,7 +5428,6 @@
           (- offset (* (/ offset 8) 8))
           code)
         (opt-aggregate-split-bind-word!
-          type-segment-bases
           plan
           index
           (/ offset 8)
@@ -5645,7 +5623,6 @@
               candidate
               (opt-aggregate-split-mark-touched))
             (opt-aggregate-split-check-access!
-              type-segment-bases
               plan
               candidate
               (opt-aggregate-split-ptr-offset
@@ -5669,7 +5646,6 @@
                 candidate
                 (opt-aggregate-split-mark-touched)))
             (opt-aggregate-split-check-access!
-              type-segment-bases
               plan
               candidate
               (opt-aggregate-split-ptr-offset

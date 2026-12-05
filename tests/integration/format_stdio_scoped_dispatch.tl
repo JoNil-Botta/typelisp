@@ -1,3 +1,4 @@
+(import stdlib.comptime)
 (import stdlib.format)
 (import stdlib.io)
 (import stdlib.string)
@@ -31,5 +32,5 @@
       [text (string.int->string 42)]
       (write-outside (& text)))
     (print-number 7)
-    (io.println "{:04}|{}tail" 7 (WriterChange 7))
+    (io.println "{:04}/{}tail" 7 (WriterChange 7))
     0))

@@ -29525,6 +29525,295 @@
           [_ ty]))]
     [_ ty]))
 
+;; The register comparison is equivalent when both words are completely
+;; covered by integer fields, or by individual f64 fields in a typed group.
+;; A tag-only enum also needs just the existing word comparison.
+(define (lower-equality-register-field-end
+  [ctx : tc_core.TcContext]
+  [ty : ast.AstType]
+  [offset : i64]
+  [cursor : i64]
+  [group? : bool]) : i64
+  (if (and
+    (= offset cursor)
+    (match (& ty)
+      [(or (I64) (U64) (I32) (U32) (I16) (U16) (I8) (U8) (Bool) (Char)) true]
+      [(F64) group?]
+      [_ false]))
+    (+ cursor (lower-type-size ctx ty))
+    -1))
+
+(define (lower-equality-register-words?
+  [ctx : tc_core.TcContext]
+  [ty : (& ast.AstType)]) : bool
+  (let
+    [name (lower-representation-nominal-name ty)]
+    (when
+      (or (< name 0) (not (lower-type-register-resident? ctx ty)))
+      (return false))
+    (match (tc_core.tc-inline-aggregate-layout-for-id ctx name)
+      [(Ok (Struct size _ fields))
+        (let
+          [end : i64 0]
+          (for [i
+            (iterator.range
+              0
+              (tc_core.tc-inline-field-layout-list-count (& fields)))]
+            (match (tc_core.tc-inline-field-layout-list-ref (& fields) i)
+              [(Field _ child offset)
+                (set!
+                  end
+                  (lower-equality-register-field-end
+                    ctx
+                    child
+                    offset
+                    end
+                    (= size 16)))]))
+          (and (= end size) (or (= size 8) (= size 16))))]
+      [(Ok (Enum size _ variants))
+        (when (= size 8) (return true))
+        (unless (= size 16) (return false))
+        (for [i
+          (iterator.range
+            0
+            (tc_core.tc-inline-variant-layout-list-count (& variants)))]
+          (match (tc_core.tc-inline-variant-layout-list-ref (& variants) i)
+            [(Variant _ _ _ payloads)
+              (let
+                [end : i64 8]
+                (for [j
+                  (iterator.range
+                    0
+                    (tc_core.tc-inline-payload-layout-list-count (& payloads)))]
+                  (match (tc_core.tc-inline-payload-layout-list-ref
+                    (& payloads)
+                    j)
+                    [(Payload _ child offset)
+                      (set!
+                        end
+                        (lower-equality-register-field-end
+                          ctx
+                          child
+                          offset
+                          end
+                          true))]))
+                (unless (= end size) (return false)))]))
+        true]
+      [(Err _) false])))
+
+(defstruct LowerEquality
+  (ctx tc_core.TcContext)
+  (state LowerState)
+  (different i64))
+
+;; Fall through on equality, branch to the common mismatch block otherwise.
+(define (lower-equality-test
+  [comparison : LowerEquality]
+  [lhs : (& ir.CompilerIrValue)]
+  [rhs : (& ir.CompilerIrValue)]
+  [offset : i64]
+  [ty : ast.AstType]) : ir.CompilerIrValue
+  (match (lower-load-at-offset comparison.state lhs offset (& ty))
+    [(Expr ls left _)
+      (match (lower-load-at-offset ls rhs offset (& ty))
+        [(Expr rs right _)
+          (let
+            [eq
+              (lower-row-origin-binop
+                rs
+                Eq
+                (ir.compiler-ir-clone-value (& left))
+                right
+                ty)]
+            [same (lower-fresh-block-id rs "eq_same")]
+            (lower-row-origin-close
+              rs
+              (Branch (Var eq) same comparison.different)
+              same)
+            left)])]))
+
+(define (lower-equality-array
+  [comparison : LowerEquality]
+  [lhs : (& ir.CompilerIrValue)]
+  [rhs : (& ir.CompilerIrValue)]
+  [offset : i64]
+  [elem : ast.AstType]
+  [count : i64]) : unit
+  (when
+    (and (> count 0) (> (lower-type-size comparison.ctx elem) 0))
+    (if (= count 1)
+      (lower-equality-at comparison lhs rhs offset elem)
+      (let
+        [state comparison.state]
+        [index (lower-fresh-var-id state)]
+        [body (lower-fresh-block-id state "eq_element")]
+        [done (lower-fresh-block-id state "eq_array_done")]
+        (match (lower-offset-addr state (ir.compiler-ir-clone-value lhs) offset)
+          [(Expr ls left _)
+            (match (lower-offset-addr
+              ls
+              (ir.compiler-ir-clone-value rhs)
+              offset)
+              [(Expr rs right _)
+                (lower-state-emit rs (Mov index (I64 0) (I64)))
+                (lower-row-origin-close rs (Jump body) body)
+                (match (lower-emit-elem-addr-gep
+                  comparison.ctx
+                  rs
+                  (& left)
+                  (& (Var index))
+                  (& elem))
+                  [(Expr lbase lp _)
+                    (match (lower-emit-elem-addr-gep
+                      comparison.ctx
+                      lbase
+                      (& right)
+                      (& (Var index))
+                      (& elem))
+                      [(Expr _ rp _)
+                        (lower-equality-at comparison (& lp) (& rp) 0 elem)])])
+                (lower-row-origin-step rs index (I64 1))
+                (let
+                  [more
+                    (lower-row-origin-binop rs Lt (Var index) (I64 count) (I64))]
+                  (lower-row-origin-close rs (Branch (Var more) body done) done))])])))))
+
+(define (lower-equality-at
+  [comparison : LowerEquality]
+  [lhs : (& ir.CompilerIrValue)]
+  [rhs : (& ir.CompilerIrValue)]
+  [base : i64]
+  [ty : ast.AstType]) : unit
+  (let
+    [ctx comparison.ctx]
+    [state comparison.state]
+    [resolved (lower-resolve-strip-region-borrowed ctx (& ty))]
+    (match (& resolved)
+      [(Unit) unit]
+      [(Array elem count)
+        (lower-equality-array
+          comparison
+          lhs
+          rhs
+          base
+          (tc_core.tc-context-type-get ctx elem)
+          count)]
+      [(Tuple boxed)
+        (let
+          [types (& (deref boxed))]
+          [cursor : i64 0]
+          (for [i (iterator.range 0 types.len)]
+            (let
+              [child
+                (tc_core.tc-context-type-get
+                  ctx
+                  (ast.ast-type-list-get types i -1))]
+              [offset (lower-align-up cursor (lower-type-align ctx child))]
+              (set! cursor (+ offset (lower-type-size ctx child)))
+              (lower-equality-at comparison lhs rhs (+ base offset) child))))]
+      [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
+        (match (tc_core.tc-inline-aggregate-layout-for-id ctx name)
+          [(Ok (Struct _ _ fields))
+            (for [i
+              (iterator.range
+                0
+                (tc_core.tc-inline-field-layout-list-count (& fields)))]
+              (match (tc_core.tc-inline-field-layout-list-ref (& fields) i)
+                [(Field _ child offset)
+                  (lower-equality-at comparison lhs rhs (+ base offset) child)]))]
+          [(Ok (Enum _ _ variants))
+            (let
+              [tag (lower-equality-test comparison lhs rhs base (I64))]
+              [done (lower-fresh-block-id state "eq_enum_done")]
+              (for [i
+                (iterator.range
+                  0
+                  (tc_core.tc-inline-variant-layout-list-count (& variants)))]
+                (match (tc_core.tc-inline-variant-layout-list-ref
+                  (& variants)
+                  i)
+                  [(Variant _ _ _ payloads)
+                    (when
+                      (>
+                        (tc_core.tc-inline-payload-layout-list-count
+                          (& payloads))
+                        0)
+                      (let
+                        [active
+                          (lower-row-origin-binop
+                            state
+                            Eq
+                            (ir.compiler-ir-clone-value (& tag))
+                            (I64 i)
+                            (I64))]
+                        [body (lower-fresh-block-id state "eq_payload")]
+                        [next (lower-fresh-block-id state "eq_next_variant")]
+                        (lower-row-origin-close
+                          state
+                          (Branch (Var active) body next)
+                          body)
+                        (for [j
+                          (iterator.range
+                            0
+                            (tc_core.tc-inline-payload-layout-list-count
+                              (& payloads)))]
+                          (match (tc_core.tc-inline-payload-layout-list-ref
+                            (& payloads)
+                            j)
+                            [(Payload _ child offset)
+                              (lower-equality-at
+                                comparison
+                                lhs
+                                rhs
+                                (+ base offset)
+                                (tc_core.tc-equality-payload-type
+                                  ctx
+                                  name
+                                  child))]))
+                        (lower-row-origin-close state (Jump done) next)))]))
+              (lower-row-origin-close state (Jump done) done))]
+          [(Err _) unit])]
+      [_
+        (lower-equality-test comparison lhs rhs base resolved)
+        unit])))
+
+(define (lower-plain-equality
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [left : ir.CompilerIrValue]
+  [right : ir.CompilerIrValue]
+  [ty : ast.AstType]
+  [op : ast.AstBinOp]) : ResultLowerExpr
+  (match (try
+    (lower-try-spill-resident-operand
+      ctx
+      (Ok (Expr state left (ast.clone-ast-type (& ty))))))
+    [(Expr ls lp _)
+      (match (try
+        (lower-try-spill-resident-operand
+          ctx
+          (Ok (Expr ls right (ast.clone-ast-type (& ty))))))
+        [(Expr rs rp _)
+          (let
+            [different (lower-fresh-block-id rs "eq_different")]
+            [done (lower-fresh-block-id rs "eq_done")]
+            [result (lower-fresh-var-id rs)]
+            [equal?
+              (match op
+                [(Eq) true]
+                [_ false])]
+            (lower-equality-at
+              (LowerEquality ctx rs different)
+              (& lp)
+              (& rp)
+              0
+              ty)
+            (lower-state-emit rs (Mov result (Bool equal?) (Bool)))
+            (lower-row-origin-close rs (Jump done) different)
+            (lower-state-emit rs (Mov result (Bool (not equal?)) (Bool)))
+            (lower-row-origin-close rs (Jump done) done)
+            (Ok (Expr rs (Var result) (Bool))))])]))
+
 ;; Logical operators lower through the existing conditional path. Other
 ;; operators lower left then right, carrying the returned state forward once.
 (define (lower-binary-expr
@@ -29695,6 +29984,32 @@
                                                     (ir.CompilerIrValue.Var
                                                       var-id)
                                                     result-ty))])])])))
+                                (when
+                                  (and
+                                    (lower-binop-group-eq? op)
+                                    (lower-type-inline-storage?
+                                      scope.ctx
+                                      (& left-ty))
+                                    (not
+                                      (lower-equality-register-words?
+                                        scope.ctx
+                                        (& left-ty)))
+                                    (let
+                                      [hidden : i64 -1]
+                                      (and
+                                        (tc_core.tc-plain-equality?
+                                          scope.ctx
+                                          (ast.clone-ast-type (& left-ty))
+                                          (&mut hidden))
+                                        (< hidden 0))))
+                                  (return
+                                    (lower-plain-equality
+                                      scope.ctx
+                                      right-state
+                                      snapshot-value
+                                      right-value
+                                      left-ty
+                                      op)))
                                 (if (and
                                   (lower-binop-group-eq? op)
                                   (lower-type-register-group? scope.ctx left-ty))

@@ -60578,7 +60578,8 @@
         [(TcSelectedResult.Err message ready)
           (TcSelectedBinOpResult.Err message ready)]
         [(TcSelectedResult.Ok right-ty right-child ready)
-          (match (tc-binop-type
+          (match (tc-scoped-binop-type
+            ctx
             op
             (tc-global-shared-view left-ty)
             (tc-global-shared-view right-ty))
@@ -61115,7 +61116,8 @@
               false
               next)
               [(TcSelectedResult.Ok right-ty right-occurrence ready)
-                (match (tc-binop-type
+                (match (tc-scoped-binop-type
+                  ctx
                   op
                   (tc-global-shared-view left-ty)
                   (tc-global-shared-view right-ty))
@@ -62582,6 +62584,115 @@
     (tc-type-eq (tc-global-shared-view left) (tc-global-shared-view right)))
     (Ok left)
     (tc-integer-binop-type left right)))
+
+;; Payload layouts retain the declaration's type syntax. Resolve its names
+;; in the enum's module, then check visibility in the caller's context.
+(define (tc-equality-payload-type
+  [ctx : TcContext]
+  [enum-id : i64]
+  [ty : ast.AstType]) : ast.AstType
+  (tc-resolve-type (tc-context-with-nominal-owner-module-id ctx enum-id) ty))
+
+;; Decide whether every leaf has built-in value equality. Record visibility
+;; separately so an unsupported aggregate retains its existing semantics.
+(define (tc-plain-equality?
+  [ctx : TcContext]
+  [ty : ast.AstType]
+  [hidden : (&mut i64)]) : bool
+  (let
+    [resolved (tc-type-strip-region (tc-resolve-type ctx ty))]
+    (match (& resolved)
+      [(or (I64) (U64) (I32) (U32) (I16) (U16) (I8) (U8) (F32) (F64) (Unit)
+           (Bool) (Char))
+        true]
+      [(Array elem _)
+        (tc-plain-equality? ctx (tc-context-type-get ctx elem) hidden)]
+      [(Tuple boxed)
+        (let
+          [types (& (deref boxed))]
+          (for [i (iterator.range 0 types.len)]
+            (unless
+              (tc-plain-equality?
+                ctx
+                (tc-context-type-get ctx (ast.ast-type-list-get types i -1))
+                hidden)
+              (return false)))
+          true)]
+      [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
+        (when
+          (tc-cleanup-owning-aggregate-type?
+            ctx
+            (ast.clone-ast-type (& resolved)))
+          (return false))
+        (when
+          (or
+            (>= (tc-opaque-foreign-type-name ctx (& resolved)) 0)
+            (tc-foreign-field-construction? ctx name))
+          (set! (deref hidden) name))
+        (match (tc-inline-aggregate-layout-for-id ctx name)
+          [(Ok (Struct _ _ fields))
+            (for [i
+              (iterator.range 0 (tc-inline-field-layout-list-count (& fields)))]
+              (match (tc-inline-field-layout-list-ref (& fields) i)
+                [(Field _ child _)
+                  (unless (tc-plain-equality? ctx child hidden) (return false))]))
+            true]
+          [(Ok (Enum _ _ variants))
+            (for [i
+              (iterator.range
+                0
+                (tc-inline-variant-layout-list-count (& variants)))]
+              (match (tc-inline-variant-layout-list-ref (& variants) i)
+                [(Variant _ _ _ payloads)
+                  (for [j
+                    (iterator.range
+                      0
+                      (tc-inline-payload-layout-list-count (& payloads)))]
+                    (match (tc-inline-payload-layout-list-ref (& payloads) j)
+                      [(Payload _ child _)
+                        (unless
+                          (tc-plain-equality?
+                            ctx
+                            (tc-equality-payload-type ctx name child)
+                            hidden)
+                          (return false))]))]))
+            true]
+          [(Err _) false])]
+      [_ false])))
+
+;; Lowering replays checked expressions with an admitted provider. Check
+;; field visibility here while the source provider is still available.
+(define (tc-scoped-binop-type
+  [ctx : TcContext]
+  [op : ast.AstBinOp]
+  [left : ast.AstType]
+  [right : ast.AstType]) : ResultTcType
+  (unless
+    (and
+      (match op
+        [(or (Eq) (Ne)) true]
+        [_ false])
+      (or
+        (tc-job-state-opaque-program? (tc-context-job-state ctx))
+        (tc-job-state-opaque-fields? (tc-context-job-state ctx)))
+      (match (& left)
+        [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _) (Tuple _)
+             (Array _ _) (Region _ _) (Invalidate _ _) (Var _) (VarArgs _ _))
+          true]
+        [_ false]))
+    (return (tc-binop-type op left right)))
+  (let
+    [result (try (tc-binop-type op (ast.clone-ast-type (& left)) right))]
+    [hidden : i64 -1]
+    (if (and (tc-plain-equality? ctx left (&mut hidden)) (>= hidden 0))
+      (Err
+        (tc-kind-message
+          (OpaqueRepresentation)
+          (str_cat.str-cat
+            "typecheck: cannot compare the representation of "
+            (tc-nominal-name-id-display hidden)
+            " outside its module family")))
+      (Ok result))))
 
 (define (tc-shift-binop-type [left : ast.AstType] [right : ast.AstType]) : ResultTcType
   (if (tc-integer-type? (tc-global-shared-view left))

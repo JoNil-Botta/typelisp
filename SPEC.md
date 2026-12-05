@@ -5849,6 +5849,13 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
   equal; infinities follow their numeric ordering. Each operand is evaluated
   exactly once. Floating exception flags and signaling-NaN payload/quieting
   behavior are outside this comparison contract.
+- Matching cleanup-free structs, tuples, fixed arrays and enums with visible
+  representation compare by value when their leaves are integers, `bool`,
+  `char`, `unit`, `f32` or `f64`. Both operators evaluate the left operand once
+  before the right operand and compare the values at those points. Equality
+  compares corresponding fields or elements recursively. Enum tags must match,
+  and only the active variant's payload participates. Padding is ignored.
+  Floating-point leaves follow the rules above. `!=` negates the equality result.
 - String equality uses `(string-eq s1 s2)` or `(string=? s1 s2)`.
 - The operands of `=` and `!=` cannot be bare `str`, `bytes`, or `Slice`
   referents, including through region wrappers or when obtained by dereference.

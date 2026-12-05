@@ -9,8 +9,8 @@
       "done"))
     [(ThreadStringSpawnErr _) 1]
     [(ThreadStringSpawnOk worker)
-      (begin
-        (thread.join-string worker)
+      (let
+        [_first-join (thread.join-string worker)]
         (match (thread.join-string worker)
           [(ThreadStringJoinOk text) (string-length text)]
           [(ThreadStringJoinErr _) 2]))]))

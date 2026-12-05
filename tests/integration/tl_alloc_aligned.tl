@@ -297,9 +297,11 @@
         (match (unsafe
           (thread.spawn atomic-aligned-worker (array-i64-address context-b)))
           [(ThreadSpawnErr _)
-            (unsafe
-              (thread.join worker-a))
-            false]
+            (let
+              [_joined
+                (unsafe
+                  (thread.join worker-a))]
+              false)]
           [(ThreadSpawnOk worker-b)
             (let
               [done-a : bool

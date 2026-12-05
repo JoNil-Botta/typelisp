@@ -179,10 +179,12 @@
             (sync-integration-array-i64-addr ctx-b)))
           [(ThreadSpawnErr _)
             (sync-integration-receive-sum channel sync-integration-count)
-            (unsafe
-              (thread.join a))
-            (channel_i64.close channel)
-            7]
+            (let
+              [_joined
+                (unsafe
+                  (thread.join a))]
+              (channel_i64.close channel)
+              7)]
           [(ThreadSpawnOk b) (sync-integration-finish channel a b)])])))
 
 (define (sync-integration-zero-snapshot-rejected?) : bool

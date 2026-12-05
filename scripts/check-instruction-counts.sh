@@ -32,7 +32,6 @@ INSN_DECL_DIR=perf/insn-exec-declarations
 INSN_COMPARABLE_KEYS="procedure key.image_os key.valgrind key.as key.ld key.arch authority"
 INSN_REF_REQUIRED_KEYS="schema commit tree role authority procedure compiler_sha256 compiler_commit key.image_os key.valgrind key.as key.ld key.arch info.image_version info.cpu"
 INSN_WAIT_SECONDS=${TYPELISP_INSN_EXEC_WAIT_SECONDS:-1800}
-INSN_QUEUED_WAIT_SECONDS=${TYPELISP_IR_CHECK_QUEUED_WAIT_SECONDS:-120}
 INSN_POLL_SECONDS=${TYPELISP_INSN_EXEC_POLL_SECONDS:-60}
 INSN_API_ATTEMPTS=3
 
@@ -61,11 +60,9 @@ insn_decimal() {
 }
 
 case "$INSN_WAIT_SECONDS" in "" | *[!0-9]*) insn_fail "TYPELISP_INSN_EXEC_WAIT_SECONDS must be a non-negative integer: $INSN_WAIT_SECONDS" ;; esac
-case "$INSN_QUEUED_WAIT_SECONDS" in "" | *[!0-9]*) insn_fail "TYPELISP_IR_CHECK_QUEUED_WAIT_SECONDS must be a non-negative integer: $INSN_QUEUED_WAIT_SECONDS" ;; esac
 case "$INSN_POLL_SECONDS" in "" | *[!0-9]*) insn_fail "TYPELISP_INSN_EXEC_POLL_SECONDS must be a non-negative integer: $INSN_POLL_SECONDS" ;; esac
 case "$SC_UNBUILDABLE_BASE_WALK_LIMIT" in "" | *[!0-9]* | 0*) insn_fail "TYPELISP_SELF_COMPILE_UNBUILDABLE_WALK_LIMIT must be a positive integer: $SC_UNBUILDABLE_BASE_WALK_LIMIT" ;; esac
 INSN_WAIT_SECONDS=$(insn_decimal "$INSN_WAIT_SECONDS")
-INSN_QUEUED_WAIT_SECONDS=$(insn_decimal "$INSN_QUEUED_WAIT_SECONDS")
 INSN_POLL_SECONDS=$(insn_decimal "$INSN_POLL_SECONDS")
 
 usage() {
@@ -102,9 +99,6 @@ Environment:
   TYPELISP_IR_CHECK_JOBS        Default --jobs
   TYPELISP_IR_CHECK_BENCHMARKS  Default --benchmarks
   TYPELISP_IR_CHECK_OUT         Default --output
-  TYPELISP_IR_CHECK_QUEUED_WAIT_SECONDS
-                                Grace for a reference job that has yet to start
-                                (default 120s, capped by the overall reference wait)
 EOF
 }
 
@@ -1384,7 +1378,7 @@ insn_cmd_finalize_ci() {
         if [ "$INSN_REF_STATUS" = ok ]; then break; fi
         if git cat-file -e "$_icfc_b:perf/insn-exec-baseline.tsv" 2>/dev/null; then break; fi
         _icfc_delay=$(sc_reference_poll_delay "$INSN_REF_STATUS" "$_icfc_waited" \
-            "$INSN_WAIT_SECONDS" "$INSN_QUEUED_WAIT_SECONDS" "$INSN_POLL_SECONDS") || break
+            "$INSN_WAIT_SECONDS" "$INSN_POLL_SECONDS") || break
         insn_log "insn-exec reference for $_icfc_b is $INSN_REF_STATUS; waiting ${_icfc_delay}s"
         sleep "$_icfc_delay"
         _icfc_waited=$((_icfc_waited + _icfc_delay))
@@ -1526,7 +1520,7 @@ insn_cmd_main_check() {
         if [ "$INSN_REF_STATUS" = ok ]; then break; fi
         if git cat-file -e "$_icmc_p:perf/insn-exec-baseline.tsv" 2>/dev/null; then break; fi
         _icmc_delay=$(sc_reference_poll_delay "$INSN_REF_STATUS" "$_icmc_waited" \
-            "$INSN_WAIT_SECONDS" "$INSN_QUEUED_WAIT_SECONDS" "$INSN_POLL_SECONDS") || break
+            "$INSN_WAIT_SECONDS" "$INSN_POLL_SECONDS") || break
         insn_log "main-check: parent $_icmc_p insn-exec reference is $INSN_REF_STATUS; waiting ${_icmc_delay}s"
         sleep "$_icmc_delay"
         _icmc_waited=$((_icmc_waited + _icmc_delay))
@@ -2356,12 +2350,11 @@ self_test() {
                 _ub_write_rec "$4" "$1" "$_ub_bad1_tree" 300 100 "$5"
         }
 
-        # A queued job falls back at the grace limit even if its workflow
-        # is already running. A running job can publish after that limit.
+        # A queued job falls back at once even if its workflow is already
+        # running. A running job is polled until it publishes.
         (
             _ub_api_mode=poll
             INSN_WAIT_SECONDS=60
-            INSN_QUEUED_WAIT_SECONDS=2
             INSN_POLL_SECONDS=3
             for _ub_job_status in queued in_progress; do
                 _ub_job_conclusion=null
@@ -2372,7 +2365,6 @@ self_test() {
                     _ub_slept=$((_ub_slept + $1))
                     printf '%s\n' "$1" >> "$SELF_TEST_DIR/ub-sleeps"
                     case "$_ub_job_status/$_ub_slept" in
-                        queued/2) ;;
                         in_progress/3)
                             _ub_job_status=completed
                             _ub_job_conclusion='"success"'
@@ -2383,7 +2375,7 @@ self_test() {
                 _ub_stage_pr_deferred "$_ub_pr_t" "$_ub_bad1" 100
                 (insn_cmd_finalize_ci) || exit 1
                 if [ "$_ub_job_status" = queued ]; then
-                    [ "$(cat "$SELF_TEST_DIR/ub-sleeps")" = 2 ] &&
+                    [ ! -s "$SELF_TEST_DIR/ub-sleeps" ] &&
                         [ "$(cat "$_ub_fb_log")" = "$_ub_bad1" ] || exit 1
                 else
                     [ "$(cat "$SELF_TEST_DIR/ub-sleeps")" = 3 ] &&

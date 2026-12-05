@@ -1,0 +1,6 @@
+(package
+  (name "quasiquote_consumer")
+  (version "0.1.0")
+  (kind "bin")
+  (dependencies
+    (fixture "../producer")))

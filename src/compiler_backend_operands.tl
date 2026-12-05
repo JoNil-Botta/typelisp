@@ -118,7 +118,8 @@
   [reg : (& str)]
   [width : (& str)]) : String
   (compiler-backend-xmm-family-register
-    (compiler_abi.compiler-abi-register-id-from-spelling (be_state.compiler-backend-string-shared-view reg))
+    (compiler_abi.compiler-abi-register-id-from-spelling
+      (be_state.compiler-backend-string-shared-view reg))
     width))
 
 (define (compiler-backend-vector-home-to-zmm [home : i64]) : String
@@ -248,7 +249,10 @@
           assignments
           var
           (& role)))]
-    [reg : String (compiler-backend-vector-home-to-reg home (be_state.compiler-backend-string-shared-view width))]
+    [reg : String
+      (compiler-backend-vector-home-to-reg
+        home
+        (be_state.compiler-backend-string-shared-view width))]
     (if (= (string.string-length reg) 0)
       (Err (compiler-backend-vector-home-unavailable role))
       (Ok reg))))
@@ -533,7 +537,11 @@
                   role
                   width))]
             (Ok (Use "" reg)))])]
-    [_ (Err (compiler-backend-vector-unsupported-message (be_state.compiler-backend-string-shared-view width) role))]))
+    [_
+      (Err
+        (compiler-backend-vector-unsupported-message
+          (be_state.compiler-backend-string-shared-view width)
+          role))]))
 
 (define (compiler-backend-avx512-vector-reduce-op-mnemonic
   [op : compiler_ir_types.CompilerIrVectorReduceOp]
@@ -850,7 +858,8 @@
 (define (compiler-backend-asm-label [function : (& str)] [label : i64]) : String
   (str_cat.str-cat
     ".L"
-    (compiler-backend-asm-safe-symbol (be_state.compiler-backend-string-shared-view function))
+    (compiler-backend-asm-safe-symbol
+      (be_state.compiler-backend-string-shared-view function))
     "_"
     (compiler_ir_types.compiler-ir-label-text label)))
 
@@ -1566,7 +1575,8 @@
       "\n")))
 
 (define (compiler-backend-machine-register [spelling : (& str)]) : i64
-  (compiler_abi.compiler-abi-register-id-from-spelling (be_state.compiler-backend-string-shared-view spelling)))
+  (compiler_abi.compiler-abi-register-id-from-spelling
+    (be_state.compiler-backend-string-shared-view spelling)))
 
 (define (compiler-backend-state-slot-frame-cache-storage-ensure!
   [state : be_state.CompilerBackendState]) : unit
@@ -3892,7 +3902,10 @@
   [r1 : (& str)]
   [r2 : (& str)]
   [r3 : (& str)]) : (__tl_dyn-array String)
-  (__tl_make-array (be_state.compiler-backend-string-shared-view r1) (be_state.compiler-backend-string-shared-view r2) (be_state.compiler-backend-string-shared-view r3)))
+  (__tl_make-array
+    (be_state.compiler-backend-string-shared-view r1)
+    (be_state.compiler-backend-string-shared-view r2)
+    (be_state.compiler-backend-string-shared-view r3)))
 
 ;; Four live-through registers to keep a scavenge off. The select-on-flags path
 ;; needs both select operand homes AND both compare operand homes excluded at

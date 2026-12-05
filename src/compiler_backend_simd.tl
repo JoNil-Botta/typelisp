@@ -1405,7 +1405,10 @@
   [value : (& compiler_ir_types.CompilerIrValue)]
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]
   [backend-state : be_state.CompilerBackendState]) : be_state.CompilerBackendMaybeAsm
-  (match (compiler-backend-stack-memory-operand assignments (owned_view.compiler-owned-reference-shared-view value) backend-state)
+  (match (compiler-backend-stack-memory-operand
+    assignments
+    (owned_view.compiler-owned-reference-shared-view value)
+    backend-state)
     [(Some operand)
       (Some
         (str_cat.str-cat
@@ -1455,10 +1458,7 @@
             0
             "%r8"
             backend-state)]
-        [gp32 : String
-          (be_operand.compiler-backend-reg-part
-            gp-reg
-            4)]
+        [gp32 : String (be_operand.compiler-backend-reg-part gp-reg 4)]
         [xmm-reg : String
           (be_operand.compiler-backend-scavenge-xmm-reg
             dst
@@ -3585,9 +3585,7 @@
       (if avx2?
         (be_operand.compiler-backend-avx2-gather-mnemonic elem-ty)
         (be_operand.compiler-backend-avx512-gather-mnemonic elem-ty))]
-    [dword : bool
-      (be_operand.compiler-backend-gather-dword-element?
-        elem-ty)]
+    [dword : bool (be_operand.compiler-backend-gather-dword-element? elem-ty)]
     [qwords : i64
       (if avx2?
         4
@@ -3623,9 +3621,7 @@
               type-segment-bases
               assignments
               index-base
-              (compiler-backend-gather-address-index
-                index
-                lane-offset)
+              (compiler-backend-gather-address-index index lane-offset)
               (& (I64))
               backend-state))]
         [index-asm : String index-plan.asm]
@@ -3666,14 +3662,11 @@
             (if avx2?
               (let
                 [mask-reg : String
-                  (compiler-backend-avx2-gather-mask-reg
-                    dst-reg)]
+                  (compiler-backend-avx2-gather-mask-reg dst-reg)]
                 [mask-xmm : String
-                  (be_operand.compiler-backend-vector-reg-lower-xmm
-                    mask-reg)]
+                  (be_operand.compiler-backend-vector-reg-lower-xmm mask-reg)]
                 [dst-xmm : String
-                  (be_operand.compiler-backend-vector-reg-lower-xmm
-                    dst-reg)]
+                  (be_operand.compiler-backend-vector-reg-lower-xmm dst-reg)]
                 [result-off : i64 96]
                 (simd-asm
                   (parts index-asm)
@@ -3771,8 +3764,7 @@
                       backend-state))))
               (let
                 [dst-ymm : String
-                  (be_operand.compiler-backend-vector-reg-lower-ymm
-                    dst-reg)]
+                  (be_operand.compiler-backend-vector-reg-lower-ymm dst-reg)]
                 (simd-asm
                   (parts index-asm)
                   (insn "vmovdqu64" index-addr "%zmm15")
@@ -3888,10 +3880,7 @@
             (if dword
               (* lane 4)
               (* lane 8))))]
-      [value-reg32 : String
-        (be_operand.compiler-backend-reg-part
-          value-reg
-          4)]
+      [value-reg32 : String (be_operand.compiler-backend-reg-part value-reg 4)]
       [copy-asm : String
         (if dword
           (simd-op2 "movl" value-reg32 index-slot)
@@ -3936,14 +3925,8 @@
   [value-reg : String]
   [abort-label : (& abort-label str)]) : String
   (let
-    [active-reg32 : String
-      (be_operand.compiler-backend-reg-part
-        active-reg
-        4)]
-    [value-reg32 : String
-      (be_operand.compiler-backend-reg-part
-        value-reg
-        4)]
+    [active-reg32 : String (be_operand.compiler-backend-reg-part active-reg 4)]
+    [value-reg32 : String (be_operand.compiler-backend-reg-part value-reg 4)]
     (if avx512
       (simd-asm
         (insn "leaq" (parts "-1(" active-reg ")") value-reg)
@@ -4095,12 +4078,7 @@
         width-bytes
         selector-count)]
     [abort-label : String
-      (simd-local-label
-        "vector_shuffle_"
-        function
-        current-label
-        dst
-        "_abort")]
+      (simd-local-label "vector_shuffle_" function current-label dst "_abort")]
     [permute-label : String
       (simd-local-label "vector_shuffle_" function current-label dst "_permute")]
     [call-space : i64
@@ -4357,15 +4335,16 @@
   (and
     (compiler-backend-var-single-use? use-counts load-dst)
     (= load-lanes bin-lanes)
-    (compiler_optimize.opt-type-eq
-      type-segment-bases
-      load-elem-ty
-      bin-elem-ty)
+    (compiler_optimize.opt-type-eq type-segment-bases load-elem-ty bin-elem-ty)
     (compiler-backend-vector-binop-memory-source-supported?
       op
       bin-lanes
       (owned_view.compiler-owned-reference-shared-view bin-elem-ty))
-    (match (compiler-backend-vector-load-binop-fold-value load-dst op (owned_view.compiler-owned-reference-shared-view lhs) (owned_view.compiler-owned-reference-shared-view rhs))
+    (match (compiler-backend-vector-load-binop-fold-value
+      load-dst
+      op
+      (owned_view.compiler-owned-reference-shared-view lhs)
+      (owned_view.compiler-owned-reference-shared-view rhs))
       [(Some _) true]
       [(No) false])))
 
@@ -4758,10 +4737,7 @@
         "%r10"
         backend-state)]
     [bits-exclude : (__tl_dyn-array String)
-      (be_operand.compiler-backend-scavenge-exclude-append
-        exclude
-        7
-        carry-gp)]
+      (be_operand.compiler-backend-scavenge-exclude-append exclude 7 carry-gp)]
     [bits-gp : String
       (be_operand.compiler-backend-scavenge-reg
         -1
@@ -5357,19 +5333,9 @@
           count-reg
           backend-state))]
     [full-label : String
-      (simd-local-label
-        "tail_mask_"
-        function
-        current-label
-        dst
-        "_full")]
+      (simd-local-label "tail_mask_" function current-label dst "_full")]
     [zero-label : String
-      (simd-local-label
-        "tail_mask_"
-        function
-        current-label
-        dst
-        "_zero")]
+      (simd-local-label "tail_mask_" function current-label dst "_zero")]
     [done-label : String
       (simd-local-label "tail_mask_" function current-label dst "_done")]
     [mask-move : String
@@ -7949,9 +7915,7 @@
           (owned_view.compiler-owned-shared-view true-home)
           (be_operand.compiler-backend-scavenge-reg
             dst
-            (be_operand.compiler-backend-two-exclude
-              result-reg
-              mask-home)
+            (be_operand.compiler-backend-two-exclude result-reg mask-home)
             2
             "%r8"
             backend-state))]
@@ -7993,9 +7957,7 @@
           ""
           (be_operand.compiler-backend-scavenge-reg
             dst
-            (be_operand.compiler-backend-two-exclude
-              result-reg
-              conditional-reg)
+            (be_operand.compiler-backend-two-exclude result-reg conditional-reg)
             2
             "%r10"
             backend-state))]
@@ -8019,9 +7981,7 @@
           (insn
             "cmovne"
             conditional-operand
-            (be_operand.compiler-backend-reg-part
-              result-reg
-              cmov-bytes))
+            (be_operand.compiler-backend-reg-part result-reg cmov-bytes))
           (parts
             (be_operand.compiler-backend-emit-store-var
               assignments
@@ -8330,9 +8290,7 @@
               (insn
                 cmov
                 conditional-operand
-                (be_operand.compiler-backend-reg-part
-                  result-reg
-                  cmov-bytes))
+                (be_operand.compiler-backend-reg-part result-reg cmov-bytes))
               (parts
                 (be_operand.compiler-backend-emit-store-var
                   assignments

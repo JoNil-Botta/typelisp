@@ -8153,10 +8153,7 @@ high:
           region-region-u32)
         "setae")
       (string.eq
-        (be_operand.compiler-backend-compare-cmov
-          bases
-          le-op-5
-          invalidate-u16)
+        (be_operand.compiler-backend-compare-cmov bases le-op-5 invalidate-u16)
         "cmovbe")
       (compiler-backend-final-compare-hex?
         bases
@@ -22943,11 +22940,7 @@ entry:
             (compiler-backend-simd-scratch-binop (Add) 32 (I8)))))]
     (and
       (= (be_scalar.compiler-backend-simd-scratch-census mixed (Avx2)) 128)
-      (=
-        (be_scalar.compiler-backend-simd-scratch-census
-          widest
-          (Avx512))
-        448)
+      (= (be_scalar.compiler-backend-simd-scratch-census widest (Avx512)) 448)
       (= (be_scalar.compiler-backend-simd-scratch-census native (Avx2)) 0)
       (=
         (be_scalar.compiler-backend-simd-scratch-census

@@ -336,7 +336,11 @@
   [out : compiler_liveness.CompilerLiveI64Set]) : compiler_liveness.CompilerLiveI64Set
   (match blocks
     [(Array seq)
-      (compiler-backend-addressable-group-vars-block-seq groups (owned_view.compiler-owned-reference-shared-view seq) out 0)]))
+      (compiler-backend-addressable-group-vars-block-seq
+        groups
+        (owned_view.compiler-owned-reference-shared-view seq)
+        out
+        0)]))
 
 (define (compiler-backend-addressable-group-vars-block-seq
   [groups : (& compiler_liveness.CompilerLiveI64Set)]
@@ -350,7 +354,10 @@
         (compiler-backend-addressable-group-vars-block-seq
           groups
           blocks
-          (compiler-backend-addressable-group-vars-seq (owned_view.compiler-owned-reference-shared-view groups) out instrs)
+          (compiler-backend-addressable-group-vars-seq
+            (owned_view.compiler-owned-reference-shared-view groups)
+            out
+            instrs)
           (+ index 1))])))
 
 ;; Late IR rewrites can introduce copies after the allocator's group-var set
@@ -994,7 +1001,9 @@
     (be_state.compiler-backend-target-sysv-aggregates? target (Platform))
     (not
       (string.eq
-        (be_facts.compiler-backend-aggregate-type-name type-segment-bases (owned_view.compiler-owned-reference-shared-view ty))
+        (be_facts.compiler-backend-aggregate-type-name
+          type-segment-bases
+          (owned_view.compiler-owned-reference-shared-view ty))
         ""))))
 
 (define (compiler-backend-c-memory-aggregate-marker-size
@@ -2136,12 +2145,13 @@
     target
     (Platform)
     args
-    (& (compiler-backend-effective-c-abi-indirect-param-types
-      type-segment-bases
-      types
-      func
-      args
-      program-index))
+    (&
+      (compiler-backend-effective-c-abi-indirect-param-types
+        type-segment-bases
+        types
+        func
+        args
+        program-index))
     true
     program-index))
 
@@ -4525,10 +4535,11 @@
                   target
                   convention
                   program-index
-                  (& (compiler-backend-call-arg-type-at
-                    type-segment-bases
-                    types
-                    index))
+                  (&
+                    (compiler-backend-call-arg-type-at
+                      type-segment-bases
+                      types
+                      index))
                   ints
                   floats
                   pos)]
@@ -6020,10 +6031,7 @@
             (&mut out)
             (Copy
               dst
-              (compiler-backend-phi-source-replace-var
-                source
-                var
-                replacement)
+              (compiler-backend-phi-source-replace-var source var replacement)
               ty))]))
     out))
 
@@ -7476,9 +7484,7 @@
   ;; (compiler-backend-edge-index-ensure!).
   (let
     [edge-index : (__tl_dyn-array i64)
-      (compiler-backend-edge-index-ensure!
-        program-index.backend-state
-        blocks)]
+      (compiler-backend-edge-index-ensure! program-index.backend-state blocks)]
     [found : i64 (compiler-backend-edge-index-find (& edge-index) target-label)]
     (if (< found 0)
       (be_scalar.backend-err
@@ -7564,9 +7570,7 @@
   ;; (compiler-backend-edge-index-ensure!).
   (let
     [edge-index : (__tl_dyn-array i64)
-      (compiler-backend-edge-index-ensure!
-        program-index.backend-state
-        blocks)]
+      (compiler-backend-edge-index-ensure! program-index.backend-state blocks)]
     [found : i64 (compiler-backend-edge-index-find (& edge-index) target-label)]
     (if (< found 0)
       (be_scalar.backend-err
@@ -8001,9 +8005,7 @@
           target-label
           edge-next)]
       (str_cat.str-cat
-        (be_operand.compiler-backend-asm-label
-          function
-          edge-label)
+        (be_operand.compiler-backend-asm-label function edge-label)
         ":\n"
         copies
         (if (be_scalar.compiler-backend-jump-target-is-fallthrough?
@@ -8643,7 +8645,9 @@
         (be_state.compiler-backend-function-state-set-i64-array!
           state
           be_state.compiler-backend-function-i64-array-edge-index
-          (compiler-backend-edge-index-build backend-state (owned_view.compiler-owned-reference-shared-view blocks)))
+          (compiler-backend-edge-index-build
+            backend-state
+            (owned_view.compiler-owned-reference-shared-view blocks)))
         (be_state.compiler-backend-function-state-i64-array
           state
           be_state.compiler-backend-function-i64-array-edge-index)))))
@@ -8666,7 +8670,10 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : String
-  (if (compiler-backend-use-shared-return? backend-state assignments (owned_view.compiler-owned-reference-shared-view blocks))
+  (if (compiler-backend-use-shared-return?
+    backend-state
+    assignments
+    (owned_view.compiler-owned-reference-shared-view blocks))
     (str_cat.str-cat
       (be_scalar.compiler-backend-return-label backend-state source-function)
       ":\n"
@@ -9256,9 +9263,7 @@
   ;; (compiler-backend-edge-index-ensure!).
   (let
     [edge-index : (__tl_dyn-array i64)
-      (compiler-backend-edge-index-ensure!
-        program-index.backend-state
-        blocks)]
+      (compiler-backend-edge-index-ensure! program-index.backend-state blocks)]
     [found : i64 (compiler-backend-edge-index-find (& edge-index) target-label)]
     (if (< found 0)
       (Ok "")
@@ -9866,7 +9871,9 @@
                 "\n"
                 (be_facts.compiler-backend-current-arena-store target reg)))]
           [(Err message)
-            (be_state.compiler-backend-instr-error (owned_view.compiler-owned-reference-shared-view instr-diag) message)])]
+            (be_state.compiler-backend-instr-error
+              (owned_view.compiler-owned-reference-shared-view instr-diag)
+              message)])]
       [else
         (be_state.compiler-backend-instr-error
           (owned_view.compiler-owned-reference-shared-view instr-diag)
@@ -10264,9 +10271,7 @@
   (let
     [convention : compiler_abi.CompilerCallConvention
       (compiler_regalloc.compiler-reg-direct-call-convention name)]
-    [fast-alloc-size : i64
-      (compiler-backend-fast-alloc-size
-        args)]
+    [fast-alloc-size : i64 (compiler-backend-fast-alloc-size args)]
     [call-symbol : String
       (be_operand.compiler-backend-call-symbol-index name plan program-index)]
     [library-object? : bool
@@ -11912,9 +11917,7 @@
   [target-label : i64]
   [copies : String]) : String
   (str_cat.str-cat
-    (be_operand.compiler-backend-asm-label
-      function
-      edge-label)
+    (be_operand.compiler-backend-asm-label function edge-label)
     ":\n"
     copies
     (be_scalar.compiler-backend-jump-label function target-label)))
@@ -12188,9 +12191,7 @@
     [default-symbol : String
       (if total-switch
         ""
-        (be_operand.compiler-backend-asm-label
-          function
-          default-label))]
+        (be_operand.compiler-backend-asm-label function default-label))]
     (str_cat.str-cat
       load-index
       (compiler-backend-switch-index-adjust base index-reg)
@@ -12455,9 +12456,7 @@
         ", "
         index-reg
         "\n    ja "
-        (be_operand.compiler-backend-asm-label
-          function
-          default-label)
+        (be_operand.compiler-backend-asm-label function default-label)
         "\n"))
     (compiler-backend-emit-switch-table-lookup
       function
@@ -12621,7 +12620,10 @@
         [(Some param-types _) param-types]
         [(No) (compiler_ast_types.ast-type-list-new)])]
     [_
-      (match (be_facts.compiler-backend-value-type types (& (be_state.CompilerBackendGlobalTypeTable.Empty)) func)
+      (match (be_facts.compiler-backend-value-type
+        types
+        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+        func)
         [(Some ty)
           (match (be_facts.compiler-backend-program-index-extern-signature
             type-segment-bases

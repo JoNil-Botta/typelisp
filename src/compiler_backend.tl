@@ -1537,8 +1537,7 @@
       (if load-src?
         (be_operand.compiler-backend-scavenge-reg-here
           (be_scalar.compiler-backend-scavenge-exclude-merge
-            (be_operand.compiler-backend-one-exclude
-              dst-reg)
+            (be_operand.compiler-backend-one-exclude dst-reg)
             1
             protect
             protect-n)
@@ -1551,9 +1550,7 @@
       (if (compiler-backend-copy-needs-gp-scratch? size copy-xmm)
         (be_operand.compiler-backend-scavenge-reg-here
           (be_scalar.compiler-backend-scavenge-exclude-merge
-            (be_operand.compiler-backend-two-exclude
-              dst-reg
-              src-reg)
+            (be_operand.compiler-backend-two-exclude dst-reg src-reg)
             2
             protect
             protect-n)
@@ -1788,8 +1785,7 @@
           (if load-base?
             (be_operand.compiler-backend-scavenge-reg-here
               (be_scalar.compiler-backend-scavenge-exclude-merge
-                (be_operand.compiler-backend-one-exclude
-                  src-home)
+                (be_operand.compiler-backend-one-exclude src-home)
                 1
                 protect
                 protect-n)
@@ -1913,9 +1909,7 @@
         [scav-base : String
           (be_operand.compiler-backend-scavenge-reg-here
             (be_scalar.compiler-backend-scavenge-exclude-merge
-              (be_operand.compiler-backend-two-exclude
-                src-home
-                offset-home)
+              (be_operand.compiler-backend-two-exclude src-home offset-home)
               2
               protect
               protect-n)
@@ -2035,9 +2029,7 @@
           (if load-dst?
             (be_operand.compiler-backend-scavenge-reg-here
               (be_scalar.compiler-backend-scavenge-exclude-merge
-                (be_operand.compiler-backend-two-exclude
-                  operand-a
-                  operand-b)
+                (be_operand.compiler-backend-two-exclude operand-a operand-b)
                 2
                 protect
                 protect-n)
@@ -2142,9 +2134,7 @@
           (if load-src?
             (be_operand.compiler-backend-scavenge-reg-here
               (be_scalar.compiler-backend-scavenge-exclude-merge
-                (be_operand.compiler-backend-two-exclude
-                  operand-a
-                  operand-b)
+                (be_operand.compiler-backend-two-exclude operand-a operand-b)
                 2
                 protect
                 protect-n)
@@ -2344,7 +2334,8 @@
       (owned_view.compiler-owned-reference-shared-view instr)]
     (cond
       [(match (& instr)
-          [(BinOp _ op _ _ _) (compiler_ir_types.compiler-ir-binop-shift? (& op))]
+          [(BinOp _ op _ _ _)
+            (compiler_ir_types.compiler-ir-binop-shift? (& op))]
           [_ false])
         (compiler-backend-emit-instr-with-shift-bound ctx fallthrough instr)]
       [(match (& instr)
@@ -3145,7 +3136,11 @@
         (compiler-backend-emit-instr
           ctx
           fallthrough
-          (& (compiler_ir_types.CompilerIrInstr.Branch cond true-label false-label)))]
+          (&
+            (compiler_ir_types.CompilerIrInstr.Branch
+              cond
+              true-label
+              false-label)))]
       [(Return value)
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-return
@@ -3340,7 +3335,9 @@
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : (__tl_dyn-array i64)
   (let
     [counts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    (compiler-backend-count-block-uses (& counts) (owned_view.compiler-owned-reference-shared-view blocks))
+    (compiler-backend-count-block-uses
+      (& counts)
+      (owned_view.compiler-owned-reference-shared-view blocks))
     counts))
 
 ;; --- fusion-pinned gep and load temps ---------------------------------------
@@ -3446,7 +3443,10 @@
   [blocks : compiler_ir_types.CompilerIrBlockList]) : unit
   (match blocks
     [(Array seq)
-      (compiler-backend-gep-fusion-pin-block-seq! counts (owned_view.compiler-owned-reference-shared-view adjacent) seq)]))
+      (compiler-backend-gep-fusion-pin-block-seq!
+        counts
+        (owned_view.compiler-owned-reference-shared-view adjacent)
+        seq)]))
 
 (define (compiler-backend-gep-fusion-pin-candidate?
   [counts : (& counts (__tl_dyn-array i64))]
@@ -4048,9 +4048,7 @@
     [(fields backend-state function-state)
       (let
         [location : String
-          (be_scalar.compiler-backend-debug-instr-location
-            ctx
-            instr)]
+          (be_scalar.compiler-backend-debug-instr-location ctx instr)]
         (if (> (string.string-length location) 0)
           (be_state.compiler-backend-asm-append out location)
           unit))
@@ -5003,7 +5001,8 @@
                           (&
                             (match (& direct-store)
                               [(Some _ _ _ _ _ _ _)
-                                (be_state.compiler-backend-global-shared-view src)]
+                                (be_state.compiler-backend-global-shared-view
+                                  src)]
                               [(No) ""])))
                         ;; The fused bundle starts at Gep0; div-instr is five IR
                         ;; instructions later (Load0, Gep1, Load1, producer).
@@ -5385,17 +5384,13 @@
             (if (string.eq base-home "")
               (be_operand.compiler-backend-scavenge-reg
                 alu-dst
-                (be_operand.compiler-backend-two-exclude
-                  dst-home
-                  x-home)
+                (be_operand.compiler-backend-two-exclude dst-home x-home)
                 2
                 "%r10"
                 backend-state)
               base-home)]
           [addr : String
-            (be_scalar.compiler-backend-base-address
-              disp
-              base-reg)]
+            (be_scalar.compiler-backend-base-address disp base-reg)]
           [base-asm
             (try
               (be_operand.compiler-backend-emit-load-value
@@ -9717,9 +9712,7 @@
   (let
     [hoist : be_scalar.CompilerBackendConstHoistHome
       (be_scalar.compiler-backend-const-hoist-here _ctx.function-state)]
-    [hoist-reg : String
-      (be_scalar.compiler-backend-magic-home-reg-name
-        hoist)]
+    [hoist-reg : String (be_scalar.compiler-backend-magic-home-reg-name hoist)]
     (if (be_scalar.compiler-backend-signed-literal-divmod-needs-material-reg?
       _ctx.type-segment-bases
       rhs
@@ -9855,9 +9848,11 @@
   (compiler-backend-divmod-overrides-install!
     function-state
     first-var
-    (compiler_abi.compiler-abi-register-id-from-spelling (be_state.compiler-backend-string-shared-view first-reg))
+    (compiler_abi.compiler-abi-register-id-from-spelling
+      (be_state.compiler-backend-string-shared-view first-reg))
     second-var
-    (compiler_abi.compiler-abi-register-id-from-spelling (be_state.compiler-backend-string-shared-view second-reg))))
+    (compiler_abi.compiler-abi-register-id-from-spelling
+      (be_state.compiler-backend-string-shared-view second-reg))))
 
 ;; Emit a Gep+StorePtr as the already-existing direct fused store, but return
 ;; only its assembly so the surrounding divmod bundle can own one emergency
@@ -9963,10 +9958,7 @@
               src
               -1
               "")
-            (match (compiler-backend-emit-instr
-              ctx
-              (No)
-              div-instr)
+            (match (compiler-backend-emit-instr ctx (No) div-instr)
               [(Ok div-asm)
                 (be_state.compiler-backend-function-state-set-emit-current-count!
                   function-state
@@ -10065,10 +10057,7 @@
             (be_state.compiler-backend-function-state-set-emit-current-count!
               ctx.function-state
               (- saved-count 1))
-            (match (compiler-backend-emit-instr
-              ctx
-              (No)
-              div-instr)
+            (match (compiler-backend-emit-instr ctx (No) div-instr)
               [(Ok div-asm) (Ok (str_cat.str-cat producer-asm div-asm))]
               [(Err message) (Err message)])]
           [(Err message) (Err message)]))]
@@ -10154,10 +10143,7 @@
                 (be_state.compiler-backend-function-state-set-emit-current-count!
                   function-state
                   (- saved-count 1))
-                (match (compiler-backend-emit-instr
-                  ctx
-                  (No)
-                  div-instr)
+                (match (compiler-backend-emit-instr ctx (No) div-instr)
                   [(Ok div-asm)
                     (be_state.compiler-backend-function-state-set-emit-current-count!
                       function-state
@@ -11232,11 +11218,7 @@
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : CompilerBackendMaybeGepLoadCmpEmission
   (let
-    [addr : String
-      (compiler-backend-mov-global-cmp-address
-        (& ctx)
-        src
-        ty)]
+    [addr : String (compiler-backend-mov-global-cmp-address (& ctx) src ty)]
     (if (or
       (string.eq addr "")
       (>= index instrs.len)
@@ -12387,7 +12369,9 @@
               (be_scalar.compiler-backend-shift-guard-asm
                 ctx.type-segment-bases
                 ty
-                (compiler_ir_types.compiler-ir-binop-rhs-type op (be_state.compiler-backend-global-shared-view ty))
+                (compiler_ir_types.compiler-ir-binop-rhs-type
+                  op
+                  (be_state.compiler-backend-global-shared-view ty))
                 count-reg
                 backend-state)
               "")
@@ -13228,12 +13212,7 @@
             index
             out)
           (let
-            [head
-              (try
-                (compiler-backend-emit-instr
-                  ctx
-                  (No)
-                  instr))]
+            [head (try (compiler-backend-emit-instr ctx (No) instr))]
             (if (compiler-backend-asm-tail-setcc-materializes? head setcc)
               (begin
                 (let
@@ -14313,7 +14292,8 @@
   [moves : (& CompilerBackendSpmdMaskEntryMoveSeq)]) : pmove.CompilerParallelMoveDecision
   (let
     [edges : pmove.CompilerParallelMoveEdgeSeq
-      (compiler-backend-spmd-mask-entry-move-parallel-edges (owned_view.compiler-owned-reference-shared-view moves))]
+      (compiler-backend-spmd-mask-entry-move-parallel-edges
+        (owned_view.compiler-owned-reference-shared-view moves))]
     (pmove.compiler-parallel-move-decision edges edges)))
 
 (define (compiler-backend-spmd-mask-entry-move-find
@@ -14382,13 +14362,10 @@
 
 (define (compiler-backend-emit-spmd-mask-entry-moves-unchecked
   [moves : CompilerBackendSpmdMaskEntryMoveSeq]) : be_state.ResultCompilerBackend
-  (match (compiler-backend-spmd-mask-entry-move-decision
-    moves)
+  (match (compiler-backend-spmd-mask-entry-move-decision moves)
     [(CompilerParallelMoveDone) (Ok "")]
     [(CompilerParallelMoveUnblocked move-id)
-      (match (compiler-backend-spmd-mask-entry-move-find
-        moves
-        move-id)
+      (match (compiler-backend-spmd-mask-entry-move-find moves move-id)
         [(SomeSpmdMaskEntryMove move)
           (match move
             [(SpmdMaskEntryMove _ destination)
@@ -14408,9 +14385,7 @@
             "SPMD mask entry"
             move-id)])]
     [(CompilerParallelMoveCycle move-id)
-      (match (compiler-backend-spmd-mask-entry-move-find
-        moves
-        move-id)
+      (match (compiler-backend-spmd-mask-entry-move-find moves move-id)
         [(SomeSpmdMaskEntryMove move)
           (match move
             [(SpmdMaskEntryMove source _)
@@ -14436,10 +14411,7 @@
 (define (compiler-backend-emit-spmd-mask-entry-moves
   [moves : CompilerBackendSpmdMaskEntryMoveSeq]) : be_state.ResultCompilerBackend
   (let
-    [_
-      (try
-        (compiler-backend-spmd-mask-entry-moves-validate-from
-          moves))]
+    [_ (try (compiler-backend-spmd-mask-entry-moves-validate-from moves))]
     (compiler-backend-emit-spmd-mask-entry-moves-unchecked moves)))
 
 (define (compiler-backend-spmd-mask-entry-plan-empty) : CompilerBackendSpmdMaskEntryPlan
@@ -16261,7 +16233,8 @@
                                     true
                                     0
                                     0
-                                    (be_state.compiler-backend-global-shared-view exclude)
+                                    (be_state.compiler-backend-global-shared-view
+                                      exclude)
                                     exclude-n
                                     "%r8")
                                   backend-state))))])))
@@ -16997,8 +16970,7 @@
           mask
           (bit-or
             mask
-            (compiler-backend-scavenge-location-mask
-              (& (array-ref items var))))))
+            (compiler-backend-scavenge-location-mask (& (array-ref items var))))))
       (set! var (+ var 1)))
     mask))
 
@@ -19405,7 +19377,9 @@
 (define (compiler-backend-gep-fold-blocks-have-candidate?
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : bool
   (match blocks
-    [(Array seq) (compiler-backend-gep-fold-block-seq-has-candidate? (owned_view.compiler-owned-reference-shared-view seq))]))
+    [(Array seq)
+      (compiler-backend-gep-fold-block-seq-has-candidate?
+        (owned_view.compiler-owned-reference-shared-view seq))]))
 
 (define (compiler-backend-gep-fold-block-seq-has-candidate?
   [blocks : compiler_ir_types.CompilerIrBlockSeq]) : bool
@@ -19444,18 +19418,14 @@
   (compiler-backend-gep-fold-disable! function-state)
   (if (or
     (<= vars 0)
-    (not
-      (compiler-backend-gep-fold-blocks-have-candidate?
-        blocks)))
+    (not (compiler-backend-gep-fold-blocks-have-candidate? blocks)))
     blocks
     (let
       [barr : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
         (compiler-backend-gep-fold-block-array (& blocks))]
       [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [uses : (__tl_dyn-array i64)
-        (compiler-backend-function-use-counts
-          vars
-          blocks)]
+        (compiler-backend-function-use-counts vars blocks)]
       [cand-base : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [cand-k : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [cand-block : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
@@ -23265,8 +23235,7 @@
                     (&mut idom)
                     0)]
                 [seq : compiler_ir_types.CompilerIrBlockSeq
-                  (compiler_liveness.compiler-live-ir-block-list-to-seq
-                    blocks)]
+                  (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
                 [block-count : i64
                   (compiler_ir_types.compiler-ir-block-seq-count seq)]
                 [block-index : (__tl_dyn-array i64)

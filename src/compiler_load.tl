@@ -1240,9 +1240,13 @@
   (compiler-load-default-session-use!)
   (compiler-load-tli-release!)
   (let
+    [child : CompilerLoadSessionState (compiler-load-serial-test-session-state)]
     [released
       (compiler-load-session-state-dependency-catalog-release!
         (compiler-load-serial-test-session-state))]
+    (compiler-load-session-state-surface-summaries-reset! (& child))
+    (compiler-load-session-state-embedded-provenance-reset! (& child))
+    (compiler-load-session-state-dotted-path-cache-reset! child)
     (compiler-load-default-session-state-set! previous.previous-default)
     (compiler-load-session-state-restore! previous.active)
     (match released
@@ -3921,6 +3925,22 @@
       (array-ref state.intern-state 0))
     (array-ref state.embedded-provenance-owner-arena 0)))
 
+(cfg
+  test
+  (define compiler-load-test-live-cache-owners : i64
+    0))
+
+;; These cache owners belong to one load session, including short-lived
+;; package command sessions created by the editor.
+(define (compiler-load-cache-arena-make) : i64
+  (cfg test (+= compiler-load-test-live-cache-owners 1) unit)
+  (arena.tl_arena_make_small))
+
+(define (compiler-load-cache-arena-destroy! [owner : i64]) : unit
+  (cfg test (-= compiler-load-test-live-cache-owners 1) unit)
+  (unsafe
+    (arena.tl_arena_destroy owner)))
+
 (define (compiler-load-session-state-embedded-provenance-arena
   [state : (& state CompilerLoadSessionState)]) : i64
   (if (array-ref state.intern-state-ready 0)
@@ -3931,7 +3951,7 @@
         (owned_view.compiler-owned-cell-set!
           state.embedded-provenance-owner-arena
           0
-          (arena.tl_arena_make_small))
+          (compiler-load-cache-arena-make))
         unit)
       (array-ref state.embedded-provenance-owner-arena 0))))
 
@@ -3992,8 +4012,7 @@
       0
       0)
     (if (> owner 0)
-      (unsafe
-        (arena.tl_arena_destroy owner))
+      (compiler-load-cache-arena-destroy! owner)
       unit)))
 
 (define compiler-load-stdlib-origin-trusted : i64
@@ -5212,7 +5231,7 @@
     (owned_view.compiler-owned-cell-set!
       state.dotted-path-cache-owner-arena
       0
-      (arena.tl_arena_make_small))
+      (compiler-load-cache-arena-make))
     unit)
   (array-ref state.dotted-path-cache-owner-arena 0))
 
@@ -5223,8 +5242,7 @@
     [owner : i64 (array-ref state.dotted-path-cache-owner-arena 0)]
     (set! (array-ref state.dotted-path-cache-owner-arena 0) 0)
     (if (> owner 0)
-      (unsafe
-        (arena.tl_arena_destroy owner))
+      (compiler-load-cache-arena-destroy! owner)
       unit))
   (set! (array-ref state.dotted-path-cache-generation 0) (ci.intern-generation)))
 
@@ -8117,7 +8135,7 @@
     (if (> owner 0)
       owner
       (let
-        [fresh : i64 (arena.tl_arena_make_small)]
+        [fresh : i64 (compiler-load-cache-arena-make)]
         (owned_view.compiler-owned-cell-set!
           state.surface-summary-owner-arena
           0
@@ -8172,8 +8190,7 @@
         (unsafe
           (arena.tl_arena_set state.owner-arena))
         unit)
-      (unsafe
-        (arena.tl_arena_destroy payload-owner)))))
+      (compiler-load-cache-arena-destroy! payload-owner))))
 
 (define (compiler-load-surface-summaries-reset!) : unit
   (compiler-load-session-state-surface-summaries-reset!

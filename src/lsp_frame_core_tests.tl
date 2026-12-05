@@ -3285,3 +3285,50 @@
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-frame-package-workspace-edit-releases-load-owners
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    [root : String (lsp.lsp-resolved-path-to-file-uri "tests/apps/csvstat")]
+    [uri : String
+      (lsp.lsp-resolved-path-to-file-uri "tests/apps/csvstat/src/main.tl")]
+    [source : String
+      "(import stdlib.string as s)\n(define (main) : i64 (s.string-length \"a\"))"]
+    [warm : i64 0]
+    (lsp.lsp-workspace-roots-add-uri! (&mut state.workspace.roots) root)
+    (for [version (iterator.range 1 5)]
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event
+            (if (= version 1)
+              "textDocument/didOpen"
+              "textDocument/didChange")
+            uri
+            (if (= (% version 2) 0)
+              (string.concat3-borrowed source " " "")
+              (string.copy (& source)))
+            version)
+          transport
+          job))
+      (unless
+        (match (& (array-ref state.documents.slots 0).check-cache)
+          [(LspCheckCacheOk) true]
+          [_ false])
+        (io.panic "package workspace check failed"))
+      (if (= version 1)
+        (set! warm compiler_load.compiler-load-test-live-cache-owners)
+        (unless
+          (= warm compiler_load.compiler-load-test-live-cache-owners)
+          (io.panic "package workspace edit retained load cache owners"))))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))

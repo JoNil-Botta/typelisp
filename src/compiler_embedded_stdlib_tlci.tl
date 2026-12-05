@@ -125,7 +125,7 @@
         index))))
 
 ;; Opening an image can run in a short-lived macro declaration generation.
-;; Keep the callback tables, liveness cells, image slots and sticky errors in
+;; Keep the callback tables, image slots and sticky errors in
 ;; an owner that outlives every dispatch in the pass. Resolved entries carry
 ;; a generation and ordinal. Session close detaches their lookup before it
 ;; retires this owner.
@@ -283,6 +283,7 @@
           (set!
             compiler-embedded-stdlib-tlci-session-state
             (__tl_make-array i64 catalog.count))
+          (loader.tlci-loader-init-frame-generations! catalog.count)
           (set!
             compiler-embedded-stdlib-tlci-session-error
             (__tl_make-array String catalog.count))
@@ -598,9 +599,11 @@
         (let
           [bytes : (__tl_dyn-array u8)
             (compiler-embedded-stdlib-tlci-decode-frame index true)]
-          (match (compiler-comptime-host-load-from-bytes
-            (compiler-embedded-stdlib-tlci-session-arena)
-            (& bytes))
+          (match (loader.tlci-loader-bind-embedded-frame
+            (compiler-comptime-host-load-from-bytes
+              (compiler-embedded-stdlib-tlci-session-arena)
+              (& bytes))
+            index)
             [(Err message)
               (set!
                 (array-ref compiler-embedded-stdlib-tlci-session-state index)

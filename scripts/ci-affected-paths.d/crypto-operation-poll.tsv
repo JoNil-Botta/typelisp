@@ -1,0 +1,2 @@
+path	required	advisory	reason
+stdlib/crypto_operation_poll.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus-opt-levels,stage2-crypto-aes256-ctr-asm-shape-gate	@stdlib	Borrowed cancellation and deadline control used by bcrypt, AES-CTR and SSH credentials.

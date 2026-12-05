@@ -1772,8 +1772,8 @@
       (cursor.skip! (&mut rd.cursor) 32))
     digest))
 
-;; The incremental identity format excludes NUL. In TLI it is valid UTF-8,
-;; so run the shared scalar validator on each non-NUL segment.
+;; The shared scalar validator rejects NUL. In TLI it is valid UTF-8, so run
+;; the validator on each non-NUL segment.
 (define tli-ascii-word-mask : u64
   0x8080808080808080)
 

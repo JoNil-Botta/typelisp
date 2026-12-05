@@ -7,7 +7,7 @@
 ;# those published algorithms; no source text is copied. The 1,042 initial
 ;# Blowfish words are the hexadecimal fraction digits of pi.
 ;#
-;# `derive` is the only operation. It borrows a live secret passphrase and public
+;# `derive` and `derive-controlled` borrow a live secret passphrase and public
 ;# salt bytes and returns a cleanup-owned `BcryptPbkdfKey` of exactly the
 ;# requested length, or a public error and no key. Every size, round and work
 ;# limit of the caller's explicit `BcryptPbkdfPolicy` is checked before any
@@ -26,6 +26,7 @@
 ;# constant-time primitive and the regression tests are not a cache
 ;# side-channel audit. There is no bcrypt password-hash or Blowfish cipher API.
 (import stdlib.byte_buf as buf)
+(import stdlib.crypto_operation_poll as poll)
 (import stdlib.crypto_secret as secret)
 (import stdlib.crypto_sha512 as sha512)
 (import stdlib.crypto_stack_scrub as scrub)
@@ -54,6 +55,7 @@
   (BcryptPbkdfOutputLimit i64 i64)
   (BcryptPbkdfWorkLimit i64 i64)
   (BcryptPbkdfCancelled i64)
+  (BcryptPbkdfInterrupted poll.StopReason i64)
   (BcryptPbkdfHashError sha512.Sha512Error)
   (BcryptPbkdfSecretError secret.SecretError))
 
@@ -1491,22 +1493,27 @@
           (unsafe
             (finish-digest! (&mut hasher) state (salt-digest)))]))))
 
+;: Check the caller's poll and preserve the reason and completed work.
+(define (checkpoint [control : (& (poll.Poll r))] [completed : i64]) : BcryptPbkdfStatus
+  (match (poll.check control)
+    [(Continue) (BcryptPbkdfStepOk)]
+    [(Stop (Canceled)) (BcryptPbkdfStepErr (BcryptPbkdfCancelled completed))]
+    [(Stop why) (BcryptPbkdfStepErr (BcryptPbkdfInterrupted why completed))]))
+
 ;: One fixed-cost unit, bracketed by cancellation polls. The salt digest
 ;: bytes must already be written; `completed` counts finished units.
 (unsafe
   (define (hash-unit!
     [state : (MutPtr u32)]
     [completed : i64]
-    [cancelled? : (-> bool)]) : BcryptPbkdfStatus
-    (when
-      (cancelled?)
-      (return (BcryptPbkdfStepErr (BcryptPbkdfCancelled completed))))
+    [control : (& (poll.Poll r))]) : BcryptPbkdfStatus
+    (match (checkpoint control completed)
+      [(BcryptPbkdfStepOk) unit]
+      [(BcryptPbkdfStepErr error) (return (BcryptPbkdfStepErr error))])
     (unsafe
       (load-words! state (salt-digest) (salt-words))
       (bcrypt-hash! state))
-    (if (cancelled?)
-      (BcryptPbkdfStepErr (BcryptPbkdfCancelled (+ completed 1)))
-      (BcryptPbkdfStepOk))))
+    (checkpoint control (+ completed 1))))
 
 ;: The complete reference computation into an admitted workspace and output.
 ;: Each block XORs `rounds` chained bcrypt hashes, then scatters accumulator
@@ -1521,8 +1528,10 @@
     [length : i64]
     [plan : BcryptPbkdfPlan]
     [output : (MutPtr u8)]
-    [cancelled? : (-> bool)]) : BcryptPbkdfStatus
-    (when (cancelled?) (return (BcryptPbkdfStepErr (BcryptPbkdfCancelled 0))))
+    [control : (& (poll.Poll r))]) : BcryptPbkdfStatus
+    (match (checkpoint control 0)
+      [(BcryptPbkdfStepOk) unit]
+      [(BcryptPbkdfStepErr error) (return (BcryptPbkdfStepErr error))])
     (match (unsafe
       (digest-pointer! state passphrase passphrase-length (pass-digest)))
       [(BcryptPbkdfStepErr error) (return (BcryptPbkdfStepErr error))]
@@ -1549,7 +1558,7 @@
           [(BcryptPbkdfStepErr error) (return (BcryptPbkdfStepErr error))]
           [(BcryptPbkdfStepOk) unit])
         (match (unsafe
-          (hash-unit! state completed cancelled?))
+          (hash-unit! state completed control))
           [(BcryptPbkdfStepErr error) (return (BcryptPbkdfStepErr error))]
           [(BcryptPbkdfStepOk) unit])
         (set! completed (+ completed 1))
@@ -1573,7 +1582,7 @@
               [(BcryptPbkdfStepErr error) (return (BcryptPbkdfStepErr error))]
               [(BcryptPbkdfStepOk) unit])
             (match (unsafe
-              (hash-unit! state completed cancelled?))
+              (hash-unit! state completed control))
               [(BcryptPbkdfStepErr error) (return (BcryptPbkdfStepErr error))]
               [(BcryptPbkdfStepOk) unit])
             (set! completed (+ completed 1))
@@ -1602,9 +1611,7 @@
             (set! index (+ index 1)))
           (set! remaining (- remaining index)))
         (set! count (+ count 1)))
-      (if (cancelled?)
-        (BcryptPbkdfStepErr (BcryptPbkdfCancelled completed))
-        (BcryptPbkdfStepOk)))))
+      (checkpoint control completed))))
 
 (cfg
   test
@@ -1620,13 +1627,13 @@
 ;: output and the workspace are wiped. The passphrase is neither consumed nor
 ;: copied out of its owner, and the output is fresh storage, so no input can
 ;: alias it.
-(define (derive
+(define (derive-controlled
   [passphrase : (& passphrase secret.SecretBytes)]
   [salt : (& salt bytes)]
   [rounds : i64]
   [length : i64]
   [policy : (& policy BcryptPbkdfPolicy)]
-  [cancelled? : (-> bool)]) : BcryptPbkdfResult
+  [control : (& (poll.Poll r))]) : BcryptPbkdfResult
   (let
     [passphrase-length : i64 (secret.bytes-length passphrase)]
     [source : (Ptr u8)
@@ -1680,7 +1687,7 @@
                               length
                               admitted
                               sink
-                              cancelled?))])]))]
+                              control))])]))]
               (scrub.tree!)
               (match status
                 [(BcryptPbkdfStepErr error)
@@ -1693,6 +1700,22 @@
                       (secret.close-bytes output)
                       (BcryptPbkdfErr (BcryptPbkdfSecretError error))]
                     [(SecretOk) (BcryptPbkdfOk (BcryptPbkdfKey output))])]))])])))
+
+;: Derive with a context-free cancellation callback.
+(define (derive
+  [passphrase : (& passphrase secret.SecretBytes)]
+  [salt : (& salt bytes)]
+  [rounds : i64]
+  [length : i64]
+  [policy : (& policy BcryptPbkdfPolicy)]
+  [cancelled? : (-> bool)]) : BcryptPbkdfResult
+  (derive-controlled
+    passphrase
+    salt
+    rounds
+    length
+    policy
+    (& (poll.Callback cancelled?))))
 
 ;: Public length of a live key, or 0 once it is closed.
 (define (key-length [key : (& key BcryptPbkdfKey)]) : i64

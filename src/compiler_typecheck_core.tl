@@ -5894,9 +5894,11 @@
                 place?
                 (match (tc-expr-id ctx env receiver)
                   [(ResultTcType.Ok ty)
-                    (>
-                      (tc-selected-reference-kind ctx (tc-resolve-type ctx ty))
-                      0)]
+                    (let
+                      [resolved (tc-resolve-type ctx ty)]
+                      (or
+                        (tc-selected-tagged-product? ctx env (& resolved))
+                        (> (tc-selected-reference-kind ctx resolved) 0)))]
                   [_ false]))
                 (tc-selected-place-acquire
                   ctx
@@ -23780,14 +23782,31 @@
           (TcSelectedSink.Capture store lease bindings)))]
     [(TcSelectedSink.Query) (TcSelectedCounted.Counted 0 TcSelectedSink.Query)]))
 
+;; A borrowed-region product temporary follows the same place route as a
+;; local of its tagged type. Arena allocations already have an owned route.
+(define (tc-selected-tagged-product?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [resolved : (& ast.AstType)]) : bool
+  (match resolved
+    [(ast.AstType.Region region inner)
+      (and
+        (not (tc-selected-arena-region? env region))
+        (match (tc-selected-layout-type ctx (ast.ty-node-get inner))
+          [(or (ast.AstType.Struct _) (ast.AstType.StructArgs _ _)
+               (ast.AstType.Tuple _) (ast.AstType.Array _ _))
+            true]
+          [_ false]))]
+    [_ false]))
+
 ;; A value a projection reads, moves out of or writes in place is held in a
 ;; temporary, like Rust's place for `f().x`: FormPlace child 0 initializes a
 ;; Temporary binder from the value. Borrowing such a place stays a legacy
 ;; error (a borrow needs a local, parameter or aggregate place). A reference
 ;; result (`(array-ref (slots v) i)`) is held the same way: the projection
 ;; goes through its referent, and the temporary holds the call's loans. A
-;; value that holds references otherwise, a view or a special owner keeps the
-;; legacy route.
+;; tagged product also keeps its type on the temporary. Project through the
+;; binder's view when its underlying value is move-only, as for a named local.
 (define (tc-selected-place-temporary
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -23825,56 +23844,55 @@
               [(TcSelectedOccurrence.Unrepresented)
                 (TcSelectedPlaceResult.Ok ty TcSelectedPlace.Unrepresented next)]
               [(TcSelectedOccurrence.Selected value)
-                (cond
-                  [read?
-                    (tc-selected-read-receiver-place ctx ty value source next)]
-                  [(let
-                      ;; A value allocated in an arena (inside `in-arena`) is
-                      ;; held like any other: the arena's region tag aside.
-                      [held : ast.AstType
-                        (tc-resolve-type
+                (if read?
+                  (tc-selected-read-receiver-place ctx ty value source next)
+                  (let
+                    [held : ast.AstType
+                      (tc-resolve-type
+                        ctx
+                        (tc-selected-strip-arena-tags
                           ctx
-                          (tc-selected-strip-arena-tags
-                            ctx
-                            env
-                            (tc-global-shared-view ty)))]
-                      (or
-                        (tc-selected-value-type-supported?
-                          ctx
-                          (tc-global-shared-view held))
-                        (>
-                          (tc-selected-reference-kind
-                            ctx
-                            (tc-global-shared-view held))
-                          0)
-                        ;; An aggregate holding references (a call's array or
-                        ;; tuple of views): the temporary holds the value's
-                        ;; loans, as a local of that type does.
-                        (tc-selected-holding-type?
+                          env
+                          (tc-global-shared-view ty)))]
+                    [tagged? : bool
+                      (tc-selected-tagged-product? ctx env (& held))]
+                    (if (or
+                      tagged?
+                      (tc-selected-value-type-supported?
+                        ctx
+                        (tc-global-shared-view held))
+                      (>
+                        (tc-selected-reference-kind
                           ctx
                           (tc-global-shared-view held))
-                        (tc-selected-loan-array?
-                          ctx
-                          (tc-global-shared-view held))))
-                    (match next
-                      [(TcSelectedSink.Capture store lease bindings)
-                        (tc-selected-temporary-place!
-                          ty
-                          value
-                          source
-                          store
-                          lease
-                          bindings)]
-                      [(TcSelectedSink.Query)
-                        (TcSelectedPlaceResult.Ok
-                          ty
-                          TcSelectedPlace.Unrepresented
-                          TcSelectedSink.Query)])]
-                  [else
-                    (TcSelectedPlaceResult.Ok
-                      ty
-                      TcSelectedPlace.Unrepresented
-                      next)])])]))]))
+                        0)
+                      (tc-selected-holding-type?
+                        ctx
+                        (tc-global-shared-view held))
+                      (tc-selected-loan-array? ctx (tc-global-shared-view held)))
+                      (match next
+                        [(TcSelectedSink.Capture store lease bindings)
+                          (let
+                            [place
+                              (tc-selected-temporary-place!
+                                ty
+                                value
+                                (ownership.ownership-source-copy (& source))
+                                store
+                                lease
+                                bindings)]
+                            (if tagged?
+                              (tc-selected-view-receiver ctx env source place)
+                              place))]
+                        [(TcSelectedSink.Query)
+                          (TcSelectedPlaceResult.Ok
+                            ty
+                            TcSelectedPlace.Unrepresented
+                            next)])
+                      (TcSelectedPlaceResult.Ok
+                        ty
+                        TcSelectedPlace.Unrepresented
+                        next))))])]))]))
 
 ;; A projection receiver a `clone` operand reads through: its occurrence is the
 ;; read reference (`tc-infer-selected-read`), held in a temporary and

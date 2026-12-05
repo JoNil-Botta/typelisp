@@ -41717,12 +41717,13 @@
           message))]))
 
 ;; How a store path reaches its location from the root local. `Inline` names
-;; words inside the root's own storage, with their type; `Pointee` means the
+;; words inside the root's own storage, with their type and their byte offset
+;; from the root's start (-1 when an element index makes it dynamic); `Pointee` means the
 ;; path crossed a dereference (a reference, pointer, slice, box or dynamic
 ;; array), so the store writes memory the root only points at; `Unknown` is
 ;; any shape this walk does not classify.
 (defenum LowerStorePathShape
-  (Inline ast.AstType)
+  (Inline ast.AstType i64)
   (Pointee)
   (Unknown))
 
@@ -41734,6 +41735,12 @@
       true]
     [_ false]))
 
+;; The byte offset of a field `offset` bytes into a base at `base-offset`.
+(define (lower-store-path-offset [base-offset : i64] [offset : i64]) : i64
+  (if (< base-offset 0)
+    -1
+    (+ base-offset offset)))
+
 ;; The shape of one projection step from a base of shape `base`: `step-ty`
 ;; computes the projected type of an inline base, and a base whose value is
 ;; itself a pointer makes the step a dereference.
@@ -41743,7 +41750,7 @@
   [field : i64]
   [kind : i64]) : LowerStorePathShape
   (match base
-    [(Inline base-ty)
+    [(Inline base-ty base-offset)
       (let
         [resolved : ast.AstType
           (lower-resolve-strip-region-borrowed ctx (& base-ty))]
@@ -41758,8 +41765,10 @@
                   struct-name
                   (& (tc_core.tc-nominal-name-id-display struct-name))
                   (tc_core.tc-env-key-name-text field))
-                  [(Ok (Info _ field-ty))
-                    (Inline (tc_core.tc-type-without-regions field-ty))]
+                  [(Ok (Info offset field-ty))
+                    (Inline
+                      (tc_core.tc-type-without-regions field-ty)
+                      (lower-store-path-offset base-offset offset))]
                   [(Err _) (Unknown)])]
               [_ (Unknown)])]
           ;; kind 1: tuple element `field`.
@@ -41767,8 +41776,10 @@
             (match resolved
               [(Tuple elem-tys)
                 (match (lower-tuple-elem-info ctx (deref elem-tys) field 0)
-                  [(Ok (Info _ elem-ty))
-                    (Inline (tc_core.tc-type-without-regions elem-ty))]
+                  [(Ok (Info offset elem-ty))
+                    (Inline
+                      (tc_core.tc-type-without-regions elem-ty)
+                      (lower-store-path-offset base-offset offset))]
                   [(Err _) (Unknown)])]
               [_ (Unknown)])]
           ;; kind 2: array element.
@@ -41777,7 +41788,8 @@
               [(Array elem-id _)
                 (Inline
                   (tc_core.tc-type-without-regions
-                    (tc_core.tc-context-type-get ctx elem-id)))]
+                    (tc_core.tc-context-type-get ctx elem-id))
+                  -1)]
               [_ (Unknown)])]))]
     [(Pointee) (Pointee)]
     [(Unknown) (Unknown)]))
@@ -41821,7 +41833,7 @@
       [(or (BoxGet _) (BoxTake _)) (Pointee)]
       [(Var name)
         (match (tc_core.tc-lookup-id scope.type-env name)
-          [(Ok ty) (Inline (tc_core.tc-type-without-regions ty))]
+          [(Ok ty) (Inline (tc_core.tc-type-without-regions ty) 0)]
           [(Err _) (Unknown)])]
       [_ (Unknown)])))
 
@@ -41834,12 +41846,228 @@
   [projected? : bool]) : bool
   (match (lower-store-path-shape scope place)
     [(Pointee) true]
-    [(Inline ty)
+    [(Inline ty _)
       (and
         projected?
         (lower-store-path-indirect-type?
           (& (lower-resolve-strip-region-borrowed scope.ctx (& ty)))))]
     [(Unknown) false]))
+
+;; Whether a field of type `ty` is a scalar the register-root value update
+;; (`lower-register-root-update-target`) can insert into a packed word.
+(define (lower-register-root-update-scalar? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (I64) (U64) (I32) (U32) (I16) (U16) (I8) (U8) (F64) (F32) (Bool)
+         (Char))
+      true]
+    [_ false]))
+
+;; Where a register-root value update writes: the root local, its resolved
+;; type, the stored field's type and the field's byte offset in the root.
+(defenum LowerRegisterRootUpdate
+  (Update i64 ast.AstType ast.AstType i64)
+  (No))
+
+;; A store of `value` into field `field` (`kind` as in `lower-store-path-step`)
+;; of `receiver` that can be lowered as a value update of the register-resident
+;; root local instead of a store through the root's address.
+;;
+;; Legality. A register-resident local is an IR value; its frame slot exists
+;; only once something addresses it, and lowering marks every such address
+;; (`lower-state-address-taken-mark`; the exposure census seeds the marks of
+;; raw addresses inside loops before the local's first use). Borrows of a
+;; by-value local copy it to a fresh slot and write mutable call borrows back
+;; with a plain assignment (`lower-exposure-has-address?`), so they never
+;; address the local itself. Hence while the root is not marked address-taken
+;; and is neither a view nor a pattern place, no pointer to its words exists,
+;; and nothing but the root's own value can observe them. The path stays inside
+;; those words (`Inline` with a known offset), so the store changes exactly
+;; bytes [offset, offset+size) of that value and nothing else. The stored value
+;; is evaluated first and the root is read after it, so effects of the value
+;; on the root (a `&mut` call borrow's write-back) are kept, as they are by the
+;; store through the address. A value that could take a raw address keeps the
+;; address path, since that address could reach the root before the update.
+;; The field is a scalar, so it carries no ownership and the old field needs
+;; no drop, and it lies in one word of the root.
+(define (lower-register-root-update-target
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [receiver : (& ast.AstExpr)]
+  [field : i64]
+  [kind : i64]
+  [value : (& ast.AstExpr)]) : LowerRegisterRootUpdate
+  (let
+    [ctx : tc_core.TcContext scope.ctx]
+    (match (lower-store-path-step
+      ctx
+      (lower-store-path-shape scope receiver)
+      field
+      kind)
+      [(Inline path-ty offset)
+        (let
+          [field-ty : ast.AstType
+            (lower-resolve-strip-region-borrowed ctx (& path-ty))]
+          [size : i64 (lower-type-size ctx (& field-ty))]
+          (when
+            (or
+              (< offset 0)
+              (<= size 0)
+              (not (lower-register-root-update-scalar? (& field-ty)))
+              (!= (/ offset 8) (/ (+ offset (- size 1)) 8)))
+            (return (No)))
+          (match (tc_core.tc-move-root-projection-var-id
+            (tc_core.tc-context-expr-bases ctx)
+            (lower-clone-ast-expr receiver))
+            [(Some root-id)
+              (let
+                [local-id : i64
+                  (sym_i64_env.sym-i64-lookup-id-or
+                    scope.env
+                    root-id
+                    (csym.compiler-symbols-missing-handle))]
+                [budget : i64 lower-written-roots-scan-budget]
+                (if (and
+                  (csym.compiler-symbols-handle-found? local-id)
+                  (= (lower-state-pattern-place state local-id) 0)
+                  (not (lower-state-address-taken-var? state local-id))
+                  (not
+                    (lower-exposure-has-address?
+                      ctx
+                      (lower-clone-ast-expr value)
+                      false
+                      (&mut budget))))
+                  (match (tc_core.tc-lookup-id scope.type-env root-id)
+                    [(Ok root-ty)
+                      (let
+                        [resolved : ast.AstType
+                          (tc_core.tc-type-without-regions
+                            (tc_core.tc-resolve-type ctx root-ty))]
+                        (if (lower-type-register-resident? ctx resolved)
+                          (Update local-id resolved field-ty offset)
+                          (No)))]
+                    [(Err _) (No)])
+                  (No)))]
+            [(No) (No)]))]
+      [_ (No)])))
+
+;; Replace the scalar field at bytes [byte-offset, byte-offset+size) of the
+;; register word `word` with `value`: the inverse of `lower-extract-word-field`.
+(define (lower-insert-word-field
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [word : ir.CompilerIrValue]
+  [word-ty : ast.AstType]
+  [byte-offset : i64]
+  [value : ir.CompilerIrValue]
+  [field-ty : ast.AstType]) : LowerExpr
+  (let
+    [size : i64 (lower-type-size ctx (& field-ty))]
+    (if (>= size 8)
+      (lower-materialize-register-word state value field-ty word-ty)
+      (match (if (lower-register-word-sse-type? (& word-ty))
+        (lower-bitcast-value state word (ast.clone-ast-type (& word-ty)) (U64))
+        (Expr state word (U64)))
+        [(Expr bits-state bits _)
+          (match (lower-emit-binop-borrowed
+            bits-state
+            BitAnd
+            (& bits)
+            (&
+              (I64 (bit-not (shl (lower-low-bits-mask size) (* byte-offset 8)))))
+            (& (U64)))
+            [(Expr cleared-state cleared _)
+              (match (lower-pack-word-field
+                ctx
+                cleared-state
+                cleared
+                value
+                byte-offset
+                (& field-ty))
+                [(Expr packed-state packed packed-ty)
+                  (lower-materialize-register-word
+                    packed-state
+                    packed
+                    packed-ty
+                    word-ty)])])]))))
+
+;; Lower the store `update` describes: evaluate `value`, read the root's word
+;; that holds the field, insert the value, and assign the rebuilt root.
+(define (lower-register-root-field-update
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [update : LowerRegisterRootUpdate]
+  [value : (& ast.AstExpr)]
+  [origin : ast.AstExpr]) : ResultLowerExpr
+  (let
+    [ctx : tc_core.TcContext scope.ctx]
+    (match update
+      [(Update local-id root-ty field-ty offset)
+        (match (try
+          (lower-expr-expected scope state value (& field-ty) (& origin)))
+          [(Expr value-state stored stored-ty)
+            (when
+              (lower-never-type? (& stored-ty))
+              (return (Ok (Expr value-state Unit (Never)))))
+            (let
+              [index : i64 (/ offset 8)]
+              [group? : bool (lower-type-register-group? ctx (& root-ty))]
+              [word-ty : ast.AstType
+                (lower-register-word-type ctx (& root-ty) index)]
+              ;; A whole-word field replaces its word, which is not read.
+              (match (if (and group? (< (lower-type-size ctx (& field-ty)) 8))
+                (lower-emit-word
+                  value-state
+                  (& (Var local-id))
+                  index
+                  (& word-ty))
+                (Expr
+                  value-state
+                  (Var local-id)
+                  (ast.clone-ast-type (& word-ty))))
+                [(Expr word-state word _)
+                  (match (lower-insert-word-field
+                    ctx
+                    word-state
+                    word
+                    word-ty
+                    (- offset (* index 8))
+                    stored
+                    field-ty)
+                    [(Expr inserted-state inserted _)
+                      (match (if group?
+                        (let
+                          [other : i64 (- 1 index)]
+                          (match (lower-emit-word
+                            inserted-state
+                            (& (Var local-id))
+                            other
+                            (& (lower-register-word-type ctx (& root-ty) other)))
+                            [(Expr other-state other-word _)
+                              (lower-emit-pack
+                                other-state
+                                (if (= index 0)
+                                  (ir.compiler-ir-value-seq2
+                                    inserted
+                                    other-word)
+                                  (ir.compiler-ir-value-seq2
+                                    other-word
+                                    inserted))
+                                (& root-ty))]))
+                        (Expr
+                          inserted-state
+                          inserted
+                          (ast.clone-ast-type (& root-ty))))
+                        [(Expr rebuilt-state rebuilt _)
+                          (Ok
+                            (Expr
+                              (lower-state-emit-at-expr
+                                ctx
+                                rebuilt-state
+                                (Mov local-id rebuilt root-ty)
+                                origin)
+                              Unit
+                              (Unit)))])])]))])]
+      [(No) (Err (lower-err "lower: no register-root update to lower"))])))
 
 ;; A store whose path stays inside a register-resident root's own words wrote
 ;; the root's address-taken home, so the root's register copy is reloaded from
@@ -42014,6 +42242,22 @@
   [origin : ast.AstExpr]) : ResultLowerExpr
   (match (tc_core.tc-tuple-set-element-type scope.ctx receiver-ty index)
     [(tc_core.ResultTcType.Ok _)
+      (match (lower-register-root-update-target
+        scope
+        state
+        (& receiver)
+        index
+        1
+        (& value))
+        [(Update local-id root-ty field-ty offset)
+          (return
+            (lower-register-root-field-update
+              scope
+              state
+              (Update local-id root-ty field-ty offset)
+              (& value)
+              origin))]
+        [(No) unit])
       (match (lower-capture-store-place scope state (& receiver) (& origin))
         [(ResultLowerStorePlace.Ok captured parent)
           (match (lower-store-place-tuple
@@ -42139,6 +42383,22 @@
             receiver-ty
             field-id)
             [(tc_core.ResultTcType.Ok _)
+              (match (lower-register-root-update-target
+                scope
+                state
+                (& receiver)
+                field-id
+                0
+                (& value))
+                [(Update local-id root-ty field-ty offset)
+                  (return
+                    (lower-register-root-field-update
+                      scope
+                      state
+                      (Update local-id root-ty field-ty offset)
+                      (& value)
+                      origin))]
+                [(No) unit])
               (match (if (lower-stable-local-receiver?
                 scope.ctx
                 (lower-state-function-state state)

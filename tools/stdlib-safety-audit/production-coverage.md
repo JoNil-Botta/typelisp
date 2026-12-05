@@ -1,0 +1,68 @@
+# Production source coverage
+
+`scripts/verify-stdlib-proof-ledger.sh --verify` checks both the 128-configuration
+v2 ledger and the supplemental production source graphs. Use
+`--verify-coverage` for the supplemental check alone, `--regenerate-coverage`
+to update its reviewed snapshots, or `--emit-coverage` to verify and write the
+index and complete supplemental graphs to stdout. `--emit-ledger` retains
+the v2 format consumed by the trusted-boundary report.
+
+The supplemental check partitions the sorted recursive census into groups
+of six files. This keeps the eager Windows resolver and its dependencies
+within the observer's existing work cap. The observer uses the compiler's
+canonical path-to-module mapping, disables lazy imports, and checks each
+group with the compiler semantic observer. Both target configurations use
+the compiler's built-in predicates and no additional cfg flags. A file earns coverage through at
+least one non-generated declaration event with that exact defining path
+in a successful check. If neither target produces such an event, verification
+fails with the file path. On a single target, a zero count records that the
+check has no source-declaration observation there. The gate also exercises a
+mutation that retains the file in the census and drops its declaration
+observations.
+
+Each program keeps its own direct edges, SCCs, reachable operation sets and
+unresolved-call facts. The verifier checks a digest of those exact sorted
+bytes and independently checks the derived boundary-policy digest for
+each program. Its source file counts deduplicate declaration owners across
+programs within each target. Generated declarations retain their compiler
+generator, item and specialization metadata in the graph. The separate
+template program demonstrates concrete `eq`, `hash`, `option`, `queue`,
+`result`, `set`, `sort` and `vector` specializations. Ordinary source groups
+also include generated declarations produced by stdlib imports and
+declaration-emitting macros.
+
+In the replay on main `8017bad20`, the default checks of `roots.tl` observe
+52 of 177 source files across both targets. The supplemental checks observe
+all 177 on each target, including declarations
+under Linux and Windows cfg arms and the public test helper `stdlib/test.tl`.
+The counts reflect the available declarations under an explicit eager import.
+For example, `net_windows_socket.tl` contributes 11 declarations on Linux and
+39 on Windows. Some files, such as `fs_rooted_linux.tl`, select their native
+platform in the caller's import. Both target type checks can observe those
+declarations. Native availability and linkability still follow the production
+import and build routes.
+
+| Target | Baseline source declarations | Eager source declarations |
+| --- | ---: | ---: |
+| Linux | 3,030 | 7,583 |
+| Windows | 3,032 | 7,854 |
+
+These are observed source declarations, including type and macro declarations.
+The eight concrete specializations are listed by compiler key in
+`coverage.tsv`. Each check uses the existing per-process observer, graph
+and policy bounds. The supplemental invocations have a separate 24 GiB
+cumulative allocation cap. A single combined import program exceeded the
+observer's existing work cap on both targets.
+
+## Remaining #7463 requirements
+
+| Requirement | Remaining work |
+| --- | --- |
+| Configuration and import routes | The supplemental graphs run the two default target configurations. Extend them to all production cfg combinations. The v2 matrix still runs all 128 checks of its original root. Compare the observed eager graphs with the default lazy-demand route and account for declarations the latter omits. |
+| Compiled code and provenance | The supplemental observer rejects a live prebuilt TLI catalog or embedded-source fallback. It runs with the source macro evaluator. Add compiler-owned facts for hydrated declarations, embedded TLCI expansion and materialized generated bodies, then check their identity and edge parity with source. Compiled macro and archive-only operations still need authoritative execution-route facts. |
+| Exhaustive declarations and templates | Compare independent compiler-owned inventories of every active source declaration, declaration template and supported materialization to the observed graph. A macro declaration event reports its identity. Each tested specialization reports one concrete expansion, with other inputs and code-generation routes still open. Stable cross-route keys must distinguish source identity, generator identity, arguments, item identity and expansion provenance. The generated cleanup vector over `fs_rooted.File` remains blocked on the observer's structural-name path. |
+| Boundary identity and call completeness | The policy join projects known authoritative IDs and preserves missing IDs as gaps. Add canonical IDs at the compiler's operation and effect sites, including lowered helpers, rather than deriving them from spelling. Unknown calls stay blocked. Complete the compiler's call-site identity and effect facts so precisely resolved calls and proven safe indirect calls can be distinguished from unknown sites. |
+| Proof ownership and closure | The existing v2 family shards validate reviewed owner and specialization pins, evidence, and issue references. The supplemental graphs have no new family proof rows. Complete one disjoint proof disposition set for all applicable production owners and independently derive exact per-target availability, SCCs and primitive closures on every admitted route. |
+| Drift mutations and gates | The v2 mutations cover checked edges, cfgs, generated identities, evidence and authority drift. Supplemental checks include module coverage drift. Full acceptance still needs cross-route identity and declaration reconciliation mutations, a complete boundary policy and required native Windows CI and full-suite verification. |
+
+See [issue #7463](https://github.com/JoNil-Botta/typelisp/issues/7463).

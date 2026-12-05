@@ -31,6 +31,10 @@
     [operand-count : i64]
     [result-addr : i64]) : i64 (:symbol "tl_tlci_call_macro_entry")))
 
+(defenum TlciImageLifetime
+  (PrivateCell (__tl_dyn-array bool))
+  (EmbeddedFrame i64 i64))
+
 (defstruct TlciLoadedImage
   ;; Keep the page region flattened at this cross-module boundary. The
   ;; published stage0 predates imported nominal aggregate layout resolution,
@@ -68,9 +72,7 @@
   (macro-index-entry-states (__tl_dyn-array i64))
   ;; Dedicated owner destroyed with the mapping; zero means no index storage.
   (macro-index-arena i64)
-  ;; One shared owner-arena cell revokes all copied views before either release
-  ;; or rollback touches the mapping. A failed unmap is not a live image.
-  (live (__tl_dyn-array bool)))
+  (lifetime TlciImageLifetime))
 
 (defenum ResultTlciLoadedImage
   (:must-use)
@@ -594,14 +596,62 @@
     loaded.image-region-writable
     loaded.image-region-executable))
 
+(define tlci-loader-frame-generations : (__tl_dyn-array i64)
+  (__tl_make-array i64 0))
+
+;; The embedded catalog initializes these revocation slots in its process-lived
+;; table owner. A second initialization cannot replace storage used by copies.
+(define (tlci-loader-init-frame-generations! [count : i64]) : unit
+  (when
+    (= (array-length tlci-loader-frame-generations) 0)
+    (set! tlci-loader-frame-generations (__tl_make-array i64 count))))
+
+(define (tlci-loader-bind-embedded-frame
+  [result : ResultTlciLoadedImage]
+  [slot : i64]) : ResultTlciLoadedImage
+  (let
+    [loaded (try result)]
+    [generation : i64 loaded.macro-index-generation]
+    (match (& loaded.lifetime)
+      [(EmbeddedFrame _ _) (Err "tlci loader: image already bound to frame")]
+      [(PrivateCell live)
+        (cond
+          [(not (tlci-loader-image-live? (& loaded)))
+            (Err "tlci loader: image has been released")]
+          [(or
+              (<= generation 0)
+              (< slot 0)
+              (>= slot (array-length tlci-loader-frame-generations))
+              (!= (array-ref tlci-loader-frame-generations slot) 0))
+            (tlci-loader-rollback-loaded
+              loaded
+              "tlci loader: unavailable frame generation slot")]
+          [else
+            (owned_view.compiler-owned-cell-set! (deref live) 0 false)
+            (set! (array-ref tlci-loader-frame-generations slot) generation)
+            (set! loaded.lifetime (EmbeddedFrame slot generation))
+            (Ok loaded)])])))
+
 (define (tlci-loader-image-live? [loaded : (& loaded TlciLoadedImage)]) : bool
-  (and (= (array-length loaded.live) 1) (array-ref loaded.live 0)))
+  (match (& loaded.lifetime)
+    [(PrivateCell live) (and (= (array-length live) 1) (array-ref live 0))]
+    [(EmbeddedFrame slot token)
+      (and
+        (> token 0)
+        (>= slot 0)
+        (< slot (array-length tlci-loader-frame-generations))
+        (= token (array-ref tlci-loader-frame-generations slot)))]))
 
 (define (tlci-loader-release [loaded : TlciLoadedImage]) : ResultTlciLoaderUnit
   (if (not (tlci-loader-image-live? (& loaded)))
     (Err "tlci loader: image already released")
     (let
-      [_revoke : unit (set! (array-ref loaded.live 0) false)]
+      [_revoke : unit
+        (match (& loaded.lifetime)
+          [(PrivateCell live)
+            (owned_view.compiler-owned-cell-set! (deref live) 0 false)]
+          [(EmbeddedFrame slot _)
+            (set! (array-ref tlci-loader-frame-generations slot) 0)])]
       [index-arena : i64 loaded.macro-index-arena]
       [page-result : pages.ResultTlciPageUnit
         (pages.tlci-pages-release (tlci-loader-loaded-image-region (& loaded)))]
@@ -669,7 +719,7 @@
     (in-arena
       (unsafe
         (arena.from-raw-handle owner-arena))
-      (__tl_make-array true))))
+      (PrivateCell (__tl_make-array true)))))
 
 (define (tlci-loader-loaded-image-with-registration
   [loaded : TlciLoadedImage]
@@ -706,7 +756,7 @@
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     0
-    loaded.live))
+    loaded.lifetime))
 
 ;; Install the code-resident macro table of a native package image: the count
 ;; word sits at table-offset in the code section, records follow it, and every
@@ -718,6 +768,9 @@
   [loaded : TlciLoadedImage]
   [host-table : (& tlci.TlciHostCallbackTable)]
   [table-offset : i64]) : ResultTlciLoadedImage
+  (unless
+    (tlci-loader-image-live? (& loaded))
+    (return (Err "tlci loader: image has been released")))
   (let
     [code-file-offset : i64 (tlci.tlci-read-u64 bytes 88)]
     [count-addr : i64
@@ -755,7 +808,7 @@
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         0
-        loaded.live)]
+        loaded.lifetime)]
     (match (tlci-loader-index-macro-entries (& installed))
       [(Err message) (tlci-loader-rollback-loaded installed message)]
       [(Ok indexed) (Ok indexed)])))
@@ -782,6 +835,9 @@
   [owner-arena : i64]
   [loaded : TlciLoadedImage]
   [host-table : (& tlci.TlciHostCallbackTable)]) : ResultTlciLoadedImage
+  (unless
+    (tlci-loader-image-live? (& loaded))
+    (return (Err "tlci loader: image has been released")))
   (let
     [loaded (try (ResultTlciLoadedImage.Ok loaded))]
     [host-storage : (__tl_dyn-array i64)
@@ -1004,6 +1060,7 @@
   [len : i64]
   [expected : (& expected str)]) : bool
   (and
+    (tlci-loader-image-live? loaded)
     (= len (tlci.tlci-string-length expected))
     (tlci-loader-image-range-contained? loaded addr len)
     (tlci-loader-mapped-name-eq-at? addr expected len)))
@@ -1164,9 +1221,6 @@
 
 (define (tlci-loader-macro-index-generation-next!) : i64
   (+= tlci-loader-macro-index-next-generation 1)
-  (if (<= tlci-loader-macro-index-next-generation 0)
-    (set! tlci-loader-macro-index-next-generation 1)
-    unit)
   tlci-loader-macro-index-next-generation)
 
 (define (tlci-loader-loaded-image-with-macro-index
@@ -1206,7 +1260,7 @@
     function-addrs
     entry-states
     index-arena
-    loaded.live))
+    loaded.lifetime))
 
 (define (tlci-loader-macro-index-insert!
   [slots : (&mut slots (__tl_dyn-array i64))]
@@ -1307,6 +1361,8 @@
     (cond
       [(not (tlci-loader-image-live? loaded))
         (Err "tlci loader: image has been released")]
+      [(= tlci-loader-macro-index-next-generation 9223372036854775807)
+        (Err "tlci loader: image generation exhausted")]
       [(cfg test tlci-loader-test-fail-index-before-alloc false)
         (Err "tlci loader: injected macro index failure")]
       [(or (< count 0) (> count (/ loaded.image-region-size record-size)))
@@ -1353,6 +1409,9 @@
 (define (tlci-loader-resolve-macro-entry
   [loaded : (& loaded TlciLoadedImage)]
   [name : (& str)]) : TlciMacroEntryLookup
+  (unless
+    (tlci-loader-image-live? loaded)
+    (return (Err "tlci loader: image has been released")))
   (let
     [count : i64 loaded.macro-entry-count]
     [generation : i64 loaded.macro-index-generation]
@@ -1361,8 +1420,6 @@
     [name-lens : (__tl_dyn-array i64) loaded.macro-index-name-lens]
     [entry-states : (__tl_dyn-array i64) loaded.macro-index-entry-states]
     (cond
-      [(not (tlci-loader-image-live? loaded))
-        (Err "tlci loader: image has been released")]
       [(= count 0) Missing]
       [(or
           (<= generation 0)
@@ -1409,6 +1466,9 @@
 (define (tlci-loader-resolved-macro-entry
   [loaded : (& loaded TlciLoadedImage)]
   [resolved : TlciResolvedMacroEntry]) : ResultTlciMacroEntry
+  (unless
+    (tlci-loader-image-live? loaded)
+    (return (Err "tlci loader: image has been released")))
   (let
     [index : i64 resolved.entry-index]
     [count : i64 loaded.macro-entry-count]
@@ -1416,8 +1476,6 @@
     [name-lens : (__tl_dyn-array i64) loaded.macro-index-name-lens]
     [function-addrs : (__tl_dyn-array i64) loaded.macro-index-function-addrs]
     (cond
-      [(not (tlci-loader-image-live? loaded))
-        (Err "tlci loader: image has been released")]
       [(not (= resolved.catalog-generation loaded.macro-index-generation))
         (Err "tlci loader: macro entry handle belongs to another catalog")]
       [(or

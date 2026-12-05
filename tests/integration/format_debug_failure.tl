@@ -98,6 +98,37 @@
           77))
       (= (array-ref sinks 1).status 0))))
 
+(define (fail-at [position : i64] [_data : String]) : i64
+  (+= write-calls 1)
+  (if (= position write-calls)
+    77
+    0))
+
+(define (render-at [outer : Outer] [position : i64]) : format.FormatResult
+  (set! write-calls 0)
+  (format.format-write-callback-dispatch
+    "{:?}{:?}tail"
+    (operands outer outer)
+    position
+    fail-at
+    0))
+
+(define (each-append? [outer : Outer]) : bool
+  (match (render-at outer 0)
+    [(FormatErr _) (return false)]
+    [(FormatOk) unit])
+  (let
+    [count write-calls]
+    [i : i64 1]
+    (when (< count 3) (return false))
+    (while (<= i count)
+      (match (render-at outer i)
+        [(FormatOk) (return false)]
+        [(FormatErr status)
+          (unless (and (= status 77) (= write-calls i)) (return false))])
+      (+= i 1))
+    true))
+
 (define (main) : i64
   (let
     [outer (Outer (Item 42))]
@@ -116,6 +147,7 @@
       (= write-calls 2)
       (single-selection? 3 2)
       (single-selection? 3 0)
-      (single-selection? 0 1))
+      (single-selection? 0 1)
+      (each-append? outer))
       42
       1)))

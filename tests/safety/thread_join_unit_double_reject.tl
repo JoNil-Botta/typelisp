@@ -8,8 +8,8 @@
       unit))
     [(thread_unit.UnitSpawnErr _) 1]
     [(thread_unit.UnitSpawnOk worker)
-      (begin
-        (thread_unit.join worker)
+      (let
+        [_first-join (thread_unit.join worker)]
         (match (thread_unit.join worker)
           [(thread_unit.UnitJoinOk) 0]
           [(thread_unit.UnitJoinErr _) 2]))]))

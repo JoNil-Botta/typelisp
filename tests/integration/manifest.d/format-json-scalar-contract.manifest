@@ -1,0 +1,1 @@
+format_json_scalar_contract|all|0,2|tests/integration/format_json_scalar_contract.tl|42|-|-|stdlib/format.tl stdlib/json.tl stdlib/string.tl|stage-stdlib

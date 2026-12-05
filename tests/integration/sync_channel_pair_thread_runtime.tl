@@ -196,10 +196,12 @@
             (sync-pair-integration-receive-sum
               channel
               sync-pair-integration-count)
-            (unsafe
-              (thread.join a))
-            (pairs.close channel)
-            7]
+            (let
+              [_joined
+                (unsafe
+                  (thread.join a))]
+              (pairs.close channel)
+              7)]
           [(ThreadSpawnOk b) (sync-pair-integration-finish channel a b)])])))
 
 (define (main) : i64

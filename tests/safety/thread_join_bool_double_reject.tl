@@ -7,8 +7,8 @@
       true))
     [(thread_bool.BoolSpawnErr _) 1]
     [(thread_bool.BoolSpawnOk worker)
-      (begin
-        (thread_bool.join worker)
+      (let
+        [_first-join (thread_bool.join worker)]
         (match (thread_bool.join worker)
           [(thread_bool.BoolJoinOk value)
             (if value

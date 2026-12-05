@@ -321,11 +321,10 @@
 
 (test native-linux-registration-selects-platform-entry (platform-entry! false))
 
-;; Run by the TLCI image gate's separately built, short-timeout driver: the
-;; unfixed diagnostic revisits a computed splice forever. Refs #9356.
-(define (producer-splice-source!
+(define (producer-template-source!
   [template : String]
   [expected-native : i64]
+  [blocker : (& str)]
   [expected-later-blocker : i64]) : unit
   (let
     [source : String
@@ -414,15 +413,18 @@
               (test.assert-i64-eq
                 (occurrences
                   (& normal-reasons)
-                  "probe/probe\ttemplate-splice:non-variable\n")
+                  (str_cat.str-cat "probe/probe\t" (string.copy blocker) "\n"))
                 (- 1 expected-native)
-                "computed splice keeps its registration shell")
+                "unsupported template keeps its registration shell")
               (test.assert-i64-eq
                 (occurrences
                   (& full-reasons)
-                  "probe/probe\tblocked\ttemplate-splice:non-variable\n")
+                  (str_cat.str-cat
+                    "probe/probe\tblocked\t"
+                    (string.copy blocker)
+                    "\n"))
                 (- 1 expected-native)
-                "computed splice blocker is deduplicated")
+                "template blocker is named and deduplicated")
               (test.assert-i64-eq
                 (occurrences
                   (& full-reasons)
@@ -432,19 +434,53 @@
               (test.assert-true
                 (not producer.embedded-native-full-blocker-diagnostic-active)
                 "diagnostic mode is cleared"))]
-          [_ (io.panic "splice fixture must contain a macro")])]
-      [_ (io.panic "splice fixture must contain a program")])))
+          [_ (io.panic "template fixture must contain a macro")])]
+      [_ (io.panic "template fixture must contain a program")])))
 
+;; Run by the TLCI image gate's separately built, short-timeout driver: the
+;; unfixed diagnostic revisits a computed splice forever. Refs #9356.
 (define (producer-splice-diagnostics!) : unit
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [saved : bool producer.embedded-native-full-blocker-report-enabled]
-    (producer-splice-source! "(call ,@(comptime.expr-list-cons `1 values))" 0 0)
-    (producer-splice-source!
+    (producer-template-source!
+      "(call ,@(comptime.expr-list-cons `1 values))"
+      0
+      "template-splice:non-variable"
+      0)
+    (producer-template-source!
       "(call 0 ,@(comptime.expr-list-cons `1 values) ,@(comptime.expr-list-cons `2 values) (try 1))"
       0
+      "template-splice:non-variable"
       1)
-    (producer-splice-source! "(call ,@values)" 1 0)
+    (producer-template-source!
+      "(call ,@values)"
+      1
+      "template-splice:non-variable"
+      0)
+    (producer.embedded-native-full-blocker-report-set! saved)))
+
+(test
+  native-resource-template-shapes
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [saved : bool producer.embedded-native-full-blocker-report-enabled]
+    (producer-template-source! "(with ([x 2 drop]) x)" 1 "template-node:with" 0)
+    (producer-template-source!
+      "(with ([x 2 drop] [y 3 drop]) (+ x y))"
+      0
+      "template-node:with"
+      0)
+    (producer-template-source!
+      "(with ([x 2 drop]) x 3)"
+      0
+      "template-node:with"
+      0)
+    (producer-template-source!
+      "(with ([x 2 drop]) ,@values)"
+      0
+      "template-node:with"
+      0)
     (producer.embedded-native-full-blocker-report-set! saved)))
 
 ;; The batch tokens of `line`, or "none" when it is not batchable.

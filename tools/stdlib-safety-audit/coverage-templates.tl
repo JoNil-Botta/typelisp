@@ -1,0 +1,18 @@
+;; Check concrete declarations emitted by generators that a plain module import
+;; cannot instantiate. The observer retains their compiler specialization keys.
+(import stdlib.eq)
+(import stdlib.hash)
+(import stdlib.option)
+(import stdlib.queue)
+(import stdlib.result)
+(import stdlib.set)
+(import stdlib.sort)
+(import stdlib.vector)
+(import (eq.eq i64) as audit_eq)
+(import (hash.hash i64) as audit_hash)
+(import (option.option i64) as audit_option)
+(import (queue.deque i64) as audit_deque)
+(import (result.result i64 String) as audit_result)
+(import (set.set i64) as audit_set)
+(import (sort.vec i64) as audit_sort)
+(import (vector.vector i64) as audit_vector)

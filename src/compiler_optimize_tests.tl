@@ -5235,6 +5235,35 @@
         (opt-agsplit-load 4 3)
         (ir.CompilerIrInstr.Return (Some (Var 4)))))))
 
+;; POSITIVE word class. A field `set!` stores word 0 as `u64` and a
+;; whole-struct read through the same borrow loads it as `i64`; both are the
+;; same 64 bits, so the split takes the object and the read becomes a cast.
+(define (opt-agsplit-word-mix-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (opt-agsplit-block
+      "entry"
+      (opt-test-instrs
+        (opt-agsplit-alloc 1 16)
+        (opt-agsplit-gep 2 1 0)
+        (ir.CompilerIrInstr.StorePtr (Var 2) (I64 9) (U64))
+        (opt-agsplit-gep 3 1 0)
+        (opt-agsplit-load 4 3)
+        (ir.CompilerIrInstr.Return (Some (Var 4)))))))
+
+;; NEGATIVE: access:word-type. A float is not in the word class: a word
+;; stored as `u64` and read as `f64` stays in memory.
+(define (opt-agsplit-float-mix-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (opt-agsplit-block
+      "entry"
+      (opt-test-instrs
+        (opt-agsplit-alloc 1 16)
+        (opt-agsplit-gep 2 1 0)
+        (ir.CompilerIrInstr.StorePtr (Var 2) (I64 9) (U64))
+        (opt-agsplit-gep 3 1 0)
+        (ir.CompilerIrInstr.Load 4 (Var 3) (F64))
+        (ir.CompilerIrInstr.Return (Some (I64 0)))))))
+
 ;; NEGATIVE: access:copy-lanes. A whole-object copy over a word of lanes would
 ;; have to carry the bytes no lane names.
 (define (opt-agsplit-copy-lanes-blocks) : ir.CompilerIrBlockList
@@ -5315,6 +5344,12 @@
       (opt-agsplit-split (opt-agsplit-partial-copy-blocks) 6)]
     [stored-pointer : ir.CompilerIrFunction
       (opt-agsplit-split (opt-agsplit-stored-pointer-blocks) 5)]
+    [word-mix : ir.CompilerIrFunction
+      (opt-agsplit-split (opt-agsplit-word-mix-blocks) 5)]
+    [word-mix-opt : ir.CompilerIrFunction
+      (opt-agsplit-optimized (opt-agsplit-word-mix-blocks) 5)]
+    [float-mix : ir.CompilerIrFunction
+      (opt-agsplit-split (opt-agsplit-float-mix-blocks) 5)]
     (cond
       ;; POSITIVE join: the memory object and every access to it are gone.
       [(!=
@@ -5416,6 +5451,27 @@
           (opt-agsplit-count-function stored-pointer (opt-agsplit-kind-load) 0)
           1)
         17]
+      ;; POSITIVE word class: no memory object or access is left, and the
+      ;; `u64` literal reaches the `i64` return through the cast.
+      [(!= (opt-agsplit-count-function word-mix (opt-agsplit-kind-load) 0) 0)
+        23]
+      [(!=
+          (opt-agsplit-count-function word-mix (opt-agsplit-kind-store-ptr) 0)
+          0)
+        24]
+      [(!=
+          (opt-agsplit-count-function word-mix (opt-agsplit-kind-tl-alloc) 0)
+          0)
+        25]
+      [(!=
+          (opt-agsplit-count-function
+            word-mix-opt
+            (opt-agsplit-kind-return-literal)
+            9)
+          1)
+        26]
+      [(!= (opt-agsplit-count-function float-mix (opt-agsplit-kind-load) 0) 1)
+        27]
       [else 42])))
 
 ;; Reuse the branch/copy/escape fixtures with the runtime String descriptor
@@ -28538,6 +28594,58 @@
     (compiler-optimize-global-handle-gep-header-self-test)
     42
     "two identical element reads through a global's data pointer share one load, whatever the global's declared type"))
+
+;; A whole element stored word by word through one index gep of a native
+;; Slice, then read back through a second copy of that gep: the shape an inlined
+;; callee leaves after its caller stores the element it reads. Both the data
+;; pointer and the element pointer are re-derived in `use`, so the loads only
+;; meet the stores through the canonical slice word and the element-field key.
+(define (opt-gvn-element-field-params) : ir.CompilerIrParamSeq
+  (ir.compiler-ir-param-seq-prepend
+    (Param "values" (ast.ast-ty-mut-ref 0 (& (ast.ast-ty-slice (& (I64))))) 0)
+    (ir.compiler-ir-param-seq-prepend
+      (Param "index" (I64) 20)
+      (ir.compiler-ir-param-seq-prepend
+        (Param "other" (I64) 21)
+        (ir.compiler-ir-param-seq-empty)))))
+
+;; `mode` picks the store spliced into `use` ahead of the loads: 0 none, 1 a
+;; store through another index (which may name the same element), 2 a store to
+;; a field of that other-index element, 3 a store to the second field of this
+;; element.
+(define (opt-gvn-element-field-blocks [mode : i64]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:\n%1 = word %0, 0 : u64\n%2 = mul %20, 16 : i64\n%3 = gep %1, %2 : u8\nstore_ptr %3, 7 : i64\n%4 = gep %3, 8 : u8\nstore_ptr %4, 9 : i64\njump use\nuse:\n%5 = word %0, 0 : u64\n%6 = gep %5, %2 : u8\n"
+      (str_cat.str-cat
+        (cond
+          [(= mode 1) "%11 = gep %5, %21 : u8\nstore_ptr %11, 5 : i64\n"]
+          [(= mode 2)
+            "%11 = gep %5, %21 : u8\n%12 = gep %11, 8 : u8\nstore_ptr %12, 5 : i64\n"]
+          [(= mode 3) "%12 = gep %6, 8 : u8\nstore_ptr %12, 5 : i64\n"]
+          [else ""])
+        "%7 = load %6 : i64\n%8 = gep %6, 8 : u8\n%9 = load %8 : i64\n%10 = add %7, %9 : i64\nreturn %10\n"))))
+
+(define (opt-gvn-element-field-loads [mode : i64]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (opt-gvn-blocks
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-gvn-element-field-params)
+        (opt-gvn-element-field-blocks mode))]
+    (opt-count-load-blocks (ir.compiler-ir-block-list-view blocks))))
+
+;; Forwarding is exact per element field: a store to another field of the same
+;; element keeps the first (and forwards its own value), while a store through
+;; another index, which may name the same element, or through a field of that
+;; other element kills both.
+(define (compiler-optimize-load-gvn-element-field-self-test) : i64
+  (cond
+    [(not (= (opt-gvn-element-field-loads 0) 0)) 1]
+    [(not (= (opt-gvn-element-field-loads 1) 2)) 2]
+    [(not (= (opt-gvn-element-field-loads 2) 2)) 3]
+    [(not (= (opt-gvn-element-field-loads 3) 0)) 4]
+    [else 42]))
 
 (define (compiler-optimize-load-gvn-substitution-self-test) : i64
   (let
@@ -85605,6 +85713,197 @@ exit:
             -1
             "midpoint overflow selects the slow copy while hi + 1 still fits"))))))
 
+;; The strict interval: `lo < hi` continuing, `hi = mid` on the right arm. While
+;; `lo < hi`, `lo <= mid < hi`, so the midpoint stays in [lo0, hi0) and the
+;; fast clone drops its check. Variant 1 keeps `hi = mid` under `lo <= hi`,
+;; where the midpoint can reach `hi0`; 2 replaces `hi = mid` with `hi = mid - 1`
+;; under the strict test; 3 sets `lo = mid`; 4 sets `hi = mid + n` and 5
+;; `hi = mid * 3`, neither a literal step, so neither may pass for the zero step
+;; of `hi = mid`. None of those is the recognized shape, so each keeps its check.
+(define (opt-strict-interval-test-blocks [variant : i64]) : ir.CompilerIrBlockList
+  (let
+    [text : String
+      "entry:
+         jump header
+       header:
+         %3 = phi [%2, entry], [%11, latch] : i64
+         %4 = phi [%0, entry], [%12, latch] : i64
+         %5 = lt %3, %4 : i64
+         branch %5, body, exit
+       body:
+         %6 = add %3, %4 : i64
+         %7 = shr %6, 1 : i64
+         bounds_check %7, %1 message \"interval\"
+         %8 = lt %7, 7 : i64
+         branch %8, left, right
+       left:
+         %9 = add %7, 1 : i64
+         jump latch
+       right:
+         %10 = sub %7, 1 : i64
+         jump latch
+       latch:
+         %11 = phi [%9, left], [%3, right] : i64
+         %12 = phi [%4, left], [%7, right] : i64
+         jump header
+       exit:
+         return %3"]
+    (irt.blocks
+      (cond
+        [(= variant 1) (string.replace text "lt %3, %4" "le %3, %4")]
+        [(= variant 2) (string.replace text "[%7, right]" "[%10, right]")]
+        [(= variant 3) (string.replace text "[%9, left]" "[%7, left]")]
+        [(= variant 4)
+          (string.replace
+            (string.replace text "sub %7, 1" "add %7, %0")
+            "[%7, right]"
+            "[%10, right]")]
+        [(= variant 5)
+          (string.replace
+            (string.replace text "sub %7, 1" "mul %7, 3")
+            "[%7, right]"
+            "[%10, right]")]
+        [else text]))))
+
+(test
+  bce-version-binary-interval-strict
+  (for [variant (iterator.range 0 6)]
+    (let
+      [original : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "binary_interval_strict")
+          (opt-bce-version-test-params)
+          (I64)
+          13
+          (opt-strict-interval-test-blocks variant)
+          Ordinary
+          false)]
+      [optimized : ir.CompilerIrFunction
+        (opt.opt-bce-version-function (& original))]
+      [blocks (opt.opt-function-blocks optimized)]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-function (& optimized))))
+        "strict interval clone satisfies SSA")
+      (test.assert-i64-eq
+        (opt-bce-version-test-block-checks
+          blocks
+          (ir.compiler-ir-label "body__bce_fast"))
+        (if (= variant 0)
+          0
+          -1)
+        "only the strict midpoint under `hi = mid` loses the fast check")
+      (test.assert-i64-eq
+        (opt-bce-version-test-block-checks blocks (ir.compiler-ir-label "body"))
+        1
+        "the checked original keeps its check"))))
+
+;; A heap sift-down: no counter, an early exit at the header and another at
+;; `pick`. `left = 2*i + 1` is read under `left < n`, `right = left + 1` under
+;; `right < n`, `best` is one of the two, and `i` advances to `best`; its seed
+;; passed the entry's own check. Every index is below `n` or below `len`, so the
+;; guard states `n <= len`, `seed < n` and the shift's wrap fence
+;; `n <= MAX >> 1`: three conjuncts against four removed checks, admitted
+;; although the loop exits early. Variant 1 reads `2*i + 2`, whose add has no
+;; shift headroom and no fence on a non-invariant upper bound; 2 tests `left`
+;; against the loop-variant `i`. Neither proves anything, and nothing versions.
+(define (opt-dominated-bound-test-blocks [variant : i64]) : ir.CompilerIrBlockList
+  (let
+    [text : String
+      "entry:
+         bounds_check %2, %1 message \"seed\"
+         jump header
+       header:
+         %3 = phi [%2, entry], [%12, swap] : i64
+         %4 = shl %3, 1 : i64
+         %5 = add %4, 1 : i64
+         %6 = ge %5, %0 : i64
+         branch %6, exit, body
+       body:
+         bounds_check %5, %1 message \"left\"
+         %7 = add %5, 1 : i64
+         %8 = lt %7, %0 : i64
+         branch %8, right, pick
+       right:
+         bounds_check %7, %1 message \"right\"
+         jump pick
+       pick:
+         %9 = phi [%5, body], [%7, right] : i64
+         bounds_check %9, %1 message \"best\"
+         %10 = lt %9, 40 : i64
+         branch %10, swap, exit
+       swap:
+         bounds_check %3, %1 message \"idx\"
+         %12 = mov %9 : i64
+         jump header
+       exit:
+         return %3"]
+    (irt.blocks
+      (cond
+        [(= variant 1) (string.replace text "add %4, 1" "add %4, 2")]
+        [(= variant 2) (string.replace text "ge %5, %0" "ge %5, %3")]
+        [else text]))))
+
+(test
+  bce-version-dominated-bound
+  (for [variant (iterator.range 0 3)]
+    (let
+      [original : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "dominated_bound")
+          (opt-bce-version-test-params)
+          (I64)
+          13
+          (opt-dominated-bound-test-blocks variant)
+          Ordinary
+          false)]
+      [optimized : ir.CompilerIrFunction
+        (opt.opt-bce-version-function (& original))]
+      [blocks (opt.opt-function-blocks optimized)]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-function (& original))))
+        "dominated-bound input satisfies SSA")
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-function (& optimized))))
+        "dominated-bound clone satisfies SSA")
+      (test.assert-i64-eq
+        (+
+          (+
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "body__bce_fast"))
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "right__bce_fast")))
+          (+
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "pick__bce_fast"))
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "swap__bce_fast"))))
+        (if (= variant 0)
+          0
+          -4)
+        "only the dominated indices lose their fast checks")
+      (test.assert-i64-eq
+        (+
+          (+
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "body"))
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "right")))
+          (+
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "pick"))
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "swap"))))
+        4
+        "the checked original keeps every check"))))
+
 (test
   natural-loop-absence-cache-keeps-reachable-self-edges
   (let
@@ -86017,6 +86316,10 @@ exit:
     (compiler-optimize-load-gvn-substitution-self-test)
     42
     "compiler-optimize-load-gvn-substitution-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-load-gvn-element-field-self-test)
+    42
+    "compiler-optimize-load-gvn-element-field-self-test")
   (test.assert-i64-eq
     (compiler-optimize-global-simd-copy-self-test)
     42

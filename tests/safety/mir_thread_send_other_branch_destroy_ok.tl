@@ -15,10 +15,11 @@
         (with
           ([channel channel-owned texts.release])
           (if send?
-            (begin
-              (texts.send
-                (& channel)
-                (in-arena owner (string.append "owned" "-message")))
+            (let
+              [_delivery
+                (texts.send
+                  (& channel)
+                  (in-arena owner (string.append "owned" "-message")))]
               0)
             (begin
               (arena.destroy-safe! owner)

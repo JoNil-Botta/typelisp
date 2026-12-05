@@ -958,13 +958,13 @@
     ;; The allocation expression is inspected at compile time. Its result has
     ;; the same active-arena brand as freshly rendered numbers and copied text.
     [rendered-type : comptime.Expr (comptime.expr-type allocation)]
-    [writers : comptime.ExprList (comptime.expr-list-empty)]
-    (if (string.eq (type-kind rendered-type) "region")
-      (set! writers (comptime.expr-list-cons write-piece writers))
-      unit)
+    [writer : comptime.Expr
+      (if (string.eq (type-kind rendered-type) "region")
+        write-piece
+        (comptime.expr-int 0))]
     (let
       [fallback : comptime.Expr
-        `(match (stdlib.format.format-write-callback-dispatch
+        `(match (stdlib.format.format-dispatch-with-piece-writer
           ,template
           (__tl_format_arguments ,@args)
           0
@@ -972,7 +972,7 @@
           (if ,newline
             1
             0)
-          ,@writers)
+          ,writer)
           [(stdlib.format.FormatOk) unit]
           [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)])]
       (if (comptime.expr-string? template)

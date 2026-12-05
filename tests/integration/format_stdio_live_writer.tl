@@ -38,7 +38,7 @@
   (format.formatter-result formatter))
 
 (define (check-first-error) : bool
-  (match (format.format-write-callback-dispatch
+  (match (format.format-dispatch-with-piece-writer
     "prefix {}end {}"
     (operands (WriterChange 77) 23)
     0

@@ -3,6 +3,7 @@
 ;# No assertion depends on a platform's descriptor, errno or readiness ABI.
 (import stdlib.byte_buf)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.net)
 (import stdlib.net.ip)
 (import stdlib.test)
@@ -1353,6 +1354,319 @@
             0
             "controls do not wait for writes")))
       (set! script (+ script 1)))))
+
+;; Shared transfer scripts are consumed at the fake dispatch, Linux syscall,
+;; or typed Winsock boundary. An unlisted call or an unconsumed entry fails.
+(defstruct TransferStep
+  (operation net.NetOperation)
+  (size i64)
+  (first i64)
+  (result i64))
+
+(define transfer-script : (Array TransferStep 4)
+  (make-array TransferStep 4))
+(define transfer-used : i64
+  0)
+(define transfer-queued : i64
+  0)
+(define transfer-active? : bool
+  false)
+
+(define (expect-transfer
+  [op : net.NetOperation]
+  [size : i64]
+  [first : i64]
+  [result : i64]) : unit
+  (set!
+    (array-ref transfer-script transfer-queued)
+    (TransferStep op size first result))
+  (+= transfer-queued 1))
+
+(define (current-transfer [op : net.NetOperation] [size : i64]) : TransferStep
+  (test.assert-true
+    (< transfer-used transfer-queued)
+    "matrix unexpected transfer or control call")
+  (let
+    [step (array-ref transfer-script transfer-used)]
+    (test.assert-true (= op step.operation) "matrix host call order")
+    (test.assert-i64-eq size step.size "matrix offered size")
+    step))
+
+(define (advance-transfer) : unit
+  (+= transfer-used 1))
+
+(define (take-transfer [op : net.NetOperation] [size : i64]) : TransferStep
+  (let
+    [step (current-transfer op size)]
+    (advance-transfer)
+    step))
+
+(define (check-transfers) : unit
+  (test.assert-i64-eq transfer-used transfer-queued "matrix host call count")
+  (set! transfer-used 0)
+  (set! transfer-queued 0))
+
+(unsafe
+  (define (check-write [step : TransferStep] [data : (Ptr u8)]) : unit
+    (for [i (iterator.range 0 step.size)]
+      (test.assert-i64-eq
+        (cast
+          (unsafe
+            (ptr-read (ptr-offset data i)))
+          : i64)
+        (+ step.first i)
+        "matrix exact bytes offered at the host"))))
+
+(unsafe
+  (define (take-write [op : net.NetOperation] [size : i64] [data : (Ptr u8)]) : i64
+    (let
+      [step (take-transfer op size)]
+      (unsafe
+        (check-write step data))
+      step.result)))
+
+(unsafe
+  (define (take-read [size : i64] [data : (MutPtr u8)]) : i64
+    (let
+      [step (take-transfer (net.Read) size)]
+      (for [i (iterator.range 0 step.result)]
+        (unsafe
+          (ptr-write! (ptr-offset data i) (cast (+ step.first i) : u8))))
+      step.result)))
+
+(define (after-transfer?) : bool
+  (> transfer-used 0))
+
+(define (matrix-write
+  [stream : (&mut net.TcpStream)]
+  [tail : i64]
+  [expected : net.NetStatus]) : unit
+  (let
+    [bytes (buffer 12)]
+    (expect-transfer (net.Write) 8 3 3)
+    (when (>= tail 0) (expect-transfer (net.Write) 5 6 tail))
+    (let
+      [r
+        (net.tcp-stream-write-all!
+          stream
+          (byte_buf.as-bytes (& bytes))
+          2
+          8
+          (if (< tail 0)
+            (net.NetLimits (net.NoDeadline) after-transfer? 8)
+            (net.default-limits)))]
+      (test.assert-i64-eq
+        r.count
+        (if (> tail 0)
+          8
+          3)
+        "matrix TCP committed write count")
+      (match expected
+        [(Ok)
+          (test.assert-true
+            (net.status-ok? r.status)
+            "matrix TCP short write completes")]
+        [(Err failure)
+          (assert-kind r.status failure.kind "matrix TCP write stop")]))
+    (check-transfers)))
+
+(define (run-tcp-transfers [api : net.NetAdapter] [address : net.SocketAddr]) : unit
+  (with
+    ([stream
+        (match (net.tcp-stream-connect api address (net.default-limits))
+          [(StreamOk value) value]
+          [_ (io.panic "matrix TCP connect")])
+        net.cleanup-tcp-stream])
+    (set! transfer-active? true)
+    (matrix-write (&mut stream) 5 (net.Ok))
+    (matrix-write (&mut stream) 0 (net.Err (net.error (net.ZeroProgress))))
+    (matrix-write (&mut stream) -1 (net.Err (net.error (net.Canceled))))
+    (let
+      [bytes (byte_buf.from-string "............")]
+      (expect-transfer (net.Read) 8 1 3)
+      (expect-transfer (net.Read) 5 0 0)
+      (let
+        [r
+          (net.tcp-stream-read-exact!
+            (&mut stream)
+            (byte_buf.as-mut-bytes (&mut bytes))
+            2
+            8
+            (net.default-limits))]
+        (test.assert-i64-eq r.count 3 "matrix TCP committed read count")
+        (assert-kind r.status (net.UnexpectedEof) "matrix TCP early EOF"))
+      (for [i (iterator.range 0 12)]
+        (test.assert-i64-eq
+          (cast (byte_buf.ref (& bytes) i) : i64)
+          (if (and (>= i 2) (< i 5))
+            (- i 1)
+            46)
+          "matrix TCP EOF preserves bytes outside the committed range"))
+      (check-transfers)
+      (expect-transfer (net.Read) 8 0 -2)
+      (assert-kind
+        (net.tcp-stream-try-read!
+          (&mut stream)
+          (byte_buf.as-mut-bytes (&mut bytes))
+          2
+          8).status
+        (net.Interrupted)
+        "matrix TCP try interrupt")
+      (check-transfers)
+      (expect-transfer (net.Read) 8 0 -2)
+      (expect-transfer (net.Read) 8 0 -2)
+      (assert-kind
+        (net.tcp-stream-read!
+          (&mut stream)
+          (byte_buf.as-mut-bytes (&mut bytes))
+          2
+          8
+          (net.NetLimits (net.NoDeadline) net.never-canceled 2)).status
+        (net.WorkExhausted)
+        "matrix TCP bounded repeats")
+      (check-transfers)
+      (let
+        [expired (net.Deadline (api.now-ms api.context))]
+        (assert-kind
+          (net.tcp-stream-read!
+            (&mut stream)
+            (byte_buf.as-mut-bytes (&mut bytes))
+            2
+            8
+            (net.NetLimits expired canceled 0)).status
+          (net.Canceled)
+          "matrix TCP cancel precedes deadline and work")
+        (assert-kind
+          (net.tcp-stream-read!
+            (&mut stream)
+            (byte_buf.as-mut-bytes (&mut bytes))
+            2
+            8
+            (net.NetLimits expired net.never-canceled 0)).status
+          (net.TimedOut)
+          "matrix TCP deadline precedes work"))
+      (expect-transfer (net.Close) 0 0 0)))
+  (check-transfers)
+  (set! transfer-active? false))
+
+(define (run-udp-transfers [api : net.NetAdapter] [address : net.SocketAddr]) : unit
+  (with
+    ([socket
+        (match (net.udp-bind api address (net.default-limits))
+          [(UdpOk value) value]
+          [_ (io.panic "matrix UDP bind")])
+        net.cleanup-udp-socket])
+    (set! transfer-active? true)
+    (let
+      [bytes (buffer 8)]
+      (expect-transfer (net.Preflight) 0 0 -2)
+      (let
+        [r
+          (net.udp-try-send-to!
+            (&mut socket)
+            (byte_buf.as-bytes (& bytes))
+            2
+            4
+            address)]
+        (test.assert-i64-eq
+          r.count
+          0
+          "matrix interrupted preflight commits no bytes")
+        (assert-kind
+          r.status
+          (net.Interrupted)
+          "matrix UDP try preflight interruption"))
+      (check-transfers)
+      (expect-transfer (net.Preflight) 0 0 -2)
+      (let
+        [r
+          (net.udp-send-to!
+            (&mut socket)
+            (byte_buf.as-bytes (& bytes))
+            2
+            4
+            address
+            (net.NetLimits (net.NoDeadline) net.never-canceled 1))]
+        (test.assert-i64-eq
+          r.count
+          0
+          "matrix exhausted preflight commits no bytes")
+        (assert-kind
+          r.status
+          (net.WorkExhausted)
+          "matrix UDP interrupted preflight charges work"))
+      (check-transfers)
+      (expect-transfer (net.Preflight) 0 0 -2)
+      (expect-transfer (net.Preflight) 0 0 0)
+      (expect-transfer (net.SendTo) 4 3 2)
+      (let
+        [r
+          (net.udp-send-to!
+            (&mut socket)
+            (byte_buf.as-bytes (& bytes))
+            2
+            4
+            address
+            (net.default-limits))]
+        (test.assert-i64-eq r.count 2 "matrix UDP partial count")
+        (assert-kind
+          r.status
+          (net.PartialDatagram)
+          "matrix UDP partial send is terminal"))
+      (check-transfers)
+      (expect-transfer (net.Preflight) 0 0 0)
+      (expect-transfer (net.SendTo) 4 3 0)
+      (let
+        [r
+          (net.udp-send-to!
+            (&mut socket)
+            (byte_buf.as-bytes (& bytes))
+            2
+            4
+            address
+            (net.default-limits))]
+        (test.assert-i64-eq r.count 0 "matrix UDP nonempty zero send count")
+        (assert-kind
+          r.status
+          (net.PartialDatagram)
+          "matrix UDP nonempty zero send is terminal"))
+      (check-transfers)
+      (expect-transfer (net.Preflight) 0 0 0)
+      (expect-transfer (net.SendTo) 0 0 0)
+      (let
+        [r
+          (net.udp-try-send-to!
+            (&mut socket)
+            (byte_buf.as-bytes (& bytes))
+            2
+            0
+            address)]
+        (test.assert-true
+          (and (= r.count 0) (net.status-ok? r.status))
+          "matrix UDP empty send"))
+      (check-transfers)
+      (expect-transfer (net.Preflight) 0 0 0)
+      (expect-transfer (net.ReceiveFrom) 4 0 0)
+      (let
+        [r
+          (net.udp-try-receive-from!
+            (&mut socket)
+            (byte_buf.as-mut-bytes (&mut bytes))
+            2
+            4)]
+        (test.assert-true
+          (and
+            (= r.count 0)
+            (net.status-ok? r.status)
+            (not r.eof?)
+            (not r.truncated?)
+            (match r.peer
+              [(Peer _) true]
+              [_ false]))
+          "matrix UDP empty datagram is data with peer"))
+      (expect-transfer (net.Close) 0 0 0)))
+  (check-transfers)
+  (set! transfer-active? false))
 
 (define (run [make-fixture : (-> Fixture)]) : unit
   (clock-failure-cases make-fixture)

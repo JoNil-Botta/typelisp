@@ -6,6 +6,7 @@
 (import stdlib.ssh_known_hosts_hash as hashed)
 (import stdlib.ssh_known_hosts_parse as parse)
 (import stdlib.ssh_proposal as proposal)
+(import stdlib.ssh_wire_core as wire)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.test)
@@ -41,7 +42,7 @@
       [_ (io.panic "prepare known_hosts")])))
 
 ;: Produce a candidate only through the existing signature verifier.
-(define (verified [rsa : bool]) : kex.Verified
+(define (verified [rsa : bool] [who : parse.KnownHostsIdentity]) : kex.Verified
   (let
     [transcript (kx.transcript)]
     [payload
@@ -50,6 +51,7 @@
           (kx.rsa-reply)
           (kx.ed-reply)))]
     (match (kx.leaf
+      who
       (if rsa
         (proposal.RsaSha256)
         (proposal.Ed25519))
@@ -68,6 +70,7 @@
 ;: Precedence order for the decision-table checks.
 (define (decision-code [decision : (& hosts.Decision)]) : i64
   (match decision
+    [(EndpointMismatch) 8]
     [(MalformedPolicy) 0]
     [(UnsupportedPolicy reason)
       (match reason
@@ -178,26 +181,33 @@
     (str_cat.str-cat "[example.com]:2222 " (ed-fields))
     (identity 22)
     7)
-  (check-decision
-    candidate
-    (str_cat.str-cat "[example.com]:2222 " (ed-fields))
-    (identity 2222)
-    3)
-  (check-decision
-    candidate
-    (str_cat.str-cat "[2001:db8::1]:2222 " (ed-fields))
-    (parse.KnownHostsIdentity "2001:db8::1" (parse.KnownHostsHostIpv6) 2222)
-    3)
+  (let
+    [ipv6
+      (parse.KnownHostsIdentity "2001:db8::1" (parse.KnownHostsHostIpv6) 2222)]
+    [v6 (verified false ipv6)]
+    [alternate (verified false (identity 2222))]
+    (check-decision
+      (kex.candidate (& alternate))
+      (str_cat.str-cat "[example.com]:2222 " (ed-fields))
+      (identity 2222)
+      3)
+    (check-decision
+      (kex.candidate (& v6))
+      (str_cat.str-cat "[2001:db8::1]:2222 " (ed-fields))
+      (parse.KnownHostsIdentity "2001:db8::1" (parse.KnownHostsHostIpv6) 2222)
+      3)
+    (check-decision
+      (kex.candidate (& alternate))
+      (str_cat.str-cat (matching-hash) " ssh-ed25519 AA=A")
+      (identity 2222)
+      7)
+    (kex.close-verified alternate)
+    (kex.close-verified v6))
   (check-decision
     candidate
     (str_cat.str-cat (matching-hash) " ssh-ed25519 AA=A")
     (identity 22)
     0)
-  (check-decision
-    candidate
-    (str_cat.str-cat (matching-hash) " ssh-ed25519 AA=A")
-    (identity 2222)
-    7)
   (check-decision
     candidate
     (str_cat.str-cat "@revoked example.com ssh-ed25519 AA=A\n" (policy-row 3))
@@ -237,14 +247,23 @@
   (let
     [policy
       (prepare
-        "# /private/source/secret\nother.example ssh-ed25519 AA=A private-comment\n"
-        ""
+        (str_cat.str-cat
+          "# /private/source/secret SSH-2.0-untrusted-peer\n"
+          (matching-hash)
+          " ssh-ed25519 AA=A unrelated-hash-comment\n"
+          "other.example "
+          (ed-fields)
+          " private-comment\n")
+        "# unrelated source\tcontrol text\n"
         (identity 2222))]
     [report (hosts.evaluate (& policy) candidate)]
     (test.assert-string-eq
       (& report.fingerprint)
       (& expected)
       "OpenSSH fingerprint")
+    (test.assert-i64-eq report.records 2 "only semantic rows counted")
+    (test.assert-i64-eq report.matching 0 "neither selector matches this port")
+    (test.assert-i64-eq report.hash-calls 1 "irrelevant hash still compared")
     (test.assert-i64-eq report.key-decodes 0 "irrelevant key payload untouched")
     (match report.decision
       [(Unknown data)
@@ -256,6 +275,14 @@
           (& data.key-format)
           (& format)
           "canonical enrollment key format")
+        (test.assert-string-eq
+          (& data.key-base64)
+          (hosts.key-base64 (kex.candidate-blob candidate))
+          "enrollment contains only the verified blob")
+        (test.assert-string-eq
+          (& data.guidance)
+          "Verify the host key independently before adding it to your known_hosts policy."
+          "no policy or peer text in guidance")
         (let
           [row
             (str_cat.str-cat
@@ -307,38 +334,294 @@
           (identity 22)
           0)))))
 
-;: Reject excessive source counts and invalid endpoint identities before a decision.
+;: Mutate each marker/selector byte after the discriminator with a control byte.
+;: A valid trust row must never conceal the resulting indeterminate record.
+(define (mutated-selector-cases [candidate : (& kex.HostCandidate)]) : unit
+  (let
+    [prefixes
+      (array "@revoked example.com" "*.com,!blocked.com" (matching-hash))]
+    (for [prefix (& prefixes)]
+      (let
+        [original
+          (str_cat.str-cat
+            (string.copy prefix)
+            " "
+            (ed-fields)
+            "\n"
+            (policy-row 3))]
+        (for [index (iterator.range 1 (string-length prefix))]
+          (let
+            [changed (buf.from-bytes (buf.str-as-bytes (& original)))]
+            (buf.bytes-set!
+              (buf.as-mut-bytes (&mut changed))
+              index
+              (cast 1 : u8))
+            (check-decision
+              candidate
+              (buf.bytes-to-string (buf.as-bytes (& changed)))
+              (identity 22)
+              0)))))))
+
+;: Reject an exact-key policy prepared for another caller origin.
+(define (check-endpoint-mismatch
+  [candidate : (& kex.HostCandidate)]
+  [who : parse.KnownHostsIdentity]) : unit
+  (let
+    [lookup
+      (match (parse.lookup-token (& who) (& (parse.default-limits)))
+        [(KnownHostsLookupOk token) token]
+        [_ (io.panic "test lookup token")])]
+    [policy (prepare (str_cat.str-cat lookup " " (ed-fields)) "" who)]
+    [report (hosts.evaluate (& policy) candidate)]
+    (test.assert-i64-eq
+      (decision-code (& report.decision))
+      8
+      "endpoint mismatch")
+    (test.assert-string-eq
+      (& report.fingerprint)
+      ""
+      "no cross-endpoint fingerprint")
+    (test.assert-i64-eq report.records 0 "no cross-endpoint scan")
+    (test.assert-i64-eq report.key-compares 0 "no cross-endpoint comparison")))
+
+;: Move each decisive row through every line, with matched and unmatched hashes.
+(define (check-work-permutations [candidate : (& kex.HostCandidate)]) : unit
+  (for [winner (iterator.range 0 4)]
+    (for [position (iterator.range 0 8)]
+      (let
+        [text (buf.new)]
+        (for [line (iterator.range 0 8)]
+          (set!
+            text
+            (buf.append-string
+              text
+              (cond
+                [(= line position) (policy-row winner)]
+                [(= (% line 2) (% position 2))
+                  "other.example ssh-ed25519 AA=A /private/irrelevant\n"]
+                [else
+                  "|1|AAECAwQFBgcICQoLDA0ODxAREhM=|AAAAAAAAAAAAAAAAAAAAAAAAAAA= ssh-ed25519 AA=A\n"]))))
+        (set! text (buf.append-string text (policy-row 4)))
+        (set! text (buf.append-string text (policy-row 3)))
+        (let
+          [policy
+            (prepare
+              (buf.bytes-to-string (buf.as-bytes (& text)))
+              ""
+              (identity 22))]
+          [report (hosts.evaluate (& policy) candidate)]
+          [category
+            (match winner
+              [0 (hosts.Malformed)]
+              [1 (hosts.Unsupported)]
+              [2 (hosts.ExactRevoked)]
+              [_ (hosts.ExactOrdinary)])]
+          [evidence (hosts.evidence (& report) category)]
+          (test.assert-i64-eq
+            (decision-code (& report.decision))
+            winner
+            "same-source precedence")
+          (test.assert-i64-eq report.records 10 "all rotated lines visited")
+          (test.assert-i64-eq
+            report.hash-calls
+            (if (>= winner 2)
+              6
+              5)
+            "fixed hash work")
+          (test.assert-i64-eq
+            report.key-decodes
+            (if (= winner 1)
+              2
+              3)
+            "fixed decode work")
+          (test.assert-i64-eq
+            report.key-compares
+            (if (>= winner 2)
+              3
+              2)
+            "fixed compare work")
+          (test.assert-i64-eq
+            evidence.line
+            (+ position 1)
+            "first evidence line"))))))
+
+;: Every proper wire-blob prefix is malformed behind a matching supported token.
+(define (check-truncated-blobs
+  [candidate : (& kex.HostCandidate)]
+  [format : String]
+  [blob : (& bytes)]) : unit
+  (for [size (iterator.range 1 (buf.bytes-length blob))]
+    (check-decision
+      candidate
+      (str_cat.str-cat
+        "example.com "
+        (string.copy (& format))
+        " "
+        (hosts.key-base64 (buf.bytes-slice-view blob 0 size)))
+      (identity 22)
+      0)))
+
+;: Build bounded synthetic inputs without changing any configured cap.
+(define (repeat-row [row : (& row str)] [count : i64]) : buf.ByteBuf
+  (let
+    [view : (& row bytes) (buf.str-as-bytes row)]
+    [out (buf.with-capacity (* count (buf.bytes-length view)))]
+    (for [_ (iterator.range 0 count)]
+      (set! out (buf.append-bytes out view)))
+    out))
+
+;: Construct two positive mpints near the wire cap, keeping the total blob fixed.
+(define (rsa-component-boundary [delta : i64]) : buf.ByteBuf
+  (let
+    [raw (kx.hex-bytes "000000077373682d727361")]
+    [max-size (wire.default-limits).max-mpint-bytes]
+    [digits (repeat-row "a" (+ max-size 1))]
+    (set! raw (wire.push-uint32 raw (+ max-size delta)))
+    (set!
+      raw
+      (buf.append-bytes-range
+        raw
+        (buf.as-bytes (& digits))
+        0
+        (+ max-size delta)))
+    (set! raw (wire.push-uint32 raw (- max-size delta)))
+    (buf.append-bytes-range raw (buf.as-bytes (& digits)) 0 (- max-size delta))))
+
+(define (key-boundary-cases [candidate : (& kex.HostCandidate)]) : unit
+  (check-decision
+    candidate
+    "example.com ssh-rsa AAAAB3NzaC1yc2EAAAABAwAAAAIAgA=="
+    (identity 22)
+    4)
+  (check-decision
+    candidate
+    "example.com ssh-rsa AAAAB3NzaC1yc2EAAAABAwAAAAIAgB=="
+    (identity 22)
+    0)
+  (for [delta (iterator.range 0 2)]
+    (let
+      [raw (rsa-component-boundary delta)]
+      [encoded (hosts.key-base64 (buf.as-bytes (& raw)))]
+      (test.assert-i64-eq
+        (buf.len (& raw))
+        (hosts.max-key-bytes)
+        "maximum blob size")
+      (check-decision
+        candidate
+        (str_cat.str-cat "example.com ssh-rsa " encoded)
+        (identity 22)
+        (if (= delta 0)
+          4
+          0)))))
+
+(define (check-cap
+  [sources : (& (Slice buf.ByteBuf))]
+  [who : parse.KnownHostsIdentity]
+  [within : bool]) : unit
+  (match (hosts.prepare sources who (& (hashed.default-limits)))
+    [(Ready _) (test.assert-true within "within configured maximum")]
+    [(PolicyLimit) (test.assert-true (not within) "above configured maximum")]
+    [_ (io.panic "expected bounded preparation result")]))
+
+;: Exact and one-over limits, including totals across individually valid sources.
 (define (preflight-cases) : unit
   (let
-    [sources (__tl_make-array buf.ByteBuf 17)]
-    (match (hosts.prepare
-      (slice-view sources 0 17)
+    [sources (__tl_make-array buf.ByteBuf (+ parse.max-sources 1))]
+    (check-cap (slice-view sources 0 parse.max-sources) (identity 22) true)
+    (check-cap
+      (slice-view sources 0 (+ parse.max-sources 1))
       (identity 22)
-      (& (hashed.default-limits)))
-      [(PolicyLimit) unit]
-      [_ (io.panic "source limit")])
+      false)
     (match (hosts.prepare
       (slice-view sources 0 0)
       (identity 0)
       (& (hashed.default-limits)))
       [(InvalidSnapshot) unit]
       [_ (io.panic "invalid origin identity")])
-    (match (hosts.prepare
-      (slice-view sources 0 0)
-      (identity 22)
-      (& (hashed.default-limits)))
-      [(Ready _) unit]
-      [_ (io.panic "empty policy is valid")])))
+    (check-cap (slice-view sources 0 0) (identity 22) true))
+  (let
+    [limits (parse.default-limits)]
+    [rows (repeat-row "unrelated ssh-ed25519 AA=A\n" limits.max-records)]
+    [overflow (repeat-row "unrelated ssh-ed25519 AA=A\n" 1)]
+    [sources (array rows overflow)]
+    (check-cap (slice-view sources 0 1) (identity 22) true)
+    (check-cap (& sources) (identity 22) false))
+  (let
+    [limits (parse.default-limits)]
+    [lines (repeat-row "\n" limits.max-lines)]
+    [sources (array lines)]
+    (check-cap (& sources) (identity 22) true)
+    (set! (array-ref sources 0) (buf.push (array-ref sources 0) (cast 10 : u8)))
+    (check-cap (& sources) (identity 22) false))
+  (let
+    [limits (parse.default-limits)]
+    [line (repeat-row "#" limits.max-line-bytes)]
+    [sources (array line)]
+    (check-cap (& sources) (identity 22) true)
+    (set! (array-ref sources 0) (buf.push (array-ref sources 0) (cast 35 : u8)))
+    (check-cap (& sources) (identity 22) false))
+  (let
+    [limits (parse.default-limits)]
+    [line (repeat-row "#" (- limits.max-line-bytes 1))]
+    [row (buf.push line (cast 10 : u8))]
+    [text (buf.bytes-to-string (buf.as-bytes (& row)))]
+    [half
+      (repeat-row
+        (& text)
+        (/ limits.max-total-bytes (* 2 limits.max-line-bytes)))]
+    [sources
+      (array
+        half
+        (repeat-row
+          (& text)
+          (/ limits.max-total-bytes (* 2 limits.max-line-bytes)))
+        (repeat-row "#" 1))]
+    (check-cap (slice-view sources 0 2) (identity 22) true)
+    (check-cap (& sources) (identity 22) false))
+  (let
+    [long-host (repeat-row "a" (parse.default-limits).max-host-bytes)]
+    [who
+      (parse.KnownHostsIdentity
+        (buf.bytes-to-string (buf.as-bytes (& long-host)))
+        (parse.KnownHostsHostName)
+        22)]
+    [token-size (string-length who.host)]
+    [budget (/ 67108864 (* 3 (+ token-size 1)))]
+    [half (repeat-row "#" (/ budget 2))]
+    [sources
+      (array half (repeat-row "#" (- budget (/ budget 2))) (repeat-row "#" 1))]
+    (check-cap (slice-view sources 0 2) who true)
+    (check-cap
+      (& sources)
+      (parse.KnownHostsIdentity
+        (buf.bytes-to-string (buf.as-bytes (& long-host)))
+        (parse.KnownHostsHostName)
+        22)
+      false)))
 
 ;: Test verified Ed25519 and RSA policy decisions and canonical outputs.
 (define (main) : i64
   (let
-    [ed (verified false)]
-    [rsa (verified true)]
+    [ed (verified false (identity 22))]
+    [ed-alt (verified false (identity 2222))]
+    [rsa (verified true (identity 2222))]
     (decision-table (kex.candidate (& ed)))
+    (check-work-permutations (kex.candidate (& ed)))
+    (check-endpoint-mismatch (kex.candidate (& ed)) (identity 2222))
+    (check-endpoint-mismatch
+      (kex.candidate (& ed))
+      (parse.KnownHostsIdentity "other.example" (parse.KnownHostsHostName) 22))
+    (check-truncated-blobs
+      (kex.candidate (& ed))
+      "ssh-ed25519"
+      (kex.candidate-blob (kex.candidate (& ed))))
+    (check-truncated-blobs
+      (kex.candidate (& ed))
+      "ssh-rsa"
+      (kex.candidate-blob (kex.candidate (& rsa))))
     (selector-cases (kex.candidate (& ed)))
     (check-enrollment
-      (kex.candidate (& ed))
+      (kex.candidate (& ed-alt))
       "ssh-ed25519"
       "SHA256:eqWRBgymh1gvdYvHms7sm45q/CLEQfIQrXxlOzulRig")
     (check-enrollment
@@ -346,8 +629,11 @@
       "ssh-rsa"
       "SHA256:oD0R94yK1ja6Gg0+WpWfcuDoGdvaaTI+uhjZNrS11R4")
     (mpint-cases)
+    (key-boundary-cases (kex.candidate (& ed)))
     (mutated-key-cases (kex.candidate (& ed)))
+    (mutated-selector-cases (kex.candidate (& ed)))
     (preflight-cases)
     (kex.close-verified ed)
+    (kex.close-verified ed-alt)
     (kex.close-verified rsa)
     42))

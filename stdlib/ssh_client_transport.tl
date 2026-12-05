@@ -16,6 +16,7 @@
 (import stdlib.ssh_codec as codec)
 (import stdlib.ssh_kex_exchange as kex)
 (import stdlib.ssh_known_hosts as hosts)
+(import stdlib.ssh_known_hosts_parse as parse)
 (import stdlib.ssh_transport as tr)
 (import stdlib.ssh_auth_policy as policy)
 (import stdlib.ssh_userauth_client as ua)
@@ -59,14 +60,18 @@
 (defstruct Exchanger
   (:cleanup close-exchanger)
   (slot Slot (:owned) (:opaque))
+  (identity parse.KnownHostsIdentity (:opaque))
   (trust Trust (:opaque))
   (ephemeral (-> x25519.KeyResult) (:opaque))
   (refused Refusal (:opaque))
   (trust-report TrustReport (:opaque)))
 
-;: A driver with no exchange in progress.
-(define (exchanger [t : Trust] [ephemeral : (-> x25519.KeyResult)]) : Exchanger
-  (Exchanger (Idle) t ephemeral (NotRefused) (NoTrustReport)))
+;: Bind one caller-origin identity to the driver's initial exchange and rekeys.
+(define (exchanger
+  [identity : parse.KnownHostsIdentity]
+  [t : Trust]
+  [ephemeral : (-> x25519.KeyResult)]) : Exchanger
+  (Exchanger (Idle) identity t ephemeral (NotRefused) (NoTrustReport)))
 
 ;: The reason of the latest refused step, or NotRefused.
 (define (refusal [x : (& x Exchanger)]) : (& x Refusal)
@@ -92,11 +97,12 @@
 
 ;: Record a refusal on an idle driver.
 (define (refuse
+  [identity : parse.KnownHostsIdentity]
   [t : Trust]
   [ephemeral : (-> x25519.KeyResult)]
   [why : Refusal]
   [report : TrustReport]) : Answered
-  (Answered (Exchanger (Idle) t ephemeral why report) (Refuse)))
+  (Answered (Exchanger (Idle) identity t ephemeral why report) (Refuse)))
 
 ;: Answer NeedKexInit: bind a fresh ephemeral to the transport's transcript
 ;: and negotiated host algorithm and return KEX_ECDH_INIT.
@@ -104,7 +110,7 @@
   (match x.slot
     [(Waiting p)
       (kex.close-pending p)
-      (refuse x.trust x.ephemeral (OutOfOrder) x.trust-report)]
+      (refuse x.identity x.trust x.ephemeral (OutOfOrder) x.trust-report)]
     [(Idle)
       (let
         [mode
@@ -112,27 +118,44 @@
             (match (kex.carry-session-id (tr.session-id t))
               [(SessionErr e)
                 (return
-                  (refuse x.trust x.ephemeral (Exchange e) x.trust-report))]
+                  (refuse
+                    x.identity
+                    x.trust
+                    x.ephemeral
+                    (Exchange e)
+                    x.trust-report))]
               [(SessionOk id) (kex.Rekey id)])
             (kex.Initial))]
         [limits : (& r tr.Limits) (tr.configured-limits t)]
         (match (x.ephemeral)
           [(KeyErr _)
             (kex.close-mode mode)
-            (refuse x.trust x.ephemeral (EphemeralFailed) x.trust-report)]
+            (refuse
+              x.identity
+              x.trust
+              x.ephemeral
+              (EphemeralFailed)
+              x.trust-report)]
           [(KeyOk key)
             (match (kex.start
+              (& x.identity)
               (tr.host-key t)
               (tr.transcript t)
               key
               mode
               (& limits.wire))
               [(StartErr e)
-                (refuse x.trust x.ephemeral (Exchange e) x.trust-report)]
+                (refuse
+                  x.identity
+                  x.trust
+                  x.ephemeral
+                  (Exchange e)
+                  x.trust-report)]
               [(Started payload pending)
                 (Answered
                   (Exchanger
                     (Waiting pending)
+                    x.identity
                     x.trust
                     x.ephemeral
                     (NotRefused)
@@ -168,14 +191,20 @@
 ;: it, ask trust, and derive the direction keys only for a trusted host.
 (define (reply [x : Exchanger] [t : (& r tr.Transport)]) : Answered
   (match x.slot
-    [(Idle) (refuse x.trust x.ephemeral (OutOfOrder) x.trust-report)]
+    [(Idle) (refuse x.identity x.trust x.ephemeral (OutOfOrder) x.trust-report)]
     [(Waiting p)
       (let
         [payload : (& r bytes) (tr.kex-reply t)]
         [limits : (& r tr.Limits) (tr.configured-limits t)]
         [lim (& limits.wire)]
         [idle
-          (Exchanger (Idle) x.trust x.ephemeral (NotRefused) x.trust-report)]
+          (Exchanger
+            (Idle)
+            x.identity
+            x.trust
+            x.ephemeral
+            (NotRefused)
+            x.trust-report)]
         (match (codec.decode
           payload
           (& (codec.Context false true false false false))

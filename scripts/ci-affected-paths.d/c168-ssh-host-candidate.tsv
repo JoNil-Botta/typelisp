@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/safety/manifest.d/c168-ssh-host-candidate.manifest	stage2-safety-corpus	@stdlib	Registers the opaque post-verification candidate constructor check.
+tests/safety/ssh_host_candidate_forge_reject.tl	stage2-safety-corpus	@stdlib	Rejects construction of a transport-verified host candidate by a caller.

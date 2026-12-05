@@ -16,6 +16,7 @@
 
 ;: Parsed sources and a complete hash batch, bound to one lookup identity.
 (defstruct Policy
+  (identity parse.KnownHostsIdentity (:opaque))
   (token String (:opaque))
   (sources (__tl_dyn-array parse.KnownHostsRecords) (:opaque))
   (count i64 (:opaque))
@@ -35,6 +36,7 @@
 
 ;: One decision after applying policy precedence.
 (defenum Decision
+  (EndpointMismatch)
   (MalformedPolicy)
   (UnsupportedPolicy UnsupportedReason)
   (Revoked)
@@ -159,7 +161,7 @@
           hash-limits)
           [(Limit) (PolicyLimit)]
           [(InvalidIdentity) (InvalidSnapshot)]
-          [(Complete batch) (Ready (Policy token sources count batch))])))))
+          [(Complete batch) (Ready (Policy identity token sources count batch))])))))
 
 ;: Largest admitted blob consists of the ssh-rsa name and two bounded mpints.
 (define (max-key-bytes) : i64
@@ -343,10 +345,15 @@
 (define (evaluate [policy : (& p Policy)] [candidate : (& c kex.HostCandidate)]) : Report
   (let
     [view : (& c bytes) (kex.candidate-blob candidate)]
-    [format
-      (match (kex.candidate-algorithm candidate)
-        [(Ed25519) "ssh-ed25519"]
-        [(RsaSha256) "ssh-rsa"])]
+    [format (kex.candidate-format candidate)]
+    [identity (kex.candidate-identity candidate)]
+    ;; Valid hostname and IPv6 spellings are disjoint, so host and port
+    ;; determine the full validated identity.
+    (unless
+      (and
+        (= policy.identity.port identity.port)
+        (string.eq (& policy.identity.host) (& identity.host)))
+      (return (Report (EndpointMismatch) "" 0 0 0 0 0 (make-array Evidence 8))))
     (unless
       (valid-blob? view (& format))
       (return

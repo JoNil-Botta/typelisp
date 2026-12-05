@@ -847,9 +847,14 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `text_buf.tl` / `text_buf_borrowed.tl` helpers | Owned `TextBuf` chunks and rendered strings allocate in the active arena. Append helpers avoid concatenating the accumulated prefix until `text_buf.render`; `text_buf.clear`/`text_buf.reset` return a fresh empty buffer value, and the `clear!`/`reset!` place macros clear a buffer in place. `TextBufBorrowed` carries one source lifetime, stores borrowed whole-text chunks, source slices, printable char chunks, and owned chunks without copying at append time. `text_buf_borrowed.append-copy` copies unrelated borrowed chunks into owned active-arena storage before appending, while `text_buf_borrowed.render` copies the ordered borrowed/owned chunks directly into one rendered string at the materialization boundary. |
 | `msvc.*` helpers | Non-owning target/tool/version/path inputs are borrowed `str` values. Discovery results store owned executable, PATH, LIB, and INCLUDE strings. PATH, Visual Studio toolset, and Windows SDK candidate scans use `StringVec` storage internally. Some internal path probes copy borrowed paths until the lower-level `io/fs` APIs are fully borrowed. |
 
-For SSH trust, build the lookup identity from the requested host and port
-before DNS or dialing, and supply policy snapshots in precedence order for
-evidence. Every source participates in the decision. Malformed relevant records
+For SSH trust, build one lookup identity from the requested host and port
+before DNS or dialing. Give that identity to `ssh_client_transport.exchanger`
+and `ssh_known_hosts.prepare`. The driver carries it through the initial
+exchange and rekeys. The post-signature-verification candidate exposes the
+requested identity, negotiated signature algorithm, canonical key format and
+exact public-key blob. A prepared policy refuses a candidate for another
+endpoint. Supply snapshots in source order for evidence selection. Every
+source participates in the decision. Malformed relevant records
 and indeterminate selectors fail closed, including alongside a valid pin.
 OpenSSH ordinarily skips malformed rows. An exact revocation overrides trust
 and change. A different revoked key leaves an otherwise unknown host unknown.

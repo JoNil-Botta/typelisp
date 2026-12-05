@@ -3141,7 +3141,6 @@
     [(or (Global _) (GlobalAddr _) (Function _) (RuntimeGlobal _)) -2]
     [_ -1]))
 
-
 (define (compiler-ir-value-push-var-id!
   [ids : (&mut ids CompilerIrIdList)]
   [value : (& value CompilerIrValue)]) : unit
@@ -3512,7 +3511,6 @@
             (compiler-ir-use-list-push-slow! out role (VarUse) id))))]
     [(I64 _) unit]
     [_ (compiler-ir-use-borrowed-push-non-var! out role value)]))
-
 
 ;; `value` as a use under `role`; a constant is a NoUse.
 (define (compiler-ir-value-use
@@ -4096,8 +4094,7 @@
   (match abi
     [(Ordinary) (Ordinary)]
     [(ReturnStorage storage)
-      (ReturnStorage
-        (box (compiler-ir-clone-return-storage-abi pools storage)))]
+      (ReturnStorage (box (compiler-ir-clone-return-storage-abi pools storage)))]
     [(SpmdPrivate private-box)
       (compiler-ir-function-abi-private
         (compiler-ir-clone-spmd-private-abi pools private-box))]))
@@ -4110,8 +4107,7 @@
       (compiler-ir-spmd-call-origin-private
         (compiler-ir-clone-spmd-private-abi pools private-box))]
     [(Imported selected-box)
-      (Imported
-        (box (clone-compiler-ir-imported-spmd-call selected-box)))]))
+      (Imported (box (clone-compiler-ir-imported-spmd-call selected-box)))]))
 
 ;; --- equality ---
 (define (compiler-ir-spmd-backend-eq?
@@ -6286,7 +6282,6 @@
   [mask : i64]) : unit
   (ir_i64_i64_map.insert-ref! (&mut index.stable-word-masks) key mask))
 
-
 (define (compiler-ir-representation-index-header-mask
   [index : (& index CompilerIrRepresentationIndex)]
   [key : i64]) : i64
@@ -6492,7 +6487,6 @@
   [cases : (& cases CompilerIrSwitchCaseSeq)]
   [index : i64]) : (& cases CompilerIrSwitchCase)
   (& (array-ref cases.slots index)))
-
 
 (compiler-ir-dense-builder
   CompilerIrSwitchCase
@@ -7169,7 +7163,6 @@
     (compiler-ir-value-builder-append-seq! (&mut builder) values)
     (compiler-ir-value-builder-to-seq builder)))
 
-
 (define (compiler-ir-value-seq-append
   [head : (& CompilerIrValueSeq)]
   [tail : (& CompilerIrValueSeq)]) : CompilerIrValueSeq
@@ -7548,7 +7541,8 @@
     [(Avx2) (Avx2)]
     [(Avx512) (Avx512)]))
 
-(define (compiler-ir-clone-spmd-value-class [class : (& CompilerIrSpmdValueClass)]) : CompilerIrSpmdValueClass
+(define (compiler-ir-clone-spmd-value-class
+  [class : (& CompilerIrSpmdValueClass)]) : CompilerIrSpmdValueClass
   (match class
     [(Uniform) (Uniform)]
     [(Varying) (Varying)]
@@ -11248,10 +11242,7 @@
   (if (< index 0)
     (No)
     (let
-      [span-entry : CompilerSourceSpansEntry
-        (array-ref
-          slots
-          index)]
+      [span-entry : CompilerSourceSpansEntry (array-ref slots index)]
       [entry-name : CompilerIrSymbolId span-entry.name]
       [span : ast.AstSourceSpan span-entry.span]
       (if (compiler-ir-symbol-id-eq? entry-name name)
@@ -11265,10 +11256,7 @@
   (if (< index 0)
     (No)
     (let
-      [span-entry : CompilerSourceSpansEntry
-        (array-ref
-          slots
-          index)]
+      [span-entry : CompilerSourceSpansEntry (array-ref slots index)]
       [entry-name : CompilerIrSymbolId span-entry.name]
       [path-id : i64 span-entry.path-id]
       [span : ast.AstSourceSpan span-entry.span]

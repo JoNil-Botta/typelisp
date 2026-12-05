@@ -1,0 +1,2 @@
+benchmark/typelisp/cfg_domloops	+101000	regalloc coalesces two-cycle phi moves first (#10752); net Ir win: btree_arena -2.74%, graph_dijkstra -1.19%, route_http -0.69%; this row's small increase is a register-choice side effect: +99060 Ir (+0.0181%) vs reference f0b1424ac
+benchmark/typelisp/search_bitboard_ab	+444500	regalloc coalesces two-cycle phi moves first (#10752); net Ir win: btree_arena -2.74%, graph_dijkstra -1.19%, route_http -0.69%; this row's small increase is a register-choice side effect: +435789 Ir (+0.1452%) vs reference f0b1424ac

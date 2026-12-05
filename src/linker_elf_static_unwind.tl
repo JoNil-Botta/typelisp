@@ -3,6 +3,7 @@
 ;; is known before packing the read-only segment. Final layout translates
 ;; both coordinate origins without changing CFA programs or CIE distances.
 (import linker_static_graph as graph)
+(import linker_gc_core as gc)
 (import linker_elf_static_input as input)
 (import linker_elf_static_layout as layout)
 (import compiler_eh_frame as eh)
@@ -17,23 +18,6 @@
   (Ok Prepared)
   (Err String))
 
-;; The decoder emits FDEs in physical record order. RELAs may be permuted.
-(define (find-location [image : (& eh.CompilerEhFrameImage)] [offset : i64]) : i64
-  (let
-    [lo : i64 0]
-    [hi : i64 (array-length image.fdes)]
-    (while (< lo hi)
-      (let
-        [mid : i64 (/ (+ lo hi) 2)]
-        (if (< (array-ref image.fdes mid).location-offset offset)
-          (set! lo (+ mid 1))
-          (set! hi mid))))
-    (if (and
-      (< lo (array-length image.fdes))
-      (= (array-ref image.fdes lo).location-offset offset))
-      lo
-      -1)))
-
 (defstruct Selections
   (rows (__tl_dyn-array eh.CompilerEhFrameSelection))
   (len i64))
@@ -43,6 +27,7 @@
   [image : (& eh.CompilerEhFrameImage)]
   [index : i64]
   [edge : i64]
+  [records : i64]
   [selected : (&mut Selections)]) : graph.Status
   (let
     [count : i64 (array-length image.fdes)]
@@ -52,7 +37,7 @@
       (let
         [r : (& g graph.LinkEdge) (& (array-ref g.edges.slots edge))]
         [sym : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots r.symbol))]
-        [id : i64 (find-location image r.offset)]
+        [id : i64 (input.find-location image r.offset)]
         (when
           (< id 0)
           (return (Err "eh_frame: relocation outside FDE location field")))
@@ -78,8 +63,9 @@
               (>= r.addend (- 0 sym.value))
               (<= r.addend (- (- owner.size sym.value) range)))
             (return (Err "eh_frame: FDE range outside code owner")))
+          ;; The GC core retained this FDE only through a live owner.
           (when
-            owner.live
+            (gc.live? (& g.gc) (+ records id))
             (set!
               (array-ref selected.rows selected.len)
               (eh.CompilerEhFrameSelection
@@ -105,7 +91,9 @@
           (let
             [s : (& g graph.LinkSection)
               (& (array-ref g.sections.slots fixups.section))]
-            (when s.live (return (Err "direct reference to input .eh_frame")))
+            (when
+              (graph.section-live? g s)
+              (return (Err "direct reference to input .eh_frame")))
             (+= total s.size)
             (when
               (> total limits.max-input-bytes)
@@ -118,9 +106,7 @@
               (let
                 [r : (& g graph.LinkEdge) (& (array-ref g.edges.slots edge))]
                 [owner : i64 (array-ref g.symbols.slots r.symbol).section]
-                (when
-                  (and (>= owner 0) (array-ref g.sections.slots owner).live)
-                  (+= live 1))
+                (when (and (>= owner 0) (graph.live? g owner)) (+= live 1))
                 (set! edge r.next)))))))
     (when
       (= count 0)
@@ -129,43 +115,43 @@
       (> live limits.max-records)
       (return (Err (graph.capacity! g "eh_frame: live FDE limit exceeded"))))
     (let
-      [images : (__tl_dyn-array eh.CompilerEhFrameImage)
-        (__tl_make-array eh.CompilerEhFrameImage count)]
       [selected : Selections
         (Selections (__tl_make-array eh.CompilerEhFrameSelection live) 0)]
-      [index : i64 0]
       [_ (try (layout.place-class! g input.code 0))]
+      ;; Input decoded every frame table once; a table it could not decode is
+      ;; decoded again here only to report why.
       (for [i (iterator.range 0 g.associated.len)]
         (let
           [fixups : graph.AssociatedFixups (array-ref g.associated.slots i)]
           (when
             (< fixups.owner 0)
-            (match (eh.compiler-eh-frame-decode
-              (& (array-ref g.sections.slots fixups.section).bytes)
-              fixups.section
-              (& limits))
-              [(Err error) (return (Err error.message))]
-              [(Ok image)
-                (try
-                  (select-image!
-                    g
-                    (& image)
-                    index
-                    fixups.first-edge
-                    (&mut selected)))
-                (set! (array-ref images index) image)])
-            (+= index 1))))
+            (when
+              (< fixups.image 0)
+              (match (eh.compiler-eh-frame-decode
+                (& (array-ref g.sections.slots fixups.section).bytes)
+                fixups.section
+                (& limits))
+                [(Err error) (return (Err error.message))]
+                [(Ok _) (return (Err "eh_frame: input image missing"))]))
+            (try
+              (select-image!
+                g
+                (& (array-ref g.unwind-images.slots fixups.image))
+                fixups.image
+                fixups.first-edge
+                fixups.records
+                (&mut selected))))))
       (when
         (= live 0)
         (return (Ok (Prepared -1 (__tl_make-array eh.CompilerEhFrameRow 0)))))
       (match (eh.compiler-eh-frame-encode
-        (& images)
+        (& g.unwind-images.slots)
         (& selected.rows)
         0
         (& limits))
         [(Err error) (Err error.message)]
         [(Ok output)
-          (graph.add-section!
+          (graph.add-synthetic-section!
             g
             (graph.LinkSection
               ".eh_frame"
@@ -175,10 +161,8 @@
               output.bytes
               -1
               -1
-              -1
-              -1
-              true
-              0))
+              0)
+            (gc.TargetRuntime))
           (Ok (Prepared (- g.sections.len 1) output.rows))]))))
 
 (define (relocate!

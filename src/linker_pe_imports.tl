@@ -6,6 +6,7 @@
 (import linker_coff_import_member_writer as imp)
 (import linker_pe_input as input)
 (import linker_static_graph as graph)
+(import linker_gc_core as gc)
 (import stdlib.vector)
 (import stdlib.hashmap)
 (import stdlib.byte_le as le)
@@ -113,8 +114,9 @@
   [name : String]
   [class : i64]
   [alignment : i64]
-  [size : i64]) : unit
-  (graph.add-section!
+  [size : i64]
+  [root : gc.Root]) : unit
+  (graph.add-synthetic-section!
     g
     (graph.LinkSection
       name
@@ -124,10 +126,8 @@
       (__tl_make-array u8 size)
       -1
       -1
-      -1
-      -1
-      true
-      0)))
+      0)
+    root))
 
 (define (edge!
   [g : (&mut graph.Graph)]
@@ -179,8 +179,8 @@
     (when
       (> total input.max-bytes)
       (return (Err "import directory exceeds image capacity")))
-    (section! g ".idata" input.idata 8 total)
-    (section! g ".text" input.code 2 (* codes 6))
+    (section! g ".idata" input.idata 8 total (gc.TargetRuntime))
+    (section! g ".text" input.code 2 (* codes 6) (gc.TargetRuntime))
     (try (symbol! g "" id 0 false))
     (let
       [next : i64 0]

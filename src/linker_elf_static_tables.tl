@@ -50,7 +50,7 @@
       [(>= section 0)
         (let
           [s : (& g graph.LinkSection) (& (array-ref g.sections.slots section))]
-          (unless s.live (return unit))
+          (unless (graph.section-live? g s) (return unit))
           (set! index s.class)
           (+=
             value

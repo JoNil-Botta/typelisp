@@ -334,17 +334,43 @@
       (ir.compiler-ir-block-list-empty))
     (ir.compiler-ir-block-builder-to-list cons-builder)))
 
+(define (opt-test-sret-abi [params : (& ir.CompilerIrParamSeq)] [slot : i64]) : ir.CompilerIrFunctionAbi
+  (let
+    [output (ast.ast-ty-array (& (U64)) 4)]
+    [physical (ast.ast-type-list-with-capacity params.len)]
+    [source (ast.ast-type-list-with-capacity params.len)]
+    (for [i (iterator.range 0 params.len)]
+      (match (ir.compiler-ir-param-seq-borrow params i)
+        [(Param _ ty _)
+          (let
+            [id (ast.ast-node-pool-reader-type-push (& ty))]
+            (ast.ast-type-list-push (&mut physical) id)
+            (unless (= i slot) (ast.ast-type-list-push (&mut source) id)))]))
+    (ir.CompilerIrFunctionAbi.ReturnStorage
+      (box
+        (ir.CompilerIrReturnStorageAbi
+          (ir.CompilerIrReturnStorageConvention.InternalLeading)
+          slot
+          32
+          8
+          (ast.clone-ast-type (& output))
+          (U64)
+          physical
+          (ast.ast-ty-func source (& output)))))))
+
 (define (opt-slot-fwd-test-function
   [params : ir.CompilerIrParamSeq]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
-  (ir.CompilerIrFunction.Function
-    (opt-test-symbol "slot_forwarding_fixture")
-    params
-    (ast.AstType.U64)
-    23
-    blocks
-    (ir.CompilerIrFunctionAbi.Ordinary)
-    false))
+  (let
+    [abi (opt-test-sret-abi (& params) 0)]
+    (ir.CompilerIrFunction.Function
+      (opt-test-symbol "slot_forwarding_fixture")
+      params
+      (ast.AstType.U64)
+      23
+      blocks
+      abi
+      false)))
 
 ;; Modes 0, 8, 9, 11 and 13 forward (a plain site, a call that cannot reach
 ;; the slot, a store that cannot reach it, a destination computed before the
@@ -370,21 +396,19 @@
               (ast.AstType.U64)
               1)
             (irt.params "x=%0:u64"))]
+        [input
+          (opt-slot-fwd-test-function
+            (ir.clone-compiler-ir-param-seq (& params))
+            (opt-slot-fwd-test-blocks mode false))]
         [out : ir.CompilerIrBlockList
           (opt.opt-slot-fwd-function-blocks
             23
-            (opt.compiler-opt-global-shared-view params)
+            (opt.opt-exclusive-sret-var (& input))
             (opt-slot-fwd-test-blocks mode false))]
         [expected : ir.CompilerIrBlockList
           (opt-slot-fwd-test-blocks mode forwards?)]
         (unless
-          (opt.opt-verify-ok?
-            (&
-              (opt.opt-verify-function
-                (&
-                  (opt-slot-fwd-test-function
-                    (opt.compiler-opt-global-shared-view params)
-                    (opt-slot-fwd-test-blocks mode false))))))
+          (opt.opt-verify-ok? (& (opt.opt-verify-function (& input))))
           (return (+ mode 201)))
         (unless
           (opt.opt-verify-ok?
@@ -1030,7 +1054,7 @@
       (& ret)
       (& sa)
       (& (ir.compiler-ir-param-seq-empty))
-      (& (opt.OptInlineArgStaging false false (__tl_make-array bool 0) 0))
+      (& (opt.OptInlineArgStaging false -1 (__tl_make-array bool 0) 0))
       np
       base
       label-prefix
@@ -16665,19 +16689,25 @@
     (ir.CompilerIrInstr.StorePtr (Var dst) (Var 0) (I64))))
 
 (define (opt-inline-sret-callee
+  [sret? : bool]
   [params : ir.CompilerIrParamSeq]
   [body : ir.CompilerIrInstrSeq]) : ir.CompilerIrFunction
-  (Function
-    (opt-test-symbol "sret_callee")
-    params
-    (Unit)
-    8
-    (ir.compiler-ir-blocks
-      (ir.CompilerIrBlock.Block
-        (ir.compiler-ir-label "entry")
-        (opt-test-instr-seq-append body (irt.instrs "return"))))
-    Ordinary
-    false))
+  (let
+    [abi
+      (if sret?
+        (opt-test-sret-abi (& params) 1)
+        (ir.CompilerIrFunctionAbi.Ordinary))]
+    (Function
+      (opt-test-symbol "sret_callee")
+      params
+      (Unit)
+      8
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (opt-test-instr-seq-append body (irt.instrs "return"))))
+      abi
+      false)))
 
 (define (compiler-optimize-inline-checked-sret-copy-ok?) : bool
   (and
@@ -16686,6 +16716,7 @@
       (let
         [callee
           (opt-inline-sret-callee
+            true
             (opt-inline-sret-params)
             (opt-test-instr-seq-append
               (opt-inline-sret-gep-store 2 0)
@@ -16700,6 +16731,7 @@
       (let
         [callee
           (opt-inline-sret-callee
+            true
             (opt-inline-sret-params)
             (opt-test-instr-seq-append
               (opt-inline-sret-gep-store 2 0)
@@ -16711,6 +16743,7 @@
       (let
         [callee
           (opt-inline-sret-callee
+            true
             (opt-inline-sret-params)
             (irt.instrs "copy_bytes %1, %0, 16"))]
         (opt.opt-inline-checked-sret-bytes callee))
@@ -16720,6 +16753,7 @@
       (let
         [callee
           (opt-inline-sret-callee
+            true
             (opt-inline-sret-params)
             (irt.instrs "store_ptr %1, %0 : i64"))]
         (opt.opt-inline-checked-sret-bytes callee))
@@ -16729,6 +16763,7 @@
       (let
         [callee
           (opt-inline-sret-callee
+            false
             (opt-inline-switch-params)
             (opt-inline-sret-gep-store 2 0))]
         (opt.opt-inline-checked-sret-bytes callee))
@@ -21816,21 +21851,25 @@
 ;; The same acyclic chain leaf with an `__sret` first parameter, which is what
 ;; makes the clone stage its arguments. Nothing else about the body changes.
 (define (opt-inline-sole-call-sret-leaf [callee-name : i64]) : ir.CompilerIrFunction
-  (Function
-    callee-name
-    (ir.compiler-ir-param-seq-prepend
-      (Param (ir.compiler-ir-hidden-sret-param-name) (I64) 0)
-      (opt-inline-wide-params-from 1 (opt-inline-sole-call-params)))
-    (I64)
-    (opt-inline-sole-call-params)
-    (opt.opt-blocks-collect
-      opt-inline-chain-blocks!
-      0
-      (- (opt-inline-sole-call-blocks) 1)
-      (opt-inline-chain-exit-label)
-      (opt-inline-chain-exit-block))
-    Ordinary
-    false))
+  (let
+    [params
+      (ir.compiler-ir-param-seq-prepend
+        (Param (ir.compiler-ir-hidden-sret-param-name) (U64) 0)
+        (opt-inline-wide-params-from 1 (opt-inline-sole-call-params)))]
+    [abi (opt-test-sret-abi (& params) 0)]
+    (Function
+      callee-name
+      params
+      (U64)
+      (opt-inline-sole-call-params)
+      (opt.opt-blocks-collect
+        opt-inline-chain-blocks!
+        0
+        (- (opt-inline-sole-call-blocks) 1)
+        (opt-inline-chain-exit-label)
+        (opt-inline-chain-exit-block))
+      abi
+      false)))
 
 (define (opt-inline-sole-call-caller [func-name : i64] [callee-name : i64]) : ir.CompilerIrFunction
   (opt-inline-wide-cold-caller
@@ -25303,7 +25342,6 @@
 
 (define (compiler-optimize-inline-multiblock-return-gate-ok?) : bool
   (let
-    [direct-params : ir.CompilerIrParamSeq (irt.params "value=%0:i64")]
     [enum-name : i64 (opt-test-symbol "InlineReturnEnum")]
     [enum-ty : ast.AstType (Enum enum-name)]
     ;; #8555: a two-word register group, which `group_split` takes apart, is
@@ -25323,21 +25361,11 @@
         0)]
     [unknown : ir.CompilerIrRepresentationIndex
       (ir.compiler-ir-representation-index-empty)]
-    [sret-params : ir.CompilerIrParamSeq
-      (ir.compiler-ir-param-seq-prepend
-        (Param
-          (ir.compiler-ir-hidden-sret-param-name)
-          (ast.ast-ty-mut-ptr (& enum-ty))
-          0)
-        (opt.compiler-opt-global-shared-view direct-params))]
     (and
-      (not
-        (opt.opt-inline-multiblock-return-type-ok?
-          (& direct-params)
-          (& enum-ty)))
-      (opt.opt-inline-multiblock-return-type-ok? (& direct-params) (& (I64)))
-      (opt.opt-inline-multiblock-return-type-ok? (& direct-params) (& (Unit)))
-      (opt.opt-inline-multiblock-return-type-ok? (& sret-params) (& enum-ty))
+      (not (opt.opt-inline-multiblock-return-type-ok? false (& enum-ty)))
+      (opt.opt-inline-multiblock-return-type-ok? false (& (I64)))
+      (opt.opt-inline-multiblock-return-type-ok? false (& (Unit)))
+      (opt.opt-inline-multiblock-return-type-ok? true (& enum-ty))
       (opt.opt-inline-return-representation-ok? (& two-word) (& enum-ty))
       (not (opt.opt-inline-return-representation-ok? (& wide) (& enum-ty)))
       (not (opt.opt-inline-return-representation-ok? (& unknown) (& enum-ty))))))
@@ -25591,6 +25619,7 @@
                         private-caller-name))
                     (not
                       (opt.opt-inline-multiblock-callee-body-ok?
+                        true
                         (& private-params)
                         (& (U64))
                         2
@@ -25716,10 +25745,12 @@
   (irt.params "cond=%0:bool, slot=%1:u64"))
 
 (define (opt-inline-alloc-sret-shape-reason
+  [sret? : bool]
   [params : ir.CompilerIrParamSeq]
   [ret : ast.AstType]
   [blocks : ir.CompilerIrBlockList]) : i64
   (opt.opt-inline-multiblock-callee-shape-reason
+    sret?
     (& params)
     (& ret)
     9
@@ -25747,6 +25778,7 @@
 
 (define (opt-inline-one-block-test-shape-reason [count : i64]) : i64
   (opt.opt-inline-multiblock-callee-shape-reason
+    false
     (& (irt.params "x=%0:i64"))
     (& (I64))
     (+ count 2)
@@ -25780,47 +25812,56 @@
     [agg-id : i64 (opt-test-symbol "alloc_sret_agg")]
     [admitted : i64
       (opt-inline-alloc-sret-shape-reason
+        true
         (opt-inline-alloc-sret-params)
         (U64)
         (opt-inline-alloc-sret-body 5 2))]
     [addr-param : i64
       (opt-inline-alloc-sret-shape-reason
+        true
         (opt-inline-alloc-sret-params)
         (U64)
         (opt-inline-alloc-sret-body 1 2))]
     [alloc-param : i64
       (opt-inline-alloc-sret-shape-reason
+        true
         (opt-inline-alloc-sret-params)
         (U64)
         (opt-inline-alloc-sret-body 5 0))]
     [private-memory : i64
       (opt-inline-alloc-sret-shape-reason
+        true
         private-params
         (U64)
         (opt-inline-alloc-sret-body 5 2))]
     [return-type : i64
       (opt-inline-alloc-sret-shape-reason
+        false
         (opt-inline-alloc-sret-value-params)
         (Struct agg-id)
         (opt-inline-alloc-sret-body 5 2))]
     [shifted : i64
       (opt-inline-alloc-sret-shape-reason
+        true
         (opt-inline-alloc-sret-shifted-params)
         (U64)
         (opt-inline-alloc-sret-body 5 2))]
     [single : i64
       (opt-inline-alloc-sret-shape-reason
+        true
         (opt-inline-alloc-sret-params)
         (U64)
         (opt-inline-alloc-sret-single-block-body))]
     [store : i64
       (opt-inline-alloc-sret-shape-reason
+        true
         (opt-inline-alloc-sret-params)
         (U64)
         (opt-inline-alloc-sret-store-body))]
     (and
       (= admitted (opt.opt-inline-shape-ok))
       (opt.opt-inline-multiblock-callee-body-ok?
+        true
         (& (opt-inline-alloc-sret-params))
         (& (U64))
         9
@@ -25834,6 +25875,7 @@
       ;; INL-6: admitted, and admitted as a BODY, not merely as a reason code.
       (= store (opt.opt-inline-shape-ok))
       (opt.opt-inline-multiblock-callee-body-ok?
+        true
         (& (opt-inline-alloc-sret-params))
         (& (U64))
         9
@@ -34055,55 +34097,72 @@
   compiler-hidden-sret-name-identity
   (let
     [hidden : String (ir.compiler-ir-hidden-sret-param-name)]
-    [names : (Array String 2) (array "__sret" "x01__sret")]
+    [names : (Array String 3) (array "__sret" "x01__sret" (string.copy hidden))]
     [types : (Array ast.AstType 3)
       (array (ast.ast-ty-ref 0 (& (I64))) (ast.ast-ty-mut-ptr (& (I64))) (U64))]
     (test.assert-true
       (not (lex.is-symbol-char (string.string-ref hidden 0)))
       "hidden name has a prefix the source lexer cannot produce as a symbol")
-    (for [n (iterator.range 0 2)]
+    (for [n (iterator.range 0 3)]
       (for [t (iterator.range 0 3)]
         (let
-          [params : ir.CompilerIrParamSeq
+          [func : ir.CompilerIrFunction
+            (Function
+              (opt-test-symbol "ordinary")
+              (ir.compiler-ir-param-seq-prepend
+                (Param
+                  (string.copy (array-ref names n))
+                  (ast.clone-ast-type (& (array-ref types t)))
+                  0)
+                (ir.compiler-ir-param-seq-empty))
+              (Unit)
+              1
+              (ir.compiler-ir-block-list-empty)
+              Ordinary
+              false)]
+          (test.assert-i64-eq
+            (opt.opt-exclusive-sret-index (& func))
+            -1
+            "ordinary ABI has no result slot for staging or return admission")
+          (test.assert-i64-eq
+            (opt.opt-exclusive-sret-var (& func))
+            -1
+            "ordinary parameter has no result variable for forwarding or copy costing"))))
+    (for [cell (iterator.range 0 2)]
+      (let
+        [params
+          (ir.compiler-ir-param-seq-prepend
+            (Param (string.copy hidden) (U64) 0)
             (ir.compiler-ir-param-seq-prepend
               (Param
-                (string.copy (array-ref names n))
-                (ast.clone-ast-type (& (array-ref types t)))
-                0)
-              (ir.compiler-ir-param-seq-empty))]
-          (test.assert-true
-            (not (opt.opt-inline-param-is-sret? (& params) 0))
-            "ordinary parameter must be staged")
-          (test.assert-true
-            (not (opt.opt-inline-params-have-sret? (& params)))
-            "ordinary parameter cannot admit an aggregate return")
-          (test.assert-i64-eq
-            (opt.opt-inline-checked-sret-var (& params))
+                (if (= cell 1)
+                  (ir.compiler-ir-global-init-sret-param-name)
+                  (string.copy hidden))
+                (U64)
+                7)
+              (ir.compiler-ir-param-seq-empty)))]
+        [abi (opt-test-sret-abi (& params) 1)]
+        [func : ir.CompilerIrFunction
+          (Function
+            (opt-test-symbol "result")
+            params
+            (U64)
+            8
+            (ir.compiler-ir-block-list-empty)
+            abi
+            false)]
+        (test.assert-i64-eq
+          (opt.opt-exclusive-sret-index (& func))
+          (if (= cell 1)
             -1
-            "ordinary parameter is not checked-inline result storage")
-          (test.assert-i64-eq
-            (opt.opt-slot-fwd-sret-param params)
+            1)
+          "only the declared caller-owned slot is exclusive")
+        (test.assert-i64-eq
+          (opt.opt-exclusive-sret-var (& func))
+          (if (= cell 1)
             -1
-            "ordinary parameter is not slot-forwarding result storage"))))
-    (let
-      [params : ir.CompilerIrParamSeq
-        (ir.compiler-ir-param-seq-prepend
-          (Param hidden (U64) 7)
-          (ir.compiler-ir-param-seq-empty))]
-      (test.assert-true
-        (opt.opt-inline-param-is-sret? (& params) 0)
-        "hidden stage control")
-      (test.assert-true
-        (opt.opt-inline-params-have-sret? (& params))
-        "hidden return control")
-      (test.assert-i64-eq
-        (opt.opt-inline-checked-sret-var (& params))
-        7
-        "hidden checked-inline control")
-      (test.assert-i64-eq
-        (opt.opt-slot-fwd-sret-param params)
-        7
-        "hidden slot-forwarding control"))))
+            7)
+          "classification resolves the slot to its physical variable")))))
 
 ;;
 ;; `sret_callee` stores its result through the hidden `__sret` parameter and
@@ -34137,7 +34196,7 @@
          store_ptr %4, 5 : i64")]))
 
 ;; The callee's call-memory row, or -1 when the builder left it unresolved.
-(define (opt-callmem-roots-row [sret-name : String] [mode : i64]) : i64
+(define (opt-callmem-roots-row [sret? : bool] [sret-name : String] [mode : i64]) : i64
   (let
     [rows : opt_i64_i64_map.Map
       (opt.opt-call-memory-build
@@ -34146,6 +34205,7 @@
           (ir.compiler-ir-function-seq1
             (&
               (opt-inline-sret-callee
+                sret?
                 (opt-callmem-roots-params sret-name)
                 (opt-callmem-roots-body mode)))))
         8)]
@@ -34158,14 +34218,14 @@
 (define (compiler-optimize-call-memory-frame-roots-self-test) : i64
   (let
     [sret : i64
-      (opt-callmem-roots-row (ir.compiler-ir-hidden-sret-param-name) 0)]
+      (opt-callmem-roots-row true (ir.compiler-ir-hidden-sret-param-name) 0)]
     [sret-only : i64
-      (opt-callmem-roots-row (ir.compiler-ir-hidden-sret-param-name) 1)]
-    [raw : i64 (opt-callmem-roots-row "raw" 1)]
-    [source-name : i64 (opt-callmem-roots-row "__sret" 1)]
-    [escaped-source-name : i64 (opt-callmem-roots-row "x01__sret" 1)]
+      (opt-callmem-roots-row true (ir.compiler-ir-hidden-sret-param-name) 1)]
+    [raw : i64 (opt-callmem-roots-row false "raw" 1)]
+    [source-name : i64 (opt-callmem-roots-row false "__sret" 1)]
+    [escaped-source-name : i64 (opt-callmem-roots-row false "x01__sret" 1)]
     [scalar : i64
-      (opt-callmem-roots-row (ir.compiler-ir-hidden-sret-param-name) 2)]
+      (opt-callmem-roots-row true (ir.compiler-ir-hidden-sret-param-name) 2)]
     (cond
       [(< sret 0) 1]
       ;; the sret store is a write through parameter 1...
@@ -58287,6 +58347,7 @@ done:
     (opt.opt-licm-root-env-seed-params!
       type-segment-bases
       (&mut roots)
+      -1
       (& params))
     (opt.opt-call-memory-root-scan-blocks! sources (&mut roots) blocks)
     (let
@@ -85524,6 +85585,7 @@ exit:
     [state
       (opt.opt-licm-provenance-state-from-function
         (ast.ast-node-pool-reader-type-segment-bases)
+        (opt.opt-exclusive-sret-index (& func))
         (& params)
         (& types)
         (& (opt_i64_i64_map.with-capacity 1))
@@ -85549,6 +85611,7 @@ exit:
     [state
       (opt.opt-licm-provenance-state-from-function
         (ast.ast-node-pool-reader-type-segment-bases)
+        (opt.opt-exclusive-sret-index (& func))
         (& params)
         (& types)
         (& (opt_i64_i64_map.with-capacity 1))
@@ -88403,7 +88466,7 @@ inl.entry.0.cont:
             (& (array-ref args index))
             (& blocks)
             false
-            false)]
+            -1)]
         (test.assert-i64-eq
           plan.count
           0
@@ -88484,7 +88547,7 @@ inl.entry.0.cont:
                       (& args)
                       (& blocks)
                       false
-                      false)]
+                      -1)]
                   (test.assert-i64-eq
                     plan.count
                     (if (= escaped 1)

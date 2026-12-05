@@ -18,6 +18,9 @@
 (import stdlib.tests.ssh_exec_api as exa)
 (import stdlib.tests.ssh_kex_exchange_api as kx)
 (import stdlib.tests.ssh_client_transport_api as cx)
+(import stdlib.tests.ssh_known_hosts_api as host-fixtures)
+(import stdlib.ssh_known_hosts as hosts)
+(import stdlib.str_cat)
 
 (define draws : i64
   0)
@@ -105,7 +108,7 @@
       [s
         (cx.drive
           (cx.open-transport)
-          (client.exchanger (cx.trust-of) fixed-ephemeral))]
+          (client.exchanger (kx.identity) (cx.trust-of) fixed-ephemeral))]
       [t s.transport]
       [k s.exchanger]
       (test.assert-i64-eq (tx.event-code (& s.event)) 4 "established")
@@ -217,7 +220,7 @@
     [s
       (cx.drive
         (cx.open-transport)
-        (client.exchanger (cx.trust-of) fixed-ephemeral))]
+        (client.exchanger (kx.identity) (cx.trust-of) fixed-ephemeral))]
     [t s.transport]
     [k s.exchanger]
     (test.assert-i64-eq (tx.failure-code (& s.event)) 6 "keys rejected")
@@ -235,3 +238,99 @@
         (test.assert-true false "no userauth after rejection")]
       [(UserauthFailed _) (test.assert-true false "not handed off")])
     (test.assert-i64-eq tx.closes 1 "still closed once")))
+
+;: Drive the preverified transport trust path using the strict policy callback.
+(cfg
+  test
+  (define (check-known-hosts-transport
+    [text : String]
+    [port : i64]
+    [decision : i64]) : unit
+    (let
+      [accepted (= decision 3)]
+      (tx.reset! 4096 4096)
+      (set! draws 0)
+      (cx.script-exchange! (cx.reply 0))
+      (if accepted
+        (let
+          [peer (cx.vector-peer)]
+          (ux.script-service! (&mut peer) "ssh-ed25519")
+          (tx.close-peer peer))
+        (tx.release!))
+      (let
+        [policy (host-fixtures.prepare text "" (host-fixtures.identity port))]
+        [s
+          (cx.drive
+            (cx.open-transport)
+            (client.exchanger
+              (host-fixtures.identity 22)
+              (client.known-hosts-trust policy)
+              fixed-ephemeral))]
+        [transport s.transport]
+        [exchanger s.exchanger]
+        (if accepted
+          (test.assert-i64-eq
+            (tx.event-code (& s.event))
+            4
+            "known host established")
+          (begin
+            (test.assert-i64-eq
+              (tx.failure-code (& s.event))
+              6
+              "known_hosts rejection")
+            (test.assert-i64-eq
+              (cx.refusal-code (client.refusal (& exchanger)))
+              1
+              "untrusted")))
+        (match (client.trust-report (& exchanger))
+          [(KnownHostsReport report)
+            (test.assert-i64-eq
+              (host-fixtures.decision-code (& report.decision))
+              decision
+              "transport decision report")]
+          [_ (test.assert-true false "transport retained policy report")])
+        (cx.check-client-exchange! true accepted)
+        (unless
+          accepted
+          (test.assert-i64-eq
+            tx.sink-pos
+            tx.sink-len
+            "no NEWKEYS after refusal"))
+        (client.close-exchanger exchanger)
+        (tr.close transport)))))
+
+;: Policy rows for the transport fixture's exact host key.
+(define (transport-host-row [marker : String] [selector : String]) : String
+  (let
+    [blob (kx.hex-bytes (cx.host-blob))]
+    (str_cat.str-cat
+      marker
+      selector
+      " ssh-ed25519 "
+      (hosts.key-base64 (buf.as-bytes (& blob)))
+      "\n")))
+
+(test
+  ssh-client-transport-known-hosts
+  (check-known-hosts-transport
+    (transport-host-row "" (host-fixtures.matching-hash))
+    22
+    3)
+  (check-known-hosts-transport "" 22 7)
+  (check-known-hosts-transport (host-fixtures.policy-row 4) 22 4)
+  (check-known-hosts-transport
+    (str_cat.str-cat
+      (transport-host-row "" (host-fixtures.matching-hash))
+      (host-fixtures.policy-row 0))
+    22
+    0)
+  (check-known-hosts-transport
+    (str_cat.str-cat
+      (transport-host-row "" (host-fixtures.matching-hash))
+      (transport-host-row "@revoked " (host-fixtures.matching-hash)))
+    22
+    2)
+  (check-known-hosts-transport
+    (transport-host-row "" "[example.com]:2222")
+    2222
+    8))

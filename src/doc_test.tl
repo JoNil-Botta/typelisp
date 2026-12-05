@@ -997,15 +997,6 @@
     [(Report count failures advisories)
       (Report (+ prefix-count count) failures advisories)]))
 
-(define (doc-test-run-failure-list-append
-  [failures : doc_run_failure_vec.Vec]
-  [failure : DocTestRunFailure])
-  (:cold) : doc_run_failure_vec.Vec
-  (let
-    [out : doc_run_failure_vec.Vec failures]
-    (doc_run_failure_vec.push-ref! (&mut out) failure)
-    out))
-
 ;; Render a failure as `path:line: message`. Fence-level extraction
 ;; errors use index `-1`; example failures include the example number in their
 ;; message.

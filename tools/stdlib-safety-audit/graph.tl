@@ -1,4 +1,5 @@
 ;; Canonically sorted compiler events enter here. Keep direct adjacency only.
+(import cost)
 (import table)
 (import stdlib.hashmap)
 (import stdlib.io)
@@ -13,14 +14,6 @@
   4096)
 (define max-events : i64
   65536)
-(define max-work : i64
-  16000000)
-(define work : i64
-  0)
-
-(define (charge!) : unit
-  (+= work 1)
-  (when (> work max-work) (io.panic "proof-ledger: graph work cap exceeded")))
 
 (defstruct Graph
   (ids index.Map)
@@ -66,6 +59,8 @@
             (strings.push-ref! (&mut names) name)))))
     (let
       [count (strings.len (& names))]
+      [calls : i64 0]
+      [operations : i64 0]
       (when (= count 0) (io.panic "proof-ledger: missing declarations"))
       (let
         [g
@@ -96,9 +91,17 @@
               [(string.eq (& kind) "call")
                 (let
                   [dest (node (& g) (& value))]
+                  (+= calls 1)
+                  (when
+                    (> calls 5120)
+                    (io.panic "proof-ledger: resolved edge cap exceeded"))
                   (ints.push-ref! (&mut (array-ref g.out id)) dest)
                   (ints.push-ref! (&mut (array-ref g.incoming dest)) id))]
               [(string.eq (& kind) "operation")
+                (+= operations 1)
+                (when
+                  (> operations 10240)
+                  (io.panic "proof-ledger: operation edge cap exceeded"))
                 (strings.push-ref! (&mut (array-ref g.observations id)) value)]
               [(string.eq (& kind) "unresolved-call")
                 (set! (array-ref g.gap id) true)]
@@ -130,7 +133,7 @@
         (for [j (iterator.range 0 (ints.len (& (array-ref edges v))))]
           (let
             [w (ints.get (& (array-ref edges v)) j -1)]
-            (charge!)
+            (cost.charge!)
             (when
               (!= (array-ref seen w) mark)
               (set! (array-ref seen w) mark)
@@ -153,7 +156,7 @@
         (visit! (& g.out) root (&mut forward) (&mut stack))
         (visit! (& g.incoming) root (&mut backward) (&mut stack))
         (for [v (iterator.range 0 n)]
-          (charge!)
+          (cost.charge!)
           (when
             (= (array-ref forward v) mark)
             (when
@@ -163,7 +166,7 @@
             (when (array-ref g.gap v) (set! gap true))
             (for [j
               (iterator.range 0 (strings.len (& (array-ref g.observations v))))]
-              (charge!)
+              (cost.charge!)
               (io.print
                 "reaches-operation\t{}\t{}\n"
                 owner
@@ -175,9 +178,11 @@
         (when gap (io.print "blocked-call-closure\t{}\tunknown\n" owner))))))
 
 (define (main) : i64
+  (cost.start! 16000000)
   (unless (= (io.arg-count) 2) (io.panic "usage: graph SORTED-EVENTS"))
   (let
     [lines (table.lines (io.arg 1))]
     [graph (load-events (& lines))]
     (publish (& graph))
+    (cost.report "graph" (* 32 1048576))
     0))

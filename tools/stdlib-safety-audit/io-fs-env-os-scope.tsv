@@ -1,0 +1,629 @@
+owner	effect	row	linux	windows	contract_support	blocked_closure_targets
+extern:stdlib.crypto_random/windows-free-library	unsafe	original	-	windows-0 ABI FreeLibrary	-	-
+extern:stdlib.crypto_random/windows-get-last-error	ordinary	addendum	-	windows-0 ABI GetLastError	-	-
+extern:stdlib.crypto_random/windows-get-proc-address-function	unsafe	addendum	-	windows-0 ABI GetProcAddress	-	-
+extern:stdlib.crypto_random/windows-load-library	unsafe	addendum	-	windows-0 ABI LoadLibraryA	-	-
+extern:stdlib.env/env-arena-current	ordinary	unreviewed	linux-0 ABI tl_arena_current	windows-0 ABI tl_arena_current	-	-
+extern:stdlib.env/env-arena-make	ordinary	unreviewed	linux-0 ABI tl_arena_make	windows-0 ABI tl_arena_make	-	-
+extern:stdlib.env/env-arena-set	unsafe	unreviewed	linux-0 ABI tl_arena_set	windows-0 ABI tl_arena_set	-	-
+extern:stdlib.env/env-win-get-environment-strings	ordinary	original	-	windows-0 ABI GetEnvironmentStringsA	-	-
+extern:stdlib.env/env-win-set-environment-variable	ordinary	original	-	windows-0 ABI SetEnvironmentVariableA	-	-
+extern:stdlib.fs/fs-win-are-file-apis-ansi	ordinary	unreviewed	-	windows-0 ABI AreFileApisANSI	-	-
+extern:stdlib.fs/fs-win-close-handle	unsafe	unreviewed	-	windows-0 ABI CloseHandle	-	-
+extern:stdlib.fs/fs-win-create-directory	unsafe	unreviewed	-	windows-0 ABI CreateDirectoryA	-	-
+extern:stdlib.fs/fs-win-create-file	unsafe	unreviewed	-	windows-0 ABI CreateFileA	-	-
+extern:stdlib.fs/fs-win-delete-file	unsafe	unreviewed	-	windows-0 ABI DeleteFileA	-	-
+extern:stdlib.fs/fs-win-find-close	unsafe	addendum	-	windows-0 ABI FindClose	-	-
+extern:stdlib.fs/fs-win-find-first-file	unsafe	addendum	-	windows-0 ABI FindFirstFileA	-	-
+extern:stdlib.fs/fs-win-find-next-file	unsafe	addendum	-	windows-0 ABI FindNextFileA	-	-
+extern:stdlib.fs/fs-win-get-file-attributes-ex	unsafe	unreviewed	-	windows-0 ABI GetFileAttributesExA	-	-
+extern:stdlib.fs/fs-win-get-file-information	unsafe	unreviewed	-	windows-0 ABI GetFileInformationByHandle	-	-
+extern:stdlib.fs/fs-win-get-full-path-name	unsafe	unreviewed	-	windows-0 ABI GetFullPathNameW	-	-
+extern:stdlib.fs/fs-win-get-last-error	ordinary	unreviewed	-	windows-0 ABI GetLastError	-	-
+extern:stdlib.fs/fs-win-lock-file-ex	unsafe	unreviewed	-	windows-0 ABI LockFileEx	-	-
+extern:stdlib.fs/fs-win-move-file-ex	unsafe	unreviewed	-	windows-0 ABI MoveFileExA	-	-
+extern:stdlib.fs/fs-win-multi-byte-to-wide-char	unsafe	unreviewed	-	windows-0 ABI MultiByteToWideChar	-	-
+extern:stdlib.fs/fs-win-nt-create-file	unsafe	unreviewed	-	windows-0 ABI NtCreateFile	-	-
+extern:stdlib.fs/fs-win-remove-directory	unsafe	unreviewed	-	windows-0 ABI RemoveDirectoryA	-	-
+extern:stdlib.fs/fs-win-set-file-information	unsafe	unreviewed	-	windows-0 ABI SetFileInformationByHandle	-	-
+extern:stdlib.fs/fs-win-sleep	ordinary	unreviewed	-	windows-0 ABI Sleep	-	-
+extern:stdlib.fs/fs-win-unlock-file-ex	unsafe	unreviewed	-	windows-0 ABI UnlockFileEx	-	-
+extern:stdlib.fs/fs-windows-get-current-directory	unsafe	unreviewed	linux-0 ABI GetCurrentDirectoryA	windows-0 ABI GetCurrentDirectoryA	-	-
+extern:stdlib.fs/fs-windows-get-current-process-id	ordinary	unreviewed	linux-0 ABI GetCurrentProcessId	windows-0 ABI GetCurrentProcessId	-	-
+extern:stdlib.fs_rooted_windows/file-type	unsafe	unreviewed	-	windows-0 ABI GetFileType	-	-
+extern:stdlib.fs_rooted_windows/guid-path-length	unsafe	unreviewed	-	windows-0 ABI GetFinalPathNameByHandleW	-	-
+extern:stdlib.fs_rooted_windows/nt-rename-information	unsafe	unreviewed	-	windows-0 ABI NtSetInformationFile	-	-
+extern:stdlib.fs_rooted_windows/open-wide	unsafe	unreviewed	-	windows-0 ABI CreateFileW	-	-
+extern:stdlib.fs_rooted_windows/query-tag	unsafe	unreviewed	-	windows-0 ABI GetFileInformationByHandleEx	-	-
+extern:stdlib.fs_rooted_windows/volume-info	unsafe	unreviewed	-	windows-0 ABI GetVolumeInformationByHandleW	-	-
+extern:stdlib.io/io-linux-error-word	unsafe	original	linux-0 ABI tl_thread_local_word_addr	-	-	-
+extern:stdlib.io/io-win-close-handle	unsafe	addendum	-	windows-0 ABI CloseHandle	-	-
+extern:stdlib.io/io-win-create-file	unsafe	addendum	-	windows-0 ABI CreateFileA	-	-
+extern:stdlib.io/io-win-flush-file-buffers	unsafe	unreviewed	-	windows-0 ABI FlushFileBuffers	-	-
+extern:stdlib.io/io-win-get-file-attributes	unsafe	unreviewed	-	windows-0 ABI GetFileAttributesA	-	-
+extern:stdlib.io/io-win-get-last-error	ordinary	unreviewed	-	windows-0 ABI GetLastError	-	-
+extern:stdlib.io/io-win-get-std-handle	ordinary	unreviewed	-	windows-0 ABI GetStdHandle	-	-
+extern:stdlib.io/io-win-read-file	unsafe	addendum	-	windows-0 ABI ReadFile	-	-
+extern:stdlib.io/io-win-set-file-pointer-ex	unsafe	addendum	-	windows-0 ABI SetFilePointerEx	-	-
+extern:stdlib.io/io-win-set-last-error	ordinary	unreviewed	-	windows-0 ABI SetLastError	-	-
+extern:stdlib.io/io-win-tls-alloc	ordinary	unreviewed	-	windows-0 ABI TlsAlloc	-	-
+extern:stdlib.io/io-win-tls-get	unsafe	unreviewed	-	windows-0 ABI TlsGetValue	-	-
+extern:stdlib.io/io-win-tls-set	unsafe	unreviewed	-	windows-0 ABI TlsSetValue	-	-
+extern:stdlib.io/io-win-write-file	unsafe	addendum	-	windows-0 ABI WriteFile	-	-
+extern:stdlib.io_core/io-arena-current	ordinary	unreviewed	linux-0 ABI tl_arena_current	windows-0 ABI tl_arena_current	-	-
+extern:stdlib.io_core/io-arena-make	ordinary	unreviewed	linux-0 ABI tl_arena_make	windows-0 ABI tl_arena_make	-	-
+extern:stdlib.io_core/io-arena-set	ordinary	unreviewed	linux-0 ABI tl_arena_set	windows-0 ABI tl_arena_set	-	-
+extern:stdlib.io_core/io-runtime-alloc	ordinary	unreviewed	linux-0 ABI tl_alloc	windows-0 ABI tl_alloc	-	-
+extern:stdlib.random/windows-get-current-process-id	ordinary	unreviewed	-	windows-0 ABI GetCurrentProcessId	-	-
+extern:stdlib.random/windows-get-current-thread-id	ordinary	unreviewed	-	windows-0 ABI GetCurrentThreadId	-	-
+extern:stdlib.random/windows-get-system-time-as-file-time	ordinary	addendum	-	windows-0 ABI GetSystemTimeAsFileTime	-	-
+extern:stdlib.random/windows-query-performance-counter	ordinary	addendum	-	windows-0 ABI QueryPerformanceCounter	-	-
+extern:stdlib.time/windows-get-system-time-as-file-time	ordinary	addendum	-	windows-0 ABI GetSystemTimeAsFileTime	-	-
+extern:stdlib.time/windows-query-performance-counter	ordinary	addendum	-	windows-0 ABI QueryPerformanceCounter	-	-
+extern:stdlib.time/windows-query-performance-frequency	ordinary	unreviewed	-	windows-0 ABI QueryPerformanceFrequency	-	-
+extern:stdlib.time/windows-sleep	ordinary	unreviewed	-	windows-0 ABI Sleep	-	-
+function:stdlib.crypto_random/fill-failure!	ordinary	addendum	linux-0 via function:stdlib.crypto_random/wipe! => function:stdlib.byte_buf/bytes-set! surface:ptr-offset	windows-0 via function:stdlib.crypto_random/wipe! => function:stdlib.byte_buf/bytes-set! surface:ptr-offset	-	linux,windows
+function:stdlib.crypto_random/fill-random!	ordinary	original	linux-0 via function:stdlib.crypto_random/fill-random-with! => function:stdlib.byte_buf/bytes-mut-slice-view surface:ptr-offset	windows-0 via function:stdlib.crypto_random/fill-random-with! => function:stdlib.byte_buf/bytes-mut-slice-view surface:ptr-offset	-	linux,windows
+function:stdlib.crypto_random/fill-random-with!	ordinary	original	linux-0 via function:stdlib.byte_buf/bytes-mut-slice-view => function:stdlib.byte_buf/bytes-mut-slice-view surface:ptr-offset	windows-0 via function:stdlib.byte_buf/bytes-mut-slice-view => function:stdlib.byte_buf/bytes-mut-slice-view surface:ptr-offset	-	linux,windows
+function:stdlib.crypto_random/interruption-limit	ordinary	unreviewed	present	present	provider contract	-
+function:stdlib.crypto_random/linux-random-step	ordinary	original	linux-0 surface:ptr->int	-	-	linux
+function:stdlib.crypto_random/pointer-range-valid?	ordinary	addendum	linux-0 surface:ptr->int	windows-0 surface:ptr->int	-	linux,windows
+function:stdlib.crypto_random/windows-bcrypt-library-name	ordinary	unreviewed	-	present	provider contract	-
+function:stdlib.crypto_random/windows-bcrypt-symbol-name	ordinary	unreviewed	-	present	provider contract	-
+function:stdlib.crypto_random/windows-random-step	ordinary	original	-	windows-0 surface:__tl_array-data	-	windows
+function:stdlib.crypto_random/windows-request-limit	ordinary	unreviewed	-	present	provider contract	-
+function:stdlib.crypto_random/wipe!	ordinary	addendum	linux-0 via function:stdlib.byte_buf/bytes-set! => function:stdlib.byte_buf/bytes-set! surface:ptr-offset	windows-0 via function:stdlib.byte_buf/bytes-set! => function:stdlib.byte_buf/bytes-set! surface:ptr-offset	-	linux,windows
+function:stdlib.env/array-u64-addr	unsafe	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.env/array-u8-ptr	unsafe	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.env/ascii-fold	ordinary	unreviewed	present	present	host spelling/validation	-
+function:stdlib.env/c-string-bytes	ordinary	unreviewed	present	present	host spelling/validation	linux,windows
+function:stdlib.env/c-string-length	unsafe	addendum	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
+function:stdlib.env/contains-char?	ordinary	unreviewed	present	present	host spelling/validation	linux,windows
+function:stdlib.env/copy-c-string	unsafe	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.env/env-getenv-ptr-windows	unsafe	original	-	windows-0 surface:ptr-offset	-	windows
+function:stdlib.env/get	ordinary	original	linux-0 via function:stdlib.env/var-exists? => function:stdlib.env/getenv-ptr unsafe declaration	windows-0 via function:stdlib.env/var-exists? => function:stdlib.env/getenv-ptr unsafe declaration	-	linux,windows
+function:stdlib.env/getenv-ptr	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	linux,windows
+function:stdlib.env/getenv-ptr-linux	unsafe	addendum	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	linux,windows
+function:stdlib.env/linux-control-create	unsafe	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.env/linux-control-slot	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
+function:stdlib.env/linux-entry-addr	unsafe	addendum	linux-0 surface:ptr->int	windows-0 surface:ptr->int	-	linux,windows
+function:stdlib.env/linux-environ	unsafe	original	linux-0 surface:atomic-load	windows-0 surface:atomic-load	-	-
+function:stdlib.env/linux-futex-wait	unsafe	unreviewed	linux-0 surface:syscall	windows-0 surface:syscall	-	-
+function:stdlib.env/linux-futex-wake-all	unsafe	unreviewed	linux-0 surface:syscall	windows-0 surface:syscall	-	-
+function:stdlib.env/linux-lock!	unsafe	original	linux-0 surface:atomic-cas!	windows-0 surface:atomic-cas!	-	-
+function:stdlib.env/linux-mutate!	ordinary	original	linux-0 via extern:stdlib.env/env-arena-current => extern:stdlib.env/env-arena-current ABI tl_arena_current	windows-0 via extern:stdlib.env/env-arena-current => extern:stdlib.env/env-arena-current ABI tl_arena_current	-	linux,windows
+function:stdlib.env/linux-nonmatching-count	unsafe	original	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	linux,windows
+function:stdlib.env/linux-publication-gate-pass!	ordinary	unreviewed	linux-0 surface:atomic-load	windows-0 surface:atomic-load	-	-
+function:stdlib.env/linux-publication-gate-set!	unsafe	unreviewed	linux-0 surface:atomic-store!	windows-0 surface:atomic-store!	-	-
+function:stdlib.env/linux-rebuild!	unsafe	original	linux-0 surface:atomic-store!	windows-0 surface:atomic-store!	-	linux,windows
+function:stdlib.env/linux-unlock!	unsafe	original	linux-0 surface:atomic-fetch-add!	windows-0 surface:atomic-fetch-add!	-	-
+function:stdlib.env/match-entry	unsafe	addendum	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	linux,windows
+function:stdlib.env/path-join	ordinary	unreviewed	linux-0 via function:stdlib.env/string-list-to-vec => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	windows-0 via function:stdlib.env/string-list-to-vec => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	-	-
+function:stdlib.env/path-join-vec	ordinary	unreviewed	linux-0 via function:stdlib.env/path-join-vec-with-separator => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.env/path-join-vec-with-separator => function:stdlib.string/concat3 surface:ptr-cast	-	-
+function:stdlib.env/path-join-vec-tail	ordinary	unreviewed	linux-0 via function:stdlib.string/concat3 => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.string/concat3 => function:stdlib.string/concat3 surface:ptr-cast	-	-
+function:stdlib.env/path-join-vec-with-separator	ordinary	unreviewed	linux-0 via function:stdlib.env/path-join-vec-tail => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.env/path-join-vec-tail => function:stdlib.string/concat3 surface:ptr-cast	-	-
+function:stdlib.env/path-join-with-separator	ordinary	unreviewed	linux-0 via function:stdlib.env/path-join-vec-with-separator => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.env/path-join-vec-with-separator => function:stdlib.string/concat3 surface:ptr-cast	-	-
+function:stdlib.env/path-list	ordinary	unreviewed	linux-0 via function:stdlib.env/path-list-vec => function:stdlib.env/getenv-ptr unsafe declaration	windows-0 via function:stdlib.env/path-list-vec => function:stdlib.env/getenv-ptr unsafe declaration	-	linux,windows
+function:stdlib.env/path-list-vec	ordinary	unreviewed	linux-0 via function:stdlib.env/get => function:stdlib.env/getenv-ptr unsafe declaration	windows-0 via function:stdlib.env/get => function:stdlib.env/getenv-ptr unsafe declaration	-	linux,windows
+function:stdlib.env/path-split	ordinary	unreviewed	linux-0 via function:stdlib.env/path-split-vec => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	windows-0 via function:stdlib.env/path-split-vec => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	-	linux,windows
+function:stdlib.env/path-split-vec	ordinary	unreviewed	linux-0 via function:stdlib.env/path-split-with-separator-vec => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	windows-0 via function:stdlib.env/path-split-with-separator-vec => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	-	linux,windows
+function:stdlib.env/path-split-with-separator	ordinary	unreviewed	linux-0 via function:stdlib.env/path-split-with-separator-vec => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	windows-0 via function:stdlib.env/path-split-with-separator-vec => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	-	linux,windows
+function:stdlib.env/path-split-with-separator-vec	ordinary	unreviewed	linux-0 via function:stdlib.vector.generated.String/push-ref! => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	windows-0 via function:stdlib.vector.generated.String/push-ref! => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	-	linux,windows
+function:stdlib.env/set!	ordinary	original	linux-0 via function:stdlib.env/linux-mutate! => extern:stdlib.env/env-arena-current ABI tl_arena_current	windows-0 via function:stdlib.env/windows-set! => extern:stdlib.env/env-win-set-environment-variable ABI SetEnvironmentVariableA	-	linux,windows
+function:stdlib.env/unset!	ordinary	original	linux-0 via function:stdlib.env/linux-mutate! => extern:stdlib.env/env-arena-current ABI tl_arena_current	windows-0 via function:stdlib.env/windows-unset! => extern:stdlib.env/env-win-set-environment-variable ABI SetEnvironmentVariableA	-	linux,windows
+function:stdlib.env/valid-name?	ordinary	addendum	present	present	host spelling/validation	linux,windows
+function:stdlib.env/valid-value?	ordinary	addendum	present	present	host spelling/validation	linux,windows
+function:stdlib.env/var-exists?	ordinary	original	linux-0 via function:stdlib.env/getenv-ptr => function:stdlib.env/getenv-ptr unsafe declaration	windows-0 via function:stdlib.env/getenv-ptr => function:stdlib.env/getenv-ptr unsafe declaration	-	linux,windows
+function:stdlib.env/var-value	ordinary	original	linux-0 via function:stdlib.env/copy-c-string => function:stdlib.env/copy-c-string surface:__tl_array-data	windows-0 via function:stdlib.env/copy-c-string => function:stdlib.env/copy-c-string surface:__tl_array-data	-	linux,windows
+function:stdlib.env/windows-set!	ordinary	original	-	windows-0 via extern:stdlib.env/env-win-set-environment-variable => extern:stdlib.env/env-win-set-environment-variable ABI SetEnvironmentVariableA	-	windows
+function:stdlib.env/windows-unset!	ordinary	original	-	windows-0 via extern:stdlib.env/env-win-set-environment-variable => extern:stdlib.env/env-win-set-environment-variable ABI SetEnvironmentVariableA	-	windows
+function:stdlib.fs/atomic-replace-status-owned	ordinary	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/basename	ordinary	unreviewed	linux-0 via function:stdlib.string/substring => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/substring => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.fs/c-string-byte	unsafe	unreviewed	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
+function:stdlib.fs/create-temp-dir-loop	ordinary	addendum	linux-0 via function:stdlib.fs/mkdir-status-owned => function:stdlib.fs/mkdir-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/mkdir-status-owned => function:stdlib.fs/mkdir-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/current-dir	ordinary	unreviewed	linux-0 via function:stdlib.fs/current-dir-loop => function:stdlib.fs/current-dir-loop surface:__tl_array-data	windows-0 via function:stdlib.fs/current-dir-loop => function:stdlib.fs/current-dir-loop surface:__tl_array-data	-	-
+function:stdlib.fs/current-dir-loop	ordinary	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.fs/current-dir-next-capacity	ordinary	addendum	present	present	host status and retry policy	-
+function:stdlib.fs/current-dir-status	ordinary	unreviewed	linux-0 via function:stdlib.fs/current-dir-status-loop => function:stdlib.fs/current-dir-status-loop surface:__tl_array-data	windows-0 via function:stdlib.fs/current-dir-status-loop => function:stdlib.fs/current-dir-status-loop surface:__tl_array-data	-	-
+function:stdlib.fs/current-dir-status-loop	ordinary	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.fs/dirname	ordinary	unreviewed	linux-0 via function:stdlib.string/substring => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/substring => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.fs/extension	ordinary	unreviewed	linux-0 via function:stdlib.string/substring => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/substring => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.fs/file-identity	ordinary	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/file-identity-from-path	unsafe	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.fs/file-kind-status	ordinary	original	linux-0 via function:stdlib.fs/file-metadata-probe => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	windows-0 via function:stdlib.fs/file-metadata-probe => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/file-kind-status-no-follow	ordinary	addendum	linux-0 via function:stdlib.fs/file-metadata-probe-with-links => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	windows-0 via function:stdlib.fs/file-metadata-probe-with-links => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/file-kind-status-result	ordinary	unreviewed	linux-0 via function:stdlib.io/error-from-status => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.io/error-from-status => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	-
+function:stdlib.fs/file-lock-acquire	ordinary	addendum	linux-0 via function:stdlib.fs/file-lock-open-owned => function:stdlib.fs/file-lock-open-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/file-lock-open-owned => function:stdlib.fs/file-lock-open-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/file-lock-close-status	unsafe	original	linux-0 unsafe declaration	windows-0 surface:__tl_array-data	-	-
+function:stdlib.fs/file-lock-open-owned	unsafe	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/file-lock-release	ordinary	addendum	linux-0 via function:stdlib.fs/file-lock-close-status => function:stdlib.fs/file-lock-close-status unsafe declaration	windows-0 via function:stdlib.fs/file-lock-close-status => function:stdlib.fs/file-lock-close-status surface:__tl_array-data	-	-
+function:stdlib.fs/file-metadata-probe	ordinary	addendum	linux-0 via function:stdlib.fs/file-metadata-probe-with-links => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	windows-0 via function:stdlib.fs/file-metadata-probe-with-links => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/file-metadata-probe-with-links	ordinary	original	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/file-size	ordinary	addendum	linux-0 via function:stdlib.fs/file-metadata-probe => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	windows-0 via function:stdlib.fs/file-metadata-probe => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/file-size-status	ordinary	original	linux-0 via function:stdlib.fs/file-metadata-probe => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	windows-0 via function:stdlib.fs/file-metadata-probe => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/fs-windows-atomic-path-status	ordinary	unreviewed	-	windows-0 via function:stdlib.string/index-of-byte => function:stdlib.string/index-of-byte surface:ptr-offset	-	windows
+function:stdlib.fs/fs-windows-atomic-replace	unsafe	unreviewed	-	windows-0 surface:__tl_array-data	-	-
+function:stdlib.fs/fs-windows-error-status	ordinary	unreviewed	-	present	host status and retry policy	-
+function:stdlib.fs/fs-windows-file-kind-from-attributes	ordinary	unreviewed	-	present	native metadata layout	-
+function:stdlib.fs/fs-windows-file-metadata-probe	unsafe	original	-	windows-0 surface:__tl_array-data	-	-
+function:stdlib.fs/fs-windows-file-size-from-data	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs/fs-windows-find-data-name	unsafe	addendum	-	windows-0 surface:ptr-cast	-	-
+function:stdlib.fs/fs-windows-finish-atomic-replace	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs/fs-windows-last-error-status	ordinary	unreviewed	-	windows-0 via extern:stdlib.fs/fs-win-get-last-error => extern:stdlib.fs/fs-win-get-last-error ABI GetLastError	-	-
+function:stdlib.fs/fs-windows-legacy-atomic-replace	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs/fs-windows-metadata-error-status	ordinary	unreviewed	-	windows-0 via function:stdlib.fs/fs-windows-last-error-status => extern:stdlib.fs/fs-win-get-last-error ABI GetLastError	-	-
+function:stdlib.fs/fs-windows-mkdir	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs/fs-windows-nonzero-status	ordinary	unreviewed	-	present	host status and retry policy	-
+function:stdlib.fs/fs-windows-nt-create-result-from-status	ordinary	original	present	present	host status and retry policy	-
+function:stdlib.fs/fs-windows-read-dir	ordinary	unreviewed	-	windows-0 surface:__tl_array-data	-	windows
+function:stdlib.fs/fs-windows-read-dir-pattern	ordinary	unreviewed	-	windows-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	-
+function:stdlib.fs/fs-windows-read-dir-status	ordinary	unreviewed	-	windows-0 surface:__tl_array-data	-	windows
+function:stdlib.fs/fs-windows-rename	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs/fs-windows-rename-path-units	unsafe	unreviewed	-	windows-0 surface:int->ptr	-	-
+function:stdlib.fs/fs-windows-replace-full-path	unsafe	unreviewed	-	windows-0 surface:__tl_array-data	-	-
+function:stdlib.fs/fs-windows-replace-with-info	unsafe	unreviewed	-	windows-0 surface:ptr-cast	-	-
+function:stdlib.fs/fs-windows-rmdir	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs/fs-windows-transient-error-code?	ordinary	unreviewed	-	present	host status and retry policy	-
+function:stdlib.fs/fs-windows-transient-retry-pause	ordinary	unreviewed	-	windows-0 via extern:stdlib.fs/fs-win-sleep => extern:stdlib.fs/fs-win-sleep ABI Sleep	-	-
+function:stdlib.fs/fs-windows-unlink	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs/last-separator-index	ordinary	unreviewed	present	present	target path syntax	linux,windows
+function:stdlib.fs/linux-dirent-name	unsafe	addendum	linux-0 surface:ptr-offset	-	-	-
+function:stdlib.fs/linux-dirent-reclen	unsafe	addendum	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs/linux-file-kind-from-mode	ordinary	unreviewed	present	-	native metadata layout	-
+function:stdlib.fs/linux-file-metadata-probe	unsafe	original	linux-0 surface:__tl_array-data	-	-	-
+function:stdlib.fs/linux-open-dir-owned	unsafe	unreviewed	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs/linux-read-dir	ordinary	addendum	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs/linux-read-dir-append-page!	ordinary	original	linux-0 surface:__tl_array-data	-	-	-
+function:stdlib.fs/linux-read-dir-status	ordinary	unreviewed	linux-0 via function:stdlib.fs/linux-open-dir-owned => function:stdlib.fs/linux-open-dir-owned surface:__tl_array-data	-	-	linux
+function:stdlib.fs/linux-syscall-flock	unsafe	unreviewed	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.fs/linux-syscall-getcwd	unsafe	unreviewed	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
+function:stdlib.fs/linux-syscall-getdents64	unsafe	addendum	linux-0 surface:ptr-cast	windows-0 unsafe declaration	-	-
+function:stdlib.fs/linux-syscall-getpid	ordinary	unreviewed	linux-0 surface:syscall	present	-	-
+function:stdlib.fs/linux-syscall-mkdir	unsafe	unreviewed	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.fs/linux-syscall-newfstatat	unsafe	addendum	linux-0 surface:ptr-cast	-	-	-
+function:stdlib.fs/linux-syscall-openat	unsafe	unreviewed	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.fs/linux-syscall-rename	unsafe	unreviewed	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.fs/linux-syscall-rmdir	unsafe	addendum	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.fs/linux-syscall-unlink	unsafe	addendum	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.fs/metadata-byte-at	ordinary	unreviewed	present	present	native metadata layout	-
+function:stdlib.fs/metadata-read-i64-at	unsafe	original	linux-0 surface:ptr-cast	windows-0 surface:ptr-cast	-	-
+function:stdlib.fs/metadata-read-i64-from	ordinary	unreviewed	present	present	native metadata layout	-
+function:stdlib.fs/metadata-read-u32-at	unsafe	unreviewed	linux-0 surface:ptr-cast	windows-0 surface:ptr-cast	-	-
+function:stdlib.fs/metadata-read-u32-from	ordinary	unreviewed	present	present	native metadata layout	-
+function:stdlib.fs/mkdir-status	ordinary	unreviewed	linux-0 via function:stdlib.fs/mkdir-status-owned => function:stdlib.fs/mkdir-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/mkdir-status-owned => function:stdlib.fs/mkdir-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/mkdir-status-owned	ordinary	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/path-absolute?	ordinary	unreviewed	present	present	target path syntax	linux,windows
+function:stdlib.fs/path-drive-qualified?	ordinary	addendum	present	present	target path syntax	linux,windows
+function:stdlib.fs/path-ends-separator?	ordinary	unreviewed	present	present	target path syntax	linux,windows
+function:stdlib.fs/path-join	ordinary	unreviewed	linux-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.fs/path-join-owned-pair	ordinary	unreviewed	linux-0 via function:stdlib.fs/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.fs/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.fs/path-normalize	ordinary	addendum	linux-0 via function:stdlib.string/concat3 => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.string/concat3 => function:stdlib.string/concat3 surface:ptr-cast	-	linux,windows
+function:stdlib.fs/path-normalize-segment	ordinary	unreviewed	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	-	-
+function:stdlib.fs/path-normalized-escapes?	ordinary	addendum	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	-	linux,windows
+function:stdlib.fs/path-refers-to-stdout?	ordinary	unreviewed	linux-0 surface:__tl_array-data	present	-	linux
+function:stdlib.fs/path-safe-relative?	ordinary	addendum	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	-	linux,windows
+function:stdlib.fs/path-segment-vec-render	ordinary	unreviewed	linux-0 via function:stdlib.fs/path-segment-vec-render-from => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.fs/path-segment-vec-render-from => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.fs/path-segment-vec-render-from	ordinary	unreviewed	linux-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.fs/path-separator	ordinary	unreviewed	linux-0 via function:stdlib.fs/windows? => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.fs/windows? => function:stdlib.string/eq surface:ptr->int	-	-
+function:stdlib.fs/path-separator-char	ordinary	unreviewed	linux-0 via function:stdlib.fs/windows? => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.fs/windows? => function:stdlib.string/eq surface:ptr->int	-	-
+function:stdlib.fs/path-separator?	ordinary	unreviewed	present	present	target path syntax	-
+function:stdlib.fs/path-starts-separator?	ordinary	unreviewed	present	present	target path syntax	linux,windows
+function:stdlib.fs/path-unc-anchor-end	ordinary	unreviewed	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	-	linux,windows
+function:stdlib.fs/process-id	ordinary	unreviewed	linux-0 via function:stdlib.fs/linux-syscall-getpid => function:stdlib.fs/linux-syscall-getpid surface:syscall	windows-0 via extern:stdlib.fs/fs-windows-get-current-process-id => extern:stdlib.fs/fs-windows-get-current-process-id ABI GetCurrentProcessId	-	-
+function:stdlib.fs/read-dir	ordinary	unreviewed	linux-0 via function:stdlib.fs/read-dir-payload => function:stdlib.fs/linux-read-dir surface:__tl_array-data	windows-0 via function:stdlib.fs/read-dir-payload => function:stdlib.fs/fs-windows-read-dir surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/read-dir-append-bounded-entry!	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.fs/read-dir-append-entry!	unsafe	unreviewed	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
+function:stdlib.fs/read-dir-bytes-string	ordinary	unreviewed	linux-0 via function:stdlib.byte_buf_core/byte-buf-builder-finish-string => function:stdlib.byte_buf_core/byte-buf-builder-to-string surface:__tl_array-data	windows-0 via function:stdlib.byte_buf_core/byte-buf-builder-finish-string => function:stdlib.byte_buf_core/byte-buf-builder-to-string surface:__tl_array-data	-	-
+function:stdlib.fs/read-dir-dot-entry?	unsafe	unreviewed	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.fs/read-dir-payload	ordinary	original	linux-0 via function:stdlib.fs/linux-read-dir => function:stdlib.fs/linux-read-dir surface:__tl_array-data	windows-0 via function:stdlib.fs/fs-windows-read-dir => function:stdlib.fs/fs-windows-read-dir surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/read-dir-split	ordinary	unreviewed	linux-0 via function:stdlib.vector.generated.String/push-ref! => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	windows-0 via function:stdlib.vector.generated.String/push-ref! => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/read-dir-split-vec	ordinary	unreviewed	linux-0 via function:stdlib.fs/read-dir-split => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	windows-0 via function:stdlib.fs/read-dir-split => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/read-dir-status	ordinary	original	linux-0 via function:stdlib.fs/linux-read-dir-status => function:stdlib.fs/linux-open-dir-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/fs-windows-read-dir-status => function:stdlib.fs/fs-windows-read-dir-status surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/regular-file-matches?	ordinary	addendum	linux-0 via function:stdlib.fs/file-metadata-probe-with-links => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	windows-0 via function:stdlib.fs/file-metadata-probe-with-links => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/remove-dir-status	ordinary	addendum	linux-0 via function:stdlib.fs/remove-dir-status-owned => function:stdlib.fs/remove-dir-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/remove-dir-status-owned => function:stdlib.fs/remove-dir-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/remove-dir-status-owned	ordinary	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/remove-file-status	ordinary	addendum	linux-0 via function:stdlib.fs/remove-file-status-owned => function:stdlib.fs/remove-file-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/remove-file-status-owned => function:stdlib.fs/remove-file-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/remove-file-status-owned	ordinary	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/rename-status	ordinary	unreviewed	linux-0 via function:stdlib.fs/rename-status-owned => function:stdlib.fs/rename-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/rename-status-owned => function:stdlib.fs/rename-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/rename-status-owned	ordinary	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/status-from-result	ordinary	original	linux-0 via function:stdlib.io/last-error-code => function:stdlib.io/last-error-code surface:ptr-cast	windows-0 via function:stdlib.io/last-error-code => function:stdlib.io/last-error-code surface:atomic-load	-	-
+function:stdlib.fs/temp-name	ordinary	unreviewed	linux-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	-
+function:stdlib.fs/temp-root	ordinary	unreviewed	linux-0 via function:stdlib.fs/windows? => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.fs/windows? => function:stdlib.string/eq surface:ptr->int	-	linux,windows
+function:stdlib.fs/try-atomic-replace	ordinary	unreviewed	linux-0 via function:stdlib.fs/atomic-replace-status-owned => function:stdlib.fs/atomic-replace-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/atomic-replace-status-owned => function:stdlib.fs/atomic-replace-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-create-temp-dir	ordinary	addendum	linux-0 via function:stdlib.fs/temp-root => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.fs/temp-root => function:stdlib.string/eq surface:ptr->int	-	linux,windows
+function:stdlib.fs/try-create-temp-dir-in	ordinary	addendum	linux-0 via function:stdlib.fs/create-temp-dir-loop => function:stdlib.fs/mkdir-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/create-temp-dir-loop => function:stdlib.fs/mkdir-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-current-dir	ordinary	addendum	linux-0 via function:stdlib.fs/current-dir => function:stdlib.fs/current-dir-loop surface:__tl_array-data	windows-0 via function:stdlib.fs/current-dir => function:stdlib.fs/current-dir-loop surface:__tl_array-data	-	-
+function:stdlib.fs/try-file-kind	ordinary	addendum	linux-0 via function:stdlib.fs/file-kind-status => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	windows-0 via function:stdlib.fs/file-kind-status => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-file-kind-no-follow	ordinary	addendum	linux-0 via function:stdlib.fs/file-kind-status-no-follow => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	windows-0 via function:stdlib.fs/file-kind-status-no-follow => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-file-metadata	ordinary	addendum	linux-0 via function:stdlib.fs/file-size => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	windows-0 via function:stdlib.fs/file-size => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-file-metadata-no-follow	ordinary	addendum	linux-0 via function:stdlib.fs/file-metadata-probe-with-links => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	windows-0 via function:stdlib.fs/file-metadata-probe-with-links => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-mkdir	ordinary	unreviewed	linux-0 via function:stdlib.fs/mkdir-status-owned => function:stdlib.fs/mkdir-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/mkdir-status-owned => function:stdlib.fs/mkdir-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-mkdir-if-missing	ordinary	addendum	linux-0 via function:stdlib.fs/mkdir-status-owned => function:stdlib.fs/mkdir-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/mkdir-status-owned => function:stdlib.fs/mkdir-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-read-dir	ordinary	original	linux-0 via function:stdlib.fs/read-dir-payload => function:stdlib.fs/linux-read-dir surface:__tl_array-data	windows-0 via function:stdlib.fs/read-dir-payload => function:stdlib.fs/fs-windows-read-dir surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-read-dir-vec	ordinary	addendum	linux-0 via function:stdlib.fs/try-read-dir => function:stdlib.fs/linux-read-dir surface:__tl_array-data	windows-0 via function:stdlib.fs/try-read-dir => function:stdlib.fs/fs-windows-read-dir surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-remove-dir	ordinary	unreviewed	linux-0 via function:stdlib.fs/remove-dir-status-owned => function:stdlib.fs/remove-dir-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/remove-dir-status-owned => function:stdlib.fs/remove-dir-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-remove-dir-if-exists	ordinary	unreviewed	linux-0 via function:stdlib.fs/remove-dir-status-owned => function:stdlib.fs/remove-dir-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/remove-dir-status-owned => function:stdlib.fs/remove-dir-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-remove-file	ordinary	unreviewed	linux-0 via function:stdlib.fs/remove-file-status-owned => function:stdlib.fs/remove-file-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/remove-file-status-owned => function:stdlib.fs/remove-file-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-remove-file-if-exists	ordinary	addendum	linux-0 via function:stdlib.fs/remove-file-status-owned => function:stdlib.fs/remove-file-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/remove-file-status-owned => function:stdlib.fs/remove-file-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/try-remove-read-only-file	ordinary	unreviewed	-	windows-0 surface:__tl_array-data	-	windows
+function:stdlib.fs/try-rename	ordinary	unreviewed	linux-0 via function:stdlib.fs/rename-status-owned => function:stdlib.fs/rename-status-owned surface:__tl_array-data	windows-0 via function:stdlib.fs/rename-status-owned => function:stdlib.fs/rename-status-owned surface:__tl_array-data	-	linux,windows
+function:stdlib.fs/windows-full-path-units	ordinary	unreviewed	-	windows-0 surface:__tl_array-data	-	windows
+function:stdlib.fs/windows-nt-create-file-relative	unsafe	original	-	windows-0 surface:ptr->int	-	-
+function:stdlib.fs/windows-nt-create-result-normalize	ordinary	unreviewed	present	present	host status and retry policy	-
+function:stdlib.fs/windows?	ordinary	unreviewed	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	-	-
+function:stdlib.fs_rooted/close-directory!	ordinary	addendum	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-directory-close! => function:stdlib.fs_rooted_linux/linux-rooted-state-close-result unsafe declaration	windows-0 via function:stdlib.fs_rooted_windows/close-directory! => function:stdlib.fs_rooted_windows/close-state! unsafe declaration	-	-
+function:stdlib.fs_rooted/close-file!	ordinary	original	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-file-close! => function:stdlib.fs_rooted_linux/linux-rooted-state-close-result unsafe declaration	windows-0 via function:stdlib.fs_rooted_windows/close-file! => function:stdlib.fs_rooted_windows/close-state! unsafe declaration	-	-
+function:stdlib.fs_rooted/create-directory	ordinary	original	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-create-directory => function:stdlib.fs_rooted_linux/linux-rooted-create-directory surface:__tl_array-data	windows-0 via function:stdlib.fs_rooted_windows/create-directory => function:stdlib.fs_rooted_windows/acquire-child surface:__tl_array-data	-	linux,windows
+function:stdlib.fs_rooted/create-file	ordinary	original	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-create-file => function:stdlib.fs_rooted_linux/linux-rooted-create-file surface:__tl_array-data	windows-0 via function:stdlib.fs_rooted_windows/create-file => function:stdlib.fs_rooted_windows/acquire-child surface:__tl_array-data	-	linux,windows
+function:stdlib.fs_rooted/directory-status	ordinary	original	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-directory-close-result => function:stdlib.fs_rooted_linux/linux-rooted-state-read surface:ptr-read	present	-	-
+function:stdlib.fs_rooted/file-status	ordinary	addendum	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-file-close-result => function:stdlib.fs_rooted_linux/linux-rooted-state-read surface:ptr-read	present	-	-
+function:stdlib.fs_rooted/finish!	ordinary	original	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-file-finish! => function:stdlib.fs_rooted_linux/linux-rooted-apply-mode unsafe declaration	windows-0 via function:stdlib.fs_rooted_windows/finish! => function:stdlib.fs_rooted_windows/close-state! unsafe declaration	-	linux,windows
+function:stdlib.fs_rooted/finished?	ordinary	unreviewed	present	present	native operation and close results	-
+function:stdlib.fs_rooted/linux-component-outcome	ordinary	original	linux-0 via function:stdlib.string/index-of-byte => function:stdlib.string/index-of-byte surface:ptr-offset	-	-	linux
+function:stdlib.fs_rooted/linux-outcome	ordinary	unreviewed	present	-	native operation and close results	-
+function:stdlib.fs_rooted/open-root	ordinary	original	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-open-root => function:stdlib.fs_rooted_linux/linux-rooted-open-root surface:__tl_array-data	windows-0 via function:stdlib.fs_rooted_windows/open-root => function:stdlib.fs_rooted_windows/open-root surface:__tl_array-data	-	linux,windows
+function:stdlib.fs_rooted/windows-outcome	ordinary	unreviewed	-	present	native operation and close results	-
+function:stdlib.fs_rooted/windows-status	ordinary	unreviewed	-	present	native operation and close results	-
+function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	unsafe	unreviewed	linux-0 unsafe declaration	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-after-mkdir	unsafe	unreviewed	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-after-source-mode	ordinary	unreviewed	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-apply-mode	unsafe	unreviewed	linux-0 unsafe declaration	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-c-string	ordinary	unreviewed	linux-0 via function:stdlib.io/c-string => function:stdlib.io/c-string surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-cleanup-result-from-raw	ordinary	unreviewed	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-close-fd-once	unsafe	addendum	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-component-valid?	ordinary	original	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-create-directory	ordinary	original	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-create-file	ordinary	original	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-directory-close!	ordinary	addendum	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-close-result => function:stdlib.fs_rooted_linux/linux-rooted-state-close-result unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-directory-close-result	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-read => function:stdlib.fs_rooted_linux/linux-rooted-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-directory-flush	ordinary	addendum	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-flush-directory-fd => function:stdlib.fs_rooted_linux/linux-rooted-flush-directory-fd unsafe declaration	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-directory-open?	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-read => function:stdlib.fs_rooted_linux/linux-rooted-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-directory-result	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-read => function:stdlib.fs_rooted_linux/linux-rooted-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-discard-fd	unsafe	unreviewed	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-effective-user	ordinary	unreviewed	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-failed-directory	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-new => function:stdlib.fs_rooted_linux/linux-rooted-state-new surface:__tl_array-data	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-failed-directory-after-close	unsafe	unreviewed	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-failed-file	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-new => function:stdlib.fs_rooted_linux/linux-rooted-state-new surface:__tl_array-data	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-failed-file-after-close	unsafe	unreviewed	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-failed-guard	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-guard-state-new => function:stdlib.fs_rooted_linux/linux-rooted-guard-state-new surface:__tl_array-data	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-failed-guard-after-close	unsafe	unreviewed	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-failed-read-file	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-new => function:stdlib.fs_rooted_linux/linux-rooted-state-new surface:__tl_array-data	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-failed-read-file-after-close	unsafe	unreviewed	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-fd-source-snapshot	unsafe	unreviewed	linux-0 surface:__tl_array-data	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-file-close!	ordinary	addendum	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-close-result => function:stdlib.fs_rooted_linux/linux-rooted-state-close-result unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-file-close-result	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-read => function:stdlib.fs_rooted_linux/linux-rooted-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-file-finish!	ordinary	original	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-apply-mode => function:stdlib.fs_rooted_linux/linux-rooted-apply-mode unsafe declaration	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-file-finish-with-source-permissions!	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-apply-mode => function:stdlib.fs_rooted_linux/linux-rooted-apply-mode unsafe declaration	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-file-mode-value	ordinary	unreviewed	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-file-open?	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-read => function:stdlib.fs_rooted_linux/linux-rooted-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-file-result	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-read => function:stdlib.fs_rooted_linux/linux-rooted-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-flush-directory-fd	unsafe	unreviewed	linux-0 unsafe declaration	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-flush-fd	unsafe	unreviewed	linux-0 unsafe declaration	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-guard-acquire	ordinary	unreviewed	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-guard-close-result	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read => function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-guard-compare	ordinary	unreviewed	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-guard-locked?	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read => function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-guard-open-result-from-raw	ordinary	unreviewed	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-guard-release!	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-close-fd-once => function:stdlib.fs_rooted_linux/linux-rooted-close-fd-once unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-guard-result	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read => function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-guard-revalidate	ordinary	unreviewed	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-guard-sidecar-result	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-effective-user => function:stdlib.fs_rooted_linux/linux-rooted-effective-user surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-guard-state-cleanup	unsafe	unreviewed	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-guard-state-new	unsafe	unreviewed	linux-0 surface:__tl_array-data	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-guard-state-read	unsafe	unreviewed	linux-0 surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-guard-state-write!	unsafe	unreviewed	linux-0 surface:ptr-write!	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-lock-result-from-raw	ordinary	unreviewed	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-open-root	ordinary	original	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-ptr-arg	unsafe	unreviewed	linux-0 surface:ptr->int	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-close	unsafe	original	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-directory-fsync	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-fchmod	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-fstat	unsafe	addendum	linux-0 surface:ptr->int	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-fsync	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-guard-openat2	unsafe	addendum	linux-0 surface:ptr->int	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-lock	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-mkdirat	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-openat	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-openat2	unsafe	original	linux-0 surface:ptr->int	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-read	unsafe	addendum	linux-0 surface:ptr->int	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-renameat	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-renameat2-noreplace	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-reopen-directory-at2	unsafe	addendum	linux-0 surface:ptr->int	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-reopenat2	unsafe	addendum	linux-0 surface:ptr->int	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-rewind	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-rmdirat	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-unlinkat	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-unlock	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-write	unsafe	addendum	linux-0 surface:syscall	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	ordinary	addendum	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata => function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-chunk!	ordinary	unreviewed	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-close!	ordinary	original	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-close-result => function:stdlib.fs_rooted_linux/linux-rooted-state-close-result unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-close-result	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-read => function:stdlib.fs_rooted_linux/linux-rooted-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-into!	ordinary	original	linux-0 via function:stdlib.byte_buf/bytes-mut-data => function:stdlib.byte_buf/bytes-mut-data surface:ptr-cast	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	ordinary	addendum	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?	ordinary	addendum	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-read => function:stdlib.fs_rooted_linux/linux-rooted-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-result	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-state-read => function:stdlib.fs_rooted_linux/linux-rooted-state-read surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-rewind!	ordinary	addendum	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-raw-rewind => function:stdlib.fs_rooted_linux/linux-rooted-raw-rewind surface:syscall	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-source-snapshot	ordinary	unreviewed	linux-0 via function:stdlib.fs_rooted_linux/linux-rooted-fd-source-snapshot => function:stdlib.fs_rooted_linux/linux-rooted-fd-source-snapshot surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-remove-empty-directory	ordinary	addendum	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-rename-no-replace	ordinary	addendum	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	ordinary	addendum	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-rename-result-from-raw	ordinary	unreviewed	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-reopen-directory	ordinary	unreviewed	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	ordinary	addendum	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-result-from-errno	ordinary	unreviewed	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-result-from-raw	ordinary	unreviewed	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-root-path-valid?	ordinary	unreviewed	linux-0 via function:stdlib.string/index-of-byte => function:stdlib.string/index-of-byte surface:ptr-offset	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-source-compare	ordinary	original	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-source-revalidate	ordinary	unreviewed	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-source-same-file?	ordinary	unreviewed	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-source-snapshot-from-stat	unsafe	addendum	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-stage-ownership	unsafe	unreviewed	linux-0 surface:__tl_array-data	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-stat-i64	unsafe	addendum	linux-0 surface:ptr-cast	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-stat-u32	unsafe	addendum	linux-0 surface:ptr-cast	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-stat-u64	unsafe	addendum	linux-0 surface:ptr-cast	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-state-cleanup	unsafe	unreviewed	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-state-close-result	unsafe	unreviewed	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-state-new	unsafe	unreviewed	linux-0 surface:__tl_array-data	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-state-new-after-close	unsafe	unreviewed	linux-0 unsafe declaration	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-state-read	unsafe	unreviewed	linux-0 surface:ptr-read	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-state-write!	unsafe	unreviewed	linux-0 surface:ptr-write!	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-unlink-entry	ordinary	addendum	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-unlock-result-from-raw	ordinary	unreviewed	present	-	native operation result or admission	-
+function:stdlib.fs_rooted_linux/linux-rooted-verify-kind	unsafe	addendum	linux-0 surface:__tl_array-data	-	-	linux
+function:stdlib.fs_rooted_linux/linux-rooted-verify-stage-mode	unsafe	unreviewed	linux-0 surface:__tl_array-data	-	-	-
+function:stdlib.fs_rooted_linux/linux-rooted-write-all	unsafe	addendum	linux-0 surface:ptr-offset	-	-	linux
+function:stdlib.fs_rooted_windows/acquire-child	unsafe	unreviewed	-	windows-0 surface:__tl_array-data	-	windows
+function:stdlib.fs_rooted_windows/admit	unsafe	addendum	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs_rooted_windows/close-directory!	ordinary	addendum	-	windows-0 via function:stdlib.fs_rooted_windows/close-state! => function:stdlib.fs_rooted_windows/close-state! unsafe declaration	-	-
+function:stdlib.fs_rooted_windows/close-file!	ordinary	addendum	-	windows-0 via function:stdlib.fs_rooted_windows/close-state! => function:stdlib.fs_rooted_windows/close-state! unsafe declaration	-	-
+function:stdlib.fs_rooted_windows/close-reader!	ordinary	original	-	windows-0 via function:stdlib.fs_rooted_windows/close-state! => function:stdlib.fs_rooted_windows/close-state! unsafe declaration	-	-
+function:stdlib.fs_rooted_windows/close-state!	unsafe	original	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs_rooted_windows/create-directory	ordinary	original	-	windows-0 via function:stdlib.fs_rooted_windows/acquire-child => function:stdlib.fs_rooted_windows/acquire-child surface:__tl_array-data	-	windows
+function:stdlib.fs_rooted_windows/create-file	ordinary	original	-	windows-0 via function:stdlib.fs_rooted_windows/acquire-child => function:stdlib.fs_rooted_windows/acquire-child surface:__tl_array-data	-	windows
+function:stdlib.fs_rooted_windows/directory-status	ordinary	unreviewed	-	present	read retained native state	-
+function:stdlib.fs_rooted_windows/dispose-child!	unsafe	addendum	-	windows-0 surface:ptr-addr-of	-	windows
+function:stdlib.fs_rooted_windows/drop-state	unsafe	addendum	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs_rooted_windows/file-status	ordinary	unreviewed	-	present	read retained native state	-
+function:stdlib.fs_rooted_windows/finish!	ordinary	original	-	windows-0 via function:stdlib.fs_rooted_windows/close-state! => function:stdlib.fs_rooted_windows/close-state! unsafe declaration	-	windows
+function:stdlib.fs_rooted_windows/flush-handle	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs_rooted_windows/local-publication-volume?	unsafe	unreviewed	-	windows-0 surface:ptr-addr-of	-	-
+function:stdlib.fs_rooted_windows/new-state	unsafe	addendum	-	windows-0 surface:__tl_array-data	-	-
+function:stdlib.fs_rooted_windows/open-reader	ordinary	original	-	windows-0 via function:stdlib.fs_rooted_windows/acquire-child => function:stdlib.fs_rooted_windows/acquire-child surface:__tl_array-data	-	windows
+function:stdlib.fs_rooted_windows/open-root	ordinary	original	-	windows-0 surface:__tl_array-data	-	windows
+function:stdlib.fs_rooted_windows/read-into!	ordinary	original	-	windows-0 surface:ptr-addr-of	-	windows
+function:stdlib.fs_rooted_windows/reader-status	ordinary	unreviewed	-	present	read retained native state	-
+function:stdlib.fs_rooted_windows/remove-directory!	ordinary	unreviewed	-	windows-0 via function:stdlib.fs_rooted_windows/dispose-child! => function:stdlib.fs_rooted_windows/dispose-child! surface:ptr-addr-of	-	windows
+function:stdlib.fs_rooted_windows/remove-file!	ordinary	unreviewed	-	windows-0 via function:stdlib.fs_rooted_windows/dispose-child! => function:stdlib.fs_rooted_windows/dispose-child! surface:ptr-addr-of	-	windows
+function:stdlib.fs_rooted_windows/rename-child!	unsafe	unreviewed	-	windows-0 surface:__tl_array-data	-	windows
+function:stdlib.fs_rooted_windows/rename-directory!	ordinary	unreviewed	-	windows-0 via function:stdlib.fs_rooted_windows/rename-child! => function:stdlib.fs_rooted_windows/rename-child! surface:__tl_array-data	-	windows
+function:stdlib.fs_rooted_windows/rename-file!	ordinary	unreviewed	-	windows-0 via function:stdlib.fs_rooted_windows/rename-child! => function:stdlib.fs_rooted_windows/rename-child! surface:__tl_array-data	-	windows
+function:stdlib.fs_rooted_windows/rename-outcome	ordinary	unreviewed	-	present	host status mapping	-
+function:stdlib.fs_rooted_windows/rewind!	ordinary	addendum	-	windows-0 surface:ptr-addr-of	-	windows
+function:stdlib.fs_rooted_windows/verify-kind	unsafe	original	-	windows-0 surface:ptr-addr-of	-	windows
+function:stdlib.fs_rooted_windows/wide-name	ordinary	original	-	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	-	-
+function:stdlib.fs_rooted_windows/win32-outcome	ordinary	unreviewed	-	present	host status mapping	-
+function:stdlib.fs_rooted_windows/write-chunk	unsafe	addendum	-	windows-0 unsafe declaration	-	-
+function:stdlib.fs_rooted_windows/write-contents	unsafe	addendum	-	windows-0 surface:ptr-addr-of	-	windows
+function:stdlib.fs_rooted_windows/write-file!	ordinary	unreviewed	-	windows-0 via function:stdlib.fs_rooted_windows/write-contents => function:stdlib.fs_rooted_windows/write-contents surface:ptr-addr-of	-	windows
+function:stdlib.io/append-file	ordinary	original	linux-0 via function:stdlib.io/error-message => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.io/error-message => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.io/append-file-status	ordinary	addendum	linux-0 via function:stdlib.io/write-path-status => function:stdlib.io/write-path-status surface:__tl_array-data	windows-0 via function:stdlib.io/write-path-status => function:stdlib.io/write-path-status surface:__tl_array-data	-	linux,windows
+function:stdlib.io/c-string	ordinary	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.io/c-string-length	unsafe	original	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
+function:stdlib.io/copy-c-string	unsafe	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.io/copy-path	ordinary	unreviewed	linux-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	-
+function:stdlib.io/empty-path?	ordinary	unreviewed	present	present	input validation	linux,windows
+function:stdlib.io/error	ordinary	unreviewed	linux-0 via function:stdlib.io/panic => function:stdlib.io/linux-exit surface:syscall	windows-0 via function:stdlib.io/panic => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/error-from-label	ordinary	unreviewed	linux-0 via function:stdlib.io/error-from-status => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.io/error-from-status => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	-
+function:stdlib.io/error-from-owned-status	ordinary	unreviewed	present	present	host status mapping	-
+function:stdlib.io/error-from-status	ordinary	unreviewed	linux-0 via function:stdlib.io/copy-path => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.io/copy-path => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	-
+function:stdlib.io/error-message	ordinary	unreviewed	linux-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	-
+function:stdlib.io/file-close	ordinary	original	linux-0 via function:stdlib.io/file-close-status => function:stdlib.io/file-close-status unsafe declaration	windows-0 via function:stdlib.io/file-close-status => function:stdlib.io/file-close-status unsafe declaration	-	-
+function:stdlib.io/file-close-status	unsafe	original	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/file-exists-status	ordinary	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.io/file-exists?	ordinary	unreviewed	linux-0 via function:stdlib.io/file-exists-status => function:stdlib.io/file-exists-status surface:__tl_array-data	windows-0 via function:stdlib.io/file-exists-status => function:stdlib.io/file-exists-status surface:__tl_array-data	-	linux,windows
+function:stdlib.io/file-flush	ordinary	original	linux-0 via function:stdlib.io/file-flush-status => function:stdlib.io/file-flush-status unsafe declaration	windows-0 via function:stdlib.io/file-flush-status => function:stdlib.io/file-flush-status unsafe declaration	-	-
+function:stdlib.io/file-flush-status	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/file-nonempty?	ordinary	addendum	linux-0 via function:stdlib.io/try-read-file => function:stdlib.io/try-read-file surface:__tl_array-data	windows-0 via function:stdlib.io/try-read-file => function:stdlib.io/try-read-file surface:__tl_array-data	-	linux,windows
+function:stdlib.io/file-open	ordinary	original	linux-0 via function:stdlib.io/file-open-status => function:stdlib.io/file-open-status surface:__tl_array-data	windows-0 via function:stdlib.io/file-open-status => function:stdlib.io/file-open-status surface:__tl_array-data	-	linux,windows
+function:stdlib.io/file-open-status	unsafe	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.io/file-read-chunk	ordinary	original	linux-0 via function:stdlib.io/file-read-chunk-bytes => function:stdlib.io/file-read-chunk-bytes unsafe declaration	windows-0 via function:stdlib.io/file-read-chunk-bytes => function:stdlib.io/file-read-chunk-bytes unsafe declaration	-	-
+function:stdlib.io/file-read-chunk-bytes	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/file-read-chunk-eof?	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/file-read-chunk-status	unsafe	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.io/file-seek	unsafe	original	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/file-write	ordinary	original	linux-0 via function:stdlib.io/file-write-status => function:stdlib.io/file-write-status unsafe declaration	windows-0 via function:stdlib.io/file-write-status => function:stdlib.io/file-write-status unsafe declaration	-	linux,windows
+function:stdlib.io/file-write-status	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	linux,windows
+function:stdlib.io/format-stderr-write-raw	ordinary	unreviewed	linux-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/format-stdout-write-raw	ordinary	unreviewed	linux-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/format-write-raw-FileHandle	ordinary	unreviewed	linux-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/invalid-path-error	ordinary	unreviewed	linux-0 via function:stdlib.io/copy-path => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.io/copy-path => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	-
+function:stdlib.io/io-windows-access	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
+function:stdlib.io/io-windows-close	unsafe	addendum	-	windows-0 unsafe declaration	-	-
+function:stdlib.io/io-windows-error-index-for-write	ordinary	unreviewed	-	windows-0 surface:atomic-cas!	-	-
+function:stdlib.io/io-windows-error-status	ordinary	unreviewed	-	present	host status mapping	-
+function:stdlib.io/io-windows-fd-handle	ordinary	addendum	-	windows-0 via extern:stdlib.io/io-win-get-std-handle => extern:stdlib.io/io-win-get-std-handle ABI GetStdHandle	-	-
+function:stdlib.io/io-windows-flush	unsafe	addendum	-	windows-0 unsafe declaration	-	-
+function:stdlib.io/io-windows-lseek	unsafe	unreviewed	-	windows-0 surface:__tl_array-data	-	-
+function:stdlib.io/io-windows-open	unsafe	addendum	-	windows-0 unsafe declaration	-	-
+function:stdlib.io/io-windows-published-error-index	ordinary	original	-	present	host status mapping	-
+function:stdlib.io/io-windows-read	unsafe	addendum	-	windows-0 surface:__tl_array-data	-	-
+function:stdlib.io/io-windows-write	unsafe	addendum	-	windows-0 surface:__tl_array-data	-	-
+function:stdlib.io/last-error-code	ordinary	original	linux-0 surface:ptr-cast	windows-0 surface:atomic-load	-	-
+function:stdlib.io/linux-ptr-arg	unsafe	unreviewed	linux-0 surface:ptr->int	windows-0 surface:ptr->int	-	-
+function:stdlib.io/linux-syscall-access	unsafe	unreviewed	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.io/linux-syscall-close	unsafe	addendum	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.io/linux-syscall-fsync	unsafe	unreviewed	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.io/linux-syscall-lseek	unsafe	unreviewed	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.io/linux-syscall-open	unsafe	addendum	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.io/linux-syscall-read	unsafe	addendum	linux-0 surface:ptr-cast	windows-0 unsafe declaration	-	-
+function:stdlib.io/linux-syscall-status	ordinary	original	linux-0 via function:stdlib.io/set-error-code => function:stdlib.io/set-error-code surface:ptr-write!	windows-0 via function:stdlib.io/set-error-code => extern:stdlib.io/io-win-exit-process ABI ExitProcess	-	-
+function:stdlib.io/linux-syscall-write	unsafe	addendum	linux-0 surface:syscall	windows-0 unsafe declaration	-	-
+function:stdlib.io/neg-status	ordinary	unreviewed	present	present	host status mapping	-
+function:stdlib.io/open-flags-for-mode	ordinary	unreviewed	present	present	open-mode mapping	-
+function:stdlib.io/open-mode	ordinary	unreviewed	present	present	open-mode mapping	-
+function:stdlib.io/open-mode-code	ordinary	unreviewed	present	present	open-mode mapping	-
+function:stdlib.io/open-read-flags	ordinary	unreviewed	present	present	open-mode mapping	-
+function:stdlib.io/open-write-append-flags	ordinary	unreviewed	present	present	open-mode mapping	-
+function:stdlib.io/open-write-create-new-flags	ordinary	unreviewed	present	present	open-mode mapping	-
+function:stdlib.io/open-write-truncate-flags	ordinary	unreviewed	present	present	open-mode mapping	-
+function:stdlib.io/panic	ordinary	unreviewed	linux-0 via function:stdlib.io/platform-exit => function:stdlib.io/linux-exit surface:syscall	windows-0 via function:stdlib.io/print-error => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/platform-access	unsafe	unreviewed	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/platform-close	unsafe	original	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/platform-flush	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/platform-lseek	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/platform-open	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/platform-read	unsafe	original	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/platform-write	unsafe	original	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io/print-error	ordinary	unreviewed	linux-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/read-fd-to-byte-buf	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	linux,windows
+function:stdlib.io/read-file	ordinary	original	linux-0 via function:stdlib.io/try-read-file => function:stdlib.io/try-read-file surface:__tl_array-data	windows-0 via function:stdlib.io/try-read-file => function:stdlib.io/try-read-file surface:__tl_array-data	-	linux,windows
+function:stdlib.io/read-file-or	ordinary	original	linux-0 via function:stdlib.io/try-read-file => function:stdlib.io/try-read-file surface:__tl_array-data	windows-0 via function:stdlib.io/try-read-file => function:stdlib.io/try-read-file surface:__tl_array-data	-	linux,windows
+function:stdlib.io/read-file-status	ordinary	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.io/read-stdin-bytes	ordinary	original	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.io/read-stdin-line	ordinary	unreviewed	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.io/set-error-code	ordinary	original	linux-0 surface:ptr-write!	windows-0 via extern:stdlib.io/io-win-exit-process => extern:stdlib.io/io-win-exit-process ABI ExitProcess	-	-
+function:stdlib.io/status-expected-absence?	ordinary	unreviewed	present	present	host status mapping	-
+function:stdlib.io/stderr-write	ordinary	unreviewed	linux-0 via function:stdlib.io/write-bytes-fd-status => function:stdlib.io/write-bytes-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-bytes-fd-status => function:stdlib.io/write-bytes-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/stderr-write-line	ordinary	unreviewed	linux-0 via function:stdlib.byte_buf/str-as-bytes => function:stdlib.byte_buf/str-as-bytes surface:string-data	windows-0 via function:stdlib.byte_buf/str-as-bytes => function:stdlib.byte_buf/str-as-bytes surface:string-data	-	linux,windows
+function:stdlib.io/stdin-at-eof?	ordinary	unreviewed	present	present	stream EOF state	-
+function:stdlib.io/stdin-eof?	ordinary	unreviewed	present	present	stream EOF state	-
+function:stdlib.io/stdin-read-bytes	ordinary	unreviewed	linux-0 via function:stdlib.io/read-stdin-bytes => function:stdlib.io/read-stdin-bytes surface:__tl_array-data	windows-0 via function:stdlib.io/read-stdin-bytes => function:stdlib.io/read-stdin-bytes surface:__tl_array-data	-	linux,windows
+function:stdlib.io/stdin-read-line	ordinary	unreviewed	linux-0 via function:stdlib.io/read-stdin-line => function:stdlib.io/read-stdin-line surface:__tl_array-data	windows-0 via function:stdlib.io/read-stdin-line => function:stdlib.io/read-stdin-line surface:__tl_array-data	-	linux,windows
+function:stdlib.io/stdout-write	ordinary	unreviewed	linux-0 via function:stdlib.io/write-bytes-fd-status => function:stdlib.io/write-bytes-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-bytes-fd-status => function:stdlib.io/write-bytes-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/stdout-write-line	ordinary	unreviewed	linux-0 via function:stdlib.byte_buf/str-as-bytes => function:stdlib.byte_buf/str-as-bytes surface:string-data	windows-0 via function:stdlib.byte_buf/str-as-bytes => function:stdlib.byte_buf/str-as-bytes surface:string-data	-	linux,windows
+function:stdlib.io/string-const-ptr	ordinary	unreviewed	linux-0 surface:string-data	windows-0 surface:string-data	-	-
+function:stdlib.io/try-append-file	ordinary	unreviewed	linux-0 via function:stdlib.io/append-file-status => function:stdlib.io/write-path-status surface:__tl_array-data	windows-0 via function:stdlib.io/append-file-status => function:stdlib.io/write-path-status surface:__tl_array-data	-	linux,windows
+function:stdlib.io/try-file-exists?	ordinary	original	linux-0 via function:stdlib.io/file-exists-status => function:stdlib.io/file-exists-status surface:__tl_array-data	windows-0 via function:stdlib.io/file-exists-status => function:stdlib.io/file-exists-status surface:__tl_array-data	-	linux,windows
+function:stdlib.io/try-read-fd-to-byte-buf	unsafe	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	-
+function:stdlib.io/try-read-file	ordinary	original	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.io/try-write-file	ordinary	original	linux-0 via function:stdlib.io/write-file-status => function:stdlib.io/write-path-status surface:__tl_array-data	windows-0 via function:stdlib.io/write-file-status => function:stdlib.io/write-path-status surface:__tl_array-data	-	linux,windows
+function:stdlib.io/valid-handle?	ordinary	addendum	linux-0 via function:stdlib.io_core/io-file-valid-handle? => function:stdlib.io_core/io-file-i64-ref surface:ptr-cast	windows-0 via function:stdlib.io_core/io-file-valid-handle? => function:stdlib.io_core/io-file-i64-ref surface:ptr-cast	-	-
+function:stdlib.io/write-all-fd-status	unsafe	original	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
+function:stdlib.io/write-bytes-fd-status	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	linux,windows
+function:stdlib.io/write-file	ordinary	original	linux-0 via function:stdlib.io/platform-exit => function:stdlib.io/linux-exit surface:syscall	windows-0 via function:stdlib.io/print-error => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/write-file-failure-message	ordinary	unreviewed	linux-0 via function:stdlib.string/concat3 => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.string/concat3 => function:stdlib.string/concat3 surface:ptr-cast	-	-
+function:stdlib.io/write-file-status	ordinary	addendum	linux-0 via function:stdlib.io/write-path-status => function:stdlib.io/write-path-status surface:__tl_array-data	windows-0 via function:stdlib.io/write-path-status => function:stdlib.io/write-path-status surface:__tl_array-data	-	linux,windows
+function:stdlib.io/write-path-status	ordinary	addendum	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
+function:stdlib.io/write-print-bool	ordinary	unreviewed	linux-0 via function:stdlib.io/write-print-piece => function:stdlib.io/write-string-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-print-piece => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/write-print-char	ordinary	unreviewed	linux-0 via function:stdlib.format/format-char-string => extern:stdlib.format/format-runtime-abort-string ABI tl_abort_string	windows-0 via function:stdlib.format/format-char-string => extern:stdlib.format/format-runtime-abort-string ABI tl_abort_string	-	linux,windows
+function:stdlib.io/write-print-f32	ordinary	unreviewed	linux-0 via function:stdlib.io/write-print-piece => function:stdlib.io/write-string-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-print-piece => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/write-print-f64	ordinary	unreviewed	linux-0 via function:stdlib.io/write-print-piece => function:stdlib.io/write-string-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-print-piece => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/write-print-piece	ordinary	unreviewed	linux-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	windows-0 via function:stdlib.io/write-string-fd-status => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows
+function:stdlib.io/write-print-signed	ordinary	unreviewed	linux-0 via function:stdlib.string/int->string => function:stdlib.string/int->string surface:ptr-cast	windows-0 via function:stdlib.string/int->string => function:stdlib.string/int->string surface:ptr-cast	-	linux,windows
+function:stdlib.io/write-print-unsigned	ordinary	unreviewed	linux-0 via function:stdlib.format/format-u64-core => function:stdlib.format/format-u64-core surface:ptr-cast	windows-0 via function:stdlib.format/format-u64-core => function:stdlib.format/format-u64-core surface:ptr-cast	-	linux,windows
+function:stdlib.io/write-string-fd-status	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	linux,windows
+function:stdlib.io_core/io-file-alloc-handle!	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io_core/io-file-bool-ref	unsafe	addendum	linux-0 surface:ptr-cast	windows-0 surface:ptr-cast	-	-
+function:stdlib.io_core/io-file-bool-set!	unsafe	addendum	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
+function:stdlib.io_core/io-file-byte-buf-ref	unsafe	addendum	linux-0 surface:ptr-cast	windows-0 surface:ptr-cast	-	-
+function:stdlib.io_core/io-file-byte-buf-set!	unsafe	addendum	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
+function:stdlib.io_core/io-file-eofs-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
+function:stdlib.io_core/io-file-fds-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
+function:stdlib.io_core/io-file-find-free-handle-from	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io_core/io-file-handle-clear!	unsafe	original	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io_core/io-file-i64-ref	unsafe	original	linux-0 surface:ptr-cast	windows-0 surface:ptr-cast	-	-
+function:stdlib.io_core/io-file-i64-set!	unsafe	addendum	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
+function:stdlib.io_core/io-file-last-bytes-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
+function:stdlib.io_core/io-file-last-ready-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
+function:stdlib.io_core/io-file-modes-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
+function:stdlib.io_core/io-file-ptr-addr	unsafe	addendum	linux-0 surface:ptr->int	windows-0 surface:ptr->int	-	-
+function:stdlib.io_core/io-file-release-handle!	unsafe	original	linux-0 unsafe declaration	windows-0 unsafe declaration	-	-
+function:stdlib.io_core/io-file-states-ptr	unsafe	addendum	linux-0 surface:int->ptr	windows-0 surface:int->ptr	-	-
+function:stdlib.io_core/io-file-table-init!	ordinary	original	linux-0 surface:ptr-cast	windows-0 surface:ptr-cast	-	-
+function:stdlib.io_core/io-file-valid-handle?	ordinary	original	linux-0 via function:stdlib.io_core/io-file-i64-ref => function:stdlib.io_core/io-file-i64-ref surface:ptr-cast	windows-0 via function:stdlib.io_core/io-file-i64-ref => function:stdlib.io_core/io-file-i64-ref surface:ptr-cast	-	-
+function:stdlib.msvc/auto-result	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-list-prepend-owned => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.msvc/path-list-prepend-owned => function:stdlib.string/concat3 surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/configured-result	ordinary	addendum	linux-0 via function:stdlib.env/get => function:stdlib.env/getenv-ptr unsafe declaration	windows-0 via function:stdlib.env/get => function:stdlib.env/getenv-ptr unsafe declaration	-	linux,windows
+function:stdlib.msvc/digit-value	ordinary	unreviewed	present	present	installation version selection	-
+function:stdlib.msvc/digit?	ordinary	unreviewed	present	present	installation version selection	-
+function:stdlib.msvc/dir-exists-owned?	ordinary	addendum	linux-0 via function:stdlib.fs/file-kind-status => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	windows-0 via function:stdlib.fs/file-kind-status => function:stdlib.fs/file-metadata-probe-with-links surface:__tl_array-data	-	linux,windows
+function:stdlib.msvc/env-or-default-owned	ordinary	unreviewed	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	-	linux,windows
+function:stdlib.msvc/env-or-empty	ordinary	unreviewed	linux-0 via function:stdlib.env/get => function:stdlib.env/getenv-ptr unsafe declaration	windows-0 via function:stdlib.env/get => function:stdlib.env/getenv-ptr unsafe declaration	-	linux,windows
+function:stdlib.msvc/env-or-empty-owned	ordinary	unreviewed	linux-0 via function:stdlib.msvc/env-or-empty => function:stdlib.env/getenv-ptr unsafe declaration	windows-0 via function:stdlib.msvc/env-or-empty => function:stdlib.env/getenv-ptr unsafe declaration	-	linux,windows
+function:stdlib.msvc/find-on-path	ordinary	addendum	linux-0 via function:stdlib.env/path-list-vec => function:stdlib.env/getenv-ptr unsafe declaration	windows-0 via function:stdlib.env/path-list-vec => function:stdlib.env/getenv-ptr unsafe declaration	-	linux,windows
+function:stdlib.msvc/find-sdk	ordinary	addendum	linux-0 via function:stdlib.msvc/sdk-root-candidates => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.msvc/sdk-root-candidates => function:stdlib.string/eq surface:ptr->int	-	linux,windows
+function:stdlib.msvc/find-sdk-in-root	ordinary	original	linux-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/find-sdk-roots	ordinary	unreviewed	linux-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/find-tool	ordinary	original	linux-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/find-tool-auto	ordinary	addendum	linux-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/find-tool-configured	ordinary	addendum	linux-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/find-toolset	ordinary	addendum	linux-0 via function:stdlib.msvc/toolset-parent-candidates => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	windows-0 via function:stdlib.msvc/toolset-parent-candidates => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	-	linux,windows
+function:stdlib.msvc/find-toolset-in-parent	ordinary	original	linux-0 via function:stdlib.fs/try-read-dir-vec => function:stdlib.fs/linux-read-dir surface:__tl_array-data	windows-0 via function:stdlib.fs/try-read-dir-vec => function:stdlib.fs/fs-windows-read-dir surface:__tl_array-data	-	linux,windows
+function:stdlib.msvc/find-toolset-parents	ordinary	addendum	linux-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/host-windows?	ordinary	unreviewed	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	discovery target gate	-
+function:stdlib.msvc/path-exists-owned?	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-exists? => function:stdlib.io/file-exists-status surface:__tl_array-data	windows-0 via function:stdlib.msvc/path-exists? => function:stdlib.io/file-exists-status surface:__tl_array-data	-	linux,windows
+function:stdlib.msvc/path-exists?	ordinary	addendum	linux-0 via function:stdlib.io/try-file-exists? => function:stdlib.io/file-exists-status surface:__tl_array-data	windows-0 via function:stdlib.io/try-file-exists? => function:stdlib.io/file-exists-status surface:__tl_array-data	-	linux,windows
+function:stdlib.msvc/path-join	ordinary	unreviewed	linux-0 via function:stdlib.fs/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.fs/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/path-join3	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/path-join4	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/path-join5	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/path-join6	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/path-list-join2-owned	ordinary	unreviewed	linux-0 via function:stdlib.string/concat3 => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.string/concat3 => function:stdlib.string/concat3 surface:ptr-cast	-	-
+function:stdlib.msvc/path-list-join3-owned	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-list-join2-owned => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.msvc/path-list-join2-owned => function:stdlib.string/concat3 surface:ptr-cast	-	-
+function:stdlib.msvc/path-list-join3-with-tail-owned	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-list-prepend-owned => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.msvc/path-list-prepend-owned => function:stdlib.string/concat3 surface:ptr-cast	-	-
+function:stdlib.msvc/path-list-join4-owned	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-list-join2-owned => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.msvc/path-list-join2-owned => function:stdlib.string/concat3 surface:ptr-cast	-	-
+function:stdlib.msvc/path-list-join4-with-tail-owned	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-list-prepend-owned => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.msvc/path-list-prepend-owned => function:stdlib.string/concat3 surface:ptr-cast	-	-
+function:stdlib.msvc/path-list-prepend-owned	ordinary	unreviewed	linux-0 via function:stdlib.string/concat3 => function:stdlib.string/concat3 surface:ptr-cast	windows-0 via function:stdlib.string/concat3 => function:stdlib.string/concat3 surface:ptr-cast	-	-
+function:stdlib.msvc/program-files	ordinary	unreviewed	linux-0 via function:stdlib.msvc/env-or-default-owned => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.msvc/env-or-default-owned => function:stdlib.string/eq surface:ptr->int	-	linux,windows
+function:stdlib.msvc/program-files-x86	ordinary	unreviewed	linux-0 via function:stdlib.msvc/env-or-default-owned => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.msvc/env-or-default-owned => function:stdlib.string/eq surface:ptr->int	-	linux,windows
+function:stdlib.msvc/sdk-candidate-newer?	ordinary	unreviewed	linux-0 via function:stdlib.msvc/version-greater-owned? => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.msvc/version-greater-owned? => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/sdk-include-dir	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-join4 => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join4 => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/sdk-root-candidates	ordinary	unreviewed	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	-	linux,windows
+function:stdlib.msvc/sdk-scan-entries	ordinary	addendum	linux-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/sdk-ucrt-lib-dir	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-join4 => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join4 => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/sdk-um-lib-dir	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-join4 => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join4 => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/sdk-version-root	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/sdk-version-usable?	ordinary	addendum	linux-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/search-dirs	ordinary	unreviewed	linux-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/search-dirs-owned	ordinary	unreviewed	linux-0 via function:stdlib.env/string-list-to-vec => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	windows-0 via function:stdlib.env/string-list-to-vec => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	-	linux,windows
+function:stdlib.msvc/search-dirs-vec	ordinary	unreviewed	linux-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/search-dirs-vec-owned	ordinary	unreviewed	linux-0 via function:stdlib.msvc/search-dirs-vec-owned-from => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/search-dirs-vec-owned-from => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/search-dirs-vec-owned-from	ordinary	addendum	linux-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/supported-target?	ordinary	addendum	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	discovery target gate	-
+function:stdlib.msvc/tool-executable	ordinary	unreviewed	linux-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	-
+function:stdlib.msvc/tool-include	ordinary	unreviewed	linux-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	-
+function:stdlib.msvc/tool-lib	ordinary	unreviewed	linux-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	-
+function:stdlib.msvc/tool-path	ordinary	unreviewed	linux-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	-
+function:stdlib.msvc/tool-process-env	ordinary	unreviewed	linux-0 via function:stdlib.msvc/tool-include => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.msvc/tool-include => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/tool-process-env-vec	ordinary	addendum	linux-0 via function:stdlib.process/env-vec-append! => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	windows-0 via function:stdlib.process/env-vec-append! => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	-	linux,windows
+function:stdlib.msvc/toolset-bin-dir	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-join4 => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join4 => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/toolset-candidate-newer?	ordinary	unreviewed	linux-0 via function:stdlib.msvc/version-greater-owned? => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.msvc/version-greater-owned? => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/toolset-parent-candidates	ordinary	unreviewed	linux-0 via function:stdlib.vector.generated.String/push-ref! => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	windows-0 via function:stdlib.vector.generated.String/push-ref! => function:stdlib.vector.generated.String/push-ref! surface:__tl_array-data	-	linux,windows
+function:stdlib.msvc/toolset-scan-entries	ordinary	addendum	linux-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/toolset-tool-path	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/version-greater-owned?	ordinary	addendum	linux-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	windows-0 via function:stdlib.string/copy => function:stdlib.string/substring-copy-checked surface:ptr-cast	-	linux,windows
+function:stdlib.msvc/version-next-index	ordinary	unreviewed	present	present	installation version selection	linux,windows
+function:stdlib.msvc/version-read-segment	ordinary	addendum	present	present	installation version selection	linux,windows
+function:stdlib.msvc/vs-toolset-parent	ordinary	unreviewed	linux-0 via function:stdlib.msvc/path-join6 => function:stdlib.string/concat3-borrowed surface:ptr-cast	windows-0 via function:stdlib.msvc/path-join6 => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	linux,windows
+function:stdlib.random/from-system	ordinary	addendum	linux-0 via function:stdlib.random/system-seed => function:stdlib.random/linux-system-seed surface:__tl_array-data	windows-0 via function:stdlib.random/system-seed => function:stdlib.random/windows-system-seed surface:__tl_array-data	-	linux,windows
+function:stdlib.random/linux-syscall-getrandom	unsafe	addendum	linux-0 surface:ptr-cast	-	-	-
+function:stdlib.random/linux-system-seed	ordinary	original	linux-0 surface:__tl_array-data	-	-	-
+function:stdlib.random/normalize-seed-value	ordinary	unreviewed	present	present	normalization of host seed	-
+function:stdlib.random/system-seed	ordinary	original	linux-0 via function:stdlib.random/linux-system-seed => function:stdlib.random/linux-system-seed surface:__tl_array-data	windows-0 via function:stdlib.random/windows-system-seed => function:stdlib.random/windows-system-seed surface:__tl_array-data	-	-
+function:stdlib.random/windows-system-seed	ordinary	original	-	windows-0 surface:__tl_array-data	-	-
+function:stdlib.time/linux-clock-ms	ordinary	addendum	linux-0 surface:ptr->int	-	-	-
+function:stdlib.time/linux-sleep-ms	ordinary	addendum	linux-0 surface:__tl_array-data	-	-	-
+function:stdlib.time/monotonic-ms	ordinary	original	linux-0 via function:stdlib.time/linux-clock-ms => function:stdlib.time/linux-clock-ms surface:ptr->int	windows-0 via function:stdlib.time/windows-monotonic-ms => function:stdlib.time/windows-monotonic-ms surface:ptr-addr-of	-	-
+function:stdlib.time/sleep-ms	ordinary	original	linux-0 via function:stdlib.time/linux-sleep-ms => function:stdlib.time/linux-sleep-ms surface:__tl_array-data	windows-0 via function:stdlib.time/windows-sleep-ms => function:stdlib.time/windows-sleep-ms surface:__tl_array-data	-	-
+function:stdlib.time/timespec-from-ms!	ordinary	addendum	present	present	host time representation or sleep bound	-
+function:stdlib.time/timespec-ms	ordinary	addendum	present	present	host time representation or sleep bound	-
+function:stdlib.time/unix-ms	ordinary	original	linux-0 via function:stdlib.time/linux-clock-ms => function:stdlib.time/linux-clock-ms surface:ptr->int	windows-0 via function:stdlib.time/windows-unix-ms => function:stdlib.time/windows-unix-ms surface:ptr-addr-of	-	-
+function:stdlib.time/windows-monotonic-ms	ordinary	addendum	-	windows-0 surface:ptr-addr-of	-	-
+function:stdlib.time/windows-sleep-chunk-ms	ordinary	unreviewed	-	present	host time representation or sleep bound	-
+function:stdlib.time/windows-sleep-complete?	ordinary	unreviewed	-	present	host time representation or sleep bound	-
+function:stdlib.time/windows-sleep-ms	ordinary	addendum	-	windows-0 surface:__tl_array-data	-	-
+function:stdlib.time/windows-sleep-remainder-ticks	ordinary	unreviewed	-	present	host time representation or sleep bound	-
+function:stdlib.time/windows-unix-ms	ordinary	addendum	-	windows-0 surface:ptr-addr-of	-	-
+macro:stdlib.io/array-const-ptr	ordinary	unreviewed	present	present	emits raw array address	-
+macro:stdlib.io/array-ptr	ordinary	unreviewed	present	present	emits raw array address	-
+macro:stdlib.io/eprint	ordinary	unreviewed	present	present	emits stream writes	-
+macro:stdlib.io/eprintln	ordinary	unreviewed	present	present	emits stream writes	-
+macro:stdlib.io/print	ordinary	unreviewed	present	present	emits stream writes	-
+macro:stdlib.io/print-default-to-fd	ordinary	unreviewed	present	present	emits stream writes	-
+macro:stdlib.io/print-format	ordinary	unreviewed	present	present	emits stream writes	-
+macro:stdlib.io/print-positional-to-fd	ordinary	unreviewed	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	emits stream writes	-
+macro:stdlib.io/print-to-fd	ordinary	unreviewed	linux-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	windows-0 via function:stdlib.string/eq => function:stdlib.string/eq surface:ptr->int	emits stream writes	-
+macro:stdlib.io/println	ordinary	unreviewed	present	present	emits stream writes	-
+macro:stdlib.io/println-to-fd	ordinary	unreviewed	present	present	emits stream writes	-
+value:stdlib.env/env-linux-control-addr	ordinary	addendum	linux-0 via function:stdlib.env/linux-control-create => function:stdlib.env/linux-control-create surface:__tl_array-data	present	-	-
+value:stdlib.env/env-linux-persistent-arena	ordinary	addendum	linux-0 via extern:stdlib.env/env-arena-make => extern:stdlib.env/env-arena-make ABI tl_arena_make	present	-	-

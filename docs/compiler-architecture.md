@@ -143,10 +143,10 @@ track broader producers and adapters. Operational bindings remain separate.
 | ELF shared-object metadata | [DSO reader](../src/linker_elf_dso_reader.tl) | Translate dynamic addresses through unique file-backed load extents, preserve input ownership and version identities under the [DSO contract](compiler-invariants.md#elf-shared-object-metadata); #8293/#7101 own provider selection and resolution. |
 | AMD64 short import syntax | [COFF import reader](../src/linker_coff_import_reader.tl) | Preserve physical archive member IDs, original spellings and literal IAT symbols under the [import contract](compiler-invariants.md#coff-short-import-input); #7102 owns selection and #7175 owns PE import layout. |
 
-Closed non-debug Win64 executables use `typelisp-static-pe-v1` on either host
+Closed Win64 executables, debug or not, use `typelisp-static-pe-v1` on either host
 through the ordinary build/run driver. The [PE linker's](../src/linker_pe_static.tl) process ABI uses the compiler's
 `_tl_start` entry, console subsystem, 256 MiB stack reserve and fixed image base.
-The driver selects a target linker for debug or declared native controls.
+The driver selects a target linker for declared native controls.
 A live external outside the built-in Win32 providers and supplied archives
 also requires the host linker. Package freshness records that tool on fallback.
 
@@ -159,11 +159,11 @@ provider list produce named or ordinal IAT slots. Direct calls use RIP-relative
 thunks. The built-in providers are available without an SDK.
 
 The [ELF linker](../src/linker_elf_static.tl) uses `typelisp-static-elf-v1`
-for closed non-debug Linux executables on either host. It admits an object
+for closed Linux executables, debug or not, on either host. It admits an object
 and at most one indexed GNU archive. The driver admits a hydrated stdlib
 archive on both hosts and one package graph archive when cross-building
-from Windows. Linux debug builds, declared native controls, and other
-archive combinations use the external linker route. Both static routes
+from Windows. Declared native controls and other archive combinations use
+the external linker route. Both static routes
 assemble the target object in-process and publish through the normal build
 artifact transaction.
 
@@ -186,6 +186,36 @@ and strips base relocations. The driver writes the verified bytes into its
 private staging path before atomic replacement. The
 [PE linker gate](../scripts/verify-static-pe-link.sh) inspects published images
 with LLVM and executes its fixtures on Windows.
+
+The private PE oracle's `--codeview-lines OBJECT IMAGE [ARCHIVE ...]` mode
+retains admitted objects and reports their
+[C13 line records](../src/linker_pe_codeview.tl) as tab-separated file,
+contribution and line records. String and checksum offsets
+are local to each physical object or extracted archive member. The projection
+uses the original code owner's selected section number and offset after layout.
+Rows retain their recorded order and end at the next row or the contribution
+end, so equal PCs can produce empty ranges.
+
+The oracle's `--pdb OBJECT IMAGE PDB [ARCHIVE ...]` mode also writes a standalone
+[line-level PDB](../src/linker_pe_pdb.tl). Compilands use selected physical object
+identities and final section addresses. The PDB includes C13 lines and columns,
+`/names`, empty TPI/IPI, and public indexes for prevailing, addressable PE symbols.
+Its [MSF packer and read-back](../src/linker_pdb_msf.tl) apply the format's own
+limits (4 GiB with 4 KiB blocks, u16 stream indices, one directory block map)
+and validate the directory, block ownership, the active free map and stream
+bytes. Admitted inputs bound memory.
+The oracle writes the ordinary verified PE alongside the PDB.
+
+A public `--debug` build for windows-x86_64 uses the same packer through
+[`link-debug`](../src/linker_pe_static.tl). It reserves the CodeView debug
+directory entry before layout, then binds the PDB's GUID and age 1 into an RSDS
+record that names the PDB by its published basename. The driver writes the PDB
+and then the image beside its staging path, and
+[checks the read-back pair](../src/linker_pe_pair.tl). Publication replaces the
+PDB before the image and restores the previous PDB if the image cannot follow.
+Debug information alone never selects a host linker, unless the PDB passes a
+format limit. A link that needs the host for native libraries, search
+directories, raw arguments or such a PDB passes it `/DEBUG` and `/PDBALTPATH`.
 
 Optimizer, backend, driver/CLI and LSP implementations consume shared IR; its
 supporting import closure must not depend back on them. AST, intern/identity

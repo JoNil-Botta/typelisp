@@ -1,0 +1,27 @@
+owner	risk	positive	adversarial
+macro:stdlib.eq/enum-eq-dispatch	lifetime-ownership	fixture|tests/integration/stdlib_eq_aggregate.tl|    (choice-eq.eq? (& (Pair (tuple 8 "eight"))) (& (Pair (tuple 8 "eight"))))	-
+macro:stdlib.eq/enum-eq-dispatch	memory-validity	fixture|tests/integration/stdlib_eq_aggregate.tl|    (choice-eq.eq? (& (Pair (tuple 8 "eight"))) (& (Pair (tuple 8 "eight"))))	fixture|tests/integration/stdlib_eq_aggregate.tl|    (not (choice-eq.eq (& (Empty)) (& (Point (EqPoint 0 "zero")))))
+macro:stdlib.eq/enum-eq-payloads	lifetime-ownership	fixture|tests/integration/stdlib_eq_aggregate.tl|    (choice-eq.eq? (& (Pair (tuple 8 "eight"))) (& (Pair (tuple 8 "eight"))))	-
+macro:stdlib.eq/enum-eq-payloads	memory-validity	fixture|tests/integration/stdlib_eq_aggregate.tl|    (choice-eq.eq? (& (Pair (tuple 8 "eight"))) (& (Pair (tuple 8 "eight"))))	fixture|tests/integration/stdlib_eq_aggregate.tl|        (& (Point (EqPoint 7 "other")))))
+macro:stdlib.eq/eq	lifetime-ownership	fixture|tests/integration/owner_eq_hash_opaque.tl|    (token_eq.eq one one-again)	fixture|tests/safety/eq_hook_param_by_value_reject.tl|(define (eq-point [left : Point] [right : Point]) : bool
+macro:stdlib.eq/eq	resource-state	fixture|tests/integration/stdlib_eq_aggregate.tl|    (point-eq.eq (& (EqPoint 4 "north")) (& (EqPoint 4 "north")))	fixture|tests/safety/stdlib_eq_dynamic_array_reject.tl|(import (eq.eq (type (__tl_dyn-array i64))) as dynamic-array-eq)
+macro:stdlib.eq/eq-ref	aliasing	fixture|tests/integration/owner_eq_hash_opaque.tl|    (token_eq.eq one one-again)	-
+macro:stdlib.eq/eq-ref	lifetime-ownership	fixture|tests/integration/stdlib_eq_aggregate.tl|    (point-eq.eq (& (EqPoint 4 "north")) (& (EqPoint 4 "north")))	-
+macro:stdlib.eq/eq-value	lifetime-ownership	fixture|tests/integration/stdlib_eq_aggregate.tl|    (point-eq.eq (& (EqPoint 4 "north")) (& (EqPoint 4 "north")))	fixture|tests/integration/stdlib_eq_aggregate.tl|    (not (point-eq.eq (& (EqPoint 4 "north")) (& (EqPoint 5 "north"))))
+macro:stdlib.eq/gen	resource-state	fixture|tests/integration/stdlib_eq_aggregate.tl|(eq.gen EqChoice)	fixture|tests/safety/eq_gen_non_owner_reject.tl|(eq.gen dep.Point)
+macro:stdlib.eq/gen-named	lifetime-ownership	fixture|tests/integration/stdlib_eq_aggregate.tl|    (choice-eq.eq? (& (Pair (tuple 8 "eight"))) (& (Pair (tuple 8 "eight"))))	-
+macro:stdlib.eq/gen-named	resource-state	fixture|tests/integration/stdlib_eq_aggregate.tl|    (point-eq.eq (& (EqPoint 4 "north")) (& (EqPoint 4 "north")))	fixture|tests/safety/eq_gen_collision_reject.tl|(eq.gen Point)
+macro:stdlib.eq/inline-eq	lifetime-ownership	fixture|tests/integration/stdlib_eq_aggregate.tl|    (choice-eq.eq? (& (Pair (tuple 8 "eight"))) (& (Pair (tuple 8 "eight"))))	-
+macro:stdlib.eq/inline-eq	memory-validity	fixture|tests/integration/stdlib_eq_aggregate.tl|    (point-eq.eq (& (EqPoint 4 "north")) (& (EqPoint 4 "north")))	fixture|tests/safety/stdlib_eq_dynamic_array_reject.tl|(import (eq.eq (type (__tl_dyn-array i64))) as dynamic-array-eq)
+macro:stdlib.eq/inline-fixed-array-eq	aliasing	-	-
+macro:stdlib.eq/inline-fixed-array-eq	memory-validity	fixture|tests/integration/stdlib_eq_aggregate.tl|      (& (array (EqPoint 1 "one") (EqPoint 2 "two"))))	fixture|tests/integration/stdlib_eq_aggregate.tl|        (& (array (EqPoint 1 "one") (EqPoint 3 "three")))))
+macro:stdlib.eq/owner-eq	lifetime-ownership	fixture|tests/integration/owner_eq_hash_opaque.tl|    (token_eq.eq one one-again)	fixture|tests/safety/eq_hook_param_by_value_reject.tl|(define (eq-point [left : Point] [right : Point]) : bool
+macro:stdlib.eq/owner-eq	resource-state	fixture|tests/integration/owner_eq_hash_opaque.tl|    (token_eq.eq one one-again)	fixture|tests/safety/eq_hook_missing_reject.tl|(import (eq.eq Point) as point_eq)
+macro:stdlib.eq/owner-hook-call	aliasing	fixture|tests/integration/owner_eq_hash_opaque.tl|    (token_eq.eq one one-again)	-
+macro:stdlib.eq/owner-hook-call	lifetime-ownership	fixture|tests/integration/owner_eq_hash_opaque.tl|    (token_eq.eq one one-again)	-
+macro:stdlib.eq/owner-hook-name	aliasing	fixture|tests/integration/owner_eq_hash_opaque.tl|    (token_eq.eq one one-again)	fixture|tests/safety/eq_hook_param_by_value_reject.tl|(define (eq-point [left : Point] [right : Point]) : bool
+macro:stdlib.eq/owner-hook-name	resource-state	fixture|tests/integration/owner_eq_hash_opaque.tl|    (token_eq.eq one one-again)	fixture|tests/safety/eq_hook_param_by_value_reject.tl|(define (eq-point [left : Point] [right : Point]) : bool
+macro:stdlib.eq/struct-eq-fields	lifetime-ownership	fixture|tests/integration/stdlib_eq_aggregate.tl|    (point-eq.eq (& (EqPoint 4 "north")) (& (EqPoint 4 "north")))	fixture|tests/integration/stdlib_eq_aggregate.tl|    (not (point-eq.eq (& (EqPoint 4 "north")) (& (EqPoint 5 "north"))))
+macro:stdlib.eq/struct-eq-fields	memory-validity	fixture|tests/integration/stdlib_eq_aggregate.tl|    (point-eq.eq (& (EqPoint 4 "north")) (& (EqPoint 4 "north")))	fixture|tests/safety/stdlib_eq_reference_reject.tl|(eq.gen EqReferenceHolder)
+macro:stdlib.eq/tuple-eq-elements	lifetime-ownership	fixture|tests/integration/stdlib_eq_aggregate.tl|    (choice-eq.eq? (& (Pair (tuple 8 "eight"))) (& (Pair (tuple 8 "eight"))))	-
+macro:stdlib.eq/tuple-eq-elements	memory-validity	fixture|tests/integration/stdlib_eq_aggregate.tl|    (choice-eq.eq? (& (Pair (tuple 8 "eight"))) (& (Pair (tuple 8 "eight"))))	fixture|tests/integration/stdlib_eq_aggregate.tl|        (& (tuple (EqPoint 1 "one") (array 5 4)))))

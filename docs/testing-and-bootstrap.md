@@ -93,6 +93,10 @@ passes a Result residual through to the enclosing function, using the checked
 typecheck's semantic facts and the shared `try` compatibility query, and
 prints one inventory summary line (candidates and rejection categories) on
 stderr;
+`--covered-match-arm` reports a match arm that the earlier arms together
+already cover (such as `_` after every variant), reading each scrutinee's
+enum and its declared variants from the checked typecheck; an arm the
+checker's exhaustiveness rule still needs is not reported;
 `--prefer-dotted-field` is a deprecated no-op because dotted projection is now
 the only public field syntax. `--name-case` enforces those naming conventions.
 `--noncanonical-boolean-expression` reports exactly `(not (= a b))`,

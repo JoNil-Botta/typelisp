@@ -5,6 +5,11 @@
 (import linker_pe_layout as layout)
 (import linker_pe_imports as imp)
 (import linker_pe_resolve as resolve)
+(import linker_pe_codeview as cv)
+(import msf_checks)
+(import linker_pe_rsds as rsds)
+(import pair_files)
+(import linker_pe_pair as pe_pair)
 (import linker_static_graph as graph)
 (import compiler_archive as archives)
 (import linker_archive_core as ar)
@@ -15,6 +20,7 @@
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.iterator)
+(import stdlib.json)
 
 (define (rejected?
   [out : (&mut (__tl_dyn-array u8))]
@@ -42,7 +48,12 @@
   (let
     [s (imp.new)]
     [verified
-      (try (linker.resolve-image object (& (process.args-empty)) (&mut s)))]
+      (try
+        (linker.resolve-image
+          object
+          (& (process.args-empty))
+          (&mut s)
+          (&mut (resolve.inspection false))))]
     [raw (buf.to-array (buf.from-bytes (buf.as-bytes (& verified.bytes))))]
     [o layout.optional]
     (unless
@@ -214,10 +225,136 @@
                   "/                                               10        `\n"
                   (buf.to-string (buf.from-array (__tl_make-array u8 10))))))))])))
 
+(define (write-image [image : (& linker.VerifiedImage)] [path : (& str)]) : graph.Status
+  (match (io.try-write-file path (buf.as-bytes (& image.bytes)))
+    [(ErrIoUnit e) (Err (io.error-message e))]
+    [(OkIoUnit) (Ok)]))
+
+(define (dump-lines [out : (& out cv.Projection)] [g : (& g graph.Graph)]) : unit
+  (for [i (iterator.range 0 out.files.len)]
+    (io.print
+      "file\t{}\t{}\n"
+      i
+      (json.escape-string (& (array-ref out.files.slots i)))))
+  (for [i (iterator.range 0 out.contributions.len)]
+    (let
+      [c : (& out cv.Contribution) (& (array-ref out.contributions.slots i))]
+      [m : (& out ar.ArchiveMemberId) (& c.origin.member)]
+      (io.print
+        "contribution\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n"
+        i
+        (cast m.archive.input : i64)
+        m.ordinal
+        m.header-offset
+        c.debug-section
+        c.object-byte
+        c.symbol-slot
+        c.owner-section
+        c.owner-offset
+        c.section-number
+        c.section-offset
+        c.size
+        (json.escape-string (& (array-ref g.symbols.slots c.symbol).name)))
+      (for [j (iterator.range c.first-line (+ c.first-line c.line-count))]
+        (let
+          [row : (& out cv.Line) (& (array-ref out.lines.slots j))]
+          (io.print
+            "line\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n"
+            i
+            row.file
+            row.checksum-offset
+            row.start
+            row.end
+            row.line-start
+            row.line-end
+            (if row.statement
+              1
+              0)
+            (if row.columns
+              1
+              0)
+            row.column-start
+            row.column-end))))))
+
+(define (codeview-lines [make-pdb : bool] [pair : bool]) : graph.Status
+  (let
+    [first-lib : i64
+      (if make-pdb
+        5
+        4)]
+    [inspect (resolve.inspection true)]
+    [state (imp.new)]
+    [libs (process.args-empty)]
+    [i (- (io.arg-count) 1)]
+    (when
+      (< (io.arg-count) first-lib)
+      (return
+        (Err
+          "usage: --codeview-lines OBJECT IMAGE [ARCHIVE ...] or --pdb OBJECT IMAGE PDB [ARCHIVE ...] or --rsds OBJECT NEW_DIRECTORY PDB_BASENAME [ARCHIVE ...]")))
+    (while (>= i first-lib)
+      (set! libs (process.args-cons (string.copy (io.arg i)) libs))
+      (-= i 1))
+    (let
+      [g
+        (try
+          (linker.resolve-graph (io.arg 2) (& libs) (&mut state) (&mut inspect)))]
+      [request : linker.DebugDirectory
+        (if pair
+          (linker.DebugDirectory.CodeView
+            (try (rsds.reserve! (&mut g) (io.arg 4))))
+          linker.DebugDirectory.NoDirectory)]
+      [image (try (linker.image! g (& state) true))]
+      (unless
+        make-pdb
+        (match (& image.selection)
+          [(Selected selected)
+            (let
+              [out
+                (try
+                  (cv.project
+                    (& inspect)
+                    (& (deref selected).graph)
+                    (& (deref selected).plan)))]
+              (try (write-image (& image) (io.arg 3)))
+              (dump-lines (& out) (& (deref selected).graph))
+              (return (Ok)))]
+          [(Omitted) (return (Err "missing PE oracle selection"))]))
+      (let
+        [info
+          (match (linker.debug-info! (&mut image) (& inspect) (& request))
+            [(Ok info) info]
+            [(Err failure) (return (Err failure.message))])]
+        (match (& request)
+          [(NoDirectory)
+            (match (io.try-write-file (io.arg 4) (buf.as-bytes (& info.pdb)))
+              [(ErrIoUnit e) (return (Err (io.error-message e)))]
+              [(OkIoUnit) unit])
+            (try (write-image (& image) (io.arg 3)))]
+          [(CodeView record)
+            (try
+              (pair_files.publish
+                (io.arg 3)
+                (& record.basename)
+                (& image.bytes)
+                (& info.pdb)))])
+        (match (& image.selection)
+          [(Selected selected)
+            (dump-lines (& info.lines) (& (deref selected).graph))
+            (Ok)]
+          [(Omitted) (Err "missing PE oracle selection")])))))
+
 (define (main) : i64
   (match (cond
     [(string.eq (io.arg 1) "--mutations") (mutations (io.arg 2))]
     [(string.eq (io.arg 1) "--archive-padding") (archive-padding (io.arg 2))]
+    [(string.eq (io.arg 1) "--codeview-lines") (codeview-lines false false)]
+    [(string.eq (io.arg 1) "--rsds") (codeview-lines true true)]
+    [(string.eq (io.arg 1) "--check-pair")
+      (if (= (io.arg-count) 4)
+        (pe_pair.check (io.arg 2) (io.arg 3))
+        (graph.Status.Err "expected image and PDB paths"))]
+    [(string.eq (io.arg 1) "--pdb") (codeview-lines true false)]
+    [(string.eq (io.arg 1) "--msf-checks") (msf_checks.run)]
     [else
       (let
         [libs (process.args-empty)]
@@ -226,10 +363,7 @@
           (set! libs (process.args-cons (string.copy (io.arg 3)) libs)))
         (match (linker.link (io.arg 1) (& libs))
           [(or (Failed e) (NeedsHost e)) (graph.Status.Err e)]
-          [(Linked image)
-            (match (io.try-write-file (io.arg 2) (buf.as-bytes (& image.bytes)))
-              [(ErrIoUnit e) (graph.Status.Err (io.error-message e))]
-              [(OkIoUnit) (graph.Status.Ok)])]))])
+          [(Linked image) (write-image (& image) (io.arg 2))]))])
     [(Ok) 0]
     [(Err e)
       (io.stderr-write-line (buf.str-as-bytes (& e)))

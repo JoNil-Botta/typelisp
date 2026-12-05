@@ -1,0 +1,1 @@
+fs_rooted_windows_reader_prefix|windows|0|tests/integration/fs_rooted_windows_reader_prefix.tl|42|-|-|stdlib/fs_rooted_windows.tl stdlib/fs.tl stdlib/io.tl stdlib/byte_buf.tl|-

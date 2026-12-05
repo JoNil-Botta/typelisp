@@ -271,16 +271,13 @@
             (return false)))
         true))))
 
-(define (verify
+(define (read-layout!
   [out : (& out (__tl_dyn-array u8))]
-  [imports : (& imp.State)]
   [entry : i64]
-  [tls : (& layout.TlsClaim)]
-  [thunk : i64]) : graph.Status
+  [sections : (&mut (Array layout.Span 11))]) : graph.Status
   (let
     [n (array-length out)]
     [o layout.optional]
-    [sections (make-array layout.Span 11)]
     (unless
       (and
         (>= n layout.table)
@@ -355,7 +352,7 @@
                 (reader.range-present? n pos raw))
               (return (Err "invalid PE section extent or permissions")))
             (set!
-              (array-ref sections c)
+              (array-ref (deref sections) c)
               (layout.Span size image pos raw (+ 1 i) 0))
             (+= image (imp.align size 4096))
             (+= file raw)
@@ -363,20 +360,37 @@
       (unless
         (and
           (= file n)
-          (= (le.read-u32 out (+ o 4)) (array-ref sections input.code).raw-size)
+          (=
+            (le.read-u32 out (+ o 4))
+            (array-ref (deref sections) input.code).raw-size)
           (=
             (le.read-u32 out (+ o 8))
             (-
               n
               (+
                 (le.read-u32 out (+ o 60))
-                (array-ref sections input.code).raw-size)))
-          (= (le.read-u32 out (+ o 12)) (array-ref sections input.bss).size)
-          (= (le.read-u32 out (+ o 20)) (array-ref sections input.code).rva)
+                (array-ref (deref sections) input.code).raw-size)))
+          (=
+            (le.read-u32 out (+ o 12))
+            (array-ref (deref sections) input.bss).size)
+          (=
+            (le.read-u32 out (+ o 20))
+            (array-ref (deref sections) input.code).rva)
           (= image (le.read-u32 out (+ o 56)))
           (= entry (le.read-u32 out (+ o 16)))
-          (contains? (& (array-ref sections input.code)) entry 1))
+          (contains? (& (array-ref (deref sections) input.code)) entry 1))
         (return (Err "invalid image length or entry RVA"))))
+    (Ok)))
+
+(define (verify
+  [out : (& out (__tl_dyn-array u8))]
+  [imports : (& imp.State)]
+  [entry : i64]
+  [tls : (& layout.TlsClaim)]
+  [thunk : i64]) : graph.Status
+  (let
+    [sections (make-array layout.Span 11)]
+    (try (read-layout! out entry (&mut sections)))
     (let
       [pdata : (& sections layout.Span) (& (array-ref sections input.pdata))]
       [xdata : (& sections layout.Span) (& (array-ref sections input.xdata))]

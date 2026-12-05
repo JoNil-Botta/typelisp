@@ -1,0 +1,2 @@
+owner	generator	item	specialization
+function:stdlib.hash.generated.i64/hash	stdlib.hash/hash	hash	stdlib.hash:stdlib.hash/hash(type_i64)

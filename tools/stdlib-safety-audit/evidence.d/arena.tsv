@@ -1,0 +1,71 @@
+owner	risk	positive	adversarial
+extern:stdlib.arena/tl_arena_current	abi-callback	-	-
+extern:stdlib.arena/tl_arena_current	resource-state	-	-
+extern:stdlib.arena/tl_arena_destroy	abi-callback	-	-
+extern:stdlib.arena/tl_arena_destroy	data-race-ordering	-	-
+extern:stdlib.arena/tl_arena_destroy	lifetime-ownership	-	-
+extern:stdlib.arena/tl_arena_destroy	memory-validity	-	-
+extern:stdlib.arena/tl_arena_destroy	resource-state	-	-
+extern:stdlib.arena/tl_arena_make	abi-callback	-	-
+extern:stdlib.arena/tl_arena_make	memory-validity	-	-
+extern:stdlib.arena/tl_arena_make	resource-state	-	-
+extern:stdlib.arena/tl_arena_make_atomic	abi-callback	-	-
+extern:stdlib.arena/tl_arena_make_atomic	memory-validity	-	-
+extern:stdlib.arena/tl_arena_make_atomic	resource-state	-	-
+extern:stdlib.arena/tl_arena_make_small	abi-callback	-	-
+extern:stdlib.arena/tl_arena_make_small	memory-validity	-	-
+extern:stdlib.arena/tl_arena_make_small	resource-state	-	-
+extern:stdlib.arena/tl_arena_set	abi-callback	-	-
+extern:stdlib.arena/tl_arena_set	resource-state	-	-
+extern:stdlib.arena/tl_region_mark	abi-callback	-	-
+extern:stdlib.arena/tl_region_mark	resource-state	-	-
+extern:stdlib.arena/tl_region_reset	abi-callback	-	-
+extern:stdlib.arena/tl_region_reset	data-race-ordering	-	-
+extern:stdlib.arena/tl_region_reset	lifetime-ownership	-	-
+extern:stdlib.arena/tl_region_reset	memory-validity	-	-
+extern:stdlib.arena/tl_region_reset	resource-state	-	-
+function:stdlib.arena/current	lifetime-ownership	-	-
+function:stdlib.arena/current	resource-state	fixture|tests/integration/in_arena.tl|    (test.assert-true (arena.eq? after home) "in-arena restores active arena")	-
+function:stdlib.arena/destroy	data-race-ordering	-	-
+function:stdlib.arena/destroy	lifetime-ownership	inline|stdlib/arena.tl|arena-first-class-api|linux-0	-
+function:stdlib.arena/destroy	memory-validity	-	-
+function:stdlib.arena/destroy	resource-state	-	-
+function:stdlib.arena/destroy-safe!	data-race-ordering	fixture|tests/integration/arena_atomic_rewind_destroy_safe.tl|          (if (= joined 20)	fixture|tests/safety/arena_atomic_destroy_before_join_reject.tl|          (arena.destroy-safe! owner)
+function:stdlib.arena/destroy-safe!	lifetime-ownership	fixture|tests/integration/arena_atomic_rewind_destroy_safe.tl|          (if (= joined 20)	fixture|tests/safety/arena_atomic_destroy_value_use_after_reject.tl|      (string-length text))))
+function:stdlib.arena/destroy-safe!	memory-validity	-	-
+function:stdlib.arena/destroy-safe!	resource-state	-	-
+function:stdlib.arena/eq?	resource-state	fixture|tests/integration/arena_identity_observers.tl|        (arena.eq? owner view)	fixture|tests/integration/arena_identity_observers.tl|        (not (arena.eq? owner home))
+function:stdlib.arena/from-raw-handle	lifetime-ownership	fixture|tests/integration/arena_raw_authority.tl|    [size : i64 (in-arena view (string.string-length (string.concat "a" "b")))]	fixture|tests/safety/arena_raw_interop_requires_unsafe.tl|  (arena.raw-handle (arena.from-raw-handle 0)))
+function:stdlib.arena/from-raw-handle	resource-state	fixture|tests/integration/arena_identity_observers.tl|        (= (arena.raw-handle view) raw)	fixture|tests/integration/arena_identity_observers.tl|        (= (arena.raw-handle zero) 0)
+function:stdlib.arena/make	lifetime-ownership	fixture|tests/integration/arena_branded_handle.tl|  (> (memory.raw-handle owner) 0))	-
+function:stdlib.arena/make	memory-validity	-	-
+function:stdlib.arena/make	resource-state	inline|stdlib/arena.tl|arena-first-class-api|linux-0	-
+function:stdlib.arena/make-atomic	data-race-ordering	fixture|tests/integration/arena_atomic_rewind_destroy_safe.tl|          (if (= joined 20)	fixture|tests/safety/arena_atomic_destroy_before_join_reject.tl|          (arena.destroy-safe! owner)
+function:stdlib.arena/make-atomic	lifetime-ownership	fixture|tests/integration/arena_atomic_rewind_destroy_safe.tl|          (if (= joined 20)	-
+function:stdlib.arena/make-atomic	memory-validity	-	-
+function:stdlib.arena/make-atomic	resource-state	-	-
+function:stdlib.arena/mark	lifetime-ownership	-	-
+function:stdlib.arena/mark	resource-state	inline|stdlib/arena.tl|arena-first-class-api|linux-0	-
+function:stdlib.arena/mark-eq?	resource-state	fixture|tests/integration/arena_identity_observers.tl|    (unless (arena.mark-eq? before restored) (return false))	fixture|tests/integration/arena_identity_observers.tl|    (when (arena.mark-eq? before after) (return false))
+function:stdlib.arena/mark-from-raw-handle	lifetime-ownership	fixture|tests/integration/arena_identity_observers.tl|    (unless (arena.mark-eq? before restored) (return false))	fixture|tests/safety/arena_mark_raw_interop_requires_unsafe.tl|  (arena.mark-raw-handle (arena.mark-from-raw-handle 0)))
+function:stdlib.arena/mark-from-raw-handle	resource-state	fixture|tests/integration/arena_identity_observers.tl|    (unless (= (arena.mark-raw-handle restored) word) (return false))	fixture|tests/integration/arena_identity_observers.tl|    (unless (= (arena.mark-raw-handle inactive) 0) (return false))
+function:stdlib.arena/mark-raw-handle	resource-state	fixture|tests/integration/arena_identity_observers.tl|    (unless (= (arena.mark-raw-handle restored) word) (return false))	fixture|tests/integration/arena_identity_observers.tl|    (unless (= (arena.mark-raw-handle inactive) 0) (return false))
+function:stdlib.arena/phase	lifetime-ownership	fixture|tests/integration/arena_phase_rewind_destroy.tl|        "pre-phase value survives")	fixture|tests/safety/arena_phase_rewind_use_after_reject.tl|      (length text))))
+function:stdlib.arena/phase	resource-state	fixture|tests/integration/arena_phase_rewind_destroy.tl|        "pre-phase value survives")	-
+function:stdlib.arena/raw-handle	resource-state	fixture|tests/integration/arena_branded_handle.tl|  (> (memory.raw-handle owner) 0))	fixture|tests/integration/arena_raw_authority.tl|      (if (= (arena.raw-handle zero) 0)
+function:stdlib.arena/rewind	data-race-ordering	-	-
+function:stdlib.arena/rewind	lifetime-ownership	inline|stdlib/arena.tl|arena-first-class-api|linux-0	-
+function:stdlib.arena/rewind	memory-validity	-	-
+function:stdlib.arena/rewind	resource-state	inline|stdlib/arena.tl|arena-first-class-api|linux-0	fixture|tests/safety/manual_arena_reset_unsafe_reject.tl|  (arena.rewind (arena.mark)))
+function:stdlib.arena/rewind-safe!	data-race-ordering	fixture|tests/integration/arena_atomic_rewind_destroy_safe.tl|          (if (= joined 20)	-
+function:stdlib.arena/rewind-safe!	lifetime-ownership	fixture|tests/integration/arena_phase_rewind_destroy.tl|        "pre-phase value survives")	fixture|tests/safety/arena_phase_rewind_use_after_reject.tl|      (length text))))
+function:stdlib.arena/rewind-safe!	memory-validity	-	-
+function:stdlib.arena/rewind-safe!	resource-state	fixture|tests/integration/arena_phase_rewind_destroy.tl|        "pre-phase value survives")	-
+function:stdlib.arena/set!	lifetime-ownership	-	-
+function:stdlib.arena/set!	resource-state	inline|stdlib/arena.tl|arena-first-class-api|linux-0	-
+struct:stdlib.arena/Arena	lifetime-ownership	fixture|tests/integration/arena_raw_authority.tl|    [size : i64 (in-arena view (string.string-length (string.concat "a" "b")))]	fixture|tests/safety/arena_raw_constructor_reject.tl|        (arena.Arena 0))]
+struct:stdlib.arena/Arena	resource-state	fixture|tests/integration/arena_identity_observers.tl|        (arena.eq? owner view)	fixture|tests/integration/arena_identity_observers.tl|        (not (arena.eq? owner zero))
+struct:stdlib.arena/ArenaMark	lifetime-ownership	fixture|tests/integration/arena_identity_observers.tl|    (unless (arena.mark-eq? before restored) (return false))	fixture|tests/safety/arena_mark_ctor_opaque_reject.tl|    (arena.mark-raw-handle (arena.ArenaMark 0))))
+struct:stdlib.arena/ArenaMark	resource-state	fixture|tests/integration/arena_identity_observers.tl|    (unless (= (arena.mark-raw-handle restored) word) (return false))	fixture|tests/integration/arena_identity_observers.tl|    (unless (= (arena.mark-raw-handle inactive) 0) (return false))
+struct:stdlib.arena/ArenaPhase	lifetime-ownership	fixture|tests/integration/arena_phase_rewind_destroy.tl|        "pre-phase value survives")	fixture|tests/safety/arena_phase_rewind_use_after_reject.tl|      (length text))))
+struct:stdlib.arena/ArenaPhase	resource-state	fixture|tests/integration/arena_phase_rewind_destroy.tl|        "post-rewind value works")	fixture|tests/safety/arena_phase_non_direct_owner_reject.tl|    [phase : arena.ArenaPhase (arena.phase owner)]

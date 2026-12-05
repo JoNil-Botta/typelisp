@@ -37,6 +37,7 @@
 (import lint_core)
 (import compiler_ctfe as ctfe)
 (import lint_manual_result)
+(import lint_match_coverage)
 (import lint_config_core as lint_config)
 (import config_cli_core as config_cli)
 (import lint_baseline_cli as baseline)
@@ -91,6 +92,7 @@
       false
       false
       false
+      false
       false)))
 
 ;: Translate the staged lint switches into the shared typed policy without
@@ -108,6 +110,7 @@
     redundant-function-name
     redundant-begin
     false
+    false
     prefer-dotted-field
     name-case
     noncanonical-boolean-expression
@@ -124,7 +127,7 @@
   (:cold) : String
   (str_cat.str-cat
     "--generate-baseline <file> --baseline <file> --baseline-root <dir> --baseline-package <name> --baseline-generated <source> --baseline-ratchet <report|stale> --check --deprecated-string-concat --redundant-function-name
-     --redundant-begin --manual-result-propagation
+     --redundant-begin --manual-result-propagation --covered-match-arm
      --prefer-dotted-field --name-case --noncanonical-boolean-expression
      --identical-if-branches --format <rich|flat> --cfg <name>
      --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
@@ -1493,7 +1496,8 @@
   (path String)
   (findings lint_core.LintFindings)
   (baseline-file i64)
-  (propagation lint_manual_result.ManualResultScan))
+  (propagation lint_manual_result.ManualResultScan)
+  (coverage lint_match_coverage.CoverageScan))
 
 (define (selfhost-lint-collect-must-use!
   [address : i64]
@@ -1548,6 +1552,14 @@
             facts
             (& state.path)
             (& state.propagation)
+            findings)))
+      (when
+        state.coverage.enabled
+        (set!
+          findings
+          (lint_match_coverage.coverage-collect
+            facts
+            (& state.coverage)
             findings))))
     (unsafe
       (set! (deref batch).findings findings))))
@@ -1637,7 +1649,8 @@
         false
         false))
     0
-    (lint_manual_result.manual-result-scan-disabled)))
+    (lint_manual_result.manual-result-scan-disabled)
+    (lint_match_coverage.coverage-scan-disabled)))
 
 (define (selfhost-lint-typed-findings-for-baseline
   [path : String]
@@ -1649,11 +1662,14 @@
   [track-must-use? : bool]
   [policy : (& lint_policy.LintPolicyResolution)]
   [baseline-file : i64]
-  [propagation : lint_manual_result.ManualResultScan]) : lint_core.LintFindings
+  [propagation : lint_manual_result.ManualResultScan]
+  [coverage : lint_match_coverage.CoverageScan]) : lint_core.LintFindings
   (let
     [job-state : tc.TcJobState (tc.tc-job-state-new)]
     [propagation-ranges : (__tl_dyn-array i64)
       (lint_manual_result.manual-result-ranges (& propagation))]
+    [coverage-positions : (__tl_dyn-array i64)
+      (lint_match_coverage.coverage-positions (& coverage))]
     [unused-unsafe : tc.TcUnusedUnsafeState
       (tc.tc-job-state-unused-unsafe job-state)]
     (set! selfhost-lint-typed-error "")
@@ -1671,7 +1687,8 @@
             (string.copy (& path))
             (lint_core.lint-findings-empty)
             baseline-file
-            propagation))]
+            propagation
+            coverage))]
       (when lint-pool-active? (ast.ast-node-pool-compat-context-clear!))
       (let
         [checked : compiler_check_core.ResultCompilerCheck
@@ -1708,6 +1725,7 @@
                     (baseline.generated? baseline-file)
                     (= baseline-file 0)
                     propagation-ranges
+                    coverage-positions
                     (unsafe
                       (cast (ptr->int (__tl_array-data batch)) : i64))
                     selfhost-lint-collect-must-use!))]
@@ -1732,7 +1750,8 @@
                 ""
                 (lint_core.lint-findings-empty)
                 0
-                (lint_manual_result.manual-result-scan-disabled))).findings)]
+                (lint_manual_result.manual-result-scan-disabled)
+                (lint_match_coverage.coverage-scan-disabled))).findings)]
         [findings : lint_core.LintFindings
           (match checked
             [(Ok _ _)
@@ -1905,6 +1924,13 @@
       (if manual-result-propagation?
         (lint_manual_result.manual-result-scan-program (& program))
         (lint_manual_result.manual-result-scan-disabled))]
+    [covered-match-arm? : bool
+      (lint_policy.lint-policy-rule-enabled? policy "covered-match-arm")]
+    ;; The same contract as `propagation`: empty when the rule is off.
+    [coverage : lint_match_coverage.CoverageScan
+      (if covered-match-arm?
+        (lint_match_coverage.coverage-scan-program (& program))
+        (lint_match_coverage.coverage-scan-disabled))]
     [ordinary : lint_core.LintFindings
       (selfhost-lint-program-findings-with-policy
         path
@@ -1927,6 +1953,7 @@
       (if (or
         must-use?
         manual-result-propagation?
+        covered-match-arm?
         (> unknown-count 0)
         (!= baseline-file 0))
         (let
@@ -1951,10 +1978,11 @@
             context
             (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
             (> unknown-count 0)
-            (or must-use? manual-result-propagation?)
+            (or must-use? manual-result-propagation? covered-match-arm?)
             policy
             baseline-file
-            propagation))
+            propagation
+            coverage))
         (lint_core.lint-findings-empty))]
     [base : lint_core.LintFindings
       (if (> unknown-count 0)

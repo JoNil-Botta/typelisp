@@ -1,0 +1,21 @@
+owner	risk	positive	adversarial
+extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	abi-callback	-	-
+extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	aliasing	-	-
+extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	lifetime-ownership	-	-
+extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	memory-validity	-	-
+extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	resource-state	-	-
+function:stdlib.text_buf_family/text-buf-family-arena-owner-root	lifetime-ownership	-	-
+function:stdlib.text_buf_family/text-buf-family-arena-owner-root	memory-validity	-	-
+function:stdlib.text_buf_family/text-buf-family-arena-owner-root	resource-state	-	-
+function:stdlib.text_buf_family/text-buf-family-string-stride	lifetime-ownership	-	-
+function:stdlib.text_buf_family/text-buf-family-string-stride	resource-state	-	-
+macro:stdlib.text_buf_family/owned	aliasing	-	-
+macro:stdlib.text_buf_family/owned	lifetime-ownership	-	-
+macro:stdlib.text_buf_family/owned	resource-state	-	-
+macro:stdlib.text_buf_family/text-buf-owned-store-commit!	aliasing	-	-
+macro:stdlib.text_buf_family/text-buf-owned-store-commit!	lifetime-ownership	-	-
+macro:stdlib.text_buf_family/text-buf-owned-store-commit!	resource-state	fixture|tests/integration/stdlib_text_buf.tl|      (string.eq (text_buf.render left) "abc-left")	fixture|tests/integration/stdlib_text_buf.tl|      (string.eq (text_buf.render right) "abc-right"))))
+macro:stdlib.text_buf_family/text-buf-owned-store-write!	aliasing	-	-
+macro:stdlib.text_buf_family/text-buf-owned-store-write!	lifetime-ownership	-	-
+macro:stdlib.text_buf_family/text-buf-owned-store-write!	memory-validity	-	fixture|tests/safety/macro_unsafe_hygiene_text_buf_store_write_reject.tl|    (text_buf_family.text-buf-owned-store-write! store (ptr-read p) "ok")
+macro:stdlib.text_buf_family/text-buf-owned-store-write!	resource-state	-	-

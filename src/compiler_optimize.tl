@@ -3548,6 +3548,499 @@
             [_ unit])]
         [_ unit]))))
 
+;; --- three-input bitwise function fold (bitfold) -----------------------------
+;;
+;; A `bit_xor` / `bit_or` root whose operand tree is built from single-use
+;; `bit_and` / `bit_or` / `bit_xor` / `bit_not` temporaries over at most three
+;; distinct leaf vars computes, bit by bit, one of the 256 three-input boolean
+;; functions. The pass evaluates that function's 8-entry truth table -- leaf k
+;; reads as the column mask 0xF0 / 0xCC / 0xAA (opt-bitfold-leaf-mask) -- and,
+;; when the table names a function with a cheaper known form, rewrites the root
+;; into that form:
+;;
+;;   choose s ? t : f    (s & t) ^ (~s & f), (s & t) | (~s & f), ...
+;;                       -> ((t ^ f) & s) ^ f                        3 ops
+;;   majority x, y, z    (x & y) ^ (x & z) ^ (y & z), the `|` forms, ...
+;;                       -> (x & y) | (z & (x | y))                  4 ops
+;;
+;; Matching the table rather than an instruction shape covers every operand
+;; order, association and `^` / `|` spelling at once, and a tree that already
+;; has the cheap form is never rewritten (the rule fires only when the tree has
+;; strictly more ops than the replacement). The identities hold per bit, so
+;; they are width-generic: any integer type, one type across the whole tree.
+;;
+;; THE TREE. An operand is an INTERIOR node when it is a var with exactly one
+;; use in the function -- the tree's own read -- whose reaching definition is a
+;; bitwise op of the root's type within opt-bitfold-def-window instructions
+;; above its reader in the same block. Every other var is a LEAF, which must
+;; still hold, at the root, the value the tree read
+;; (opt-rotate-source-stable?), because the replacement reads it there. A
+;; non-var operand refuses the root. The interiors the rewrite strands are dead
+;; and the `dce` stage that follows removes them.
+(define (opt-bitfold-def-window) : i64
+  16)
+
+;; Most interior nodes one tree may absorb; the largest tree either rule
+;; replaces has four (majority's three ands and an inner xor).
+(define (opt-bitfold-node-limit) : i64
+  8)
+
+(define (opt-bitfold-choose-cost) : i64
+  3)
+
+(define (opt-bitfold-majority-cost) : i64
+  4)
+
+;; 0xE8: true when at least two of the three columns are.
+(define (opt-bitfold-majority-table) : i64
+  232)
+
+(define (opt-bitfold-leaf-mask [k : i64]) : i64
+  (cond [(= k 0) 240] [(= k 1) 204] [else 170]))
+
+;; The truth table of `s ? t : f` over leaf indices s, t, f.
+(define (opt-bitfold-choose-table [s : i64] [t : i64] [f : i64]) : i64
+  (let
+    [ms : i64 (opt-bitfold-leaf-mask s)]
+    (bit-or
+      (bit-and ms (opt-bitfold-leaf-mask t))
+      (bit-and (bit-xor ms 255) (opt-bitfold-leaf-mask f)))))
+
+;; The `s * 16 + t * 4 + f` choose permutation whose table is `table`, or -1.
+(define (opt-bitfold-choose-match [table : i64]) : i64
+  (let
+    [found : i64 -1]
+    (for [s (iterator.range 0 3)]
+      (for [t (iterator.range 0 3)]
+        (let
+          [f : i64 (- 3 (+ s t))]
+          (when
+            (and
+              (< found 0)
+              (not (= s t))
+              (= (opt-bitfold-choose-table s t f) table))
+            (set! found (+ (* s 16) (* t 4) f))))))
+    found))
+
+;; One code per integer width/signedness, 0 for every type the fold leaves
+;; alone. Equal nonzero codes are the "one type across the tree" check.
+(define (opt-bitfold-type-code [ty : (& ty ast.AstType)]) : i64
+  (match ty
+    [(I8) 1]
+    [(I16) 2]
+    [(I32) 3]
+    [(I64) 4]
+    [(U8) 5]
+    [(U16) 6]
+    [(U32) 7]
+    [(U64) 8]
+    [_ 0]))
+
+(define (opt-bitfold-root-op? [op : (& op ir.CompilerIrBinOp)]) : bool
+  (match op
+    [(or (BitXor) (BitOr)) true]
+    [_ false]))
+
+(define (opt-bitfold-interior?
+  [instr : (& instr ir.CompilerIrInstr)]
+  [code : i64]) : bool
+  (match instr
+    [(BinOp _ op _ _ ty)
+      (and
+        (match op
+          [(or (BitAnd) (BitOr) (BitXor)) true]
+          [_ false])
+        (= (opt-bitfold-type-code ty) code))]
+    [(UnOp _ op _ ty)
+      (and
+        (match op
+          [(BitNot) true]
+          [_ false])
+        (= (opt-bitfold-type-code ty) code))]
+    [_ false]))
+
+(defstruct OptBitfoldTree
+  (leaves (__tl_dyn-array i64))
+  (leaf-count i64)
+  (interiors (__tl_dyn-array i64))
+  (interior-count i64)
+  (ok? bool))
+
+(define (opt-bitfold-tree-new) : OptBitfoldTree
+  (OptBitfoldTree
+    (__tl_make-array i64 3)
+    0
+    (__tl_make-array i64 (opt-bitfold-node-limit))
+    0
+    true))
+
+;; The slot of `var`'s reaching definition above `reader` in the window, when it
+;; is an interior op of type `code`; -1 otherwise.
+(define (opt-bitfold-tree-def
+  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
+  [reader : i64]
+  [var : i64]
+  [code : i64]) : i64
+  (let
+    [at : i64 (- reader 1)]
+    [stop : i64 (- reader (opt-bitfold-def-window))]
+    [found : i64 -1]
+    (while (and (>= at 0) (>= at stop))
+      (match (opt-instr-def-var (& (array-ref slots at)))
+        [(option_i64.Some def)
+          (when
+            (= def var)
+            (when
+              (opt-bitfold-interior? (& (array-ref slots at)) code)
+              (set! found at))
+            (set! at 0))]
+        [_ unit])
+      (-= at 1))
+    found))
+
+;; A leaf read at `reader`: its column mask, after interning it in the tree.
+(define (opt-bitfold-leaf!
+  [tree : (&mut tree OptBitfoldTree)]
+  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
+  [root : i64]
+  [reader : i64]
+  [var : i64]) : i64
+  (if (not (opt-rotate-source-stable? slots reader root var))
+    (begin
+      (set! tree.ok? false)
+      0)
+    (let
+      [found : i64 -1]
+      (for [k (iterator.range 0 tree.leaf-count)]
+        (when (= (array-ref tree.leaves k) var) (set! found k)))
+      (when
+        (< found 0)
+        (if (< tree.leaf-count 3)
+          (begin
+            (set! (array-ref tree.leaves tree.leaf-count) var)
+            (set! found tree.leaf-count)
+            (+= tree.leaf-count 1))
+          (set! tree.ok? false)))
+      (if (< found 0)
+        0
+        (opt-bitfold-leaf-mask found)))))
+
+;; The truth table of `value` read at `reader`, growing `tree` as it goes.
+(define (opt-bitfold-eval!
+  [tree : (&mut tree OptBitfoldTree)]
+  [items : (& items (__tl_dyn-array i64))]
+  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
+  [root : i64]
+  [reader : i64]
+  [value : (& value ir.CompilerIrValue)]
+  [code : i64]) : i64
+  (match value
+    [(Var var)
+      (let
+        [def : i64
+          (if (and
+            (>= var 0)
+            (< var (array-length items))
+            (= (array-ref items var) 1)
+            (< tree.interior-count (opt-bitfold-node-limit)))
+            (opt-bitfold-tree-def slots reader var code)
+            -1)]
+        (if (< def 0)
+          (opt-bitfold-leaf! tree slots root reader var)
+          (begin
+            (set! (array-ref tree.interiors tree.interior-count) def)
+            (+= tree.interior-count 1)
+            (match (& (array-ref slots def))
+              [(BinOp _ op lhs rhs _)
+                (let
+                  [left : i64
+                    (opt-bitfold-eval! tree items slots root def lhs code)]
+                  [right : i64
+                    (opt-bitfold-eval! tree items slots root def rhs code)]
+                  (match op
+                    [(BitAnd) (bit-and left right)]
+                    [(BitOr) (bit-or left right)]
+                    [_ (bit-xor left right)]))]
+              [(UnOp _ _ src _)
+                (bit-xor
+                  (opt-bitfold-eval! tree items slots root def src code)
+                  255)]
+              [_
+                (set! tree.ok? false)
+                0]))))]
+    [_
+      (set! tree.ok? false)
+      0]))
+
+;; The rewrite a root gets: 0 none, 1 choose, 2 majority.
+(define (opt-bitfold-kind-none) : i64
+  0)
+
+(define (opt-bitfold-kind-choose) : i64
+  1)
+
+(define (opt-bitfold-kind-majority) : i64
+  2)
+
+;; Per-block plan: one rewrite kind and three leaf vars per instruction slot.
+;; For choose the leaves are stored as (s, t, f).
+(defstruct OptBitfoldPlan
+  (kind (__tl_dyn-array i64))
+  (leaf0 (__tl_dyn-array i64))
+  (leaf1 (__tl_dyn-array i64))
+  (leaf2 (__tl_dyn-array i64))
+  (any? bool))
+
+;; Decide the root at `at`; on a rewrite, record it in `plan` and move the use
+;; counts from the stranded tree onto the replacement's leaf reads.
+(define (opt-bitfold-plan-root!
+  [plan : (&mut plan OptBitfoldPlan)]
+  [items : (&mut items (__tl_dyn-array i64))]
+  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
+  [at : i64]) : bool
+  (match (& (array-ref slots at))
+    [(BinOp dst op lhs rhs ty)
+      (let
+        [code : i64 (opt-bitfold-type-code ty)]
+        (if (or
+          (= code 0)
+          (not (opt-bitfold-root-op? op))
+          (not (opt-used-array-contains items dst)))
+          false
+          (let
+            [tree : OptBitfoldTree (opt-bitfold-tree-new)]
+            [left : i64
+              (opt-bitfold-eval! (&mut tree) items slots at at lhs code)]
+            [right : i64
+              (opt-bitfold-eval! (&mut tree) items slots at at rhs code)]
+            [table : i64
+              (match op
+                [(BitOr) (bit-or left right)]
+                [_ (bit-xor left right)])]
+            [cost : i64 (+ tree.interior-count 1)]
+            [choose : i64
+              (if (and tree.ok? (= tree.leaf-count 3))
+                (opt-bitfold-choose-match table)
+                -1)]
+            [kind : i64
+              (cond
+                [(or (not tree.ok?) (< tree.leaf-count 3))
+                  (opt-bitfold-kind-none)]
+                [(and (>= choose 0) (> cost (opt-bitfold-choose-cost)))
+                  (opt-bitfold-kind-choose)]
+                [(and
+                    (= table (opt-bitfold-majority-table))
+                    (> cost (opt-bitfold-majority-cost)))
+                  (opt-bitfold-kind-majority)]
+                [else (opt-bitfold-kind-none)])]
+            (if (= kind (opt-bitfold-kind-none))
+              false
+              (let
+                [l0 : i64
+                  (if (= kind (opt-bitfold-kind-choose))
+                    (array-ref tree.leaves (shr choose 4))
+                    (array-ref tree.leaves 0))]
+                [l1 : i64
+                  (if (= kind (opt-bitfold-kind-choose))
+                    (array-ref tree.leaves (bit-and (shr choose 2) 3))
+                    (array-ref tree.leaves 1))]
+                [l2 : i64
+                  (if (= kind (opt-bitfold-kind-choose))
+                    (array-ref tree.leaves (bit-and choose 3))
+                    (array-ref tree.leaves 2))]
+                (set! (array-ref plan.kind at) kind)
+                (set! (array-ref plan.leaf0 at) l0)
+                (set! (array-ref plan.leaf1 at) l1)
+                (set! (array-ref plan.leaf2 at) l2)
+                (opt-remove-instr-uses! items (& (array-ref slots at)))
+                (for [k (iterator.range 0 tree.interior-count)]
+                  (opt-remove-instr-uses!
+                    items
+                    (& (array-ref slots (array-ref tree.interiors k)))))
+                ;; choose reads s once, t once, f twice; majority reads x and y
+                ;; twice and z once.
+                (if (= kind (opt-bitfold-kind-choose))
+                  (begin
+                    (opt-used-array-add items l0)
+                    (opt-used-array-add items l1)
+                    (opt-used-array-add items l2)
+                    (opt-used-array-add items l2))
+                  (begin
+                    (opt-used-array-add items l0)
+                    (opt-used-array-add items l0)
+                    (opt-used-array-add items l1)
+                    (opt-used-array-add items l1)
+                    (opt-used-array-add items l2)))
+                true)))))]
+    [_ false]))
+
+(define (opt-bitfold-fresh! [cursor : (&mut cursor (__tl_dyn-array i64))]) : i64
+  (let
+    [var : i64 (array-ref cursor 0)]
+    (set! (array-ref cursor 0) (+ var 1))
+    var))
+
+(define (opt-bitfold-emit!
+  [builder : (&mut builder ir.CompilerIrInstrBuilder)]
+  [cursor : (&mut cursor (__tl_dyn-array i64))]
+  [kind : i64]
+  [dst : i64]
+  [l0 : i64]
+  [l1 : i64]
+  [l2 : i64]
+  [ty : (& ty ast.AstType)]) : unit
+  (if (= kind (opt-bitfold-kind-choose))
+    ;; s = l0, t = l1, f = l2: ((t ^ f) & s) ^ f
+    (let
+      [diff : i64 (opt-bitfold-fresh! cursor)]
+      [pick : i64 (opt-bitfold-fresh! cursor)]
+      (ir.compiler-ir-instr-builder-push!
+        builder
+        (BinOp diff (BitXor) (Var l1) (Var l2) (ast.clone-ast-type ty)))
+      (ir.compiler-ir-instr-builder-push!
+        builder
+        (BinOp pick (BitAnd) (Var diff) (Var l0) (ast.clone-ast-type ty)))
+      (ir.compiler-ir-instr-builder-push!
+        builder
+        (BinOp dst (BitXor) (Var pick) (Var l2) (ast.clone-ast-type ty))))
+    ;; (x & y) | (z & (x | y))
+    (let
+      [any : i64 (opt-bitfold-fresh! cursor)]
+      [some : i64 (opt-bitfold-fresh! cursor)]
+      [both : i64 (opt-bitfold-fresh! cursor)]
+      (ir.compiler-ir-instr-builder-push!
+        builder
+        (BinOp any (BitOr) (Var l0) (Var l1) (ast.clone-ast-type ty)))
+      (ir.compiler-ir-instr-builder-push!
+        builder
+        (BinOp some (BitAnd) (Var any) (Var l2) (ast.clone-ast-type ty)))
+      (ir.compiler-ir-instr-builder-push!
+        builder
+        (BinOp both (BitAnd) (Var l0) (Var l1) (ast.clone-ast-type ty)))
+      (ir.compiler-ir-instr-builder-push!
+        builder
+        (BinOp dst (BitOr) (Var both) (Var some) (ast.clone-ast-type ty))))))
+
+;; One block's plan, made bottom-up so the outermost root claims a tree before
+;; any root inside it.
+(define (opt-bitfold-plan-seq
+  [items : (&mut items (__tl_dyn-array i64))]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : OptBitfoldPlan
+  (let
+    [count : i64 instrs.len]
+    [plan : OptBitfoldPlan
+      (OptBitfoldPlan
+        (__tl_make-array i64 count)
+        (__tl_make-array i64 count)
+        (__tl_make-array i64 count)
+        (__tl_make-array i64 count)
+        false)]
+    [at : i64 (- count 1)]
+    (while (>= at 0)
+      (when
+        (opt-bitfold-plan-root! (&mut plan) items (& instrs.slots) at)
+        (set! plan.any? true))
+      (-= at 1))
+    plan))
+
+(define (opt-bitfold-rewrite-seq
+  [plan : (& plan OptBitfoldPlan)]
+  [cursor : (&mut cursor (__tl_dyn-array i64))]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
+  (let
+    [count : i64 instrs.len]
+    [builder : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity (+ count 8))]
+    (for [index (iterator.range 0 count)]
+      (let
+        [kind : i64 (array-ref plan.kind index)]
+        (if (= kind (opt-bitfold-kind-none))
+          (ir.compiler-ir-instr-builder-push!
+            (&mut builder)
+            (ir.compiler-ir-instr-seq-ref instrs index))
+          (match (& (array-ref instrs.slots index))
+            [(BinOp dst _ _ _ ty)
+              (opt-bitfold-emit!
+                (&mut builder)
+                cursor
+                kind
+                dst
+                (array-ref plan.leaf0 index)
+                (array-ref plan.leaf1 index)
+                (array-ref plan.leaf2 index)
+                ty)]
+            [_ unit]))))
+    (ir.compiler-ir-instr-builder-to-seq builder)))
+
+;; Whether `func` holds both a `bit_and` and a `bit_xor` / `bit_or`, the least
+;; either rule needs; everything else skips the use-count walk.
+(define (opt-bitfold-candidates? [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (let
+    [and? : bool false]
+    [root? : bool false]
+    (match blocks
+      [(Array seq)
+        (for [index (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq index)
+            [(Block _ instrs)
+              (for [at (iterator.range 0 instrs.len)]
+                (match (& (array-ref instrs.slots at))
+                  [(BinOp _ op _ _ _)
+                    (match op
+                      [(BitAnd) (set! and? true)]
+                      [(or (BitXor) (BitOr)) (set! root? true)]
+                      [_ unit])]
+                  [_ unit]))]))])
+    (and and? root?)))
+
+;; The pass. Returns `func` itself when nothing folds, so the stage wrapper's
+;; storage comparison sees a no-op.
+(define (opt-bitfold-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (match func
+    [(Function name params ret-ty frame blocks function-abi cold?)
+      (if (or (< frame 1) (not (opt-bitfold-candidates? (& blocks))))
+        (Function name params ret-ty frame blocks function-abi cold?)
+        (let
+          [items : (__tl_dyn-array i64)
+            (opt-collect-blocks-uses-array frame (& blocks))]
+          [cursor : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+          [changed? : bool false]
+          (set! (array-ref cursor 0) frame)
+          (match (& blocks)
+            [(Array seq)
+              (let
+                [count : i64 (ir.compiler-ir-block-seq-count seq)]
+                [out : (__tl_dyn-array ir.CompilerIrBlock)
+                  (__tl_make-array ir.CompilerIrBlock count)]
+                (for [index (iterator.range 0 count)]
+                  (set!
+                    (array-ref out index)
+                    (match (ir.compiler-ir-block-seq-ref seq index)
+                      [(Block label instrs)
+                        (let
+                          [plan : OptBitfoldPlan
+                            (opt-bitfold-plan-seq (&mut items) (& instrs))]
+                          (if plan.any?
+                            (begin
+                              (set! changed? true)
+                              (ir.CompilerIrBlock.Block
+                                label
+                                (opt-bitfold-rewrite-seq
+                                  (& plan)
+                                  (&mut cursor)
+                                  (& instrs))))
+                            (ir.CompilerIrBlock.Block label instrs)))])))
+                (if changed?
+                  (Function
+                    name
+                    params
+                    ret-ty
+                    (array-ref cursor 0)
+                    (Array (ir.CompilerIrBlockSeq out count))
+                    function-abi
+                    cold?)
+                  (Function name params ret-ty frame blocks function-abi cold?)))])))]))
+
 ;; A pure temporary-producing instruction is dead when its result var is unused
 ;; in the array-backed use set the pipeline DCE runs on. Calls (side-effecting)
 ;; and control-flow instructions are never dead here.
@@ -22604,6 +23097,8 @@
       [(string.eq pass "successor_sink") (Shared)]
       [(string.eq pass "bool_branch_late")
         (NotObservable "rewrites branch conditions")]
+      [(string.eq pass "bitfold")
+        (NotObservable "rewrites bitwise trees, never an addr_of")]
       [(string.eq pass "dce") (Effect)]
       [(string.eq pass "load_sink") (Shared)]
       [else (Missing)])))
@@ -97877,6 +98372,13 @@
     ;; full iteration, whose `gvn` would fold them back onto one var and leave
     ;; the copy behind as dead code -- which then reads as an impure link to
     ;; the classifier-chain pass and truncates a symbol-class bitmask chain.
+    ;; Above `dce`, which removes the interiors a fold strands.
+    [s
+      (opt-stage
+        "bitfold"
+        (opt-pass-with-ssa-preserving-func
+          (opt-bitfold-function (opt-pass-func s))
+          s))]
     [s
       (opt-stage-effect
         "dce"

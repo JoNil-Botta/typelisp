@@ -1,0 +1,5 @@
+owner	generator	item	specialization
+function:stdlib.eq.generated.String/eq	stdlib.eq/eq	eq	stdlib.eq:stdlib.eq/eq(type_String)
+function:stdlib.eq.generated.String/eq?	stdlib.eq/eq	eq?	stdlib.eq:stdlib.eq/eq(type_String)
+function:stdlib.eq.generated.i64/eq	stdlib.eq/eq	eq	stdlib.eq:stdlib.eq/eq(type_i64)
+function:stdlib.eq.generated.i64/eq?	stdlib.eq/eq	eq?	stdlib.eq:stdlib.eq/eq(type_i64)

@@ -6626,11 +6626,11 @@
 (define (compiler-backend-binop-operand-ty
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [op : compiler_ir_types.CompilerIrBinOp]
-  [lhs : compiler_ir_types.CompilerIrValue]
-  [rhs : compiler_ir_types.CompilerIrValue]
+  [op : (& compiler_ir_types.CompilerIrBinOp)]
+  [lhs : (& compiler_ir_types.CompilerIrValue)]
+  [rhs : (& compiler_ir_types.CompilerIrValue)]
   [result-ty : compiler_ast_types.AstType]) : compiler_ast_types.AstType
-  (if (compiler_ir_types.compiler-ir-binop-compare? (& op))
+  (if (compiler_ir_types.compiler-ir-binop-compare? op)
     ;; New comparison IR records the operand type directly. Keep the old Bool
     ;; inference fallback for hand-authored optimizer/backend fixtures while
     ;; they migrate; production lowering must never depend on it.
@@ -6652,7 +6652,7 @@
       ;; particular, a literal lhs is represented as I64 regardless of its
       ;; source cast, so recovering the type from the value would turn a U64
       ;; shift into a signed/arithmetic operation after propagation.
-      (if (compiler_ir_types.compiler-ir-binop-shift? (& op))
+      (if (compiler_ir_types.compiler-ir-binop-shift? op)
         result-ty
         (match (be_facts.compiler-backend-value-type types global-types lhs)
           [(Some ty) ty]
@@ -7049,8 +7049,8 @@
       want-remainder
       divisor-reg)))
 
-(define (compiler-backend-emit-load-u64-absolute [n : u64] [reg : String]) : String
-  (compiler-backend-emit-load-i64-absolute (cast n : i64) reg))
+(define (compiler-backend-emit-load-u64-absolute [n : u64] [reg : (& str)]) : String
+  (compiler-backend-emit-load-i64-absolute (cast n : i64) (be_state.compiler-backend-string-shared-view reg)))
 
 ;; Test bit 63 directly instead of `(>= n 2^63)`. The unsigned compare against a
 ;; constant whose own bit 63 is set is miscompiled by the opt2 pipeline when this
@@ -8791,7 +8791,7 @@
           (if (string.eq home "")
             (compiler-backend-emit-load-u64-absolute
               magic
-              (be_state.compiler-backend-global-shared-view scratch-reg))
+              scratch-reg)
             "")]
         [magic-src : String
           (if (string.eq home "")
@@ -8831,7 +8831,7 @@
           (if (string.eq home "")
             (compiler-backend-emit-load-u64-absolute
               magic
-              (be_state.compiler-backend-global-shared-view scratch-reg))
+              scratch-reg)
             "")]
         [magic-src : String
           (if (string.eq home "")
@@ -8893,7 +8893,7 @@
         (str_cat.str-cat
           (compiler-backend-emit-load-u64-absolute
             mask
-            (be_state.compiler-backend-global-shared-view scratch-reg))
+            scratch-reg)
           "    andq "
           scratch-reg
           ", "
@@ -8946,7 +8946,7 @@
       (if (string.eq home "")
         (compiler-backend-emit-load-u64-absolute
           magic
-          (be_state.compiler-backend-global-shared-view scratch-reg))
+          scratch-reg)
         "")]
     [magic-src : String
       (if (string.eq home "")
@@ -9072,7 +9072,7 @@
         (str_cat.str-cat
           (compiler-backend-emit-load-u64-absolute
             mask
-            (be_state.compiler-backend-global-shared-view scratch-reg))
+            scratch-reg)
           "    andq "
           scratch-reg
           ", %rdx\n"))]
@@ -9127,7 +9127,7 @@
       (if (string.eq home "")
         (compiler-backend-emit-load-u64-absolute
           magic
-          (be_state.compiler-backend-global-shared-view scratch-reg))
+          scratch-reg)
         "")]
     [magic-src : String
       (if (string.eq home "")
@@ -13216,8 +13216,8 @@
         types
         global-types
         op
-        (be_state.compiler-backend-global-shared-view lhs)
-        (be_state.compiler-backend-global-shared-view rhs)
+        lhs
+        rhs
         (be_state.compiler-backend-global-shared-view ty))]
     [result-ty : compiler_ast_types.AstType
       (compiler_ir_types.compiler-ir-binop-result-type
@@ -14123,8 +14123,8 @@
           types
           global-types
           op
-          (be_state.compiler-backend-global-shared-view lhs)
-          (be_state.compiler-backend-global-shared-view rhs)
+          lhs
+          rhs
           (be_state.compiler-backend-global-shared-view ty))]
       [lhs-asm
         (try
@@ -14185,8 +14185,8 @@
           types
           global-types
           op
-          (be_state.compiler-backend-global-shared-view lhs)
-          (be_state.compiler-backend-global-shared-view rhs)
+          lhs
+          rhs
           (be_state.compiler-backend-global-shared-view ty))]
       (if (be_operand.compiler-backend-branch-uses-var? lhs rax-var)
         (compiler-backend-emit-binop-rax-rhs
@@ -14603,8 +14603,8 @@
             types
             global-types
             op
-            (be_state.compiler-backend-global-shared-view lhs)
-            (be_state.compiler-backend-global-shared-view rhs)
+            lhs
+            rhs
             ty)]
         (if (compiler-backend-float-arith-op? op)
           (compiler-backend-emit-float-arith-return
@@ -14629,8 +14629,8 @@
             types
             global-types
             op
-            (be_state.compiler-backend-global-shared-view lhs)
-            (be_state.compiler-backend-global-shared-view rhs)
+            lhs
+            rhs
             ty)]
         (if (compiler-backend-signed-literal-divisor?
           type-segment-bases

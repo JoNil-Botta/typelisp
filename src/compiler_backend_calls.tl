@@ -696,7 +696,7 @@
   [out : (&mut out compiler_ast_types.AstTypeList)]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [fixed-types : compiler_ast_types.AstTypeList]
   [fixed-count : i64]
   [index : i64]) : unit
@@ -728,7 +728,7 @@
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [fixed-types : compiler_ast_types.AstTypeList]
   [fixed-count : i64]
   [index : i64]) : compiler_ast_types.AstTypeList
@@ -752,7 +752,7 @@
   [out : (&mut out compiler_ast_types.AstTypeList)]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [declared-types : compiler_ast_types.AstTypeList]
   [decl-index : i64]
   [arg-index : i64]
@@ -875,7 +875,7 @@
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [declared-types : compiler_ast_types.AstTypeList]
   [arg-index : i64]
   [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
@@ -911,7 +911,7 @@
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : compiler_ir_types.CompilerIrCallArgs]) : compiler_ast_types.AstTypeList
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]) : compiler_ast_types.AstTypeList
   (compiler-backend-call-actual-param-types-from
     type-segment-bases
     types
@@ -925,7 +925,7 @@
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [declared-types : compiler_ast_types.AstTypeList]
   [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
   (compiler-backend-call-c-abi-param-types-from
@@ -940,7 +940,7 @@
 (define (compiler-backend-call-param-types-for-call
   [type-segment-bases : i64]
   [name : i64]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [types : compiler_regalloc.CompilerRegVarTypes]
   [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [extern-call-info : i64]
@@ -2105,7 +2105,7 @@
       (compiler-backend-call-param-types-for-call
         type-segment-bases
         name
-        (be_state.compiler-backend-global-shared-view args)
+        args
         types
         global-types
         extern-call-info
@@ -3118,7 +3118,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
-  [args : compiler_ir_types.CompilerIrCallArgs]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [types : (& types compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -3197,8 +3197,8 @@
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
   [arg-assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [args : compiler_ir_types.CompilerIrCallArgs]
-  [types : compiler_ast_types.AstTypeList]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
+  [types : (& compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
   [arg-index : i64]
   [int-idx : i64]
@@ -5101,8 +5101,8 @@
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [args : compiler_ir_types.CompilerIrCallArgs]
-  [types : compiler_ast_types.AstTypeList]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
+  [types : (& compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
   [arg-index : i64]
   [int-idx : i64]
@@ -5126,7 +5126,7 @@
           type-segment-bases
           target
           convention
-          (be_state.compiler-backend-global-shared-view args)
+          args
           types
           c-abi?
           program-index
@@ -5184,8 +5184,8 @@
           target
           convention
           assignments
-          (& args)
-          (& types)
+          args
+          types
           int-idx
           float-idx
           position
@@ -5198,8 +5198,8 @@
           (compiler-backend-call-args-group-parallel-eligible?
             type-segment-bases
             target
-            (& args)
-            (& types)
+            args
+            types
             c-abi?
             program-index))
         (let
@@ -5209,8 +5209,8 @@
               target
               convention
               assignments
-              (& args)
-              (& types)
+              args
+              types
               c-abi?
               int-idx
               float-idx
@@ -5221,7 +5221,7 @@
           (if (compiler-backend-group-call-plan-hazard?
             backend-state
             assignments
-            (& args)
+            args
             (& group-plan)
             vars)
             (compiler-backend-emit-group-call-plan-into
@@ -5231,8 +5231,8 @@
               target
               convention
               assignments
-              (& args)
-              (& types)
+              args
+              types
               (& group-plan)
               vars
               backend-state)
@@ -5282,8 +5282,8 @@
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [args : compiler_ir_types.CompilerIrCallArgs]
-  [types : compiler_ast_types.AstTypeList]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
+  [types : (& compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
   [arg-index : i64]
   [int-idx : i64]
@@ -8894,7 +8894,7 @@
       (compiler-backend-call-param-types-for-call
         type-segment-bases
         name
-        (be_state.compiler-backend-global-shared-view args)
+        args
         types
         global-types
         extern-call-info
@@ -10080,7 +10080,7 @@
       (compiler-backend-call-param-types-for-call
         type-segment-bases
         name
-        (be_state.compiler-backend-global-shared-view args)
+        args
         types
         global-types
         extern-call-info
@@ -10386,7 +10386,7 @@
             (compiler-backend-call-param-types-for-call
               type-segment-bases
               name
-              (be_state.compiler-backend-global-shared-view args)
+              args
               types
               global-types
               extern-call-info

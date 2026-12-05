@@ -4325,9 +4325,9 @@
       (be_scalar.compiler-backend-binop-operand-ty
         ctx.types
         (& ctx.global-types)
-        (be_state.compiler-backend-global-shared-view op)
-        (be_state.compiler-backend-global-shared-view lhs)
-        (be_state.compiler-backend-global-shared-view rhs)
+        op
+        lhs
+        rhs
         (be_state.compiler-backend-global-shared-view ty))]
     ;; Cross-edge flags carry: this comparison, the block's own first
     ;; instruction when `index` is 2, either spends the flags the
@@ -8353,7 +8353,7 @@
       (be_calls.compiler-backend-call-param-types-for-call
         type-segment-bases
         name
-        (be_state.compiler-backend-global-shared-view args)
+        args
         types
         global-types
         extern-call-info
@@ -8374,7 +8374,7 @@
       convention
       assignments
       args
-      (be_state.compiler-backend-global-shared-view param-types)
+      param-types
       c-abi?
       0
       0
@@ -8821,7 +8821,7 @@
       target
       (Internal)
       assignments
-      (be_state.compiler-backend-global-shared-view args)
+      args
       param-types
       false
       0
@@ -9063,7 +9063,7 @@
       (be_calls.compiler-backend-call-param-types-for-call
         type-segment-bases
         name
-        (be_state.compiler-backend-global-shared-view args)
+        args
         types
         global-types
         extern-call-info
@@ -9091,7 +9091,7 @@
       (Platform)
       assignments
       args
-      (be_state.compiler-backend-global-shared-view param-types)
+      param-types
       c-abi?
       0
       0
@@ -13187,9 +13187,9 @@
           (be_scalar.compiler-backend-binop-operand-ty
             ctx.types
             (& ctx.global-types)
-            (be_state.compiler-backend-global-shared-view op)
-            (owned_view.compiler-owned-reference-shared-view lhs)
-            (owned_view.compiler-owned-reference-shared-view rhs)
+            op
+            lhs
+            rhs
             (owned_view.compiler-owned-reference-shared-view ty))]
         [setcc : String
           (be_scalar.compiler-backend-compare-setcc
@@ -27317,7 +27317,7 @@
           convention
           (compiler_regalloc.compiler-reg-assignment-table-empty)
           args
-          (be_state.compiler-backend-global-shared-view param-types)
+          param-types
           false
           0
           0

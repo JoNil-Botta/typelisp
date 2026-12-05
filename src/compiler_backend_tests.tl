@@ -34012,8 +34012,8 @@ entry:
         target
         (Platform)
         pressure-call-assignments
-        (owned_view.compiler-owned-shared-view pressure-args)
-        (owned_view.compiler-owned-shared-view pressure-types)
+        pressure-args
+        pressure-types
         false
         0
         0
@@ -34089,8 +34089,8 @@ entry:
         target
         (Platform)
         mixed-assignments
-        (owned_view.compiler-owned-shared-view mixed-args)
-        (owned_view.compiler-owned-shared-view mixed-types)
+        mixed-args
+        mixed-types
         false
         0
         0
@@ -34145,8 +34145,8 @@ entry:
         target
         (Platform)
         exhausted-assignments
-        (owned_view.compiler-owned-shared-view exhausted-args)
-        (owned_view.compiler-owned-shared-view exhausted-types)
+        exhausted-args
+        exhausted-types
         false
         0
         6

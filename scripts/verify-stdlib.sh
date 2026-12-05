@@ -223,6 +223,10 @@ net/resolver_policy.tl
 net/resolver_query.tl
 net/resolver_socket.tl
 net/resolver_windows.tl
+net/tls_client.tl
+net/tls_client_hello.tl
+net/tls_client_keys.tl
+net/tls_client_verify.tl
 net/tls_transcript.tl
 net/tls_wire.tl
 tls_record.tl

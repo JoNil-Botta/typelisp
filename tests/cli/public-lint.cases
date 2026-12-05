@@ -571,10 +571,10 @@ FNR == 1 { finish_enum(); macro = ""; test_only = 0 }
     sub(/[[:space:])].*$/, "", macro)
     site = 0
 }
-macro != "" && /^[[:space:]]*`?\(defenum[[:space:]]+/ {
+macro != "" && /^[[:space:]]*['`]?\(defenum[[:space:]]+/ {
     finish_enum()
     name = $0
-    sub(/^[[:space:]]*`?\(defenum[[:space:]]+/, "", name)
+    sub(/^[[:space:]]*['`]?\(defenum[[:space:]]+/, "", name)
     sub(/[[:space:])].*$/, "", name)
     enum_key = FILENAME "\t" macro "\t" ++site "\t" name
     marked = (index($0, "(:must-use)") != 0)
@@ -619,6 +619,12 @@ END {
     exit bad
 }
 end-file
+file quoted.tl
+(defmacro (emit) : Decls
+  '(defenum E
+    (A)))
+end-file
+sh cd "{{dir}}" && awk -f generated-enum-heads.awk quoted.tl > quoted.tsv && printf 'quoted.tl\temit\t1\tE\t0\n' | diff -u - quoted.tsv
 cwd {{root}}
 sh find stdlib -name '*.tl' -type f ! -path 'stdlib/tests/*' -exec awk -f "{{dir}}/generated-enum-heads.awk" {} + > "{{dir}}/generated-enum-heads.tsv"
 sh awk -f "{{dir}}/check-enum-heads.awk" tests/fixtures/generated-enum-sites.tsv "{{dir}}/generated-enum-heads.tsv"

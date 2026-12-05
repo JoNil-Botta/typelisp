@@ -9,7 +9,8 @@ census=$tool/census.d
 mode=${1:---verify}
 case "$mode:$#" in
     --verify:0|--verify:1|--regenerate:1|--refresh-gaps:1|--policy:2|--emit-ledger:1|--refresh-census:2) ;;
-    *) echo "usage: $0 [--verify|--regenerate|--refresh-gaps|--policy FILE|--emit-ledger|--refresh-census SOURCE]" >&2; exit 2 ;;
+    --verify-coverage:1|--regenerate-coverage:1|--emit-coverage:1) ;;
+    *) echo "usage: $0 [--verify|--regenerate|--refresh-gaps|--policy FILE|--emit-ledger|--refresh-census SOURCE|--verify-coverage|--regenerate-coverage|--emit-coverage]" >&2; exit 2 ;;
 esac
 mkdir -p target/exp/stdlib-proof-ledger
 w=$(mktemp -d target/exp/stdlib-proof-ledger/run.XXXXXXXX)
@@ -72,6 +73,7 @@ check_policy_snapshot() {
 # Collect exactly one runtime sample for every successful production invocation.
 # Keep diagnostics out of ledger stdout, and preserve the original error on failure.
 total_allocated=0
+allocation_limit=$((96 * 1024 * 1024 * 1024))
 measure() {
     phase=$1; shift
     if "$w/$phase$suffix" "$@" 2>"$w/sample"; then
@@ -86,9 +88,9 @@ measure() {
             case "$counter" in ''|*[!0-9]*) die "invalid $phase counter: $counter";; esac
         done
         total_allocated=$((total_allocated + allocated))
-        [ "$total_allocated" -le $((96 * 1024 * 1024 * 1024)) ] ||
+        [ "$total_allocated" -le "$allocation_limit" ] ||
             die "production tool allocation cap exceeded after $phase: $total_allocated bytes"
-        printf '%s\t%s\t%s\t%s\t%s\n' "$phase" "$work" "$allocated" "$peak" "$elapsed" >> "$w/costs"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$phase" "$work" "$allocated" "$peak" "$elapsed" >> "${cost_log:-$w/costs}"
     else
         cat "$w/sample" >&2
         die "$phase failed"
@@ -151,6 +153,17 @@ if [ "$mode" != --refresh-gaps ]; then
     fi
     check_census
 fi
+
+. "$ROOT/scripts/lib-stdlib-proof-coverage.sh"
+case "$mode" in
+    --verify-coverage|--regenerate-coverage|--emit-coverage)
+        for name in observe graph policy coverage; do
+            "$COMPILER" build "$tool/$name.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/$name$suffix" >&2
+        done
+        check_production_coverage "$mode"
+        exit 0
+        ;;
+esac
 
 # Each shard has the same header. cat/sort retain duplicates for the validator.
 collect() {
@@ -468,6 +481,8 @@ if [ "$mode" != --policy ]; then
     esac
 fi
 if [ "$mode" = --verify ]; then
+    "$COMPILER" build "$tool/coverage.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/coverage$suffix" >&2
+    check_production_coverage --verify-coverage
     . "$ROOT/scripts/lib-stdlib-proof-ledger-tests.sh"
 fi
 if [ "$mode" = --emit-ledger ]; then

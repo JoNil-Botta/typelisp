@@ -251,8 +251,11 @@
         "The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.\n\n"
         (text_buf.render out)))))
 
-(define (witness [value : String] [configs : (& ids.Map)] [owner : (& str)]) : String
-  (when (string.eq (& value) "-") (return "missing"))
+(define (check-witness!
+  [value : String]
+  [configs : (& ids.Map)]
+  [owner : (& str)]) : unit
+  (when (string.eq (& value) "-") (return unit))
   (let
     [parts (env.path-split-with-separator-vec (& value) "|")]
     [kind (col (& parts) 0)]
@@ -270,8 +273,7 @@
           (and
             (= (strings.len (& parts)) 3)
             (classification? (& kind) "|fixture|gate|"))))
-      (invalid ledger-path owner (cat.str-cat "unbound witness " value)))
-    (cat.str-cat "[`" value "`](../" path ")")))
+      (invalid ledger-path owner (cat.str-cat "unbound witness " value)))))
 
 (define (record-declaration!
   [owners : (&mut labels.Map)]
@@ -426,6 +428,7 @@
                   (+= unreviewed 1))
                 (let
                   [status (col (& fields) 3)]
+                  [blocked? (string.eq (& status) "blocked")]
                   [graphs
                     (labels.lookup-value-or
                       (labels.get-borrowed (& declarations) (& id))
@@ -438,7 +441,7 @@
                     (= n 8)
                     (invalid ledger-path (& id) "invalid proof width"))
                   (cond
-                    [(string.eq (& status) "blocked") (+= blocked 1)]
+                    [blocked? (+= blocked 1)]
                     [(string.eq (& status) "submitted") (+= submitted 1)]
                     [else
                       (invalid ledger-path (& id) "unsupported disposition")])
@@ -468,33 +471,19 @@
                       status
                       "). Applicability: G"
                       (string.int->string group)
-                      ". Preconditions: "
-                      (col (& fields) 4)
-                      ". Postconditions: "
-                      (col (& fields) 5)
-                      ". Caller obligations: "
-                      (col (& fields) 6)
-                      ". Issue: "
-                      (col (& fields) 7)
-                      ".\n"))))]
+                      "."
+                      (if blocked?
+                        (cat.str-cat " Issue: " (col (& fields) 7) ".")
+                        "")
+                      "\n"))))]
             [(string.eq (& kind) "evidence")
               (unless
                 (and
                   (= n 5)
                   (labels.contains? (& declarations) (string.copy (& id))))
                 (invalid ledger-path (& id) "unbound evidence"))
-              (text_buf.append!
-                proofs
-                (cat.str-cat
-                  "\n- Evidence for `"
-                  (string.copy (& id))
-                  "`, risk `"
-                  (col (& fields) 2)
-                  "`. Positive: "
-                  (witness (col (& fields) 3) (& configs) (& id))
-                  ". Adversarial: "
-                  (witness (col (& fields) 4) (& configs) (& id))
-                  ".\n"))]
+              (check-witness! (col (& fields) 3) (& configs) (& id))
+              (check-witness! (col (& fields) 4) (& configs) (& id))]
             [else unit])))
       (for [i (iterator.range 0 (strings.len (& config-names)))]
         (let
@@ -593,7 +582,7 @@
               (string.int->string (ids.len (& missing)))
               "."
               (text_buf.render missing-names)))
-          "\n\nA proof group covers every configuration with a listed graph profile or shared section.\n\n| Configuration | Host | Configuration flags | Graph profile | Shared section |\n|---|---|---|---|---|\n"
+          "\n\nThe ledger's `proof` and `evidence` records carry the contracts, risk classes and witness selectors for each owner. A proof group covers every configuration with a listed graph profile or shared section.\n\n| Configuration | Host | Configuration flags | Graph profile | Shared section |\n|---|---|---|---|---|\n"
           (text_buf.render platforms)
           (if (= (ids.len (& groups)) 0)
             ""

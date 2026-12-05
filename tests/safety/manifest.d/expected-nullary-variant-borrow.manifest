@@ -1,0 +1,1 @@
+expected_nullary_variant_borrow_escape_reject|check-fail|tests/safety/expected_nullary_variant_borrow_escape_reject.tl|tests/safety/expected_nullary_variant_borrow_escape_reject.tl:13:16|error[E0207]: typecheck: temporary dropped while still borrowed

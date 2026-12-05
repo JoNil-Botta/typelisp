@@ -10,6 +10,9 @@ env_thread_sync
 fatal_backtrace_thread
 format_writer_capabilities
 null_arena_sentinel
+runtime_arena_tls_jobs
+runtime_atomic_joined_cells
+runtime_suite_output_jobs
 safe_threading_example
 stdlib_time_allocation
 sync_channel_pair_thread_runtime

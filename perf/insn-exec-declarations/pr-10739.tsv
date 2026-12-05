@@ -1,0 +1,2 @@
+benchmark/typelisp/json_parse	+420000	BCE versions short scan loops; the new guard outweighs their few iterations; +413845 Ir (+0.125%) vs main cb74f5e4a
+benchmark/typelisp/ssa_construct	+800000	BCE versions short loops; the new guard outweighs their few iterations; +790200 Ir (+0.133%) vs main cb74f5e4a

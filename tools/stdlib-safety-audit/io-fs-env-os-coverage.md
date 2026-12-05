@@ -96,3 +96,7 @@ and occupancy predicates need their own runtime witnesses. Independent
 clients exercise concurrent first opens, writes, reads, closes and missing
 opens in `io_registry_parallel.tl`. Those observations leave original file
 identity across slot reuse and cached-buffer lifetime open under #7468.
+
+The [current replay review](io-os-contract-review.md) reconciles this
+historical register against the current owner IDs and records the remaining
+obligations by target.

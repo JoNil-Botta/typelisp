@@ -50945,7 +50945,7 @@
           (__tl_make-array
             OptGlobalFacts
             (opt-global-fact-bucket-capacity instr-count)))]
-      [canon : (__tl_dyn-array i64) (__tl_make-array i64 (+ size 1))]
+      [canon : (__tl_dyn-array i64) (opt-load-canon-make (+ size 1))]
       [env : OptCopyEnv (opt-copy-env-empty)]
       [addrs : OptCopyEnv (opt-copy-env-empty)]
       [minted : OptDomCells
@@ -125547,6 +125547,10 @@
 ;;   Field B off w h  -- exactly (value of var B) + off bytes, w bytes wide at
 ;;                       binding time; h = B is a descriptor handle, so the
 ;;                       address lies inside a descriptor allocation.
+;;   ElementField P off w f -- exactly (value of var P) + off bytes, where P is
+;;                       a variable-index pointer into a data buffer (its own
+;;                       kind is a ScaledField over an Element base): a field
+;;                       of an indexed element. f = the buffer is header-free.
 ;; A kind is a property of the pointer VALUE, so it survives calls and stores;
 ;; it dies only when its var (or a referenced base var) is redefined.
 (defenum OptLoadLocKind
@@ -125558,7 +125562,12 @@
   ;; A variable-index element pointer: base var, index var, element width,
   ;; header-typed base. Lets identical index geps of the same array share one
   ;; load key (the constant-offset Field cannot represent a var offset).
-  (OptLoadLocScaledField i64 i64 i64 bool))
+  (OptLoadLocScaledField i64 i64 i64 bool)
+  ;; A constant offset from a variable-index element pointer: pointer var,
+  ;; byte offset, width, header-free buffer. Keys resolve through the pointer's
+  ;; own ScaledField kind (opt-load-key-for-address), so two copies of one
+  ;; indexed element address the same fields.
+  (OptLoadLocElementField i64 i64 i64 bool))
 
 (define opt-load-loc-kind-base-scale : i64
   4294967296)
@@ -125575,9 +125584,14 @@
 (define opt-load-loc-field-width-limit : i64
   512)
 
+;; Bit 62 marks an ElementField; a Field encoding stays below it (base < 2^30).
+(define opt-load-loc-kind-element-field-flag : i64
+  4611686018427387904)
+
 ;; Encoding: 0 unknown, 1 element (may contain headers), 5 element (header-free),
 ;; field = 2 + h*4 + w*8 + off*4096 + B*2^32 (always even, >= 10),
-;; scaled-field = 3 + h*4 + w*8 + idx*4096 + B*2^32 (always odd, >= 11).
+;; scaled-field = 3 + h*4 + w*8 + idx*4096 + B*2^32 (always odd, >= 11),
+;; element-field = 2^62 + the field encoding of (P, off, w, f).
 (define (opt-load-loc-kind-encode [kind : OptLoadLocKind]) : i64
   (match kind
     [(OptLoadLocUnknown) 0]
@@ -125597,6 +125611,10 @@
             (+
               (* off opt-load-loc-kind-offset-scale)
               (* base opt-load-loc-kind-base-scale)))))]
+    [(OptLoadLocElementField base off width header-free?)
+      (+
+        opt-load-loc-kind-element-field-flag
+        (opt-load-loc-kind-encode (OptLoadLocField base off width header-free?)))]
     [(OptLoadLocScaledField base index width header?)
       (+
         3
@@ -125615,6 +125633,12 @@
     [(= value 0) (OptLoadLocUnknown)]
     [(= value 1) (OptLoadLocElement false)]
     [(= value 5) (OptLoadLocElement true)]
+    [(>= value opt-load-loc-kind-element-field-flag)
+      (match (opt-load-loc-kind-decode
+        (- value opt-load-loc-kind-element-field-flag))
+        [(OptLoadLocField base off width header-free?)
+          (OptLoadLocElementField base off width header-free?)]
+        [_ (OptLoadLocUnknown)])]
     [(= (% value 2) 1)
       (OptLoadLocScaledField
         (/ value opt-load-loc-kind-base-scale)
@@ -125665,6 +125689,17 @@
     (OptLoadLocField base off width header?)
     (opt-load-loc-note-field-drop _profile-state)))
 
+;; Range-checked ElementField constructor (the Field packing limits).
+(define (opt-load-loc-element-field-checked
+  [_profile-state : (& profile_state.CompilerProfileMetrics)]
+  [pointer : i64]
+  [off : i64]
+  [width : i64]
+  [header-free? : bool]) : OptLoadLocKind
+  (if (opt-load-loc-in-range? pointer off width)
+    (OptLoadLocElementField pointer off width header-free?)
+    (opt-load-loc-note-field-drop _profile-state)))
+
 ;; Range-checked ScaledField constructor (same packing limits, index in the
 ;; offset slot).
 (define (opt-load-loc-scaled-field-checked
@@ -125679,7 +125714,8 @@
 
 (define (opt-load-loc-kind-uses-var? [kind : OptLoadLocKind] [var : i64]) : bool
   (match kind
-    [(OptLoadLocField base _ _ _) (= base var)]
+    [(or (OptLoadLocField base _ _ _) (OptLoadLocElementField base _ _ _))
+      (= base var)]
     [(OptLoadLocScaledField base index _ _) (or (= base var) (= index var))]
     [_ false]))
 
@@ -125822,7 +125858,8 @@
   [kind : OptLoadLocKind]
   [delta : i64]) : unit
   (match kind
-    [(OptLoadLocField base _ _ _) (opt-load-kinds-ref-add! refs base delta)]
+    [(or (OptLoadLocField base _ _ _) (OptLoadLocElementField base _ _ _))
+      (opt-load-kinds-ref-add! refs base delta)]
     [(OptLoadLocScaledField base index _ _)
       (opt-load-kinds-ref-add! refs base delta)
       (opt-load-kinds-ref-add! refs index delta)]
@@ -125834,7 +125871,7 @@
   [kind : OptLoadLocKind]
   [delta : i64]) : unit
   (match kind
-    [(OptLoadLocField base _ _ _)
+    [(or (OptLoadLocField base _ _ _) (OptLoadLocElementField base _ _ _))
       (opt-load-kinds-dense-ref-add! work generation base delta)]
     [(OptLoadLocScaledField base index _ _)
       (opt-load-kinds-dense-ref-add! work generation base delta)
@@ -126035,6 +126072,14 @@
 ;; (including rewritten loads and inlined parameter copies). These SSA facts
 ;; survive stores and joins, so they live outside OptLoadCseState. Zero means
 ;; identity. Block-local CSE passes an empty table and leaves keys unchanged.
+;;
+;; The table has two halves of one slot per var. The first is the rename
+;; above. The second names, per slice var, the first `word S, 0` seen for it,
+;; so a later read of the same data pointer canonicalizes to that one (see
+;; opt-load-canon-note-slice-word!). Global GVN deliberately keeps such words
+;; apart in the IR (a word reused across a span stretches a live range), but a
+;; load key only names the address, so the store before an inlined body and
+;; the load inside it share one key without any operand being rewritten.
 (define (opt-load-canon-none) : (__tl_dyn-array i64)
   (__tl_make-array i64 0))
 
@@ -126046,10 +126091,16 @@
   (unsafe
     (ptr-read (ptr-addr-of opt-load-cse-no-cells))))
 
+(define (opt-load-canon-span [canon : (& canon (__tl_dyn-array i64))]) : i64
+  (/ (array-length canon) 2))
+
+(define (opt-load-canon-make [var-count : i64]) : (__tl_dyn-array i64)
+  (__tl_make-array i64 (* 2 var-count)))
+
 (define (opt-load-canon-var
   [canon : (& canon (__tl_dyn-array i64))]
   [var : i64]) : i64
-  (if (or (< var 0) (>= var (array-length canon)))
+  (if (or (< var 0) (>= var (opt-load-canon-span canon)))
     var
     (let
       [bound : i64 (array-ref canon var)]
@@ -126064,7 +126115,7 @@
   [canon : (&mut canon (__tl_dyn-array i64))]
   [dst : i64]
   [src : i64]) : unit
-  (if (or (< dst 0) (>= dst (array-length canon)))
+  (if (or (< dst 0) (>= dst (opt-load-canon-span canon)))
     unit
     (let
       [target : i64 (opt-load-canon-var canon src)]
@@ -126091,6 +126142,41 @@
           (opt-load-canon-bind! canon dst source-var)
           unit)]
       [_ unit])))
+
+;; Record `dst = word slice, 0`, whose pointer kind is `kind`. The first such
+;; read of a slice becomes its representative; a later one canonicalizes to it
+;; while the representative still holds the same kind on this path, which is
+;; what proves it is defined on every path here and has not been redefined.
+;; Both vars must be single-definition: the slice is then one value for the
+;; whole function, and opt-load-slice-var? already excludes an address-taken
+;; slice, whose words a store could change.
+(define (opt-load-canon-note-slice-word!
+  [canon : (&mut canon (__tl_dyn-array i64))]
+  [sources : (& sources OptValueSources)]
+  [kinds : (& kinds OptLoadPtrKinds)]
+  [dst : i64]
+  [slice : i64]
+  [kind : OptLoadLocKind]) : unit
+  (let
+    [span : i64 (opt-load-canon-span canon)]
+    (when
+      (and
+        (>= slice 0)
+        (< slice span)
+        (opt-gvn-stable-var? sources dst)
+        (opt-gvn-stable-var? sources slice))
+      (let
+        [slot : i64 (+ span slice)]
+        [rep : i64 (- (array-ref canon slot) 1)]
+        (cond
+          [(< rep 0) (set! (array-ref canon slot) (+ dst 1))]
+          [(and
+              (!= rep dst)
+              (=
+                (opt-load-loc-kind-encode (opt-load-kinds-lookup kinds rep))
+                (opt-load-loc-kind-encode kind)))
+            (opt-load-canon-bind! canon dst rep)]
+          [else unit])))))
 
 ;; Kind transfer for one instruction: redefinitions first (own binding + the
 ;; base-reference sweep), then the deriving arms.
@@ -126197,6 +126283,10 @@
                               (or (= byte-off 0) (= byte-off 8)))))
                         invalidated))]
                   [_ invalidated])]
+              ;; A constant offset from an indexed element pointer names one
+              ;; field of that element: offset zero is the pointer's own
+              ;; ScaledField, any other an ElementField of it. A variable
+              ;; offset leaves the element and only the buffer is known.
               [(OptLoadLocScaledField sbase sindex swidth sheader?)
                 (match (opt-load-kinds-lookup (& invalidated) sbase)
                   [(OptLoadLocElement header-free?)
@@ -126204,7 +126294,28 @@
                       profile-state
                       invalidated
                       dst
-                      (OptLoadLocElement header-free?))]
+                      (match offset
+                        [(I64 k)
+                          (let
+                            [sz : i64
+                              (opt-load-loc-type-size type-segment-bases (& ty))]
+                            [off : i64 (* k sz)]
+                            (cond
+                              [(= off 0)
+                                (OptLoadLocScaledField
+                                  sbase
+                                  sindex
+                                  swidth
+                                  sheader?)]
+                              [(and (> sz 0) (not (= bvar dst)))
+                                (opt-load-loc-element-field-checked
+                                  profile-state
+                                  bvar
+                                  off
+                                  sz
+                                  header-free?)]
+                              [else (OptLoadLocElement header-free?)]))]
+                        [_ (OptLoadLocElement header-free?)]))]
                   [_
                     (match offset
                       [(I64 k)
@@ -126215,7 +126326,26 @@
                             dst
                             (OptLoadLocScaledField sbase sindex swidth sheader?))
                           invalidated)]
-                      [_ invalidated])])])]
+                      [_ invalidated])])]
+              [(OptLoadLocElementField pointer o0 _ header-free?)
+                (opt-load-kinds-bind
+                  profile-state
+                  invalidated
+                  dst
+                  (match offset
+                    [(I64 k)
+                      (let
+                        [sz : i64
+                          (opt-load-loc-type-size type-segment-bases (& ty))]
+                        (if (and (> sz 0) (not (= bvar dst)))
+                          (opt-load-loc-element-field-checked
+                            profile-state
+                            pointer
+                            (+ o0 (* k sz))
+                            sz
+                            header-free?)
+                          (OptLoadLocElement header-free?)))]
+                    [_ (OptLoadLocElement header-free?)]))])]
           [_ invalidated])]
       [(Load dst src ty)
         (match src
@@ -126259,12 +126389,18 @@
               (= index 0)
               (= (opt-load-loc-type-size type-segment-bases (& ty)) 8)
               (opt-load-slice-var? hs source-var))
-              (opt-load-kinds-bind
-                profile-state
-                invalidated
-                dst
-                (OptLoadLocElement
-                  (opt-load-slice-header-free-var? hs source-var)))
+              (let
+                [kind : OptLoadLocKind
+                  (OptLoadLocElement
+                    (opt-load-slice-header-free-var? hs source-var))]
+                (opt-load-canon-note-slice-word!
+                  canon
+                  sources
+                  (& invalidated)
+                  dst
+                  source-var
+                  kind)
+                (opt-load-kinds-bind profile-state invalidated dst kind))
               invalidated)]
           [_ invalidated])]
       [(Mov dst src _)
@@ -126356,8 +126492,10 @@
   ;; would not CSE them). The address is base + index * scale, so the scale is
   ;; part of the location: `gep d, i : u8` and `gep d, i : i64` read at one type
   ;; are two different words, and unsafe code that walks one buffer both by
-  ;; byte and by word index spells exactly that pair.
-  (ScaledField i64 i64 i64 ast.AstType bool)
+  ;; byte and by word index spells exactly that pair. The fourth field is a
+  ;; byte offset from that address: a field of the indexed element, reached
+  ;; through an ElementField pointer kind (0 for the element pointer itself).
+  (ScaledField i64 i64 i64 i64 ast.AstType bool)
   ;; A constant-offset slot reached from a GLOBAL operand: global symbol id,
   ;; byte offset, loaded type, value-base flag. Field's analog for the one base
   ;; form that is not a var at all -- a descriptor fetch group that addresses a
@@ -126618,9 +126756,16 @@
 ;; How a classified store writes memory (Unknown clears the whole table).
 ;; `OptLoadStoreElement ty header-free?`: `header-free?` is true only when the
 ;; destination element buffer provably cannot hold inline 16B DynArray headers.
+;; `OptLoadStoreElementAt base index scale off width ty header-free?` is an
+;; Element store whose exact location is known: `width` bytes at
+;; base + index * scale + off, the address a ScaledField key names. It aliases
+;; everything an Element store does except the disjoint bytes of that same
+;; indexed element, which is what lets a whole-element store word by word
+;; keep each earlier word available.
 (defenum OptLoadStoreClass
   (OptLoadStoreUnknown)
   (OptLoadStoreElement ast.AstType bool)
+  (OptLoadStoreElementAt i64 i64 i64 i64 i64 ast.AstType bool)
   (OptLoadStoreField i64 i64 i64 bool ast.AstType)
   (OptLoadStoreObject i64 ast.AstType))
 
@@ -126646,13 +126791,14 @@
             (opt-type-eq type-segment-bases aty (& bty))
             (= ah bh))]
         [_ false])]
-    [(ScaledField abase aindex ascale aty ah)
+    [(ScaledField abase aindex ascale aoff aty ah)
       (match b
-        [(ScaledField bbase bindex bscale bty bh)
+        [(ScaledField bbase bindex bscale boff bty bh)
           (and
             (= abase bbase)
             (= aindex bindex)
             (= ascale bscale)
+            (= aoff boff)
             (opt-type-eq type-segment-bases aty (& bty))
             (= ah bh))]
         [_ false])]
@@ -126672,8 +126818,8 @@
       (Raw (ir.compiler-ir-clone-value value) (ast.clone-ast-type ty) elem?)]
     [(Field base off ty header?)
       (Field base off (ast.clone-ast-type ty) header?)]
-    [(ScaledField base index scale ty header?)
-      (ScaledField base index scale (ast.clone-ast-type ty) header?)]
+    [(ScaledField base index scale off ty header?)
+      (ScaledField base index scale off (ast.clone-ast-type ty) header?)]
     [(GlobalField global off ty value-base?)
       (GlobalField global off (ast.clone-ast-type ty) value-base?)]))
 
@@ -126687,7 +126833,8 @@
   (match key
     [(OptLoadKey.Raw value _ _) (opt-value-is-var? value var)]
     [(OptLoadKey.Field base _ _ _) (= base var)]
-    [(OptLoadKey.ScaledField base index _ _ _) (or (= base var) (= index var))]
+    [(OptLoadKey.ScaledField base index _ _ _ _)
+      (or (= base var) (= index var))]
     [(OptLoadKey.GlobalField _ _ _ _) false]))
 
 (define (opt-load-key-type-eq?
@@ -126695,7 +126842,7 @@
   [key : (& OptLoadKey)]
   [other : (& ast.AstType)]) : bool
   (match key
-    [(or (Raw _ ty _) (Field _ _ ty _) (ScaledField _ _ _ ty _)
+    [(or (Raw _ ty _) (Field _ _ ty _) (ScaledField _ _ _ _ ty _)
          (GlobalField _ _ ty _))
       (opt-type-eq type-segment-bases ty other)]))
 
@@ -126718,8 +126865,22 @@
             (opt-load-canon-var canon base)
             (opt-load-canon-var canon index)
             scale
+            0
             ty
             header?)]
+        ;; Resolve through the element pointer's own ScaledField kind, so a
+        ;; field reached from either of two copies of one index gep keys alike.
+        [(OptLoadLocElementField pointer off _ header-free?)
+          (match (opt-load-kinds-lookup kinds pointer)
+            [(OptLoadLocScaledField base index scale header?)
+              (ScaledField
+                (opt-load-canon-var canon base)
+                (opt-load-canon-var canon index)
+                scale
+                off
+                ty
+                header?)]
+            [_ (Raw (ir.compiler-ir-clone-value addr) ty header-free?)])]
         [(OptLoadLocElement header-free?)
           (Raw (ir.compiler-ir-clone-value addr) ty header-free?)]
         [(OptLoadLocUnknown)
@@ -126731,7 +126892,7 @@
 
 (define (opt-load-key-type-hash [bases : i64] [key : (& OptLoadKey)]) : i64
   (match key
-    [(or (Raw _ ty _) (Field _ _ ty _) (ScaledField _ _ _ ty _)
+    [(or (Raw _ ty _) (Field _ _ ty _) (ScaledField _ _ _ _ ty _)
          (GlobalField _ _ ty _))
       (opt-type-hash bases ty)]))
 
@@ -126747,12 +126908,12 @@
         (hash.combine
           2
           (hash.combine (opt-copy-pack-hash base off) (hash.bool header?)))]
-      [(ScaledField base index scale _ header?)
+      [(ScaledField base index scale off _ header?)
         (hash.combine
           3
           (hash.combine
             (opt-copy-pack-hash base index)
-            (hash.combine (hash.i64 scale) (hash.bool header?))))]
+            (hash.combine (opt-copy-pack-hash scale off) (hash.bool header?))))]
       [(GlobalField global off _ value?)
         (hash.combine
           4
@@ -126760,7 +126921,7 @@
 
 (define (opt-load-key-base [key : (& OptLoadKey)]) : i64
   (match key
-    [(or (Field base _ _ _) (ScaledField base _ _ _ _)) base]
+    [(or (Field base _ _ _) (ScaledField base _ _ _ _ _)) base]
     [(Raw addr _ _) (opt-reverse-value-var addr)]
     [(GlobalField _ _ _ _) opt-no-reverse-var]))
 
@@ -126799,7 +126960,7 @@
       row
       base
       (match (& entry.key)
-        [(ScaledField _ index _ _ _) index]
+        [(ScaledField _ index _ _ _ _) index]
         [_ opt-no-reverse-var])
       (opt-reverse-value-var (& entry.value)))
     (opt-hashed-row-link! (&mut index.bases) row base)
@@ -127180,7 +127341,7 @@
   [key : (& OptLoadKey)]) : OptAliasRoot
   (match key
     [(Raw value _ _) (opt-alias-root-of-value facts value)]
-    [(or (Field base _ _ _) (ScaledField base _ _ _ _))
+    [(or (Field base _ _ _) (ScaledField base _ _ _ _ _))
       (opt-alias-root-of-var facts base)]
     [(GlobalField _ _ _ _) (NoRoot)]))
 
@@ -127199,8 +127360,26 @@
               (& sty)
               (& ety)))]
         [(GlobalField _ _ _ _) true]
-        [(or (Raw _ ety _) (ScaledField _ _ _ ety _))
+        [(or (Raw _ ety _) (ScaledField _ _ _ _ ety _))
           (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
+    [(OptLoadStoreElementAt sbase sindex sscale soff swidth sty header-free?)
+      (match (& entry.key)
+        [(ScaledField ebase eindex escale eoff ety _)
+          (if (and (= ebase sbase) (= eindex sindex) (= escale sscale))
+            (opt-load-ranges-disjoint?
+              soff
+              swidth
+              eoff
+              (opt-load-loc-type-size type-segment-bases (& ety)))
+            (opt-load-alias-classes-distinct?
+              type-segment-bases
+              (& sty)
+              (& ety)))]
+        [_
+          (opt-load-entry-survives-store-location?
+            type-segment-bases
+            (& (OptLoadStoreElement (ast.clone-ast-type (& sty)) header-free?))
+            entry)])]
     [(OptLoadStoreField sbase slo swidth sheader? sty)
       (match (& entry.key)
         [(Raw _ ety element?)
@@ -127221,7 +127400,7 @@
               type-segment-bases
               (& sty)
               (& ety)))]
-        [(ScaledField ebase _ _ ety _)
+        [(ScaledField ebase _ _ _ ety _)
           (and
             (not (= ebase sbase))
             (opt-load-alias-classes-distinct?
@@ -127232,7 +127411,7 @@
           (opt-load-alias-classes-distinct? type-segment-bases (& sty) (& ety))])]
     [(OptLoadStoreObject sbase sty)
       (match (& entry.key)
-        [(or (Field ebase _ ety _) (ScaledField ebase _ _ ety _))
+        [(or (Field ebase _ ety _) (ScaledField ebase _ _ _ ety _))
           (and
             (not (= ebase sbase))
             (opt-load-alias-classes-distinct?
@@ -127277,7 +127456,7 @@
         [(Single written) (!= written global)]
         [(Row index row)
           (not (opt-global-mod-ref-mask-may-write? index row global))])]
-    [(ScaledField _ _ _ _ _) false]
+    [(ScaledField _ _ _ _ _ _) false]
     [(or (Field _ _ _ element?) (Raw _ _ element?))
       (match writes
         [(Single _) element?]
@@ -127491,11 +127670,26 @@
           ;; fields are provably outside it only when the buffer is header-free.
           ;; A scaled store off an ordinary object base writes that object at
           ;; an offset nothing bounds.
-          [(OptLoadLocScaledField base _ _ _)
+          [(OptLoadLocScaledField base index scale _)
             (match (opt-load-kinds-lookup kinds base)
               [(OptLoadLocElement header-free?)
-                (OptLoadStoreElement ty header-free?)]
+                (OptLoadStoreElementAt base index scale 0 width ty header-free?)]
               [_ (OptLoadStoreObject base ty)])]
+          ;; A field of an indexed element: its exact location when the
+          ;; element pointer still carries its ScaledField kind, otherwise
+          ;; just the buffer.
+          [(OptLoadLocElementField pointer off _ header-free?)
+            (match (opt-load-kinds-lookup kinds pointer)
+              [(OptLoadLocScaledField base index scale _)
+                (OptLoadStoreElementAt
+                  base
+                  index
+                  scale
+                  off
+                  width
+                  ty
+                  header-free?)]
+              [_ (OptLoadStoreElement ty header-free?)])]
           [(OptLoadLocField base off _ header?)
             (OptLoadStoreField base off width header? ty)]
           [(OptLoadLocUnknown) (OptLoadStoreUnknown)])]
@@ -127557,7 +127751,8 @@
                     (and
                       (= base old.base)
                       (opt-load-ranges-disjoint? off width old.offset old.width)))]
-                [(OptLoadStoreElement _ header-free?)
+                [(or (OptLoadStoreElement _ header-free?)
+                     (OptLoadStoreElementAt _ _ _ _ _ _ header-free?))
                   (and old.header? header-free?)]
                 [_ false])]
             [(Access class)
@@ -127566,7 +127761,8 @@
                   (and
                     (= base old.base)
                     (opt-load-ranges-disjoint? off width old.offset old.width))]
-                [(OptLoadStoreElement _ header-free?)
+                [(or (OptLoadStoreElement _ header-free?)
+                     (OptLoadStoreElementAt _ _ _ _ _ _ header-free?))
                   (and old.header? header-free?)]
                 [_ false])])]
         (when
@@ -127728,7 +127924,7 @@
   (match key
     [(Raw value _ _) (opt-gvn-value-stable? sources value)]
     [(Field base _ _ _) (opt-gvn-stable-var? sources base)]
-    [(ScaledField base index _ _ _)
+    [(ScaledField base index _ _ _ _)
       (and
         (opt-gvn-stable-var? sources base)
         (opt-gvn-stable-var? sources index))]
@@ -128200,7 +128396,9 @@
           ;; scalar element-store exemption keep `header?` or `GlobalField`
           ;; loads alive across it.
           (match (& class)
-            [(OptLoadStoreElement _ _) (OptLoadStoreUnknown)]
+            [(or (OptLoadStoreElement _ _)
+                 (OptLoadStoreElementAt _ _ _ _ _ _ _))
+              (OptLoadStoreUnknown)]
             [_ (opt-load-classify-store kinds dst size (U8))])]
         [filtered : OptLoadTable
           (opt-load-table-filter-store
@@ -128211,7 +128409,7 @@
             (& filter-class))]
         (match class
           [(or (OptLoadStoreUnknown) (OptLoadStoreElement _ _)
-               (OptLoadStoreObject _ _))
+               (OptLoadStoreElementAt _ _ _ _ _ _ _) (OptLoadStoreObject _ _))
             (State
               facts
               filtered

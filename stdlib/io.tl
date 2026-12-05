@@ -809,6 +809,16 @@
             1)
           text)))))
 
+(define (format-stdout-write-piece!
+  [formatter : (&mut format.Formatter)]
+  [text : (& str)]) : unit
+  (format-stdio-write-piece! 1 formatter text))
+
+(define (format-stderr-write-piece!
+  [formatter : (&mut format.Formatter)]
+  [text : (& str)]) : unit
+  (format-stdio-write-piece! 2 formatter text))
+
 ;: Write one formatted piece, treating the optional LF as a second piece.
 (define (write-print-piece [fd : i64] [newline? : bool] [text : (& text str)]) : unit
   (let
@@ -943,8 +953,9 @@
         (if ,newline
           1
           0)
-        (lambda ([sink : (&mut stdlib.format.Formatter)] [piece : (& str)]) : unit
-          (stdlib.io.format-stdio-write-piece! ,fd sink piece)))
+        (if (= ,fd 2)
+          stdlib.io.format-stderr-write-piece!
+          stdlib.io.format-stdout-write-piece!))
         [(stdlib.format.FormatOk) unit]
         [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)])]
     [count : i64 (comptime.expr-list-length args)]

@@ -40,3 +40,7 @@ authenticated records. Separate rows carry the remaining body, an empty
 server certificate list, and expected fatal alert ciphertexts. The five-byte
 fragment rows replay the captured handshake at the minimum client record
 limits and give the expected first application-epoch KeyUpdate.
+
+The admission rows reuse the captured leaf. One carries a nonempty server
+Certificate context. Two attach an unoffered `status_request` extension to
+the leaf or its issuer. Separate records give the expected fatal alerts.

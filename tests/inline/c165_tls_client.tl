@@ -832,17 +832,35 @@
     [c (received (verifier-client 4096 4096 injected) (& (data "combined")) 17)]
     (expect-alert (sent c (& (limit-row alert-row)) 1) expected)))
 
+(define (check-certificate-admission
+  [input : (& str)]
+  [expected : i64]
+  [alert-row : (& str)]) : unit
+  (let
+    [c (received (verifier-client 4096 4096 -999) (& (limit-row input)) 1)]
+    (expect-alert (sent c (& (limit-row alert-row)) 1) expected)))
+
+(test
+  c165-tls-certificate-admission
+  (check-certificate-admission
+    "empty_server"
+    wire.alert-decode-error
+    "decode_alert")
+  (check-certificate-admission
+    "server_context"
+    wire.alert-illegal-parameter
+    "parameter_alert")
+  (check-certificate-admission
+    "leaf_extension"
+    wire.alert-unsupported-extension
+    "extension_alert")
+  (check-certificate-admission
+    "issuer_extension"
+    wire.alert-unsupported-extension
+    "extension_alert"))
+
 (test
   c165-tls-verifier-boundary
-  (let
-    [c
-      (received
-        (verifier-client 4096 4096 -999)
-        (& (limit-row "empty_server"))
-        1)]
-    (expect-alert
-      (sent c (& (limit-row "decode_alert")) 1)
-      wire.alert-decode-error))
   (check-rejection
     wire.alert-access-denied
     wire.alert-access-denied

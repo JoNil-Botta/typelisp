@@ -149,10 +149,7 @@
                   (ir.compiler-ir-instr-seq-empty))))
             (ir.compiler-ir-block-list-empty))
           (ir.CompilerIrBlock.Block 0 (view.compiler-owned-shared-view instrs)))]
-      [uses
-        (backend.compiler-backend-function-use-counts
-          6
-          blocks)]
+      [uses (backend.compiler-backend-function-use-counts 6 blocks)]
       [ctx
         (be_state.CompilerBackendEmissionContext
           (ast.ast-node-pool-reader-type-segment-bases)

@@ -75,7 +75,7 @@ Before each new host dispatch, cancellation precedes expiry, which precedes
 work exhaustion. Deadline comparison uses `now >= deadline` before subtraction.
 Wait slices reuse `local_ipc.wait-slice-ms`, at most 100 ms even without a caller
 deadline, and are recomputed after wakes. An unavailable required monotonic
-clock returns `UnsupportedTarget`, including a failure first observed while
+clock returns `UnsupportedTarget` with domain `MonotonicClock` and code zero, including a failure first observed while
 computing the next wait slice. Expiry remains `TimedOut`; neither condition
 dispatches a readiness wait. No host infinite-wait sentinel is generated.
 
@@ -180,6 +180,22 @@ policy. `tcp-stream-read-owned!` and `udp-receive-owned!` explicitly allocate a
 bounded output buffer; `tcp-stream-write-buffer!` borrows an existing `ByteBuf`.
 There is no implicit text encoding or String conversion. Keep owners and their
 adapters inside the arena that allocated them, as with local IPC.
+
+## Resolving and connecting to a host
+
+Both native resolver factories expose `resolve-and-connect!`. Pass the open
+resolver, host, port, a `connect.Request`, and the cancellation probe. The
+request supplies the family policy, absolute deadline in monotonic milliseconds,
+work allowance, and maximum number of addresses to try. A literal skips DNS.
+Names use the resolver's hosts configuration and cache before a network lookup.
+
+DNS retries and each destination connection share the deadline. Each fresh DNS
+exchange consumes one work unit. Socket construction consumes the calls reported
+by the adapter, with a minimum of one unit per dispatch. The helper tries
+addresses in resolver order and closes each unsuccessful socket before trying
+the next address. `Connected` returns the owned stream and its concrete peer
+address. `Stopped` returns the reason, destination attempt count, last error
+category, and first error category for each address family.
 
 ## Checked Rust surface mapping
 

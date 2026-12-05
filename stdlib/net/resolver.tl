@@ -375,11 +375,8 @@
   (Questions WirePlan))
 
 ;: Run policy and copy its bounded DNS candidates into inline wire names.
-(define (prepare
-  [snapshot : (& config.ResolverConfig)]
-  [input : (& str)]
-  [family : policy.FamilyPolicy]) : PreparedPlan
-  (match (policy.plan snapshot input family)
+(define (detach-plan [plan : policy.Plan]) : PreparedPlan
+  (match plan
     [(Local addresses) (Finished (Resolved addresses))]
     [(NotFound) (Finished (ResolveFailed (NotFound)))]
     [(NoData) (Finished (ResolveFailed (NoData)))]
@@ -387,7 +384,8 @@
     [(PlanAddressLimit) (Finished (ResolveFailed (LimitExceeded)))]
     [(Queries plan)
       (let
-        [out : WirePlan (WirePlan (make-array wire.DnsName 6) plan.len family)]
+        [out : WirePlan
+          (WirePlan (make-array wire.DnsName 6) plan.len plan.family)]
         (for [index (iterator.range 0 plan.len)]
           (match (wire.parse-name
             (names.text (& (array-ref plan.candidates index).name)))
@@ -487,6 +485,14 @@
         (NoData)
         (NotFound)))))
 
+;: Prepare a lookup using temporary parser storage and detach its bounded result.
+(define (prepare-plan
+  [resolver : (& Resolver)]
+  [input : (& str)]
+  [family : policy.FamilyPolicy]) : PreparedPlan
+  (with-scratch
+    (detach-plan (policy.plan (& resolver.state.snapshot) input family))))
+
 ;: Resolve a literal, local name, hosts entry, or DNS candidate. No I/O is
 ;: performed for local results. A conclusive DNS result commits fresh cache
 ;: entries only after the final deadline and cancellation check.
@@ -504,33 +510,47 @@
     (match (query.clock-check (&mut budget) request.deadline)
       [(Stopped error) (return (ResolveFailed (query-failure error)))]
       [(Ready _) unit])
-    (let
-      [planned : PreparedPlan
-        (with-scratch
-          (prepare (& resolver.state.snapshot) input request.family))]
-      (match (query.clock-check (&mut budget) request.deadline)
-        [(Stopped error) (return (ResolveFailed (query-failure error)))]
-        [(Ready _) unit])
-      (match planned
-        [(Finished result) result]
-        [(Questions plan)
-          (let
-            [staging : Staging (Staging (make-array Staged 12) 0)]
-            [result : ResolveResult
-              (resolve-plan!
-                (&mut resolver.state)
-                (& plan)
-                (&mut budget)
-                (&mut staging))]
-            (match (& result)
-              [(Resolved _) unit]
-              [(ResolveFailed (or (NoData) (NotFound))) unit]
-              [_ (return result)])
-            (match (query.clock-check (&mut budget) request.deadline)
-              [(Stopped error) (ResolveFailed (query-failure error))]
-              [(Ready now)
-                (commit!
-                  (& staging)
-                  (&mut (array-ref resolver.state.answers 0))
-                  now)
-                result]))]))))
+    (finish-plan!
+      resolver
+      (prepare-plan resolver input request.family)
+      (&mut budget))))
+
+;: Resolve a parsed host against this resolver using the caller's existing query budget.
+(define (resolve-host!
+  [resolver : (&mut Resolver)]
+  [host : policy.Host]
+  [family : policy.FamilyPolicy]
+  [budget : (&mut query.QueryBudget)]) : ResolveResult
+  (finish-plan!
+    resolver
+    (with-scratch
+      (detach-plan (policy.plan-host (& resolver.state.snapshot) host family)))
+    budget))
+
+;: Check the deadline after planning and again before committing DNS results to the cache.
+(define (finish-plan!
+  [resolver : (&mut Resolver)]
+  [planned : PreparedPlan]
+  [budget : (&mut query.QueryBudget)]) : ResolveResult
+  (match (query.clock-check budget budget.deadline)
+    [(Stopped error) (return (ResolveFailed (query-failure error)))]
+    [(Ready _) unit])
+  (match planned
+    [(Finished result) result]
+    [(Questions plan)
+      (let
+        [staging : Staging (Staging (make-array Staged 12) 0)]
+        [result : ResolveResult
+          (resolve-plan! (&mut resolver.state) (& plan) budget (&mut staging))]
+        (match (& result)
+          [(Resolved _) unit]
+          [(ResolveFailed (or (NoData) (NotFound))) unit]
+          [_ (return result)])
+        (match (query.clock-check budget budget.deadline)
+          [(Stopped error) (ResolveFailed (query-failure error))]
+          [(Ready now)
+            (commit!
+              (& staging)
+              (&mut (array-ref resolver.state.answers 0))
+              now)
+            result]))]))

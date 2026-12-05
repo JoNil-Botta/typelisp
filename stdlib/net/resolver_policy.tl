@@ -158,23 +158,35 @@
       (NotFound)
       (Queries out))))
 
-;: Plan a lookup from explicit inputs, retaining no borrow of input or snapshot.
-;: The strict IP codec is consulted only within its maximum literal length.
-(define (plan
-  [snapshot : (& snapshot config.ResolverConfig)]
-  [input : (& input str)]
-  [family : FamilyPolicy]) : Plan
+;: Parse once before entering the resolver or opening a socket.
+(defenum Host
+  (Literal ip.IpAddr)
+  (Name names.DnsName)
+  (BadName names.DnsNameError))
+
+;: Recognize a strict IP literal or parse the input as a DNS name.
+(define (parse-host [input : (& str)]) : Host
   (when
     (<= (string.string-length input) (ip.ipv6-max-text-bytes))
     (match (ip.parse-ip input)
-      [(IpOk address)
-        (let
-          [literal : (Array ip.IpAddr 1) (array address)]
-          (return (local-plan family (& literal))))]
+      [(IpOk address) (return (Literal address))]
       [(IpErr _) unit]))
   (match (names.parse input)
-    [(DnsNameErr error) (InvalidName error)]
-    [(DnsNameOk name)
+    [(DnsNameErr error) (BadName error)]
+    [(DnsNameOk name) (Name name)]))
+
+;: Apply the family policy to a parsed host and prepare DNS queries when local lookup has no answer.
+(define (plan-host
+  [snapshot : (& snapshot config.ResolverConfig)]
+  [host : Host]
+  [family : FamilyPolicy]) : Plan
+  (match host
+    [(Literal address)
+      (let
+        [literal : (Array ip.IpAddr 1) (array address)]
+        (local-plan family (& literal)))]
+    [(BadName error) (InvalidName error)]
+    [(Name name)
       (cond
         [(names.localhost? (& name))
           (let
@@ -188,3 +200,10 @@
             (if (= (config.address-count (& addresses)) 0)
               (plan-queries snapshot name family)
               (local-plan family (config.address-view (& addresses)))))])]))
+
+;: Parse the input host and build its lookup plan from the configuration snapshot.
+(define (plan
+  [snapshot : (& snapshot config.ResolverConfig)]
+  [input : (& str)]
+  [family : FamilyPolicy]) : Plan
+  (plan-host snapshot (parse-host input) family))

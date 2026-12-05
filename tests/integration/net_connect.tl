@@ -1,0 +1,484 @@
+(cfg compile-profile (import stdlib.iterator))
+(cfg compile-profile (import compiler_allocation_profile as ledger))
+(cfg compile-profile (import stdlib.arena))
+(import net_resolver as dns)
+(import stdlib.byte_buf)
+(import stdlib.io)
+(import stdlib.net)
+(import stdlib.net.connect)
+(import stdlib.net.resolver)
+(import stdlib.net.resolver_socket as socket)
+(import stdlib.net.resolver_policy as policy)
+(import stdlib.net.resolver_query as query)
+
+(defenum Scenario
+  (Success)
+  (RefuseFirst)
+  (RefuseAll)
+  (WaitAtEnd)
+  (CancelBetween)
+  (ExpireBetween)
+  (BadFinish)
+  (CorruptInterrupt)
+  (ClockDuringDns)
+  (TransportUnsupported)
+  (ClockDuringConnect))
+
+(define last-endpoint : net.SocketAddr
+  (net.empty-address))
+(define scenario : Scenario
+  (Success))
+(define creates : i64
+  0)
+(define closes : i64
+  0)
+(define waits : i64
+  0)
+(define first-work : i64
+  0)
+(define finish-calls : i64
+  2)
+(define fail-sample? : bool
+  false)
+(define dns-creates : i64
+  0)
+(define first-family : i64
+  0)
+(define second-family : i64
+  0)
+(define live : i64
+  0)
+(define tick : i64
+  100)
+(define canceled? : bool
+  false)
+
+(define (expect [ok? : bool] [message : (& str)]) : unit
+  (unless ok? (io.panic message)))
+
+(define (reset! [next : Scenario]) : unit
+  (expect (= live 0) "stream leaked")
+  (set! scenario next)
+  (set! creates 0)
+  (set! closes 0)
+  (set! waits 0)
+  (set! first-work 0)
+  (set! fail-sample? false)
+  (set! dns-creates 0)
+  (set! finish-calls 2)
+  (set! first-family 0)
+  (set! second-family 0)
+  (set! tick 100)
+  (set! canceled? false))
+
+(define (now [_context : i64]) : i64
+  (when fail-sample? (set! fail-sample? false) (set! tick 150) (return -1))
+  tick)
+
+(define (canceled) : bool
+  canceled?)
+
+(define (dispatch
+  [ctx : i64]
+  [req : net.NetRequest]
+  [buffer : byte_buf.ByteBuf]) : net.NetReply
+  (when
+    (= req.kind (Datagram))
+    (when
+      (and
+        (= req.operation (Create))
+        (or (= scenario (ClockDuringDns)) (= scenario (TransportUnsupported))))
+      (+= dns-creates 1)
+      (let
+        [error : net.NetError
+          (if (= scenario (TransportUnsupported))
+            (net.error (UnsupportedTarget))
+            (begin
+              (set! fail-sample? true)
+              (match (net.stop-reason
+                (net.NetAdapter ctx now dispatch)
+                req.limits
+                req.limits.work)
+                [(Err e) e]
+                [_ (io.panic "expected setup clock failure")])))]
+        (return (net.NetReply (Failed error) buffer 1))))
+    (when (= req.operation (Close)) (+= tick 10))
+    (return (dns.dispatch ctx req buffer)))
+  (let
+    [step : net.NetStep
+      (match req.operation
+        [(Create)
+          (expect (= live 0) "previous stream closed before next attempt")
+          (expect (= (net.socket-addr-port req.address) 443) "destination port")
+          (match req.limits.deadline
+            [(Deadline d) (expect (= d 150) "absolute deadline restarted")]
+            [_ (io.panic "connect missing deadline")])
+          (when
+            (and (= scenario (WaitAtEnd)) (= creates 0))
+            (expect (= tick 130) "DNS retry and both families spent 30 ms"))
+          (set! last-endpoint req.address)
+          (+= creates 1)
+          (when
+            (= scenario (CorruptInterrupt))
+            (return (net.NetReply (Interrupt) buffer -1)))
+          (set! live creates)
+          (when (= scenario (ClockDuringConnect)) (set! fail-sample? true))
+          (if (= creates 1)
+            (begin
+              (set! first-work req.limits.work)
+              (set! first-family (net.address-family req.address)))
+            (begin
+              (set! second-family (net.address-family req.address))
+              (when
+                (= scenario (BadFinish))
+                (expect (= req.limits.work 1) "remaining work for next address"))))
+          (if (or
+            (= scenario (Success))
+            (and
+              (or (= scenario (RefuseFirst)) (= scenario (BadFinish)))
+              (= creates 2)))
+            (Created live)
+            (PendingConnect live))]
+        [(FinishConnect)
+          (expect (= live req.token) "finish losing token")
+          (when
+            (= scenario (BadFinish))
+            (return (net.NetReply (Created live) buffer finish-calls)))
+          (if (and (= scenario (WaitAtEnd)) (= creates 2))
+            (Blocked)
+            (begin
+              (when (= scenario (WaitAtEnd)) (set! tick 145))
+              (Failed
+                (net.error
+                  (if (= creates 1)
+                    (ConnectionRefused)
+                    (NetworkUnreachable))))))]
+        [(WaitWrite)
+          (expect
+            (and (= scenario (WaitAtEnd)) (= tick 145) (= req.value 5))
+            "five milliseconds remain")
+          (+= waits 1)
+          (+= tick req.value)
+          (Blocked)]
+        [(Close)
+          (expect
+            (and (> live 0) (= live req.token))
+            "close same token exactly once")
+          (set! live 0)
+          (+= closes 1)
+          (when (= scenario (ExpireBetween)) (set! tick 150))
+          (when (= scenario (CancelBetween)) (set! canceled? true))
+          (Complete)]
+        [_ (io.panic "unexpected destination operation")])]
+    (net.NetReply
+      step
+      buffer
+      (if (= req.operation (FinishConnect))
+        2
+        1))))
+
+(define (run
+  [state : (&mut resolver.Resolver)]
+  [host : (& str)]
+  [family : policy.FamilyPolicy]
+  [work : i64]
+  [cap : i64]) : connect.Result
+  (connect.resolve-and-connect!
+    state
+    host
+    443
+    (connect.Request family 150 work cap)
+    (query.Capabilities (net.NetAdapter 0 now dispatch) dns.entropy canceled)))
+
+(define (winner [result : connect.Result] [family : i64]) : unit
+  (match result
+    [(Connected stream remote)
+      (expect
+        (query.endpoint-equal? remote last-endpoint)
+        "returned concrete endpoint")
+      (expect (= (net.address-family remote) family) "connected family")
+      (expect (= (net.socket-addr-port remote) 443) "connected endpoint")
+      (expect (> live 0) "returned live stream")
+      (expect
+        (net.status-ok? (net.tcp-stream-close! (&mut stream)))
+        "winner closes once")
+      (net.cleanup-tcp-stream stream)]
+    [_ (io.panic "expected connected stream")]))
+
+(define (selection) : unit
+  (let
+    [state : resolver.Resolver
+      (dns.open "192.0.2.9 mix.test\n2001:db8::8 mix.test\n" "" 0)]
+    (reset! (Success))
+    (winner (run (&mut state) "192.0.2.1" (OnlyV4) 1 1) 4)
+    (reset! (Success))
+    (winner (run (&mut state) "::1" (OnlyV6) 1 1) 6)
+    (reset! (Success))
+    (match (run (&mut state) "::1" (OnlyV4) 1 1)
+      [(Stopped (Dns (NoData)) log)
+        (expect (= log.count 0) "literal family filter")]
+      [_ (io.panic "excluded literal")])
+    (winner (run (&mut state) "mix.test" (OnlyV4) 1 1) 4)
+    (reset! (Success))
+    (winner (run (&mut state) "mix.test" (OnlyV6) 1 1) 6)
+    (reset! (Success))
+    (with
+      ([outcome
+          (run (&mut state) "mix.test" (OnlyV4) 1 1)
+          connect.cleanup-connect-result])
+      (expect (= live 1) "result owns winner until scope exit"))
+    (expect
+      (and (= live 0) (= closes 1))
+      "discarded successful result closes once")
+    (reset! (RefuseFirst))
+    (winner (run (&mut state) "mix.test" (V6ThenV4) 4 2) 4)
+    (expect
+      (and (= first-family 6) (= second-family 4) (= closes 2))
+      "refusal then success")
+    (reset! (RefuseAll))
+    (match (run (&mut state) "mix.test" (V4ThenV6) 6 2)
+      [(Stopped (ConnectFailed) log)
+        (expect
+          (and
+            (= first-family 4)
+            (= second-family 6)
+            (= closes 2)
+            (= log.count 2))
+          "all failed")
+        (match log.first-v4
+          [(Failed (ConnectionRefused)) unit]
+          [_ (io.panic "v4 category")])
+        (match log.first-v6
+          [(Failed (NetworkUnreachable)) unit]
+          [_ (io.panic "v6 category")])
+        (match log.last
+          [(Failed (NetworkUnreachable)) unit]
+          [_ (io.panic "last category")])]
+      [_ (io.panic "expected connect failure")])
+    (reset! (RefuseAll))
+    (match (run (&mut state) "mix.test" (V4ThenV6) 6 1)
+      [(Stopped (AddressCap) log)
+        (expect (and (= log.count 1) (= creates 1) (= closes 1)) "attempt cap")]
+      [_ (io.panic "expected address cap")])
+    (reset! (CancelBetween))
+    (match (run (&mut state) "mix.test" (V4ThenV6) 6 2)
+      [(Stopped (Canceled) log)
+        (expect
+          (and (= log.count 1) (= creates 1) (= closes 1))
+          "cancel between endpoints")]
+      [_ (io.panic "expected cancellation")])
+    (reset! (CancelBetween))
+    (match (run (&mut state) "mix.test" (V4ThenV6) 1 2)
+      [(Stopped (Canceled) log)
+        (expect
+          (and (= log.count 1) (= creates 1) (= closes 1))
+          "canceled while closing exhausted attempt")]
+      [_ (io.panic "rollback cancellation before work exhaustion")])
+    (reset! (ExpireBetween))
+    (match (run (&mut state) "mix.test" (V4ThenV6) 1 2)
+      [(Stopped (TimedOut) log)
+        (expect
+          (and (= log.count 1) (= creates 1) (= closes 1))
+          "expired while closing exhausted attempt")]
+      [_ (io.panic "rollback deadline before work exhaustion")])
+    (dns.finish)))
+
+(define (corrupt-finish) : unit
+  (let
+    [state (dns.open "192.0.2.9 mix.test\n2001:db8::8 mix.test\n" "" 0)]
+    (reset! (CorruptInterrupt))
+    (match (run (&mut state) "mix.test" (V4ThenV6) 3 2)
+      [(Stopped (WorkExhausted) log)
+        (expect
+          (and (= creates 1) (= closes 0) (= log.count 1))
+          "invalid create count consumes allowance")
+        (match log.last
+          [(Failed (AdapterCorrupt)) unit]
+          [_ (io.panic "invalid interrupt count category")])]
+      [_ (io.panic "expected exhausted create allowance")])
+    (reset! (BadFinish))
+    (winner (run (&mut state) "mix.test" (V4ThenV6) 4 2) 6)
+    (reset! (BadFinish))
+    (set! finish-calls 0)
+    (winner (run (&mut state) "mix.test" (V4ThenV6) 3 2) 6)
+    (for [calls (array 2 3 -1)]
+      (reset! (BadFinish))
+      (set! finish-calls (cast calls : i64))
+      (match (run (&mut state) "mix.test" (V4ThenV6) 3 2)
+        [(Stopped (WorkExhausted) log)
+          (expect
+            (and (= creates 1) (= closes 1) (= log.count 1))
+            "corrupt finish cannot overspend")
+          (match log.last
+            [(Failed (AdapterCorrupt)) unit]
+            [_ (io.panic "corrupt finish category")])]
+        [_ (io.panic "expected exhausted corrupt finish")]))))
+
+(define (factory-errors) : unit
+  (let
+    [state
+      (dns.open
+        "192.0.2.9 mix.test\n2001:db8::8 mix.test\n"
+        "nameserver 192.0.2.1\n"
+        0)]
+    [adapter (net.NetAdapter 0 now dispatch)]
+    (reset! (ClockDuringDns))
+    (match (socket.resolve!
+      (&mut state)
+      (& adapter)
+      "remote.test."
+      (resolver.Request (OnlyV4) 150 8)
+      canceled)
+      [(ResolveFailed (ClockUnavailable)) unit]
+      [_ (io.panic "DNS setup lost clock failure")])
+    (expect
+      (and (= dns-creates 1) (= (now 0) 150))
+      "transient DNS setup clock failure")
+    (reset! (ClockDuringDns))
+    (match (run (&mut state) "remote.test." (OnlyV4) 8 2)
+      [(Stopped (ClockUnavailable) log)
+        (expect
+          (and (= log.count 0) (= dns-creates 1) (= creates 0))
+          "DNS clock stopped before destination")]
+      [_ (io.panic "connect lost DNS clock failure")])
+    (reset! (TransportUnsupported))
+    (match (socket.resolve!
+      (&mut state)
+      (& adapter)
+      "remote.test."
+      (resolver.Request (OnlyV4) 150 8)
+      canceled)
+      [(ResolveFailed (TransportUnavailable (SocketError error)))
+        (expect
+          (= error.kind (UnsupportedTarget))
+          "genuine unsupported transport")]
+      [_ (io.panic "transport incorrectly reported as clock failure")])
+    (reset! (ClockDuringConnect))
+    (match (run (&mut state) "mix.test" (V4ThenV6) 8 2)
+      [(Stopped (ClockUnavailable) log)
+        (expect
+          (and (= log.count 1) (= creates 1) (= closes 1) (= (now 0) 150))
+          "charged transient clock failure stops list")]
+      [_ (io.panic "connect lost destination clock failure")])))
+
+(define (stops) : unit
+  (let
+    [state : resolver.Resolver (dns.open "" "nameserver 192.0.2.1\n" 0)]
+    (reset! (Success))
+    (cfg
+      compile-profile
+      (let
+        [host : String "example.invalid"]
+        [owner : i64 (arena.raw-handle (arena.current))]
+        [before : i64
+          (ledger.compiler-allocation-profile-arena-bump-bytes owner)]
+        (for [pass (iterator.range 0 64)]
+          (match (run (&mut state) (& host) (OnlyV4) 5 1)
+            [(Stopped (Dns (NotFound)) _) unit]
+            [_ (io.panic "reserved name reached the network")]))
+        (expect
+          (= (ledger.compiler-allocation-profile-arena-bump-bytes owner) before)
+          "local misses release parser storage")))
+    (match (run (&mut state) "invalid host" (OnlyV4) 5 1)
+      [(Stopped (Dns (InvalidName _)) _) unit]
+      [_ (io.panic "invalid DNS input")])
+    (match (run (&mut state) "valid.test." (OnlyV4) -1 1)
+      [(Stopped (InvalidRequest) _) unit]
+      [_ (io.panic "invalid budget")])
+    (match (run (&mut state) "valid.test." (OnlyV4) 5 0)
+      [(Stopped (AddressCap) _) unit]
+      [_ (io.panic "empty prefix")])
+    (set! canceled? true)
+    (set! tick 150)
+    (match (run (&mut state) "valid.test." (OnlyV4) 0 1)
+      [(Stopped (Canceled) _) unit]
+      [_ (io.panic "cancellation before DNS")])
+    (set! canceled? false)
+    (match (run (&mut state) "valid.test." (OnlyV4) 0 1)
+      [(Stopped (TimedOut) _) unit]
+      [_ (io.panic "deadline before DNS")])
+    (set! tick -1)
+    (match (run (&mut state) "valid.test." (OnlyV4) 5 1)
+      [(Stopped (ClockUnavailable) _) unit]
+      [_ (io.panic "clock failure")])
+    (set! tick 100)
+    (match (run (&mut state) "valid.test." (OnlyV4) 0 1)
+      [(Stopped (WorkExhausted) _) unit]
+      [_ (io.panic "DNS exchange allowance")])
+    (expect (= creates 0) "no destination calls")
+    (dns.finish)
+    (dns.turn "missing.test." 1 (NameAbsent))
+    (match (run (&mut state) "missing.test." (OnlyV4) 8 2)
+      [(Stopped (Dns (NotFound)) _) unit]
+      [_ (io.panic "NXDOMAIN preserved")])
+    (dns.finish)
+    (dns.turn "empty.test." 28 (TypeAbsent))
+    (match (run (&mut state) "empty.test." (OnlyV6) 8 2)
+      [(Stopped (Dns (NoData)) _) unit]
+      [_ (io.panic "NODATA preserved")])
+    (dns.finish)
+    (dns.turn "cached.test." 1 (Addresses))
+    (winner (run (&mut state) "cached.test." (OnlyV4) 2 1) 4)
+    (expect (= first-work 1) "fresh exchange charged")
+    (dns.finish)
+    (winner (run (&mut state) "cached.test." (OnlyV4) 1 1) 4)
+    (expect (= closes 2) "cached answer connects without DNS work")
+    (dns.finish)))
+
+(define (dns-timing) : unit
+  (let
+    [state : resolver.Resolver (dns.open "" "nameserver 192.0.2.1\n" 0)]
+    (reset! (Success))
+    (dns.turn "retry.test." 1 (Late))
+    (dns.turn "retry.test." 1 (Late))
+    (match (run (&mut state) "retry.test." (OnlyV4) 4 2)
+      [(Stopped (Dns (Timeout)) log)
+        (expect (= log.count 0) "per-server timeouts stay in DNS")]
+      [_ (io.panic "DNS timeout before overall deadline")])
+    (dns.finish)
+    (set! tick 140)
+    (dns.turn "expires.test." 1 (Addresses))
+    (match (run (&mut state) "expires.test." (OnlyV4) 4 2)
+      [(Stopped (TimedOut) log) (expect (= log.count 0) "deadline during DNS")]
+      [_ (io.panic "overall deadline before DNS commit")])
+    (expect (= creates 0) "expired DNS result cannot open a stream")
+    (dns.finish)))
+
+(define (main) : i64
+  (selection)
+  (corrupt-finish)
+  (factory-errors)
+  (stops)
+  (dns-timing)
+  (let
+    [state : resolver.Resolver (dns.open "" "nameserver 192.0.2.1\n" 0)]
+    (reset! (WaitAtEnd))
+    (dns.turn "one.test." 1 (ServerError))
+    (dns.turn "one.test." 1 (TwoV4Addresses))
+    (dns.turn "one.test." 28 (Addresses))
+    (match (run (&mut state) "one.test." (V4ThenV6) 20 3)
+      [(Stopped (TimedOut) log) (expect (= log.count 2) "timed out mid-list")]
+      [_ (io.panic "expected shared deadline")])
+    (expect
+      (and
+        (= first-work 17)
+        (= creates 2)
+        (= waits 1)
+        (= closes 2)
+        (= tick 150))
+      "three DNS exchanges and two closes")
+    (dns.finish))
+  (let
+    [state : resolver.Resolver (dns.open "" "nameserver 192.0.2.1\n" 0)]
+    (reset! (RefuseAll))
+    (dns.turn "two.test." 1 (Addresses))
+    (dns.turn "two.test." 28 (Addresses))
+    (match (run (&mut state) "two.test." (V4ThenV6) 5 2)
+      [(Stopped (WorkExhausted) log)
+        (expect (= log.count 1) "no second create")]
+      [_ (io.panic "expected shared work exhaustion")])
+    (expect
+      (and (= first-work 3) (= creates 1) (= closes 1))
+      "DNS and failed connect consume five")
+    (dns.finish))
+  42)

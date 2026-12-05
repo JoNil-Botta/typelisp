@@ -847,6 +847,13 @@
         unit)]
     [_ unit]))
 
+;: Each dispatch costs at least one unit. An invalid report exhausts the allowance.
+(define (work-after-dispatch [left : i64] [calls : i64]) : i64
+  (cond
+    [(or (< calls 0) (> calls left)) 0]
+    [(= calls 0) (- left 1)]
+    [else (- left calls)]))
+
 ;: Execute one attempt or bounded wait/retry sequence. Interruptions and
 ;: spurious readiness consume work. Try operations return after one dispatch.
 (unsafe
@@ -900,12 +907,13 @@
                       (dispatch-state state call))]
                   [result : NetStep reply.step]
                   [calls : i64 reply.calls]
+                  [valid-calls : bool (and (>= calls 0) (<= calls left))]
                   (unsafe
                     (restore-buffer state reply.buffer))
+                  (set! left (work-after-dispatch left calls))
                   (if (or
+                    (not valid-calls)
                     (not (resource-step-valid? call.operation result))
-                    (< calls 0)
-                    (> calls left)
                     (and
                       (one-data-call? call.operation)
                       (match result
@@ -917,67 +925,59 @@
                       (abandon-step adapter req.kind req.token result)
                       (set! step (Failed (error (AdapterCorrupt))))
                       (set! done true))
-                    (begin
-                      (set!
-                        left
-                        (-
-                          left
-                          (if (= calls 0)
-                            1
-                            calls)))
-                      (match result
-                        [(Interrupt)
-                          (if wait?
-                            unit
-                            (begin
-                              (set! step result)
-                              (set! done true)))]
-                        [(Blocked)
-                          (if wait?
-                            (set! waiting true)
-                            (begin
-                              (set! step result)
-                              (set! done true)))]
-                        [(Complete)
-                          (if waiting
-                            (set! waiting false)
-                            (begin
-                              (set! step result)
-                              (set! done true)))]
-                        [(Failed failure)
-                          (let
-                            [checked (checked-error failure)]
-                            ;; Only the initial accept call can request a retry.
-                            ;; A failure while preparing its child is terminal.
-                            [retry-accept?
-                              (and
-                                wait?
-                                (not waiting)
-                                (= calls 1)
-                                (match req.operation
-                                  [(Accept) true]
-                                  [_ false]))]
-                            (cond
-                              [(and
-                                  retry-accept?
-                                  (match checked.kind
-                                    [(WouldBlock) true]
-                                    [_ false]))
-                                (set! waiting true)]
-                              [(and
-                                  retry-accept?
-                                  (match (transfer-retry-step (Failed checked))
-                                    [(Interrupt) true]
-                                    [_ false]))
-                                unit]
-                              [else
-                                (set! step (Failed checked))
-                                (set! done true)]))]
-                        [_
-                          (if waiting
-                            (set! step (Failed (error (AdapterCorrupt))))
-                            (set! step result))
-                          (set! done true)]))))))]))
+                    (match result
+                      [(Interrupt)
+                        (if wait?
+                          unit
+                          (begin
+                            (set! step result)
+                            (set! done true)))]
+                      [(Blocked)
+                        (if wait?
+                          (set! waiting true)
+                          (begin
+                            (set! step result)
+                            (set! done true)))]
+                      [(Complete)
+                        (if waiting
+                          (set! waiting false)
+                          (begin
+                            (set! step result)
+                            (set! done true)))]
+                      [(Failed failure)
+                        (let
+                          [checked (checked-error failure)]
+                          ;; Only the initial accept call can request a retry.
+                          ;; A failure while preparing its child is terminal.
+                          [retry-accept?
+                            (and
+                              wait?
+                              (not waiting)
+                              (= calls 1)
+                              (match req.operation
+                                [(Accept) true]
+                                [_ false]))]
+                          (cond
+                            [(and
+                                retry-accept?
+                                (match checked.kind
+                                  [(WouldBlock) true]
+                                  [_ false]))
+                              (set! waiting true)]
+                            [(and
+                                retry-accept?
+                                (match (transfer-retry-step (Failed checked))
+                                  [(Interrupt) true]
+                                  [_ false]))
+                              unit]
+                            [else
+                              (set! step (Failed checked))
+                              (set! done true)]))]
+                      [_
+                        (if waiting
+                          (set! step (Failed (error (AdapterCorrupt))))
+                          (set! step result))
+                        (set! done true)])))))]))
       (NetAttempt step left))))
 
 ;: Normalize terminal errors and ordinary one-attempt retry conditions. A
@@ -1031,7 +1031,9 @@
   [adapter : NetAdapter]
   [kind : SocketKind]
   [address : SocketAddr]
-  [limits : NetLimits]) : CreateResult
+  [limits : NetLimits]
+  [left : (&mut i64)]) : CreateResult
+  (set! (deref left) limits.work)
   (unless (limits-valid? limits) (return (CreateError (error (InvalidRange)))))
   (unless
     (status-ok? (validate-address address))
@@ -1048,6 +1050,7 @@
           [reply (adapter.dispatch adapter.context req (empty-payload))]
           [valid-calls (and (>= reply.calls 0) (<= reply.calls limits.work))]
           [created? (and valid-calls (> reply.calls 0))]
+          (set! (deref left) (work-after-dispatch limits.work reply.calls))
           (match reply.step
             [(Created token)
               (if (and created? (>= token 0))
@@ -1066,7 +1069,12 @@
                 (if valid-calls
                   (checked-error failure)
                   (error (AdapterCorrupt))))]
-            [(Interrupt) (CreateError (error (Interrupted)))]
+            [(Interrupt)
+              (CreateError
+                (error
+                  (if valid-calls
+                    (Interrupted)
+                    (AdapterCorrupt))))]
             [_
               (abandon-step adapter kind -1 reply.step)
               (CreateError (error (AdapterCorrupt)))])))]))
@@ -1076,7 +1084,8 @@
   (define (finish-create!
     [state : (MutPtr SocketState)]
     [created : Creation]
-    [limits : NetLimits]) : NetStatus
+    [limits : NetLimits]
+    [left : (&mut i64)]) : NetStatus
     (unless created.pending? (return (Ok)))
     (let
       [finished
@@ -1087,6 +1096,7 @@
             limits
             true
             created.work-left))]
+      (set! (deref left) finished.work-left)
       (match (step-status finished.step)
         [(Ok) (Ok)]
         [(Err failure)
@@ -1094,13 +1104,14 @@
             (state-close state))
           (Err failure)]))))
 
-;: Publish the owner after create and complete a pending connect before return.
-(define (construct
+;: Create an owner and return the remaining work, including any pending connect completion.
+(define (construct-counted
   [adapter : NetAdapter]
   [kind : SocketKind]
   [address : SocketAddr]
-  [limits : NetLimits]) : OwnerResult
-  (match (create-token adapter kind address limits)
+  [limits : NetLimits]
+  [left : (&mut i64)]) : OwnerResult
+  (match (create-token adapter kind address limits left)
     [(CreateError failure) (OwnerError failure)]
     [(NewToken created)
       (let
@@ -1108,7 +1119,7 @@
           (unsafe
             (publish adapter kind (address-family address) created.token))]
         (match (unsafe
-          (finish-create! owner.state created limits))
+          (finish-create! owner.state created limits left))
           [(Ok) (OwnerOk owner)]
           [(Err failure) (OwnerError failure)]))]))
 
@@ -1140,13 +1151,14 @@
     (return (Err (error (Closed)))))
   (set! owner.generation 1)
   (let
+    [left : i64 limits.work]
     [current
       (unsafe
         (ptr-read owner.state))]
     (unless
       (and (< current.token 0) (= (kind-code current.kind) (kind-code kind)))
       (return (Err (error (InvalidOption)))))
-    (match (create-token current.adapter kind address limits)
+    (match (create-token current.adapter kind address limits (&mut left))
       [(CreateError failure) (Err failure)]
       [(NewToken created)
         (let
@@ -1175,7 +1187,7 @@
                 origin
                 buffer)))
           (unsafe
-            (finish-create! owner.state created limits)))])))
+            (finish-create! owner.state created limits (&mut left))))])))
 
 ;: Connect a fresh unopened stream. Failure leaves it closed.
 (define (open-stream!
@@ -1192,6 +1204,16 @@
   [limits : NetLimits]
   [pool : TransferPool]) : NetStatus
   (open-owner! (&mut socket.owner) (Datagram) address limits pool))
+
+;: Publish the owner after create and complete a pending connect before return.
+(define (construct
+  [adapter : NetAdapter]
+  [kind : SocketKind]
+  [address : SocketAddr]
+  [limits : NetLimits]) : OwnerResult
+  (let
+    [left : i64 limits.work]
+    (construct-counted adapter kind address limits (&mut left))))
 
 ;: Connected TCP stream or construction error; no half-connected public value.
 (defenum TcpStreamResult
@@ -1216,7 +1238,17 @@
   [adapter : NetAdapter]
   [address : SocketAddr]
   [limits : NetLimits]) : TcpStreamResult
-  (match (construct adapter (Stream) address limits)
+  (let
+    [left : i64 limits.work]
+    (tcp-stream-connect-counted adapter address limits (&mut left))))
+
+;: Return unused construction work on success and rollback alike. Cleanup is free.
+(define (tcp-stream-connect-counted
+  [adapter : NetAdapter]
+  [address : SocketAddr]
+  [limits : NetLimits]
+  [left : (&mut i64)]) : TcpStreamResult
+  (match (construct-counted adapter (Stream) address limits left)
     [(OwnerOk owner) (StreamOk (TcpStream owner))]
     [(OwnerError failure) (StreamError failure)]))
 

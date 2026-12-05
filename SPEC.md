@@ -5833,8 +5833,8 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
 
 | Operator | Signature | Description |
 |----------|-----------|-------------|
-| `=` | matching operands → bool | Equality |
-| `!=` | matching operands → bool | Inequality |
+| `=` | integer integer → bool | Equality |
+| `!=` | integer integer → bool | Inequality |
 | `<` | integer integer → bool | Less than |
 | `<=` | integer integer → bool | Less than or equal |
 | `>` | integer integer → bool | Greater than |
@@ -5843,30 +5843,15 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
 - The six comparison operators also accept two `char` operands. They compare
   the operands' unsigned byte values, from 0 through 255. Each result is the
   same as applying that operator to both operand values cast to `i64` (§3.8).
-- The operands must have the same type after contextual literal typing.
-  Reference lifetimes and mutability are part of the type.
 - Float comparisons use the same operators; type checking disambiguates.
 - For `f32` and `f64`, a NaN in either operand makes `=`, `<`, `<=`, `>`,
   and `>=` false, and makes `!=` true. Positive and negative zero compare
   equal; infinities follow their numeric ordering. Each operand is evaluated
   exactly once. Floating exception flags and signaling-NaN payload/quieting
   behavior are outside this comparison contract.
-- Equality also compares `bool` values and raw pointer addresses. Two `unit`
-  operands compare equal after evaluating both expressions if they complete.
-- For two `String` operands, equality compares the bytes. Use
-  `(string-eq s1 s2)` or `(string=? s1 s2)` for borrowed string views.
-- Dereferenced borrows of a cleanup-owning struct or enum carried by address
-  compare the owners' storage addresses. Two borrows of the same owner compare
-  equal, and distinct owners compare unequal even when their fields match.
-- Register-resident structs and enums compare their packed representations.
-  For ordinary memory-backed aggregates, the comparison can use the address
-  of an operand copy or snapshot. This gives no guarantee of field equality
-  or identity of the original storage. Use a type's explicit equality hook
-  or the `(eq.eq T)` adapter (§7.6) for its semantic equality.
-- Passing the matching-type check alone does not establish a comparison
-  contract. For example, comparisons of reference values can be rejected by
-  ownership checking. Bare `str`, `bytes`, and `Slice` referents cannot be
-  compared by value, including when obtained through `deref`.
+- String equality uses `(string-eq s1 s2)` or `(string=? s1 s2)`.
+- The operands of `=` and `!=` cannot be bare `str`, `bytes`, or `Slice`
+  referents, including through region wrappers or when obtained by dereference.
 
 ### 5.6 `(if cond then else)` — conditional
 

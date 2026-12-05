@@ -11515,6 +11515,52 @@
       [(No) true]
       [(Some _) false])))
 
+;; Two-cycle moves merge first: the loop-carried `hi = phi [.., hi']` (var 1)
+;; and the merge `hi' = phi [mid, hi]` (var 2) give moves 1->2 and 2->1; `mid`
+;; (var 0) overlaps var 1. Newest-first alone would take 0->2 and then reject
+;; 1->2; coalescing the cycle first keeps hi' with hi and leaves mid alone.
+(define (compiler-reg-coalesce-two-cycle-first-ok?) : bool
+  (let
+    [types : reg.CompilerRegVarTypes (compiler-reg-coalesce-test-i64-types 3)]
+    [moves : reg.CompilerRegMoveSeq
+      (let
+        [builder : reg.CompilerRegMoveBuilder
+          (reg.compiler-reg-move-builder-empty)]
+        (reg.compiler-reg-move-list-add! (&mut builder) 2 1 false false)
+        (reg.compiler-reg-move-list-add! (&mut builder) 1 2 false false)
+        (reg.compiler-reg-move-list-add! (&mut builder) 0 2 false false)
+        (reg.compiler-reg-move-builder-finish builder))]
+    [index : reg.CompilerRegIntervalIndex
+      (reg.compiler-reg-interval-index-build
+        (&
+          (reg.compiler-reg-interval-seq-prepend
+            (reg.CompilerRegInterval 0 2 4)
+            (&
+              (reg.compiler-reg-interval-seq-prepend
+                (reg.CompilerRegInterval 1 0 5)
+                (&
+                  (reg.compiler-reg-interval-seq-prepend
+                    (reg.CompilerRegInterval 2 6 7)
+                    (& (reg.compiler-reg-interval-seq-empty))))))))
+        3)]
+    [coalesce : reg.CompilerRegCoalesceMap
+      (let
+        [set-empty (live.compiler-live-set-empty)]
+        (reg.compiler-reg-coalesce-map-build
+          moves
+          (& index)
+          types
+          set-empty
+          3
+          (& (__tl_make-array i64 0))))]
+    [root-mid : i64
+      (reg.compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) 0)]
+    [root-hi : i64
+      (reg.compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) 1)]
+    [root-merge : i64
+      (reg.compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) 2)]
+    (and (= root-hi root-merge) (!= root-mid root-merge))))
+
 (define (compiler-reg-coalesce-segmented-map-ok?) : bool
   (let
     [types : reg.CompilerRegVarTypes (compiler-reg-coalesce-test-i64-types 2)]
@@ -12053,6 +12099,7 @@
                         (compiler-reg-destructive-chain-ok?)
                         (compiler-reg-coalesce-fixpoint-map-ok?)
                         (compiler-reg-coalesce-interference-reject-ok?)
+                        (compiler-reg-coalesce-two-cycle-first-ok?)
                         (compiler-reg-coalesce-segmented-map-ok?)
                         (compiler-reg-coalesce-strict-segmented-reject-ok?)
                         (compiler-reg-merged-root-overlap-segments-ok?)

@@ -3923,17 +3923,6 @@
 
 (define (selfhost-lint-package-dead-code
   [source-set : SelfhostLintDeadSourceSet]
-  [stdlib-roots : lint_svec.Vec]
-  [kind : compiler_load.CompilerPkgKind]
-  [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadDecls
-  (selfhost-lint-package-dead-code-for
-    source-set
-    (& stdlib-roots)
-    (& kind)
-    invocation))
-
-(define (selfhost-lint-package-dead-code-for
-  [source-set : SelfhostLintDeadSourceSet]
   [stdlib-roots : (& lint_svec.Vec)]
   [kind : (& compiler_load.CompilerPkgKind)]
   [invocation : (& SelfhostLintInvocation)]) : ResultSelfhostLintDeadDecls
@@ -4562,7 +4551,7 @@
             (& stdlib-roots)
             (& invocation))
             [(Ok dead-sources)
-              (match (selfhost-lint-package-dead-code-for
+              (match (selfhost-lint-package-dead-code
                 dead-sources
                 (& package-roots)
                 (& source-set.manifest.kind)

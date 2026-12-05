@@ -879,7 +879,7 @@ end
                   (& source-set)
                   (& (lint_svec.new)))]
               [dead-decls : lint_driver.SelfhostLintDeadDecls
-                (match (lint_driver.selfhost-lint-package-dead-code-for
+                (match (lint_driver.selfhost-lint-package-dead-code
                   dead-source-set
                   (& roots)
                   (& source-set.manifest.kind)

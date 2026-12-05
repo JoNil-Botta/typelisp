@@ -20,9 +20,12 @@
 ;;
 ;; Multiline input is accumulated until its delimiters are complete; while a form
 ;; is pending the prompt shows a `... ` continuation marker and a blank line
-;; abandons it. Parse and type errors report diagnostics, discard only the
+;; abandons it. Parse, macro expansion, and type errors report diagnostics, discard only the
 ;; failing input, and return to the prompt with previously accepted declarations
 ;; intact.
+(import stdlib.arena)
+(cfg compile-profile (import stdlib.profile))
+(import stdlib.clone as clone_gen)
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
@@ -33,6 +36,7 @@
 (import compiler_typecheck_api)
 (import compiler_ast_types as ast)
 (import compiler_diagnostic as cdiag)
+(import compiler_driver_core as driver)
 (import compiler_intern as ci)
 (import compiler_load)
 (import cli_option_core as cli_option)
@@ -42,7 +46,11 @@
 (import build_run_core)
 (import stdlib.string)
 (import source_text_core as source_text)
+(import stdlib.vector)
+(import (vector.vector String) as svec)
+(import sym_i64_env)
 
+;; Command recognizers carry neither a failure nor a session transition.
 (defenum ReplTypeCommand
   (No)
   (Expr String))
@@ -52,14 +60,22 @@
   (Path String))
 
 (defenum ReplLineResult
-  (Line String String))
+  (:must-use)
+  (Accepted String)
+  (Pending String)
+  (Idle)
+  (Exit))
+
+(clone_gen.gen-clone ReplLineResult)
 
 (defenum ResultReplString
+  (:must-use)
   (Ok String)
   (Err String))
 
 (defenum ResultReplDeclList
-  (Ok ast.AstDeclList)
+  (:must-use)
+  (Ok ast.AstDeclList ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
 (define (repl-banner)
@@ -344,6 +360,16 @@
       (cdiag.compiler-diagnostic-with-path (& diag) (& (repl-input-path)))
       input)))
 
+(define (repl-session-line-count [source : (& str)])
+  (:cold) : i64
+  (let
+    [end : source_text.SourceTextLineCol
+      (source_text.source-text-line-col-at-offset
+        source
+        (string.string-length source)
+        false)]
+    (- end.line 1)))
+
 ;; A candidate is the accepted session followed by new source: typed input,
 ;; named `<repl>`, or a loaded file, named by its path. The session already
 ;; typechecked on its own, so a candidate error normally lies in the new source
@@ -352,35 +378,55 @@
 ;; session's own line.
 (define (repl-report-candidate-diagnostics
   [diagnostics : cdiag.CompilerDiagnosticList]
-  [session-source : String]
-  [source-path : String]
-  [source : String])
+  [session-source : (& str)]
+  [source-path : (& str)]
+  [source : (& str)]
+  [expression-span : tc.TcMaybeAstSourceSpan])
   (:cold) : unit
   (let
-    [session-end : source_text.SourceTextLineCol
-      (source_text.source-text-line-col-at-offset
-        (& session-source)
-        (string.string-length session-source)
-        false)]
-    [session-lines : i64 (- session-end.line 1)]
+    [session-lines : i64 (repl-session-line-count session-source)]
     [count : i64 (cdiag.compiler-diagnostic-list-count diagnostics)]
     (for [index (iterator.range 0 count)]
       (let
-        [diag : cdiag.CompilerDiagnostic
+        [session-adjusted : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-split-at-line
             (& (cdiag.compiler-diagnostic-list-get diagnostics index))
             (& (repl-session-source-path))
             session-lines
             "<repl-session>"
-            (& source-path))]
+            source-path)]
+        [diag : cdiag.CompilerDiagnostic
+          (match expression-span
+            [(No) session-adjusted]
+            [(Some input-span)
+              (let
+                [span : cdiag.CompilerDiagnosticSpan
+                  (cdiag.compiler-diagnostic-primary-span (& session-adjusted))]
+                (if (and
+                  (string.eq span.path source-path)
+                  (<= span.start-line 1))
+                  (cdiag.compiler-diagnostic-with-primary-span
+                    (& session-adjusted)
+                    (cdiag.CompilerDiagnosticSpan
+                      (string.copy source-path)
+                      (cast input-span.start-line : i64)
+                      (cast input-span.start-col : i64)
+                      (cast input-span.end-line : i64)
+                      (cast input-span.end-col : i64)))
+                  (cdiag.compiler-diagnostic-split-at-line
+                    (& session-adjusted)
+                    source-path
+                    1
+                    source-path
+                    source-path)))])]
         [in-source : bool
           (string.eq (cdiag.compiler-diagnostic-path diag) source-path)]
         (repl-stderr-write
           (cdiag.compiler-diagnostic-render-source
             diag
             (if in-source
-              (owned_view.compiler-owned-shared-view source)
-              (owned_view.compiler-owned-shared-view session-source))))))))
+              (string.copy source)
+              (string.copy session-source))))))))
 
 (define (repl-char-display-helpers-source)
   (:cold) : String
@@ -586,22 +632,75 @@
   (:cold) : String
   "repl-session.tl")
 
-(define (repl-load-session-decls [session-source : String])
+(define (repl-load-session-decls
+  [session-source : (& str)]
+  [stdlib-roots : (& svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env])
   (:cold) : ResultReplDeclList
-  (match (compiler_load.compiler-load-source
-    (& (repl-session-source-path))
-    (& session-source)
-    (compiler_check_core.compiler-check-language-cfgs))
-    [(Ok decls _) (Ok decls)]
+  (compiler_check_core.compiler-check-reset-pools!)
+  (match (compiler_load.compiler-load-core-macro-prelude-with-roots-cfg
+    (sym_i64_env.sym-i64-empty)
+    stdlib-roots
+    cfgs)
+    [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
+      (match (compiler_load.compiler-load-source-with-paths-and-roots-cfg
+        (& (repl-session-source-path))
+        session-source
+        prelude-seen
+        stdlib-roots
+        cfgs)
+        [(Ok decls paths modules _)
+          (Ok
+            (compiler_load.compiler-load-decl-list-append
+              (& prelude-decls)
+              (& decls))
+            (compiler_load.compiler-load-decl-path-list-append
+              (&
+                (ast.ast-decl-path-list-with-modules
+                  prelude-paths
+                  (& prelude-modules)))
+              (& (ast.ast-decl-path-list-with-modules paths (& modules)))))]
+        [(Err diag) (Err diag)])]
     [(Err diag) (Err diag)]))
 
-(define (repl-typecheck-session-source [session-source : String])
-  (:cold) : tc.ResultCompilerTypecheck
-  (match (repl-load-session-decls session-source)
-    [(Ok decls)
-      (compiler_typecheck_api.typecheck-compiler-program
-        (ast.ast-program decls))]
-    [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))]))
+;; For a query, give the final parser-produced wrapper an opaque identity
+;; in the active loader intern pool before expansion and symbol collection.
+(define (repl-typecheck-source
+  [session-source : (& str)]
+  [probe-id : (&mut i64)])
+  (:cold) : tc.ResultCompilerTypecheckChecked
+  (let
+    [stdlib-roots : svec.Vec (svec.new)]
+    [cfgs : sym_i64_env.SymI64Env
+      (compiler_check_core.compiler-check-language-cfgs)]
+    (match (repl-load-session-decls session-source (& stdlib-roots) cfgs)
+      [(Ok decls paths)
+        (when
+          (>= (deref probe-id) 0)
+          (let
+            [last : i64 (- (ast.ast-decl-list-len (& decls)) 1)]
+            (match (ast.ast-decl-list-ref (& decls) last)
+              [(Def meta _ ty body)
+                (set!
+                  (deref probe-id)
+                  (ci.intern-generated-name "__tl_repl_probe"))
+                (set!
+                  (array-ref decls.slots (+ decls.offset last))
+                  (Def meta (deref probe-id) ty body))]
+              [_ unit])))
+        (compiler_typecheck_api.typecheck-compiler-program-with-paths-checked-cache
+          (ast.ast-program decls)
+          paths
+          stdlib-roots
+          cfgs
+          "typecheck-prefix-repl")]
+      [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])))
+
+(define (repl-typecheck-session-source [session-source : (& str)])
+  (:cold) : tc.ResultCompilerTypecheckChecked
+  (let
+    [probe-id : i64 -1]
+    (repl-typecheck-source session-source (&mut probe-id))))
 
 (define (repl-run-status-report-text [status : i64])
   (:cold) : String
@@ -679,31 +778,145 @@
       (repl-print-error-line
         (str_cat.str-cat "repl: failed to create scratch temp dir: " message))]))
 
-(define (repl-evaluate-expr
-  [session-source : String]
-  [expr-source : String]
-  [expr : ast.AstExpr])
-  (:cold) : unit
-  (match (repl-load-session-decls
-    (owned_view.compiler-owned-shared-view session-source))
-    [(Ok decls)
-      (match (compiler_typecheck_api.typecheck-compiler-repl-expr decls expr)
-        [(Ok ty)
-          (match (repl-scratch-source session-source expr-source ty)
-            [(Ok scratch-source) (repl-run-scratch-source scratch-source)]
-            [(Err message) (repl-print-error-line message)])]
-        [(Err message)
-          (repl-report-input-diagnostic
-            (tc.tc-diag-at-start message)
-            expr-source)])]
-    [(Err diag)
-      (repl-print-error-line
-        (str_cat.str-cat
-          "Error: "
-          (cdiag.compiler-diagnostic-message (__tl-box-place diag))))]))
+(define (repl-expression-candidate
+  [session-source : (& str)]
+  [expr-source : (& str)])
+  (:cold) : String
+  (string.concat4-borrowed
+    session-source
+    "(define __tl_repl_probe : unit (let [_value\n"
+    expr-source
+    "\n] unit))\n"))
+
+(define (repl-probe-type
+  [ctx : tc.TcContext]
+  [facts : tc.TcCheckedLetBindingFactState]
+  [probe-id : i64])
+  (:cold) : ast.AstMaybeType
+  (match (tc.tc-context-program ctx)
+    [(Program decls-box)
+      (let
+        [decls (& (__tl-box-place decls-box))]
+        [bases : i64 (tc.tc-context-expr-bases ctx)]
+        [index : i64 (- (ast.ast-decl-list-len decls) 1)]
+        (while (>= index 0)
+          (match (ast.ast-decl-list-ref-borrowed decls index)
+            [(Def _ name _ body)
+              (when
+                (= name probe-id)
+                (match (ast.ast-expr-unspan-with-segment-bases
+                  bases
+                  (& (ast.ast-expr-segment-bases-get bases body)))
+                  [(Let payload)
+                    (match (__tl-box-place payload)
+                      [(Let bindings let-body)
+                        (match (ast.ast-let-binding-list-get
+                          (& bindings)
+                          0
+                          (ast.ast-let-binding-fallback))
+                          [(Binding binder _ init)
+                            (match (tc.tc-checked-let-binding-fact-lookup
+                              facts
+                              (+ decls.offset index)
+                              let-body
+                              0
+                              binder
+                              init)
+                              [(Hit ty _)
+                                (return (Some (ast.ty-node-persist (& ty))))]
+                              [_ unit])])])]
+                  [_ unit]))]
+            [_ unit])
+          (set! index (- index 1)))
+        (No))]))
+
+(define (repl-session-module-context
+  [ctx : tc.TcContext]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : tc.TcContext
+  (let
+    [index : i64 (- (ast.ast-decl-path-list-len paths) 1)]
+    (while (>= index 0)
+      (when
+        (string.eq
+          (ast.ast-decl-path-list-get paths index "")
+          (repl-session-source-path))
+        (let
+          [id : i64 (ast.ast-decl-path-list-owner-id paths index -1)]
+          (when
+            (>= id 0)
+            (return (tc.tc-context-with-module-id ctx (ci.intern-str id) id)))))
+      (set! index (- index 1)))
+    ctx))
+
+;; Resolve the source call with the same macro namespace and return-kind
+;; predicate as the module expander. Looking up the declaration leaves the
+;; transformer untouched until the candidate takes its actual expansion path.
+(define (repl-declarations-call? [session-source : (& str)] [input : (& str)])
+  (:cold) : bool
+  (match (repl-typecheck-session-source session-source)
+    [(Ok _ ctx _ paths)
+      (match (parser.parse-ast-repl-source
+        input
+        (compiler_check_core.compiler-check-language-cfgs))
+        [(Ok (AstReplExpr expr))
+          (let
+            [call : ast.AstExpr (ast.ast-node-get expr)]
+            (match (ast.ast-expr-unspan (& call))
+              [(Call head _)
+                (match (tc.tc-context-program ctx)
+                  [(Program decls)
+                    (match (tc.macro-call-decl
+                      (repl-session-module-context ctx (& paths))
+                      (ast.ast-node-get head)
+                      (deref decls)
+                      call)
+                      [(Ok (Some _ _ _ _ ret _))
+                        (tc.tc-macro-result-decls? (& ret))]
+                      [_ false])])]
+              [_ false]))]
+        [_ false])]
+    [_ false]))
+
+(define (repl-check-expression
+  [session-source : (& str)]
+  [expr-source : (& str)]
+  [expr-span : tc.TcMaybeAstSourceSpan])
+  (:cold) : ast.AstMaybeType
+  (let
+    [probe-id : i64 0]
+    [candidate : String (repl-expression-candidate session-source expr-source)]
+    ;; Fact retirement drops payloads and recreates the empty carriers in
+    ;; the job owner, so the probe's job belongs to this line's scratch.
+    [parent-job : tc.TcJobState (tc.tc-serial-job-state)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [_select : unit (tc.tc-serial-job-state-set! job)]
+    [facts : tc.TcCheckedLetBindingFactState
+      (tc.tc-job-state-checked-let-binding-facts job)]
+    [_begin : unit (tc.tc-checked-let-binding-facts-begin! facts true)]
+    [result : ast.AstMaybeType
+      (match (repl-typecheck-source (& candidate) (&mut probe-id))
+        [(Ok _ ctx _ _)
+          (match (repl-probe-type ctx facts probe-id)
+            [(Some ty) (Some ty)]
+            [(No)
+              (repl-print-error-line
+                "Error: could not infer REPL expression type")
+              (No)])]
+        [(or (Partial diag _ _ _) (Err diag))
+          (repl-report-candidate-diagnostics
+            (deref diag)
+            session-source
+            (& (repl-input-path))
+            expr-source
+            expr-span)
+          (No)])]
+    (tc.tc-job-state-retire-owned-storage! job)
+    (tc.tc-serial-job-state-set! parent-job)
+    result))
 
 (define (repl-handle-type-command
-  [session-source : String]
+  [session-source : (& str)]
   [expr-source : String])
   (:cold) : unit
   (if (string.eq expr-source "")
@@ -717,90 +930,103 @@
             (repl-print-error-line
               "Error: .type expects an expression, got a declaration")]
           [(AstReplExpr expr)
-            (match (repl-load-session-decls session-source)
-              [(Ok decls)
-                (match (compiler_typecheck_api.typecheck-compiler-repl-expr
-                  decls
-                  (ast.ast-node-get expr))
-                  [(Ok ty) (repl-stdout-write-line (repl-type-render ty))]
-                  [(Err message)
-                    (repl-report-input-diagnostic
-                      (tc.tc-diag-at-start message)
-                      expr-source)])]
-              [(Err diag)
-                (repl-print-error-line
-                  (str_cat.str-cat
-                    "Error: "
-                    (cdiag.compiler-diagnostic-message (__tl-box-place diag))))])])]
+            (match (repl-check-expression
+              session-source
+              (& expr-source)
+              (tc.tc-expr-id-maybe-span-installed expr))
+              [(Some ty) (repl-stdout-write-line (repl-type-render ty))]
+              [(No) unit])])]
       [(Err diag) (repl-report-input-diagnostic (deref diag) expr-source)])))
 
-(define (repl-session-candidate [session-source : String] [input : String])
+(define (repl-session-candidate [session-source : (& str)] [input : (& str)])
   (:cold) : String
-  (str_cat.str-cat session-source input "\n"))
+  (string.concat3-borrowed session-source input "\n"))
 
-(define (repl-handle-load-command [session-source : String] [path : String])
+(define (repl-handle-load-command [session-source : (& str)] [path : String])
   (:cold) : String
   (if (string.eq path "")
     (begin
       (repl-print-error-line "Error: .load expects a file path")
-      session-source)
+      "")
     (match (io.try-read-file (& path))
       [(OkIoBytes contents)
         (let
           [source : String (byte_buf.to-string contents)]
           [candidate : String
-            (repl-session-candidate
-              (owned_view.compiler-owned-shared-view session-source)
-              (owned_view.compiler-owned-shared-view source))]
-          (match (repl-typecheck-session-source
-            (owned_view.compiler-owned-shared-view candidate))
-            [(Ok _)
+            (repl-session-candidate session-source (& source))]
+          (match (repl-typecheck-session-source (& candidate))
+            [(Ok _ _ _ _)
               (repl-stdout-write-line (str_cat.str-cat "Loaded " path))
-              candidate]
-            [(Err diag)
+              (str_cat.str-cat-scoped source "\n")]
+            [(or (Partial diag _ _ _) (Err diag))
               (repl-report-candidate-diagnostics
                 (deref diag)
-                (owned_view.compiler-owned-shared-view session-source)
-                path
-                source)
-              session-source]))]
+                session-source
+                (& path)
+                (& source)
+                (No))
+              ""]))]
       [(ErrIoBytes error)
         (repl-print-error-line
           (str_cat.str-cat "Error: .load failed: " (io.error-message error)))
-        session-source])))
+        ""])))
 
-(define (repl-handle-input [session-source : String] [input : String])
+(define (repl-commit-input [session-source : (& str)] [input : String])
+  (:cold) : String
+  (let
+    [candidate : String (repl-session-candidate session-source (& input))]
+    (match (repl-typecheck-session-source (& candidate))
+      [(Ok _ _ _ _) (str_cat.str-cat-scoped input "\n")]
+      [(or (Partial diag _ _ _) (Err diag))
+        (repl-report-candidate-diagnostics
+          (deref diag)
+          session-source
+          (& (repl-input-path))
+          (& input)
+          (No))
+        ""])))
+
+(define (repl-handle-input [session-source : (& str)] [input : String])
   (:cold) : String
   (match (parser.parse-ast-repl-source
     (& input)
     (compiler_check_core.compiler-check-language-cfgs))
     [(Ok item)
       (match item
-        [(AstReplDecl _)
-          (let
-            [candidate : String
-              (repl-session-candidate
-                (owned_view.compiler-owned-shared-view session-source)
-                (owned_view.compiler-owned-shared-view input))]
-            (match (repl-typecheck-session-source
-              (owned_view.compiler-owned-shared-view candidate))
-              [(Ok _) candidate]
-              [(Err diag)
-                (repl-report-candidate-diagnostics
-                  (deref diag)
-                  (owned_view.compiler-owned-shared-view session-source)
-                  (repl-input-path)
-                  input)
-                session-source]))]
+        [(AstReplDecl _) (repl-commit-input session-source input)]
         [(AstReplExpr expr)
-          (repl-evaluate-expr
-            (owned_view.compiler-owned-shared-view session-source)
-            input
-            (ast.ast-node-get expr))
-          session-source])]
+          (let
+            [expr-span : tc.TcMaybeAstSourceSpan
+              (tc.tc-expr-id-maybe-span-installed expr)]
+            [named-call? : bool
+              (match (ast.ast-expr-unspan (& (ast.ast-node-get expr)))
+                [(Call head _)
+                  (match (ast.ast-expr-unspan (& (ast.ast-node-get head)))
+                    [(Var _) true]
+                    [_ false])]
+                [_ false])]
+            (if (and
+              named-call?
+              (repl-declarations-call? session-source (& input)))
+              (repl-commit-input session-source input)
+              (begin
+                (match (repl-check-expression
+                  session-source
+                  (& input)
+                  expr-span)
+                  [(Some ty)
+                    (match (repl-scratch-source
+                      (string.copy session-source)
+                      input
+                      ty)
+                      [(Ok scratch-source)
+                        (repl-run-scratch-source scratch-source)]
+                      [(Err message) (repl-print-error-line message)])]
+                  [(No) unit])
+                "")))])]
     [(Err diag)
       (repl-report-input-diagnostic (deref diag) input)
-      session-source]))
+      ""]))
 
 ;; Completeness tracking is a delimiter check: strings, comments, and char
 ;; literals do not count delimiters; unmatched closing delimiters are considered
@@ -970,70 +1196,67 @@
     false
     false))
 
-(define (repl-append-pending [pending : String] [line : String])
-  (:cold) : String
-  (if (string.eq pending "")
-    line
-    (str_cat.str-cat pending "\n" line)))
+(define (repl-accepted-result [addition : String])
+  (:cold) : ReplLineResult
+  (if (string.eq addition "")
+    (Idle)
+    (Accepted addition)))
 
 (define (repl-handle-source-line
-  [session-source : String]
-  [pending : String]
+  [session-source : (& str)]
+  [pending : (& str)]
   [line : String])
   (:cold) : ReplLineResult
   (let
-    [next-pending : String (repl-append-pending pending line)]
-    (if (repl-input-complete? next-pending)
-      (Line (repl-handle-input session-source next-pending) "")
-      (Line session-source next-pending))))
+    [input : String (str_cat.str-cat-scoped pending line)]
+    (if (repl-input-complete? input)
+      (repl-accepted-result (repl-handle-input session-source input))
+      (Pending (str_cat.str-cat-scoped line "\n")))))
 
 ;; Handle one non-`.exit` command line. When a multiline input is pending, all
 ;; following lines are treated as source until the form is complete.
 (define (repl-handle-line
-  [session-source : String]
-  [pending : String]
+  [session-source : (& str)]
+  [pending : (& str)]
   [line : String])
   (:cold) : ReplLineResult
   (if (string.eq pending "")
     (if (string.eq line "")
-      (Line session-source "")
+      (Idle)
       (match (repl-type-command line)
         [(Expr expr-source)
-          (repl-handle-type-command
-            (owned_view.compiler-owned-shared-view session-source)
-            expr-source)
-          (Line session-source "")]
+          (repl-handle-type-command session-source expr-source)
+          (Idle)]
         [(No)
           (match (repl-load-command line)
             [(Path path)
-              (Line (repl-handle-load-command session-source path) "")]
+              (repl-accepted-result
+                (repl-handle-load-command session-source path))]
             [(No)
               (if (string.eq line ".help")
                 (begin
                   (repl-stdout-write (repl-help-text))
-                  (Line session-source ""))
+                  (Idle))
                 (if (repl-dot-command? line)
                   (begin
                     (repl-stderr-write
                       (str_cat.str-cat "Unknown REPL command: " line))
                     (repl-stderr-write "\nType .help for commands.\n")
-                    (Line session-source ""))
+                    (Idle))
                   (repl-handle-source-line session-source pending line)))])]))
     (repl-handle-source-line session-source pending line)))
 
-;; The REPL loop: prompt, then read and dispatch until `.exit` or end of input.
-;; While a multiline form is pending the prompt becomes a `... ` continuation
-;; marker, and a blank line (Enter on an empty line, as distinct from EOF)
-;; discards the pending buffer and returns to the top-level prompt.
-(define (repl-loop [session-source : String] [pending : String])
-  (:cold) : unit
+(define (repl-read-line [session-source : (& str)] [pending : (& str)])
+  (:cold) : ReplLineResult
   (let
     [pending? : bool (not (string.eq pending ""))]
     (repl-prompt pending?)
     (if (io.stdin-at-eof?)
-      (if pending?
-        (repl-stderr-write "Error: incomplete REPL input at EOF\n")
-        unit)
+      (begin
+        (when
+          pending?
+          (repl-stderr-write "Error: incomplete REPL input at EOF\n"))
+        (Exit))
       (let
         [line-read : io.StdinRead (io.stdin-read-line)]
         [line : String
@@ -1041,24 +1264,134 @@
             (byte_buf.to-string
               (io.stdin-read-buffer
                 (owned_view.compiler-owned-shared-view line-read))))]
-        (if (and (not pending?) (string.eq line ".exit"))
-          unit
-          ;; A blank line while a form is pending cancels it. Guard on the
-          ;; read's EOF flag so an EOF-induced empty read is not mistaken for a
-          ;; user-entered blank line (that path still reports incomplete-at-EOF).
-          (if (and
-            pending?
-            (string.eq line "")
-            (not (io.stdin-read-eof? line-read)))
-            (repl-loop session-source "")
-            (match (repl-handle-line session-source pending line)
-              [(Line next-session next-pending)
-                (repl-loop next-session next-pending)])))))))
+        (cond
+          [(and (not pending?) (string.eq line ".exit")) (Exit)]
+          [(and
+              pending?
+              (string.eq line "")
+              (not (io.stdin-read-eof? line-read)))
+            (Idle)]
+          [else (repl-handle-line session-source pending line)])))))
+
+(define (repl-read-line-scoped
+  [scope : (&mut driver.CompilerDriverPackageRuntimeScope)]
+  [session-source : (& str)]
+  [lines : (& svec.Vec)])
+  (:cold) : ReplLineResult
+  (with-scratch
+    (let
+      [pending : String (string.concat-all (svec.view lines))]
+      [result : ReplLineResult
+        (unsafe
+          (repl-read-line session-source (& pending)))]
+      (unsafe
+        (driver.compiler-driver-package-runtime-release-entry! scope))
+      result)))
+
+(defmacro (repl-with-source-scratch
+  [_owner : Expr]
+  [_lifetime : Expr]
+  [body : Expr]) : Expr
+  (cfg
+    compile-profile
+    `(with-scratch
+      (let
+        [start-total : i64 (profile.alloc-total)]
+        [start-peak : i64 (profile.compile-wide-peak-current)]
+        [result ,body]
+        (io.print-error
+          (driver.compiler-driver-profile-lifetime-line
+            "repl-source-release"
+            ,_owner
+            ,_lifetime
+            (- (profile.alloc-total) start-total)
+            (driver.compiler-driver-profile-arena-bytes
+              (arena.tl_arena_current))
+            (- (profile.compile-wide-peak-current) start-peak)))
+        result))
+    `(with-scratch ,body)))
+
+;; Only the new line crosses the line scratch. The command scratch owns the
+;; pieces until completion, cancellation or EOF.
+(define (repl-read-command
+  [scope : (&mut driver.CompilerDriverPackageRuntimeScope)]
+  [session-source : (& str)])
+  (:cold) : ReplLineResult
+  (repl-with-source-scratch
+    "repl-pending"
+    "command"
+    (let
+      [lines : svec.Vec (svec.new)]
+      [result : ReplLineResult
+        (unsafe
+          (repl-read-line-scoped scope session-source (& lines)))]
+      (while (match (& result)
+        [(Pending _) true]
+        [_ false])
+        (match result
+          [(Pending piece) (svec.push-ref! (&mut lines) piece)]
+          [_ unit])
+        (set!
+          result
+          (unsafe
+            (repl-read-line-scoped scope session-source (& lines)))))
+      result)))
+
+;; Materialize accepted chunks once per successful change. Queries and
+;; failures reuse this flat view; the next commit releases the entire view.
+(define (repl-read-until-commit
+  [scope : (&mut driver.CompilerDriverPackageRuntimeScope)]
+  [chunks : (& svec.Vec)])
+  (:cold) : ReplLineResult
+  (repl-with-source-scratch
+    "repl-accepted-view"
+    "until-commit"
+    (let
+      [source : String (string.concat-all (svec.view chunks))]
+      [result : ReplLineResult
+        (unsafe
+          (repl-read-command scope (& source)))]
+      (while (match (& result)
+        [(Idle) true]
+        [_ false])
+        (set!
+          result
+          (unsafe
+            (repl-read-command scope (& source)))))
+      result)))
+
+(define (repl-loop [scope : (&mut driver.CompilerDriverPackageRuntimeScope)])
+  (:cold) : unit
+  (let
+    [chunks : svec.Vec (svec.new)]
+    [done? : bool false]
+    (while (not done?)
+      (match (repl-read-until-commit scope (& chunks))
+        [(Accepted addition) (svec.push-ref! (&mut chunks) addition)]
+        [(Exit) (set! done? true)]
+        [_ unit]))))
 
 (define (repl-run)
   (:cold) : i64
   (repl-stdout-write (repl-banner))
-  (repl-loop "" "")
+  (let
+    [home : arena.Arena (arena.current)]
+    [previous-job : tc.TcJobState (tc.tc-serial-job-state)]
+    (with-scratch
+      (let
+        [scope : driver.CompilerDriverPackageRuntimeScope
+          (unsafe
+            (driver.compiler-driver-package-runtime-scope-new home))]
+        (tc.tc-serial-job-state-set!
+          (driver.compiler-driver-state-typecheck (& scope.state)))
+        (repl-with-source-scratch
+          "repl-accepted-chunks"
+          "session"
+          (unsafe
+            (repl-loop (&mut scope))))
+        (tc.tc-serial-job-state-set! previous-job)
+        (unsafe
+          (driver.compiler-driver-package-runtime-scope-release! scope)))))
   0)
 
 (define (repl-run-from [start : i64] [count : i64])

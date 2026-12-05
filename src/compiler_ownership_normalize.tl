@@ -1877,6 +1877,9 @@
   ;; go through and the reference binder they use, or -1 for an owned place.
   (formed-loan i64)
   (formed-binder i64)
+  ;; A view-alias binder the last formed place was reached through where its
+  ;; binding may still reach (`normalize-view-own!`), or -1.
+  (formed-view i64)
   ;; Whether the last formed place is a part the checker cannot name, and
   ;; the owned box whose contents it lies in (-1 for none): moving it out
   ;; consumes that box.
@@ -2134,6 +2137,11 @@
   (view-reassign-blocks (__tl_dyn-array i64))
   (view-reassign-indices (__tl_dyn-array i64))
   (view-reassign-kills (__tl_dyn-array i64))
+  ;; View-alias binders stored into or mutably borrowed through where they
+  ;; may still view their referent (`formed-view`): if a binder is reassigned
+  ;; anywhere in its scope, what is stored there may land in the viewed
+  ;; memory (#10693).
+  (view-written-binders (__tl_dyn-array i64))
   ;; Separate non-retired arena referent place for each arena-tagged `Box`
   ;; binder dereferenced directly (`normalize-arena-box-referent!`).
   (arena-box-binders (__tl_dyn-array i64))
@@ -6114,6 +6122,7 @@
     (unless
       (= (array-length node.children) 1)
       (return (normalize-value-type-error)))
+    (normalize-note-view-write! state borrowed.place)
     (normalize-reserve-place!
       state
       node
@@ -7556,6 +7565,12 @@
               (let
                 [found : NormalizePlaceRoute
                   (normalize-deref-route state (& route))]
+                ;; A dereference of anything but a view binder's own place
+                ;; leaves the memory that binder views or holds.
+                [_left : unit
+                  (unless
+                    (= route.place state.formed-view)
+                    (set! state.formed-view -1))]
                 ;; A reassigned view binder that may hold its own frame's
                 ;; value here is its own referent (`normalize-view-own!`).
                 [own : i64
@@ -7641,6 +7656,7 @@
         (begin
           (set! state.walk-fixed false)
           (set! state.walk-box -1))]
+      [_view : unit (set! state.formed-view -1)]
       [route : NormalizePlaceRoute
         (try (normalize-place! state store lease place (& node.source) 0))]
       (set! state.form-block -1)
@@ -7940,6 +7956,7 @@
     ;; A part of owned box contents is stored as an unnamed part is: the
     ;; box must still hold it (a move out consumes the whole box).
     [indexed : bool (or state.formed-indexed (>= state.formed-box 0))]
+    [_written : unit (normalize-note-view-write! state formed.place)]
     [value : NormalizeValue
       (try (normalize-walk-child! state store lease node 1 formed.block depth))]
     (when
@@ -8060,6 +8077,7 @@
     ;; A part of owned box contents is stored as an unnamed part is: the
     ;; box must still hold it (a move out consumes the whole box).
     [indexed : bool (or state.formed-indexed (>= state.formed-box 0))]
+    [_written : unit (normalize-note-view-write! state formed.place)]
     [_diverging : unit
       (when
         (< formed.block 0)
@@ -8740,7 +8758,8 @@
       (return (normalize-value-type-error)))
     (when
       mutable?
-      (try (normalize-exclusive-ok state parent place (& node.source))))
+      (try (normalize-exclusive-ok state parent place (& node.source)))
+      (normalize-note-view-write! state place))
     (let
       [loan : i64 state.loan-count]
       ;; The loan is attributed to the borrowed place (the formed child).
@@ -8864,6 +8883,27 @@
         (NormalizeUnit.Ok unit))
       (NormalizeUnit.Ok unit))))
 
+;; Note the view-alias binder `place` was just formed through (`formed-view`),
+;; to be stored into or mutably borrowed, where the binder may still view its
+;; referent: through its view, or its own place where its binding reaches
+;; too. If the binder is reassigned anywhere in its scope, a value stored there
+;; may land in the viewed memory (#10693), whether the reassignment comes
+;; before, after or on another path; the reassignments are known only once
+;; the body is walked, so the binder is noted either way.
+(define (normalize-note-view-write!
+  [state : (&mut state NormalizeState)]
+  [place : i64]) : unit
+  (when
+    (and
+      (>= state.formed-view 0)
+      (>= place 0)
+      (not
+        (normalize-primitive-type?
+          (array-ref state.body.places place).type.index))
+      (not
+        (normalize-i64-member? (& state.view-written-binders) state.formed-view)))
+    (normalize-push! state.view-written-binders state.formed-view)))
+
 ;; The binder at `route`, a reassigned view-alias binder whose own type is
 ;; `type`, as its own place where a place is formed through it now, or -1 for
 ;; its view route (-2 for any other binder). Where a reassignment may reach
@@ -8885,7 +8925,19 @@
     (< route.place 0)
     (!= (array-ref state.body.places route.place).type.index type)
     (not (normalize-i64-member? (& state.view-reassign-places) route.place)))
-    (NormalizeInt.Ok -2)
+    (begin
+      ;; A view-alias binder not reassigned on a path walked so far may be
+      ;; reassigned later in its scope: the access goes through its view, so
+      ;; a store here is noted for that case (`normalize-note-view-write!`).
+      (when
+        (and
+          (>= state.form-block 0)
+          (< route.loan 0)
+          (not route.indexed)
+          (>= route.place 0)
+          (normalize-i64-member? (& state.view-alias-places) route.place))
+        (set! state.formed-view route.place))
+      (NormalizeInt.Ok -2))
     (let
       [paths : i64
         (try
@@ -8895,7 +8947,11 @@
             state.form-block
             (array-ref state.instruction-counts state.form-block)))]
       (if (= (bit-and paths 2) 0)
-        (NormalizeInt.Ok -1)
+        (begin
+          ;; Only its binding reaches: the access goes through the view, so
+          ;; what is stored there lands in the viewed memory (#10693).
+          (set! state.formed-view route.place)
+          (NormalizeInt.Ok -1))
         (begin
           ;; The access is the binder's own. Its referent is also written
           ;; through the view, as an access through the view is (its kind is
@@ -8903,6 +8959,7 @@
           ;; binder's loans are used there.
           (when
             (!= (bit-and paths 1) 0)
+            (set! state.formed-view route.place)
             (let
               [viewed : NormalizePlaceRoute
                 (try (normalize-opaque-referent! state route type false))]
@@ -9574,6 +9631,7 @@
     (unless
       (= (array-length node.children) 1)
       (return (NormalizeDeferredResult.Err (box (normalize-type-error)))))
+    (normalize-note-view-write! state borrowed.place)
     (NormalizeDeferredResult.Ok
       (NormalizeDeferredReceiver
         node
@@ -15627,6 +15685,8 @@
           [from-shape : i64 (array-ref shapes.place-shapes from)]
           [to-shape : i64 (array-ref shapes.place-shapes to)]
           [contents? : bool (array-ref state.flow-contents index)]
+          [reassigned? : bool
+            (normalize-i64-member? (& state.view-reassign-places) to)]
           (cond
             ;; A borrow `to` of a view `from` reborrows the viewed memory.
             [(and
@@ -15694,14 +15754,18 @@
               ;; reassigned binder's regions are also those of the value it
               ;; may hold of its own (#9288), which are not the memory's:
               ;; there the view's own loan stays in its first region, as
-              ;; without an outer node.
+              ;; without an outer node, and the regions after it are the
+              ;; memory's only where something is stored or mutably borrowed
+              ;; through the binder while it may still view the memory: what
+              ;; is stored there may land in it (#10693).
               (when
                 (and
                   (>= from-shape 0)
                   (>= to-shape 0)
                   (array-ref shapes.views.items from-shape)
                   (array-ref shapes.views.items to-shape))
-                (if (normalize-i64-member? (& state.view-reassign-places) to)
+                (when
+                  reassigned?
                   (normalize-region-edge!
                     (&mut edges)
                     (normalize-outer-node state nodes from)
@@ -15711,7 +15775,11 @@
                       (normalize-region-root
                         state
                         (array-ref state.flow-from index))
-                      (normalize-shape-first shapes from-shape)))
+                      (normalize-shape-first shapes from-shape))))
+                (when
+                  (or
+                    (not reassigned?)
+                    (normalize-i64-member? (& state.view-written-binders) to))
                   (let
                     [skip : i64
                       (if (and
@@ -20957,6 +21025,7 @@
           (normalize-no-i64s)
           -1
           -1
+          -1
           false
           -1
           false
@@ -21065,6 +21134,7 @@
           0
           (normalize-i64s)
           (normalize-i64s)
+          (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)

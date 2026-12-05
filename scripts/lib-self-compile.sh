@@ -565,22 +565,16 @@ sc_job_latest() {
     [ -z "$_sjl_result" ] || printf '%s\n' "$_sjl_result" | tr -d '\r'
 }
 
-# sc_reference_poll_delay STATUS WAITED WAIT_LIMIT QUEUED_LIMIT INTERVAL
+# sc_reference_poll_delay STATUS WAITED WAIT_LIMIT INTERVAL
 #   Print the next sleep duration, or return 1 when polling should stop.
-#   Both limits are measured from the first lookup. Only a running reference
-#   can use the full budget, since a queued job may need this runner's slot.
+#   The limit is measured from the first lookup. Only a running reference is
+#   polled: a queued job cannot publish a reference within a few polls (and
+#   may need this runner's slot), so the caller falls back at once.
 sc_reference_poll_delay() {
+    [ "$1" = in_progress ] || return 1
     _srpd_left=$(($3 - $2))
-    case "$1" in
-        queued)
-            _srpd_queue_left=$(($4 - $2))
-            [ "$_srpd_left" -le "$_srpd_queue_left" ] || _srpd_left=$_srpd_queue_left
-            ;;
-        in_progress) ;;
-        *) return 1 ;;
-    esac
     [ "$_srpd_left" -gt 0 ] || return 1
-    _srpd_delay=$5
+    _srpd_delay=$4
     [ "$_srpd_delay" -gt 0 ] || _srpd_delay=1
     [ "$_srpd_delay" -le "$_srpd_left" ] || _srpd_delay=$_srpd_left
     printf '%s\n' "$_srpd_delay"

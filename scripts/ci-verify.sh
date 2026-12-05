@@ -311,23 +311,21 @@ gate_bootstrap_compiler() {
         ci_verify_load_handoffs bootstrap-compiler || return 1
         echo "[ci-verify] local cache hit: reused the proven bootstrap and stdlib sysroot: $STAGE2_BIN"
     else
+        # The bootstrap also builds the prebuilt stdlib sysroot beside the
+        # converged handed-off compiler, overlapped with stage2 -> stage3.s, so
+        # downstream CI gates see it without affecting the fixpoint.
+        sysroot_target=linux-x86_64
+        [ "$HOST_OS" != windows ] || sysroot_target=windows-x86_64
         TYPELISP_BOOTSTRAP_PHASE=compiler \
             TYPELISP_BOOTSTRAP_STAGE1_PATH_FILE=$CI_VERIFY_STAGE1_PATH_FILE \
             TYPELISP_BOOTSTRAP_STAGE2_PATH_FILE=$CI_VERIFY_STAGE2_PATH_FILE \
+            TYPELISP_BOOTSTRAP_SYSROOT_TARGET=$sysroot_target \
+            TYPELISP_BOOTSTRAP_SYSROOT_JOBS=$CI_VERIFY_JOBS \
             TYPELISP_CI_BOOTSTRAP_ENVELOPE_DIR=$CI_COMPILER_ENVELOPE_DIR \
             scripts/check-bootstrap-fixpoint.sh "$SEED_TYPELISP_BIN" || return $?
         # The cross-mode differential also runs the previous-stage compiler.
         ci_verify_load_handoffs bootstrap-compiler || return 1
         echo "[ci-verify] every gate runs the converged bootstrapped compiler: $STAGE2_BIN"
-
-        # Build the prebuilt stdlib sysroot beside the converged handed-off
-        # compiler AFTER bootstrap_resolve_fixpoint succeeds so downstream CI
-        # gates see it without affecting fixpoint.
-        sysroot_target=linux-x86_64
-        [ "$HOST_OS" != windows ] || sysroot_target=windows-x86_64
-        ci_timing_run bootstrap-sysroot sysroot \
-            scripts/build-stdlib-sysroot.sh "$STAGE2_BIN" "$(dirname -- "$STAGE2_BIN")" \
-            --target "$sysroot_target" --opt-level 2 --jobs "$CI_VERIFY_JOBS" || return $?
     fi
 
     # Fail-closed run-capability probe: stage2 must compile -> assemble -> link ->

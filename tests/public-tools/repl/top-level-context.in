@@ -1,0 +1,10 @@
+(define previous : i64 40)
+.type (return unit)
+.type (return 42)
+(defmacro (early) : Expr `(return 42))
+.type (early)
+.type previous
+(define (normal) : i64 (return (+ previous 2)))
+.type (normal)
+(normal)
+.exit

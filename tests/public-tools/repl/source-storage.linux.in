@@ -1,0 +1,4 @@
+.load tests/public-tools/repl/source-storage.linux.tl
+(source-storage-bounded? true)
+(source-storage-bounded? false)
+.exit

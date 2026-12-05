@@ -20,9 +20,16 @@
 (define io-file-handle-cap : i64
   1024)
 
-;: Next stdlib file handle id to allocate.
-(define io-file-handle-next : i64
-  1)
+;: Advance by one cache line of state words so successive independent opens
+;: normally acquire and release different cache lines. The bounded scan
+;: still visits every slot, regardless of the starting ticket.
+(define io-file-ticket : u64
+  (cast 0 : u64))
+
+;: Only the initializer writes the table addresses. Every reader observes
+;: publication (2) before touching a table, including the slot state words.
+(define io-file-publication : i64
+  0)
 
 ;: Integer address of the file descriptor table, initialized lazily.
 (define io-file-fds-addr : u64
@@ -143,46 +150,65 @@
     (unsafe
       (io-file-i64-set! (io-file-fds-ptr) handle 0)
       (io-file-i64-set! (io-file-modes-ptr) handle 0)
-      (io-file-i64-set! (io-file-states-ptr) handle 0)
       (io-file-bool-set! (io-file-eofs-ptr) handle false)
-      (io-file-bool-set! (io-file-last-ready-ptr) handle false)
-      (io-file-byte-buf-set! (io-file-last-bytes-ptr) handle (byte_buf.new))
-      unit)))
+      ;; The cache borrows the last reader's arena. Invalidate its presence
+      ;; without reading its descriptor or allocating in the closer's arena.
+      (io-file-bool-set! (io-file-last-ready-ptr) handle false))))
 
-;: Return the first currently closed file-handle slot at or after `start`.
+;: A free slot has no live descriptor and can be reserved by an opener.
+(define io-file-free : i64
+  0)
+
+;: An open slot publishes the descriptor, mode, EOF and read cache.
+(define io-file-open : i64
+  1)
+
+;: The opener owns this slot until it publishes success or rolls back to free.
+(define io-file-reserved : i64
+  2)
+
+;: One operation owns the open slot until it finishes or closes the file.
+(define io-file-busy : i64
+  3)
+
+;: Caller owns this in-range slot. Publish its completed transition.
 (unsafe
-  (define (io-file-find-free-handle-from [start : i64]) : i64
-    (let
-      [i : i64 start]
-      (while (< i io-file-handle-cap)
-        (when
-          (unsafe
-            (= (io-file-i64-ref (io-file-states-ptr) i) 0))
-          (return i))
-        (set! i (+ i 1)))
-      -1)))
+  (define (io-file-set-state! [raw : i64] [state : i64]) : unit
+    (unsafe
+      (atomic-store! (ptr-offset (io-file-states-ptr) raw) state))))
 
-;: Reserve a stdlib file-handle slot, reusing closed slots before failing.
+;: Reserve a slot before its opener calls the host. A busy slot is skipped.
 (unsafe
   (define (io-file-alloc-handle!) : i64
     (io-file-table-init!)
     (let
-      [handle : i64
+      [ticket : u64
         (unsafe
-          (io-file-find-free-handle-from io-file-handle-next))]
-      [fallback : i64
-        (if (< handle 0)
-          (unsafe
-            (io-file-find-free-handle-from 1))
-          handle)]
-      (if (< fallback 0)
-        -1
-        (begin
-          (set! io-file-handle-next (+ fallback 1))
-          (if (>= io-file-handle-next io-file-handle-cap)
-            (set! io-file-handle-next 1)
-            unit)
-          fallback)))))
+          (atomic-fetch-add! (ptr-addr-of io-file-ticket) (cast 8 : u64)))]
+      [slots : i64 (- io-file-handle-cap 1)]
+      [raw : i64 (+ 1 (cast (% ticket (cast slots : u64)) : i64))]
+      [remaining : i64 slots]
+      (while (> remaining 0)
+        (when
+          (=
+            (unsafe
+              (atomic-cas!
+                (ptr-offset (io-file-states-ptr) raw)
+                io-file-free
+                io-file-reserved))
+            io-file-free)
+          (return raw))
+        (+= raw 1)
+        (when (= raw io-file-handle-cap) (set! raw 1))
+        (-= remaining 1))
+      -1)))
+
+;: Observe publication of the initialized tables before accessing a slot.
+(define (io-file-table-ready?) : bool
+  (=
+    (unsafe
+      (atomic-load (ptr-addr-of io-file-publication)))
+    2))
 
 ;; The table pointers are stored as raw integer addresses the region
 ;; checker cannot see, and this init can fire inside a (with-arena ...) region
@@ -191,7 +217,19 @@
 ;; active arena is restored before returning.
 ;: Lazily allocate and zero the raw file-handle tables in a persistent arena.
 (define (io-file-table-init!) : unit
-  (if (= io-file-fds-addr (cast 0 : u64))
+  (let
+    [word : (MutPtr i64)
+      (unsafe
+        (ptr-addr-of io-file-publication))]
+    (when (io-file-table-ready?) (return unit))
+    (unless
+      (=
+        (unsafe
+          (atomic-cas! word 0 1))
+        0)
+      (while (not (io-file-table-ready?))
+        unit)
+      (return unit))
     (let
       [table-arena : i64 (io-arena-make)]
       [prev-arena : i64 (io-arena-current)]
@@ -264,25 +302,35 @@
         (unsafe
           (io-file-bool-set! (io-file-last-ready-ptr) i false))
         (set! i (+ i 1)))
-      unit)
-    unit))
-
-;: Return true when `raw` names an open stdlib file handle.
-(define (io-file-valid-handle? [raw : i64]) : bool
-  (io-file-table-init!)
-  (if (> raw 0)
-    (if (< raw io-file-handle-cap)
       (unsafe
-        (= (io-file-i64-ref (io-file-states-ptr) raw) 1))
-      false)
-    false))
+        (atomic-store! word 2)))))
 
-;: Clear and release a closed handle slot for reuse.
+;: Claim a live slot for a single operation. Only contenders on that slot
+;: wait. Callers must finish all table access before releasing the slot.
 (unsafe
-  (define (io-file-release-handle! [handle : i64]) : unit
-    (unsafe
-      (io-file-handle-clear! handle))
-    (if (< handle io-file-handle-next)
-      (set! io-file-handle-next handle)
-      unit)
-    unit))
+  (define (io-file-acquire! [raw : i64]) : bool
+    (when (or (<= raw 0) (>= raw io-file-handle-cap)) (return false))
+    (unless (io-file-table-ready?) (return false))
+    (let
+      [word : (MutPtr i64)
+        (unsafe
+          (ptr-offset (io-file-states-ptr) raw))]
+      [state : i64
+        (unsafe
+          (atomic-cas! word io-file-open io-file-busy))]
+      (while (= state io-file-busy)
+        (set!
+          state
+          (unsafe
+            (atomic-cas! word io-file-open io-file-busy))))
+      (= state io-file-open))))
+
+;: Return a snapshot of slot occupancy. Access to slot data requires acquire.
+(define (io-file-valid-handle? [raw : i64]) : bool
+  (when (or (<= raw 0) (>= raw io-file-handle-cap)) (return false))
+  (unless (io-file-table-ready?) (return false))
+  (let
+    [state : i64
+      (unsafe
+        (atomic-load (ptr-offset (io-file-states-ptr) raw)))]
+    (or (= state io-file-open) (= state io-file-busy))))

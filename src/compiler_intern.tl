@@ -882,12 +882,12 @@
 (define (intern-structural-table-cell-new-in-arena [arena-handle : i64]) : (__tl_dyn-array
     InternStructuralTable)
   (let
-    [table : InternStructuralTable
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle arena-handle))
-        (intern-structural-table-new))]
-    (__tl_make-array table)))
+    ;; Slot 0 is live. Slot 1 keeps the initial array descriptors when growth
+    ;; replaces a record or map generation. Both belong below the first floor.
+    [cell : (__tl_dyn-array InternStructuralTable)
+      (__tl_make-array InternStructuralTable 2)]
+    (intern-structural-table-reinitialize-in-arena! (&mut cell) arena-handle)
+    cell))
 
 (define intern-persistent-arena : i64
   (tl_arena_make))
@@ -1447,7 +1447,38 @@
         (unsafe
           (arena.from-raw-handle arena-handle))
         (intern-structural-table-new))]
-    (set! (array-ref cell 0) next)))
+    (set! (array-ref cell 0) next)
+    (set! (array-ref cell 1) (owned_view.compiler-owned-element-view cell 0))))
+
+;; The loader floor always follows allocation of the initial table. Clear the
+;; live keys before the rewind and reuse that storage even if the loader later
+;; advances its floor. A grown map and rendered-name column left populated
+;; slots in their initial arrays when they were replaced.
+(define (intern-structural-table-reset-to-floor!
+  [cell : (&mut cell (__tl_dyn-array InternStructuralTable))]) : unit
+  (let
+    [grew-records? : bool (!= (array-ref cell 0).records-arena 0)]
+    [grew-map? : bool (!= (array-ref cell 0).map-arena 0)]
+    (intern-structural-table-reset! cell)
+    (when
+      (or grew-records? grew-map?)
+      (let
+        [owner : i64 (array-ref cell 0).owner]
+        (intern-structural-table-release-generations! cell)
+        (set!
+          (array-ref cell 0)
+          (owned_view.compiler-owned-element-view cell 1))
+        (set! (array-ref cell 0).owner owner)
+        (when
+          grew-map?
+          (for [i
+            (iterator.range 0 (array-length (array-ref cell 0).map-slots))]
+            (set! (array-ref (array-ref cell 0).map-slots i) 0)))
+        (when
+          grew-records?
+          (for [i
+            (iterator.range 0 (array-length (array-ref cell 0).rendered-names))]
+            (set! (array-ref (array-ref cell 0).rendered-names i) "")))))))
 
 (define (intern-structural-session-reset!
   [table-cell : (&mut table-cell (__tl_dyn-array InternStructuralTable))]) : unit
@@ -2036,15 +2067,11 @@
   [state : (&mut state InternCompatState)]) : unit
   (let
     [prev-arena : i64 (tl_arena_current)]
-    (intern-structural-table-release-generations!
-      (&mut state.structural-table-cell))
+    (intern-structural-table-reset-to-floor! (&mut state.structural-table-cell))
     (intern-compat-state-persistent-arena-floor-ensure! state)
     (unsafe
       (tl_arena_set (intern-compat-state-persistent-arena state))
       (tl_region_reset (intern-compat-state-persistent-arena-floor-mark state)))
-    (intern-structural-table-reinitialize-in-arena!
-      (&mut state.structural-table-cell)
-      (intern-compat-state-persistent-arena state))
     (if (= (intern-active-table-id) (intern-compat-state-table-id state))
       (intern-active-structural-sync! (& state.structural-table-cell))
       unit)
@@ -2780,15 +2807,12 @@
 (define (intern-persistent-arena-reset-to-floor!) : unit
   (let
     [prev-arena : i64 (tl_arena_current)]
-    (intern-structural-table-release-generations!
+    (intern-structural-table-reset-to-floor!
       (&mut intern-structural-table-cell))
     (intern-persistent-arena-floor-ensure!)
     (unsafe
       (tl_arena_set intern-persistent-arena)
       (tl_region_reset intern-persistent-arena-floor-mark))
-    (intern-structural-table-reinitialize-in-arena!
-      (&mut intern-structural-table-cell)
-      intern-persistent-arena)
     (intern-active-structural-sync! (& intern-structural-table-cell))
     (unsafe
       (tl_arena_set prev-arena))))

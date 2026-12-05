@@ -5459,6 +5459,12 @@
       (arena.current)
       (__tl_make-array bool 1))))
 
+(define (compiler-driver-package-runtime-release-file-state!
+  [state : CompilerDriverState]) : unit
+  (compiler-driver-retire-lowered-source-arena!)
+  (compiler-driver-retire-frontend-arena!)
+  (compiler-driver-state-release-file-state! state))
+
 ;; Call while the package-job carrier arena is current, after every escaped
 ;; output has been copied to home and before native export compilation begins.
 (define (compiler-driver-package-runtime-scope-release!
@@ -5470,9 +5476,7 @@
       (set! (array-ref scope.released 0) true)
       (let
         [state : CompilerDriverState scope.state]
-        (compiler-driver-retire-lowered-source-arena!)
-        (compiler-driver-retire-frontend-arena!)
-        (compiler-driver-state-release-file-state!
+        (compiler-driver-package-runtime-release-file-state!
           (owned_view.compiler-owned-shared-view state))
         (compiler-driver-state-prefix-cache-clear! state)
         (compiler_backend.compiler-backend-state-release-final-arenas!
@@ -5524,6 +5528,28 @@
     (compiler_ast_types.ast-node-pool-context-capture-active))
   (compiler-driver-state-capture-active-interns! (&mut scope.state))
   (compiler-driver-state-capture-active-builtins! (&mut scope.state)))
+
+(define (compiler-driver-package-runtime-state
+  [scope : (& scope CompilerDriverPackageRuntimeScope)]) : CompilerDriverState
+  (owned_view.compiler-owned-reference-shared-view (& scope.state)))
+
+;; Retire an entry's owners before its scratch scope ends. The replacement
+;; selectors are installed from the driver's cells in the replacement pool
+;; arena, so the next serial entry can load without retaining the last entry.
+(define (compiler-driver-package-runtime-release-entry!
+  [scope : (&mut CompilerDriverPackageRuntimeScope)]) : unit
+  (compiler-driver-package-runtime-capture-frontend! scope)
+  (compiler-driver-package-runtime-release-file-state!
+    (compiler-driver-package-runtime-state scope))
+  (compiler_load.compiler-load-transfer-frontend-handoff!)
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle
+        (compiler-driver-state-owned-pool-arena (& scope.state))))
+    (compiler-driver-state-install-pools! (& scope.state))
+    (compiler-driver-state-install-interns! (& scope.state))
+    (compiler_load.compiler-load-session-state-use!
+      (& scope.state.load-session))))
 
 (define (compiler-driver-package-runtime-open-tli!
   [scope : (& CompilerDriverPackageRuntimeScope)]
@@ -5606,8 +5632,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [opt-level : i64]) : ResultCompilerDriverLowered
   (let
-    [state : CompilerDriverState
-      (owned_view.compiler-owned-reference-shared-view (& scope.state))]
+    [state : CompilerDriverState (compiler-driver-package-runtime-state scope)]
     [_configure-input : unit
       (compiler-driver-lower-state-configure-input!
         (compiler-driver-state-owned-lower-state state)

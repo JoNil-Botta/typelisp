@@ -1,0 +1,58 @@
+owner	risk	positive	adversarial
+enum:stdlib.ffi/FfiCStringCopyResult	resource-state	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-bytes-alloc	abi-callback	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-bytes-alloc	lifetime-ownership	-	-
+function:stdlib.ffi/c-bytes-alloc	memory-validity	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-bytes-alloc	untrusted-input	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-bytes-copy!	abi-callback	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-bytes-copy!	aliasing	-	-
+function:stdlib.ffi/c-bytes-copy!	lifetime-ownership	-	-
+function:stdlib.ffi/c-bytes-copy!	memory-validity	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-bytes-copy!	untrusted-input	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-bytes-copy-bytes!	aliasing	-	-
+function:stdlib.ffi/c-bytes-copy-bytes!	lifetime-ownership	-	-
+function:stdlib.ffi/c-bytes-copy-bytes!	memory-validity	fixture|tests/integration/runtime_ffi_contract_observers.tl|      (= (array-ref storage 3) (cast 98 : u8))	fixture|tests/integration/runtime_ffi_contract_observers.tl|      (= (array-ref storage 4) (cast 77 : u8)))))
+function:stdlib.ffi/c-bytes-interior-nul?	memory-validity	-	-
+function:stdlib.ffi/c-bytes-interior-nul?	untrusted-input	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	fixture|tests/integration/runtime_ffi_contract_observers.tl|      (ffi.c-bytes-interior-nul? view)
+function:stdlib.ffi/c-bytes-required-bytes	memory-validity	-	-
+function:stdlib.ffi/c-bytes-required-bytes	untrusted-input	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	fixture|tests/integration/runtime_ffi_contract_observers.tl|      (= (ffi.c-bytes-required-bytes view) 3)
+function:stdlib.ffi/c-string-alloc	abi-callback	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-string-alloc	lifetime-ownership	-	-
+function:stdlib.ffi/c-string-alloc	memory-validity	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-string-alloc	untrusted-input	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-string-copy!	abi-callback	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-string-copy!	aliasing	-	-
+function:stdlib.ffi/c-string-copy!	lifetime-ownership	-	-
+function:stdlib.ffi/c-string-copy!	memory-validity	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	fixture|tests/safety/stdlib_ffi_raw_copy_reject.tl|  (match (ffi.c-string-copy! "abc" (ptr-null : (MutPtr u8)) 4)
+function:stdlib.ffi/c-string-copy!	untrusted-input	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/c-string-copy-bytes!	aliasing	-	-
+function:stdlib.ffi/c-string-copy-bytes!	lifetime-ownership	-	-
+function:stdlib.ffi/c-string-copy-bytes!	memory-validity	fixture|tests/integration/runtime_ffi_contract_observers.tl|      (= (array-ref storage 1) (cast 120 : u8))	-
+function:stdlib.ffi/c-string-interior-nul?	memory-validity	-	-
+function:stdlib.ffi/c-string-interior-nul?	untrusted-input	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	fixture|tests/integration/runtime_ffi_contract_observers.tl|      (not (ffi.c-string-interior-nul? ""))
+function:stdlib.ffi/c-string-required-bytes	memory-validity	-	-
+function:stdlib.ffi/c-string-required-bytes	untrusted-input	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	fixture|tests/integration/runtime_ffi_contract_observers.tl|      (= (ffi.c-string-required-bytes "") 1))
+function:stdlib.ffi/cbytes	abi-callback	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/cbytes	lifetime-ownership	-	-
+function:stdlib.ffi/cbytes	memory-validity	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/cbytes	untrusted-input	-	-
+function:stdlib.ffi/cstr	abi-callback	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/cstr	lifetime-ownership	-	-
+function:stdlib.ffi/cstr	memory-validity	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/cstr	untrusted-input	-	-
+function:stdlib.ffi/test-assert-copy-ok	resource-state	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/test-assert-interior-nul	resource-state	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/test-assert-too-small	resource-state	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/test-assert-u8-eq	resource-state	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/test-fail	resource-state	-	-
+function:stdlib.ffi/test-read-const-u8	aliasing	fixture|tests/integration/ffi_byte_observers.tl|        (unless (= (ffi.test-read-const-u8 shared 0) (cast 34 : u8)) (return 3))	fixture|tests/safety/ffi_read_const_u8_effect.tl|    (cast (ffi.test-read-const-u8 p 0) : i64)))
+function:stdlib.ffi/test-read-const-u8	lifetime-ownership	fixture|tests/integration/ffi_byte_observers.tl|        (unless (= (ffi.test-read-const-u8 shared 1) (cast 51 : u8)) (return 4))	fixture|tests/safety/ffi_read_const_u8_effect.tl|    (cast (ffi.test-read-const-u8 p 0) : i64)))
+function:stdlib.ffi/test-read-const-u8	memory-validity	fixture|tests/integration/ffi_byte_observers.tl|        (unless (= (ffi.test-read-const-u8 shared 0) (cast 34 : u8)) (return 3))	fixture|tests/integration/ffi_byte_observers.tl|        (unless (= (ffi.test-read-const-u8 shared 1) (cast 51 : u8)) (return 4))
+function:stdlib.ffi/test-read-u8	aliasing	fixture|tests/integration/ffi_byte_observers.tl|        (unless (= (ffi.test-read-u8 middle 0) (cast 34 : u8)) (return 1))	fixture|tests/safety/ffi_read_u8_effect.tl|    (cast (ffi.test-read-u8 p 0) : i64)))
+function:stdlib.ffi/test-read-u8	lifetime-ownership	fixture|tests/integration/ffi_byte_observers.tl|        (unless (= (ffi.test-read-u8 middle -1) (cast 17 : u8)) (return 2))	fixture|tests/safety/ffi_read_u8_effect.tl|    (cast (ffi.test-read-u8 p 0) : i64)))
+function:stdlib.ffi/test-read-u8	memory-validity	fixture|tests/integration/ffi_byte_observers.tl|        (unless (= (ffi.test-read-u8 middle 0) (cast 34 : u8)) (return 1))	fixture|tests/integration/ffi_byte_observers.tl|        (unless (= (ffi.test-read-u8 middle -1) (cast 17 : u8)) (return 2))
+function:stdlib.ffi/test-string-with-nul	lifetime-ownership	-	-
+function:stdlib.ffi/test-string-with-nul	memory-validity	inline|stdlib/ffi.tl|ffi-c-string-api|linux-0	-
+function:stdlib.ffi/test-write-u8!	aliasing	fixture|tests/integration/ffi_byte_observers.tl|    (unless (= (array-ref storage 2) (cast 51 : u8)) (return 7))	fixture|tests/safety/ffi_write_u8_effect.tl|    (ffi.test-write-u8! p 0 7)
+function:stdlib.ffi/test-write-u8!	lifetime-ownership	fixture|tests/integration/ffi_byte_observers.tl|    (unless (= (array-ref storage 1) (cast 255 : u8)) (return 5))	fixture|tests/safety/ffi_write_u8_effect.tl|    (ffi.test-write-u8! p 0 7)
+function:stdlib.ffi/test-write-u8!	memory-validity	fixture|tests/integration/ffi_byte_observers.tl|    (unless (= (array-ref storage 1) (cast 255 : u8)) (return 5))	fixture|tests/integration/ffi_byte_observers.tl|    (unless (= (array-ref storage 0) (cast 17 : u8)) (return 6))

@@ -1,0 +1,3 @@
+owner	risk	positive	adversarial
+function:stdlib.format/format-debug-byte-class	untrusted-input	fixture|tests/integration/format_byte_classes.tl|              (and (= control 0) (!= byte delimiter) printable (!= actual 0))	fixture|tests/integration/format_byte_classes.tl|            (when (and (> control 0) (!= actual control)) (return 1))
+function:stdlib.format/format-debug-byte-width	untrusted-input	fixture|tests/integration/format_byte_classes.tl|  (unless (= (format.format-debug-byte-width 7) 4) (return 6))	fixture|tests/integration/format_byte_classes.tl|  (unless (= (format.format-debug-byte-width -1) 2) (return 7))

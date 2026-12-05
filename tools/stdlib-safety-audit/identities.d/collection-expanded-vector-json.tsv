@@ -1,0 +1,5 @@
+owner	generator	item	specialization
+macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push!	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set!	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push!	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set!	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)

@@ -1,5 +1,6 @@
 ;; Join by the public-language manifest ID only. A missing classification stays
 ;; visible for both direct and transitive observations.
+(import cost)
 (import table)
 (import stdlib.hashmap)
 (import stdlib.io)
@@ -10,6 +11,7 @@
 (import (vector.vector String) as strings)
 
 (define (main) : i64
+  (cost.start! 65536)
   (unless (= (io.arg-count) 3) (io.panic "usage: policy GRAPH POLICY"))
   (let
     [p (table.lines (io.arg 2))]
@@ -19,6 +21,7 @@
     [columns (table.fields (& header))]
     [slots (index.with-capacity 32)]
     (for [i (iterator.range 0 (strings.len (& columns)))]
+      (cost.charge!)
       (let
         [name (strings.get (& columns) i "")]
         (when
@@ -38,6 +41,7 @@
         (io.panic "proof-ledger: missing authority column"))
       (io.print "authority-columns\t{}\n" header)
       (for [i (iterator.range 1 (strings.len (& p)))]
+        (cost.charge!)
         (let
           [line (strings.get (& p) i "")]
           [fields (table.fields (& line))]
@@ -56,6 +60,7 @@
             (return 1))
           (index.insert-ref! (&mut ids) id i)))
       (for [i (iterator.range 0 (strings.len (& facts)))]
+        (cost.charge!)
         (let
           [line (strings.get (& facts) i "")]
           [fields (table.fields (& line))]
@@ -77,4 +82,5 @@
                     "{}\t{}\n"
                     line
                     (strings.get (& policy-fields) safety-col ""))))))))
+      (cost.report "policy" (* 96 1048576))
       0)))

@@ -1,5 +1,6 @@
 ;; One checked input per process. Session-local declaration keys are used only
 ;; while its final body is being observed. Only rendered identities leave it.
+(import cost)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as builtin)
 (import compiler_check_core as check)
@@ -210,6 +211,7 @@
   [ctx : tc.TcContext]
   [env : tc.TcTypeEnv]
   [event : tc.TcSemanticEvent]) : unit
+  (cost.charge!)
   (match event
     [(Declaration key slot path decl) (declaration ctx key slot path decl)]
     [(Expression id _ poisoned)
@@ -240,6 +242,7 @@
   unit)
 
 (define (main) : i64
+  (cost.start! 524288)
   (unless
     (>= (io.arg-count) 3)
     (io.panic "usage: observe INPUT TARGET [CFG...]"))
@@ -267,7 +270,9 @@
         false
         0
         finished))
-      [(Ok _ _) 0]
+      [(Ok _ _)
+        (cost.report "observe" (* 640 1048576))
+        0]
       [(Err diagnostics _)
         (let
           [first (diag.compiler-diagnostic-list-first (& (deref diagnostics)))]

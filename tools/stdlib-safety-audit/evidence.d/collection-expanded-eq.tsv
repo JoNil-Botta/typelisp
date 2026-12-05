@@ -1,0 +1,9 @@
+owner	risk	positive	adversarial
+function:stdlib.eq.generated.String/eq	lifetime-ownership	-	-
+function:stdlib.eq.generated.String/eq	memory-validity	-	-
+function:stdlib.eq.generated.String/eq	resource-state	fixture|tests/integration/collection_storage_contract.tl|      (unless (text-eq.eq (& before) "AB") (return 8))	-
+function:stdlib.eq.generated.String/eq?	lifetime-ownership	-	-
+function:stdlib.eq.generated.String/eq?	memory-validity	-	-
+function:stdlib.eq.generated.String/eq?	resource-state	fixture|tests/integration/collection_storage_contract.tl|        (text-eq.eq? (core.byte-buf-builder-finish-string (& builder)) "ABC")	-
+function:stdlib.eq.generated.i64/eq	resource-state	fixture|tests/integration/collection_storage_contract.tl|      (number-eq.eq (& 33) (& (counts.get-value-or (& map) replacement-key -1)))	-
+function:stdlib.eq.generated.i64/eq?	resource-state	-	fixture|tests/integration/collection_storage_contract.tl|    (when (number-eq.eq? (& 22) (& 33)) (return 14))

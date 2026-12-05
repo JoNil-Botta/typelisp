@@ -1,0 +1,5 @@
+# Nested enum payload unions preserve per-column proofs and row correlations.
+nested_enum_match_unions_ok|run-exit|tests/safety/nested_enum_match_unions_ok.tl|42|-
+nested_enum_match_slice_union_reject|check-fail|tests/safety/nested_enum_match_slice_union_reject.tl|-|typecheck: non-exhaustive match
+nested_enum_match_partial_union_reject|check-fail|tests/safety/nested_enum_match_partial_union_reject.tl|-|typecheck: non-exhaustive match
+nested_enum_match_union_payload_type_reject|check-fail|tests/safety/nested_enum_match_union_payload_type_reject.tl|-|typecheck: non-exhaustive match

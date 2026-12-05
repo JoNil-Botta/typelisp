@@ -7216,14 +7216,6 @@
   exact-offset
   _)
 
-(define (compiler-ir-phi-input-builder-append-seq!
-  [builder : (&mut builder CompilerIrPhiInputBuilder)]
-  [inputs : (& CompilerIrPhiInputSeq)]) : unit
-  (for [index (iterator.range 0 inputs.len)]
-    (compiler-ir-phi-input-builder-push!
-      builder
-      (compiler-ir-phi-input-seq-ref inputs index))))
-
 (compiler-ir-dense-builder
   CompilerIrInstr
   CompilerIrInstrBuilder
@@ -7629,21 +7621,6 @@
         dst
         (compiler-ir-clone-spmd-value-class class)
         (compiler-ir-clone-type pools ty))]))
-
-(define (compiler-ir-phi-input-seq-reverse-onto
-  [inputs : (& CompilerIrPhiInputSeq)]
-  [acc : (& CompilerIrPhiInputSeq)]) : CompilerIrPhiInputSeq
-  (let
-    [builder : CompilerIrPhiInputBuilder
-      (compiler-ir-phi-input-builder-with-capacity (+ inputs.len acc.len))]
-    [index : i64 (- inputs.len 1)]
-    (while (>= index 0)
-      (compiler-ir-phi-input-builder-push!
-        (&mut builder)
-        (compiler-ir-phi-input-seq-ref inputs index))
-      (-= index 1))
-    (compiler-ir-phi-input-builder-append-seq! (&mut builder) acc)
-    (compiler-ir-phi-input-builder-to-seq builder)))
 
 ;; Deep-clone a (flattened) AstType into the CURRENT arena. The builtin
 ;; clone$AstType copies the i64 ty-pool child ids verbatim, which only SHARES the
@@ -10939,15 +10916,6 @@
 (define (compiler-source-spans-debug? [spans : (& CompilerSourceSpans)]) : bool
   (match spans
     [(Spans _ instructions _ _) instructions.debug?]))
-
-(define (compiler-source-spans-clear-instrs [spans : CompilerSourceSpans]) : CompilerSourceSpans
-  (match spans
-    [(Spans entries instructions _ spmd)
-      (Spans
-        entries
-        (compiler-source-spans-instr-entry-list-empty instructions.debug?)
-        0
-        spmd)]))
 
 (define (compiler-source-spans-entry-list-count
   [entries : (& entries CompilerSourceSpansEntryList)]) : i64

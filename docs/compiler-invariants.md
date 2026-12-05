@@ -2724,17 +2724,10 @@ limits, forged/stale IDs, borrowed addresses and a fixed mutation corpus; its
 same assertion body runs on both hosts in the native integration manifest and
 in inline tests.
 
-AMD64 import-library member encoding lives separately in
-`src/linker_coff_import_member_writer.tl`. Its caller supplies a validated DLL
-basename/stem pair and ordered, explicit import plans. The encoder validates
-the four documented name modes, symbol uniqueness, and configurable work and
-output bounds before allocating the result vector. It returns three fixed COFF
-support objects followed by one short import object per plan; each member owns
-its payload and ordered archive-index symbols. The archive/index layer consumes
-these records without deriving names from payload bytes or changing their order.
-The encoder does not select exports from package declarations or publish an
-archive. Its inline oracle test compares all seven payloads in a maintained
-LLVM AMD64 fixture, including the empty-export support objects.
+`src/linker_coff_import_member_writer.tl` holds the AMD64 short import object
+encoder and the import name policy (valid names, DLL parts and the four name
+modes) that the COFF import reader shares. The reader tests use the encoder as
+a round-trip reference.
 
 ### COFF short import input
 

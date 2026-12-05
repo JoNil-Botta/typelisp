@@ -16671,23 +16671,6 @@
 ;; Replaces the speculative O2+regalloc checked tier with a static, order-
 ;; independent inliner: frozen versioned callee summaries, static benefit/cost
 ;; scoring, canonical tie-breaking, and explicit per-caller budgets.
-;; INL-22: the bytes an sret callee writes through `__sret`, which is what the
-;; static boundary adds for the result copy an inline retires. Read off the
-;; widest store the body makes through the parameter: word geps at 0/8/16/24
-;; read 32, a copy_bytes reads its own length, and a callee with no `__sret`
-;; parameter reads 0 (and adds nothing to its boundary).
-(define (opt-inline-sret-params) : ir.CompilerIrParamSeq
-  (ir.compiler-ir-param-seq-prepend
-    (Param "kind" (I64) 0)
-    (ir.compiler-ir-param-seq-prepend
-      (Param (ir.compiler-ir-hidden-sret-param-name) (U64) 1)
-      (ir.compiler-ir-param-seq-empty))))
-
-(define (opt-inline-sret-gep-store [dst : i64] [offset : i64]) : ir.CompilerIrInstrSeq
-  (opt-test-instrs
-    (ir.CompilerIrInstr.Gep dst (Var 1) (I64 offset) (U8))
-    (ir.CompilerIrInstr.StorePtr (Var dst) (Var 0) (I64))))
-
 (define (opt-inline-sret-callee
   [sret? : bool]
   [params : ir.CompilerIrParamSeq]
@@ -16708,66 +16691,6 @@
           (opt-test-instr-seq-append body (irt.instrs "return"))))
       abi
       false)))
-
-(define (compiler-optimize-inline-checked-sret-copy-ok?) : bool
-  (and
-    ;; four words through the parameter: 32 bytes, four words of copy
-    (=
-      (let
-        [callee
-          (opt-inline-sret-callee
-            true
-            (opt-inline-sret-params)
-            (opt-test-instr-seq-append
-              (opt-inline-sret-gep-store 2 0)
-              (opt-test-instr-seq-append
-                (opt-inline-sret-gep-store 3 8)
-                (opt-test-instr-seq-append
-                  (opt-inline-sret-gep-store 4 16)
-                  (opt-inline-sret-gep-store 5 24)))))]
-        (opt.opt-inline-checked-sret-bytes callee))
-      32)
-    (=
-      (let
-        [callee
-          (opt-inline-sret-callee
-            true
-            (opt-inline-sret-params)
-            (opt-test-instr-seq-append
-              (opt-inline-sret-gep-store 2 0)
-              (opt-inline-sret-gep-store 3 24)))]
-        (opt.opt-inline-checked-sret-copy-cost callee))
-      4)
-    ;; a copy into the parameter reads its own length
-    (=
-      (let
-        [callee
-          (opt-inline-sret-callee
-            true
-            (opt-inline-sret-params)
-            (irt.instrs "copy_bytes %1, %0, 16"))]
-        (opt.opt-inline-checked-sret-bytes callee))
-      16)
-    ;; a store straight through the parameter is one word
-    (=
-      (let
-        [callee
-          (opt-inline-sret-callee
-            true
-            (opt-inline-sret-params)
-            (irt.instrs "store_ptr %1, %0 : i64"))]
-        (opt.opt-inline-checked-sret-bytes callee))
-      8)
-    ;; no sret parameter: nothing to copy, nothing added
-    (=
-      (let
-        [callee
-          (opt-inline-sret-callee
-            false
-            (opt-inline-switch-params)
-            (opt-inline-sret-gep-store 2 0))]
-        (opt.opt-inline-checked-sret-bytes callee))
-      0)))
 
 (define (compiler-optimize-inline-checked-band-exclusion-ok?) : bool
   (let

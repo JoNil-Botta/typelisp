@@ -1802,11 +1802,8 @@
 (define (compiler-ir-smoke-spmd-spans-ok?
   [spans : (& spans compiler_ir_types.CompilerSourceSpans)]) : bool
   (let
-    [cleared : compiler_ir_types.CompilerSourceSpans
-      (compiler_ir_types.compiler-source-spans-clear-instrs
-        (compiler_ir_types.compiler-source-spans-escape spans))]
-    [facts : (& cleared compiler_ir_types.CompilerSpmdDecisions)
-      (compiler_ir_types.compiler-source-spans-spmd (& cleared))]
+    [facts : (& spans compiler_ir_types.CompilerSpmdDecisions)
+      (compiler_ir_types.compiler-source-spans-spmd spans)]
     (and
       (= facts.decisions.len 1)
       (= facts.frames.len 1)
@@ -4707,10 +4704,6 @@
                 (+ phi-inputs-at-9678-7.start 1)
                 (- phi-inputs-at-9678-7.len 1))]
             rest)))]
-    [reversed : compiler_ir_types.CompilerIrPhiInputSeq
-      (compiler_ir_types.compiler-ir-phi-input-seq-reverse-onto
-        (& inputs)
-        (& (compiler_ir_types.compiler-ir-phi-input-seq-empty)))]
     (and
       (= (compiler_ir_types.compiler-ir-phi-input-seq-count inputs) 2)
       (compiler-ir-phi-input-seq-entry-var-label?
@@ -4721,13 +4714,7 @@
       (compiler-ir-phi-input-seq-entry-var-label? inputs 1 20 "loop")
       (compiler-ir-phi-input-seq-entry-var-label? cloned 0 10 "entry")
       (= (compiler_ir_types.compiler-ir-phi-input-seq-count tail) 1)
-      (compiler-ir-phi-input-seq-entry-var-label? tail 0 20 "loop")
-      (compiler-ir-phi-input-seq-entry-var-label?
-        (compiler_ir_types.compiler-ir-global-shared-view reversed)
-        0
-        20
-        "loop")
-      (compiler-ir-phi-input-seq-entry-var-label? reversed 1 10 "entry"))))
+      (compiler-ir-phi-input-seq-entry-var-label? tail 0 20 "loop"))))
 
 (define (compiler-ir-switch-case-seq-entry-tag-label?
   [seq : (& seq compiler_ir_types.CompilerIrSwitchCaseSeq)]

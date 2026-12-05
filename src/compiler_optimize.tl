@@ -110283,44 +110283,6 @@
         1
         caller-count))))
 
-(define (opt-inline-checked-sret-bytes
-  [callee : (& callee ir.CompilerIrFunction)]) : i64
-  (match callee
-    [(Function _ _ _ _ blocks _ _)
-      (let
-        [sret : i64 (opt-exclusive-sret-var callee)]
-        (if (< sret 0)
-          0
-          (match blocks
-            [(Array seq)
-              (let
-                [bytes : i64 0]
-                (for [i (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
-                  (match (ir.compiler-ir-block-seq-borrow seq i)
-                    [(Block _ instrs)
-                      (for [j (iterator.range 0 instrs.len)]
-                        (match (ir.compiler-ir-instr-seq-borrow instrs j)
-                          [(Gep _ (Var base) (I64 k) _)
-                            (when
-                              (and (= base sret) (> (+ k 8) bytes))
-                              (set! bytes (+ k 8)))]
-                          [(StorePtr (Var dst) _ _)
-                            (when (and (= dst sret) (> 8 bytes)) (set! bytes 8))]
-                          [(CopyBytes (Var dst) _ n)
-                            (when (and (= dst sret) (> n bytes)) (set! bytes n))]
-                          [_ unit]))]))
-                bytes)])))]))
-
-;; INL-22. What a free inline of an sret callee retires besides the call: the
-;; caller's copy of the result out of the callee's sret temp -- one load and
-;; one store per word, `movups` pairs on the emitted side -- which the merge
-;; folds away when the callee writes the caller's slot directly. Priced at a
-;; word per 8 bytes, the size of the widest store the callee makes through
-;; `__sret`.
-(define (opt-inline-checked-sret-copy-cost
-  [callee : (& callee ir.CompilerIrFunction)]) : i64
-  (/ (opt-inline-checked-sret-bytes callee) 8))
-
 ;; --- static benefit, literal-fold credit, pressure penalty & ranking --------
 (defstruct OptInlineStaticCandidate
   (callee-slot i64)

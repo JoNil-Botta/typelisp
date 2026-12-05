@@ -1,5 +1,5 @@
-;: Moving a non-Copy field out through `(deref box)` consumes the whole box,
-;: so a later read of the box is a use after move (#8449).
+;: Moving a non-Copy field out through `(deref box)` leaves the box partly
+;: moved (#9292): its Copy field is still there to read (exit 3).
 (import stdlib.string)
 
 (defstruct Leaf

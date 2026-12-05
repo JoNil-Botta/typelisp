@@ -239,6 +239,7 @@ ssh_codec.tl
 ssh_credentials.tl
 ssh_extensions.tl
 ssh_kex.tl
+ssh_kex_exchange.tl
 ssh_key_blob.tl
 ssh_known_hosts_parse.tl
 ssh_message_fields.tl
@@ -290,6 +291,7 @@ text_buf_family.tl
 soa.tl
 vector.tl
 x509.tl
+x509_path.tl
 x509_time.tl
 x509_trust.tl
 x509_trust_linux.tl
@@ -325,6 +327,7 @@ stdlib/tests/byte_buf_core_api.tl|42|-|-
 stdlib/tests/base64_api.tl|42|-|-|-
 stdlib/tests/x509_api.tl|42|-|-|-
 stdlib/tests/x509_trust_api.tl|42|-|-|-
+stdlib/tests/x509_path_api.tl|42|-|-|-
 stdlib/tests/deflate_api.tl|42|-|-|-
 stdlib/tests/zlib_api.tl|42|-|-|-
 stdlib/tests/crypto_p256_api.tl|42|-|-|-
@@ -387,6 +390,7 @@ stdlib/tests/ssh_codec_api.tl|42|-|-|-
 stdlib/tests/ssh_credentials_api.tl|42|-|-|-
 stdlib/tests/ssh_transport_policy_api.tl|42|-|-|-
 stdlib/tests/ssh_transport_api.tl|42|-|-|-
+stdlib/tests/ssh_kex_exchange_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
 stdlib/tests/ssh_session_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-
@@ -464,6 +468,7 @@ stdlib/tests/crypto_ghash_unsafe_reject.tl|fail|requires unsafe context
 stdlib/tests/crypto_aes_fips_inline.tl|pass|-
 stdlib/tests/crypto_aes_kat_inline.tl|pass|-
 stdlib/tests/crypto_aes_lifecycle_inline.tl|pass|-
+stdlib/tests/ssh_kex_exchange_inline.tl|pass|-
 stdlib/tests/crypto_aes_work_inline.tl|pass|-
 stdlib/tests/crypto_aes_key_reuse_reject.tl|fail|use of moved value `key`
 stdlib/tests/crypto_aes_variant_reject.tl|fail|argument 1 type mismatch

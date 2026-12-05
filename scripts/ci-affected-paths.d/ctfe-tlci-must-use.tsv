@@ -1,0 +1,8 @@
+path	required	advisory	reason
+src/compiler_ctfe_tests.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	CTFE must-use inventory and typed lint checks.
+src/compiler_tlci_native_image.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains marked TLCI native image results.
+src/compiler_tlci_native_producer.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains the marked TLCI native producer result.
+src/tlci_core.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	TLCI codec and lookup declarations exercised by the must-use cases.
+src/tlci_loader.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	TLCI loader and dispatch declarations exercised by the must-use cases.
+src/tlci_pages.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	TLCI page release declaration exercised by the must-use cases.
+tests/tlci/must-use.cases	stage2-must-use-metadata-and-abi-codegen	@corpus	Exact TLCI and CTFE lint case file named by the must-use gate.

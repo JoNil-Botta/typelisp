@@ -159,12 +159,13 @@
   (runtime Runtime)
   (deadline i64)
   (last-now i64)
-  (exchanges-left i64))
+  (exchanges-left i64)
+  (exchange-denied? bool))
 
 ;: Start a budget. Each UDP or TCP exchange costs one unit, including a failed
 ;: bind/connect, an EDNS downgrade, TCP fallback and CNAME follow-up.
 (define (new-budget [runtime : Runtime] [deadline : i64] [max-exchanges : i64]) : QueryBudget
-  (QueryBudget runtime deadline -1 max-exchanges))
+  (QueryBudget runtime deadline -1 max-exchanges false))
 
 ;: One server turn, including the deadline shared by its sub-attempts.
 (defstruct Attempt
@@ -744,7 +745,10 @@
   (match (clock-check budget attempt.deadline)
     [(Stopped error) (return (Exhausted error))]
     [(Ready _) unit])
-  (when (<= budget.exchanges-left 0) (return (failed (ExchangeBudgetExceeded))))
+  (when
+    (<= budget.exchanges-left 0)
+    (set! budget.exchange-denied? true)
+    (return (failed (ExchangeBudgetExceeded))))
   (match (deref (& budget.runtime.dns))
     [(NoTransport) (failed (Unavailable))]
     [(ConnectedTransport adapter entropy)
@@ -983,6 +987,16 @@
         [_ (return (QueryFailed (failure (MalformedResponse))))]))
     (QueryFailed (failure (LimitExceeded)))))
 
+;: Use the adapter clock for both DNS and destination socket deadlines.
+(define (connected-runtime [cap : Capabilities]) : Runtime
+  (let
+    [adapter : net.NetAdapter cap.transport]
+    (Runtime
+      adapter.context
+      adapter.now-ms
+      cap.canceled
+      (ConnectedTransport adapter cap.entropy))))
+
 ;: Resolve a rooted canonical policy name with one absolute monotonic deadline.
 ;: Pass qtype 1 for A or 28 for AAAA. The class is always IN. Results own only
 ;: inline normalized values, with per-packet decoder scratch reclaimed before the next receive.
@@ -1002,16 +1016,8 @@
             [(DnsMalformed) (InvalidInput)])))]
     [(DnsNameOk parsed)
       (let
-        [adapter : net.NetAdapter capabilities.transport]
         [budget : QueryBudget
-          (new-budget
-            (Runtime
-              adapter.context
-              adapter.now-ms
-              capabilities.canceled
-              (ConnectedTransport adapter capabilities.entropy))
-            deadline
-            (* 9 (* 16 3)))]
+          (new-budget (connected-runtime capabilities) deadline (* 9 (* 16 3)))]
         (resolve-question
           (wire.DnsQuestion parsed qtype 1)
           snapshot

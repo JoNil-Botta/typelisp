@@ -41718,11 +41718,145 @@
           (& (lower-context-expr-get scope.ctx box-expr-box))
           message))]))
 
+;; How a store path reaches its location from the root local. `Inline` names
+;; words inside the root's own storage, with their type; `Pointee` means the
+;; path crossed a dereference (a reference, pointer, slice, box or dynamic
+;; array), so the store writes memory the root only points at; `Unknown` is
+;; any shape this walk does not classify.
+(defenum LowerStorePathShape
+  (Inline ast.AstType)
+  (Pointee)
+  (Unknown))
+
+;; Whether a value of `ty` reaches its elements or fields through a pointer.
+(define (lower-store-path-indirect-type? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Ref _ _) (MutRef _ _) (Ptr _) (MutPtr _) (Slice _) (Box _)
+         (DynArray _))
+      true]
+    [_ false]))
+
+;; The shape of one projection step from a base of shape `base`: `step-ty`
+;; computes the projected type of an inline base, and a base whose value is
+;; itself a pointer makes the step a dereference.
+(define (lower-store-path-step
+  [ctx : tc_core.TcContext]
+  [base : LowerStorePathShape]
+  [field : i64]
+  [kind : i64]) : LowerStorePathShape
+  (match base
+    [(Inline base-ty)
+      (let
+        [resolved : ast.AstType
+          (lower-resolve-strip-region-borrowed ctx (& base-ty))]
+        (cond
+          [(lower-store-path-indirect-type? (& resolved)) (Pointee)]
+          ;; kind 0: struct field `field` (a name id).
+          [(= kind 0)
+            (match resolved
+              [(or (Struct struct-name) (StructArgs struct-name _))
+                (match (lower-struct-field-info
+                  ctx
+                  struct-name
+                  (& (tc_core.tc-nominal-name-id-display struct-name))
+                  (tc_core.tc-env-key-name-text field))
+                  [(Ok (Info _ field-ty))
+                    (Inline (tc_core.tc-type-without-regions field-ty))]
+                  [(Err _) (Unknown)])]
+              [_ (Unknown)])]
+          ;; kind 1: tuple element `field`.
+          [(= kind 1)
+            (match resolved
+              [(Tuple elem-tys)
+                (match (lower-tuple-elem-info ctx (deref elem-tys) field 0)
+                  [(Ok (Info _ elem-ty))
+                    (Inline (tc_core.tc-type-without-regions elem-ty))]
+                  [(Err _) (Unknown)])]
+              [_ (Unknown)])]
+          ;; kind 2: array element.
+          [else
+            (match resolved
+              [(Array elem-id _)
+                (Inline
+                  (tc_core.tc-type-without-regions
+                    (tc_core.tc-context-type-get ctx elem-id)))]
+              [_ (Unknown)])]))]
+    [(Pointee) (Pointee)]
+    [(Unknown) (Unknown)]))
+
+;; The shape of the place `expr`, walked from its root local outward.
+(define (lower-store-path-shape
+  [scope : LowerExprScope]
+  [expr : (& ast.AstExpr)]) : LowerStorePathShape
+  (let
+    [ctx : tc_core.TcContext scope.ctx]
+    [bases : i64 (tc_core.tc-context-expr-bases ctx)]
+    (match (ast.ast-expr-unspan-with-segment-bases bases expr)
+      [(or (Ann inner-box _) (Cast inner-box _))
+        (lower-store-path-shape
+          scope
+          (& (tc_core.tc-context-expr-get ctx inner-box)))]
+      [(StructGet inner-box field)
+        (lower-store-path-step
+          ctx
+          (lower-store-path-shape
+            scope
+            (& (tc_core.tc-context-expr-get ctx inner-box)))
+          field
+          0)]
+      [(TupleRef inner-box index)
+        (lower-store-path-step
+          ctx
+          (lower-store-path-shape
+            scope
+            (& (tc_core.tc-context-expr-get ctx inner-box)))
+          index
+          1)]
+      [(ArrayRef inner-box _)
+        (lower-store-path-step
+          ctx
+          (lower-store-path-shape
+            scope
+            (& (tc_core.tc-context-expr-get ctx inner-box)))
+          0
+          2)]
+      [(or (BoxGet _) (BoxTake _)) (Pointee)]
+      [(Var name)
+        (match (tc_core.tc-lookup-id scope.type-env name)
+          [(Ok ty) (Inline (tc_core.tc-type-without-regions ty))]
+          [(Err _) (Unknown)])]
+      [_ (Unknown)])))
+
+;; Whether a store into `place` -- or, when `projected?`, into a field or
+;; element of `place` -- writes memory the root local only points at. Such a
+;; store cannot change the root's own words, so the root needs no refresh.
+(define (lower-store-path-through-pointee?
+  [scope : LowerExprScope]
+  [place : (& ast.AstExpr)]
+  [projected? : bool]) : bool
+  (match (lower-store-path-shape scope place)
+    [(Pointee) true]
+    [(Inline ty)
+      (and
+        projected?
+        (lower-store-path-indirect-type?
+          (& (lower-resolve-strip-region-borrowed scope.ctx (& ty)))))]
+    [(Unknown) false]))
+
+;; A store whose path stays inside a register-resident root's own words wrote
+;; the root's address-taken home, so the root's register copy is reloaded from
+;; it. `projected?` says the store landed in a field or element of `place`
+;; rather than in `place` itself. A store through a dereference leaves the
+;; root's words unchanged and reloads nothing.
 (define (lower-refresh-register-resident-root-after-store
   [scope : LowerExprScope]
   [state : LowerState]
   [place : ast.AstExpr]
+  [projected? : bool]
   [origin : ast.AstExpr]) : ResultLowerState
+  (when
+    (lower-store-path-through-pointee? scope (& place) projected?)
+    (return (Ok state)))
   (match (tc_core.tc-move-root-projection-var-id
     (tc_core.tc-context-expr-bases scope.ctx)
     place)
@@ -41812,6 +41946,7 @@
                         scope
                         stored-state
                         place
+                        false
                         origin))]
                   (Ok (Expr refreshed old-value result-ty)))])]))]))
 
@@ -41866,6 +42001,7 @@
               scope
               stored
               receiver
+              true
               origin))]
         (ResultLowerExpr.Ok
           (LowerExpr.Expr refreshed ir.CompilerIrValue.Unit (ast.AstType.Unit))))]))
@@ -42115,6 +42251,7 @@
                                   scope
                                   store-state
                                   receiver
+                                  true
                                   origin))]
                             (Ok (Expr refreshed-state Unit (Unit))))])])]))]
           [(Err message) (Err (lower-err-at scope.ctx origin message))]))]

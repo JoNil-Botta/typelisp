@@ -1,0 +1,236 @@
+# stage2-public-tool-cli-transcripts-4
+do none
+
+file -n outcomes.tl
+(import stdlib.thread as tasks)
+(import stdlib.sync)
+(import stdlib.vector)
+(import (vector.vector i64) as numbers)
+(import (tasks.handle i64) as worker)
+(import (tasks.handle i64) as same-worker)
+(import (tasks.handle f64) as unsupported-worker)
+(import (tasks.handle bool) as bool-worker)
+(import (tasks.handle (type unit)) as unit-worker)
+(import (sync.channel i64) as channel)
+(import (sync.mutex i64) as mutex)
+
+(define (start) : same-worker.SpawnResult
+  (worker.spawn
+    (lambda () : i64
+      42)))
+
+(define (main) : i64
+  (match (start)
+    [(same-worker.I64SpawnOk task)
+      (worker.wait-for (& task) 0)
+      (match (worker.join task)
+        [(worker.I64JoinOk value) value]
+        [(worker.I64JoinErr _) 1])]
+    [(same-worker.I64SpawnErr _) 2]))
+
+(define (acknowledge [ch : (& channel.Channel)]) : unit
+  (let
+    [_delivery (channel.send ch 1)]
+    unit))
+
+(cfg
+  discard
+  (define (discard-spawns) : unit
+    (start)
+    (bool-worker.spawn
+      (lambda () : bool
+        true))
+    (unit-worker.spawn
+      (lambda () : unit
+        unit))
+    (tasks.spawn-string
+      (lambda () : String
+        "ready"))
+    unit))
+
+(cfg
+  discard
+  (define (discard-joins
+    [integer-task : worker.Handle]
+    [boolean-task : bool-worker.Handle]
+    [unit-task : unit-worker.Handle]
+    [string-task : tasks.ThreadString]) : unit
+    (same-worker.join integer-task)
+    (bool-worker.join boolean-task)
+    (unit-worker.join unit-task)
+    (tasks.join-string string-task)
+    unit))
+
+(cfg
+  discard
+  (define (discard-raw [task : tasks.Thread]) : unit
+    (unsafe
+      (tasks.spawn
+        (lambda ([arg : i64]) : i64
+          arg)
+        0)
+      (tasks.join task)
+      (tasks.semaphore-create 0)
+      unit)))
+
+(cfg
+  discard
+  (define (discard-channel-io [ch : (& channel.Channel)]) : unit
+    (channel.send ch 1)
+    (channel.recv ch)
+    unit))
+
+(cfg
+  discard
+  (define (discard-payloads
+    [vector-task : tasks.ThreadI64Vec]
+    [box-task : tasks.ThreadBoxI64]) : unit
+    (tasks.spawn-i64-vec
+      (lambda () : numbers.Vec
+        (numbers.with-capacity 1)))
+    (tasks.join-i64-vec vector-task)
+    (tasks.spawn-box-i64
+      (lambda () : (Box i64)
+        (box 42)))
+    (tasks.join-box-i64 box-task)
+    unit))
+
+(cfg
+  discard
+  (define (discard-task-registry) : unit
+    (unsafe
+      (tasks.handle-spawn-i64
+        (lambda () : i64
+          42))
+      (tasks.task-join 0 tasks.task-kind-i64)
+      unit)))
+
+;; The owner-bearing results have both a cleanup obligation and a lint marker.
+(cfg
+  channel-create
+  (define (discard-channel-create) : unit
+    (channel.create 0)
+    unit))
+
+(cfg
+  channel-share
+  (define (discard-channel-share [ch : (& channel.Channel)]) : unit
+    (channel.share ch)
+    unit))
+
+(cfg
+  mutex-create
+  (define (discard-mutex-create) : unit
+    (mutex.create 0)
+    unit))
+
+(cfg
+  mutex-share
+  (define (discard-mutex-share [lock : (& mutex.Mutex)]) : unit
+    (mutex.share lock)
+    unit))
+end-file
+file discard.expected
+outcomes.tl:101:7: unused must-use value of type stdlib.thread/ThreadTaskJoinResult
+outcomes.tl:98:7: unused must-use value of type stdlib.thread/ThreadTaskSpawnResult
+outcomes.tl:91:5: unused must-use value of type stdlib.thread/ThreadBoxI64JoinResult
+outcomes.tl:88:5: unused must-use value of type stdlib.thread/ThreadBoxI64SpawnResult
+outcomes.tl:87:5: unused must-use value of type stdlib.thread/ThreadI64VecJoinResult
+outcomes.tl:84:5: unused must-use value of type stdlib.thread/ThreadI64VecSpawnResult
+outcomes.tl:76:5: unused must-use value of type stdlib.sync.channel.generated.i64/RecvResult
+outcomes.tl:75:5: unused must-use value of type stdlib.sync.channel.generated.i64/SendResult
+outcomes.tl:69:7: unused must-use value of type stdlib.thread/ThreadSemaphoreResult
+outcomes.tl:68:7: unused must-use value of type stdlib.thread/ThreadJoinResult
+outcomes.tl:64:7: unused must-use value of type stdlib.thread/ThreadSpawnResult
+outcomes.tl:57:5: unused must-use value of type stdlib.thread/ThreadStringJoinResult
+outcomes.tl:56:5: unused must-use value of type stdlib.thread.generated.unit/JoinResult
+outcomes.tl:55:5: unused must-use value of type stdlib.thread.generated.bool/JoinResult
+outcomes.tl:54:5: unused must-use value of type stdlib.thread.generated.i64/JoinResult
+outcomes.tl:42:5: unused must-use value of type stdlib.thread/ThreadStringSpawnResult
+outcomes.tl:39:5: unused must-use value of type stdlib.thread.generated.unit/SpawnResult
+outcomes.tl:36:5: unused must-use value of type stdlib.thread.generated.bool/SpawnResult
+outcomes.tl:35:5: unused must-use value of type stdlib.thread.generated.i64/SpawnResult
+lint: 19 finding(s)
+end-file
+file channel-create.expected
+outcomes.tl:108:5: unused must-use value of type stdlib.sync.channel.generated.i64/CreateResult
+lint: 1 finding(s)
+end-file
+file channel-share.expected
+outcomes.tl:114:5: unused must-use value of type stdlib.sync.channel.generated.i64/ShareResult
+lint: 1 finding(s)
+end-file
+file mutex-create.expected
+outcomes.tl:120:5: unused must-use value of type stdlib.sync.mutex.generated.i64/CreateResult
+lint: 1 finding(s)
+end-file
+file mutex-share.expected
+outcomes.tl:126:5: unused must-use value of type stdlib.sync.mutex.generated.i64/ShareResult
+lint: 1 finding(s)
+end-file
+
+case lint-concurrency-outcomes
+cwd .
+sh cp "{{work}}/outcomes.tl" "{{dir}}/outcomes.tl"
+# A different source digest forces interpretation for the affected generators.
+sh mkdir -p "{{dir}}/source"
+sh cat "{{root}}/stdlib/thread.tl" > "{{dir}}/source/thread.tl" && echo ';; source route' >> "{{dir}}/source/thread.tl"
+sh cat "{{root}}/stdlib/sync.tl" > "{{dir}}/source/sync.tl" && echo ';; source route' >> "{{dir}}/source/sync.tl"
+
+step typecheck-valid-discards
+exec env TYPELISP_SYSROOT=none "{{compiler}}" check outcomes.tl --cfg discard --target {{host-target}}
+stderr empty
+exec env TYPELISP_SYSROOT=none "{{compiler}}" check outcomes.tl --cfg discard --target {{host-target}} --stdlib-root source --stdlib-root "{{root}}/stdlib"
+stderr empty
+
+step lint-discarded-outcomes
+exec env TYPELISP_SYSROOT=none "{{compiler}}" lint outcomes.tl --cfg discard --target {{host-target}} --format flat --check > native.findings
+exit 1
+stderr empty
+exec env TYPELISP_SYSROOT=none "{{compiler}}" lint outcomes.tl --cfg discard --target {{host-target}} --format flat --check --stdlib-root source --stdlib-root "{{root}}/stdlib" > source.findings
+exit 1
+stderr empty
+same "{{work}}/discard.expected" "{{dir}}/native.findings"
+same "{{work}}/discard.expected" "{{dir}}/source.findings"
+
+step lint-acknowledged-and-observational
+exec env TYPELISP_SYSROOT=none "{{compiler}}" lint outcomes.tl --target {{host-target}} --format flat --check > native.clean
+stderr empty
+exec env TYPELISP_SYSROOT=none "{{compiler}}" lint outcomes.tl --target {{host-target}} --format flat --check --stdlib-root source --stdlib-root "{{root}}/stdlib" > source.clean
+stderr empty
+same "{{dir}}/native.clean" "{{dir}}/source.clean"
+sh grep -Fx 'lint: 0 finding(s)' "{{dir}}/native.clean"
+
+step assembly-parity
+exec env TYPELISP_SYSROOT=none "{{compiler}}" compile outcomes.tl --cfg discard --target {{host-target}} --no-prebuilt-stdlib -o native.s
+stderr empty
+exec env TYPELISP_SYSROOT=none "{{compiler}}" compile outcomes.tl --cfg discard --target {{host-target}} --no-prebuilt-stdlib --stdlib-root source --stdlib-root "{{root}}/stdlib" -o source.s
+stderr empty
+same "{{dir}}/native.s" "{{dir}}/source.s"
+
+case lint-concurrency-cleanup-outcomes
+each channel-create channel-share mutex-create mutex-share
+cwd .
+sh cp "{{work}}/outcomes.tl" "{{dir}}/outcomes.tl"
+# A different source digest forces interpretation for the affected generators.
+sh mkdir -p "{{dir}}/source"
+sh cat "{{root}}/stdlib/thread.tl" > "{{dir}}/source/thread.tl" && echo ';; source route' >> "{{dir}}/source/thread.tl"
+sh cat "{{root}}/stdlib/sync.tl" > "{{dir}}/source/sync.tl" && echo ';; source route' >> "{{dir}}/source/sync.tl"
+
+step cleanup-obligation
+exec env TYPELISP_SYSROOT=none "{{compiler}}" check outcomes.tl --cfg {{each}} --target {{host-target}}
+exit 1
+stderr contains error[E0211]: typecheck: cleanup obligation of this discarded expression is not discharged
+exec env TYPELISP_SYSROOT=none "{{compiler}}" check outcomes.tl --cfg {{each}} --target {{host-target}} --stdlib-root source --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains error[E0211]: typecheck: cleanup obligation of this discarded expression is not discharged
+
+step lint-cleanup-outcome
+exec env TYPELISP_SYSROOT=none "{{compiler}}" lint outcomes.tl --cfg {{each}} --target {{host-target}} --format flat --check > native.findings
+exit 1
+stderr empty
+exec env TYPELISP_SYSROOT=none "{{compiler}}" lint outcomes.tl --cfg {{each}} --target {{host-target}} --format flat --check --stdlib-root source --stdlib-root "{{root}}/stdlib" > source.findings
+exit 1
+stderr empty
+same "{{work}}/{{each}}.expected" "{{dir}}/native.findings"
+same "{{work}}/{{each}}.expected" "{{dir}}/source.findings"

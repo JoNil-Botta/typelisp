@@ -7,6 +7,7 @@
 (import stdlib.net_windows_tcp as tcp)
 (import stdlib.iterator)
 (import stdlib.net)
+(import stdlib.net.connect)
 (import stdlib.net.ip)
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_config as config)
@@ -15,6 +16,7 @@
 (import stdlib.ffi)
 (import stdlib.test)
 (import stdlib.thread)
+(import stdlib.time)
 (import stdlib.io)
 
 (extern (image-module [name : (Ptr u16)]) : u64 (:symbol "GetModuleHandleW"))
@@ -950,6 +952,63 @@
             [_ (io.panic "resolver unusable after cancellation")])
           (test.assert-i64-eq (- creates before) 1 "hosts hit opens no sockets"))])))
 
+; Exercise the public connect factory with counted Winsock ownership. Expire
+; its real deadline after creation, then reuse the resolver for a winner.
+(define (resolver-connect-ownership) : unit
+  (set! fault 0)
+  (set! script (Immediate))
+  (let
+    [before creates]
+    [closed closes]
+    [started startups]
+    [released cleanups]
+    [servers (make-array config.Nameserver 0)]
+    [suffixes (make-array String 0)]
+    [state
+      (match (native.open
+        (config.from-explicit
+          (& servers)
+          (& suffixes)
+          (buf.str-as-bytes "::1 local.test\n")
+          1000))
+        [(Opened owner) owner]
+        [_ (io.panic "prepare hosts-only resolver")])]
+    [expiry (+ (udp.now-ms 0) 250)]
+    (match (native.resolve-and-connect!
+      (&mut state)
+      "local.test"
+      443
+      (connect.Request (OnlyV6) expiry 128 1)
+      (lambda () : bool
+        (when
+          (and (> creates before) (< (udp.now-ms 0) expiry))
+          (match (time.sleep-ms 251)
+            [(OkTimeUnit) unit]
+            [_ (io.panic "sleep failed")]))
+        false))
+      [(Stopped (TimedOut) attempts)
+        (test.assert-i64-eq attempts.count 1 "expired during TCP construction")]
+      [_ (io.panic "expected destination timeout")])
+    (test.assert-i64-eq creates (+ before 1) "one provisional socket")
+    (test.assert-i64-eq closes (+ closed 1) "provisional socket closed once")
+    (test.assert-i64-eq startups (+ started 1) "one provisional startup")
+    (test.assert-i64-eq cleanups (+ released 1) "provisional startup released")
+    (match (native.resolve-and-connect!
+      (&mut state)
+      "local.test"
+      443
+      (connect.Request (OnlyV6) (+ (udp.now-ms 0) 3000) 128 1)
+      net.never-canceled)
+      [(Connected stream _)
+        (test.assert-i64-eq closes (+ closed 1) "winner still open")
+        (net.cleanup-tcp-stream stream)]
+      [_ (io.panic "expected destination after timeout")])
+    (test.assert-i64-eq creates (+ before 2) "one winning socket")
+    (test.assert-i64-eq closes (+ closed 2) "winning socket closed once")
+    (test.assert-i64-eq startups (+ started 2) "one winning startup")
+    (test.assert-i64-eq cleanups (+ released 2) "winning startup released"))
+  (set! script (DatagramOnly)))
+
 (define (run-cases) : unit
   (cfg
     windows
@@ -1852,6 +1911,7 @@
               (unsafe
                 (ws.winsock-write-published-table! table))
               (tcp-cases)
+              (resolver-connect-ownership)
               (unsafe
                 (ws.winsock-write-published-table! original)))]))])
   42)

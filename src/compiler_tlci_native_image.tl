@@ -24,6 +24,7 @@
   (section-bases (__tl_dyn-array i64)))
 
 (defenum ResultCompilerTlciNativeLayout
+  (:must-use)
   (Ok CompilerTlciNativeLayout)
   (Err String))
 
@@ -32,6 +33,7 @@
   (values resolve.Values))
 
 (defenum ResultCompilerTlciNativeAssembly
+  (:must-use)
   (Ok CompilerTlciNativeAssembly)
   (Err String))
 
@@ -356,6 +358,7 @@
 ;; metadata as canonical text and plain arrays, and every tlci_core nominal
 ;; stays inside this module's single import instance.
 (defenum ResultCompilerTlciNativeBytes
+  (:must-use)
   (Ok (__tl_dyn-array u8))
   (Err String))
 
@@ -455,6 +458,7 @@
 ;; Emit count + fixed records + packed names. Records contain a GOT slot and
 ;; section-relative name slice; the loader resolves the name before W^X.
 (defenum ResultCompilerTlciNativeImports
+  (:must-use)
   (Ok (__tl_dyn-array u8))
   (Err String))
 

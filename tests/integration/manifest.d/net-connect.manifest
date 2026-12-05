@@ -1,0 +1,2 @@
+# Public resolve-and-connect over one scripted clock, adapter and work budget.
+net_connect|all|0,2|tests/integration/net_connect.tl|42|-|-|net_resolver.tl stdlib/net/connect.tl|stage-stdlib

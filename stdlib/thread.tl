@@ -59,11 +59,13 @@
 
 ;: Result returned by `spawn`.
 (defenum ThreadSpawnResult
+  (:must-use)
   (ThreadSpawnOk Thread)
   (ThreadSpawnErr String))
 
 ;: Result returned by `join`.
 (defenum ThreadJoinResult
+  (:must-use)
   (ThreadJoinOk i64)
   (ThreadJoinErr String))
 
@@ -95,9 +97,11 @@
             (token i64)
             (ownership-marker String))
           (defenum SpawnResult
+            (:must-use)
             (I64SpawnOk Handle)
             (I64SpawnErr String))
           (defenum JoinResult
+            (:must-use)
             (I64JoinOk i64)
             (I64JoinErr String))
           (define (spawn [task : (-> i64)]) : SpawnResult
@@ -128,9 +132,11 @@
             (token i64)
             (ownership-marker String))
           (defenum SpawnResult
+            (:must-use)
             (BoolSpawnOk Handle)
             (BoolSpawnErr String))
           (defenum JoinResult
+            (:must-use)
             (BoolJoinOk bool)
             (BoolJoinErr String))
           (define (spawn [task : (-> bool)]) : SpawnResult
@@ -158,9 +164,11 @@
             (token i64)
             (ownership-marker String))
           (defenum SpawnResult
+            (:must-use)
             (UnitSpawnOk Handle)
             (UnitSpawnErr String))
           (defenum JoinResult
+            (:must-use)
             (UnitJoinOk)
             (UnitJoinErr String))
           (define (spawn [task : (-> unit)]) : SpawnResult
@@ -185,12 +193,14 @@
 
 ;: Result of registering a spawned typed task: its registry token.
 (defenum ThreadTaskSpawnResult
+  (:must-use)
   (ThreadTaskSpawnOk i64)
   (ThreadTaskSpawnErr String))
 
 ;: Result of joining a typed task: the raw entry result, the registered typed
 ;: result cell (0 for scalar kinds) and the registered result arena handle.
 (defenum ThreadTaskJoinResult
+  (:must-use)
   (ThreadTaskJoinOk i64 i64 i64)
   (ThreadTaskJoinErr String))
 
@@ -247,31 +257,37 @@
 
 ;: Result returned by `spawn-string`.
 (defenum ThreadStringSpawnResult
+  (:must-use)
   (ThreadStringSpawnOk ThreadString)
   (ThreadStringSpawnErr String))
 
 ;: Result returned by `spawn-i64-vec`.
 (defenum ThreadI64VecSpawnResult
+  (:must-use)
   (ThreadI64VecSpawnOk ThreadI64Vec)
   (ThreadI64VecSpawnErr String))
 
 ;: Result returned by `spawn-box-i64`.
 (defenum ThreadBoxI64SpawnResult
+  (:must-use)
   (ThreadBoxI64SpawnOk ThreadBoxI64)
   (ThreadBoxI64SpawnErr String))
 
 ;: Result returned by `join-string`.
 (defenum ThreadStringJoinResult
+  (:must-use)
   (ThreadStringJoinOk String)
   (ThreadStringJoinErr String))
 
 ;: Result returned by `join-i64-vec`.
 (defenum ThreadI64VecJoinResult
+  (:must-use)
   (ThreadI64VecJoinOk thread-i64-vec.Vec)
   (ThreadI64VecJoinErr String))
 
 ;: Result returned by `join-box-i64`.
 (defenum ThreadBoxI64JoinResult
+  (:must-use)
   (ThreadBoxI64JoinOk (Box i64))
   (ThreadBoxI64JoinErr String))
 
@@ -281,6 +297,7 @@
 
 ;: Result returned by `semaphore-create`.
 (defenum ThreadSemaphoreResult
+  (:must-use)
   (ThreadSemaphoreOk ThreadSemaphore)
   (ThreadSemaphoreErr String))
 

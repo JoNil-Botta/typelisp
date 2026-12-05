@@ -1,0 +1,3 @@
+path	required	advisory	reason
+stdlib/net/connect.tl	windows-resolver-pe,stage2-native-integration-corpus-opt-levels	@stdlib	Resolve-and-connect budget, socket ownership and address order run on both targets.
+tests/integration/net_connect_loopback.tl	windows-resolver-pe,stage2-native-integration-corpus-opt-levels	@corpus	Destination TCP loopback and stream ownership on both hosts.

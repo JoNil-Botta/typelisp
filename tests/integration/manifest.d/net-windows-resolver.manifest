@@ -1,1 +1,1 @@
-net_windows_resolver|windows|0,1,2|tests/integration/net_resolver_loopback.tl|42|-|-|stdlib/net/resolver_windows.tl stdlib/net/resolver_socket.tl stdlib/net/resolver_config_windows.tl stdlib/net_windows.tl|stage-stdlib
+net_windows_resolver|windows|0,1,2|tests/integration/net_resolver_loopback.tl|42|-|-|net_connect_loopback.tl stdlib/net/connect.tl stdlib/net/resolver_windows.tl stdlib/net/resolver_socket.tl stdlib/net/resolver_config_windows.tl stdlib/net_windows.tl|stage-stdlib

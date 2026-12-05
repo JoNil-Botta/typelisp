@@ -1,7 +1,7 @@
 ;# Runtime shared by the native socket-backed resolver factories.
 (import stdlib.crypto_random)
-(import stdlib.net)
 (cfg (not windows) (import stdlib.net_linux_sys))
+(import stdlib.net)
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_query)
 
@@ -25,17 +25,18 @@
             : u16))]
       [(ErrFillRandom _) (resolver_query.EntropyUnavailable)])))
 
-;: Borrow the descriptor table while preparing this call's providers.
-(define (runtime [transport : (& net.NetAdapter)] [canceled : (-> bool)]) : resolver_query.Runtime
+;: Borrow the factory's descriptor table for DNS and destination TCP alike.
+(define (capabilities [transport : (& net.NetAdapter)] [canceled : (-> bool)]) : resolver_query.Capabilities
   (match transport
     [(NetAdapter context now dispatch)
-      (resolver_query.Runtime
-        context
-        now
-        canceled
-        (resolver_query.ConnectedTransport
-          (net.NetAdapter context now dispatch)
-          fresh-id))]))
+      (resolver_query.Capabilities
+        (net.NetAdapter context now dispatch)
+        fresh-id
+        canceled)]))
+
+;: Use the native transport clock and cancellation probe for DNS exchanges.
+(define (runtime [transport : (& net.NetAdapter)] [canceled : (-> bool)]) : resolver_query.Runtime
+  (resolver_query.connected-runtime (capabilities transport canceled)))
 
 ;: Resolve with an absolute monotonic millisecond deadline and per-call cancellation.
 (define (resolve!

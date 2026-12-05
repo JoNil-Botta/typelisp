@@ -1,0 +1,4 @@
+# An unspanned generated call must not borrow its callee's definition coordinates.
+ctfe_unspanned_clone_out_primary|check-fail|tests/safety/with_scratch_raw_ptr_struct_reject.tl|tests/safety/with_scratch_raw_ptr_struct_reject.tl:1:1|with-scratch clone-out of PtrBox
+ctfe_unspanned_eq_primary|check-fail|tests/safety/stdlib_eq_box_reject.tl|tests/safety/stdlib_eq_box_reject.tl:1:1|eq: unsupported type
+ctfe_unspanned_serialize_sequence_primary|check-fail|tests/safety/serialize_missing_sequence_hook_reject.tl|tests/safety/serialize_missing_sequence_hook_reject.tl:1:1|typecheck: strategy module serialize_missing_sequence_hook_format does not export hook sequence-empty

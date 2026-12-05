@@ -3862,7 +3862,7 @@
     "( "
     "("))
 
-(define (compiler-backend-mem-base-address [disp : i64] [base : String]) : String
+(define (compiler-backend-mem-base-address [disp : i64] [base : (& str)]) : String
   (str_cat.str-cat
     (if (= disp 0)
       ""

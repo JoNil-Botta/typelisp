@@ -1393,9 +1393,9 @@
             program-index
             ty)
           (>
-            (be_facts.compiler-backend-abi-memory-size
+            (be_facts.compiler-backend-abi-memory-size-ref
               type-segment-bases
-              (be_state.compiler-backend-global-shared-view ty))
+              ty)
             0))
           (return false)
           (let
@@ -17198,7 +17198,7 @@
         (be_state.compiler-backend-asm-buf-finish (& seq))))))
 
 (define (compiler-backend-base-address [disp : i64] [base : (& str)]) : String
-  (be_operand.compiler-backend-mem-base-address disp (be_state.compiler-backend-string-shared-view base)))
+  (be_operand.compiler-backend-mem-base-address disp base))
 
 ;; "(base)" memory operand for a scavenged base register.
 (define (compiler-backend-base-deref [base : (& str)]) : String
@@ -17743,7 +17743,7 @@
           "    movups "
           (be_facts.compiler-backend-copy-address
             offset
-            (be_state.compiler-backend-global-shared-view src-reg))
+            src-reg)
           ", "
           xmm-scratch
           "\n    movups ")
@@ -17752,7 +17752,7 @@
           ", "
           (be_facts.compiler-backend-copy-address
             (+ dst-bias offset)
-            (be_state.compiler-backend-global-shared-view dst-reg))
+            dst-reg)
           "\n"
           (compiler-backend-emit-copy-bytes-chunks-inline
             type-segment-bases
@@ -17781,7 +17781,7 @@
             " "
             (be_facts.compiler-backend-copy-address
               offset
-              (be_state.compiler-backend-global-shared-view src-reg))
+              src-reg)
             ", ")
           (str_cat.str-cat
             reg
@@ -17796,7 +17796,7 @@
             ", "
             (be_facts.compiler-backend-copy-address
               (+ dst-bias offset)
-              (be_state.compiler-backend-global-shared-view dst-reg))
+              dst-reg)
             "\n"
             (compiler-backend-emit-copy-bytes-chunks-inline
               type-segment-bases
@@ -17832,7 +17832,7 @@
         "    movups "
         (be_facts.compiler-backend-copy-address
           copy-offset
-          (be_state.compiler-backend-global-shared-view src-reg))
+          src-reg)
         ", "
         xmm-scratch
         "\n    movups "
@@ -17879,7 +17879,7 @@
               " "
               (be_facts.compiler-backend-copy-address
                 copy-offset
-                (be_state.compiler-backend-global-shared-view src-reg))
+                src-reg)
               ", "
               part
               "\n    mov"
@@ -17910,7 +17910,7 @@
               " "
               (be_facts.compiler-backend-copy-address
                 copy-offset
-                (be_state.compiler-backend-global-shared-view src-reg))
+                src-reg)
               ", "
               xmm-scratch
               "\n    "
@@ -19304,11 +19304,11 @@
     [addr0 : String
       (be_facts.compiler-backend-copy-address
         0
-        (be_state.compiler-backend-global-shared-view base-reg))]
+        base-reg)]
     [addr1 : String
       (be_facts.compiler-backend-copy-address
         disp
-        (be_state.compiler-backend-global-shared-view base-reg))]
+        base-reg)]
     [store0
       (try
         (compiler-backend-emit-store-value-to-address

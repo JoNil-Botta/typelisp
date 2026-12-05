@@ -1249,9 +1249,9 @@
           0)]
       [private-memory-size : i64
         (if (not c-abi?)
-          (be_facts.compiler-backend-abi-memory-size
+          (be_facts.compiler-backend-abi-memory-size-ref
             type-segment-bases
-            (be_state.compiler-backend-global-shared-view arg-ty))
+            arg-ty)
           0)]
       ;; A register-group arg occupies two ABI word positions and, when it does
       ;; not fit in the required register banks, two stack slots -- mirror exactly
@@ -2050,9 +2050,9 @@
           (& (be_state.CompilerBackendGlobalTypeTable.Empty))
           (& (be_facts.compiler-backend-call-arg-at args index)))]
       [memory-size : i64
-        (be_facts.compiler-backend-abi-memory-size
+        (be_facts.compiler-backend-abi-memory-size-ref
           type-segment-bases
-          (be_state.compiler-backend-global-shared-view arg-ty))]
+          arg-ty)]
       [arg-words : i64
         (if (> memory-size 0)
           (compiler-backend-stack-slots-for-size memory-size)
@@ -3245,9 +3245,9 @@
           0)]
       [private-memory-size : i64
         (if (not c-abi?)
-          (be_facts.compiler-backend-abi-memory-size
+          (be_facts.compiler-backend-abi-memory-size-ref
             type-segment-bases
-            (be_state.compiler-backend-global-shared-view arg-ty))
+            arg-ty)
           0)]
       ;; A register-group argument occupies two eightbytes. Linux SysV assigns
       ;; each word from its INTEGER/SSE class bank and falls back atomically to
@@ -7133,9 +7133,9 @@
         (if (be_facts.compiler-backend-copy-group?
           type-segment-bases
           program-index
-          (be_state.compiler-backend-global-shared-view ty)
+          ty
           dst
-          (be_state.compiler-backend-global-shared-view value))
+          value)
           (match (& value)
             [(Var src-id)
               (match (compiler-backend-emit-phi-var-source-direct
@@ -9404,9 +9404,9 @@
         (be_facts.compiler-backend-copy-group?
           type-segment-bases
           program-index
-          (be_state.compiler-backend-global-shared-view ty)
+          ty
           dst
-          (be_state.compiler-backend-global-shared-view src))
+          src)
         (be_scalar.compiler-backend-value-same-home?
           backend-state
           assignments
@@ -9416,9 +9416,9 @@
     [(be_facts.compiler-backend-copy-group?
         type-segment-bases
         program-index
-        (be_state.compiler-backend-global-shared-view ty)
+        ty
         dst
-        (be_state.compiler-backend-global-shared-view src))
+        src)
       (be_scalar.compiler-backend-emit-group-copy
         type-segment-bases
         assignments

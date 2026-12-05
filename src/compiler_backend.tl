@@ -11243,7 +11243,7 @@
       (be_facts.compiler-backend-copy-group?
         ctx.type-segment-bases
         ctx.program-index
-        (be_state.compiler-backend-global-shared-view ty)
+        ty
         dst
         src)
       (not (be_simd.compiler-backend-var-single-use? ctx.use-counts dst)))
@@ -11314,9 +11314,9 @@
       (be_facts.compiler-backend-copy-group?
         ctx.type-segment-bases
         ctx.program-index
-        (be_state.compiler-backend-global-shared-view ty)
+        ty
         dst
-        (be_state.compiler-backend-global-shared-view src))))
+        src)))
     (be_state.compiler-backend-emit-instrs-continue-normal!
       ctx.function-state
       index)

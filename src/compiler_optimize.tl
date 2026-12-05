@@ -63894,27 +63894,52 @@
   (exit i64)
   (mode i64))
 
+;; True when an ascending unit-step group of COPIES started at a constant SEED
+;; always falls out with the counter exactly at a constant BOUND: X's question
+;; is then answered (no trip is left) and the remainder is dead.
+(define (opt-unroll-done-spent?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [mode : i64]
+  [seed : (& seed ir.CompilerIrValue)]
+  [bound : (& bound ir.CompilerIrValue)]
+  [copies : i64]) : bool
+  (and
+    (= mode 0)
+    (> copies 0)
+    (match (opt-unroll-const-nonneg-eval blocks seed 4)
+      [(None) false]
+      [(Some s)
+        (match (opt-unroll-const-nonneg-eval blocks bound 4)
+          [(None) false]
+          [(Some b) (and (>= b s) (= (% (- b s) copies) 0))])])))
+
 (define (opt-unroll-done-block
   [done : OptUnrollDone]
+  [spent? : bool]
   [last-next : (& ir.CompilerIrValue)]
   [bound : (& ir.CompilerIrValue)]
   [ity : (& ast.AstType)]
   [cell : (&mut cell (__tl_dyn-array i64))]) : OptMaybeBlock
   (let
-    [test : i64 (opt-bce-version-alloc-var cell)]
     [builder : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity 2)]
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
-      (ir.CompilerIrInstr.BinOp
-        test
-        (opt-unroll-guard-op done.mode)
-        (ir.compiler-ir-clone-value last-next)
-        (ir.compiler-ir-clone-value bound)
-        (ast.ty-node-persist ity)))
-    (ir.compiler-ir-instr-builder-push!
-      (&mut builder)
-      (ir.CompilerIrInstr.Branch (Var test) done.loop done.exit))
+    (if spent?
+      (ir.compiler-ir-instr-builder-push!
+        (&mut builder)
+        (ir.CompilerIrInstr.Branch (Bool false) done.loop done.exit))
+      (let
+        [test : i64 (opt-bce-version-alloc-var cell)]
+        (ir.compiler-ir-instr-builder-push!
+          (&mut builder)
+          (ir.CompilerIrInstr.BinOp
+            test
+            (opt-unroll-guard-op done.mode)
+            (ir.compiler-ir-clone-value last-next)
+            (ir.compiler-ir-clone-value bound)
+            (ast.ty-node-persist ity)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut builder)
+          (ir.CompilerIrInstr.Branch (Var test) done.loop done.exit))))
     (Some (Block done.label (ir.compiler-ir-instr-builder-to-seq builder)))))
 
 ;; The function's blocks with X's edge into EXIT repaired. B is left alone (the
@@ -64620,6 +64645,14 @@
             [(Some _)
               (opt-unroll-done-block
                 (OptUnrollDone done-label label exit-label latch-mode)
+                (and
+                  (< cascade-count 1)
+                  (opt-unroll-done-spent?
+                    blocks
+                    latch-mode
+                    (& seed)
+                    (& bound)
+                    copy-count))
                 (& (opt-unroll-subst-value (& exit-remap) (Var inext)))
                 (& bound)
                 (& ity)

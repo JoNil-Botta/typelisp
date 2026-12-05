@@ -23,12 +23,17 @@
 ;# An EOF at a frame boundary maps to Stale. Truncated frames map to Corrupt.
 ;#
 ;# Key comments are length-checked then discarded. The snapshot contains only
-;# canonical public key blobs and the common credential metadata. The provider
-;# validates the signature format and width for the selected key, and relies on
-;# the authorized agent to generate signatures with that key. The SSH server
-;# verifies the signature over the userauth request. Frame buffers containing
+;# canonical public key blobs and the common credential metadata. Ed25519 and
+;# RSA-SHA2-256 signatures are verified against the selected key and exact
+;# preimage before admission. RSA-SHA2-512 is unavailable until the crypto
+;# library exposes `crypto_rsa_verify.verify-pkcs1-sha512` over a checked RSA
+;# key, exact message bytes, and exact modulus-width signature, returning a
+;# typed verification result. Frame buffers with
 ;# preimages, comments or signatures are wiped before leaving their scope.
 (import stdlib.byte_buf as buf)
+(import stdlib.crypto_ed25519 as ed)
+(import stdlib.crypto_rsa_core as rsa)
+(import stdlib.crypto_rsa_verify as rsav)
 (import stdlib.local_ipc as ipc)
 (import stdlib.iterator)
 (import stdlib.ssh_credentials as credentials)
@@ -77,10 +82,108 @@
     (endpoint value)
     EndpointUnset))
 
+;: Checked public keys with available verifiers. EmptyKey is the zero value
+;: for unused vector slots and cannot be returned by successful key admission.
+(defenum VerificationKey
+  (EmptyKey)
+  (EdKey (Box ed.Ed25519PublicKey))
+  (RsaKey (Box rsa.RsaPublicKey)))
+
+;: Checked public key or a redacted credential failure.
+(defenum KeyCheck
+  (Checked VerificationKey)
+  (Rejected credentials.Failure))
+
+;: Reserve bounded work for strict Ed25519 public-key validation.
+(define ed-key-work : i64
+  65536)
+
+;: Reserve bounded work for the fixed-width Ed25519 verification equation.
+(define ed-signature-work : i64
+  131072)
+
+;: Validate the public key for later use. Reserve work before the fixed
+;: Ed25519 validation or the RSA modulus setup of 64 doublings per limb,
+;: charging four limb passes per doubling for the update and reductions.
+(define (check-public-key
+  [parsed : key.PublicKey]
+  [frame : (& bytes)]
+  [sink : (&mut (credentials.IdentitySink ctl cancel-life))]) : KeyCheck
+  (match parsed
+    [(Ed25519 q)
+      (match (credentials.enumeration-checkpoint! sink ed-key-work)
+        [(Failed why) (return (Rejected why))]
+        [(Done) unit])
+      (match (ed.public-key-parse (wire.span-bytes frame (& q)))
+        [(Ed25519KeyOk public) (Checked (EdKey (box public)))]
+        [_ (Rejected Corrupt)])]
+    [(Rsa e n)
+      (when
+        (> n.magnitude.count rsa.rsa-maximum-modulus-bytes)
+        (return (Rejected Corrupt)))
+      (let
+        [limbs (/ (+ n.magnitude.count 3) 4)]
+        (match (credentials.enumeration-checkpoint!
+          sink
+          (* 256 (* limbs limbs)))
+          [(Failed why) (return (Rejected why))]
+          [(Done) unit])
+        (match (rsa.parse-public-key
+          (wire.span-bytes frame (& n.magnitude))
+          (wire.span-bytes frame (& e.magnitude)))
+          [(OkRsaPublicKey public) (Checked (RsaKey (box public)))]
+          [_ (Rejected Corrupt)]))]
+    [(OtherFormat _) (Rejected Unsupported)]))
+
+;: Reserve the selected verifier's arithmetic and one pass over the message.
+(define (verification-work
+  [public : (& VerificationKey)]
+  [message-length : i64]) : i64
+  (+
+    message-length
+    (match public
+      [(EmptyKey) 0]
+      [(EdKey _) ed-signature-work]
+      [(RsaKey rsa-key)
+        (let
+          [limbs (/ (rsa.modulus-class-bits (& (deref rsa-key))) 32)]
+          (*
+            4
+            (*
+              (rsa.public-exponentiation-multiplication-count
+                (& (deref rsa-key)))
+              (* limbs limbs))))])))
+
+;: Verify the canonical signature with the selected, validated key and algorithm.
+(define (signature-valid?
+  [public : (& VerificationKey)]
+  [algorithm : (& credentials.SignatureAlgorithm)]
+  [preimage : (& bytes)]
+  [signature : (& bytes)]) : bool
+  (with-arena
+    scratch
+    (match algorithm
+      [(Ed25519)
+        (match public
+          [(EdKey pk)
+            (match (ed.verify (deref pk) preimage signature)
+              [(Ed25519Valid) true]
+              [_ false])]
+          [_ false])]
+      [(RsaSha256)
+        (match public
+          [(RsaKey pk)
+            (match (rsav.verify-pkcs1-sha256 (& (deref pk)) preimage signature)
+              [(RsaVerifyOk) true]
+              [_ false])]
+          [_ false])]
+      [(RsaSha512) false])))
+
 ;: The exact canonical key and signature width for a backend identity slot.
 (defstruct AgentKey
   (blob buf.ByteBuf)
-  (width i64))
+  (width i64)
+  (public VerificationKey))
 
 (import (vector.vector AgentKey core) as keys)
 
@@ -254,7 +357,7 @@
                   [algorithms : credentials.Algorithms
                     (match parsed.key
                       [(Ed25519 _) (One Ed25519)]
-                      [_ (Two RsaSha512 RsaSha256)])]
+                      [_ (One RsaSha256)])]
                   (match (credentials.admit-identity!
                     sink
                     index
@@ -262,9 +365,12 @@
                     algorithms)
                     [(Failed why) (return (Failed why))]
                     [(Done)
-                      (keys.push-ref!
-                        (&mut context.keys)
-                        (AgentKey (buf.from-bytes blob) width))]))]))))
+                      (match (check-public-key parsed.key response sink)
+                        [(Rejected why) (return (Failed why))]
+                        [(Checked public)
+                          (keys.push-ref!
+                            (&mut context.keys)
+                            (AgentKey (buf.from-bytes blob) width public))])]))]))))
       (wire.decoder-finish! (&mut decoder))
       (if decoder.failed
         (Failed Corrupt)
@@ -310,17 +416,33 @@
           [(Failed why) (Failed why)]
           [(Done) (admit-identities! context (buf.as-bytes (& response)) sink)])))))
 
+;: Admit the bytes only after proving the signature over the exact request.
+(define (admit-verified!
+  [public : (& VerificationKey)]
+  [preimage : (& bytes)]
+  [algorithm : credentials.SignatureAlgorithm]
+  [signature : (& bytes)]
+  [sink : (&mut (credentials.SignSink ctl cancel-life))]) : credentials.Status
+  (match (credentials.signing-checkpoint! sink 0)
+    [(Failed why) (return (Failed why))]
+    [(Done) unit])
+  (if (signature-valid? public (& algorithm) preimage signature)
+    (credentials.admit-signature! sink algorithm signature)
+    (Failed Corrupt)))
+
 ;: Decode one nested signature and canonicalize a shorter positive RSA value.
 (define (admit-response!
   [response : (& frame bytes)]
   [algorithm : credentials.SignatureAlgorithm]
-  [width : i64]
+  [identity : (& AgentKey)]
+  [preimage : (& bytes)]
   [sink : (&mut (credentials.SignSink ctl cancel-life))]) : credentials.Status
   (let
     [decoder (wire.decoder-new response)]
     [kind (wire.decoder-byte! (&mut decoder) response)]
     (unless (= kind 14) (return (unexpected-response response kind)))
     (let
+      [width identity.width]
       [span (wire.decoder-string! (&mut decoder) response (+ width 20))]
       [limits (wire.default-limits)]
       (wire.decoder-finish! (&mut decoder))
@@ -341,7 +463,12 @@
               (wire.span-bytes response (& parsed.signature))]
             (cond
               [(= length width)
-                (credentials.admit-signature! sink algorithm signature)]
+                (admit-verified!
+                  (& identity.public)
+                  preimage
+                  algorithm
+                  signature
+                  sink)]
               [(or
                   (= length 0)
                   (> length width)
@@ -364,17 +491,19 @@
                           (zero-buffer (- width length))
                           signature)
                         wipe-buffer])
-                    (credentials.admit-signature!
-                      sink
+                    (admit-verified!
+                      (& identity.public)
+                      preimage
                       algorithm
-                      (buf.as-bytes (& normalized)))))]))]))))
+                      (buf.as-bytes (& normalized))
+                      sink)))]))]))))
 
-;: The only supported agent signing flags.
+;: Agent signing flags, or -1 when local verification is unavailable.
 (define (sign-flags [algorithm : (& credentials.SignatureAlgorithm)]) : i64
   (match algorithm
     [(Ed25519) 0]
     [(RsaSha256) 2]
-    [(RsaSha512) 4]))
+    [(RsaSha512) -1]))
 
 ;: Sign the exact supplied bytes for a previously admitted key.
 (define (agent-sign!
@@ -388,13 +517,21 @@
     (and (>= source 0) (< source (keys.len (& context.keys))))
     (return (Failed Corrupt)))
   (let
+    [flags (sign-flags (& algorithm))]
     [items : (& c (Slice AgentKey)) (keys.view (& context.keys))]
     [width (array-ref items source).width]
     [payload
       (+ 13 (+ (array-ref items source).blob.len (buf.bytes-length preimage)))]
     [header (zero-buffer 4)]
+    (when (< flags 0) (return (Failed Unsupported)))
     (when (> payload frame-max) (return (Failed ResourceLimit)))
-    (match (credentials.signing-checkpoint! sink (+ payload 4))
+    (match (credentials.signing-checkpoint!
+      sink
+      (+
+        (+ payload 4)
+        (verification-work
+          (& (array-ref items source).public)
+          (buf.bytes-length preimage))))
       [(Failed why) (return (Failed why))]
       [(Done) unit])
     (with
@@ -407,7 +544,7 @@
                   13)
                 (buf.as-bytes (& (array-ref items source).blob)))
               preimage)
-            (sign-flags (& algorithm)))
+            flags)
           wipe-buffer])
       (match (transfer!
         context
@@ -451,7 +588,14 @@
             (credentials.retire-signing! sink)
             (Failed why)]
           [(Done)
-            (admit-response! (buf.as-bytes (& response)) algorithm width sink)])))))
+            (let
+              [keys : (& c (Slice AgentKey)) (keys.view (& context.keys))]
+              (admit-response!
+                (buf.as-bytes (& response))
+                algorithm
+                (& (array-ref keys source))
+                preimage
+                sink))])))))
 
 (import (credentials.backend
   stdlib.ssh_agent

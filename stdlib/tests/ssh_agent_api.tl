@@ -5,6 +5,7 @@
 (import stdlib.local_ipc as ipc)
 (import stdlib.local_ipc_fake as fake)
 (import stdlib.byte_buf as buf)
+(import stdlib.base64 as b64)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.test)
@@ -13,6 +14,7 @@
 (cfg test (import stdlib.thread))
 (cfg (all test (not windows)) (import stdlib.fs))
 (cfg (all test (not windows)) (import stdlib.str_cat))
+(cfg (all test (not windows)) (import stdlib.local_ipc_linux as linux))
 (cfg (not windows) (import stdlib.tests.local_ipc_linux_api as socket))
 (cfg windows (import stdlib.tests.local_ipc_windows_api as pipe))
 (cfg windows (import stdlib.local_ipc_windows as windows))
@@ -38,17 +40,28 @@
 (define (frame [body : (& buf.ByteBuf)]) : buf.ByteBuf
   (buf.append-bytes (wire.push-uint32 (buf.new) body.len) (buf.as-bytes body)))
 
+;; OpenSSL-generated public vectors. Keys and signatures are fixed test data.
+;; Runtime tests use the in-process agent fixture and the library verifiers.
+(define (vector-bytes [encoded : (& str)]) : buf.ByteBuf
+  (match (b64.decode (buf.str-as-bytes encoded) 256)
+    [(Base64DecodeOk decoded) decoded]
+    [_ (io.panic "invalid fixture vector")]))
+
 (define (public-ed) : buf.ByteBuf
-  (match (key.encode-ed25519
-    (buf.str-as-bytes "12345678901234567890123456789012")
-    (& (wire.default-limits)))
-    [(Bytes blob) blob]
-    [_ (io.panic "fixture Ed25519")]))
+  (let
+    [public (vector-bytes "IsnIahHCkt3BvK55ys8spNhKLcGah3RMEZHTUPNs5DI=")]
+    (match (key.encode-ed25519
+      (buf.as-bytes (& public))
+      (& (wire.default-limits)))
+      [(Bytes blob) blob]
+      [_ (io.panic "fixture Ed25519")])))
 
 (define (public-rsa) : buf.ByteBuf
   (let
-    [exponent (put (buf.new) 3)]
-    [modulus (put (buf.append-string (put (buf.new) 128) "RSA modulus") 19)]
+    [exponent (put (put (put (buf.new) 1) 0) 1)]
+    [modulus
+      (vector-bytes
+        "v+oCw2bu30QKPJ+HWPYyJiIUMrDN9DcylTIp/Oj1vYnWc/+WIuCyNVHS5xpAyVu/LmyQVpyCz5GFKg/KcOXATYlcR3XLUD8mJW/03cmiUy0qY50m2w/WIUrhzNY8W3nEJrhxx5yKpauc+DrvbOg8yzHPfT65zG5H8FCa+Aaha1syOJXhX8+EOY8pdk8FzZWRDz0q1R+9tUXrDOT3UBAaoLY7Dk9WgeGBHOIFkjGj17Gqd7AxXOIRGuLKGEuyGa4vK8yMH8gd07VoFCg8MnzXnQz5jjhEXBEOp7SPVMMj/WXlRHrjijZIDNbG04SGF4Xo7Mi9Q0ekLXteBhH1QPfeHQ==")]
     (match (key.encode-rsa
       (buf.as-bytes (& exponent))
       (buf.as-bytes (& modulus))
@@ -79,40 +92,79 @@
 (define (preimage) : buf.ByteBuf
   (buf.append-string (put (buf.from-string "session") 0) "exact"))
 
+(define (short-preimage) : buf.ByteBuf
+  (buf.append-string (preimage) "/121"))
+
 (define (signature-ed) : buf.ByteBuf
-  (buf.from-string
-    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))
+  (vector-bytes
+    "n/bDTPrGqJ1RoUaoodtmQQ0oZJ1KkxFi2ZSPb1Ob6qMxsiZr9KmNr7H3J8B8ZI0yScIg3t5p/kPxhWTwDaDVCg=="))
+
+(define (signature-rsa) : buf.ByteBuf
+  (vector-bytes
+    "k3jNQ9huXuosKZhTEUIe+dbiX7xmAiMYkGhmNmSypcO27xpnFzwUgSUjghH+VaXNT14kROUOaeUMwGTYJVOIjghAvz7Rl6Gfhkn13/OgrEcr/1eKYpAYeyIPb0LaYkNXuyUcnY8K0+94ZNzXi/4pqbcWTsKYqAcTHCsz+zBtaCbPzle9uJxw49J4/MjisLDoywlLFLhy7Up6UXofAoag/u4iIoaZEJ0YrG0BFIc8i6zXW5+LxEhUhSWLzPU9bvIcbo5vhQgH04FfiJS4FDckvcZJwuZ2Pm9gpOY0o6PTUIrKRp2CQB+NNOiMxuXUc4IWzTCh9EkVdNj6VN8bFSclZg=="))
+
+(define (signature-rsa-padded) : buf.ByteBuf
+  (vector-bytes
+    "AEeMl1OCJT/LtrFPCqR4S6rRlLmzCt3vKnKzLQtgXAsJBadu8LVb0i48CSdOBtigH+GWa7KH1iERKzR61usP9w8c4WpSXL+FLBDBebKrPVxtV1w5ejZL1lXf6UoPQuXUR3VLNpO/J/Gk4eLXD/GReOwFleE0/tTNu06l3A9j9lEbB1rPGeEHGXsMT/ko29ursfw5hZyJXI0yrYblwbdKVYT8jcs+BecLaoleRHxq4o1CpmqALqJdT7qTuiU87BhjjKPtHo7G2rYp6UvNXUbcYWGMTaTLM89wKzn4e6MpYM3OfhtwNFeAd+G/P5mlZMzfck0LV1OncA5DtEpZzC3GaA=="))
+
+(define (wrong-signature-ed) : buf.ByteBuf
+  (vector-bytes
+    "bxb/qTYaDeUVAl9O8o7wo/Mw4miD5NI+nwbEv382V8BGjxIwqVe2Qpgd3U295qjKpCT3y0yjOJhg6ErnIg/dAw=="))
+
+(define (wrong-signature-rsa) : buf.ByteBuf
+  (vector-bytes
+    "IcicO4Xa41XFHoznz0ESbj6KtkM12GDlMeivz8/u3NyLlByumyVrbKbRD98pXi4FlbnIBOPsN8gq1VTRFx+v1sVEA6ggBGz8tHAyaLCxgttP95J1UbKRMt3BDkgX8rIg/nDb5yiP4XXI0eeQy6S/LArIel05caO+uwicLHAxQvFZ90lM9AStN9D3kGa3gX1HH9DWCs76jgUMB5Tojp4oqpK2fCzpm8Yc1gYLJizZHqLoSSfzW11tfekjMsJwPAdiz/FkUMDXbiHZeQjIcmjtHemRorexUpiAv0Llc1od1jgfezE/DCRdqdjsgRc1enq/LvUlnwxZUAQGRrrFOXHI9Q=="))
 
 (define (append [out : buf.ByteBuf] [part : buf.ByteBuf]) : buf.ByteBuf
   (buf.append-bytes out (buf.as-bytes (& part))))
 
-(define (script) : buf.ByteBuf
+(define (rsa-short-frame) : buf.ByteBuf
+  (let
+    [padded (signature-rsa-padded)]
+    ;; Omit the leading zero octet, as allowed by RFC 8332.
+    (signed-frame
+      "rsa-sha2-256"
+      (buf.bytes-slice-view (buf.as-bytes (& padded)) 1 255))))
+
+(define (script [both-keys : bool]) : buf.ByteBuf
   (let
     [ed (signature-ed)]
-    [short (put (buf.new) 200)]
-    (append
+    [rsa (signature-rsa)]
+    [reply (signed-frame "ssh-ed25519" (buf.as-bytes (& ed)))]
+    (if both-keys
       (append
-        (append (identities) (signed-frame "ssh-ed25519" (buf.as-bytes (& ed))))
-        (signed-frame "rsa-sha2-256" (buf.as-bytes (& short))))
-      (signed-frame "rsa-sha2-512" (buf.str-as-bytes "1234567890123")))))
+        (append
+          (append (identities) reply)
+          (signed-frame "rsa-sha2-256" (buf.as-bytes (& rsa))))
+        (rsa-short-frame))
+      (append
+        (frame
+          (& (offer (wire.push-uint32 (put (buf.new) 12) 1) (& (public-ed)))))
+        reply))))
 
-(define (sign-request [blob : (& buf.ByteBuf)] [flags : i64]) : buf.ByteBuf
+(define (sign-request
+  [blob : (& buf.ByteBuf)]
+  [flags : i64]
+  [input : buf.ByteBuf]) : buf.ByteBuf
+  (frame
+    (&
+      (wire.push-uint32
+        (wire.push-string
+          (wire.push-string (put (buf.new) 13) (buf.as-bytes blob))
+          (buf.as-bytes (& input)))
+        flags))))
+
+(define (expected-requests [both-keys : bool]) : buf.ByteBuf
   (let
-    [input (preimage)]
-    (frame
-      (&
-        (wire.push-uint32
-          (wire.push-string
-            (wire.push-string (put (buf.new) 13) (buf.as-bytes blob))
-            (buf.as-bytes (& input)))
-          flags)))))
-
-(define (expected-requests) : buf.ByteBuf
-  (append
-    (append
-      (append (frame (& (put (buf.new) 11))) (sign-request (& (public-ed)) 0))
-      (sign-request (& (public-rsa)) 2))
-    (sign-request (& (public-rsa)) 4)))
+    [out
+      (append
+        (frame (& (put (buf.new) 11)))
+        (sign-request (& (public-ed)) 0 (preimage)))]
+    (if both-keys
+      (append
+        (append out (sign-request (& (public-rsa)) 2 (preimage)))
+        (sign-request (& (public-rsa)) 2 (short-preimage)))
+      out)))
 
 (define (checked-signature
   [result : credentials.SignResult]
@@ -135,7 +187,9 @@
     [(SignFailed why) (check (Failed why) expected)]))
 
 ;; Exercise the concrete registration and common driver over an arbitrary checked stream.
-(define (run-script [connection : (&mut ipc.LocalIpcConnection)]) : unit
+(define (run-script
+  [connection : (&mut ipc.LocalIpcConnection)]
+  [both-keys : bool]) : unit
   (let
     [cancel (credentials.cancellation)]
     [call (control (& cancel))]
@@ -147,14 +201,14 @@
           (check (agent.enumerate! (&mut provider) (&mut call)) "done")
           (test.assert-i64-eq
             (length (agent.identity-view (& provider)))
-            2
+            (if both-keys
+              2
+              1)
             "identity count")
           (check (agent.enumerate! (&mut provider) (&mut call)) "invalid-state")
           (let
             [identities (agent.identity-view (& provider))]
             [ed (credentials.identity-token (& (array-ref identities 0)))]
-            [rsa (credentials.identity-token (& (array-ref identities 1)))]
-            [short (put (agent.zero-buffer 12) 200)]
             [ed-blob (public-ed)]
             [ed-signature (signature-ed)]
             (test.assert-true
@@ -178,22 +232,38 @@
                 (buf.as-bytes (& input))
                 (&mut call))
               (buf.as-bytes (& ed-signature)))
-            (checked-signature
-              (agent.sign!
-                (&mut provider)
-                rsa
-                RsaSha256
-                (buf.as-bytes (& input))
-                (&mut call))
-              (buf.as-bytes (& short)))
-            (checked-signature
-              (agent.sign!
-                (&mut provider)
-                rsa
-                RsaSha512
-                (buf.as-bytes (& input))
-                (&mut call))
-              (buf.str-as-bytes "1234567890123"))
+            (when
+              both-keys
+              (let
+                [items (agent.identity-view (& provider))]
+                [rsa (credentials.identity-token (& (array-ref items 1)))]
+                [exact (signature-rsa)]
+                [normalized (signature-rsa-padded)]
+                [short-input (short-preimage)]
+                (sign-failure
+                  (agent.sign!
+                    (&mut provider)
+                    rsa
+                    RsaSha512
+                    (buf.as-bytes (& input))
+                    (&mut call))
+                  "unsupported")
+                (checked-signature
+                  (agent.sign!
+                    (&mut provider)
+                    rsa
+                    RsaSha256
+                    (buf.as-bytes (& input))
+                    (&mut call))
+                  (buf.as-bytes (& exact)))
+                (checked-signature
+                  (agent.sign!
+                    (&mut provider)
+                    rsa
+                    RsaSha256
+                    (buf.as-bytes (& short-input))
+                    (&mut call))
+                  (buf.as-bytes (& normalized)))))
             (check (agent.close! (&mut provider)) "done")
             (sign-failure
               (agent.sign!
@@ -294,14 +364,14 @@
 (test
   agent-split-points
   (let
-    [length (buf.len (& (script)))]
-    [expected (expected-requests)]
+    [length (buf.len (& (script false)))]
+    [expected (expected-requests false)]
     (for [split (iterator.range 0 (+ length 1))]
       (with
         ([connection
-            (fake-open (script) split)
+            (fake-open (script false) split)
             ipc.cleanup-local-ipc-connection])
-        (run-script (&mut connection))
+        (run-script (&mut connection) false)
         (test.assert-true
           (not (ipc.connection-open? (& connection)))
           "connection closed")
@@ -311,6 +381,19 @@
             (buf.as-bytes (& expected)))
           "exact wire requests"))
       (test.assert-i64-eq close-count 1 "one client close"))))
+
+(test
+  agent-verified-signatures
+  (let
+    [expected (expected-requests true)]
+    (with
+      ([connection (fake-open (script true) 0) ipc.cleanup-local-ipc-connection])
+      (run-script (&mut connection) true)
+      (test.assert-true
+        (credentials.same-preimage?
+          (buf.bytes-slice-view (buf.as-bytes (& tx)) 0 tx-count)
+          (buf.as-bytes (& expected)))
+        "exact Ed25519 and RSA requests, with no request for SHA-512"))))
 
 (define (expect-enum-failure
   [reply : buf.ByteBuf]
@@ -370,9 +453,40 @@
         (offer
           (offer (wire.push-uint32 (put (buf.new) 12) 2) (& (public-ed)))
           (& (public-ed)))))
-    "internal-corrupt"))
+    "internal-corrupt")
+  (let
+    [blob (public-ed)]
+    [comment (agent.zero-buffer (+ agent.comment-max 1))]
+    (enum-failure
+      (frame
+        (&
+          (wire.push-string
+            (wire.push-string
+              (wire.push-uint32 (put (buf.new) 12) 1)
+              (buf.as-bytes (& blob)))
+            (buf.as-bytes (& comment)))))
+      "internal-corrupt")))
 
-(define (expect-sign-failure [response : buf.ByteBuf] [expected : (& str)]) : unit
+(test
+  agent-rejects-invalid-public-key
+  (let
+    [point (agent.zero-buffer 32)]
+    [blob
+      (match (key.encode-ed25519
+        (buf.as-bytes (& point))
+        (& (wire.default-limits)))
+        [(Bytes data) data]
+        [_ (io.panic "fixture Ed25519 encoding")])]
+    (enum-failure
+      (frame (& (offer (wire.push-uint32 (put (buf.new) 12) 1) (& blob))))
+      "internal-corrupt")))
+
+(define (verify-sign-failure
+  [response : buf.ByteBuf]
+  [expected : (& str)]
+  [slot : i64]
+  [algorithm : credentials.SignatureAlgorithm]
+  [input : buf.ByteBuf]) : unit
   (with
     ([connection
         (fake-open (append (identities) response) 0)
@@ -380,7 +494,6 @@
     (let
       [cancel (credentials.cancellation)]
       [call (control (& cancel))]
-      [input (preimage)]
       (match (agent.open (&mut connection) (credentials.default-limits))
         [(Opened owner)
           (with
@@ -388,12 +501,12 @@
             (check (agent.enumerate! (&mut provider) (&mut call)) "done")
             (let
               [items (agent.identity-view (& provider))]
-              [token (credentials.identity-token (& (array-ref items 1)))]
+              [token (credentials.identity-token (& (array-ref items slot)))]
               (sign-failure
                 (agent.sign!
                   (&mut provider)
                   token
-                  RsaSha256
+                  (credentials.copy-algorithm (& algorithm))
                   (buf.as-bytes (& input))
                   (&mut call))
                 expected)
@@ -406,17 +519,55 @@
                   (agent.sign!
                     (&mut provider)
                     token
-                    RsaSha256
+                    (credentials.copy-algorithm (& algorithm))
                     (buf.as-bytes (& input))
                     (&mut call))
                   "stale"))))]
         [_ (io.panic "open fake endpoint")]))
     (test.assert-i64-eq close-count 1 "one close")))
 
+(define (expect-sign-failure [response : buf.ByteBuf] [expected : (& str)]) : unit
+  (verify-sign-failure response expected 1 RsaSha256 (preimage)))
+
+(test
+  agent-signature-must-match-key-and-preimage
+  (let
+    [ed (signature-ed)]
+    [rsa (signature-rsa)]
+    [ed-other (wrong-signature-ed)]
+    [rsa-other (wrong-signature-rsa)]
+    [wrong-preimage
+      (buf.append-string (put (buf.from-string "session") 0) "other")]
+    (verify-sign-failure
+      (signed-frame "ssh-ed25519" (buf.as-bytes (& ed-other)))
+      "internal-corrupt"
+      0
+      Ed25519
+      (preimage))
+    (verify-sign-failure
+      (signed-frame "rsa-sha2-256" (buf.as-bytes (& rsa-other)))
+      "internal-corrupt"
+      1
+      RsaSha256
+      (preimage))
+    (verify-sign-failure
+      (signed-frame "ssh-ed25519" (buf.as-bytes (& ed)))
+      "internal-corrupt"
+      0
+      Ed25519
+      (buf.from-bytes (buf.as-bytes (& wrong-preimage))))
+    (verify-sign-failure
+      (signed-frame "rsa-sha2-256" (buf.as-bytes (& rsa)))
+      "internal-corrupt"
+      1
+      RsaSha256
+      wrong-preimage)))
+
 (test
   agent-invalid-signatures
   (let
     [padding (put (buf.new) 0)]
+    [oversized (agent.zero-buffer 257)]
     (expect-sign-failure (frame (& (put (buf.new) 5))) "refused")
     (expect-sign-failure (frame (& (put (buf.new) 6))) "internal-corrupt")
     (expect-sign-failure (identities) "internal-corrupt")
@@ -433,7 +584,7 @@
       (signed-frame "rsa-sha2-256" (buf.as-bytes (& padding)))
       "internal-corrupt")
     (expect-sign-failure
-      (signed-frame "rsa-sha2-256" (buf.str-as-bytes "12345678901234"))
+      (signed-frame "rsa-sha2-256" (buf.as-bytes (& oversized)))
       "internal-corrupt")))
 
 (test
@@ -461,11 +612,17 @@
 (test
   agent-work-exhaustion-retires-stream
   (with
-    ([connection (fake-open (script) 0) ipc.cleanup-local-ipc-connection])
+    ([connection (fake-open (script false) 0) ipc.cleanup-local-ipc-connection])
     (let
       [cancel (credentials.cancellation)]
       [enumeration (control (& cancel))]
-      [signing (credentials.call-control (& cancel) (deadline) 220)]
+      [too-small
+        (credentials.call-control (& cancel) (deadline) agent.ed-signature-work)]
+      [signing
+        (credentials.call-control
+          (& cancel)
+          (deadline)
+          (+ agent.ed-signature-work 280))]
       [input (preimage)]
       (match (agent.open (&mut connection) (credentials.default-limits))
         [(Opened owner)
@@ -474,12 +631,24 @@
             (check (agent.enumerate! (&mut provider) (&mut enumeration)) "done")
             (let
               [items (agent.identity-view (& provider))]
-              [token (credentials.identity-token (& (array-ref items 1)))]
+              [token (credentials.identity-token (& (array-ref items 0)))]
               (sign-failure
                 (agent.sign!
                   (&mut provider)
                   token
-                  RsaSha256
+                  Ed25519
+                  (buf.as-bytes (& input))
+                  (&mut too-small))
+                "resource-limit")
+              (test.assert-i64-eq
+                tx-count
+                5
+                "verification work reserved before writing")
+              (sign-failure
+                (agent.sign!
+                  (&mut provider)
+                  token
+                  Ed25519
                   (buf.as-bytes (& input))
                   (&mut signing))
                 "resource-limit")
@@ -523,6 +692,56 @@
   (match (agent.endpoint "\\\\.\\pipe\\agent")
     [(Endpoint (WindowsPipe _)) unit]
     [_ (io.panic "local pipe")]))
+
+(define (expect-endpoint-failure
+  [kind : ipc.LocalIpcErrorKind]
+  [expected : (& str)]) : unit
+  (let
+    [id (fake.new)]
+    [code (ipc.error-kind-code kind)]
+    [endpoint
+      (match (agent.auth-sock true "/fake-agent")
+        [(Endpoint selected) selected]
+        [_ (io.panic "valid authorized path")])]
+    (fake.push! id fake.queue-connect (+ 100 code))
+    (with
+      ([connection
+          (ipc.connect
+            (fake.adapter id)
+            (& endpoint)
+            ipc.accept-any-peer
+            (deadline)
+            ipc.never-canceled
+            64)
+          ipc.cleanup-local-ipc-connection])
+      (match (ipc.connection-result (& connection))
+        [(Err reported)
+          (test.assert-i64-eq
+            (ipc.error-kind-code reported.kind)
+            code
+            "detailed IPC failure")]
+        [_ (io.panic "failed endpoint connected")])
+      (match (agent.open (&mut connection) (credentials.default-limits))
+        [(OpenFailed why) (check (Failed why) expected)]
+        [(Opened owner)
+          (agent.release-provider owner)
+          (io.panic "failed endpoint registered")]))
+    (test.assert-i64-eq
+      (fake.get id fake.slot-connect-calls)
+      1
+      "no endpoint fallback")
+    (test.assert-i64-eq
+      (fake.get id fake.slot-close-calls)
+      0
+      "no client handle published")))
+
+(test
+  agent-endpoint-failures
+  (expect-endpoint-failure Unavailable "unavailable")
+  (expect-endpoint-failure PermissionDenied "refused")
+  (expect-endpoint-failure PolicyRejected "refused")
+  (expect-endpoint-failure TimedOut "deadline")
+  (expect-endpoint-failure Canceled "canceled"))
 
 (cfg
   (all test (not windows))
@@ -632,20 +851,20 @@
       [ed (public-ed)]
       [rsa (public-rsa)]
       [ed-signature (signature-ed)]
-      [short (put (buf.new) 200)]
+      [rsa-signature (signature-rsa)]
       (expect-request server (frame (& (put (buf.new) 11))) (identities))
       (expect-request
         server
-        (sign-request (& ed) 0)
+        (sign-request (& ed) 0 (preimage))
         (signed-frame "ssh-ed25519" (buf.as-bytes (& ed-signature))))
       (expect-request
         server
-        (sign-request (& rsa) 2)
-        (signed-frame "rsa-sha2-256" (buf.as-bytes (& short))))
+        (sign-request (& rsa) 2 (preimage))
+        (signed-frame "rsa-sha2-256" (buf.as-bytes (& rsa-signature))))
       (expect-request
         server
-        (sign-request (& rsa) 4)
-        (signed-frame "rsa-sha2-512" (buf.str-as-bytes "1234567890123")))
+        (sign-request (& rsa) 2 (short-preimage))
+        (rsa-short-frame))
       0)))
 
 (cfg
@@ -657,7 +876,7 @@
       (thread.spawn scripted-peer server))
       [(ThreadSpawnErr _) (io.panic "start local fixture peer")]
       [(ThreadSpawnOk worker)
-        (run-script connection)
+        (run-script connection true)
         (test.assert-i64-eq
           (thread.join-result-value-or
             (unsafe
@@ -702,14 +921,19 @@
       [dir (fixture-dir)]
       [path (socket.in-dir (& dir) "s")]
       [listener (socket.listen-at (& path) 1)]
+      [endpoint
+        (match (agent.auth-sock true (& path))
+          [(Endpoint selected) selected]
+          [_ (io.panic "authorized fixture socket path")])]
       (with
         ([connection
-            (socket.open-with
-              (& path)
-              (socket.mine)
+            (ipc.connect
+              (linux.adapter (socket.mine))
+              (& endpoint)
               socket.peer-is-me
               (deadline)
-              ipc.never-canceled)
+              ipc.never-canceled
+              64)
             ipc.cleanup-local-ipc-connection])
         (test.assert-true
           (ipc.connection-open? (& connection))
@@ -730,7 +954,10 @@
     (let
       [name (pipe.pipe-name "ssh-agent")]
       [server (pipe.server-create (& name) 1)]
-      [endpoint : ipc.LocalIpcEndpoint (WindowsPipe name)]
+      [endpoint
+        (match (agent.endpoint (& name))
+          [(Endpoint selected) selected]
+          [_ (io.panic "explicit fixture pipe name")])]
       (with
         ([connection
             (ipc.connect

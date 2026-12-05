@@ -152,7 +152,7 @@
       [uses
         (backend.compiler-backend-function-use-counts
           6
-          (view.compiler-owned-shared-view blocks))]
+          blocks)]
       [ctx
         (be_state.CompilerBackendEmissionContext
           (ast.ast-node-pool-reader-type-segment-bases)
@@ -204,7 +204,7 @@
         (backend.compiler-backend-mul-gep-asm
           ctx
           2
-          (Var 0)
+          (& (ir.CompilerIrValue.Var 0))
           rhs
           ty
           instrs

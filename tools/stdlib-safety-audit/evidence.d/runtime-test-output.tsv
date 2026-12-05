@@ -1,22 +1,22 @@
 owner	risk	positive	adversarial
-function:stdlib.runtime/runtime-test-output-byte-count	data-race-ordering	-	-
-function:stdlib.runtime/runtime-test-output-exceeded?	data-race-ordering	-	-
-function:stdlib.runtime/runtime-test-output-lock!	data-race-ordering	-	-
-function:stdlib.runtime/runtime-test-output-unlock!	data-race-ordering	-	-
-function:stdlib.runtime/runtime-test-seal-output!	data-race-ordering	-	-
-function:stdlib.runtime/runtime-test-suite-begin-with-output!	data-race-ordering	-	-
-function:stdlib.runtime/runtime-test-write-output!	data-race-ordering	-	-
-value:stdlib.runtime/runtime-test-output-address	data-race-ordering	-	-
-value:stdlib.runtime/runtime-test-output-capacity	data-race-ordering	-	-
-value:stdlib.runtime/runtime-test-output-length	data-race-ordering	-	-
-value:stdlib.runtime/runtime-test-output-lock	data-race-ordering	-	-
-value:stdlib.runtime/runtime-test-output-overflow	data-race-ordering	-	-
-function:stdlib.runtime/runtime-test-seal-output!	memory-validity	-	-
-function:stdlib.runtime/runtime-test-suite-begin-with-output!	memory-validity	-	-
-function:stdlib.runtime/runtime-test-write-output!	memory-validity	-	-
-value:stdlib.runtime/runtime-test-output-address	memory-validity	-	-
-value:stdlib.runtime/runtime-test-output-capacity	memory-validity	-	-
-value:stdlib.runtime/runtime-test-output-length	memory-validity	-	-
-function:stdlib.runtime/runtime-test-seal-output!	lifetime-ownership	-	-
-function:stdlib.runtime/runtime-test-suite-begin-with-output!	lifetime-ownership	-	-
-value:stdlib.runtime/runtime-test-output-address	lifetime-ownership	-	-
+function:stdlib.runtime/runtime-test-output-byte-count	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (runtime.runtime-test-output-byte-count) 6) (return 3))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (runtime.runtime-test-output-byte-count) 0) (return 19))
+function:stdlib.runtime/runtime-test-output-exceeded?	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (runtime.runtime-test-output-exceeded?) (return 12))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (when (runtime.runtime-test-output-exceeded?) (return 20))
+function:stdlib.runtime/runtime-test-output-lock!	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|      (unless (= (array-ref storage 1) one) (return 6))	fixture|tests/integration/runtime_suite_output_jobs.tl|      (unless (= (array-ref storage 4) two) (return 7)))
+function:stdlib.runtime/runtime-test-output-unlock!	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-lock 0) (return 23))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (array-ref storage 0) (cast 'x' : u8)) (return 24))
+function:stdlib.runtime/runtime-test-seal-output!	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-address 0) (return 16))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (array-ref storage 0) (cast 'x' : u8)) (return 24))
+function:stdlib.runtime/runtime-test-suite-begin-with-output!	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-capacity 2) (return 18))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (runtime.runtime-test-output-byte-count) 0) (return 19))
+function:stdlib.runtime/runtime-test-write-output!	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|      (unless (= (array-ref storage 1) one) (return 6))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (array-ref storage 6) (cast 77 : u8)) (return 14))
+value:stdlib.runtime/runtime-test-output-address	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-address 0) (return 16))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (array-ref storage 0) (cast 'x' : u8)) (return 24))
+value:stdlib.runtime/runtime-test-output-capacity	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-capacity 2) (return 18))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (array-ref storage 6) (cast 77 : u8)) (return 14))
+value:stdlib.runtime/runtime-test-output-length	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-length 6) (return 13))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (runtime.runtime-test-output-byte-count) 0) (return 19))
+value:stdlib.runtime/runtime-test-output-lock	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-lock 0) (return 23))	fixture|tests/integration/runtime_suite_output_jobs.tl|      (unless (= (array-ref storage 1) one) (return 6))
+value:stdlib.runtime/runtime-test-output-overflow	data-race-ordering	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (runtime.runtime-test-output-exceeded?) (return 12))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (when (runtime.runtime-test-output-exceeded?) (return 4))
+function:stdlib.runtime/runtime-test-seal-output!	memory-validity	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-address 0) (return 16))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (array-ref storage 0) (cast 'x' : u8)) (return 24))
+function:stdlib.runtime/runtime-test-suite-begin-with-output!	memory-validity	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-capacity 2) (return 18))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (runtime.runtime-test-output-byte-count) 0) (return 19))
+function:stdlib.runtime/runtime-test-write-output!	memory-validity	fixture|tests/integration/runtime_suite_output_jobs.tl|      (unless (= (array-ref storage 1) one) (return 6))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (array-ref storage 6) (cast 77 : u8)) (return 14))
+value:stdlib.runtime/runtime-test-output-address	memory-validity	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-address 0) (return 16))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (array-ref storage 0) (cast 'x' : u8)) (return 24))
+value:stdlib.runtime/runtime-test-output-capacity	memory-validity	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-capacity 2) (return 18))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (array-ref storage 6) (cast 77 : u8)) (return 14))
+value:stdlib.runtime/runtime-test-output-length	memory-validity	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-length 6) (return 13))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (runtime.runtime-test-output-byte-count) 0) (return 19))
+function:stdlib.runtime/runtime-test-seal-output!	lifetime-ownership	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-address 0) (return 16))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (array-ref storage 0) (cast 'x' : u8)) (return 24))
+function:stdlib.runtime/runtime-test-suite-begin-with-output!	lifetime-ownership	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-capacity 2) (return 18))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (runtime.runtime-test-output-byte-count) 0) (return 19))
+value:stdlib.runtime/runtime-test-output-address	lifetime-ownership	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= runtime.runtime-test-output-address 0) (return 16))	fixture|tests/integration/runtime_suite_output_jobs.tl|    (unless (= (array-ref storage 0) (cast 'x' : u8)) (return 24))

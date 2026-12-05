@@ -1,0 +1,244 @@
+schema	stdlib-production-coverage-v1
+route	eager-local-source
+unchecked-route	prebuilt-tli
+unchecked-route	embedded-tlci
+unchecked-route	default-lazy-demand
+configuration	linux	none
+configuration	windows	none
+module-columns	path	baseline-linux	baseline-windows	linux	windows
+graph	linux-modules-000	878d3360579b841cca533f4c42de57680a9d9051ce2561ea777c5fffc6591e77
+graph	linux-modules-001	d77ecfb7e63e2f001c7250a51e5a56539a847ea64f1ba08e7627860e08a537b4
+graph	linux-modules-002	0503da25343099d56a54f0ef79622862d80b8605d9a8f6766fe82ccd6e527378
+graph	linux-modules-003	476bd3ed4f304b42b7dd56115b25af759ebed6fd55e659a8d3292e0ac92c447b
+graph	linux-modules-004	645feffb2c7ee25cf53684b432cb3a556aa8836af4fb72bc0ab2f74c7a7fa868
+graph	linux-modules-005	1c993d757334242aaacba4d3162d682daa900da59ef0b4c36e639c0194652a86
+graph	linux-modules-006	f62db27111489275d706997e807067f5c8d4e1989e6f9f69c8fc6930034ae6ea
+graph	linux-modules-007	a9d5207b337fe60b7fc579fd333f8854b6f9a350d888f124491aed1cd265da31
+graph	linux-modules-008	9e838ac1d75a1af90990ee9c5b68db6a2598fdc2410881a7f79dd4272db6f700
+graph	linux-modules-009	6ae54eceb91a2a918c070e9253751a99bff9b4309ea5d5765305f55076c1ba95
+graph	linux-modules-010	da0a34f22ce691ae6cfcf701358bc10890487cf6ced5baeb05e97cf46c7debdc
+graph	linux-modules-011	5118db8acd83a02f1322491f9f9dc474b7b4784bee6dbb83ec3887877bd73b57
+graph	linux-modules-012	b286ebf655c2d3a3d508f764d40e8fc3b61525f25556dd09d938b2a096021079
+graph	linux-modules-013	389b81c4e72e473f0784da34df2c6577d17c869c8aadbb9eaac6c3389cebb71e
+graph	linux-modules-014	3ab98067f2e6ec85500940b04267a655dfa63238f45e16a04eb89527489cf03c
+graph	linux-modules-015	58c9987522eb6ad160a16623ce910e294a8aa87a3a74bf72f1b9531868238aa2
+graph	linux-modules-016	e233f5f286cdd269255154baa59ce550d9c6372619053bf78428fffff89e4620
+graph	linux-modules-017	6f7b190faa47234abcf0b4126815a7fad47e3314801c431ceafd19cb885c540e
+graph	linux-modules-018	e4fd3e076b57dad7a5f49b1eb3d63dd8d5bf3b7ddc4d8b63fde7d90a1ceeda80
+graph	linux-modules-019	7d33d7472d38706764138bfc00dbf64e14a41ae35f310eee02b1e97cb698901b
+graph	linux-modules-020	ac0b76f1ce6712ddcfa3a9ee3da24da5dfe9de8b09216b1599a93eb7317ea445
+graph	linux-modules-021	353359bdccab2a89cc06bf034b24d727b2ecb0b1f17b35832428a52159350af9
+graph	linux-templates	83771243355afcb47151758fc13ab0596ba24dccf89047232dded3e1a4d06da1
+specialization	linux	stdlib.eq/eq	stdlib.eq:stdlib.eq/eq(type_i64)
+specialization	linux	stdlib.hash/hash	stdlib.hash:stdlib.hash/hash(type_i64)
+specialization	linux	stdlib.option/option	stdlib.option:stdlib.option/option(type_i64)
+specialization	linux	stdlib.queue/deque	stdlib.queue:stdlib.queue/deque(type_i64)
+specialization	linux	stdlib.result/result	stdlib.result:stdlib.result/result(type_i64;type_String)
+specialization	linux	stdlib.set/set	stdlib.set:stdlib.set/set(type_i64)
+specialization	linux	stdlib.sort/vec	stdlib.sort:stdlib.sort/vec(type_i64)
+specialization	linux	stdlib.vector/vector	stdlib.vector:stdlib.vector/vector(type_i64)
+graph	windows-modules-000	1fb7e5f0d35ebfa2283db200c4f0ff9cbf30a1a27f3c80f4a09e6ff5c06b2b17
+graph	windows-modules-001	d77ecfb7e63e2f001c7250a51e5a56539a847ea64f1ba08e7627860e08a537b4
+graph	windows-modules-002	82702284724c3ca86f480fea7323e89e6e67be96992f230ce0cbb07bb3927173
+graph	windows-modules-003	250c46e80e9bbce455830c56130c7b7c25546d73a9b899458684f8214ff48869
+graph	windows-modules-004	b7bf545d647ed09eb07f1ab5990a4ee592bf72fd118f702d740accf92f0ade33
+graph	windows-modules-005	6e015fa8742ebb0b0164b16addee0fe3fc1cd3e85fd12362b3a36ed8fe03c5db
+graph	windows-modules-006	34b01d40e9418c9f79005b409beeffa1988d7c3000363520683496612404ed2c
+graph	windows-modules-007	8e52e9d8fbed541bc3226a00f15d01d88681ae842eedbd11f7288b7996269f4c
+graph	windows-modules-008	db8b1f9e208c1c05d6d525959b63dc52fbb7e15c7f3535d8612d89f5428f677f
+graph	windows-modules-009	6ae54eceb91a2a918c070e9253751a99bff9b4309ea5d5765305f55076c1ba95
+graph	windows-modules-010	da0a34f22ce691ae6cfcf701358bc10890487cf6ced5baeb05e97cf46c7debdc
+graph	windows-modules-011	5118db8acd83a02f1322491f9f9dc474b7b4784bee6dbb83ec3887877bd73b57
+graph	windows-modules-012	0dc9c83ae2b3f976f679667104a9c5782ef233659f5f8fb1fc14c2257060ff4a
+graph	windows-modules-013	eacbeeacb8d8fabee843e427dcc93c90879c546bc96594f0cecc03dd1a3591fa
+graph	windows-modules-014	4d1425130f26da9c7a8b3b26550378bfd3bb4b6b8001e692ee88565d438c8289
+graph	windows-modules-015	9dc75bf045d3b4d4b75989a6e1db1048d08ef09e29eda4ae1ce4290f8e9b9fa0
+graph	windows-modules-016	faf2e4d2837791f0ef83bb944efe04a2b1392633d462b24b4ba2c65ca14e0137
+graph	windows-modules-017	32f777c6d64b961dcafed63cbf4426aeaf1f7b2769fbddf0a80d03e16cae6d44
+graph	windows-modules-018	931c128a7d4fa2d94fb18ff47a756eab0c4e75e9225d94135613a58ab3775a8b
+graph	windows-modules-019	4cfdb2c97aeff2ebcac7c04259238d97070fbbc24d052d607a8455493d5eabfb
+graph	windows-modules-020	61b0c195c64accdfc08ab86d0dc8ad47cd0c44c29b3230d33e317a38be8646a3
+graph	windows-modules-021	20f2ec82850608d78f0ec3d8e6671441296446aa8980aec6bb92a07479b55402
+graph	windows-templates	83771243355afcb47151758fc13ab0596ba24dccf89047232dded3e1a4d06da1
+specialization	windows	stdlib.eq/eq	stdlib.eq:stdlib.eq/eq(type_i64)
+specialization	windows	stdlib.hash/hash	stdlib.hash:stdlib.hash/hash(type_i64)
+specialization	windows	stdlib.option/option	stdlib.option:stdlib.option/option(type_i64)
+specialization	windows	stdlib.queue/deque	stdlib.queue:stdlib.queue/deque(type_i64)
+specialization	windows	stdlib.result/result	stdlib.result:stdlib.result/result(type_i64;type_String)
+specialization	windows	stdlib.set/set	stdlib.set:stdlib.set/set(type_i64)
+specialization	windows	stdlib.sort/vec	stdlib.sort:stdlib.sort/vec(type_i64)
+specialization	windows	stdlib.vector/vector	stdlib.vector:stdlib.vector/vector(type_i64)
+module	stdlib/arena.tl	27	27	27	27
+module	stdlib/args.tl	0	0	57	57
+module	stdlib/asn1_der.tl	0	0	24	24
+module	stdlib/atomic.tl	14	14	14	14
+module	stdlib/base64.tl	0	0	21	21
+module	stdlib/byte_buf.tl	51	51	51	51
+module	stdlib/byte_buf_core.tl	22	22	22	22
+module	stdlib/byte_le.tl	0	0	11	11
+module	stdlib/byte_reader.tl	0	0	16	16
+module	stdlib/checked_size.tl	3	3	3	3
+module	stdlib/clone.tl	11	11	11	11
+module	stdlib/compress/adler32.tl	0	0	3	3
+module	stdlib/compress/deflate.tl	0	0	98	98
+module	stdlib/compress/zlib.tl	0	0	63	63
+module	stdlib/comptime.tl	111	111	111	111
+module	stdlib/concurrency_registry.tl	67	67	67	67
+module	stdlib/core_macros.tl	16	16	16	16
+module	stdlib/cpu.tl	0	0	21	21
+module	stdlib/crypto_aes128_gcm.tl	0	0	28	28
+module	stdlib/crypto_aes256_ctr.tl	0	0	12	12
+module	stdlib/crypto_aes_core.tl	0	0	33	33
+module	stdlib/crypto_bcrypt_pbkdf.tl	0	0	37	37
+module	stdlib/crypto_curve25519_field.tl	0	0	45	45
+module	stdlib/crypto_ed25519.tl	0	0	88	88
+module	stdlib/crypto_ghash_core.tl	0	0	7	7
+module	stdlib/crypto_hkdf_sha256.tl	0	0	30	30
+module	stdlib/crypto_hmac_sha256.tl	0	0	41	41
+module	stdlib/crypto_known_hosts_hmac_sha1.tl	0	0	10	10
+module	stdlib/crypto_p256.tl	0	0	74	74
+module	stdlib/crypto_p256_ecdh.tl	0	0	11	11
+module	stdlib/crypto_p256_ecdsa.tl	0	0	6	6
+module	stdlib/crypto_p256_secret.tl	0	0	22	22
+module	stdlib/crypto_random.tl	10	22	10	22
+module	stdlib/crypto_rsa_core.tl	0	0	46	46
+module	stdlib/crypto_rsa_verify.tl	0	0	10	10
+module	stdlib/crypto_secret.tl	0	0	73	73
+module	stdlib/crypto_sha1_git.tl	0	0	34	34
+module	stdlib/crypto_sha256.tl	0	0	40	40
+module	stdlib/crypto_sha512.tl	0	0	38	38
+module	stdlib/crypto_stack_scrub.tl	0	0	4	4
+module	stdlib/crypto_x25519.tl	0	0	15	15
+module	stdlib/debug.tl	0	0	10	10
+module	stdlib/dense_list.tl	0	0	1	1
+module	stdlib/env.tl	69	74	69	74
+module	stdlib/eq.tl	14	14	14	14
+module	stdlib/ffi.tl	22	22	22	22
+module	stdlib/format.tl	196	196	196	196
+module	stdlib/format_writer_core.tl	24	24	24	24
+module	stdlib/fs.tl	195	225	195	225
+module	stdlib/fs_rooted.tl	25	26	25	26
+module	stdlib/fs_rooted_linux.tl	246	0	246	237
+module	stdlib/fs_rooted_windows.tl	0	71	35	71
+module	stdlib/generated/idna_unicode12_data.tl	0	0	11	11
+module	stdlib/git_checkout_unicode17.tl	0	0	23	23
+module	stdlib/git_checkout_unicode17_data.tl	0	0	9	9
+module	stdlib/git_checkout_unicode_key.tl	0	0	25	25
+module	stdlib/hash.tl	25	25	25	25
+module	stdlib/hashmap.tl	4	4	4	4
+module	stdlib/idna_unicode12.tl	0	0	28	28
+module	stdlib/io.tl	199	225	199	225
+module	stdlib/io_caller_result.tl	9	9	9	9
+module	stdlib/io_core.tl	31	31	31	31
+module	stdlib/iterator.tl	7	7	7	7
+module	stdlib/json.tl	168	168	168	168
+module	stdlib/leb128.tl	0	0	11	11
+module	stdlib/local_ipc.tl	0	0	87	87
+module	stdlib/local_ipc_fake.tl	0	0	74	74
+module	stdlib/local_ipc_linux.tl	0	0	103	103
+module	stdlib/local_ipc_slots.tl	0	0	43	43
+module	stdlib/local_ipc_windows.tl	0	0	111	126
+module	stdlib/math.tl	143	143	143	143
+module	stdlib/msvc.tl	92	92	92	92
+module	stdlib/net.tl	0	0	180	180
+module	stdlib/net/dns/wire.tl	0	0	37	37
+module	stdlib/net/dns_name.tl	0	0	16	16
+module	stdlib/net/http_auth.tl	0	0	30	30
+module	stdlib/net/http_auth_wire.tl	0	0	45	45
+module	stdlib/net/http_body_decode.tl	0	0	57	57
+module	stdlib/net/http_body_encode.tl	0	0	24	24
+module	stdlib/net/http_body_source.tl	0	0	90	90
+module	stdlib/net/http_collect.tl	0	0	14	14
+module	stdlib/net/http_exchange.tl	0	0	112	112
+module	stdlib/net/http_head_codec.tl	55	55	55	55
+module	stdlib/net/http_origin_auth.tl	0	0	27	27
+module	stdlib/net/http_redirect.tl	0	0	48	48
+module	stdlib/net/http_redirect_chain.tl	0	0	44	44
+module	stdlib/net/http_trailer.tl	28	28	28	28
+module	stdlib/net/http_trailer_policy.tl	33	33	33	33
+module	stdlib/net/http_types.tl	68	68	68	68
+module	stdlib/net/idna_nfc.tl	0	0	9	9
+module	stdlib/net/idna_punycode.tl	0	0	13	13
+module	stdlib/net/idna_rules.tl	0	0	13	13
+module	stdlib/net/ip.tl	45	45	45	45
+module	stdlib/net/resolver.tl	0	0	33	33
+module	stdlib/net/resolver_cache.tl	0	0	44	44
+module	stdlib/net/resolver_config.tl	0	0	61	61
+module	stdlib/net/resolver_config/adapters_windows.tl	0	0	13	13
+module	stdlib/net/resolver_config_linux.tl	0	0	11	8
+module	stdlib/net/resolver_config_windows.tl	0	0	2	5
+module	stdlib/net/resolver_hosts_windows.tl	0	0	7	12
+module	stdlib/net/resolver_iphelper_windows.tl	0	0	9	17
+module	stdlib/net/resolver_linux.tl	0	0	9	7
+module	stdlib/net/resolver_policy.tl	0	0	16	16
+module	stdlib/net/resolver_query.tl	0	0	52	52
+module	stdlib/net/tls_transcript.tl	0	0	27	27
+module	stdlib/net/tls_wire.tl	0	0	286	286
+module	stdlib/net/url.tl	0	0	66	66
+module	stdlib/net_fake.tl	0	0	34	34
+module	stdlib/net_idna.tl	0	0	23	23
+module	stdlib/net_idna_x509.tl	0	0	1	1
+module	stdlib/net_linux.tl	0	0	15	15
+module	stdlib/net_linux_sys.tl	0	0	41	40
+module	stdlib/net_windows.tl	0	0	6	14
+module	stdlib/net_windows_socket.tl	0	0	11	39
+module	stdlib/net_windows_tcp.tl	0	0	1	5
+module	stdlib/net_windows_udp.tl	0	0	2	2
+module	stdlib/net_windows_winsock.tl	0	0	80	80
+module	stdlib/option.tl	0	0	1	1
+module	stdlib/pem.tl	0	0	8	8
+module	stdlib/process.tl	169	168	169	168
+module	stdlib/process_borrowed.tl	0	0	75	75
+module	stdlib/process_harness.tl	14	20	14	20
+module	stdlib/process_harness_record.tl	16	17	16	17
+module	stdlib/process_runtime.tl	348	409	348	409
+module	stdlib/profile.tl	17	19	17	19
+module	stdlib/queue.tl	0	0	1	1
+module	stdlib/random.tl	52	57	52	57
+module	stdlib/result.tl	0	0	1	1
+module	stdlib/runtime.tl	71	76	71	76
+module	stdlib/serialize.tl	21	21	21	21
+module	stdlib/set.tl	0	0	1	1
+module	stdlib/soa.tl	0	0	2	2
+module	stdlib/sort.tl	0	0	4	4
+module	stdlib/ssh_aes128_gcm.tl	0	0	43	43
+module	stdlib/ssh_auth_policy.tl	0	0	62	62
+module	stdlib/ssh_channel_bodies.tl	0	0	17	17
+module	stdlib/ssh_client_transport.tl	0	0	18	18
+module	stdlib/ssh_codec.tl	0	0	15	15
+module	stdlib/ssh_credentials.tl	0	0	105	105
+module	stdlib/ssh_exec.tl	0	0	43	43
+module	stdlib/ssh_extensions.tl	0	0	7	7
+module	stdlib/ssh_kex.tl	0	0	10	10
+module	stdlib/ssh_kex_exchange.tl	0	0	41	41
+module	stdlib/ssh_key_blob.tl	0	0	20	20
+module	stdlib/ssh_known_hosts_parse.tl	0	0	54	54
+module	stdlib/ssh_message_fields.tl	0	0	14	14
+module	stdlib/ssh_private_key_format.tl	0	0	38	38
+module	stdlib/ssh_proposal.tl	0	0	14	14
+module	stdlib/ssh_session.tl	0	0	57	57
+module	stdlib/ssh_transport.tl	0	0	108	108
+module	stdlib/ssh_transport_policy.tl	0	0	23	23
+module	stdlib/ssh_userauth.tl	0	0	8	8
+module	stdlib/ssh_userauth_client.tl	0	0	66	66
+module	stdlib/ssh_wire_core.tl	0	0	108	108
+module	stdlib/str_cat.tl	1	1	1	1
+module	stdlib/str_cat_runtime.tl	3	3	3	3
+module	stdlib/string.tl	52	52	52	52
+module	stdlib/string_caller_result.tl	0	0	11	11
+module	stdlib/string_utf8.tl	28	28	28	28
+module	stdlib/sync.tl	53	55	53	55
+module	stdlib/test.tl	0	0	10	10
+module	stdlib/text_buf.tl	8	8	8	8
+module	stdlib/text_buf_borrowed.tl	3	3	3	3
+module	stdlib/text_buf_family.tl	6	6	6	6
+module	stdlib/thread.tl	106	119	106	119
+module	stdlib/time.tl	23	31	23	31
+module	stdlib/tls_record.tl	0	0	82	82
+module	stdlib/tls_schedule.tl	0	0	62	62
+module	stdlib/vector.tl	2	2	2	2
+module	stdlib/x509.tl	0	0	75	75
+module	stdlib/x509_path.tl	0	0	61	61
+module	stdlib/x509_time.tl	0	0	8	8
+module	stdlib/x509_trust.tl	0	0	41	41
+module	stdlib/x509_trust_linux.tl	0	0	3	3

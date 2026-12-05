@@ -1,0 +1,3 @@
+path	required	advisory	reason
+stdlib/ssh_userauth_client.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-selfhost-verifier	@stdlib	Public-key userauth adapter transcripts run through the public module on both native targets.
+stdlib/tests/ssh_userauth_client_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Scripted userauth transcripts: probe, exact preimage, signed request, rekey, banner, cancellation and success handoff.

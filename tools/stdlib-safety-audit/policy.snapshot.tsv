@@ -1,9 +1,10 @@
 profile	linux-0
-authority	surface:*	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 authority	surface:+	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 authority	surface:-	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+authority	surface:/	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 authority	surface:<	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 authority	surface:=	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+authority	surface:>	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 authority	surface:>=	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 authority	surface:__tl_array-data	parser/dispatch,parser/expression,typechecker/unsafe-context/tc-array-data-type	-	-	compiler-private	unsafe	unassessed	src/compiler_parse_core.tl	UnsafeContext	borrow-escape	Keep array backing storage live and prevent reallocation or conflicting access.	-	-	expression	parse	src/compiler_parse_core.tl
 authority	surface:__tl_array-set!	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
@@ -37,6 +38,15 @@ operation	function:stdlib.arena/phase	surface:unsafe	unassessed
 operation	function:stdlib.arena/rewind	surface:unsafe	unassessed
 operation	function:stdlib.arena/rewind-safe!	surface:unsafe	unassessed
 operation	function:stdlib.arena/set!	surface:unsafe	unassessed
+operation	function:stdlib.checked_size/add	surface:+	unassessed
+operation	function:stdlib.checked_size/add	surface:-	unassessed
+operation	function:stdlib.checked_size/add	surface:<	unassessed
+operation	function:stdlib.checked_size/add	surface:>	unassessed
+operation	function:stdlib.checked_size/add	surface:if	unassessed
+operation	function:stdlib.checked_size/elements	surface:/	unassessed
+operation	function:stdlib.checked_size/elements	surface:<	unassessed
+operation	function:stdlib.checked_size/elements	surface:>	unassessed
+operation	function:stdlib.checked_size/elements	surface:if	unassessed
 operation	function:stdlib.vector.generated.core.i64/allocate-slots	surface:__tl_make-array	unassessed
 operation	function:stdlib.vector.generated.core.i64/capacity	surface:array-length	unassessed
 operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:+	unassessed
@@ -51,7 +61,6 @@ operation	function:stdlib.vector.generated.core.i64/get	surface:<	unassessed
 operation	function:stdlib.vector.generated.core.i64/get	surface:>=	unassessed
 operation	function:stdlib.vector.generated.core.i64/get	surface:array-ref	unassessed
 operation	function:stdlib.vector.generated.core.i64/get	surface:if	unassessed
-operation	function:stdlib.vector.generated.core.i64/grow	surface:*	unassessed
 operation	function:stdlib.vector.generated.core.i64/grow	surface:<	unassessed
 operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-data	unsafe
 operation	function:stdlib.vector.generated.core.i64/grow	surface:array-length	unassessed
@@ -214,6 +223,15 @@ reaches-operation	function:stdlib.arena/phase	surface:unsafe	unassessed
 reaches-operation	function:stdlib.arena/rewind	surface:unsafe	unassessed
 reaches-operation	function:stdlib.arena/rewind-safe!	surface:unsafe	unassessed
 reaches-operation	function:stdlib.arena/set!	surface:unsafe	unassessed
+reaches-operation	function:stdlib.checked_size/add	surface:+	unassessed
+reaches-operation	function:stdlib.checked_size/add	surface:-	unassessed
+reaches-operation	function:stdlib.checked_size/add	surface:<	unassessed
+reaches-operation	function:stdlib.checked_size/add	surface:>	unassessed
+reaches-operation	function:stdlib.checked_size/add	surface:if	unassessed
+reaches-operation	function:stdlib.checked_size/elements	surface:/	unassessed
+reaches-operation	function:stdlib.checked_size/elements	surface:<	unassessed
+reaches-operation	function:stdlib.checked_size/elements	surface:>	unassessed
+reaches-operation	function:stdlib.checked_size/elements	surface:if	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/allocate-slots	surface:__tl_make-array	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/capacity	surface:array-length	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:+	unassessed
@@ -228,9 +246,10 @@ reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:<	unasse
 reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:>=	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:array-ref	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:if	unassessed
-reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:*	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:+	unassessed
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:-	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:<	unassessed
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:>	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:>=	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-data	unsafe
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-set!	unassessed
@@ -244,10 +263,11 @@ reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:unsafe	
 reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:<	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:__tl_make-array	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:if	unassessed
-reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:*	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:+	unassessed
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:-	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:<	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:=	unassessed
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:>	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:>=	unassessed
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_array-data	unsafe
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_array-set!	unassessed

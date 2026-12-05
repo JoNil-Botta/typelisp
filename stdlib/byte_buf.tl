@@ -28,6 +28,7 @@
 ;#       42
 ;#       1)))
 ;# ```
+(import stdlib.checked_size)
 (import stdlib.clone)
 (import stdlib.format)
 (import stdlib.format_writer_core)
@@ -40,35 +41,14 @@
 
 (clone.gen-clone ByteBuf)
 
+;: Raw constructor kept only for `stdlib.ssh_private_key_format`, which views
+;: secret storage through a pointer with a witness owner; every view in this
+;: module uses the checked `__tl_bytes-view` builtins instead.
 (unsafe
   (extern (tl_bytes_view_from_str_parts
     [data : (Ptr u8)]
     [len : i64]
     [owner : (& source str)]) : (& source bytes)))
-
-(unsafe
-  (extern (tl_bytes_view_from_buf_parts
-    [data : (Ptr u8)]
-    [len : i64]
-    [owner : (& source ByteBuf)]) : (& source bytes)))
-
-(unsafe
-  (extern (tl_bytes_mut_view_from_buf_parts
-    [data : (MutPtr u8)]
-    [len : i64]
-    [owner : (&mut source ByteBuf)]) : (&mut source bytes)))
-
-(unsafe
-  (extern (tl_bytes_view_from_bytes_parts
-    [data : (Ptr u8)]
-    [len : i64]
-    [owner : (& source bytes)]) : (& source bytes)))
-
-(unsafe
-  (extern (tl_bytes_mut_view_from_bytes_parts
-    [data : (MutPtr u8)]
-    [len : i64]
-    [owner : (&mut source bytes)]) : (&mut source bytes)))
 
 ;: Number of live bytes in `buf`.
 (define (len [buf : (& buf ByteBuf)]) : i64
@@ -192,24 +172,14 @@
 (define (bytes-slice-view [view : (& source bytes)] [start : i64] [count : i64]) : (&
     source
     bytes)
-  (check-range (bytes-length view) start count)
-  (unsafe
-    (tl_bytes_view_from_bytes_parts
-      (ptr-offset (bytes-data view) start)
-      count
-      view)))
+  (__tl_bytes-view view start count))
 
 ;: Borrow a checked mutable fixed-length sub-slice without copying.
 (define (bytes-mut-slice-view
   [view : (&mut source bytes)]
   [start : i64]
   [count : i64]) : (&mut source bytes)
-  (check-range (bytes-mut-length view) start count)
-  (unsafe
-    (tl_bytes_mut_view_from_bytes_parts
-      (ptr-offset (bytes-mut-data view) start)
-      count
-      view)))
+  (__tl_bytes-mut-view view start count))
 
 ;: Copy all bytes in `view` into a fresh `String`.
 (define (bytes-to-string [view : (& source bytes)]) : String
@@ -230,19 +200,12 @@
 ;: Borrow the live range of a `ByteBuf` as immutable bytes.
 ;: Public lengths outside the backing array trap before constructing the view.
 (define (as-bytes [buf : (& source ByteBuf)]) : (& source bytes)
-  (check-range (array-length buf.slots) 0 buf.len)
-  (unsafe
-    (tl_bytes_view_from_buf_parts
-      (ptr-cast (__tl_array-data buf.slots) : (Ptr u8))
-      buf.len
-      buf)))
+  (__tl_bytes-view buf.slots 0 buf.len))
 
 ;: Borrow the live range of a `ByteBuf` as mutable fixed-length bytes.
 ;: Public lengths outside the backing array trap before constructing the view.
 (define (as-mut-bytes [buf : (&mut source ByteBuf)]) : (&mut source bytes)
-  (check-range (array-length buf.slots) 0 buf.len)
-  (unsafe
-    (tl_bytes_mut_view_from_buf_parts (__tl_array-data buf.slots) buf.len buf)))
+  (__tl_bytes-mut-view buf.slots 0 buf.len))
 
 ;: Read live byte `index`, returning `fallback` when `index` is outside
 ;: `[0, len)`.
@@ -324,7 +287,7 @@
       [doubled : i64
         (if (< old-capacity 1)
           1
-          (* old-capacity 2))]
+          (checked_size.add old-capacity old-capacity))]
       [new-capacity : i64
         (if (< doubled min-capacity)
           min-capacity
@@ -339,16 +302,20 @@
     [target-capacity : i64
       (if (< (capacity buf) 1)
         1
-        (* (capacity buf) 2))]
+        (checked_size.add (capacity buf) (capacity buf)))]
     (grow-to buf target-capacity)))
 
 ;: Reserve space for `additional` more bytes without changing `len`.
+;: A `len + additional` that is not a representable size traps before growth.
 (define (reserve [buf : ByteBuf] [additional : i64]) : ByteBuf
-  (if (<= additional 0)
-    buf
-    (let
-      [target-capacity : i64 (+ (len buf) additional)]
-      (grow-to buf target-capacity))))
+  (cond
+    [(<= additional 0) buf]
+    ;; Spare capacity cannot overflow for a live prefix inside the backing.
+    [(<= additional (- (capacity buf) (len buf))) buf]
+    [else
+      (let
+        [target-capacity : i64 (checked_size.add (len buf) additional)]
+        (grow-to buf target-capacity))]))
 
 ;: Clear all live bytes while retaining the backing capacity for reuse.
 (define (clear! [buf : ByteBuf]) : ByteBuf

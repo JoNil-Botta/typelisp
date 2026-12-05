@@ -12664,7 +12664,7 @@
       "(define (main [value : Missing]) : i64 0)"
       "typecheck: unknown type Missing; TypeLisp has no source-level type parameters; use comptime-generated concrete declarations instead"
       1
-      1)
+      24)
     (compiler-typecheck-error-location-ok?
       (compiler-typecheck-unknown-field-source)
       "typecheck: unknown struct field Point.z; available fields: x, y"

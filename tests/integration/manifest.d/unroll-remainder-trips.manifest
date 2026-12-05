@@ -1,0 +1,4 @@
+# Counted-loop unroller: the remainder runs zero times on a multiple of the factor.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+unroll_remainder_trips|all|0,1,2|tests/integration/unroll_remainder_trips.tl|42|-|-|stdlib/iterator.tl|-

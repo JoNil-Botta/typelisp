@@ -120,7 +120,7 @@ count = 1 ^[[:space:]]+jge[ ]
 metric memory-order = LSLSLSLS
 in fn _tl_unroll_descending_shift_ud_shift_words_bang
 narrow labeled-block:__unroll_guard:
-match leaq 4\(%r
+match leaq 3\(%r
 not-match subq \$4,
 in fn _tl_unroll_descending_shift_ud_shift_words_bang
 contains subq $1,

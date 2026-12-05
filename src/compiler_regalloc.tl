@@ -21631,6 +21631,9 @@
 ;;     preheader or an enclosing header, whose first entry precedes the save.
 ;;     A target starting with a phi is refused (nothing may be inserted above
 ;;     a phi). Any exit edge that cannot be served refuses the whole candidate.
+;;     The anchor's own block counts as part of the region here: when the
+;;     preheader ends in a branch, its edge AWAY from the loop also leaves
+;;     after the save and the shadow load, so it is an exit edge too.
 ;;
 ;;   * EXIT KINDS. Return and TailCall inside the region are exits with NO
 ;;     successor and need no reload: the epilogue restores callee-saved
@@ -22017,6 +22020,12 @@
 ;; Distinct reload points for the natural loop [h..e], one per exit TARGET.
 ;; -1 refuses the candidate: an exit edge whose target cannot host a reload
 ;; (phi head, empty block, unresolved label) or more targets than the cap.
+;;
+;; The scan starts at the preheader h-1: the save and the shadow load sit
+;; before ITS terminator, so when that terminator is a branch, the edge to its
+;; other successor leaves with the register already lent out, exactly like an
+;; exit edge of the loop. Missing it hands the shadow to the code on that path
+;; as if it were the victim.
 (define (compiler-reg-call-region-evict-exit-points!
   [bslots : (__tl_dyn-array ir.CompilerIrBlock)]
   [nblocks : i64]
@@ -22027,7 +22036,7 @@
   [out : (&mut out (__tl_dyn-array i64))]) : i64
   (let
     [count : i64 0]
-    (for [b (iterator.range h (+ e 1))]
+    (for [b (iterator.range (- h 1) (+ e 1))]
       (let
         [succs : live.CompilerLiveLabelSet
           (live.compiler-live-block-successors (& (array-ref bslots b)))]

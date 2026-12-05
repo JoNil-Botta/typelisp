@@ -6529,7 +6529,28 @@
     [coalesced? : bool]
     [out-points : (__tl_dyn-array i64)]
     [out-saves : (__tl_dyn-array i64)]) : reg.CompilerRegCallEvictPick
-    (match (compiler-reg-evict-fixture victim-in-loop?)
+    (compiler-reg-evict-attempt-on
+      (compiler-reg-evict-fixture victim-in-loop?)
+      victim-end
+      uses
+      already-evicted?
+      occupants
+      coalesced?
+      out-points
+      out-saves)))
+
+(cfg
+  test
+  (define (compiler-reg-evict-attempt-on
+    [function : ir.CompilerIrFunction]
+    [victim-end : i64]
+    [uses : i64]
+    [already-evicted? : bool]
+    [occupants : i64]
+    [coalesced? : bool]
+    [out-points : (__tl_dyn-array i64)]
+    [out-saves : (__tl_dyn-array i64)]) : reg.CompilerRegCallEvictPick
+    (match function
       [(Function _ _ _ _ blocks _ _)
         (let
           [occ-var : (__tl_dyn-array i64) (__tl_make-array i64 4)]
@@ -6684,6 +6705,82 @@
       3
       0
       1)))
+
+;; (d2) The preheader ENDS IN A BRANCH: "entry" either enters the loop or goes
+;; to "side", which reads the occupant (head at p22). The save and the shadow
+;; load sit before that branch, so the side edge leaves with r12 already lent
+;; out and needs the reload as much as the loop exit does.
+(cfg
+  test
+  (define (compiler-reg-evict-branch-preheader-fixture [side-phi? : bool]) : ir.CompilerIrFunction
+    (Function
+      (ir.compiler-ir-test-symbol "evict_branch_preheader")
+      (ir.compiler-ir-param-seq-empty)
+      (Unit)
+      7
+      (ir.compiler-ir-blocks-with-tail
+        (irt.blocks
+          (if side-phi?
+            "exit:
+               %4 = mov %3 : i64
+               return
+             side:
+               %5 = phi [0, entry] : i64
+               %4 = mov %3 : i64
+               return"
+            "exit:
+               %4 = mov %3 : i64
+               return
+             side:
+               %4 = mov %3 : i64
+               return"))
+        (irt.block
+          "entry:
+             %0 = mov 7 : i64
+             %3 = mov 11 : i64
+             %1 = mov 0 : i64
+             branch %1, loop, side")
+        (irt.block
+          "loop:
+             %2 = add %1, %0 : i64
+             %5 = add %2, %0 : i64
+             %6 = add %5, %0 : i64
+             %1 = mov %6 : i64
+             branch %6, loop, exit"))
+      Ordinary
+      false)))
+
+(cfg
+  test
+  (define (compiler-reg-evict-branch-preheader-ok?) : bool
+    (and
+      ;; both edges out of the lent register get a reload: "side" (p22) and
+      ;; "exit" (p18)
+      (compiler-reg-evict-picked?
+        (compiler-reg-evict-attempt-on
+          (compiler-reg-evict-branch-preheader-fixture false)
+          22
+          3
+          false
+          1
+          false
+          (__tl_make-array i64 4)
+          (__tl_make-array i64 4))
+        0
+        3
+        2
+        1)
+      ;; a side target that cannot host a reload refuses the eviction
+      (compiler-reg-evict-no-pick?
+        (compiler-reg-evict-attempt-on
+          (compiler-reg-evict-branch-preheader-fixture true)
+          24
+          3
+          false
+          1
+          false
+          (__tl_make-array i64 4)
+          (__tl_make-array i64 4))))))
 
 ;; (e) PRICING: a trip-amplified benefit, a 2x margin, and a two-use floor.
 ;;
@@ -15924,6 +16021,7 @@
     (cfg test (compiler-reg-evict-busy-victim-refused?) true)
     (cfg test (compiler-reg-evict-all-busy-refused?) true)
     (cfg test (compiler-reg-evict-dead-exit-ok?) true)
+    (cfg test (compiler-reg-evict-branch-preheader-ok?) true)
     (cfg test (compiler-reg-evict-price-refused?) true)
     (cfg test (compiler-reg-evict-double-lend-refused?) true)
     (cfg test (compiler-reg-evict-coalesced-victim-refused?) true)

@@ -7,7 +7,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 | Question | Current disposition |
 |---|---|
 | Is the report consistent with this checkout? | The `trusted-boundary-report` gate regenerates it, resolves its marked evidence references, and compares the bytes. |
-| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners: 2245. Blocked proofs: 1504. Submitted proofs awaiting substantive review: 34. Other production roots remain unassessed. |
+| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners: 2245. Blocked proofs: 1504. Submitted proofs awaiting substantive review: 35. Other production roots remain unassessed. |
 | Is the language ready for safety stabilization? | **Blocked.** Complete dispositions, resolved findings, substantive witnesses and passing gates for both supported hosts are required. |
 
 | Required input | Coverage in this report |
@@ -117,7 +117,7 @@ Identities in the [checked policy](../tools/public-language-surface/policy.tsv):
 
 The [ledger](../tools/stdlib-safety-audit/ledger.tsv) covers the import closure of [its roots](../tools/stdlib-safety-audit/roots.tl). Other production roots remain unassessed. Its `decl` and `coverage` records identify individual owners, including generated specializations.
 
-Disposition coverage in this import closure is incomplete. Unreviewed owners: 2245. Blocked proofs: 1504. Submitted proofs: 34. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
+Disposition coverage in this import closure is incomplete. Unreviewed owners: 2245. Blocked proofs: 1504. Submitted proofs: 35. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
 
 Distinct unresolved call sites (owner and site): 410. Owners with unresolved sites: 239. Owners with blocked call closures: 809. Counts combine identical records across graph profiles. An unresolved site key can name a location or a candidate declaration.
 
@@ -700,7 +700,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `extern:stdlib.io/io-win-close-handle`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
 
-- Evidence for `extern:stdlib.io/io-win-close-handle`, risk `resource-state`. Positive: [`fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (ok? (rooted.close-reader! (&mut reader)))`](../tests/integration/fs_rooted_windows_reader_prefix.tl). Adversarial: missing.
+- Evidence for `extern:stdlib.io/io-win-close-handle`, risk `resource-state`. Positive: [`fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (ok? (rooted.close-reader! (&mut reader)))`](../tests/integration/fs_rooted_windows_reader_prefix.tl). Adversarial: [`inline|stdlib/io.tl|io-file-handle-api|windows-0`](../stdlib/io.tl).
 
 - Evidence for `extern:stdlib.io/io-win-create-file`, risk `abi-callback`. Positive: missing. Adversarial: missing.
 
@@ -3652,7 +3652,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.io/file-close`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io/file-close`, risk `resource-state`. Positive: [`inline|stdlib/io.tl|io-file-handle-api|linux-0`](../stdlib/io.tl). Adversarial: missing.
+- Evidence for `function:stdlib.io/file-close`, risk `resource-state`. Positive: [`fixture|tests/integration/windows_file_errors.tl|      (expect-ok (io.file-close reader))`](../tests/integration/windows_file_errors.tl). Adversarial: [`inline|stdlib/io.tl|io-file-handle-api|windows-0`](../stdlib/io.tl).
 
 - Evidence for `function:stdlib.io/file-close-status`, risk `data-race-ordering`. Positive: missing. Adversarial: missing.
 
@@ -3736,7 +3736,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.io/io-windows-close`, risk `abi-callback`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io/io-windows-close`, risk `resource-state`. Positive: missing. Adversarial: missing.
+- Evidence for `function:stdlib.io/io-windows-close`, risk `resource-state`. Positive: [`fixture|tests/integration/windows_file_errors.tl|      (expect-ok (io.file-close reader))`](../tests/integration/windows_file_errors.tl). Adversarial: [`inline|stdlib/io.tl|io-file-handle-api|windows-0`](../stdlib/io.tl).
 
 - Evidence for `function:stdlib.io/io-windows-fd-handle`, risk `abi-callback`. Positive: missing. Adversarial: missing.
 
@@ -3755,6 +3755,8 @@ A proof group covers every configuration with a listed graph profile or shared s
 - Evidence for `function:stdlib.io/io-windows-open`, risk `resource-state`. Positive: missing. Adversarial: missing.
 
 - Evidence for `function:stdlib.io/io-windows-open`, risk `untrusted-input`. Positive: missing. Adversarial: missing.
+
+- Evidence for `function:stdlib.io/io-windows-open-descriptor`, risk `resource-state`. Positive: [`fixture|tests/integration/windows_file_errors.tl|    (io.io-windows-open-descriptor (cast 0x80000004 : i32))`](../tests/integration/windows_file_errors.tl). Adversarial: [`fixture|tests/integration/windows_file_errors.tl|    (io.io-windows-open-descriptor (cast -1 : i32))`](../tests/integration/windows_file_errors.tl).
 
 - Evidence for `function:stdlib.io/io-windows-published-error-index`, risk `abi-callback`. Positive: missing. Adversarial: missing.
 
@@ -3802,7 +3804,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.io/platform-close`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io/platform-close`, risk `resource-state`. Positive: missing. Adversarial: [`fixture|tests/safety/io_raw_resource_alias_safe_reject.tl|  (streams.platform-close -1))`](../tests/safety/io_raw_resource_alias_safe_reject.tl).
+- Evidence for `function:stdlib.io/platform-close`, risk `resource-state`. Positive: [`fixture|tests/integration/windows_file_errors.tl|      (expect-ok (io.file-close reader))`](../tests/integration/windows_file_errors.tl). Adversarial: [`fixture|tests/safety/io_raw_resource_alias_safe_reject.tl|  (streams.platform-close -1))`](../tests/safety/io_raw_resource_alias_safe_reject.tl).
 
 - Evidence for `function:stdlib.io/platform-flush`, risk `abi-callback`. Positive: missing. Adversarial: missing.
 
@@ -3810,7 +3812,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.io/platform-lseek`, risk `abi-callback`. Positive: missing. Adversarial: missing.
 
-- Evidence for `function:stdlib.io/platform-lseek`, risk `resource-state`. Positive: [`fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))`](../tests/integration/stdlib_io.tl). Adversarial: missing.
+- Evidence for `function:stdlib.io/platform-lseek`, risk `resource-state`. Positive: [`fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))`](../tests/integration/stdlib_io.tl). Adversarial: [`fixture|tests/integration/windows_file_errors.tl|          (io.file-seek reader -1))`](../tests/integration/windows_file_errors.tl).
 
 - Evidence for `function:stdlib.io/platform-open`, risk `abi-callback`. Positive: missing. Adversarial: missing.
 
@@ -10242,7 +10244,7 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - `function:stdlib.io/copy-c-string` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Source is a terminated byte string for the duration of two passes.. Postconditions: Scan length and construct an arena-owned string from copied bytes. The pointer carries no bound or encoding guarantee.. Caller obligations: Supply stable readable storage through the terminator and a representable size for the copy.. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io/file-close` (safe-wrapper, blocked). Applicability: G1. Preconditions: A FileHandle identifies the slot to close.. Postconditions: Check occupancy, close the underlying file, and release the slot. Correct original-owner identity after slot reuse remains open.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io/file-close` (safe-wrapper, blocked). Applicability: G1. Preconditions: A FileHandle identifies the slot to close.. Postconditions: For an open slot, attempt host close once and retire the slot even on failure. Report success or the mapped host error. An invalid or vacant slot yields IoUnsupported. Original-owner identity after slot reuse remains open.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/file-close-status` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Raw slot number of the original owned file.. Postconditions: Acquire the open slot or return 38. Capture the host close status, clear its metadata and publish free even on close failure.. Caller obligations: Establish original file identity and close authority before acquisition.. Issue: JoNil-Botta/typelisp#7468.
 
@@ -10270,13 +10272,15 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - `function:stdlib.io/file-write-status` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Slot table is initialized and contents remain borrowed for the entire write.. Postconditions: Reject invalid or read-only slots with status 38, otherwise complete the write on the registered descriptor.. Caller obligations: Keep the slot in its original writable incarnation until the write finishes.. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io/io-windows-close` (unsafe-public-api, blocked). Applicability: G2. Preconditions: Descriptor is a standard stream or encodes an owned native handle.. Postconditions: Leave standard streams open. For other values call CloseHandle and return zero even when native close fails.. Caller obligations: Own the encoded handle and exclude competing or repeated close. The return value cannot certify release.. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io/io-windows-close` (unsafe-public-api, blocked). Applicability: G2. Preconditions: Descriptor is a standard stream or encodes an owned native handle.. Postconditions: Return zero for descriptors 0 through 2 and leave their streams open. For other values call CloseHandle once and return zero on success. On failure capture GetLastError immediately, save the mapped status and return -1.. Caller obligations: For a file, supply the original handle bits and own the close attempt. Exclude competing users and repeated close. Read the saved status after -1 before another I/O operation can replace it.. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/io-windows-fd-handle` (safe-wrapper, blocked). Applicability: G2. Preconditions: Input encodes a representable native handle or one of the three standard descriptor numbers.. Postconditions: Map 0, 1 and 2 through GetStdHandle and sign-extend other values. This conversion does not retain a handle reference.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/io-windows-flush` (unsafe-public-api, blocked). Applicability: G2. Preconditions: Descriptor encodes the intended writable handle.. Postconditions: Call FlushFileBuffers and preserve GetLastError on failure. Flushing does not close the handle.. Caller obligations: Keep the writer live and serialize flush with writes requiring this durability boundary.. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/io-windows-open` (unsafe-public-api, blocked). Applicability: G2. Preconditions: Input is a terminated narrow path and supported open flags are representable.. Postconditions: Map access and disposition into CreateFileA. On success the native handle is narrowed to i32 for the descriptor layer.. Caller obligations: Keep path bytes live and verify representability and ownership of the returned handle until close.. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io/io-windows-open-descriptor` (safe-wrapper, submitted). Applicability: G2. Preconditions: Input is the i32 representation of a Windows open result.. Postconditions: Return -1 for the failure sentinel. Zero-extend every other i32 bit pattern to i64 so it remains nonnegative and narrows back to the same bits. The conversion carries no handle validation or ownership transfer.. Caller obligations: -. Issue: -.
 
 - `function:stdlib.io/io-windows-published-error-index` (safe-wrapper, blocked). Applicability: G2. Preconditions: The supplied DWORD is a successfully allocated TLS index.. Postconditions: Widen before adding one so zero remains the unpublished sentinel even across the signed 32-bit boundary.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
@@ -10296,13 +10300,13 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - `function:stdlib.io/linux-syscall-write` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Descriptor permits writes and count fits the input span.. Postconditions: Linux returns accepted byte count or normalized error. A caller requesting completion must handle short progress.. Caller obligations: Keep all requested bytes readable and stable until the call returns.. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io/platform-close` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Live native descriptor owned by the caller.. Postconditions: Linux returns the translated close status. The Windows shim skips standard descriptors and reports success even when the host close result is discarded.. Caller obligations: Transfer close authority once. Exclude other users and preserve the host descriptor representation.. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io/platform-close` (unsafe-public-api, blocked). Applicability: G1. Preconditions: A live owned native descriptor or a Windows standard descriptor.. Postconditions: Linux returns the translated close status. Windows leaves descriptors 0 through 2 open and returns zero. Other Windows descriptors are narrowed to their original handle bits and closed once, returning zero on success or -1 with a mapped saved error on failure.. Caller obligations: For a file, transfer close authority once. Exclude other users and preserve the host descriptor representation.. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/platform-flush` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Descriptor identifies the writable file on the selected backend.. Postconditions: Dispatch fsync or FlushFileBuffers, returning backend status without releasing the descriptor.. Caller obligations: Maintain exclusive descriptor lifetime through the native flush.. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io/platform-lseek` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Descriptor and seek arguments can be represented on this backend.. Postconditions: Set native cursor position and report the resulting offset or failure. Windows narrows fd and whence.. Caller obligations: Retain the same seekable descriptor and exclude conflicting reads and seeks during repositioning.. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io/platform-lseek` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Descriptor and seek arguments can be represented on this backend.. Postconditions: Set the native cursor position and return the resulting offset or -1 on failure. Windows narrows fd and whence and saves the mapped GetLastError on failure.. Caller obligations: Retain the same seekable descriptor and exclude conflicting reads and seeks during repositioning.. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.io/platform-open` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Flags, mode and path use the selected backend ABI.. Postconditions: Return a descriptor or backend failure. Windows narrows flags and the returned handle representation requires a separate target check.. Caller obligations: Keep a terminated path readable for the call and take responsibility for closing a successful descriptor.. Issue: JoNil-Botta/typelisp#7468.
+- `function:stdlib.io/platform-open` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Flags, mode and path use the selected backend ABI.. Postconditions: Return a descriptor or -1 on failure. Windows narrows flags and mode, preserves the -1 sentinel and zero-extends successful 32-bit handle bits for the i64 descriptor.. Caller obligations: Keep a terminated path readable for the call. Adopt and close a successful descriptor through the same backend, preserving the handle bits.. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/platform-read` (unsafe-public-api, blocked). Applicability: G1. Preconditions: A readable descriptor and a writable buffer for the full native request.. Postconditions: Return host progress or error without taking ownership of the buffer or descriptor.. Caller obligations: Keep descriptor and exclusive destination live. Establish a nonnegative representable count bounded by the writable extent.. Issue: JoNil-Botta/typelisp#7468.
 

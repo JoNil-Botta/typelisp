@@ -9487,6 +9487,7 @@ the supported pattern.
 | `OpenRead` | Open an existing file for reading. A missing file yields `IoNotFound`. |
 | `OpenWriteTruncate` | Open for writing, creating the file when missing and truncating it to zero length otherwise. |
 | `OpenWriteAppend` | Open for writing at end-of-file, creating the file when missing and never truncating existing contents. |
+| `OpenWriteCreateNew` | Exclusively create a file for writing. Opening an existing path fails. |
 
 A combined read/write mode is explicitly deferred past v1.
 
@@ -9495,7 +9496,7 @@ A combined read/write mode is explicitly deferred past v1.
 | Helper | Signature | Behavior |
 |--------|-----------|----------|
 | `file-open` | `String OpenMode → ResultIoFile` | `OkIoFile FileHandle` on success; `ErrIoFile IoError` for empty paths (`IoInvalidPath`), missing files in read mode (`IoNotFound`), permission failures (`IoPermissionDenied`), and other host status codes mapped through `error-from-status`. |
-| `file-close` | `FileHandle → ResultIoUnit` | `OkIoUnit` on the first close. Closing an already-closed handle returns `ErrIoUnit (IoUnsupported ...)` rather than panicking. |
+| `file-close` | `FileHandle → ResultIoUnit` | Attempts host close once and releases the slot even on failure. Returns `OkIoUnit` on success or the mapped host error on failure. Closing an already-closed handle returns `ErrIoUnit (IoUnsupported ...)` while its slot is vacant. |
 
 `ResultIoFile` is a monomorphic result enum mirroring the existing pattern:
 `(OkIoFile FileHandle)` / `(ErrIoFile IoError)`.
@@ -9503,11 +9504,9 @@ A combined read/write mode is explicitly deferred past v1.
 **Close / lifetime semantics (v1).** v1 requires explicit `file-close`.
 There is no destructor, drop glue, or implicit close — an unclosed handle
 leaks its host descriptor for the life of the process, matching TypeLisp's
-no-reclamation memory direction (§7.3). Use-after-close (any read or write
-on a closed handle) and double-close return a structured `IoUnsupported`
-error for stale handles that reach the stdlib implementation; they never
-panic and never touch a host descriptor. Ordinary source-level double close
-through the same variable is rejected earlier as use-after-move.
+no-reclamation memory direction (§7.3). While the released slot is vacant,
+operations through the closed handle return `IoUnsupported` and do not touch
+a host descriptor.
 
 **Streaming reads.** `file-read-chunk` reads up to a requested byte count
 from a read-mode handle:
@@ -9554,28 +9553,27 @@ therefore remain ordinary payload bytes.
 | Helper | Signature | Behavior |
 |--------|-----------|----------|
 | `file-write` | `FileHandle (& r bytes) → ResultIoUnit` | Write the complete borrowed byte payload to a write-mode handle. |
-| `file-flush` | `FileHandle → ResultIoUnit` | Flush pending writes for a write-mode handle. |
+| `file-flush` | `FileHandle → ResultIoUnit` | Call `fsync` on Linux or `FlushFileBuffers` on Windows for a write-mode handle. |
 
 - `file-write` on an empty byte view succeeds without issuing a host write.
 - The runtime retries host short writes until all bytes are accepted. A host
   error maps through `error-from-status`; a zero-byte host write before all
   bytes are written maps to `IoSystemCode 5` / the common I/O error status.
 - Writing to or flushing an `OpenRead`, closed, invalid, or unsupported
-  handle returns `ErrIoUnit (IoUnsupported ...)`; host flush failures map
+  handle returns `ErrIoUnit (IoUnsupported ...)`. Host flush failures map
   through `error-from-status`.
 - `OpenWriteTruncate` starts from an empty file and writes advance the
   handle's file offset. `OpenWriteAppend` defines append semantics:
   create-if-missing, never truncate, and — where the host supports an append
-  open mode (Linux `O_APPEND`) — each write lands at the current end of
-  file. This matches the whole-file `try-append-file` helper, which uses the
+  open mode (Linux `O_APPEND` or Windows `FILE_APPEND_DATA`) — each write lands
+  at the current end of file. The whole-file `try-append-file` helper uses the
   recoverable `append-file-status` runtime primitive instead of
   read-modify-write.
 
-**Platform policy.** Linux is the reference target and implements all three
-modes plus streaming reads and writes. On Windows, each mode or operation
-either works through the equivalent Win32 file calls or returns a structured
-`IoUnsupported` result. No operation panics for an unsupported platform;
-callers always receive an `IoError`.
+**Platform policy.** Linux and Windows support streaming reads and writes,
+including append and exclusive creation. Windows captures the failed host
+operation's `GetLastError` before cleanup. Common errors use the stdlib
+status mapping, and synchronous reads still treat a broken pipe as EOF.
 
 ### 6.5 Task threading and structural thread safety
 

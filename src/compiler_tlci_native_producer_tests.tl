@@ -154,7 +154,8 @@
     [scalar-set : String
       (producer-native-source!
         "(defmacro (probe [item : Expr]) : i64
-  (let [guard : bool (let [flag : bool (comptime.expr-string? item)]
+  (let [item : Expr `0]
+    [guard : bool (let [flag : bool (comptime.expr-string? item)]
                         (if flag true false))]
     [out : i64 0]
     (set! out (+ 1 (if guard 41 18)))
@@ -180,6 +181,10 @@
       (occurrences (& session-set) "(comptime-host-local-expr-string? host")
       1
       "session assignment tests the local Expr")
+    (test.assert-i64-eq
+      (occurrences (& scalar-set) "(comptime-host-local-expr-string? host")
+      1
+      "a shadowed parameter resolves to the local Expr")
     (test.assert-i64-eq
       (occurrences (& scalar-set) "(comptime-host-local-bool-value host")
       1

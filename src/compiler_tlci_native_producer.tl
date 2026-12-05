@@ -317,9 +317,9 @@
     [(Unquote _) true]
     [_ false]))
 
-;; The immediates one template source span travels in: start line, start
-;; column, then end line and column packed into one word. Refs #5212.
+;; A reference selects an operand only while its parameter is visible.
 (define (embedded-stdlib-tlci-param-index
+  [context : (& context TlciNativeSourceContext)]
   [params : (& params ast.AstMacroParamList)]
   [name-id : i64])
   (:cold) : i64
@@ -333,7 +333,19 @@
             (set! found index)
             unit)])
       (+= index 1))
-    found))
+    (if (and
+      (>= found 0)
+      (or
+        (> (array-ref embedded-native-local-len 0) 0)
+        (> (array-ref native-data-local-len 0) 0)))
+      (let
+        [name : String (native-intern-str context name-id)]
+        (if (or
+          (>= (native-local-index (string.copy (& name))) 0)
+          (not (string.eq (native-data-local-text name) "")))
+          -1
+          found))
+      found)))
 
 (define embedded-stdlib-tlci-native-report-count : (__tl_dyn-array i64)
   (__tl_make-array 0))
@@ -655,7 +667,7 @@
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
   (let
-    [param : i64 (embedded-stdlib-tlci-param-index params pname)]
+    [param : i64 (embedded-stdlib-tlci-param-index context params pname)]
     (if (>= param 0)
       (begin
         (native-push-op! ops ops-count push-operand (string.int->string param))
@@ -685,7 +697,7 @@
       (native-template-ops context params quoted ops ops-count)]
     [(Var pname)
       (let
-        [param : i64 (embedded-stdlib-tlci-param-index params pname)]
+        [param : i64 (embedded-stdlib-tlci-param-index context params pname)]
         (if (< param 0)
           -1
           (begin
@@ -1517,7 +1529,8 @@
             (match (embedded-stdlib-tlci-unwrap-expr context inner)
               [(Var pname)
                 (let
-                  [param : i64 (embedded-stdlib-tlci-param-index params pname)]
+                  [param : i64
+                    (embedded-stdlib-tlci-param-index context params pname)]
                   [slot : i64
                     (if (< param 0)
                       (native-local-index (native-intern-str context pname))
@@ -1995,7 +2008,7 @@
                 -1)]
             [param : i64
               (if valid
-                (embedded-stdlib-tlci-param-index params operand-name)
+                (embedded-stdlib-tlci-param-index context params operand-name)
                 -1)]
             [slot : i64
               (if (and valid (< param 0))
@@ -2316,7 +2329,7 @@
   [node : i64])
   (:cold) : i64
   (match (embedded-stdlib-tlci-unwrap-expr context node)
-    [(Var pname) (embedded-stdlib-tlci-param-index params pname)]
+    [(Var pname) (embedded-stdlib-tlci-param-index context params pname)]
     [_ -1]))
 
 ;; Emit the op chain for one computed (non-template) expression, producing
@@ -4300,7 +4313,7 @@
   (:cold) : i64
   (match (embedded-stdlib-tlci-unwrap-expr context node)
     [(Var name)
-      (if (>= (embedded-stdlib-tlci-param-index params name) 0)
+      (if (>= (embedded-stdlib-tlci-param-index context params name) 0)
         -1
         (native-local-index (native-intern-str context name)))]
     [_ -1]))

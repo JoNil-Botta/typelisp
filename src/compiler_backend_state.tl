@@ -454,7 +454,16 @@
   (probe-cand-len i64)
   ;; Record indices of simple stack LEAs, in emission order.
   (stack-lea-cands (__tl_dyn-array i64))
-  (stack-lea-cand-len i64))
+  (stack-lea-cand-len i64)
+  ;; Indexed deadstore-sweep function boundaries, entry labels, and running
+  ;; candidate-store counts (all in assembly-peephole-arena).
+  (sweep-boundaries (__tl_dyn-array i64))
+  (sweep-boundary-cands (__tl_dyn-array i64))
+  (sweep-boundary-len i64)
+  (sweep-global-labels (__tl_dyn-array i64))
+  (sweep-global-label-cands (__tl_dyn-array i64))
+  (sweep-global-label-len i64)
+  (sweep-cand-total i64))
 
 ;; The physical chunks the streaming peephole parses in place, in emission
 ;; order, plus their combined byte count. A group chunk is one whole emitted
@@ -556,7 +565,14 @@
   ;; Shared located-abort operand thunks the emission has defined (symbol ->
   ;; 1), so each one's COMDAT body is written once. Lives in the home arena and
   ;; is recreated by `assembly-stream-start!`.
-  (abort-thunk-ids backend_string_i64_map.Map))
+  (abort-thunk-ids backend_string_i64_map.Map)
+  ;; Reusable per-batch scratch arrays for `sweep-region-records!` (allocated
+  ;; in assembly-peephole-arena and reset on every batch flush).
+  (sweep-scratch-cand-pos (__tl_dyn-array i64))
+  (sweep-scratch-cand-off (__tl_dyn-array i64))
+  (sweep-scratch-reads-lo (__tl_dyn-array i64))
+  (sweep-scratch-reads-hi (__tl_dyn-array i64))
+  (sweep-scratch-leaqs (__tl_dyn-array i64)))
 
 (defstruct CompilerBackendStreamState
   (address i64))
@@ -1896,7 +1912,12 @@
           (backend_string_i64_map.with-capacity 1)
           0
           0
-          (backend_string_i64_map.with-capacity 1)))]
+          (backend_string_i64_map.with-capacity 1)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
+          (__tl_make-array i64 0)))]
     (CompilerBackendStreamState
       (cast
         (unsafe

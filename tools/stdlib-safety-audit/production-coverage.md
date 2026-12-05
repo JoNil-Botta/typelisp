@@ -7,13 +7,17 @@ to update its reviewed snapshots, or `--emit-coverage` to verify and write the
 index and complete supplemental graphs to stdout. `--emit-ledger` retains
 the v2 format consumed by the trusted-boundary report.
 
-The supplemental check partitions the sorted recursive census into groups
-of six files. This keeps the eager Windows resolver and its dependencies
-within the observer's existing work cap. The observer uses the compiler's
-canonical path-to-module mapping, disables lazy imports, and checks each
-group with the compiler semantic observer. Both target configurations use
-the compiler's built-in predicates and no additional cfg flags. A file earns coverage through at
-least one non-generated declaration event with that exact defining path
+The supplemental check builds one batch plan for both targets from the sorted
+recursive census. A path's stem ends at its first underscore or at the `.tl`
+suffix. An adjacent run of five or more paths with the same stem gets its own
+batches of up to six files. Shorter runs are packed together in census order
+between those runs. Grouping related modules lets them share their eager
+dependencies and stay within the observer's existing work cap. The observer
+uses the compiler's canonical path-to-module mapping, disables lazy imports,
+and checks each group with the compiler semantic observer. Both target
+configurations use the compiler's built-in predicates and no additional cfg
+flags. A file earns coverage through at least one non-generated declaration
+event with that exact defining path
 in a successful check. If neither target produces such an event, verification
 fails with the file path. On a single target, a zero count records that the
 check has no source-declaration observation there. The gate also exercises a

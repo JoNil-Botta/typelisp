@@ -257,6 +257,9 @@
     (credentials.failure-label why))
   (io.panic "SSH fixture credential provider failed"))
 
+(define (reject-passphrase-prompt) : private_key.Passphrase
+  (io.panic "SSH fixture clear client key requested a passphrase"))
+
 (define (authenticate-key
   [c : ua.Client]
   [exchange : client.Exchanger]
@@ -264,6 +267,7 @@
   (let
     [cancel (credentials.cancellation)]
     [control (credentials.call-control (& cancel) deadline 1000000)]
+    [attempts (private_key.attempts 0)]
     [armor
       (match (io.try-read-file (& path))
         [(OkIoBytes data) data]
@@ -272,8 +276,9 @@
       (private_key.unlock
         (buf.as-bytes (& armor))
         (& (key_format.default-limits))
-        private_key.no-passphrase
-        (&mut control))]
+        reject-passphrase-prompt
+        (&mut control)
+        (&mut attempts))]
     (random.wipe! (buf.as-mut-bytes (&mut armor)))
     (match unlock
       [(Rejected why) (credential-error why)]

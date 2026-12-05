@@ -17,9 +17,8 @@
 ;; explicit, with an arm in each of `-check`, `-asm-line`, `-size` and
 ;; `-encode!`, and with assembler-derived golden text and bytes in
 ;; compiler_machine_x64_tests. No variant carries preformatted text or
-;; preencoded bytes; an instruction that has not migrated stays a
-;; `CompilerObjectX64Instr` form or backend text until its family does (#7022,
-;; #7028-#7031).
+;; preencoded bytes; an instruction that has not migrated stays backend text
+;; until its family does (#7022, #7028-#7031).
 (import stdlib.byte_buf_core)
 (import stdlib.io)
 (import stdlib.string)

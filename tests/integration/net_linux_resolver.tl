@@ -657,7 +657,9 @@
       [now (linux.now-ms 0)]
       (when (!= port 0) (return port))
       (when (or (< now 0) (>= now deadline)) (return -1))
-      (time.sleep-ms 1)))
+      (match (time.sleep-ms 1)
+        [(time.OkTimeUnit) unit]
+        [(time.ErrTimeUnit _) (return -1)])))
   -1)
 
 (define (main) : i64

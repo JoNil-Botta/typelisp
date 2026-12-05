@@ -1,5 +1,4 @@
 ;# Linux x86-64 resolver over the native monotonic clock, entropy and sockets.
-(import stdlib.byte_buf)
 (import stdlib.crypto_random)
 (import stdlib.net)
 (import stdlib.net_linux)
@@ -22,21 +21,20 @@
 ;: Obtain both bytes of the ID from the OS for each network exchange.
 (define (fresh-id) : resolver_query.QueryId
   (let
-    [bytes (byte_buf.with-capacity 2)]
-    (set! bytes.len 2)
+    [octets : (Array u8 2) (array 0 0)]
     (match (cfg
       windows
-      (crypto_random.fill-random! (byte_buf.as-mut-bytes (&mut bytes)))
+      (crypto_random.fill-random! (__tl_bytes-mut-view octets 0 2))
       (crypto_random.fill-random-with!
-        (byte_buf.as-mut-bytes (&mut bytes))
+        (__tl_bytes-mut-view octets 0 2)
         2
         net_linux_sys.resolver-random-step))
       [(OkFillRandom)
         (resolver_query.FreshId
           (cast
             (+
-              (* 256 (cast (byte_buf.ref (& bytes) 0) : i64))
-              (cast (byte_buf.ref (& bytes) 1) : i64))
+              (* 256 (cast (array-ref octets 0) : i64))
+              (cast (array-ref octets 1) : i64))
             : u16))]
       [(ErrFillRandom _) (resolver_query.EntropyUnavailable)])))
 

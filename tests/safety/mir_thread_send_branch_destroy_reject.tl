@@ -14,10 +14,11 @@
       [(texts.CreateOk channel)
         (begin
           (if send?
-            (begin
-              (texts.send
-                (& channel)
-                (in-arena owner (string.append "owned" "-message")))
+            (let
+              [_delivery
+                (texts.send
+                  (& channel)
+                  (in-arena owner (string.append "owned" "-message")))]
               unit)
             unit)
           (arena.destroy-safe! owner)

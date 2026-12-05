@@ -21,7 +21,7 @@
         42
         0))))
 
-(define (main) : i64
+(define (run-context-jobs) : i64
   (let
     [a : arena.Arena (arena.make-atomic)]
     [b : arena.Arena (arena.make-atomic)]
@@ -46,3 +46,12 @@
                 (= (runtime.runtime-arena-current) home))
                 42
                 3)]))])))
+
+(define (main) : i64
+  (let
+    ;; Windows spawn allocates its join-result cell in the caller's arena.
+    [caller : arena.Arena (arena.make)]
+    [status : i64 (in-arena caller (run-context-jobs))]
+    ;; A failed join leaves the worker's result cell potentially live.
+    (unless (= status 2) (arena.destroy-safe! caller))
+    status))

@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stdout_exact": "TypeLisp REPL. Type .help for commands.\ntl> tl> ... ... ... ... ... tl> tl> tl> i32\ntl> i64\ntl> 14\ntl> tl> ",
+  "stderr_exact": "error[E0201]: typecheck: unbound name __tl_repl_probe\n  --> <repl>:1:1\n   |\n 1 | __tl_repl_probe\n   | ^\nerror[E0201]: typecheck: unbound name __tl_repl_probe__\n  --> <repl>:1:1\n   |\n 1 | __tl_repl_probe__\n   | ^\n"
+}

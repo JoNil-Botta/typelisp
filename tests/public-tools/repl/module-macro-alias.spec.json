@@ -1,0 +1,13 @@
+{
+  "exit": 0,
+  "stdout_exact": "TypeLisp REPL. Type .help for commands.\ntl> tl> tl> tl> tl> tl> 42\ntl> tl> tl> tl> i64\ntl> tl> 31\ntl> ",
+  "stderr_contains": [
+    "error[E0206]: typecheck: value definition type mismatch: expected i64, found bool",
+    "in expansion of macro `mymod/bad` invoked here",
+    "error[E0201]: typecheck: unbound name lost"
+  ],
+  "stderr_not_contains": [
+    "E0502",
+    "unbound name clone-pair"
+  ]
+}

@@ -1,0 +1,13 @@
+(module mymod)
+(import stdlib.clone as dup)
+(defstruct Pair (x i64))
+(dup.gen-clone Pair)
+(define (copy-x [p : Pair]) : i64 (let [copied (clone-pair (& p))] copied.x))
+(copy-x (Pair 42))
+(defmacro (bad) : Decls `(begin (define lost : i64 9) (define broken : i64 true)))
+(bad)
+.type lost
+.type (copy-x (Pair 3))
+(defmacro (identity [x : Expr]) : Expr x)
+(identity 31)
+.exit

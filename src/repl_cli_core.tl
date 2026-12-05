@@ -24,11 +24,11 @@
 ;; failing input, and return to the prompt with previously accepted declarations
 ;; intact.
 (import stdlib.arena)
+(cfg compile-profile (import stdlib.profile))
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.byte_buf)
-(import stdlib.clone as clone_gen)
 (import stdlib.io)
 (import stdlib.fs)
 (import stdlib.process)
@@ -61,10 +61,7 @@
 (defenum ReplLineResult
   (:must-use)
   (Line String String)
-  (Idle)
   (Exit))
-
-(clone_gen.gen-clone ReplLineResult)
 
 (defenum ResultReplString
   (:must-use)
@@ -661,7 +658,11 @@
         [(Err diag) (Err diag)])]
     [(Err diag) (Err diag)]))
 
-(define (repl-typecheck-session-source [session-source : (& str)])
+;; For a query, give the final parser-produced wrapper an opaque identity
+;; in the active loader intern pool before expansion and symbol collection.
+(define (repl-typecheck-source
+  [session-source : (& str)]
+  [probe-id : (&mut i64)])
   (:cold) : tc.ResultCompilerTypecheckChecked
   (let
     [stdlib-roots : svec.Vec (svec.new)]
@@ -669,6 +670,19 @@
       (compiler_check_core.compiler-check-language-cfgs)]
     (match (repl-load-session-decls session-source (& stdlib-roots) cfgs)
       [(Ok decls paths)
+        (when
+          (>= (deref probe-id) 0)
+          (let
+            [last : i64 (- (ast.ast-decl-list-len (& decls)) 1)]
+            (match (ast.ast-decl-list-ref (& decls) last)
+              [(Def meta _ ty body)
+                (set!
+                  (deref probe-id)
+                  (ci.intern-generated-name "__tl_repl_probe"))
+                (set!
+                  (array-ref decls.slots (+ decls.offset last))
+                  (Def meta (deref probe-id) ty body))]
+              [_ unit])))
         (compiler_typecheck_api.typecheck-compiler-program-with-paths-checked-cache
           (ast.ast-program decls)
           paths
@@ -676,6 +690,12 @@
           cfgs
           "typecheck-prefix-repl")]
       [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])))
+
+(define (repl-typecheck-session-source [session-source : (& str)])
+  (:cold) : tc.ResultCompilerTypecheckChecked
+  (let
+    [probe-id : i64 -1]
+    (repl-typecheck-source session-source (&mut probe-id))))
 
 (define (repl-run-status-report-text [status : i64])
   (:cold) : String
@@ -753,31 +773,15 @@
       (repl-print-error-line
         (str_cat.str-cat "repl: failed to create scratch temp dir: " message))]))
 
-(define (repl-probe-name [session-source : (& str)] [expr-source : (& str)])
-  (:cold) : String
-  (let
-    [name : String "__tl_repl_probe"]
-    (while (or
-      (string.contains session-source (& name))
-      (string.contains expr-source (& name)))
-      (set! name (str_cat.str-cat name "_")))
-    name))
-
-;; Infer the local binding in a top-level initializer, without running it.
 (define (repl-expression-candidate
   [session-source : (& str)]
-  [expr-source : (& str)]
-  [probe-name : (& str)])
+  [expr-source : (& str)])
   (:cold) : String
   (string.concat4-borrowed
     session-source
-    (&
-      (string.concat3-borrowed
-        (& "(define ")
-        probe-name
-        (& " : unit (let [_value\n")))
+    "(define __tl_repl_probe : unit (let [_value\n"
     expr-source
-    (& "\n] unit))\n")))
+    "\n] unit))\n"))
 
 (define (repl-probe-type
   [ctx : tc.TcContext]
@@ -821,13 +825,32 @@
           (set! index (- index 1)))
         (No))]))
 
+(define (repl-session-module-context
+  [ctx : tc.TcContext]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : tc.TcContext
+  (let
+    [index : i64 (- (ast.ast-decl-path-list-len paths) 1)]
+    (while (>= index 0)
+      (when
+        (string.eq
+          (ast.ast-decl-path-list-get paths index "")
+          (repl-session-source-path))
+        (let
+          [id : i64 (ast.ast-decl-path-list-owner-id paths index -1)]
+          (when
+            (>= id 0)
+            (return (tc.tc-context-with-module-id ctx (ci.intern-str id) id)))))
+      (set! index (- index 1)))
+    ctx))
+
 ;; Resolve the source call with the same macro namespace and return-kind
 ;; predicate as the module expander. Looking up the declaration leaves the
 ;; transformer untouched until the candidate takes its actual expansion path.
 (define (repl-declarations-call? [session-source : (& str)] [input : (& str)])
   (:cold) : bool
   (match (repl-typecheck-session-source session-source)
-    [(Ok _ ctx _ _)
+    [(Ok _ ctx _ paths)
       (match (parser.parse-ast-repl-source
         input
         (compiler_check_core.compiler-check-language-cfgs))
@@ -839,7 +862,7 @@
                 (match (tc.tc-context-program ctx)
                   [(Program decls)
                     (match (tc.macro-call-decl
-                      ctx
+                      (repl-session-module-context ctx (& paths))
                       (ast.ast-node-get head)
                       (deref decls)
                       call)
@@ -856,9 +879,8 @@
   [expr-span : tc.TcMaybeAstSourceSpan])
   (:cold) : ast.AstMaybeType
   (let
-    [probe-name : String (repl-probe-name session-source expr-source)]
-    [candidate : String
-      (repl-expression-candidate session-source expr-source (& probe-name))]
+    [probe-id : i64 0]
+    [candidate : String (repl-expression-candidate session-source expr-source)]
     ;; Fact retirement drops payloads and recreates the empty carriers in
     ;; the job owner, so the probe's job belongs to this line's scratch.
     [parent-job : tc.TcJobState (tc.tc-serial-job-state)]
@@ -868,9 +890,9 @@
       (tc.tc-job-state-checked-let-binding-facts job)]
     [_begin : unit (tc.tc-checked-let-binding-facts-begin! facts true)]
     [result : ast.AstMaybeType
-      (match (repl-typecheck-session-source (& candidate))
+      (match (repl-typecheck-source (& candidate) (&mut probe-id))
         [(Ok _ ctx _ _)
-          (match (repl-probe-type ctx facts (ci.intern probe-name))
+          (match (repl-probe-type ctx facts probe-id)
             [(Some ty) (Some ty)]
             [(No)
               (repl-print-error-line
@@ -1247,44 +1269,85 @@
             (Line "" "")]
           [else (repl-handle-line session-source (string.copy pending) line)])))))
 
+(defstruct ReplSource
+  (owner i64)
+  (mark i64)
+  (text String))
+
+(define (repl-source-new)
+  (:cold) : ReplSource
+  (let
+    [owner : arena.Arena (arena.make)]
+    [phase : arena.ArenaPhase (arena.phase owner)]
+    (ReplSource (arena.raw-handle owner) (arena.mark-raw-handle phase.mark) "")))
+
+;; The replacement lives in the line scratch. Rewind just this buffer and
+;; copy the new text while that scratch and the other buffer are still live.
+(define (repl-replace-source!
+  [source : (&mut ReplSource)]
+  [text : (& str)]
+  [label : String])
+  (:cold) : unit
+  (let
+    [home : i64 (arena.tl_arena_current)]
+    [start-total : i64 (cfg compile-profile (profile.alloc-total) 0)]
+    [start-peak : i64
+      (cfg compile-profile (profile.compile-wide-peak-current) 0)]
+    (unsafe
+      (arena.tl_arena_set source.owner)
+      (arena.tl_region_reset source.mark))
+    (set! source.text (string.copy text))
+    (unsafe
+      (arena.tl_arena_set home))
+    (cfg
+      compile-profile
+      (let
+        [bytes : i64 (driver.compiler-driver-profile-arena-bytes source.owner)]
+        (io.print-error
+          (driver.compiler-driver-profile-lifetime-line
+            "repl-source-replace"
+            label
+            "session"
+            (- (profile.alloc-total) start-total)
+            bytes
+            (- (profile.compile-wide-peak-current) start-peak))))
+      unit)))
+
 (define (repl-read-line-scoped
   [scope : (&mut driver.CompilerDriverPackageRuntimeScope)]
-  [session-source : (& str)]
-  [pending : (& str)])
-  (:cold) : ReplLineResult
+  [accepted : (&mut ReplSource)]
+  [pending : (&mut ReplSource)])
+  (:cold) : bool
   (with-scratch
     (let
       [result : ReplLineResult
         (unsafe
-          (repl-read-line session-source pending))]
+          (repl-read-line (& accepted.text) (& pending.text)))]
       (unsafe
-        ;; The driver retires this line's frontend and reselects the
-        ;; reusable session before scratch storage ends.
         (driver.compiler-driver-package-runtime-release-entry! scope))
       (match result
-        [(Line accepted pending-input)
-          (if (and
-            (string.eq accepted "")
-            (string.eq pending-input "")
-            (string.eq pending ""))
-            (Idle)
-            (Line accepted pending-input))]
-        [(Exit) (Exit)]
-        [(Idle) (Idle)]))))
+        [(Line next-source next-pending)
+          (unless
+            (string.eq next-source "")
+            (unsafe
+              (repl-replace-source! accepted (& next-source) "repl-accepted")))
+          (unless
+            (and (string.eq next-pending "") (string.eq pending.text ""))
+            (unsafe
+              (repl-replace-source! pending (& next-pending) "repl-pending")))
+          true]
+        [(Exit) false]))))
 
 (define (repl-loop [scope : (&mut driver.CompilerDriverPackageRuntimeScope)])
   (:cold) : unit
   (let
-    [session-source : String ""]
-    [pending : String ""]
-    [done? : bool false]
-    (while (not done?)
-      (match (repl-read-line-scoped scope (& session-source) (& pending))
-        [(Exit) (set! done? true)]
-        [(Idle) unit]
-        [(Line accepted pending-input)
-          (unless (string.eq accepted "") (set! session-source accepted))
-          (set! pending pending-input)]))))
+    [accepted : ReplSource (repl-source-new)]
+    [pending : ReplSource (repl-source-new)]
+    (while (repl-read-line-scoped scope (&mut accepted) (&mut pending))
+      unit)
+    (unsafe
+      (arena.tl_arena_destroy pending.owner)
+      (arena.tl_arena_destroy accepted.owner))))
 
 (define (repl-run)
   (:cold) : i64

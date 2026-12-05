@@ -44,6 +44,7 @@
 ;#     42
 ;#     1))
 ;# ```
+(import stdlib.atomic)
 (import stdlib.byte_buf)
 (import stdlib.string)
 
@@ -67,9 +68,13 @@
 (define peer-id-max : i64
   4294967295)
 
-;: Pending-operation drain slices before the connection is force-closed.
+;: Separate bounds for settling an already-issued operation after a stop.
 (define pending-drain-slices : i64
-  600)
+  4)
+
+;: Maximum duration of a single teardown wait.
+(define teardown-slice-ms : i64
+  5)
 
 ;: Bytes in each connection's transfer array: the most one adapter data attempt
 ;: moves. A longer range moves in several attempts.
@@ -328,6 +333,22 @@
 ;: A cancellation probe for callers without cancellation state.
 (define (never-canceled) : bool
   false)
+
+;: Cancellation for a synchronous transfer. A borrowed flag stays live for
+;: the call without allocating a closure or copying the flag.
+(defenum LocalIpcCancel
+  (:lifetimes r)
+  (Callback (-> bool))
+  (AtomicFlag (& r atomic.AtomicI64Buffer)))
+
+;: Poll the cancellation source before another data attempt or wait.
+(define (canceled? [probe : (& (LocalIpcCancel r))]) : bool
+  (match probe
+    [(Callback check) (check)]
+    [(AtomicFlag flag)
+      (and
+        (> (atomic.i64-buffer-length flag) 0)
+        (!= (atomic.atomic-i64-load flag 0) 0))]))
 
 ;: One adapter connect attempt. `RetryConnect` means no connection exists and
 ;: the adapter holds no native resource from this attempt: it destroyed the
@@ -673,9 +694,9 @@
 (define (stop-reason
   [adapter : (& adapter LocalIpcAdapter)]
   [deadline-ms : i64]
-  [cancel-check : (-> bool)]
+  [cancel-check : (& (LocalIpcCancel r))]
   [work-left : i64]) : LocalIpcStatus
-  (if (cancel-check)
+  (if (canceled? cancel-check)
     (Err (make-error (Canceled) 0))
     (let
       [now : i64 (adapter.now-ms adapter.context)]
@@ -795,7 +816,11 @@
       (while running
         (let
           [stop : LocalIpcStatus
-            (stop-reason (& adapter) deadline-ms cancel-check work-left)]
+            (stop-reason
+              (& adapter)
+              deadline-ms
+              (& (Callback cancel-check))
+              work-left)]
           (if (not (status-ok? stop))
             (begin
               (set! outcome stop)
@@ -815,7 +840,7 @@
                       (stop-reason
                         (& adapter)
                         deadline-ms
-                        cancel-check
+                        (& (Callback cancel-check))
                         work-left)]
                     [paused : LocalIpcStatus
                       (if (status-ok? again)
@@ -905,6 +930,33 @@
   (step LocalIpcIoStep)
   (requested i64))
 
+;: Clear settled staging bytes. Caller guarantees the range is writable
+;: and no asynchronous operation still uses it.
+(unsafe
+  (define (wipe-staging! [data : (MutPtr u8)] [count : i64]) : unit
+    (let
+      [index : i64 0]
+      (while (< index count)
+        (unsafe
+          (ptr-write! (ptr-offset data index) (cast 0 : u8)))
+        (+= index 1)))))
+
+;: Return the scratch array to the cell after clearing its used prefix.
+(unsafe
+  (define (transfer-wipe-put!
+    [state : (MutPtr LocalIpcConnectionState)]
+    [slots : (__tl_dyn-array u8)]
+    [used : i64]) : unit
+    (let
+      [capacity (array-length slots)]
+      (unsafe
+        (wipe-staging!
+          (__tl_array-data slots)
+          (if (< used capacity)
+            used
+            capacity))
+        (transfer-put! state slots)))))
+
 ;: Finish one adapter data or poll call. The handed-back buffer becomes the
 ;: cell's transfer array again, an adapter-built error is re-bounded, and a
 ;: read's reported count is copied from the buffer to `addr`. A count outside
@@ -945,8 +997,13 @@
           [(Interrupted) (Interrupted)]
           [(PeerClosed) (PeerClosed)]
           [(Pending) (Pending)])]
-      (unsafe
-        (transfer-put! state slots))
+      (match step
+        [(Pending)
+          (unsafe
+            (transfer-put! state slots))]
+        [_
+          (unsafe
+            (transfer-wipe-put! state slots requested))])
       step)))
 
 ;: One raw adapter attempt on an open connection and a non-empty range. It
@@ -1035,12 +1092,11 @@
       (unsafe
         (settle-reply state reply writing addr covered)))))
 
-;: Drain an operation the adapter reported `Pending` until it is terminal. It
-;: is still in flight until then, so this never returns early: `cancel-first`
-;: requests cancellation (which is not completion), and each poll waits one
-;: bounded slice. Positive progress that wins the race is kept. If the adapter
-;: never completes within `pending-drain-slices` the connection is closed,
-;: which ends the operation, and the adapter is reported corrupt.
+;: Request cancellation of a pending operation and give the adapter a short,
+;: separate window to
+;: settle it. Positive progress that wins the race is kept. If the adapter
+;: does not settle within the drain bound, close takes responsibility for
+;: storage the host can still access.
 ;:
 ;: Caller contract: as for `io-attempt`, for `addr..addr+requested`.
 (unsafe
@@ -1050,16 +1106,13 @@
     [handle : i64]
     [writing : bool]
     [addr : i64]
-    [requested : i64]
-    [cancel-first : bool]) : LocalIpcIoResult
+    [requested : i64]) : LocalIpcIoResult
     (let
       [state : (MutPtr LocalIpcConnectionState) connection.owner.state]
       [slices : i64 0]
       [step : LocalIpcIoStep (Pending)]
       [pending : bool true]
-      (if cancel-first
-        (adapter.cancel-pending adapter.context handle)
-        unit)
+      (adapter.cancel-pending adapter.context handle)
       (while (and pending (< slices pending-drain-slices))
         (set!
           step
@@ -1071,7 +1124,7 @@
               writing
               addr
               requested
-              wait-slice-ms)))
+              teardown-slice-ms)))
         (set! slices (+ slices 1))
         (set!
           pending
@@ -1080,6 +1133,9 @@
             [_ false])))
       (if pending
         (begin
+          ;; Only the adapter's own staging can still be in use.
+          (unsafe
+            (transfer-wipe-put! state (transfer-take state) requested))
           (close! connection)
           (Failed (make-error (AdapterCorrupt) 0)))
         (io-result-from-step step requested)))))
@@ -1120,8 +1176,7 @@
                       current.handle
                       writing
                       addr
-                      attempt.requested
-                      true))]
+                      attempt.requested))]
                 [_ (io-result-from-step attempt.step attempt.requested)]))])))))
 
 ;: True when `start..start+count` lies inside a view of `length` bytes.
@@ -1162,10 +1217,12 @@
         count))))
 
 ;: Bytes completed by a whole-buffer helper and why it stopped. `status` is
-;: `Ok` only when every requested byte was transferred.
+;: `Ok` only when every requested byte was transferred. Unused I/O work
+;: can be carried into the next transfer of a multi-part operation.
 (defstruct LocalIpcTransfer
   (count i64)
-  (status LocalIpcStatus))
+  (status LocalIpcStatus)
+  (work-left i64))
 
 ;: A wait-capable result together with the work budget it left unused.
 (defstruct LocalIpcWaitOutcome
@@ -1189,7 +1246,7 @@
     [addr : i64]
     [requested : i64]
     [deadline-ms : i64]
-    [cancel-check : (-> bool)]
+    [cancel-check : (& (LocalIpcCancel r))]
     [work-budget : i64]) : LocalIpcWaitOutcome
     (let
       [state : (MutPtr LocalIpcConnectionState) connection.owner.state]
@@ -1208,8 +1265,11 @@
                     handle
                     writing
                     addr
-                    requested
-                    true))]
+                    requested))]
+              [stopped
+                (if (canceled? cancel-check)
+                  (make-error (Canceled) 0)
+                  failure)]
               (set!
                 result
                 (match drained
@@ -1217,8 +1277,8 @@
                   [(Failed drain-failure)
                     (match drain-failure.kind
                       [(AdapterCorrupt) drained]
-                      [_ (Failed failure)])]
-                  [_ (Failed failure)]))
+                      [_ (Failed stopped)])]
+                  [_ (Failed stopped)]))
               (set! running false))]
           [(Ok)
             (set! work-left (- work-left 1))
@@ -1255,7 +1315,7 @@
     [addr : i64]
     [length : i64]
     [deadline-ms : i64]
-    [cancel-check : (-> bool)]
+    [cancel-check : (& (LocalIpcCancel r))]
     [work-budget : i64]) : LocalIpcWaitOutcome
     (if (not (claim! connection))
       (LocalIpcWaitOutcome (Failed (make-error (Closed) 0)) work-budget)
@@ -1358,7 +1418,7 @@
             (+ (cast (ptr->int (byte_buf.bytes-mut-data view)) : i64) start)
             count
             deadline-ms
-            cancel-check
+            (& (Callback cancel-check))
             work-budget))]
       outcome.result)))
 
@@ -1382,7 +1442,7 @@
             (+ (cast (ptr->int (byte_buf.bytes-data view)) : i64) start)
             count
             deadline-ms
-            cancel-check
+            (& (Callback cancel-check))
             work-budget))]
       outcome.result)))
 
@@ -1399,7 +1459,7 @@
     [addr : i64]
     [length : i64]
     [deadline-ms : i64]
-    [cancel-check : (-> bool)]
+    [cancel-check : (& (LocalIpcCancel r))]
     [work-budget : i64]) : LocalIpcTransfer
     (let
       [done : i64 0]
@@ -1435,19 +1495,19 @@
             [_
               (set! status (Err (make-error (AdapterCorrupt) 0)))
               (set! running false)])))
-      (LocalIpcTransfer done status))))
+      (LocalIpcTransfer done status work-left))))
 
 ;: Read exactly `count` bytes into `view[start..start+count]`.
-(define (read-exact!
+(define (read-exact-with-cancel!
   [connection : (&mut connection LocalIpcConnection)]
   [view : (&mut view bytes)]
   [start : i64]
   [count : i64]
   [deadline-ms : i64]
-  [cancel-check : (-> bool)]
+  [cancel-check : (& (LocalIpcCancel r))]
   [work-budget : i64]) : LocalIpcTransfer
   (if (not (range-valid? (byte_buf.bytes-mut-length view) start count))
-    (LocalIpcTransfer 0 (Err (make-error (InvalidRange) 0)))
+    (LocalIpcTransfer 0 (Err (make-error (InvalidRange) 0)) work-budget)
     (unsafe
       (io-all
         connection
@@ -1458,17 +1518,35 @@
         cancel-check
         work-budget))))
 
-;: Write all `count` bytes of `view[start..start+count]`.
-(define (write-all!
+;: Transfer with a caller-provided cancellation callback.
+(define (read-exact!
   [connection : (&mut connection LocalIpcConnection)]
-  [view : (& view bytes)]
+  [view : (&mut view bytes)]
   [start : i64]
   [count : i64]
   [deadline-ms : i64]
   [cancel-check : (-> bool)]
   [work-budget : i64]) : LocalIpcTransfer
+  (read-exact-with-cancel!
+    connection
+    view
+    start
+    count
+    deadline-ms
+    (& (Callback cancel-check))
+    work-budget))
+
+;: Write all `count` bytes of `view[start..start+count]`.
+(define (write-all-with-cancel!
+  [connection : (&mut connection LocalIpcConnection)]
+  [view : (& view bytes)]
+  [start : i64]
+  [count : i64]
+  [deadline-ms : i64]
+  [cancel-check : (& (LocalIpcCancel r))]
+  [work-budget : i64]) : LocalIpcTransfer
   (if (not (range-valid? (byte_buf.bytes-length view) start count))
-    (LocalIpcTransfer 0 (Err (make-error (InvalidRange) 0)))
+    (LocalIpcTransfer 0 (Err (make-error (InvalidRange) 0)) work-budget)
     (unsafe
       (io-all
         connection
@@ -1478,3 +1556,21 @@
         deadline-ms
         cancel-check
         work-budget))))
+
+;: Transfer with a caller-provided cancellation callback.
+(define (write-all!
+  [connection : (&mut connection LocalIpcConnection)]
+  [view : (& view bytes)]
+  [start : i64]
+  [count : i64]
+  [deadline-ms : i64]
+  [cancel-check : (-> bool)]
+  [work-budget : i64]) : LocalIpcTransfer
+  (write-all-with-cancel!
+    connection
+    view
+    start
+    count
+    deadline-ms
+    (& (Callback cancel-check))
+    work-budget))

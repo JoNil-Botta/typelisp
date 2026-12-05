@@ -438,3 +438,50 @@ anchor_limit_program 4090
 "$w/anchors$suffix" "$w/anchor-limit.tl" >/dev/null
 anchor_limit_program 4091
 expect_failure 'tool work cap exceeded' "$w/anchors$suffix" "$w/anchor-limit.tl"
+
+# These cfgs change the host implementation exercised by a proof witness.
+# The ordinary integration cases cover the default allocation and copy paths.
+run_runtime_witness() (
+    fixture=$1
+    shift
+    binary=$w/runtime-witness$suffix
+    "$COMPILER" build "tests/integration/$fixture.tl" --stdlib-root stdlib \
+        --no-prebuilt-stdlib --opt-level 2 "$@" -o "$binary"
+    status=0
+    "$binary" || status=$?
+    [ "$status" -eq 42 ] || die "$fixture exited $status with $*"
+)
+run_runtime_witness profile_accounting_jobs --cfg compile-profile
+run_runtime_witness runtime_frame_table_contract --backtrace
+run_runtime_witness runtime_owned_copy_results --cfg compiler-build-identity --cfg embedded-stdlib-tlci
+run_runtime_witness runtime_raw_copy_slots --cfg compiler-build-identity --cfg embedded-stdlib-tlci
+
+# Compare ordered checked expansion frames and the operations inside them.
+# A local template mutation adds a benign conversion of the null address.
+# Pin the call inside that template frame in addition to the emitted operation.
+core_fixture=$tool/fixtures/core-expansions.tl
+for platform in linux windows; do
+    measure observe "$core_fixture" "$platform" --expanded-body > "$w/core-trace"
+    compare_snapshot "$tool/fixtures/core-expansions.tsv" "$w/core-trace" 'core expansion drift'
+done
+sed 's/^  `0)/  `(unsafe (runtime.ptr-arg (ptr-null : (Ptr u8)))))/' \
+    "$core_fixture" > "$w/core-mutant.tl"
+measure observe "$w/core-mutant.tl" linux --expanded-body > "$w/mutant-trace"
+awk -F '\t' '
+    $1 == "enter" && $5 == "initial-total" { inside = $3 }
+    $1 == "leave" && $2 == inside { inside = 0 }
+    inside && $1 == "call" && $3 == "function:stdlib.runtime/ptr-arg" { call = 1 }
+    inside && $1 == "operation" && $3 == "surface:unsafe" { effect = 1 }
+    END { exit !(call && effect) }
+' "$w/mutant-trace" || die 'missing template-attributed operation'
+
+# Every checked declaration from the four modules must have a reviewed row,
+# including declarations available in only one of the representative graphs.
+awk -F '\t' '
+    FNR == NR { if ($1 == "proof") reviewed[$2] = 1; next }
+    $1 == "decl" && $4 ~ /^stdlib\/(runtime|ffi|profile|core_macros)\.tl$/ {
+        modules[$4] = 1
+        if (!($2 in reviewed)) { print "missing #7464 row for " $2 > "/dev/stderr"; missing = 1 }
+    }
+    END { for (module in modules) count++; exit (missing || count != 4) }
+' "$w/proofs" "$w/union" || die 'incomplete runtime, FFI, profiling or core-macro coverage'

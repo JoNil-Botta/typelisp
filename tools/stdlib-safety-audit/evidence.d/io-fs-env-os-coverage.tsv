@@ -175,7 +175,7 @@ function:stdlib.fs_rooted_linux/linux-rooted-raw-fchmod	resource-state	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-raw-fchmod	untrusted-input	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-raw-fstat	abi-callback	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-raw-fstat	memory-validity	-	-
-function:stdlib.fs_rooted_linux/linux-rooted-raw-fstat	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|            5	-
+function:stdlib.fs_rooted_linux/linux-rooted-raw-fstat	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|        (unless (rooted.linux-rooted-result-ok? exact) (return 13)))	-
 function:stdlib.fs_rooted_linux/linux-rooted-raw-fsync	abi-callback	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-raw-fsync	resource-state	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-raw-guard-openat2	abi-callback	-	-
@@ -225,12 +225,12 @@ function:stdlib.fs_rooted_linux/linux-rooted-raw-unlock	resource-state	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-raw-write	abi-callback	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-raw-write	memory-validity	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-raw-write	resource-state	-	-
-function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|            5	fixture|tests/integration/fs_io_retained_reader.tl|            4
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|        (unless (rooted.linux-rooted-result-ok? exact) (return 13)))	fixture|tests/integration/fs_io_retained_reader.tl|        (unless (length-mismatch? shorter) (return 14)))
 function:stdlib.fs_rooted_linux/linux-rooted-read-file-check-length	untrusted-input	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	abi-callback	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	lifetime-ownership	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	memory-validity	-	-
-function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|            5	-
+function:stdlib.fs_rooted_linux/linux-rooted-read-file-metadata	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|        (unless (rooted.linux-rooted-result-ok? exact) (return 13)))	-
 function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?	lifetime-ownership	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-read-file-open?	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (rooted.linux-rooted-read-file-open? (& reader)) (return 11))	-
 function:stdlib.fs_rooted_linux/linux-rooted-read-file-rewind!	abi-callback	-	-
@@ -247,16 +247,16 @@ function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	lifetime-ownership	-
 function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	resource-state	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-rename-replace	untrusted-input	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	abi-callback	-	-
-function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	lifetime-ownership	fixture|tests/integration/fs_io_retained_reader.tl|            5	-
+function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	lifetime-ownership	fixture|tests/integration/fs_io_retained_reader.tl|        (unless (rooted.linux-rooted-result-ok? exact) (return 13)))	-
 function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (rooted.linux-rooted-read-file-open? (& reader)) (return 11))	-
 function:stdlib.fs_rooted_linux/linux-rooted-reopen-file	untrusted-input	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-source-snapshot-from-stat	abi-callback	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-source-snapshot-from-stat	memory-validity	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-source-snapshot-from-stat	resource-state	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-stat-i64	abi-callback	-	-
-function:stdlib.fs_rooted_linux/linux-rooted-stat-i64	memory-validity	fixture|tests/integration/fs_io_retained_reader.tl|            5	-
+function:stdlib.fs_rooted_linux/linux-rooted-stat-i64	memory-validity	fixture|tests/integration/fs_io_retained_reader.tl|        (unless (rooted.linux-rooted-result-ok? exact) (return 13)))	-
 function:stdlib.fs_rooted_linux/linux-rooted-stat-u32	abi-callback	-	-
-function:stdlib.fs_rooted_linux/linux-rooted-stat-u32	memory-validity	fixture|tests/integration/fs_io_retained_reader.tl|            5	-
+function:stdlib.fs_rooted_linux/linux-rooted-stat-u32	memory-validity	fixture|tests/integration/fs_io_retained_reader.tl|        (unless (rooted.linux-rooted-result-ok? exact) (return 13)))	-
 function:stdlib.fs_rooted_linux/linux-rooted-stat-u64	abi-callback	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-stat-u64	memory-validity	-	-
 function:stdlib.fs_rooted_linux/linux-rooted-unlink-entry	lifetime-ownership	-	-

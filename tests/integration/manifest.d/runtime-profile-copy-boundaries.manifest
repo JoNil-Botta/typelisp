@@ -1,0 +1,15 @@
+ffi_copy_boundaries|all|-|tests/integration/ffi_copy_boundaries.tl|42|-|-|stdlib/byte_buf.tl stdlib/ffi.tl stdlib/iterator.tl stdlib/runtime.tl|-
+profile_accounting_jobs|all|-|tests/integration/profile_accounting_jobs.tl|42|-|-|stdlib/profile.tl|-
+runtime_atomic_joined_cells|all|-|tests/integration/runtime_atomic_joined_cells.tl|42|-|-|stdlib/runtime.tl stdlib/thread.tl|-
+runtime_arena_tls_jobs|all|-|tests/integration/runtime_arena_tls_jobs.tl|42|-|-|stdlib/arena.tl stdlib/runtime.tl stdlib/thread.tl|-
+runtime_platform_io_contract|all|-|tests/integration/runtime_platform_io_contract.tl|42|ab|-|stdlib/ffi.tl stdlib/profile.tl stdlib/runtime.tl|-
+runtime_owned_copy_results|all|-|tests/integration/runtime_owned_copy_results.tl|42|-|-|stdlib/runtime.tl stdlib/string.tl|-
+runtime_frame_table_contract|all|-|tests/integration/runtime_frame_table_contract.tl|42|-|-|stdlib/ffi.tl stdlib/runtime.tl stdlib/thread.tl|-
+runtime_suite_output_jobs|all|-|tests/integration/runtime_suite_output_jobs.tl|42|-|-|stdlib/runtime.tl stdlib/thread.tl|-
+ffi_profile_assertion_good|all|-|tests/integration/ffi_profile_assertion_outcomes.tl|42|-|good|stdlib/ffi.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|-
+ffi_profile_assertion_ok_tag|all|-|tests/integration/ffi_profile_assertion_outcomes.tl|135|-|ok-tag|stdlib/ffi.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|expected-stderr:tl: @loc{stdlib/ffi.tl;3;  (/ 1 0)}: integer division or remainder error: dividend=1 divisor=0\n
+ffi_profile_assertion_short_tag|all|-|tests/integration/ffi_profile_assertion_outcomes.tl|135|-|short-tag|stdlib/ffi.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|expected-stderr:tl: @loc{stdlib/ffi.tl;3;  (/ 1 0)}: integer division or remainder error: dividend=1 divisor=0\n
+ffi_profile_assertion_nul_tag|all|-|tests/integration/ffi_profile_assertion_outcomes.tl|135|-|nul-tag|stdlib/ffi.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|expected-stderr:tl: @loc{stdlib/ffi.tl;3;  (/ 1 0)}: integer division or remainder error: dividend=1 divisor=0\n
+ffi_profile_assertion_byte|all|-|tests/integration/ffi_profile_assertion_outcomes.tl|135|-|byte|stdlib/ffi.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|expected-stderr:tl: @loc{stdlib/ffi.tl;3;  (/ 1 0)}: integer division or remainder error: dividend=1 divisor=0\n
+ffi_profile_assertion_profile|all|-|tests/integration/ffi_profile_assertion_outcomes.tl|135|-|profile|stdlib/ffi.tl stdlib/io.tl stdlib/profile.tl stdlib/string.tl|expected-stderr:tl: @loc{stdlib/profile.tl;3;  (/ 1 0)}: integer division or remainder error: dividend=1 divisor=0\n
+runtime_raw_copy_slots|all|-|tests/integration/runtime_raw_copy_slots.tl|42|-|-|stdlib/arena.tl stdlib/runtime.tl|-

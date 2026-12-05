@@ -282,18 +282,18 @@
   (match line
     [(Line _ text) text]))
 
-(define (doc-test-example-index [example : DocTestExample])
+(define (doc-test-example-index [example : (& DocTestExample)])
   (:cold) : i64
   (match example
     [(Example index _ _ _) index]))
 
-(define (doc-test-example-source-line [example : DocTestExample])
+(define (doc-test-example-source-line [example : (& DocTestExample)])
   (:cold) : i64
   (match example
     [(Example _ source-line _ _) source-line]))
 
-(define (doc-test-example-expectation [example : DocTestExample])
-  (:cold) : DocTestExpectation
+(define (doc-test-example-expectation [example : (& DocTestExample)])
+  (:cold) : (& DocTestExpectation)
   (match example
     [(Example _ _ expectation _) expectation]))
 
@@ -302,7 +302,7 @@
   (match example
     [(Example _ _ _ code) code]))
 
-(define (doc-test-error-line [err : DocTestError])
+(define (doc-test-error-line [err : (& DocTestError)])
   (:cold) : i64
   (match err
     [(Error line-number _) line-number]))
@@ -312,7 +312,7 @@
   (match err
     [(Error _ message) message]))
 
-(define (doc-test-expectation-error? [expectation : DocTestExpectation])
+(define (doc-test-expectation-error? [expectation : (& DocTestExpectation)])
   (:cold) : bool
   (match expectation
     [(Error) true]
@@ -578,7 +578,7 @@
             (match mode
               [(Run) (doc-test-parse-fence-options rest line-number (Run))]
               [(Check expectation)
-                (if (doc-test-expectation-error? expectation)
+                (if (doc-test-expectation-error? (& expectation))
                   (Malformed
                     (Error
                       line-number
@@ -926,10 +926,15 @@
 
 (define (doc-test-run-report-count [report : DocTestRunReport])
   (:cold) : i64
+  (doc-test-run-report-count-ref (& report)))
+
+(define (doc-test-run-report-count-ref [report : (& DocTestRunReport)])
+  (:cold) : i64
   (match report
     [(Report count _ _) count]))
 
-(define (doc-test-run-report-failures [report : DocTestRunReport]) : doc_run_failure_vec.Vec
+(define (doc-test-run-report-failures [report : (& DocTestRunReport)]) : (&
+    doc_run_failure_vec.Vec)
   (match report
     [(Report _ failures _) failures]))
 
@@ -1838,7 +1843,7 @@
         ;; again here, after the reset (#8663).
         [cfgs : sym_i64_env.SymI64Env
           (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))]
-        [expect-error : bool (doc-test-expectation-error? expectation)]
+        [expect-error : bool (doc-test-expectation-error? (& expectation))]
         (doc-test-handle-check-result!
           (string.copy path)
           source-line
@@ -1880,7 +1885,7 @@
   (match example
     [(Example index source-line expectation code)
       (let
-        [expect-error : bool (doc-test-expectation-error? expectation)]
+        [expect-error : bool (doc-test-expectation-error? (& expectation))]
         (doc-test-handle-check-result!
           (string.copy path)
           source-line
@@ -2246,7 +2251,7 @@
                 deps
                 config
                 rooted
-                (+ count (doc-test-run-report-count report))
+                (+ count (doc-test-run-report-count-ref (& report)))
                 advisories-out)
               (doc-test-run-report-add-prefix-count count report)))
           (doc-test-typecheck-package-path-list-with-roots-from
@@ -2405,7 +2410,7 @@
                   target
                   (target_cfg.compiler-target-user-cfgs names)))))])]))
 
-(define (doc-test-run-report-status [report : DocTestRunReport])
+(define (doc-test-run-report-status [report : (& DocTestRunReport)])
   (:cold) : i64
   (if (doc-test-run-report-ok? report)
     0

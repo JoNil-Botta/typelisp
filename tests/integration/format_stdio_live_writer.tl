@@ -44,8 +44,7 @@
     0
     io.format-stdout-write-raw
     1
-    (lambda ([sink : (&mut format.Formatter)] [piece : (& str)]) : unit
-      (io.format-stdio-write-piece! 1 sink piece)))
+    io.format-stdout-write-piece!)
     [(format.FormatErr status) (= status 77)]
     [_ false]))
 

@@ -1,6 +1,8 @@
+(cfg test (import stdlib.atomic))
 (cfg test (import stdlib.byte_buf))
 (cfg test (import stdlib.crypto_aes256_ctr as ctr))
 (cfg test (import stdlib.crypto_aes_core as aes))
+(cfg test (import stdlib.crypto_operation_poll as poll))
 (cfg test (import stdlib.crypto_secret as secret))
 (cfg test (import stdlib.iterator))
 (cfg test (import stdlib.string))
@@ -516,6 +518,52 @@
       (test.assert-true
         (wiped? counter-storage 16)
         "cancelled call wipes counter"))))
+
+(cfg
+  test
+  (define (cancel-after-two-blocks
+    [state : (& atomic.AtomicI64Buffer)]
+    [deadline : i64]) : poll.Status
+    (when
+      (>= (atomic.atomic-i64-fetch-add! state 1 1) 2)
+      (atomic.atomic-i64-store! state 0 1))
+    (poll.check-deadline state deadline)))
+
+(cfg
+  test
+  (test
+    aes256-ctr-borrowed-cancellation
+    (let
+      [first (atomic.i64-buffer 2)]
+      [second (atomic.i64-buffer 2)]
+      [cancelled
+        (poll.Borrowed (& first) 9223372036854775807 cancel-after-two-blocks)]
+      [live (poll.until (& second) 9223372036854775807)]
+      [cipher (vectors.public-hex (nist-cipher))]
+      [blocks ctr.keystream-blocks]
+      (match (expect-error
+        (ctr.decrypt-controlled
+          (vectors.fixed-hex (secret.Secret32) (nist-key))
+          (vectors.fixed-hex (secret.Secret16) (nist-counter))
+          (byte_buf.as-bytes (& cipher))
+          64
+          (& cancelled))
+        "cancelled call publishes no plaintext")
+        [(CtrCancelled 2) unit]
+        [_ (test.assert-true false "lost in-progress cancellation")])
+      (test.assert-i64-eq
+        ctr.keystream-blocks
+        (+ blocks 2)
+        "stopped after two blocks")
+      (test.assert-true (wiped? ctr.last-output 64) "cancelled output wiped")
+      (match (ctr.decrypt-controlled
+        (vectors.fixed-hex (secret.Secret32) (nist-key))
+        (vectors.fixed-hex (secret.Secret16) (nist-counter))
+        (byte_buf.as-bytes (& cipher))
+        64
+        (& live))
+        [(CtrPlaintextOk plain) (secret.close-bytes plain)]
+        [(CtrErr _) (test.assert-true false "independent control remains live")]))))
 
 (cfg
   test

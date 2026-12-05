@@ -1,5 +1,7 @@
+(import stdlib.atomic)
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_bcrypt_pbkdf as kdf)
+(import stdlib.crypto_operation_poll as poll)
 (import stdlib.crypto_secret as secret)
 (import stdlib.crypto_sha512 as sha512)
 (import stdlib.format)
@@ -45,6 +47,7 @@
     [(BcryptPbkdfOutputLimit a b) (format.format "output {} {}" a b)]
     [(BcryptPbkdfWorkLimit a b) (format.format "work {} {}" a b)]
     [(BcryptPbkdfCancelled a) (format.format "cancelled {}" a)]
+    [(BcryptPbkdfInterrupted _ a) (format.format "interrupted {}" a)]
     [(BcryptPbkdfHashError _) "hash"]
     [(BcryptPbkdfSecretError (SecretClosed)) "closed"]
     [(BcryptPbkdfSecretError _) "secret"]))
@@ -643,6 +646,53 @@
   (set! polls 0)
   (check-vector "70617373776f7264" "73616c74" 1 "7a")
   (test.assert-i64-eq polls 4 "one block, one unit"))
+
+;: After one complete unit, use the same deadline check as an unlock call.
+(define (expire-after-unit
+  [state : (& atomic.AtomicI64Buffer)]
+  [deadline : i64]) : poll.Status
+  (let
+    [count (atomic.atomic-i64-fetch-add! state 1 1)]
+    (poll.check-deadline
+      state
+      (if (>= count 2)
+        -1
+        deadline))))
+
+(test
+  bcrypt-pbkdf-borrowed-deadline
+  (let
+    [pass (hex "70617373776f7264")]
+    [salt (hex "73616c74")]
+    [limits (policy)]
+    [first (atomic.i64-buffer 2)]
+    [second (atomic.i64-buffer 2)]
+    [expiring (poll.Borrowed (& first) 9223372036854775807 expire-after-unit)]
+    [live (poll.until (& second) 9223372036854775807)]
+    (with
+      ([owner (passphrase (buf.as-bytes (& pass))) secret.close-bytes])
+      (match (kdf.derive-controlled
+        (& owner)
+        (buf.as-bytes (& salt))
+        2
+        48
+        (& limits)
+        (& expiring))
+        [(BcryptPbkdfErr (BcryptPbkdfInterrupted (Deadline) 1)) unit]
+        [(BcryptPbkdfErr _) (io.panic "lost in-progress deadline")]
+        [(BcryptPbkdfOk key)
+          (kdf.close-key key)
+          (io.panic "published a key after deadline")])
+      (assert-workspace-wiped "expired workspace wiped")
+      (kdf.close-key
+        (require-key
+          (kdf.derive-controlled
+            (& owner)
+            (buf.as-bytes (& salt))
+            2
+            48
+            (& limits)
+            (& live)))))))
 
 (test
   bcrypt-pbkdf-wipes

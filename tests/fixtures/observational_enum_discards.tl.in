@@ -1,0 +1,91 @@
+;: Discard public generated observations and verify their effects.
+(import stdlib.option)
+(import stdlib.queue)
+(import stdlib.vector)
+(import stdlib.hashmap)
+(import stdlib.set)
+(import stdlib.text_buf)
+(import stdlib.text_buf_borrowed as borrowed)
+(import (option.option i64) as option_i64)
+(import (queue.deque i64) as deque_i64)
+(import (vector.vector i64) as i64vec)
+(import (hashmap.hashmap String i64) as string_map)
+(import (set.set i64) as i64set)
+
+; Use a fixture-local generated result so this test stands on its own.
+(defmacro (emit-recoverable-result) : Decls
+  `(defenum RecoverableResult
+    (:must-use)
+    (Recovered i64)
+    (Failed i64)))
+
+(emit-recoverable-result)
+
+(define (recover) : RecoverableResult
+  (Recovered 42))
+
+(define (deque-pop-once?) : bool
+  (let
+    [q : deque_i64.Deque (deque_i64.with-capacity 2)]
+    (deque_i64.push-back! q 11)
+    (deque_i64.push-back! q 22)
+    (deque_i64.pop-front! q)
+    (and (= (deque_i64.len (& q)) 1) (= (deque_i64.get (& q) 0 0) 22))))
+
+(define (vector-pop-and-next-once?) : bool
+  (let
+    [v : i64vec.Vec (i64vec.with-capacity 3)]
+    (i64vec.push! v 11)
+    (i64vec.push! v 22)
+    (i64vec.push! v 33)
+    (i64vec.pop! v)
+    (and
+      (= (i64vec.len (& v)) 2)
+      (let
+        [it : (i64vec.Iter v) (i64vec.iterator (& v))]
+        (i64vec.next (&mut it))
+        (match (i64vec.next (&mut it))
+          [(i64vec.IterNext.Item item) (= (deref item) 22)]
+          [(i64vec.IterNext.Done) false])))))
+
+(define (counted-key [calls : (&mut i64)]) : String
+  (set! (deref calls) (+ (deref calls) 1))
+  "key")
+
+(define (hashmap-insert-and-remove-once?) : bool
+  (let
+    [m : string_map.Map (string_map.with-capacity 2)]
+    [calls : i64 0]
+    (string_map.entry-or-insert! m (counted-key (&mut calls)) 22)
+    (and
+      (= calls 1)
+      (= (string_map.get-value-or (& m) "key" 0) 22)
+      (begin
+        (string_map.remove! m (counted-key (&mut calls)))
+        (and (= calls 2) (string_map.is-empty? (& m)))))))
+
+(define (discard-set-entry) : unit
+  (let
+    [s : i64set.Set (i64set.with-capacity 1)]
+    (i64set.insert! s 7)
+    (i64set.entry-at (& s) (i64set.next-occupied (& s) 0))
+    unit))
+
+(define (discard-text-buf-representations) : unit
+  (let
+    [anchor : String ""]
+    (text_buf.text-buf-empty-chunks)
+    (borrowed.empty-like (& anchor))
+    unit))
+
+(define (main) : i64
+  (option_i64.some 41)
+  (discard-set-entry)
+  (discard-text-buf-representations)
+  (recover)
+  (if (and
+    (deque-pop-once?)
+    (vector-pop-and-next-once?)
+    (hashmap-insert-and-remove-once?))
+    42
+    1))

@@ -6,6 +6,8 @@
 # across Linux and Windows.
 *.tl text eol=lf
 *.sh text eol=lf
+# This template is copied verbatim to a .tl file for fmt --check.
+tests/fixtures/observational_enum_discards.tl.in text eol=lf
 tests/tlci/corpus/*.stdout text eol=lf
 tests/tlci/corpus/*.stderr text eol=lf
 tests/tlci/corpus/SHA256SUMS text eol=lf

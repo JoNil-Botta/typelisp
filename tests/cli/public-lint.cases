@@ -504,6 +504,131 @@ stderr empty
 stdout contains lint_marked.tl:11:3: unused must-use value of type Marked
 stdout contains lint_marked.tl:12:11: unused must-use value of type Marked
 
+case lint-observational-enum-discards
+sh cp "{{root}}/tests/fixtures/observational_enum_discards.tl.in" "{{dir}}/observational_enum_discards.tl"
+cwd {{dir}}
+# A byte-identical explicit root can still take the native TLCI route.
+# Change the source fingerprints with comments, leaving the APIs identical.
+sh set +f && mkdir "{{dir}}/source-stdlib" && for source in "{{root}}"/stdlib/*.tl; do { cat "$source" && printf '\n;; Observational enum source route.\n'; } > "{{dir}}/source-stdlib/${source##*/}" || exit 1; done
+step embedded-check
+exec env -u TYPELISP_STDLIB_ROOT TYPELISP_SYSROOT=none "{{compiler}}" check observational_enum_discards.tl
+exit 0
+stderr empty
+stdout contains Type checking passed!
+step source-check
+exec env -u TYPELISP_STDLIB_ROOT TYPELISP_SYSROOT=none "{{compiler}}" check observational_enum_discards.tl --stdlib-root source-stdlib
+exit 0
+stderr empty
+stdout contains Type checking passed!
+step embedded-lint
+exec env -u TYPELISP_STDLIB_ROOT TYPELISP_SYSROOT=none "{{compiler}}" lint observational_enum_discards.tl --format rich --check
+exit 1
+stderr empty
+stdout contains warning[unused-must-use-value]:
+stdout contains observational_enum_discards.tl:85:3
+stdout contains unused must-use value of type RecoverableResult
+stdout contains lint: 1 finding(s)
+step source-lint
+exec env -u TYPELISP_STDLIB_ROOT TYPELISP_SYSROOT=none "{{compiler}}" lint observational_enum_discards.tl --format rich --check --stdlib-root source-stdlib
+exit 1
+stderr empty
+stdout contains warning[unused-must-use-value]:
+stdout contains observational_enum_discards.tl:85:3
+stdout contains unused must-use value of type RecoverableResult
+stdout contains lint: 1 finding(s)
+same "{{dir}}/step3.stdout" "{{stdout}}"
+step embedded-effects
+run run --direct observational_enum_discards.tl
+exit 42
+stderr empty
+step source-effects
+run run --direct observational_enum_discards.tl --stdlib-root source-stdlib
+exit 42
+stderr empty
+step format-discards
+run fmt --check observational_enum_discards.tl
+exit 0
+stderr empty
+
+case lint-generated-enum-inventory
+# Match declaration heads in formatted sources. Preserve the ordinal within
+# each macro so mutually exclusive sites with the same spelling stay distinct.
+file generated-enum-heads.awk
+function finish_enum() {
+    if (enum_key != "") print enum_key "\t" marked
+    enum_key = ""
+}
+FNR == 1 { finish_enum(); macro = ""; test_only = 0 }
+/^[^[:space:];]/ {
+    finish_enum()
+    macro = ""
+    test_only = ($0 ~ /^\(cfg[[:space:]]+test([[:space:])]|$)/)
+}
+/^  test([[:space:])]|$)/ { test_only = 1 }
+!test_only && macro == "" && /^[[:space:]]*\(defmacro[[:space:]]+\(/ {
+    macro = $0
+    sub(/^[[:space:]]*\(defmacro[[:space:]]+\(/, "", macro)
+    sub(/[[:space:])].*$/, "", macro)
+    site = 0
+}
+macro != "" && /^[[:space:]]*['`]?\(defenum[[:space:]]+/ {
+    finish_enum()
+    name = $0
+    sub(/^[[:space:]]*['`]?\(defenum[[:space:]]+/, "", name)
+    sub(/[[:space:])].*$/, "", name)
+    enum_key = FILENAME "\t" macro "\t" ++site "\t" name
+    marked = (index($0, "(:must-use)") != 0)
+    next
+}
+enum_key != "" && /^[[:space:]]+\(:/ {
+    if (index($0, "(:must-use)") != 0) marked = 1
+    next
+}
+enum_key != "" && /^[[:space:]]*($|;)/ { next }
+{ finish_enum() }
+END { finish_enum() }
+end-file
+file check-enum-heads.awk
+BEGIN { FS = "\t" }
+NR == FNR {
+    if (/^#/ || NF == 0) next
+    key = $1 FS $2 FS $3 FS $4
+    if (NF != 9 || ($8 != "exclude" && $8 != "recoverable") || key in decisions) {
+        print "Invalid inventory row: " $0
+        bad = 1
+    }
+    decisions[key] = $8
+    next
+}
+{
+    key = $1 FS $2 FS $3 FS $4
+    if (!(key in decisions)) {
+        print "Unclassified generated enum: " key
+        bad = 1
+    } else if (decisions[key] == "exclude" && $5 == 1) {
+        print "Observational enum gained a must-use marker: " key
+        bad = 1
+    }
+    delete decisions[key]
+}
+END {
+    for (key in decisions) {
+        print "Missing generated enum declaration: " key
+        bad = 1
+    }
+    exit bad
+}
+end-file
+file quoted.tl
+(defmacro (emit) : Decls
+  '(defenum E
+    (A)))
+end-file
+sh cd "{{dir}}" && awk -f generated-enum-heads.awk quoted.tl > quoted.tsv && printf 'quoted.tl\temit\t1\tE\t0\n' | diff -u - quoted.tsv
+cwd {{root}}
+sh find stdlib -name '*.tl' -type f ! -path 'stdlib/tests/*' -exec awk -f "{{dir}}/generated-enum-heads.awk" {} + > "{{dir}}/generated-enum-heads.tsv"
+sh awk -f "{{dir}}/check-enum-heads.awk" tests/fixtures/generated-enum-sites.tsv "{{dir}}/generated-enum-heads.tsv"
+
 case lint-unused-must-use-value-acknowledged
 file lint_marked_consumed.tl
 (defstruct Marked

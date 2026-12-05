@@ -69,11 +69,12 @@ trap 'exit 129' HUP
 timeout -k 2s 5s ssh-keygen -q -t ed25519 -N '' -f "$run_dir/host"
 timeout -k 2s 5s ssh-keygen -q -t ed25519 -N '' -f "$run_dir/client"
 
+host=127.0.0.1
 port=$(( 49152 + $$ % 15000 ))
 write_config() {
     cat > "$run_dir/sshd.conf" <<CONFIG
 AddressFamily inet
-ListenAddress 127.0.0.1
+ListenAddress $host
 Port $port
 HostKey "$run_dir/host"
 PidFile "$run_dir/sshd.pid"
@@ -125,7 +126,7 @@ for attempt in 1 2 3 4; do
     daemon_pid=$!
     polls=0
     while [ "$polls" -lt 100 ]; do
-        if grep -Fq "Server listening on 127.0.0.1 port $port." "$run_dir/sshd.log"; then
+        if grep -Fq "Server listening on $host port $port." "$run_dir/sshd.log"; then
             ready=1
             break 2
         fi
@@ -143,12 +144,15 @@ for attempt in 1 2 3 4; do
 done
 [ "$ready" -eq 1 ] || fail_fixture "sshd loopback ports were occupied"
 
-read -r algorithm pin comment < "$run_dir/host.pub"
-[ "$algorithm" = ssh-ed25519 ] && [ -n "$pin" ] || fail_fixture "generated host public key is malformed"
+read -r algorithm host_key comment < "$run_dir/host.pub"
+[ "$algorithm" = ssh-ed25519 ] && [ -n "$host_key" ] || fail_fixture "generated host public key is malformed"
+read -r algorithm wrong_key comment < "$run_dir/client.pub"
+[ "$algorithm" = ssh-ed25519 ] && [ -n "$wrong_key" ] && [ "$wrong_key" != "$host_key" ] ||
+    fail_fixture "generated client public key is not a distinct Ed25519 key"
 
-timeout -k 2s 15s "$bin" "$port" "$user" "$pin" "$run_dir/client" wrong-pin ||
+timeout -k 2s 15s "$bin" "$host" "$port" "$user" "[$host]:$port ssh-ed25519 $wrong_key" "$run_dir/client" wrong-pin ||
     fail_fixture "wrong-pin rejection check failed"
-if ! timeout -k 2s 35s "$bin" "$port" "$user" "$pin" "$run_dir/client" exec; then
+if ! timeout -k 2s 35s "$bin" "$host" "$port" "$user" "[$host]:$port ssh-ed25519 $host_key" "$run_dir/client" exec; then
     if grep -F "User $user " "$run_dir/sshd.log" |
         grep -Eq 'not allowed because (account is locked|shell .* does not exist|shell .* is not executable)'; then
         skip "sshd cannot log in as the current UID"

@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-ssh-openssh-loopback.sh	stage2-stdlib-modules-and-fixtures	@stdlib	Starts the disposable OpenSSH server and drives the loopback integration fixture.
+tests/integration/ssh_openssh_loopback.tl	stage2-stdlib-modules-and-fixtures	@stdlib	The stdlib verifier exercises strict known_hosts trust, public-key authentication and exec against OpenSSH.

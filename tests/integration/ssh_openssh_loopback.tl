@@ -1,6 +1,5 @@
 ;# Drive the public client over TCP against the disposable sshd from
 ;# scripts/verify-ssh-openssh-loopback.sh.
-(import stdlib.base64 as b64)
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_random as random)
 (import stdlib.crypto_x25519 as x25519)
@@ -12,7 +11,9 @@
 (import stdlib.ssh_client_transport as client)
 (import stdlib.ssh_credentials as credentials)
 (import stdlib.ssh_exec as ex)
-(import stdlib.ssh_kex_exchange as kex)
+(import stdlib.ssh_known_hosts as hosts)
+(import stdlib.ssh_known_hosts_hash as hashed)
+(import stdlib.ssh_known_hosts_parse as parse)
 (import stdlib.ssh_private_key as private_key)
 (import stdlib.ssh_private_key_format as key_format)
 (import stdlib.ssh_session as sess)
@@ -30,8 +31,6 @@
 
 (define deadline : i64
   0)
-(define host-pin : buf.ByteBuf
-  (buf.new))
 
 (define (now) : i64
   (match (time.monotonic-ms)
@@ -91,12 +90,13 @@
     [(Ok) unit]
     [_ (io.panic "SSH fixture socket close failed")]))
 
-(define (pinned? [_context : i64] [host : (& host kex.HostCandidate)]) : bool
-  (ua.same-bytes? (kex.candidate-blob host) (buf.as-bytes (& host-pin))))
-
-(define (connect [port : i64]) : net.TcpStream
+(define (connect [identity : (& parse.KnownHostsIdentity)]) : net.TcpStream
   (let
-    [address (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) port))]
+    [ipv4
+      (match (ip.parse-ipv4 (& identity.host))
+        [(Ipv4Ok address) address]
+        [_ (io.panic "invalid SSH fixture IPv4 address")])]
+    [address (net.V4 (net.SocketAddrV4 ipv4 identity.port))]
     [limits (net.NetLimits (net.Deadline deadline) net.never-canceled 1024)]
     (match (net.tcp-stream-connect (linux.adapter) address limits)
       [(StreamOk stream) stream]
@@ -148,6 +148,14 @@
         [(Failed why)
           (match (client.refusal (& exchange))
             [(Untrusted)
+              (match (client.trust-report (& exchange))
+                [(KnownHostsReport report)
+                  (match (& report.decision)
+                    [(Changed) unit]
+                    [_
+                      (io.panic
+                        "SSH fixture expected a changed known_hosts key")])]
+                [_ (io.panic "SSH fixture missing known_hosts report")])
               (client.close-exchanger exchange)
               (tr.close transport)
               (return (Untrusted))]
@@ -414,27 +422,33 @@
   [stream : (&mut net.TcpStream)]
   [user : String]
   [key-file : String]
-  [wrong : bool]) : i64
+  [wrong : bool]
+  [exchange : client.Exchanger]) : i64
   (let
     [context
       (unsafe
         (cast (ptr->int (ptr-addr-of stream)) : i64))]
-    (run-client context user key-file wrong)))
+    (run-client context user key-file wrong exchange)))
 
 (define (run-client
   [context : i64]
   [user : String]
   [key-file : String]
-  [wrong : bool]) : i64
-  (match (handshake
-    (start context)
-    (client.exchanger (client.trust 0 pinned?) x25519.generate))
+  [wrong : bool]
+  [initial : client.Exchanger]) : i64
+  (match (handshake (start context) initial)
     [(Untrusted)
       (if wrong
         0
         (io.panic "SSH fixture rejected the generated host pin"))]
     [(Ready transport exchange)
       (when wrong (io.panic "SSH fixture accepted the wrong host pin"))
+      (match (client.trust-report (& exchange))
+        [(KnownHostsReport report)
+          (match (& report.decision)
+            [(Trusted) unit]
+            [_ (io.panic "SSH fixture expected a trusted known_hosts key")])]
+        [_ (io.panic "SSH fixture missing known_hosts report")])
       (set! deadline (+ (now) 10000))
       (let
         [config
@@ -457,38 +471,48 @@
 
 (define (main) : i64
   (unless
-    (= (io.arg-count) 6)
-    (io.panic "SSH fixture expects port, user, public pin, key path and mode"))
+    (= (io.arg-count) 7)
+    (io.panic
+      "SSH fixture expects host, port, user, known_hosts line, key path and mode"))
   (let
-    [port-arg (io.arg 1)]
+    [host (io.arg 1)]
+    [port-arg (io.arg 2)]
     [port
       (match (string.parse-i64 (& port-arg))
         [(OkParseI64 port) port]
         [_ (io.panic "invalid SSH fixture port")])]
-    [pin-arg (io.arg 3)]
-    [mode (io.arg 5)]
+    [line (io.arg 4)]
+    [mode (io.arg 6)]
     [wrong (string.eq (& mode) "wrong-pin")]
     (unless
-      (and (> port 1023) (<= port 65535) (or wrong (string.eq (& mode) "exec")))
-      (io.panic "invalid SSH fixture port or mode"))
-    (set!
-      host-pin
-      (match (b64.decode (buf.str-as-bytes (& pin-arg)) 51)
-        [(Base64DecodeOk bytes)
-          (unless
-            (= (buf.len (& bytes)) 51)
-            (io.panic "invalid SSH fixture host blob length"))
-          bytes]
-        [_ (io.panic "invalid SSH fixture host blob")]))
-    (when
-      wrong
-      (let
-        [last (buf.ref (& host-pin) 50)]
-        (buf.bytes-set!
-          (buf.as-mut-bytes (&mut host-pin))
-          50
-          (bit-xor last (cast 1 : u8)))))
-    (set! deadline (+ (now) 10000))
-    (with
-      ([stream (connect port) net.cleanup-tcp-stream])
-      (run (&mut stream) (io.arg 2) (io.arg 4) wrong))))
+      (and
+        (string.eq (& host) "127.0.0.1")
+        (> port 1023)
+        (<= port 65535)
+        (or wrong (string.eq (& mode) "exec")))
+      (io.panic "invalid SSH fixture host, port or mode"))
+    (let
+      [identity (parse.KnownHostsIdentity host (parse.KnownHostsHostName) port)]
+      [sources (array (buf.from-bytes (buf.str-as-bytes (& line))))]
+      [policy
+        (match (hosts.prepare
+          (& sources)
+          (parse.KnownHostsIdentity
+            (string.copy (& identity.host))
+            identity.kind
+            port)
+          (& (hashed.default-limits)))
+          [(Ready policy) policy]
+          [_ (io.panic "invalid SSH fixture known_hosts policy")])]
+      (set! deadline (+ (now) 10000))
+      (with
+        ([stream (connect (& identity)) net.cleanup-tcp-stream])
+        (run
+          (&mut stream)
+          (io.arg 3)
+          (io.arg 5)
+          wrong
+          (client.exchanger
+            identity
+            (client.known-hosts-trust policy)
+            x25519.generate))))))

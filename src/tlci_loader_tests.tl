@@ -61,7 +61,7 @@
       (__tl_make-array i64 0)
       (__tl_make-array i64 0)
       0
-      (__tl_make-array true))))
+      (PrivateCell (__tl_make-array true)))))
 
 (define (tlci-loader-test-write-macro-entry!
   [storage : (&mut storage (__tl_dyn-array u8))]

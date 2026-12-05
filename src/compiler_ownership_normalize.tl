@@ -86,7 +86,8 @@
 ;; binder; what was found (0 not discharged, 1 discharged on only some paths,
 ;; 2 lost to a move that does not discharge it, 3 only partly discharged, 4 a
 ;; `with` owner moved out, 5-7 discharged on only some paths that first part
-;; at an `if` (or `and`, `or`), a `match` or a loop's exit); the exit (0 the
+;; at an `if` (or `and`, `or`), a `match` or a loop's exit), 8 a field
+;; projected from a temporary that requires whole discharge; the exit (0 the
 ;; end of its `let` scope, 1 a return, 2 a break, 3 a continue, 4 a `try`
 ;; propagation, -1 none) and the exit's or the losing move's source, or for
 ;; status 5-7 the source of the path still holding the owner
@@ -1290,10 +1291,15 @@
       (if (and (>= type 0) (< type (array-length state.type-keys)))
         (array-ref state.type-keys type)
         -1)]
-    (and
-      (>= key 0)
-      (< key (array-length state.products))
-      (array-ref state.products key).whole?)))
+    (normalize-whole-cleanup-class? state key)))
+
+(define (normalize-whole-cleanup-class?
+  [state : (& state NormalizeState)]
+  [key : i64]) : bool
+  (and
+    (>= key 0)
+    (< key (array-length state.products))
+    (array-ref state.products key).whole?))
 
 (define (normalize-copy-type? [state : (& state NormalizeState)] [type : i64]) : bool
   (array-ref state.body.types type).copy?)
@@ -7329,6 +7335,35 @@
             (try (normalize-owned-box! (& state) store lease step.container)))]
         [target : NormalizePlaceRoute
           (cond
+            ;; A temporary has no owner to restore or discharge after this
+            ;; projection. A named owner can still repair the part (#10705).
+            [(and
+                (>= step.ordinal 0)
+                (< route.loan 0)
+                (>= step.container 0)
+                (< step.container (array-length state.classes))
+                (array-ref state.classes step.container).cleanup?
+                (normalize-whole-cleanup-class?
+                  (& state)
+                  (array-ref state.classes step.container).key)
+                (=
+                  (normalize-binder-owner
+                    (& state)
+                    (normalize-place-root (& state) route.place))
+                  7))
+              (return
+                (NormalizeRouteResult.Err
+                  (box
+                    (OwnershipNormalizeFailure.Obligation
+                      (OwnershipObligationDiagnostic
+                        -1
+                        8
+                        -1
+                        (try (normalize-source-copy! state use-source))
+                        -1
+                        -1
+                        NormalizeMoveDiagnosticResult.No
+                        (own.ownership-source-copy use-source))))))]
             ;; Below an unnamed part only referents are out of reach; an
             ;; element below it is no longer box contents alone.
             ;; A reference held in an unnamed element is dereferenced

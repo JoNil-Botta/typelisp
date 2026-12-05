@@ -5879,9 +5879,14 @@
                 place?
                 (match (tc-expr-id ctx env receiver)
                   [(ResultTcType.Ok ty)
-                    (>
-                      (tc-selected-reference-kind ctx (tc-resolve-type ctx ty))
-                      0)]
+                    ;; Keep the receiver's place for the whole-owner check.
+                    (or
+                      (>
+                        (tc-selected-reference-kind
+                          ctx
+                          (tc-resolve-type ctx (ast.clone-ast-type (& ty))))
+                        0)
+                      (tc-whole-cleanup-owner-type? ctx ty))]
                   [_ false]))
                 (tc-selected-place-acquire
                   ctx
@@ -143722,6 +143727,8 @@
             (cdiag.compiler-diagnostic-typecheck-tag
               (cdiag.CompilerTypecheckKind.ResourceOwnership))
             (cond
+              [(= diagnostic.status 8)
+                "typecheck: bind this temporary to a local before projecting a field so it can be discharged whole"]
               [(= diagnostic.status 4)
                 (str_cat.str-cat
                   "typecheck: cleanup owner `"

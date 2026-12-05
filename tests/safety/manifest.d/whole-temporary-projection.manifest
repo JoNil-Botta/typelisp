@@ -1,0 +1,3 @@
+whole_temporary_field_reject|check-fail|tests/safety/whole_temporary_field_reject.tl|tests/safety/whole_temporary_field_reject.tl:15:17|error[E0211]: typecheck: bind this temporary to a local before projecting a field so it can be discharged whole
+whole_temporary_nested_field_reject|check-fail|tests/safety/whole_temporary_nested_field_reject.tl|tests/safety/whole_temporary_nested_field_reject.tl:15:17|error[E0211]: typecheck: bind this temporary to a local before projecting a field so it can be discharged whole
+whole_temporary_cleanup_ok|run-exit|tests/safety/whole_temporary_cleanup_ok.tl|1|-

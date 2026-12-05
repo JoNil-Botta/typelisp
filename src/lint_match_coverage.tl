@@ -13,7 +13,6 @@
 (import stdlib.string)
 (import stdlib.hashmap)
 (import stdlib.clone)
-(import stdlib.vector)
 (import stdlib.str_cat_runtime as str_cat)
 (import (hashmap.hashmap (Tuple i64 i64) i64) as span_index)
 (import compiler_ast_types as ast)
@@ -77,56 +76,38 @@
     (__tl_make-array CoverageArm 0)
     (__tl_make-array CoverageCandidate 0)))
 
-(import (vector.vector CoverageNode core) as node_vec)
-(import (vector.vector i64 core) as id_vec)
-(import (vector.vector CoverageArm core) as arm_vec)
-(import (vector.vector CoverageCandidate core) as candidate_vec)
-
-;; A scan while its file is walked. `__tl_array-push!` copies its whole array,
-;; so the columns grow as vectors and are copied to exact arrays once.
+;; The scan is built in two walks of the file: the first counts its nodes,
+;; children, arms and candidates, the second fills arrays of exactly those
+;; lengths by index (`__tl_array-push!` copies its whole array). The cursors
+;; are the counts so far; node 0 is the shared wildcard.
 (defstruct CoverageBuild
-  (nodes node_vec.Vec)
-  (children id_vec.Vec)
-  (arms arm_vec.Vec)
-  (candidates candidate_vec.Vec))
+  (fill? bool)
+  (scan CoverageScan)
+  (nodes i64)
+  (children i64)
+  (arms i64)
+  (candidates i64))
 
-(define (coverage-build-new) : CoverageBuild
-  (let
-    [build : CoverageBuild
-      (CoverageBuild
-        (node_vec.new)
-        (id_vec.new)
-        (arm_vec.new)
-        (candidate_vec.new))]
-    (node_vec.push-ref!
-      (&mut build.nodes)
-      (CoverageNode coverage-wild "" "" 0 0))
-    build))
+(define (coverage-build-count) : CoverageBuild
+  (CoverageBuild false (coverage-scan-disabled) 1 0 0 0))
 
-(define (coverage-build-finish [build : (& build CoverageBuild)]) : CoverageScan
+(define (coverage-build-fill [counts : (& counts CoverageBuild)]) : CoverageBuild
   (let
     [nodes : (__tl_dyn-array CoverageNode)
-      (__tl_make-array CoverageNode build.nodes.len)]
-    [children : (__tl_dyn-array i64) (__tl_make-array i64 build.children.len)]
-    [arms : (__tl_dyn-array CoverageArm)
-      (__tl_make-array CoverageArm build.arms.len)]
-    [candidates : (__tl_dyn-array CoverageCandidate)
-      (__tl_make-array CoverageCandidate build.candidates.len)]
-    (for [index (iterator.range 0 build.nodes.len)]
-      (set!
-        (array-ref nodes index)
-        (clone-coverage-node (& (array-ref build.nodes.slots index)))))
-    (for [index (iterator.range 0 build.children.len)]
-      (set! (array-ref children index) (array-ref build.children.slots index)))
-    (for [index (iterator.range 0 build.arms.len)]
-      (set!
-        (array-ref arms index)
-        (clone-coverage-arm (& (array-ref build.arms.slots index)))))
-    (for [index (iterator.range 0 build.candidates.len)]
-      (set!
-        (array-ref candidates index)
-        (clone-coverage-candidate (& (array-ref build.candidates.slots index)))))
-    (CoverageScan true nodes children arms candidates)))
+      (__tl_make-array CoverageNode counts.nodes)]
+    (set! (array-ref nodes 0) (CoverageNode coverage-wild "" "" 0 0))
+    (CoverageBuild
+      true
+      (CoverageScan
+        true
+        nodes
+        (__tl_make-array i64 counts.children)
+        (__tl_make-array CoverageArm counts.arms)
+        (__tl_make-array CoverageCandidate counts.candidates))
+      1
+      0
+      0
+      0)))
 
 ;; The segment before the variant spelling, or "" when it is unqualified.
 (define (coverage-qualifier [text : (& text str)]) : String
@@ -148,20 +129,27 @@
   [name : i64]
   [items : (__tl_dyn-array i64)]) : i64
   (let
-    [first : i64 build.children.len]
-    (for [index (iterator.range 0 (array-length items))]
-      (id_vec.push-ref! (&mut build.children) (array-ref items index)))
-    (node_vec.push-ref!
-      (&mut build.nodes)
-      (if (< name 0)
-        (CoverageNode kind "" "" first (array-length items))
-        (CoverageNode
-          kind
-          (lint_manual_result.manual-result-last-segment (ci.intern-str name))
-          (coverage-qualifier (ci.intern-str name))
-          first
-          (array-length items))))
-    (- build.nodes.len 1)))
+    [first : i64 build.children]
+    [id : i64 build.nodes]
+    (when
+      build.fill?
+      (for [index (iterator.range 0 (array-length items))]
+        (set!
+          (array-ref build.scan.children (+ first index))
+          (array-ref items index)))
+      (set!
+        (array-ref build.scan.nodes id)
+        (if (< name 0)
+          (CoverageNode kind "" "" first (array-length items))
+          (CoverageNode
+            kind
+            (lint_manual_result.manual-result-last-segment (ci.intern-str name))
+            (coverage-qualifier (ci.intern-str name))
+            first
+            (array-length items)))))
+    (set! build.children (+ first (array-length items)))
+    (set! build.nodes (+ id 1))
+    id))
 
 ;; At the top of an arm a bare name is a nullary variant; below it, a binding.
 (define (coverage-pattern!
@@ -308,29 +296,36 @@
       (when
         (!= mask 0)
         (let
-          [first-arm : i64 build.arms.len]
+          [first-arm : i64 build.arms]
           (for [index (iterator.range 0 arms.len)]
             (match (& (array-ref arms.slots index))
               [(Arm pattern body)
                 (let
-                  [span : ast.AstSourceSpan
-                    (lint_core.lint-no-effect-span-id body)]
                   [root : i64 (coverage-pattern! build pattern true)]
-                  (arm_vec.push-ref!
-                    (&mut build.arms)
-                    (CoverageArm
-                      root
-                      span
-                      (and
-                        (< index coverage-arm-limit)
-                        (!= (bit-and mask (shl 1 index)) 0)
-                        (> (ast.ast-source-span-start-line span) 0)))))]))
-          (candidate_vec.push-ref!
-            (&mut build.candidates)
-            (CoverageCandidate
-              (lint_manual_result.manual-result-span scrutinee)
-              first-arm
-              arms.len)))))))
+                  (when
+                    build.fill?
+                    (let
+                      [span : ast.AstSourceSpan
+                        (lint_core.lint-no-effect-span-id body)]
+                      (set!
+                        (array-ref build.scan.arms build.arms)
+                        (CoverageArm
+                          root
+                          span
+                          (and
+                            (< index coverage-arm-limit)
+                            (!= (bit-and mask (shl 1 index)) 0)
+                            (> (ast.ast-source-span-start-line span) 0))))))
+                  (set! build.arms (+ build.arms 1)))]))
+          (when
+            build.fill?
+            (set!
+              (array-ref build.scan.candidates build.candidates)
+              (CoverageCandidate
+                (lint_manual_result.manual-result-span scrutinee)
+                first-arm
+                arms.len)))
+          (set! build.candidates (+ build.candidates 1)))))))
 
 (define (coverage-scan-expr!
   [build : (&mut build CoverageBuild)]
@@ -370,13 +365,20 @@
     (coverage-scan-decl! build (& (array-ref decls.slots index)))))
 
 ;; Walk one parsed file for its candidate matches.
+(define (coverage-scan-walk!
+  [build : (&mut build CoverageBuild)]
+  [program : (& program ast.AstProgram)]) : unit
+  (match program
+    [(Program decls-box) (coverage-scan-decls! build (& (deref decls-box)))]))
+
 (define (coverage-scan-build [program : (& program ast.AstProgram)]) : CoverageScan
   (let
-    [build : CoverageBuild (coverage-build-new)]
-    (match program
-      [(Program decls-box)
-        (coverage-scan-decls! (&mut build) (& (deref decls-box)))])
-    (coverage-build-finish (& build))))
+    [counts : CoverageBuild (coverage-build-count)]
+    (coverage-scan-walk! (&mut counts) program)
+    (let
+      [build : CoverageBuild (coverage-build-fill (& counts))]
+      (coverage-scan-walk! (&mut build) program)
+      build.scan)))
 
 ;; Collect the candidate matches of one parsed file. Called only when the rule
 ;; is enabled, before the lint parse's pools are cleared for the check. The

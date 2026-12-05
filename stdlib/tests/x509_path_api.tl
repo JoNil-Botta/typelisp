@@ -567,29 +567,104 @@
     "unchecked malformed allow-list")
   (unchecked-case (trust.EkuDeny (oids "0500")) "unchecked malformed deny-list")
   (restriction-case
-    (one (trust.DisallowedAfter leaf-not-before-ticks))
+    (one
+      (trust.DisallowedAfter
+        leaf-not-before-ticks
+        (trust.Issuance)
+        (trust.AllUsages)))
     false
     "anchor-disallowed-after"
     "leaf notBefore at disallowed-after")
   (restriction-case
-    (one (trust.DisallowedAfter (+ leaf-not-before-ticks 10000)))
+    (one
+      (trust.DisallowedAfter
+        (+ leaf-not-before-ticks 10000)
+        (trust.Issuance)
+        (trust.AllUsages)))
     false
     "ok"
     "leaf notBefore before disallowed-after")
   (restriction-case
-    (one (trust.DisallowedAfter day-before-ticks))
+    (one
+      (trust.DisallowedAfter
+        day-before-ticks
+        (trust.Issuance)
+        (trust.AllUsages)))
     false
     "anchor-disallowed-after"
     "leaf after disallowed-after")
-  (let
-    [items : restrictions.Vec (restrictions.with-capacity 2)]
-    (restrictions.push! items (trust.DisallowedAfter day-before-ticks))
-    (restrictions.push! items (trust.EkuDeny (oids (& client-list))))
-    (restriction-case
-      items
-      false
-      "ok"
-      "disallowed-after scoped to denied usages"))
+  (for [clock (array (trust.Issuance) (trust.ValidationTime))]
+    (let
+      [at : i64
+        (match clock
+          [(trust.Issuance) leaf-not-before-ticks]
+          [(trust.ValidationTime) (* (+ now 11644473600000) 10000)])]
+      (restriction-case
+        (one
+          (trust.DisallowedAfter
+            at
+            clock
+            (trust.OnlyUsages (oids (& client-list)))))
+        false
+        "ok"
+        "TLS unaffected by same-copy clientAuth cutoff")
+      (restriction-case
+        (one
+          (trust.DisallowedAfter
+            at
+            clock
+            (trust.OnlyUsages (oids (& server-list)))))
+        false
+        "anchor-disallowed-after"
+        "serverAuth at its cutoff")
+      (restriction-case
+        (one
+          (trust.DisallowedAfter
+            (+ at 1)
+            clock
+            (trust.OnlyUsages (oids (& server-list)))))
+        false
+        "ok"
+        "serverAuth one tick before its cutoff")
+      (for [offset (array (cast 0 : i64) 1)]
+        (for [reversed (array false true)]
+          (let
+            [cutoff : trust.Anchors
+              (restricted-anchors
+                (one
+                  (trust.DisallowedAfter (+ at offset) clock (trust.AllUsages)))
+                false)]
+            [deny : trust.Anchors
+              (restricted-anchors
+                (one (trust.EkuDeny (oids (& client-list))))
+                false)]
+            [joined : trust.Result
+              (if reversed
+                (trust.union deny (& cutoff) (trust.default-limits))
+                (trust.union cutoff (& deny) (trust.default-limits)))]
+            (match joined
+              [(trust.AnchorsOk anchors)
+                (let
+                  [leaf : x509.Certificate (fixture "r_leaf")]
+                  [peers : certificates.Vec (peers-of "r_int")]
+                  [result : path.Result
+                    (run
+                      (& leaf)
+                      (& peers)
+                      (& anchors)
+                      (path.default-limits)
+                      now)]
+                  (test.assert-i64-eq
+                    (trust.count (& anchors))
+                    1
+                    "exact DER deduplicated")
+                  (test.assert-string-eq
+                    (& (outcome (& result)))
+                    (if (= offset 0)
+                      "anchor-disallowed-after"
+                      "ok")
+                    "an independent deny list cannot narrow the cutoff"))]
+              [_ (test.assert-true false "union of scoped restrictions")]))))))
   (let
     [result : path.Result
       (restriction-case

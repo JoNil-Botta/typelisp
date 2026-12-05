@@ -4193,8 +4193,8 @@
         [(ErrIoUnit error)
           (+= attempt 1)
           (if (< attempt 5)
-            (begin
-              (time.sleep-ms 15)
+            (let
+              [_slept (time.sleep-ms 15)]
               unit)
             (io.print-error
               (str_cat.str-cat
@@ -4215,8 +4215,8 @@
         [(ErrIoUnit error)
           (+= attempt 1)
           (if (< attempt 5)
-            (begin
-              (time.sleep-ms 15)
+            (let
+              [_slept (time.sleep-ms 15)]
               unit)
             (io.print-error
               (str_cat.str-cat

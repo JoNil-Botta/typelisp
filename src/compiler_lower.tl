@@ -29587,18 +29587,32 @@
                   (match left-lowered
                     [(LowerExpr.Expr left-state left-value left-value-ty)
                       (let
+                        ;; A cleanup owner carried by address compares that
+                        ;; address. Retain it when snapshotting the operand,
+                        ;; since copying the bytes would change its identity.
+                        [snapshot-ty : ast.AstType
+                          (if (and
+                            (lower-binop-group-eq? op)
+                            (lower-inline-aggregate-abi-copy-needed?
+                              scope.ctx
+                              (& left-value-ty))
+                            (tc_core.tc-cleanup-owning-aggregate-type?
+                              scope.ctx
+                              (ast.clone-ast-type (& left-value-ty))))
+                            (U64)
+                            left-value-ty)]
                         [left-fresh? : bool
                           (lower-fresh-operand-value?
                             scope.ctx
                             (& left-value)
-                            (& left-value-ty)
+                            (& snapshot-ty)
                             first-var)]
                         (match (try
                           (lower-snapshot-argument
                             scope.ctx
                             left-state
                             left-value
-                            left-value-ty
+                            snapshot-ty
                             (and
                               (not left-fresh?)
                               (lower-operand-snapshot-needed?

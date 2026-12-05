@@ -30,6 +30,7 @@
 (import (hashmap.hashmap i64 i64) as tc_i64_i64_map)
 (import (hashmap.hashmap (Tuple i64 i64) i64) as arena_store_nodes)
 (import compiler_parse_core as parser)
+(import compiler_module_name as module_name)
 (import read as reader)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -133200,6 +133201,24 @@
               "typecheck: Module macro output must include exactly one module declaration")))
         (match (ast.ast-decl-list-step generated)
           [(Cons first body-rest-box)
+            ;; Both transformer routes construct symbols without the source
+            ;; lexer. Check the full identity before using it as a module owner.
+            (match (& first)
+              [(or (Module target-module-id) (ModuleBody target-module-id _))
+                (let
+                  [name : String (tc-env-key-name-text target-module-id)]
+                  (unless
+                    (module_name.compiler-module-name-valid? (& name))
+                    (return
+                      (Err
+                        (box
+                          (macro-output-syntax-diag
+                            (& call-expr)
+                            (str_cat.str-cat
+                              "typecheck: invalid generated module name: `"
+                              name
+                              "`")))))))]
+              [_ unit])
             (match first
               [(ModuleBody target-module-id body-box)
                 (match (ast.ast-decl-list-step body-rest-box)

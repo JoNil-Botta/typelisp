@@ -22,11 +22,13 @@
 
 ;: Result of reading a millisecond timestamp.
 (defenum ResultTimeMs
+  (:must-use)
   (OkTimeMs i64)
   (ErrTimeMs TimeError))
 
 ;: Result of a time operation that returns no value.
 (defenum ResultTimeUnit
+  (:must-use)
   (OkTimeUnit)
   (ErrTimeUnit TimeError))
 

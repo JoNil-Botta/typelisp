@@ -16,8 +16,10 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.iterator)
 (import stdlib.string)
+(import stdlib.ssh_known_hosts_parse as hosts)
 (import stdlib.io)
 (import stdlib.test)
+(import stdlib.tests.ssh_transport_policy_api as tx)
 
 ;: Client identification without CRLF.
 (define (v-c) : String
@@ -227,8 +229,12 @@
           (secret.close-bytes expected)
           same)])))
 
+(define (identity) : hosts.KnownHostsIdentity
+  (hosts.KnownHostsIdentity "requested.example" (hosts.KnownHostsHostName) 2222))
+
 ;; Run the leaf over explicit spans into `payload`.
 (define (leaf-spans
+  [who : hosts.KnownHostsIdentity]
   [host : proposal.HostKey]
   [t : (& policy.Transcript)]
   [q-c : (& bytes)]
@@ -241,6 +247,7 @@
   (let
     [lim (wire.default-limits)]
     (kex.authenticate
+      who
       t
       host
       q-c
@@ -254,6 +261,7 @@
 
 ;; Run the leaf over a decoded reply with the recorded K.
 (define (leaf
+  [who : hosts.KnownHostsIdentity]
   [host : proposal.HostKey]
   [t : (& policy.Transcript)]
   [q-c : String]
@@ -265,6 +273,7 @@
     (match (decoded payload)
       [(EcdhReply key point sig)
         (leaf-spans
+          who
           host
           t
           (buf.as-bytes (& q))
@@ -300,7 +309,7 @@
     [_ (io.panic "not a reply")]))
 
 (define (check-candidate
-  [c : (& kex.HostCandidate)]
+  [c : (& c kex.HostCandidate)]
   [payload : (& bytes)]
   [ed? : bool]) : unit
   (test.assert-bool-eq
@@ -309,6 +318,16 @@
       [(RsaSha256) false])
     ed?
     "candidate algorithm")
+  (test.assert-string-eq
+    (kex.candidate-format c)
+    (if ed?
+      "ssh-ed25519"
+      "ssh-rsa")
+    "candidate key format")
+  (let
+    [origin : (& c hosts.KnownHostsIdentity) (kex.candidate-identity c)]
+    (test.assert-string-eq (& origin.host) "requested.example" "caller host")
+    (test.assert-i64-eq origin.port 2222 "caller port"))
   (check-blob (kex.candidate-blob c) payload))
 
 (define (check-material
@@ -384,7 +403,7 @@
   (let
     [t (transcript)]
     [payload (hex-bytes reply)]
-    (match (leaf host (& t) q-c (buf.as-bytes (& payload)) k mode)
+    (match (leaf (identity) host (& t) q-c (buf.as-bytes (& payload)) k mode)
       [(VerifyErr e)
         (test.assert-i64-eq (error-code e) 0 "recorded exchange")
         (io.panic "recorded exchange rejected")]
@@ -442,6 +461,7 @@
     [t (transcript)]
     [payload (hex-bytes (ed-reply))]
     (match (leaf
+      (identity)
       (proposal.Ed25519)
       (& t)
       (ed-qc)
@@ -461,7 +481,7 @@
   (let
     [t (transcript)]
     (expect-error
-      (leaf host (& t) q-c (buf.as-bytes (& reply)) k (kex.Initial))
+      (leaf (identity) host (& t) q-c (buf.as-bytes (& reply)) k (kex.Initial))
       code
       label)))
 
@@ -471,6 +491,7 @@
     [payload (hex-bytes (ed-reply))]
     (expect-error
       (leaf
+        (identity)
         (proposal.Ed25519)
         (& t)
         (ed-qc)
@@ -494,6 +515,7 @@
     [q (hex-bytes q-c)]
     (expect-error
       (leaf-spans
+        (identity)
         (proposal.Ed25519)
         (& t)
         (buf.as-bytes (& q))
@@ -505,6 +527,29 @@
         (kex.Initial))
       code
       label)))
+
+;; A peer offering only an unadmitted host algorithm never reaches exchange.
+(define (unsupported-host-algorithms) : unit
+  (let
+    [names
+      (array
+        "ssh-rsa"
+        "rsa-sha2-512"
+        "ssh-ed25519-cert-v01@openssh.com"
+        "rsa-sha2-256-cert-v01@openssh.com"
+        "sk-ssh-ed25519@openssh.com"
+        "ecdsa-sha2-nistp256"
+        "ssh-dss"
+        "unknown-host-key")]
+    (for [name (& names)]
+      (let
+        [peer
+          (tx.offer "curve25519-sha256,kex-strict-s" (string.copy name) 0 -1 "")]
+        [transport (tx.client)]
+        (test.assert-true
+          (tx.is-rejected?
+            (tx.recv (&mut transport) (buf.as-bytes (& peer)) 0 false))
+          "unsupported host algorithm refused")))))
 
 (define (mutations) : unit
   (let
@@ -593,6 +638,7 @@
         (match (decoded (buf.as-bytes (& payload)))
           [(EcdhReply key point sig)
             (leaf-spans
+              (identity)
               (proposal.Ed25519)
               (& t)
               (buf.as-bytes (& q))
@@ -641,7 +687,7 @@
         [share (x25519.public-key (& key))]
         [t (transcript)]
         [lim (wire.default-limits)]
-        (match (kex.start host (& t) key (kex.Initial) (& lim))
+        (match (kex.start (& (identity)) host (& t) key (kex.Initial) (& lim))
           [(StartErr _) (io.panic "start")]
           [(Started init pending)
             (let
@@ -738,6 +784,7 @@
   (fixtures)
   (session-carry)
   (trust-rejection)
+  (unsupported-host-algorithms)
   (mutations)
   (composed-path)
   42)

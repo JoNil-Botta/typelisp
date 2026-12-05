@@ -95,6 +95,16 @@
     "VirtualQuery"
     "WaitForSingleObject"
     "WideCharToMultiByte"))
+(define stdlib-ntdll-functions
+  (array
+    "NtClose"
+    "NtEnumerateKey"
+    "NtMapViewOfSection"
+    "NtOpenKeyEx"
+    "NtQueryValueKey"
+    "NtSetInformationFile"
+    "RtlFormatCurrentUserKeyPath"
+    "RtlFreeUnicodeString"))
 
 (define (binding-dll [text : (& str)] [at : i64] [end : i64]) : String
   (unless
@@ -111,7 +121,10 @@
     n.SystemImport)
   (let
     [length (string.string-length text)]
-    [count (+ (array-length stdlib-kernel-functions) 2)]
+    [count
+      (+
+        (array-length stdlib-kernel-functions)
+        (array-length stdlib-ntdll-functions))]
     [at : i64 0]
     (while (< at length)
       (let
@@ -142,12 +155,13 @@
           (n.SystemImport
             (string.copy (& (array-ref stdlib-kernel-functions i)))
             "kernel32.dll")))
-      (set!
-        (array-ref imports (- count 2))
-        (n.SystemImport "NtMapViewOfSection" "ntdll.dll"))
-      (set!
-        (array-ref imports (- count 1))
-        (n.SystemImport "NtSetInformationFile" "ntdll.dll"))
+      (+= index (array-length stdlib-kernel-functions))
+      (for [i (iterator.range 0 (array-length stdlib-ntdll-functions))]
+        (set!
+          (array-ref imports (+ index i))
+          (n.SystemImport
+            (string.copy (& (array-ref stdlib-ntdll-functions i)))
+            "ntdll.dll")))
       imports)))
 
 (define (windows-system-imports) : (__tl_dyn-array n.SystemImport)

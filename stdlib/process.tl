@@ -154,6 +154,7 @@
 ;: native authority. Cloning creates a different, unauthorized box identity.
 ;: Dropping a live child reaps it exactly once.
 (defstruct ProcessChild
+  (:must-use)
   (:cleanup cleanup-process-child)
   (authority (Box i64) (:cleanup process-child-authority-cleanup)))
 
@@ -176,6 +177,7 @@
 
 ;: Validated byte limits or the configuration error that rejected them.
 (defenum ResultProcessCaptureLimits
+  (:must-use)
   (OkProcessCaptureLimits ProcessCaptureLimits)
   (ErrProcessCaptureLimits ProcessError))
 
@@ -212,11 +214,13 @@
 
 ;: Result type for process execution APIs.
 (defenum ResultProcessOutput
+  (:must-use)
   (OkProcessOutput ProcessOutput)
   (ErrProcessOutput ProcessError))
 
 ;: Result type for asynchronous process start APIs.
 (defenum ResultProcessChild
+  (:must-use)
   (:cleanup cleanup-result-process-child)
   (OkProcessChild ProcessChild (:owned))
   (ErrProcessChild ProcessError))
@@ -224,6 +228,7 @@
 ;: Completion returns output. Timeout owns the original issued child and
 ;: dropping an unmatched timeout reaps that child.
 (defenum ProcessWaitResult
+  (:must-use)
   (:cleanup cleanup-process-wait-result)
   (ProcessWaitReady ProcessOutput)
   (ProcessWaitTimeout ProcessChild (:owned))
@@ -250,6 +255,7 @@
 ;: Independent live stream lengths sampled without moving either writer's
 ;: file cursor. The two streams can advance between samples.
 (defenum ProcessCaptureSizeResult
+  (:must-use)
   (ProcessCaptureSizesReady process_runtime.ProcessCaptureSizes)
   (ProcessCaptureSizesErr ProcessCaptureFailure))
 
@@ -257,6 +263,7 @@
 ;: OutputLimit carries final prefixes even when a live observation prompted
 ;: termination before the leader's natural exit.
 (defenum ProcessCaptureWaitResult
+  (:must-use)
   (:cleanup cleanup-process-capture-wait-result)
   (ProcessCaptureReady ProcessCapturedOutput)
   (ProcessCaptureOutputLimit ProcessCapturedOutput)

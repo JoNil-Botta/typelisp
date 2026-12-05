@@ -152,7 +152,8 @@ so this section only maps the modules by area. Import a module with
   `net/tls_transcript`, `tls_schedule`, `tls_record`,
   `net/url`, `net_windows` (Windows x64 TCP/UDP adapter), `net_windows_tcp`
   (stream operations), `net_windows_udp` (UDP entry point),
-  `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`, `ssh_wire_core`,
+  `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`,
+  `ssh_known_hosts_hash`, `ssh_known_hosts`, `ssh_wire_core`,
   `ssh_transport` (client transport engine over an injected duplex stream),
   `ssh_kex_exchange` (authenticated curve25519-sha256 client exchange),
   `ssh_aes128_gcm` (RFC 5647 packet protection with per-key limits),
@@ -167,8 +168,11 @@ so this section only maps the modules by area. Import a module with
   `x509_time`, `x509` (owned certificate models,
   exact signed bytes and parsed extensions; no trust/signature decisions),
   `x509_trust` (bounded, deduplicated trust-anchor sets from explicit DER/PEM
-  roots or paths, with store usage restrictions) and `x509_trust_linux` (fixed
-  system bundle discovery; the Windows system store is a follow-up).
+  roots or paths, with store usage restrictions), `x509_trust_linux` (fixed
+  system bundle discovery) and `x509_trust_windows` (registry Root store union,
+  Disallowed filtering, ProtectedRoots policy and the serialized-element parser,
+  over an injected registry) with `x509_trust_windows_host` (the live
+  read-only registry adapter through six named ntdll imports).
   See [certificate parsing](../docs/x509.md) for limits, the supported profile
   and trust-anchor sources.
   `x509_path` builds and validates bounded RFC 5280 paths for TLS server
@@ -815,6 +819,8 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `ssh_aes128_gcm.tl` | Move-only `SshSealState`/`SshOpenState` each own one `crypto_aes128_gcm` key context and the 12-byte IV, and reach the AEAD only through `gcm.seal`/`gcm.open`. Preflight (sequence, exact four-byte AAD, 16-byte alignment, configured cap, hard packet/block/wire-byte room) runs before any AES and advances nothing. A successful operation commits counters, the next sequence and the big-endian invocation field before returning output; the final invocation marks the state `Exhausted` instead of wrapping. `RekeyRequired` comes back with successful output, and policy validation reserves headroom for the old-key exchange. Any failure on a complete inbound frame poisons the state. Each seal allocates the 4-byte header, the 16-byte tag and fresh ciphertext; each open allocates fresh authenticated plaintext. The adapter wipes its nonce scratch, wipes plaintext rejected by body validation, and leaves AES/GHASH/tag comparison to the primitive. Rekey consumes and closes the old owner. Built-in `=`/`!=` still accept these owners (#10618). |
 | `ssh_userauth_client.tl` | One request is in flight at a time, as `ssh_auth_policy` decides. A probe or signed request is encoded once into an exact-size buffer and queued through the transport's preallocated application ring. Signing retains one TRUE request prefix and builds one owned preimage of `4 + session ID + prefix` bytes, into which the transport appends string(session ID) from its secret owner (`append-session-id-string`); the provider borrows only that preimage. Prefix, preimage and the copied signature are wiped on send, provider failure, failure or drop. Identity conversion allocates one policy identity per provider identity. `progress` takes packets into one local buffer that grows to the largest packet and is wiped after each; it never takes a packet after USERAUTH_SUCCESS, so the connection layer receives every later queued packet and unread byte. An idle `progress` ticks the policy deadline. |
 | `ssh_exec.tl` | The channel window, maximum packet and stream capacities are caller limits that `ssh_session` checks against the largest sealed transport payload and the inbound queue bytes before CHANNEL_OPEN. Output storage is one window-sized pool shared by stdout and stderr; stdin is one ring of `stdin-cap` bytes. Each queued packet is copied into one reusable inbox buffer of the transport packet size, decoded once into an engine event and wiped and each action is encoded once into an exact-size payload. While the transport applies backpressure, at most six encoded actions are held in one length-prefixed buffer, in order; no packet, stdin or acknowledgement is taken meanwhile, but the clock and cancellation still reach the engine. Teardown closes the transport once. |
+| `ssh_known_hosts_hash.tl` | Preflights the ordered batch's record, candidate, encoded-byte and decoded-byte budgets. Evaluates every canonical v1 selector once with the compatibility-only HMAC-SHA1 primitive before inspecting match bits. The batch retains redacted source ordinals, semantic IDs, lines, and statuses, with separate malformed, unsupported and indeterminate counts. |
+| `ssh_known_hosts.tl` | `prepare` binds ordered immutable byte snapshots to the canonical caller-origin lookup identity. Default ceilings cover 16 sources, 1 MiB total input subject to the selector-work budget, 8192 records, and 1024 hashed candidates. `evaluate` checks supported canonical key blobs from every relevant record, reports the verified peer's OpenSSH-style SHA256 fingerprint, and exposes only the first source ordinal and line per category. Unknown includes bounded canonical enrollment fields for independent review. Pass a prepared policy to `ssh_client_transport.known-hosts-trust` to admit only Trusted. The exchange driver exposes the decision through `ssh_client_transport.trust-report`. |
 | `ssh_client_transport.tl` | Each `init` copies the transport's session owner into one 32-byte secret owner on a rekey and allocates as `ssh_kex_exchange.start` does; the driver then holds that one pending exchange. Each `reply` decodes the held KEX_ECDH_REPLY once into spans, allocates as `finish`, `authenticate` and `accept` do, and copies the verified K_S blob once into the transport's `KexKeys`. The trust callback borrows only the verified candidate. A refused step drops the pending exchange, wiping its ephemeral, K, H and session owner. `progress` and `begin-userauth` allocate nothing of their own. |
 | `crypto_rsa_core.tl` | Key parsing rejects negative, noncanonical, undersized, oversized, or even public values before arithmetic allocation. Limb arrays allocate only at a selected 2048/3072/4096/8192-bit public capacity. Setup retains modulus and `R^2 mod n`; each public exponentiation allocates one exact-width result plus bounded 32-bit-limb results and 64-bit `2n+2` REDC scratch in the active arena. `public-exponentiation-retained-bytes-upper-bound` reports a conservative per-call bound from the checked public class, actual modulus limbs, and at-most-32-bit exponent. No routine accepts secret operands or claims constant-time behavior. |
 | `crypto_rsa_verify.tl` | Both public message verifiers reuse `crypto_rsa_core`'s checked exact-width exponentiation and one SHA-256 digest. PKCS#1 compares the complete fixed DER encoding without another output buffer. PSS bounds its MGF1 mask to the RSA maximum of 1024 bytes before allocation, then retains one mask, one decoded DB, a 72-byte recomputation input, and at most one 36-byte seed/counter input per mask digest block in the active arena. Rejection never publishes a partial result. |
@@ -844,6 +850,22 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `assert-*` helpers in `test.tl` | Non-allocating checks on success; `assert-string-eq` borrows compared text inputs while assertion messages remain owned `String` values for the current `panic` API. |
 | `text_buf.tl` / `text_buf_borrowed.tl` helpers | Owned `TextBuf` chunks and rendered strings allocate in the active arena. Append helpers avoid concatenating the accumulated prefix until `text_buf.render`; `text_buf.clear`/`text_buf.reset` return a fresh empty buffer value, and the `clear!`/`reset!` place macros clear a buffer in place. `TextBufBorrowed` carries one source lifetime, stores borrowed whole-text chunks, source slices, printable char chunks, and owned chunks without copying at append time. `text_buf_borrowed.append-copy` copies unrelated borrowed chunks into owned active-arena storage before appending, while `text_buf_borrowed.render` copies the ordered borrowed/owned chunks directly into one rendered string at the materialization boundary. |
 | `msvc.*` helpers | Non-owning target/tool/version/path inputs are borrowed `str` values. Discovery results store owned executable, PATH, LIB, and INCLUDE strings. PATH, Visual Studio toolset, and Windows SDK candidate scans use `StringVec` storage internally. Some internal path probes copy borrowed paths until the lower-level `io/fs` APIs are fully borrowed. |
+
+For SSH trust, build one lookup identity from the requested host and port
+before DNS or dialing. Give that identity to `ssh_client_transport.exchanger`
+and `ssh_known_hosts.prepare`. The driver carries it through the initial
+exchange and rekeys. The post-signature-verification candidate exposes the
+requested identity, negotiated signature algorithm, canonical key format and
+exact public-key blob. A prepared policy refuses a candidate for another
+endpoint. Supply snapshots in source order for evidence selection. Every
+source participates in the decision. Malformed relevant records
+and indeterminate selectors fail closed, including alongside a valid pin.
+OpenSSH ordinarily skips malformed rows. An exact revocation overrides trust
+and change. A different revoked key leaves an otherwise unknown host unknown.
+A CA row alone is unsupported for the raw-key client. Ed25519 and RSA with
+`rsa-sha2-256` signatures are admitted formats. RSA enrollment uses the
+`ssh-rsa` public-key format. Hashed selectors use SHA-1 only for OpenSSH lookup
+compatibility. Callers own policy file acquisition and any explicit enrollment.
 
 For a reference root `(& a T)` or `(&mut a T)`, the registration is keyed by
 that reference type. Its `debug-root` accepts a shared reborrow of the

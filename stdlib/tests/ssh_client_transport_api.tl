@@ -20,6 +20,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.iterator)
 (import stdlib.test)
+(import stdlib.string)
 (import stdlib.io)
 (import stdlib.crypto_random as random)
 (import stdlib.crypto_secret as secret)
@@ -106,12 +107,15 @@
   (set! asked (+ asked 1))
   (let
     [expected (fx.hex (host-blob))]
+    [endpoint (kex.candidate-identity c)]
     (set!
       saw-host
       (and
         (match (kex.candidate-algorithm c)
           [(Ed25519) true]
           [_ false])
+        (string.eq (& endpoint.host) "requested.example")
+        (= endpoint.port 2222)
         (same? (kex.candidate-blob c) (buf.as-bytes (& expected))))))
   trusting)
 
@@ -263,7 +267,10 @@
   (script-exchange! (reply 0))
   (tx.release!)
   (let
-    [s (drive (open-transport) (client.exchanger (trust-of) x25519.generate))]
+    [s
+      (drive
+        (open-transport)
+        (client.exchanger (kx.identity) (trust-of) x25519.generate))]
     [t s.transport]
     [x s.exchanger]
     (test.assert-i64-eq (tx.failure-code (& s.event)) 6 "keys rejected")

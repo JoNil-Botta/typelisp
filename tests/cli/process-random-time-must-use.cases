@@ -1,0 +1,217 @@
+# Owned process, random and time outcomes through source and embedded stdlib.
+
+do none
+target -
+opt -
+
+file process-must-use.tl
+(import stdlib.process as proc)
+(import stdlib.process_harness as harness)
+(import stdlib.process_runtime as runtime)
+
+(define (discard-public [child : (&mut proc.ProcessChild)]) : unit
+  (proc.run (proc.command "" (proc.args-empty)))
+  (proc.capture-limits -1 0 proc.FailAndTerminate)
+  (proc.capture-sizes child)
+  (proc.string-step (proc.args-empty))
+  (proc.command-cwd (& (proc.command "" (proc.args-empty))))
+  (proc.ProcessOutput 0 "" "")
+  unit)
+
+(define (discard-runtime) : unit
+  (runtime.wait-error)
+  (runtime.result-output-info (runtime.wait-error))
+  (runtime.result-child-info (runtime.wait-error-child))
+  (unsafe
+    (runtime.process-runtime-child-claim (box 0))
+    (runtime.read-capture-prefix -1 0)
+    unit)
+  unit)
+
+(define (discard-completion [channel : (& harness.ParentChannel)]) : unit
+  (harness.parent-completion channel 0)
+  unit)
+
+(cfg
+  process-must-use-linux-probe
+  (define (discard-linux) : unit
+    (unsafe
+      (runtime.linux-prepare
+        (proc.runtime-command (& (proc.command "" (proc.args-empty))))
+        0)
+      (runtime.linux-prepare-inherit
+        (proc.runtime-command (& (proc.command "" (proc.args-empty)))))
+      (runtime.linux-read-exec-status -1)
+      (runtime.ProcessLinuxExecStatus.ProcessLinuxExecChannelFailed -38)
+      (runtime.linux-read-capture -1)
+      (runtime.linux-reap-child -1 0)
+      unit)
+    (runtime.linux-record-close (runtime.linux-failure-none) -5)
+    unit))
+
+(define (consume-process) : i64
+  (match (proc.start (proc.command "" (proc.args-empty)))
+    [(OkProcessChild child)
+      (proc.cleanup-process-child child)
+      0]
+    [(ErrProcessChild _)
+      (match (proc.run (proc.command "" (proc.args-empty)))
+        [(OkProcessOutput output) output.status]
+        [(ErrProcessOutput _) 1])]))
+end-file
+
+file random-time-must-use.tl
+(import stdlib.random as rng)
+(import stdlib.time as clock)
+
+(define (discard-results) : unit
+  (rng.bounded (rng.seed 1) 0)
+  (rng.weighted-index (rng.seed 1) (rng.weight-list-empty))
+  (rng.weight-list-total (rng.weight-list-empty))
+  (rng.system-seed)
+  (clock.monotonic-ms)
+  (clock.sleep-ms 0)
+  (rng.seed 1)
+  (rng.next (rng.seed 1))
+  (rng.RandomSystemSeedError.RandomSystemSeedUnavailable "fixture")
+  unit)
+
+(define (consume-results) : i64
+  (let
+    [_ignored-clock (clock.unix-ms)]
+    (match (rng.bounded (rng.seed 1) 10)
+      [(OkRandomBounded successor value)
+        (+ value (rng.draw-value (rng.next successor)))]
+      [(ErrRandomBounded _) (clock.ms-or (clock.monotonic-ms) -1)])))
+
+(define (handle-sleep) : bool
+  (match (clock.sleep-ms 0)
+    [(OkTimeUnit) true]
+    [(ErrTimeUnit _) false]))
+end-file
+
+case process-must-use-public-and-runtime
+cwd {{dir}}
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/process-must-use.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/process-must-use.tl" --target {{host-target}}
+exit 0
+stderr empty
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint "{{work}}/process-must-use.tl" --target {{host-target}} --format flat --check --stdlib-root "{{root}}/stdlib" > source.txt
+exit 1
+stderr empty
+in file {{dir}}/source.txt
+contains unused must-use value of type stdlib.process_harness/Completion
+contains unused must-use value of type stdlib.process_runtime/ProcessCapturePrefixResult
+contains unused must-use value of type stdlib.process_runtime/ProcessRuntimeChildClaim
+contains unused must-use value of type stdlib.process_runtime/ProcessRuntimeChildInfo
+contains unused must-use value of type stdlib.process_runtime/ProcessRuntimeOutputInfo
+contains unused must-use value of type stdlib.process_runtime/ResultProcessRuntimeOutput
+contains unused must-use value of type stdlib.process/ProcessCaptureSizeResult
+contains unused must-use value of type stdlib.process/ResultProcessCaptureLimits
+contains unused must-use value of type stdlib.process/ResultProcessOutput
+contains lint: 9 finding(s)
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint "{{work}}/process-must-use.tl" --target {{host-target}} --format flat --check
+exit 1
+stderr empty
+same "{{dir}}/source.txt" "{{stdout}}"
+
+case process-must-use-linux
+cwd {{dir}}
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/process-must-use.tl" --target linux-x86_64 --cfg process-must-use-linux-probe --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/process-must-use.tl" --target linux-x86_64 --cfg process-must-use-linux-probe
+exit 0
+stderr empty
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint "{{work}}/process-must-use.tl" --target linux-x86_64 --cfg process-must-use-linux-probe --format flat --check --stdlib-root "{{root}}/stdlib" > source.txt
+exit 1
+stderr empty
+in file {{dir}}/source.txt
+contains unused must-use value of type stdlib.process_runtime/ProcessLinuxFailure
+contains unused must-use value of type stdlib.process_runtime/ProcessLinuxChildWait
+contains unused must-use value of type stdlib.process_runtime/ProcessLinuxCaptureResult
+contains unused must-use value of type stdlib.process_runtime/ProcessLinuxExecStatus
+contains unused must-use value of type stdlib.process_runtime/ProcessLinuxExecOutcome
+contains unused must-use value of type stdlib.process_runtime/ProcessLinuxInheritedSpawn
+contains unused must-use value of type stdlib.process_runtime/ProcessLinuxSpawn
+contains unused must-use value of type stdlib.process_harness/Completion
+contains unused must-use value of type stdlib.process_runtime/ProcessCapturePrefixResult
+contains unused must-use value of type stdlib.process_runtime/ProcessRuntimeChildClaim
+contains unused must-use value of type stdlib.process_runtime/ProcessRuntimeChildInfo
+contains unused must-use value of type stdlib.process_runtime/ProcessRuntimeOutputInfo
+contains unused must-use value of type stdlib.process_runtime/ResultProcessRuntimeOutput
+contains unused must-use value of type stdlib.process/ProcessCaptureSizeResult
+contains unused must-use value of type stdlib.process/ResultProcessCaptureLimits
+contains unused must-use value of type stdlib.process/ResultProcessOutput
+contains lint: 16 finding(s)
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint "{{work}}/process-must-use.tl" --target linux-x86_64 --cfg process-must-use-linux-probe --format flat --check
+exit 1
+stderr empty
+same "{{dir}}/source.txt" "{{stdout}}"
+
+case random-time-must-use
+cwd {{dir}}
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/random-time-must-use.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check "{{work}}/random-time-must-use.tl" --target {{host-target}}
+exit 0
+stderr empty
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint "{{work}}/random-time-must-use.tl" --target {{host-target}} --format flat --check --stdlib-root "{{root}}/stdlib" > source.txt
+exit 1
+stderr empty
+in file {{dir}}/source.txt
+contains random-time-must-use.tl:10:3: unused must-use value of type stdlib.time/ResultTimeUnit
+contains unused must-use value of type stdlib.time/ResultTimeMs
+contains unused must-use value of type stdlib.random/ResultSystemSeed
+contains unused must-use value of type stdlib.random/RandomWeightTotalResult
+contains unused must-use value of type stdlib.random/RandomWeightedIndexResult
+contains unused must-use value of type stdlib.random/RandomBoundedResult
+contains lint: 6 finding(s)
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" lint "{{work}}/random-time-must-use.tl" --target {{host-target}} --format flat --check
+exit 1
+stderr empty
+same "{{dir}}/source.txt" "{{stdout}}"
+
+case process-start-discard-ownership
+file process-start-discard.tl
+(import stdlib.process as proc)
+
+(define (discard-start) : unit
+  (proc.start (proc.command "" (proc.args-empty)))
+  unit)
+end-file
+
+cwd {{dir}}
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check process-start-discard.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" > source.txt 2> source.err
+exit 1
+in file {{dir}}/source.err
+contains error[E0211]: typecheck: cleanup obligation of this discarded expression is not discharged
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check process-start-discard.tl --target {{host-target}}
+exit 1
+same "{{dir}}/source.err" "{{stderr}}"
+
+case process-child-discard-ownership
+file process-child-discard.tl
+(import stdlib.process as proc)
+
+(define (start-child) : proc.ProcessChild
+  (match (proc.start (proc.command "" (proc.args-empty)))
+    [(OkProcessChild child) child]
+    [(ErrProcessChild _) (proc.ProcessChild (box 0))]))
+
+(define (discard-child) : unit
+  (start-child)
+  unit)
+end-file
+
+cwd {{dir}}
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check process-child-discard.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" > source.txt 2> source.err
+exit 1
+in file {{dir}}/source.err
+contains error[E0211]: typecheck: cleanup obligation of this discarded expression is not discharged
+exec env TYPELISP_SYSROOT=none TYPELISP_STDLIB_ROOT= "{{compiler}}" check process-child-discard.tl --target {{host-target}}
+exit 1
+same "{{dir}}/source.err" "{{stderr}}"

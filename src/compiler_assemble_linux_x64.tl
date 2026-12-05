@@ -356,7 +356,7 @@
               (buf.byte-buf-builder-finish-string (& names))
               headers
               symtab)]
-          [bytes (try (elf.serialize (& plan) (Assembled (& contents))))]
+          [bytes (try (elf.serialize (& plan) (& contents)))]
           (Ok (archive.Object bytes tables.exports)))))))
 
 ;; The caller owns a scratch scope covering assembly and the object write.

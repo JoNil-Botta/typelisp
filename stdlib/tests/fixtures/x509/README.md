@@ -37,3 +37,21 @@ errors, every truncated RSA prefix, 512 deterministic DER mutations (seed
 6987) and 256 deterministic PEM mutations (seed 7468). Mutation acceptance
 does not imply authenticity; unchanged or changed signature bytes can be
 well-encoded while carrying no valid signature.
+
+## Windows store regressions
+
+The Windows tests pin public certificate DER from Microsoft's root catalog.
+EC-ACC has a canonical 16-octet negative serial beginning at byte 15.
+Its DER SHA-256 is `88497f01602f3154246ae28c4d5aef10f1d87ebb76626f4ae0b7f95ba7968799`.
+The native fixture loads that exact DER from an isolated HKCU key.
+[EC-ACC catalog certificate](http://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en/28903a635b5280fae6774c0b6da7d6baa64af2e8.crt)
+
+Trustwave Global ECC P256 and P384 encode KeyUsage as `03 03 07 06 00`.
+The last significant named bit is zero, which violates DER's shortest
+encoding for a named bit list (X.690 section 11.2.2). The redundant final
+octet is at byte 495 in P256 and 524 in P384. The live test checks the
+catalog DER by SHA-256 before expecting that exact error. The isolated
+native test adds the pinned P256 certificate to the successful EC-ACC store
+and requires the load to fail at entry 1, byte 495.
+[P256 catalog certificate](http://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en/b49082dd450cbe8b5bb166d3e2a40826cded42cf.crt),
+[P384 catalog certificate](http://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en/e7f3a3c8cf6fc3042e6d0e6732c59e68950d5ed2.crt)

@@ -200,9 +200,12 @@ providers for the stdlib, CLI and TLCI runtime. These include the process
 containment APIs, `GetFileSizeEx` for bounded capture,
 `GetFileInformationByHandle` for locked checkout verification, and
 `GetConsoleCP` and `SetConsoleCtrlHandler` for publication cancellation. The
-ntdll providers are `NtCreateFile`, `NtMapViewOfSection` and `NtSetInformationFile`. The compiler's
-direct extern admission is a separate compiler
-boundary. Provider availability does not cause an import to be emitted.
+ntdll providers include `NtCreateFile`, `NtMapViewOfSection` and
+`NtSetInformationFile` for the runtime and filesystem. The X.509 registry
+reader uses `NtClose`, `NtEnumerateKey`, `NtOpenKeyEx`, `NtQueryValueKey`,
+`RtlFormatCurrentUserKeyPath` and `RtlFreeUnicodeString`. The compiler's
+direct extern admission is a separate compiler boundary. Provider availability
+does not cause an import to be emitted.
 Only live unresolved edges use the built-in map, and explicit short-import
 archive members continue to carry their own providers. Unknown functions or
 mismatched DLLs reject for a structured system import request.

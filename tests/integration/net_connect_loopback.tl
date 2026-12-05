@@ -91,6 +91,39 @@
               (io.panic "winner did not close")))))]
     [_ (io.panic "accept connected peer")]))
 
+; Linux accepts an unspecified destination and reports its loopback peer.
+(cfg
+  linux
+  (define (wildcard!
+    [state : (&mut native.Resolver)]
+    [listener : (&mut net.TcpListener)]
+    [endpoint : net.SocketAddr]
+    [deadline : i64]
+    [limits : net.NetLimits]) : unit
+    (let
+      [ipv4? : bool (= (net.address-family endpoint) 4)]
+      (with
+        ([stream
+            (winner
+              (native.resolve-and-connect!
+                state
+                (if ipv4?
+                  "0.0.0.0"
+                  "::")
+                (cast (net.socket-addr-port endpoint) : u16)
+                (connect.Request
+                  (if ipv4?
+                    (OnlyV4)
+                    (OnlyV6))
+                  deadline
+                  1024
+                  1)
+                net.never-canceled)
+              endpoint)
+            net.cleanup-tcp-stream])
+        (send! (&mut stream) limits))
+      (receive! listener limits))))
+
 ; The IPv4 client owns 127.0.0.1:port without listening there. Binding ::1
 ; to that port gives a deterministic refusal followed by an IPv6 listener.
 (define (fallback!
@@ -124,6 +157,7 @@
                 net.cleanup-tcp-stream])
             (send! (&mut stream) limits))
           (receive! (&mut listener) limits)
+          (cfg linux (wildcard! state (&mut listener) endpoint deadline limits))
           true)])))
 
 (define (exercise!
@@ -141,6 +175,9 @@
             [endpoint
               (address (net.tcp-listener-local-address! (&mut listener)))]
             [port (net.socket-addr-port endpoint)]
+            (cfg
+              linux
+              (wildcard! state (&mut listener) endpoint deadline limits))
             (for [_attempt (iterator.range 0 8)]
               (let
                 [done

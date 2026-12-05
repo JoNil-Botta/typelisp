@@ -132,14 +132,16 @@
 ;: Construct only rooted DNS candidates, retaining suffix order and provenance.
 (define (plan-queries
   [snapshot : (& snapshot config.ResolverConfig)]
-  [name : names.DnsName]
+  [name : (& names.DnsName)]
   [family : FamilyPolicy]) : Plan
   (let
     [out : QueryPlan (QueryPlan (make-array Candidate 6) 0 family)]
     (when
-      (or (names.rooted? (& name)) (> (names.label-count (& name)) 1))
-      (set! name.rooted true)
-      (set! (array-ref out.candidates 0) (Candidate name (ExactName)))
+      (or (names.rooted? name) (> (names.label-count name) 1))
+      (let
+        [rooted : names.DnsName (names.clone-dns-name name)]
+        (set! rooted.rooted true)
+        (set! (array-ref out.candidates 0) (Candidate rooted (ExactName))))
       (set! out.len 1)
       (return (Queries out)))
     (for [index (iterator.range 0 (config.suffix-count snapshot))]
@@ -147,7 +149,7 @@
         [suffix : (& snapshot names.DnsName) (config.suffix-ref snapshot index)]
         (when
           (not (or (names.localhost? suffix) (names.invalid? suffix)))
-          (match (names.join-rooted (& name) suffix)
+          (match (names.join-rooted name suffix)
             [(DnsNameErr _) unit]
             [(DnsNameOk expanded)
               (set!
@@ -176,9 +178,9 @@
     [(DnsNameOk name) (Name name)]))
 
 ;: Apply the family policy to a parsed host and prepare DNS queries when local lookup has no answer.
-(define (plan-host
+(define (plan-parsed-host
   [snapshot : (& snapshot config.ResolverConfig)]
-  [host : Host]
+  [host : (& Host)]
   [family : FamilyPolicy]) : Plan
   (match host
     [(Literal address)
@@ -188,18 +190,25 @@
     [(BadName error) (InvalidName error)]
     [(Name name)
       (cond
-        [(names.localhost? (& name))
+        [(names.localhost? name)
           (let
             [addresses : config.HostAddresses (config.localhost-addresses)]
             (local-plan family (config.address-view (& addresses))))]
-        [(names.invalid? (& name)) (NotFound)]
+        [(names.invalid? name) (NotFound)]
         [else
           (let
             [addresses : config.HostAddresses
-              (config.hosts-lookup (config.hosts snapshot) (& name))]
+              (config.hosts-lookup (config.hosts snapshot) name)]
             (if (= (config.address-count (& addresses)) 0)
               (plan-queries snapshot name family)
               (local-plan family (config.address-view (& addresses)))))])]))
+
+;: Apply policy to an owned parsed host.
+(define (plan-host
+  [snapshot : (& snapshot config.ResolverConfig)]
+  [host : Host]
+  [family : FamilyPolicy]) : Plan
+  (plan-parsed-host snapshot (& host) family))
 
 ;: Parse the input host and build its lookup plan from the configuration snapshot.
 (define (plan

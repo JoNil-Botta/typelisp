@@ -6,6 +6,8 @@
 (import stdlib.io)
 (import stdlib.net)
 (import stdlib.net.connect)
+(import stdlib.net.ip)
+(import stdlib.profile)
 (import stdlib.net.resolver)
 (import stdlib.net.resolver_socket as socket)
 (import stdlib.net.resolver_policy as policy)
@@ -19,6 +21,12 @@
   (CancelBetween)
   (ExpireBetween)
   (BadFinish)
+  (ExpireOnFinish)
+  (CancelOnFinish)
+  (WildcardPeer)
+  (PeerError)
+  (ExpireOnPeer)
+  (CancelOnPeer)
   (CorruptInterrupt)
   (ClockDuringDns)
   (TransportUnsupported)
@@ -33,6 +41,8 @@
 (define closes : i64
   0)
 (define waits : i64
+  0)
+(define peer-calls : i64
   0)
 (define first-work : i64
   0)
@@ -62,6 +72,7 @@
   (set! creates 0)
   (set! closes 0)
   (set! waits 0)
+  (set! peer-calls 0)
   (set! first-work 0)
   (set! fail-sample? false)
   (set! dns-creates 0)
@@ -133,7 +144,11 @@
                 (= scenario (BadFinish))
                 (expect (= req.limits.work 1) "remaining work for next address"))))
           (if (or
-            (= scenario (Success))
+            (match scenario
+              [(or (Success) (WildcardPeer) (PeerError) (ExpireOnPeer)
+                   (CancelOnPeer))
+                true]
+              [_ false])
             (and
               (or (= scenario (RefuseFirst)) (= scenario (BadFinish)))
               (= creates 2)))
@@ -141,6 +156,14 @@
             (PendingConnect live))]
         [(FinishConnect)
           (expect (= live req.token) "finish losing token")
+          (when
+            (and (= scenario (ExpireOnFinish)) (= creates 2))
+            (set! tick 150)
+            (return (net.NetReply (Complete) buffer 2)))
+          (when
+            (= scenario (CancelOnFinish))
+            (set! canceled? true)
+            (return (net.NetReply (Complete) buffer 2)))
           (when
             (= scenario (BadFinish))
             (return (net.NetReply (Created live) buffer finish-calls)))
@@ -153,6 +176,18 @@
                   (if (= creates 1)
                     (ConnectionRefused)
                     (NetworkUnreachable))))))]
+        [(PeerAddress)
+          (expect (= live req.token) "peer lookup losing token")
+          (expect (= req.limits.work 1) "peer lookup uses remaining work")
+          (+= peer-calls 1)
+          (when (= scenario (ExpireOnPeer)) (set! tick 150))
+          (when (= scenario (CancelOnPeer)) (set! canceled? true))
+          (if (= scenario (PeerError))
+            (Failed (net.error (HostFailure)))
+            (Endpoint
+              (if (= (net.address-family last-endpoint) 4)
+                (V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 443))
+                (V6 (net.SocketAddrV6 (ip.ipv6 0 0 0 0 0 0 0 1) 443 0)))))]
         [(WaitWrite)
           (expect
             (and (= scenario (WaitAtEnd)) (= tick 145) (= req.value 5))
@@ -204,6 +239,145 @@
         "winner closes once")
       (net.cleanup-tcp-stream stream)]
     [_ (io.panic "expected connected stream")]))
+
+(define (no-error? [category : connect.Category]) : bool
+  (match category
+    [(None) true]
+    [_ false]))
+
+(define (check-successful-stop [log : connect.Attempts]) : unit
+  (expect
+    (and
+      (= log.count 1)
+      (no-error? log.last)
+      (no-error? log.first-v4)
+      (no-error? log.first-v6))
+    "successful socket attempt counts without a socket error"))
+
+(define (check-peer-error [log : connect.Attempts] [kind : net.NetErrorKind]) : unit
+  (match log.last
+    [(Failed actual)
+      (expect (and (= log.count 1) (= actual kind)) "peer failure diagnostics")]
+    [_ (io.panic "peer failure has no category")]))
+
+(define (late-success) : unit
+  (let
+    [state (dns.open "192.0.2.9 mix.test\n2001:db8::8 mix.test\n" "" 0)]
+    (reset! (ExpireOnFinish))
+    (match (run (&mut state) "mix.test" (V4ThenV6) 6 2)
+      [(Stopped (TimedOut) log)
+        (expect
+          (and (= log.count 2) (= creates 2) (= closes 2) (= live 0))
+          "late successful finish closes and counts both attempts")
+        (match log.last
+          [(Failed (ConnectionRefused)) unit]
+          [_ (io.panic "late finish preserves last error")])
+        (match log.first-v4
+          [(Failed (ConnectionRefused)) unit]
+          [_ (io.panic "late finish preserves first error")])
+        (expect
+          (no-error? log.first-v6)
+          "successful IPv6 attempt has no socket error")]
+      [_ (io.panic "late finish published a stream")])
+    (reset! (CancelOnFinish))
+    (match (run (&mut state) "mix.test" (V4ThenV6) 3 2)
+      [(Stopped (Canceled) log)
+        (check-successful-stop log)
+        (expect
+          (and (= creates 1) (= closes 1) (= live 0))
+          "canceled successful finish closes once with no work left")]
+      [_ (io.panic "canceled finish published a stream")])))
+
+(define (wildcard-winner [result : connect.Result] [expected : net.SocketAddr]) : unit
+  (match result
+    [(Connected stream peer)
+      (expect
+        (and (= peer-calls 1) (query.endpoint-equal? peer expected))
+        "wildcard resolved to the adapter's concrete peer")
+      (net.cleanup-tcp-stream stream)]
+    [_ (io.panic "wildcard connect failed")])
+  (expect (and (= closes 1) (= live 0)) "wildcard winner closes once"))
+
+(define (wildcard-peers) : unit
+  (let
+    [state (dns.open "" "nameserver 192.0.2.1\n" 0)]
+    [v4 : net.SocketAddr (V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 443))]
+    [v6 : net.SocketAddr
+      (V6 (net.SocketAddrV6 (ip.ipv6 0 0 0 0 0 0 0 1) 443 0))]
+    (reset! (WildcardPeer))
+    (wildcard-winner (run (&mut state) "0.0.0.0" (OnlyV4) 2 1) v4)
+    (reset! (WildcardPeer))
+    (wildcard-winner (run (&mut state) "::" (OnlyV6) 2 1) v6)
+    (reset! (WildcardPeer))
+    (dns.turn "wildcard.test." 1 (UnspecifiedV4))
+    (wildcard-winner (run (&mut state) "wildcard.test." (OnlyV4) 3 1) v4)
+    (dns.finish)
+    (reset! (WildcardPeer))
+    (match (run (&mut state) "0.0.0.0" (OnlyV4) 1 1)
+      [(Stopped (WorkExhausted) log)
+        (check-peer-error log (WorkExhausted))
+        (expect (= peer-calls 0) "no work to dispatch a peer query")]
+      [_ (io.panic "wildcard lookup bypassed work allowance")])
+    (expect (and (= closes 1) (= live 0)) "peer work exhaustion rolls back")
+    (reset! (PeerError))
+    (match (run (&mut state) "0.0.0.0" (OnlyV4) 2 1)
+      [(Stopped (ConnectFailed) log) (check-peer-error log (HostFailure))]
+      [_ (io.panic "peer query failure was lost")])
+    (expect
+      (and (= peer-calls 1) (= closes 1) (= live 0))
+      "peer failure rolls back")
+    (reset! (ExpireOnPeer))
+    (match (run (&mut state) "0.0.0.0" (OnlyV4) 2 1)
+      [(Stopped (TimedOut) log) (check-successful-stop log)]
+      [_ (io.panic "late peer query published a stream")])
+    (expect
+      (and (= peer-calls 1) (= closes 1) (= live 0))
+      "late peer rolls back")
+    (reset! (CancelOnPeer))
+    (match (run (&mut state) "::" (OnlyV6) 2 1)
+      [(Stopped (Canceled) log) (check-successful-stop log)]
+      [_ (io.panic "canceled peer query published a stream")])
+    (expect
+      (and (= peer-calls 1) (= closes 1) (= live 0))
+      "canceled peer rolls back")))
+
+(define (stopped-before-hosts) : unit
+  (let
+    [empty (dns.open "" "" 0)]
+    [populated
+      (dns.open
+        "192.0.2.1 many.test\n192.0.2.2 many.test\n192.0.2.3 many.test\n192.0.2.4 many.test\n192.0.2.5 many.test\n192.0.2.6 many.test\n192.0.2.7 many.test\n192.0.2.8 many.test\n"
+        ""
+        0)]
+    (reset! (Success))
+    (set! canceled? true)
+    (let
+      [before : i64 (profile.alloc-total)]
+      (match (run (&mut empty) "many.test" (OnlyV4) 1 1)
+        [(Stopped (Canceled) _) unit]
+        [_ (io.panic "empty hosts cancellation")])
+      (let
+        [parse-bytes : i64 (- (profile.alloc-total) before)]
+        [before-canceled : i64 (profile.alloc-total)]
+        (match (run (&mut populated) "many.test" (OnlyV4) 1 1)
+          [(Stopped (Canceled) log)
+            (expect (= log.count 0) "no attempted sockets")]
+          [_ (io.panic "hosts cancellation")])
+        (expect
+          (= (- (profile.alloc-total) before-canceled) parse-bytes)
+          "cancellation did not allocate hosts lookup results")
+        (set! canceled? false)
+        (set! tick 150)
+        (let
+          [before-expired : i64 (profile.alloc-total)]
+          (match (run (&mut populated) "many.test" (OnlyV4) 1 1)
+            [(Stopped (TimedOut) log)
+              (expect (= log.count 0) "no attempted sockets")]
+            [_ (io.panic "hosts deadline")])
+          (expect
+            (= (- (profile.alloc-total) before-expired) parse-bytes)
+            "deadline did not allocate hosts lookup results"))))
+    (expect (= creates 0) "stopped hosts lookup reached no destination")))
 
 (define (selection) : unit
   (let
@@ -445,6 +619,9 @@
     (dns.finish)))
 
 (define (main) : i64
+  (late-success)
+  (wildcard-peers)
+  (stopped-before-hosts)
   (selection)
   (corrupt-finish)
   (factory-errors)

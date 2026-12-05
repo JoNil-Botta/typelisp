@@ -491,7 +491,15 @@
   [input : (& str)]
   [family : policy.FamilyPolicy]) : PreparedPlan
   (with-scratch
-    (detach-plan (policy.plan (& resolver.state.snapshot) input family))))
+    (prepare-host-plan resolver (& (policy.parse-host input)) family)))
+
+;: Plan a validated host using the caller's temporary parser storage.
+(define (prepare-host-plan
+  [resolver : (& Resolver)]
+  [host : (& policy.Host)]
+  [family : policy.FamilyPolicy]) : PreparedPlan
+  (detach-plan
+    (policy.plan-parsed-host (& resolver.state.snapshot) host family)))
 
 ;: Resolve a literal, local name, hosts entry, or DNS candidate. No I/O is
 ;: performed for local results. A conclusive DNS result commits fresh cache
@@ -523,8 +531,7 @@
   [budget : (&mut query.QueryBudget)]) : ResolveResult
   (finish-plan!
     resolver
-    (with-scratch
-      (detach-plan (policy.plan-host (& resolver.state.snapshot) host family)))
+    (with-scratch (prepare-host-plan resolver (& host) family))
     budget))
 
 ;: Check the deadline after planning and again before committing DNS results to the cache.

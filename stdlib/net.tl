@@ -2094,6 +2094,19 @@
   [req : NetRequest]
   [limits : NetLimits]
   [wait? : bool]) : NetStep
+  (let
+    [left : i64 limits.work]
+    (control-counted! owner kind req limits wait? (&mut left))))
+
+;: Return unused work from a checked control dispatch.
+(define (control-counted!
+  [owner : (&mut owner SocketOwner)]
+  [kind : SocketKind]
+  [req : NetRequest]
+  [limits : NetLimits]
+  [wait? : bool]
+  [left : (&mut i64)]) : NetStep
+  (set! (deref left) limits.work)
   (cond
     [(not (limits-valid? limits)) (Failed (error (InvalidRange)))]
     [else
@@ -2106,8 +2119,12 @@
               call.token
               (unsafe
                 (ptr-read owner.state)).token)
-            (unsafe
-              (attempt owner.state call limits wait? limits.work)).step)])]))
+            (let
+              [result
+                (unsafe
+                  (attempt owner.state call limits wait? limits.work))]
+              (set! (deref left) result.work-left)
+              result.step))])]))
 
 ;: Close consumes the effective owner before one adapter call, even on error.
 (define (close-owner! [owner : (&mut owner SocketOwner)] [kind : SocketKind]) : NetStatus
@@ -2223,8 +2240,20 @@
   [kind : SocketKind]
   [peer? : bool]) : SocketAddrResult
   (let
+    [limits (default-limits)]
+    [left : i64 limits.work]
+    (socket-address-counted! owner kind peer? limits (&mut left))))
+
+;: Query one address and account for the adapter's work.
+(define (socket-address-counted!
+  [owner : (&mut owner SocketOwner)]
+  [kind : SocketKind]
+  [peer? : bool]
+  [limits : NetLimits]
+  [left : (&mut i64)]) : SocketAddrResult
+  (let
     [step : NetStep
-      (control!
+      (control-counted!
         owner
         kind
         (request
@@ -2233,8 +2262,9 @@
             (LocalAddress))
           kind
           -1)
-        (default-limits)
-        false)]
+        limits
+        false
+        left)]
     (match step
       [(Endpoint address)
         (if (and
@@ -2254,6 +2284,13 @@
 ;: Stream's concrete peer endpoint.
 (define (tcp-stream-peer-address! [stream : (&mut stream TcpStream)]) : SocketAddrResult
   (socket-address! (&mut stream.owner) (Stream) true))
+
+;: Query the peer once under the remaining work allowance. The caller checks time and cancellation.
+(define (tcp-stream-peer-address-counted!
+  [stream : (&mut stream TcpStream)]
+  [limits : NetLimits]
+  [left : (&mut i64)]) : SocketAddrResult
+  (socket-address-counted! (&mut stream.owner) (Stream) true limits left))
 
 ;: Listener's bound local endpoint.
 (define (tcp-listener-local-address! [listener : (&mut listener TcpListener)]) : SocketAddrResult

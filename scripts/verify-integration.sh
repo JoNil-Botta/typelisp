@@ -410,13 +410,10 @@ awk -v host="$HOST_OS" -v work_root="target/integration-verify/$HOST_OS$INTEGRAT
     -f "$ROOT/scripts/expand-integration-manifest.awk" "$COMBINED_MANIFEST" \
     > "$HOST_MANIFEST"
 
-# Batch chunks compile in a bounded pool (scripts/lib-bounded-pool.sh):
-# TYPELISP_INTEGRATION_WORKERS compiler processes at once (1-4; default 4 on
-# Linux and Windows), each under an enforced memory cap and timeout (a user
-# cgroup on Linux, a Job Object on Windows), so at most workers x cap MiB of
-# caps run concurrently. Measured chunk peaks are ~1,177 MiB on Linux and
-# ~1,238 MiB on Windows, so 4 x 2,560 MiB = 10,240 MiB keeps >2x headroom per
-# chunk while staying well within runner and gate memory budgets.
+# Batch chunks compile in a pool with TYPELISP_INTEGRATION_WORKERS slots
+# (1-4; default 4). Each chunk has an enforced memory cap and timeout. Admit
+# chunk caps against a shared budget below the gate reservation. Windows COFF
+# chunks use the full 2560 MiB cap, so at most two can run at once.
 INTEGRATION_DEFAULT_WORKERS=4
 INTEGRATION_POOL_CHUNK_CAP_MIB=2560
 INTEGRATION_POOL_WORKERS=${TYPELISP_INTEGRATION_WORKERS:-$INTEGRATION_DEFAULT_WORKERS}
@@ -427,8 +424,15 @@ case "$INTEGRATION_POOL_WORKERS" in
         exit 2
         ;;
 esac
-INTEGRATION_POOL_BUDGET_MIB=$((INTEGRATION_POOL_WORKERS * INTEGRATION_POOL_CHUNK_CAP_MIB))
+INTEGRATION_POOL_BUDGET_MIB=5632
 INTEGRATION_BATCH_CHUNK_MAX_WEIGHT=550000
+INTEGRATION_BATCH_CHUNK_PAIRED_WEIGHT=0
+if [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ] && [ "$HOST_OS" = linux ]; then
+    # The Linux assembly path can share a batch across two compiler smokes.
+    INTEGRATION_POOL_LIGHT_CAP_MIB=1024
+    INTEGRATION_POOL_SINGLE_CAP_MIB=1408
+    INTEGRATION_BATCH_CHUNK_PAIRED_WEIGHT=1100000
+fi
 INTEGRATION_LOCAL_FILTER_ACTIVE=0
 INTEGRATION_POOL_JOB_TIMEOUT_SECONDS=900
 # Internal: only the batch observability self-test turns enforcement off, on
@@ -2303,7 +2307,10 @@ integration_batch_queue() {
         -v forced_list="$_queue_forced" \
         -v size="$INTEGRATION_BATCH_SIZE" \
         -v cap="$INTEGRATION_POOL_CHUNK_CAP_MIB" \
+        -v light_cap="${INTEGRATION_POOL_LIGHT_CAP_MIB:-$INTEGRATION_POOL_CHUNK_CAP_MIB}" \
+        -v single_cap="${INTEGRATION_POOL_SINGLE_CAP_MIB:-$INTEGRATION_POOL_CHUNK_CAP_MIB}" \
         -v queue="$_pool_queue" \
+        -v pair_w="$INTEGRATION_BATCH_CHUNK_PAIRED_WEIGHT" \
         -v max_w="$INTEGRATION_BATCH_CHUNK_MAX_WEIGHT" '
         function fail(msg) {
             print msg > "/dev/stderr"
@@ -2467,7 +2474,11 @@ integration_batch_queue() {
                 output = ""
                 for (k = 1; k <= gcnt[grp]; k++) {
                     rw = row_weight(gsrc[grp, k])
-                    if (cf == 0 || cf >= size || (max_w > 0 && cw > 0 && cw + rw > max_w)) {
+                    # Admit two adjacent compiler smokes when the first is
+                    # alone and they would cross the ordinary weight bound.
+                    pair = (cf == 1 && cw >= 200000 && rw >= 200000 && cw + rw <= pair_w &&
+                        gsrc[grp, k-1] ~ /^src\// && gsrc[grp, k] ~ /^src\//)
+                    if (cf == 0 || cf >= size || (max_w > 0 && cw > 0 && cw + rw > max_w && !pair)) {
                         if (output != "") {
                             if (close(output) != 0) exit 1
                             chunks++
@@ -2505,7 +2516,9 @@ integration_batch_queue() {
                 }
                 for (i = 1; i <= chunks; i++) {
                     idx = ord[i]
-                    print chunk_id[idx] "|" cap >> queue
+                    weight = chunk_w[idx]
+                    chunk_cap = (weight <= 275000 ? light_cap : (weight <= 1100000 ? single_cap : cap))
+                    print chunk_id[idx] "|" chunk_cap >> queue
                 }
                 if (close(queue) != 0) exit 1
             }
@@ -4954,6 +4967,7 @@ windows_print_manifest_summary() {
 # Failed chunks remove both candidate outputs, so the case loop still replays
 # those sources standalone with source-specific diagnostics.
 if [ "$HOST_OS" = windows ]; then
+    # Keep direct COFF batches smaller to limit peak memory at pinned opt levels.
     INTEGRATION_DEFAULT_BATCH_SIZE=20
 else
     INTEGRATION_DEFAULT_BATCH_SIZE=40
@@ -5138,7 +5152,7 @@ integration_batch_precompile() {
             : > "$_sentinel_queue" || return 1
             for _group in $INTEGRATION_BATCH_GROUPS; do
                 if [ -s "$WORKDIR/batch-$_group-1.list" ]; then
-                    printf 'sentinel-%s|%s\n' "$_group" "$INTEGRATION_POOL_CHUNK_CAP_MIB" >> "$_sentinel_queue" || return 1
+                    printf 'sentinel-%s|%s\n' "$_group" "${INTEGRATION_POOL_SINGLE_CAP_MIB:-$INTEGRATION_POOL_CHUNK_CAP_MIB}" >> "$_sentinel_queue" || return 1
                 fi
             done
             if [ -s "$_sentinel_queue" ]; then
@@ -5153,7 +5167,7 @@ integration_batch_precompile() {
     if [ "$INTEGRATION_POOL_PEAK_BYTES" -gt 0 ]; then
         echo "[integration] batch pool: ${INTEGRATION_POOL_WALL_MS}ms wall;" \
             "largest chunk $((INTEGRATION_POOL_PEAK_BYTES / 1048576)) MiB" \
-            "($INTEGRATION_POOL_PEAK_LABEL) of a $INTEGRATION_POOL_CHUNK_CAP_MIB MiB cap"
+            "($INTEGRATION_POOL_PEAK_LABEL)"
     fi
 }
 
@@ -5505,10 +5519,6 @@ fi
 ci_timing_run manifest dedup integration_build_dedup_plan || exit 1
 echo "[integration] build deduplication: $INTEGRATION_UNIQUE_BUILDS unique build(s) for $INTEGRATION_TOTAL_CASES case(s) ($INTEGRATION_DEDUP_ALIAS_CASES deduplicated alias(es))"
 
-if [ "$HOST_OS" = windows ] && [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ]; then
-    windows_start_host_fixtures
-fi
-
 ci_timing_run manifest batch-compile integration_prepare
 ci_timing_run manifest batch-sentinel integration_batch_sentinel
 
@@ -5740,6 +5750,10 @@ integration_linux_manifest() {
     else
         _linux_workers=4
     fi
+    if { [ "$INTEGRATION_BATCH_SIZE" -eq 0 ] || [ "$INTEGRATION_BATCH_FAILED_CHUNKS" -gt 0 ]; } &&
+        [ "$_linux_workers" -gt 2 ]; then
+        _linux_workers=2
+    fi
     _linux_asm_sizes="$_linux_pool/asm-sizes.tsv"
     find "$WORKDIR" -maxdepth 2 -type f -name '*.s' -exec stat -c '%s|%n' {} + \
         > "$_linux_asm_sizes" 2>/dev/null || : > "$_linux_asm_sizes"
@@ -5856,6 +5870,11 @@ if [ "$HOST_OS" = linux ]; then
     ci_timing_run manifest native-tail integration_linux_manifest || exit 1
 else
     windows_build_and_assemble_manifest || exit 1
+    # Overlap fixtures with manifest link/run after the compiler batches and
+    # standalone compiles have released their memory.
+    if [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ]; then
+        windows_start_host_fixtures
+    fi
 fi
 
 if [ "$HOST_OS" = windows ] && [ "$WINDOWS_LINK_REQUESTS" -gt 0 ]; then

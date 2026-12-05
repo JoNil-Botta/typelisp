@@ -5279,7 +5279,7 @@
     (tltest-shuffle-string-vec! (&mut selected) invocation)
     selected))
 
-(define (tltest-write-integration-header [source : (& String)]) : unit
+(define (tltest-write-integration-header [source : (& str)]) : unit
   (cli_option.cli-tool-write-report
     (string.concat3-borrowed "TypeLisp integration test file: " source "\n")))
 

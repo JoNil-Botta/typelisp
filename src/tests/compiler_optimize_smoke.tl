@@ -3814,6 +3814,10 @@
   (smoke-require-42 (ot.compiler-optimize-load-gvn-substitution-self-test)))
 
 (test
+  load-gvn-element-field
+  (smoke-require-42 (ot.compiler-optimize-load-gvn-element-field-self-test)))
+
+(test
   wide-literal-operand
   (smoke-require-42 (ot.compiler-optimize-wide-literal-operand-self-test)))
 

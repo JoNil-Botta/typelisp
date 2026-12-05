@@ -28595,6 +28595,58 @@
     42
     "two identical element reads through a global's data pointer share one load, whatever the global's declared type"))
 
+;; A whole element stored word by word through one index gep of a native
+;; Slice, then read back through a second copy of that gep: the shape an inlined
+;; callee leaves after its caller stores the element it reads. Both the data
+;; pointer and the element pointer are re-derived in `use`, so the loads only
+;; meet the stores through the canonical slice word and the element-field key.
+(define (opt-gvn-element-field-params) : ir.CompilerIrParamSeq
+  (ir.compiler-ir-param-seq-prepend
+    (Param "values" (ast.ast-ty-mut-ref 0 (& (ast.ast-ty-slice (& (I64))))) 0)
+    (ir.compiler-ir-param-seq-prepend
+      (Param "index" (I64) 20)
+      (ir.compiler-ir-param-seq-prepend
+        (Param "other" (I64) 21)
+        (ir.compiler-ir-param-seq-empty)))))
+
+;; `mode` picks the store spliced into `use` ahead of the loads: 0 none, 1 a
+;; store through another index (which may name the same element), 2 a store to
+;; a field of that other-index element, 3 a store to the second field of this
+;; element.
+(define (opt-gvn-element-field-blocks [mode : i64]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:\n%1 = word %0, 0 : u64\n%2 = mul %20, 16 : i64\n%3 = gep %1, %2 : u8\nstore_ptr %3, 7 : i64\n%4 = gep %3, 8 : u8\nstore_ptr %4, 9 : i64\njump use\nuse:\n%5 = word %0, 0 : u64\n%6 = gep %5, %2 : u8\n"
+      (str_cat.str-cat
+        (cond
+          [(= mode 1) "%11 = gep %5, %21 : u8\nstore_ptr %11, 5 : i64\n"]
+          [(= mode 2)
+            "%11 = gep %5, %21 : u8\n%12 = gep %11, 8 : u8\nstore_ptr %12, 5 : i64\n"]
+          [(= mode 3) "%12 = gep %6, 8 : u8\nstore_ptr %12, 5 : i64\n"]
+          [else ""])
+        "%7 = load %6 : i64\n%8 = gep %6, 8 : u8\n%9 = load %8 : i64\n%10 = add %7, %9 : i64\nreturn %10\n"))))
+
+(define (opt-gvn-element-field-loads [mode : i64]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (opt-gvn-blocks
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-gvn-element-field-params)
+        (opt-gvn-element-field-blocks mode))]
+    (opt-count-load-blocks (ir.compiler-ir-block-list-view blocks))))
+
+;; Forwarding is exact per element field: a store to another field of the same
+;; element keeps the first (and forwards its own value), while a store through
+;; another index, which may name the same element, or through a field of that
+;; other element kills both.
+(define (compiler-optimize-load-gvn-element-field-self-test) : i64
+  (cond
+    [(not (= (opt-gvn-element-field-loads 0) 0)) 1]
+    [(not (= (opt-gvn-element-field-loads 1) 2)) 2]
+    [(not (= (opt-gvn-element-field-loads 2) 2)) 3]
+    [(not (= (opt-gvn-element-field-loads 3) 0)) 4]
+    [else 42]))
+
 (define (compiler-optimize-load-gvn-substitution-self-test) : i64
   (let
     [diamond : ir.CompilerIrBlockList
@@ -85899,6 +85951,10 @@ exit:
     (compiler-optimize-load-gvn-substitution-self-test)
     42
     "compiler-optimize-load-gvn-substitution-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-load-gvn-element-field-self-test)
+    42
+    "compiler-optimize-load-gvn-element-field-self-test")
   (test.assert-i64-eq
     (compiler-optimize-global-simd-copy-self-test)
     42

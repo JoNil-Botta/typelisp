@@ -12,8 +12,8 @@
 ;# restriction applies on its own, so a duplicate never widens trust. Loads are
 ;# atomic: an error returns no set.
 ;# Diagnostics name the source label or path and never contain certificate
-;# bytes. Trust-anchor parsing admits a zero serial (`x509.Limits.zero-serial`)
-;# because deployed roots use it; every other strict DER rule still applies.
+;# bytes. Trust-anchor parsing admits signed certificate serials (`x509.Limits.zero-serial`)
+;# because deployed roots use them; every other strict DER rule still applies.
 ;# Nothing here is process-global: file access goes through a `Files` value.
 ;#
 ;# ```typelisp
@@ -407,7 +407,7 @@
     [(> (byte_buf.bytes-length input) limits.max-input-bytes)
       (fail (LimitExceeded) source)]
     [else
-      (match (x509.parse-der input limits.certificate)
+      (match (x509.parse-anchor-der input limits.certificate)
         [(x509.CertificateErr error) (fail (Malformed error 0) source)]
         [(x509.CertificateOk certificate)
           (add
@@ -469,7 +469,7 @@
             [out : Anchors set]
             [items (pem_blocks.view (& blocks))]
             (for [index (iterator.range 0 (length items))]
-              (match (x509.parse-der
+              (match (x509.parse-anchor-der
                 (byte_buf.as-bytes (& (array-ref items index).der))
                 limits.certificate)
                 [(x509.CertificateErr error)
@@ -502,7 +502,7 @@
           (for [item (& anchor.restrictions)]
             (restrictions.push! copied (copy-restriction item)))
           ;; Certificates are move-only, so the copy re-parses the exact DER.
-          (match (x509.parse-der
+          (match (x509.parse-anchor-der
             (byte_buf.as-bytes (& anchor.certificate.der))
             limits.certificate)
             [(x509.CertificateErr error)

@@ -19,6 +19,7 @@
 (include-str pss-hex "stdlib/tests/fixtures/x509/pss.hex.in")
 (include-str windows-root-blob "stdlib/tests/fixtures/x509/windows-root-blob.hex.in")
 (include-str go-daddy-class2-hex "stdlib/tests/fixtures/x509/go-daddy-class2.hex.in")
+(include-str ec-acc-hex "stdlib/tests/fixtures/x509/ec-acc.hex.in")
 (include-str rsa-pem "stdlib/tests/fixtures/x509/rsa.pem.in")
 
 (define (hex-nibble [code : char]) : i64
@@ -607,12 +608,10 @@
     (set! out (byte_buf.append-bytes out (byte_buf.as-bytes (& extra))))
     (record out 32 1 (byte_buf.as-bytes (& der-bytes)))))
 
-;; Go Daddy Class 2 from https://certs.godaddy.com/repository/gd-class2-root.cer.
-;; SHA-1 2796BAE63F1801E277261BA0D77770028F20EEE4. The restricted copy
-;; reconstructs the property ID observed in the hosted Windows Root store.
-(define (go-daddy-element [restricted : bool]) : byte_buf.ByteBuf
+;; Reconstruct the root program policy seen on legacy roots in the Windows store.
+(define (legacy-element [hex : (& str)] [restricted : bool]) : byte_buf.ByteBuf
   (let
-    [certificate : byte_buf.ByteBuf (hex-bytes (& go-daddy-class2-hex))]
+    [certificate : byte_buf.ByteBuf (hex-bytes hex)]
     [out : byte_buf.ByteBuf (byte_buf.new)]
     (when
       restricted
@@ -814,7 +813,7 @@
 ;; restriction, 4 AuthRoot denied, 5 truncated ROOT blob, 6 missing Blob,
 ;; 7 bad Flags, 8 missing stores, 9 empty Root, 10 malformed disallowed DER,
 ;; 11 all roots excluded, 12 additional policy and enterprise Root stores,
-;; 13 a legacy root with a root program policy on one of its copies.
+;; 13 legacy roots with a root program policy on one of their copies.
 (define (store-entries-for [scenario : i64] [path : (& str)]) : String
   (cond
     [(string.eq
@@ -826,14 +825,14 @@
         "SOFTWARE\\Microsoft\\SystemCertificates\\ROOT\\Certificates")
       (match scenario
         [5 "ta"]
-        [13 "baG"]
+        [13 "baGE"]
         [_ "ba"])]
     [(string.eq
         path
         "SOFTWARE\\Microsoft\\SystemCertificates\\AuthRoot\\Certificates")
       (match scenario
         [3 "xd"]
-        [13 "Bdg"]
+        [13 "Bdge"]
         [_ "Bd"])]
     [(string.eq
         path
@@ -860,8 +859,10 @@
     ['c' (element 2 (byte_buf.new))]
     ['d' (element 3 (byte_buf.new))]
     ['B' (element 1 (eku-record 9))]
-    ['g' (go-daddy-element false)]
-    ['G' (go-daddy-element true)]
+    ['g' (legacy-element (& go-daddy-class2-hex) false)]
+    ['G' (legacy-element (& go-daddy-class2-hex) true)]
+    ['e' (legacy-element (& ec-acc-hex) false)]
+    ['E' (legacy-element (& ec-acc-hex) true)]
     ['z'
       (let
         [junk : byte_buf.ByteBuf (hex-bytes "0500")]
@@ -995,7 +996,44 @@
   (expect-system 2 3 0 "AuthRoot alone disabled")
   (expect-system 12 3 0 "all physical Root stores contribute")
   (expect-system 3 2 1 "undecodable restriction excludes the anchor everywhere")
-  (expect-system 13 3 1 "root program policy excludes both legacy root copies")
+  (let
+    [set : trust.Anchors
+      (expect-system 13 3 2 "root program policy on legacy roots")]
+    [ec-acc : byte_buf.ByteBuf (hex-bytes (& ec-acc-hex))]
+    [limits : trust.Limits (trust.default-limits)]
+    (test.assert-i64-eq
+      (trust.find-der (& set) (byte_buf.as-bytes (& ec-acc)))
+      -1
+      "EC-ACC excluded across both stores")
+    (for [peer-limits (array (x509.default-limits) limits.certificate)]
+      (match (x509.parse-der (byte_buf.as-bytes (& ec-acc)) peer-limits)
+        [(x509.CertificateErr issue)
+          (match (& issue.kind)
+            [(der.InvalidValue)
+              (test.assert-i64-eq issue.offset 15 "EC-ACC peer serial")]
+            [_ (test.assert-true false "EC-ACC peer error kind")])]
+        [_
+          (test.assert-true false "peer accepted a negative certificate serial")]))
+    (expect-count
+      (trust.load-der
+        (trust.empty)
+        "EC-ACC"
+        (byte_buf.as-bytes (& ec-acc))
+        limits)
+      1
+      "canonical signed anchor serial")
+    ;; Introduce a redundant negative sign octet without changing any lengths.
+    (set! ec-acc (byte_buf.set! ec-acc 15 (cast 255 : u8)))
+    (set! ec-acc (byte_buf.set! ec-acc 16 (cast 128 : u8)))
+    (expect-error
+      (trust.load-der
+        (trust.empty)
+        "EC-ACC"
+        (byte_buf.as-bytes (& ec-acc))
+        limits)
+      "malformed"
+      "explicit:EC-ACC"
+      "nonminimal signed anchor serial"))
   (expect-system-error
     4
     "denied"

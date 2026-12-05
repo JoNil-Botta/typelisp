@@ -389,7 +389,7 @@
             [(ElementMalformed offset)
               (EntryErr (malformed index entry offset))]
             [(ElementRestrictionInvalid id certificate)
-              (match (x509.parse-der
+              (match (x509.parse-anchor-der
                 (byte_buf.as-bytes (& certificate))
                 limits.certificate)
                 [(x509.CertificateErr error)
@@ -519,7 +519,7 @@
                     (ders.push! removed certificate)]
                   [(EntryOk element)
                     (if (>= index 6)
-                      (match (x509.parse-der
+                      (match (x509.parse-anchor-der
                         (byte_buf.as-bytes (& element.der))
                         limits.certificate)
                         [(x509.CertificateErr error)
@@ -532,7 +532,7 @@
     (for [item (& pending)]
       (let
         [der-bytes (byte_buf.as-bytes (& item.element.der))]
-        (match (x509.parse-der der-bytes limits.certificate)
+        (match (x509.parse-anchor-der der-bytes limits.certificate)
           [(x509.CertificateErr error)
             (return (store-fail (trust.Malformed error item.entry) item.store))]
           [(x509.CertificateOk certificate)

@@ -3,6 +3,7 @@
 (import stdlib.byte_buf)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader)
+(cfg windows (import stdlib.crypto_sha256 as sha))
 (cfg windows (import stdlib.io))
 (import stdlib.iterator)
 (cfg windows (import stdlib.str_cat))
@@ -130,7 +131,7 @@
   (define (report-der
     [certificate : (& byte_buf.ByteBuf)]
     [limits : x509.Limits]) : unit
-    (match (x509.parse-der (byte_buf.as-bytes certificate) limits)
+    (match (x509.parse-anchor-der (byte_buf.as-bytes certificate) limits)
       [(x509.CertificateOk _) (io.println "Certificate DER parsed on replay")]
       [(x509.CertificateErr issue)
         (let
@@ -232,6 +233,88 @@
           [_ unit])]
       [_ unit])))
 
+;; The Microsoft catalog's Trustwave ECC certificates contain a nonminimal
+;; named BIT STRING (03 03 07 06 00) in KeyUsage. Pin the exact catalog DER
+;; and its independent offset before loading. A changed image can then succeed
+;; with a clean store, but cannot silently return a partial set on this image.
+(defstruct MalformedEntry
+  (entry i64)
+  (offset i64))
+
+(cfg
+  windows
+  (define (trustwave-offset [blob : (& byte_buf.ByteBuf)]) : i64
+    (match (windows.parse-element (byte_buf.as-bytes blob))
+      [(windows.ElementRestrictionInvalid 83 certificate)
+        (match (sha.digest (byte_buf.as-bytes (& certificate)))
+          [(sha.Sha256FinalizeOk hash)
+            (let
+              [digest : String (sha.to-hex (& hash))]
+              (cond
+                [(string.eq
+                    (& digest)
+                    "945bbc825ea554f489d1fd51a73ddf2ea624ac7019a05205225c22a78ccfa8b4")
+                  495]
+                [(string.eq
+                    (& digest)
+                    "55903859c8c0c3ebb8759ece4e2557225ff5758bbd38ebd48276601e1bd58097")
+                  524]
+                [else -1]))]
+          [_ -1])]
+      [_ -1])))
+
+(cfg
+  windows
+  (define (catalog-error
+    [registry : (& windows.Registry)]
+    [limits : trust.Limits]) : MalformedEntry
+    (match (windows.store-entries registry 2 limits)
+      [(windows.ListOk ordered)
+        (let
+          [index : i64 0]
+          (for [name (& ordered)]
+            (when
+              (or
+                (string.eq name "B49082DD450CBE8B5BB166D3E2A40826CDED42CF")
+                (string.eq name "E7F3A3C8CF6FC3042E6D0E6732C59E68950D5ED2"))
+              (match (registry.value
+                (windows.Machine)
+                (str_cat.str-cat
+                  (windows.store-path 2)
+                  "\\Certificates\\"
+                  (string.copy name))
+                "Blob"
+                limits.max-input-bytes)
+                [(windows.Value blob)
+                  (let
+                    [offset : i64 (trustwave-offset (& blob))]
+                    (when (>= offset 0) (return (MalformedEntry index offset))))]
+                [_ unit]))
+            (+= index 1)))]
+      [_ unit])
+    (MalformedEntry -1 -1)))
+
+(cfg
+  windows
+  (define (matches-catalog-error?
+    [expected : MalformedEntry]
+    [error : (& trust.LoadError)]) : bool
+    (match (& error.source)
+      [(trust.WindowsStore name)
+        (and
+          (>= expected.entry 0)
+          (string.eq name "HKLM\\SOFTWARE\\Microsoft\\SystemCertificates\\ROOT")
+          (match (& error.kind)
+            [(trust.Malformed issue entry)
+              (and
+                (= entry expected.entry)
+                (= issue.offset expected.offset)
+                (match (& issue.kind)
+                  [(der.InvalidValue) true]
+                  [_ false]))]
+            [_ false]))]
+      [_ false])))
+
 (define (main) : i64
   (cfg
     windows
@@ -243,13 +326,17 @@
       (let
         [registry : windows.Registry (host.host-registry)]
         [limits : trust.Limits (trust.default-limits)]
+        [expected : MalformedEntry (catalog-error (& registry) limits)]
         (match (windows.system-anchors (& registry) limits)
           ;; Every anchor passed the strict DER parser while loading.
           [(windows.SystemOk loaded)
-            (if (> (trust.count (& loaded.anchors)) 0)
+            (if (and
+              (< expected.entry 0)
+              (> (trust.count (& loaded.anchors)) 0))
               42
               1)]
           [(windows.SystemErr error _)
+            (when (matches-catalog-error? expected (& error)) (return 42))
             (io.println "{}" (trust.error-message (& error)))
             (report-malformed (& registry) (& error) limits)
             2])))

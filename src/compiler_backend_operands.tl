@@ -454,7 +454,7 @@
         "%ymm14"
         "%ymm15")]))
 
-(define (compiler-backend-vector-reg-lower-ymm [reg : String]) : String
+(define (compiler-backend-vector-reg-lower-ymm [reg : (& str)]) : String
   (compiler-backend-xmm-spelling-family-register reg "ymm"))
 
 (define (compiler-backend-vector-reg-lower-xmm [reg : (& str)]) : String
@@ -1084,7 +1084,7 @@
 (define (compiler-backend-emit-store-var
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]
-  [reg : String]
+  [reg : (& str)]
   [backend-state : be_state.CompilerBackendState]) : String
   (let
     [line : be_state.CompilerBackendAsmBuf
@@ -1094,7 +1094,7 @@
       (&mut line)
       assignments
       var-id
-      reg
+      (be_state.compiler-backend-string-shared-view reg)
       backend-state)
     (be_state.compiler-backend-asm-buf-finish (& line))))
 
@@ -3348,7 +3348,7 @@
       (be_state.compiler-backend-string-shared-view reg)
       ty
       backend-state)
-    (compiler-backend-emit-store-var assignments var-id (be_state.compiler-backend-string-shared-view reg) backend-state)))
+    (compiler-backend-emit-store-var assignments var-id reg backend-state)))
 
 ;; Canonical pair offsets for a group var without a register home. In functions
 ;; with exposed groups, both storage modes use word1; exposed values also use
@@ -3487,15 +3487,15 @@
 
 (define (compiler-backend-int-instruction-suffix
   [type-segment-bases : i64]
-  [ty : compiler_ast_types.AstType]) : String
+  [ty : (& compiler_ast_types.AstType)]) : String
   (let
     [size : i64 (compiler-backend-type-size type-segment-bases ty)]
     (cond [(= size 1) "b"] [(= size 2) "w"] [(= size 4) "l"] [else "q"])))
 
 (define (compiler-backend-sized-reg
   [type-segment-bases : i64]
-  [reg : String]
-  [ty : compiler_ast_types.AstType]) : String
+  [reg : (& str)]
+  [ty : (& compiler_ast_types.AstType)]) : String
   (compiler-backend-reg-part
     reg
     (compiler-backend-type-size type-segment-bases ty)))
@@ -3508,7 +3508,7 @@
 
 (define (compiler-backend-binop-cmp-reg-asm
   [type-segment-bases : i64]
-  [ty : compiler_ast_types.AstType]
+  [ty : (& compiler_ast_types.AstType)]
   [rhs : String]
   [lhs : String]) : String
   (let
@@ -3576,7 +3576,7 @@
 ;; back to the ordinary load path.
 (define (compiler-backend-value-stack-address
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : compiler_ir_types.CompilerIrValue]
+  [value : (& compiler_ir_types.CompilerIrValue)]
   [backend-state : be_state.CompilerBackendState]) : String
   (match value
     [(Var id)
@@ -3891,8 +3891,8 @@
 (define (compiler-backend-three-exclude
   [r1 : (& str)]
   [r2 : (& str)]
-  [r3 : String]) : (__tl_dyn-array String)
-  (__tl_make-array (be_state.compiler-backend-string-shared-view r1) (be_state.compiler-backend-string-shared-view r2) r3))
+  [r3 : (& str)]) : (__tl_dyn-array String)
+  (__tl_make-array (be_state.compiler-backend-string-shared-view r1) (be_state.compiler-backend-string-shared-view r2) (be_state.compiler-backend-string-shared-view r3)))
 
 ;; Four live-through registers to keep a scavenge off. The select-on-flags path
 ;; needs both select operand homes AND both compare operand homes excluded at

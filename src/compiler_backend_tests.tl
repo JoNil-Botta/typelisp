@@ -19736,7 +19736,7 @@ f:
         (Var 5)
         4
         (I64)
-        (owned_view.compiler-owned-shared-view diag)
+        diag
         (be_state.compiler-backend-state-new
           (ci.intern-compat-state-capture-active)))
         [(Ok asm)

@@ -23,10 +23,12 @@
   (Package bool String bool cli_option.CliCompileOptions))
 
 (defenum ResultFmtConfig
+  (:must-use)
   (Ok FmtConfig)
   (Err String))
 
 (defenum ResultFmtWrite
+  (:must-use)
   (Ok)
   (Err String))
 

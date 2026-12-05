@@ -23,20 +23,41 @@
         unit
         (io.panic (string.copy message)))]))
 
-(test
-  fmt-parse-diagnostic-includes-path-line-and-column
-  (match (format_rules.format-rules-render-source-width-result
-    "(define x\n  ]"
-    80)
+(define (fmt-assert-source-diagnostic [source : String] [expected : (& str)]) : unit
+  (match (format_rules.format-rules-render-source-width-result source 80)
     [(Ok _) (io.panic "fmt parse unexpectedly succeeded")]
     [(Err err)
       (let
         [message : String (fcli.fmt-source-error-message "bad.tl" err)]
-        (if (string.eq
-          message
-          "error[E0605]: bad.tl:2:3: format cst: unexpected closing delimiter")
-          unit
-          (io.panic message)))]))
+        (unless (string.eq message expected) (io.panic message)))]))
+
+(test
+  fmt-parse-diagnostic-includes-path-line-and-column
+  (fmt-assert-source-diagnostic
+    "(define x\n  ]"
+    "error[E0605]: bad.tl:2:3: format cst: unexpected closing delimiter"))
+
+(test
+  fmt-propagates-nested-sequence-and-prefix-errors
+  (fmt-assert-source-diagnostic
+    "([x"
+    "error[E0605]: bad.tl:1:4: format cst: unclosed delimiter")
+  (fmt-assert-source-diagnostic
+    "['"
+    "error[E0605]: bad.tl:1:3: format cst: unexpected end"))
+
+(test
+  fmt-distinguishes-quote-character-and-invalid-escape
+  (let
+    [stream : tokens.FormatTokenStream (format-lex "'name 'a'")]
+    (unless
+      (and
+        (= (format-token-tag-count (& stream) (tokens.fmt-tag-quote)) 1)
+        (= (format-token-tag-count (& stream) (tokens.fmt-tag-char)) 1))
+      (io.panic "fmt lexer did not distinguish quote and character tokens")))
+  (fmt-assert-source-diagnostic
+    "  '\\q'"
+    "error[E0605]: bad.tl:1:5: format lexer: unknown character escape"))
 
 (define (fmt-render-80 [source : String]) : String
   (match (format_rules.format-rules-render-source-width-result source 80)

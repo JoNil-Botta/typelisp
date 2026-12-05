@@ -80,6 +80,7 @@
 
 ;: Recoverable parse result.
 (defenum ResultArgsParsed
+  (:must-use)
   (OkArgsParsed ArgsParsed)
   (ErrArgsParsed ArgsError))
 

@@ -2962,6 +2962,104 @@
         (>= (lower-test-count functions "main" (Load)) 2))]
     [_ false]))
 
+;; A store through a `&mut` slice parameter writes the elements the view points
+;; at, never the view's own words, so lowering emits no reload of the parameter
+;; from its own address after the store. With that reload the parameter had two
+;; definitions, SSA left the function unverified and the loop passes refused it.
+(define (compiler-lower-mut-slice-store-loop-source) : String
+  "(defstruct Node (degree i32) (weight i32))
+(defstruct Pair (x i64) (y i64))
+(define (set-degrees [nodes : (&mut nodes (Slice Node))] [n : i64] [d : i32] [k : i32]) : unit
+  (let
+    [i : i64 0]
+    (while (< i n)
+      (set! (array-ref nodes i).degree (* d k))
+      (set! i (+ i 1)))))
+(define (bump-pair [v : i64]) : i64
+  (let
+    [p : Pair (Pair v 2)]
+    (set! p.x (+ p.x 1))
+    (+ p.x p.y)))
+(define (main) : i64 0)")
+
+;; The index of the first block holding an `i32` multiply (`kind` 0) or a
+;; pointer store (`kind` 1), counted from `block-index`; -1 when none does.
+(define (lower-test-mut-slice-store-block
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [block-index : i64]
+  [kind : i64]) : i64
+  (match blocks
+    [(slice) -1]
+    [(slice block & rest)
+      (match block
+        [(Block _ instrs)
+          (let
+            [found : bool false]
+            (for [index
+              (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+              (match (ir.compiler-ir-instr-seq-ref instrs index)
+                [(BinOp _ (Mul) _ _ (I32)) (when (= kind 0) (set! found true))]
+                [(StorePtr _ _ _) (when (= kind 1) (set! found true))]
+                [_ unit]))
+            (if found
+              block-index
+              (lower-test-mut-slice-store-block rest (+ block-index 1) kind)))])]))
+
+(define (lower-test-mut-slice-store-function-block
+  [func : (& ir.CompilerIrFunction)]
+  [kind : i64]) : i64
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (lower-test-mut-slice-store-block
+        (ir.compiler-ir-block-list-view blocks)
+        0
+        kind)]))
+
+;; Whether the store loop's SSA form verifies and LICM, after preheader
+;; synthesis, moves the invariant `i32` product out of the block that stores.
+(define (lower-test-mut-slice-store-loop-licm-ok?
+  [functions : (& functions ir.CompilerIrFunctionSeq)]) : bool
+  (match (lower-test-function-seq-find functions "set-degrees")
+    [(Some func)
+      (let
+        [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+        [ssa : ir.CompilerIrFunction
+          (optimize.opt-ssa-construct-function bases (& func))]
+        [licm : ir.CompilerIrFunction
+          (optimize.opt-licm-function
+            bases
+            (& (optimize.opt-loop-preheaders-function (& ssa))))]
+        [product : i64 (lower-test-mut-slice-store-function-block (& licm) 0)]
+        [store : i64 (lower-test-mut-slice-store-function-block (& licm) 1)]
+        (and
+          (match (optimize.opt-verify-function (& ssa))
+            [(optimize.ResultCompilerOptimizeVerify.Ok) true]
+            [(optimize.ResultCompilerOptimizeVerify.Err _) false])
+          (>= product 0)
+          (>= store 0)
+          (!= product store)))]
+    [(No) false]))
+
+(test
+  compiler-lower-mut-slice-store-keeps-param-single-def
+  (match (lower.lower-compiler-source
+    (compiler-lower-mut-slice-store-loop-source))
+    [(Ok program _ lower-owner)
+      (let
+        [ok : bool
+          (match (& program)
+            [(Program _ functions _ _authority)
+              (and
+                (= (lower-test-count functions "set-degrees" (AddrOf)) 0)
+                (>= (lower-test-count functions "bump-pair" (AddrOf)) 1)
+                (lower-test-mut-slice-store-loop-licm-ok? functions))])]
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        (test.assert-true
+          ok
+          "a store through a &mut slice param keeps the param single-def, so LICM hoists the loop's invariant product; a by-value struct local still refreshes"))]
+    [(Err _) (test.assert-true false "the store loop source did not lower")]))
+
 (define (compiler-lower-mut-ref-array-field-access-source) : String
   "(defstruct ArrayBag (items (__tl_dyn-array i64)))
 (defstruct ArrayBagHandle

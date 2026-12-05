@@ -1,6 +1,7 @@
 ;; The driver owns staging, cache generation, replacement and rollback.
 (import compiler_runtime_bindings as runtime)
 (import linker_static_graph as graph)
+(import linker_gc_core as gc)
 (import linker_pe_input as input)
 (import linker_pe_resolve as resolve)
 (import linker_ar_dialect_reader as ar)
@@ -67,7 +68,7 @@
       (let
         [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
         (when
-          s.live
+          (graph.section-live? g s)
           (when (and (= s.class input.tls) (> s.size 0)) (set! template? true))
           (when
             (= s.class input.callbacks)
@@ -103,12 +104,12 @@
       (return (Ok (Tls -1 -1 false false))))
     (when
       (and has-callbacks? (not end?))
-      (imp.section! g ".CRT$XLZ" input.callbacks 8 8))
+      (imp.section! g ".CRT$XLZ" input.callbacks 8 8 (gc.TlsCallback)))
     (when
       (< idx 0)
       (let
         [section g.sections.len]
-        (imp.section! g ".data" input.data 4 4)
+        (imp.section! g ".data" input.data 4 4 (gc.Tls))
         (set! idx g.symbols.len)
         (try (imp.symbol! g "_tls_index" section 0 true))))
     (if (>= dir 0)
@@ -116,7 +117,7 @@
       (let
         [section g.sections.len]
         [symbol g.symbols.len]
-        (imp.section! g ".rdata" input.rodata 8 40)
+        (imp.section! g ".rdata" input.rodata 8 40 (gc.Tls))
         (try (imp.symbol! g "_tls_used" section 0 true))
         (Ok (Tls symbol idx start? true))))))
 
@@ -139,7 +140,7 @@
         (let
           [sec : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
           (when
-            (and sec.live (> (array-length sec.bytes) 0))
+            (and (graph.section-live? g sec) (> (array-length sec.bytes) 0))
             (bytes.byte-buf-builder-copy-array-range-into
               (&mut out)
               (+ (array-ref p.sections sec.class).file sec.offset)
@@ -154,7 +155,7 @@
             (and
               (>= id 0)
               (= (array-ref g.sections.slots id).class input.rodata)
-              (array-ref g.sections.slots id).live)
+              (graph.live? g id))
             (return (Err "invalid TLS directory symbol"))))
         (let
           [r : (& p layout.Span) (& (array-ref p.sections input.tls))]
@@ -163,7 +164,7 @@
           [align r.alignment]
           [bits : i64 1]
           (unless
-            (and (>= id 0) (array-ref g.sections.slots id).live)
+            (and (>= id 0) (graph.live? g id))
             (return (Err "invalid TLS index symbol")))
           (while (> align 1)
             (set! align (/ align 2))
@@ -236,7 +237,7 @@
     [libs (resolve.new)]
     (graph.add-section!
       (&mut g)
-      (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 -1 -1 false 0))
+      (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
     (when
       (> (fs.file-size-status object) input.max-bytes)
       (return (Err "COFF object exceeds input limit")))

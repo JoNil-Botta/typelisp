@@ -19,9 +19,11 @@
 (import stdlib.ssh_codec as codec)
 (import stdlib.ssh_key_blob as blob)
 (import stdlib.ssh_message_fields as f)
+(import stdlib.ssh_known_hosts_parse as hosts)
 (import stdlib.ssh_proposal as proposal)
 (import stdlib.ssh_transport_policy as policy)
 (import stdlib.ssh_wire_core as wire)
+(import stdlib.string)
 
 ;: Public rejection categories in check order. None carries a secret or peer byte.
 (defenum KexError
@@ -62,8 +64,21 @@
 ;: A host key whose signature over this exchange verified. Only this module
 ;: constructs it, after every key, blob and signature check passed.
 (defstruct HostCandidate
+  (identity hosts.KnownHostsIdentity (:opaque))
   (algorithm proposal.HostKey (:opaque))
   (blob buf.ByteBuf (:opaque)))
+
+;: Borrow the caller's requested endpoint, carried independently of the peer.
+(define (candidate-identity [c : (& c HostCandidate)]) : (&
+    c
+    hosts.KnownHostsIdentity)
+  (& c.identity))
+
+;: Canonical public-key format checked against the exact blob before verification.
+(define (candidate-format [c : (& HostCandidate)]) : String
+  (match c.algorithm
+    [(Ed25519) "ssh-ed25519"]
+    [(RsaSha256) "ssh-rsa"]))
 
 ;: The negotiated signature algorithm the host proved.
 (define (candidate-algorithm [c : (& HostCandidate)]) : proposal.HostKey
@@ -137,7 +152,7 @@
 
 ;: Structurally admitted host key and the signature bytes span in the reply.
 (defenum Admission
-  (Admitted HostCandidate wire.SshSpan)
+  (Admitted buf.ByteBuf wire.SshSpan)
   (Refused KexError))
 
 ;: Whether one SHA-256 update was accepted.
@@ -356,9 +371,7 @@
                 (Refused (SignatureMismatch))]
               [else
                 (Admitted
-                  (HostCandidate
-                    host
-                    (buf.from-bytes (wire.span-bytes payload key-span)))
+                  (buf.from-bytes (wire.span-bytes payload key-span))
                   sig.signature)]))])]))
 
 ;: Public reply admission: exact lengths, nonzero K and the host blobs.
@@ -407,28 +420,28 @@
             [_ (Failed (BadSignature))])])]
     [(OtherFormat _) (Failed (HostKeyMismatch))]))
 
-;: Re-read the candidate's own blob copy and verify its signature over H.
+;: Re-read the admitted blob copy and verify its signature over H.
 (define (verify-host
-  [c : (& HostCandidate)]
+  [key-bytes : (& buf.ByteBuf)]
   [payload : (& bytes)]
   [sig-span : (& wire.SshSpan)]
   [h : (& bytes)]
   [lim : (& wire.SshWireLimits)]) : Check
   (match (blob.key-blob
-    (buf.as-bytes (& c.blob))
-    (& (wire.SshSpan 0 (buf.len (& c.blob))))
+    (buf.as-bytes key-bytes)
+    (& (wire.SshSpan 0 (buf.len key-bytes)))
     lim)
     [(InvalidKey _) (Failed (MalformedHostKey))]
     [(Key key)
       (verify-key
         key.key
-        (buf.as-bytes (& c.blob))
+        (buf.as-bytes key-bytes)
         h
         (wire.span-bytes payload sig-span))]))
 
 ;: Verify over a stack copy of H that is wiped exactly once afterwards.
 (define (check-signature
-  [c : (& HostCandidate)]
+  [key-bytes : (& buf.ByteBuf)]
   [payload : (& bytes)]
   [sig-span : (& wire.SshSpan)]
   [h : (& secret.SecretFixed)]
@@ -445,7 +458,12 @@
               data
               (ptr-cast (ptr-addr-of scratch) : (MutPtr u8))
               32))
-          (verify-host c payload sig-span (__tl_bytes-view scratch 0 32) lim)])]
+          (verify-host
+            key-bytes
+            payload
+            sig-span
+            (__tl_bytes-view scratch 0 32)
+            lim)])]
     (unsafe
       (secret.wipe-words! (ptr-cast (ptr-addr-of scratch) : (MutPtr u64)) 4))
     result))
@@ -477,6 +495,7 @@
 ;: payload) and verifies the host signature for the negotiated algorithm.
 ;: Every failure wipes K, H and a carried session ID.
 (define (authenticate
+  [identity : hosts.KnownHostsIdentity]
   [t : (& policy.Transcript)]
   [host : proposal.HostKey]
   [q-c : (& bytes)]
@@ -487,24 +506,24 @@
   [k : secret.SecretBytes]
   [mode : Mode]
   [lim : (& wire.SshWireLimits)]) : VerifyResult
+  (unless
+    (hosts.identity-valid? (& identity) (& (hosts.default-limits)))
+    (secret.close-bytes k)
+    (close-mode mode)
+    (return (VerifyErr (InvalidInput))))
   (match (admit host q-c payload key-span point-span sig-span (& k) lim)
     [(Refused e)
       (secret.close-bytes k)
       (close-mode mode)
       (VerifyErr e)]
-    [(Admitted host-candidate signature)
+    [(Admitted key-bytes signature)
       (match (exchange-hash t q-c payload key-span point-span (& k))
         [(DerivedErr e)
           (secret.close-bytes k)
           (close-mode mode)
           (VerifyErr e)]
         [(DerivedOk h)
-          (match (check-signature
-            (& host-candidate)
-            payload
-            (& signature)
-            (& h)
-            lim)
+          (match (check-signature (& key-bytes) payload (& signature) (& h) lim)
             [(Failed e)
               (secret.close-bytes k)
               (secret.close-fixed h)
@@ -517,7 +536,12 @@
                   (secret.close-fixed h)
                   (VerifyErr e)]
                 [(SessionOk session)
-                  (VerifyOk (Verified k h session host-candidate))])])])]))
+                  (VerifyOk
+                    (Verified
+                      k
+                      h
+                      session
+                      (HostCandidate identity host key-bytes)))])])])]))
 
 ;: One direction: IV = first 12 bytes of K1(iv-letter), key = first 16 of K1(key-letter).
 (define (direction-material
@@ -608,6 +632,7 @@
 (defstruct Pending
   (:cleanup close-pending)
   (ephemeral x25519.Ephemeral (:owned) (:opaque))
+  (identity hosts.KnownHostsIdentity (:opaque))
   (q-c (Array u8 32) (:opaque))
   (host proposal.HostKey (:opaque))
   (transcript policy.Transcript (:opaque))
@@ -623,11 +648,17 @@
 ;: Bind a fresh ephemeral to the transcript after server KEXINIT and encode
 ;: KEX_ECDH_INIT. Pass `(policy.host-key suite)` as the negotiated algorithm.
 (define (start
+  [identity : (& hosts.KnownHostsIdentity)]
   [host : proposal.HostKey]
   [t : (& policy.Transcript)]
   [key : x25519.Ephemeral]
   [mode : Mode]
   [lim : (& wire.SshWireLimits)]) : StartResult
+  (unless
+    (hosts.identity-valid? identity (& (hosts.default-limits)))
+    (x25519.close-ephemeral key)
+    (close-mode mode)
+    (return (StartErr (InvalidInput))))
   (let
     [q-c (x25519.public-key (& key))]
     (match (codec.encode
@@ -644,6 +675,12 @@
           init
           (Pending
             key
+            (hosts.KnownHostsIdentity
+              (string.copy (& identity.host))
+              (match identity.kind
+                [(KnownHostsHostName) (hosts.KnownHostsHostName)]
+                [(KnownHostsHostIpv6) (hosts.KnownHostsHostIpv6)])
+              identity.port)
             q-c
             host
             (policy.Transcript
@@ -693,6 +730,7 @@
                     (VerifyErr (StorageFailure e))]
                   [(SecretOk)
                     (authenticate
+                      p.identity
                       (& p.transcript)
                       p.host
                       (__tl_bytes-view p.q-c 0 32)

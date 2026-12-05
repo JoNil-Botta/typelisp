@@ -74,9 +74,7 @@
     [cursor : i64 start]
     (for [i (iterator.range 0 g.sections.len)]
       (when
-        (and
-          (array-ref g.sections.slots i).live
-          (= (array-ref g.sections.slots i).class class))
+        (and (graph.live? g i) (= (array-ref g.sections.slots i).class class))
         (set! cursor (align cursor (array-ref g.sections.slots i).alignment))
         (set! (array-ref g.sections.slots i).offset cursor)
         (+= cursor (array-ref g.sections.slots i).size)
@@ -104,7 +102,7 @@
       (let
         [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
         (when
-          s.live
+          (graph.section-live? g s)
           (when
             (or (<= s.class 0) (>= s.class (array-length p.ranges)))
             (return

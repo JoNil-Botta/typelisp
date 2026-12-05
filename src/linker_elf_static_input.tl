@@ -6,6 +6,8 @@
 (import linker_archive_core as archive)
 (import linker_elf_static_dwarf_profile as dwarf)
 (import linker_static_graph as graph)
+(import linker_gc_core as gc)
+(import compiler_eh_frame as eh)
 (import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -80,9 +82,24 @@
     (string.eq name ".eh_frame")
     (debug-name? name)))
 
+;; SHF_GNU_RETAIN: keep the section without a reference.
+(define gnu-retain : i64
+  2097152)
+
+;; Whether an input section is a retention root: SHF_GNU_RETAIN on ordinary
+;; code or data whose group won. Losers and non-allocated sections have class
+;; 0; metadata and associated tables only follow their owners.
+(define (retain-root? [flags : u64] [class : i64]) : bool
+  (and
+    (elf.flag? flags gnu-retain)
+    (>= class code)
+    (<= class tbss)
+    (!= class abort-rows)))
+
 (define (storage [s : (& elf.ElfSection)] [name : (& str)] [strip-debug : bool]) : i64
   (let
-    [flags : i64 (bit-and (cast s.flags : i64) (bit-not 512))]
+    [flags : i64
+      (bit-and (cast s.flags : i64) (bit-not (bit-or 512 gnu-retain)))]
     (cond
       [(string.eq name "tl_backtrace_map_data")
         (if (and
@@ -237,7 +254,13 @@
               (return (Err (graph.capacity! g "DWARF exceeds image limit"))))))
         (when (metadata-use? (& name)) (set! has-metadata true))
         (when
-          (or (< class 0) (and s.gnu-stack (elf.flag? s.flags 4)))
+          (or
+            (< class 0)
+            (and s.gnu-stack (elf.flag? s.flags 4))
+            (and
+              (> class 0)
+              (elf.flag? s.flags gnu-retain)
+              (not (retain-root? s.flags class))))
           (return (Err (cat.str-cat "unsupported ELF section: " name))))
         (when
           (and (> class 0) (= s.alignment (cast 0 : u64)))
@@ -267,23 +290,32 @@
             obj.bytes
             s.payload.offset
             n)
-          (graph.add-section!
-            g
-            (graph.LinkSection
-              name
-              graph-class
-              (cast s.alignment : i64)
-              (cast s.size : i64)
-              contents
-              -1
-              -1
-              -1
-              -1
-              false
-              ;; Non-allocated debug spans keep the input base for scanner provenance.
-              (if (>= class dwarf.first)
-                base
-                0))))))
+          (let
+            [section : graph.LinkSection
+              (graph.LinkSection
+                name
+                graph-class
+                (cast s.alignment : i64)
+                (cast s.size : i64)
+                contents
+                -1
+                -1
+                ;; Non-allocated debug spans keep the input base for scanner provenance.
+                (if (>= class dwarf.first)
+                  base
+                  0))]
+            (if (>= class dwarf.first)
+              (graph.add-metadata-section! g section)
+              (graph.add-section! g section))
+            ;; A losing group member or a non-allocated section can never
+            ;; enter the image, with or without GC.
+            (when
+              (or (array-ref discard i) (= class 0))
+              (graph.discard! g (- g.sections.len 1)))
+            ;; GNU ld keeps an SHF_GNU_RETAIN section of a selected input.
+            (when
+              (retain-root? s.flags class)
+              (graph.root! g (- g.sections.len 1) (gc.Retain)))))))
     (when
       (> debug-count 0)
       (unless
@@ -314,11 +346,11 @@
                 (< (array-ref g.sections.slots sec).class backtrace-map))
               (if (< last 0)
                 (set! first sec)
-                (set! (array-ref g.sections.slots last).group-peer sec))
+                (try (graph.link! g last sec (gc.GroupMember))))
               (set! last sec))))
         (when
-          (>= last 0)
-          (set! (array-ref g.sections.slots last).group-peer first))))
+          (and (>= last 0) (!= last first))
+          (try (graph.link! g last first (gc.GroupMember))))))
     (for [i (iterator.range 0 count)]
       (when
         (= (array-ref g.sections.slots (+ base i)).class abort-rows)
@@ -327,7 +359,7 @@
           (unless
             (and (> owner 0) (< owner count))
             (return (Err "invalid abort row owner")))
-          (graph.associate! g (+ base owner) (+ base i)))))
+          (try (graph.link! g (+ base owner) (+ base i) (gc.Associative))))))
     (when has-metadata (set! uses (metadata-symbol-uses g obj base)))
     (for [i (iterator.range 0 (array-length obj.symbols))]
       (let
@@ -420,9 +452,6 @@
               (__tl_make-array u8 0)
               -1
               -1
-              -1
-              -1
-              false
               0)))
         (when
           (and external (= s.name.size 0))
@@ -531,6 +560,21 @@
                     (array-ref g.sections.slots sym.section).class
                     dwarf.first))
                 (return (Err "allocated relocation references DWARF metadata")))))
+          ;; Debug metadata depends on the code it describes, never the reverse.
+          ;; Metadata and discarded sections are never expanded, so an edge from
+          ;; one could not fire; a discarded group's metadata stays dead.
+          (when
+            (and
+              (>= class dwarf.first)
+              (>= (array-ref g.symbols.slots symbol).section 0)
+              (graph.expandable? g (array-ref g.symbols.slots symbol).section)
+              (!= (gc.outcome (& g.gc) (graph.node g source)) gc.discarded))
+            (try
+              (graph.link!
+                g
+                (array-ref g.symbols.slots symbol).section
+                source
+                (gc.DebugDependency))))
           (graph.add-edge!
             g
             source
@@ -538,7 +582,7 @@
     (for [i (iterator.range 0 count)]
       (when
         (= (array-ref g.sections.slots (+ base i)).class unwind)
-        (graph.defer-associated! g graph.per-record-owner (+ base i)))
+        (try (defer-unwind! g (+ base i))))
       (when
         (= (array-ref g.sections.slots (+ base i)).class backtrace-map)
         (let
@@ -549,8 +593,75 @@
               (< owner count)
               (= (array-ref g.sections.slots (+ base owner)).class code))
             (return (Err "invalid backtrace map owner")))
-          (graph.defer-associated! g (+ base owner) (+ base i)))))
+          (try (graph.defer-associated! g (+ base owner) (+ base i) -1 -1)))))
     (Ok)))
+
+;; The decoder emits FDEs in physical record order. RELAs may be permuted.
+(define (find-location [image : (& eh.CompilerEhFrameImage)] [offset : i64]) : i64
+  (let
+    [lo : i64 0]
+    [hi : i64 (array-length image.fdes)]
+    (while (< lo hi)
+      (let
+        [mid : i64 (/ (+ lo hi) 2)]
+        (if (< (array-ref image.fdes mid).location-offset offset)
+          (set! lo (+ mid 1))
+          (set! hi mid))))
+    (if (and
+      (< lo (array-length image.fdes))
+      (= (array-ref image.fdes lo).location-offset offset))
+      lo
+      -1)))
+
+;; Each CIE and FDE is a GC record. A live code owner retains its FDE and an
+;; FDE its CIE, so unwind metadata never roots code. A record that does not
+;; decode or bind here is reported by the unwind stage after GC, which reuses
+;; the decoded image.
+(define (defer-unwind! [g : (&mut graph.Graph)] [section : i64]) : graph.Status
+  (let
+    [limits : eh.CompilerEhFrameLimits (eh.compiler-eh-frame-default-limits)]
+    [records : i64 -1]
+    [decoded : i64 -1]
+    (match (eh.compiler-eh-frame-decode
+      (& (array-ref g.sections.slots section).bytes)
+      section
+      (& limits))
+      [(Err _) unit]
+      [(Ok image)
+        (let
+          [cies : i64 (gc.count (& g.gc))]
+          (for [i (iterator.range 0 (array-length image.cies))]
+            (gc.add-node! (&mut g.gc) gc.record section))
+          (set! records (gc.count (& g.gc)))
+          (for [i (iterator.range 0 (array-length image.fdes))]
+            (gc.add-node! (&mut g.gc) gc.record section))
+          (for [i (iterator.range 0 (array-length image.fdes))]
+            (try
+              (graph.gc-status
+                (gc.add-edge!
+                  (&mut g.gc)
+                  (+ records i)
+                  (+ cies (array-ref image.fdes i).cie)
+                  (gc.UnwindCie)))))
+          (let
+            [edge : i64 (array-ref g.sections.slots section).first-edge]
+            (while (>= edge 0)
+              (let
+                [r : graph.LinkEdge (array-ref g.edges.slots edge)]
+                [id : i64 (find-location (& image) r.offset)]
+                [owner : i64 (array-ref g.symbols.slots r.symbol).section]
+                (when
+                  (and (>= id 0) (>= owner 0))
+                  (try
+                    (graph.gc-status
+                      (gc.add-edge!
+                        (&mut g.gc)
+                        (graph.node g owner)
+                        (+ records id)
+                        (gc.UnwindFde)))))
+                (set! edge r.next))))
+          (set! decoded (graph.keep-unwind-image! g image)))])
+    (graph.defer-associated! g graph.per-record-owner section records decoded)))
 
 (define max-input : i64
   536870912)

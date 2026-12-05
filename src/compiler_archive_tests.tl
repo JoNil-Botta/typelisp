@@ -486,7 +486,7 @@
     [bytes (buf.to-array (buf.from-string (string.copy root)))]
     (graph.add-section!
       (&mut g)
-      (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 -1 -1 false 0))
+      (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
     (try
       (pe.admit! (&mut g) (&mut libs.keys) (&mut inspect) (input.primary) bytes))
     (try (pe.index! (&mut libs) (& path) data))

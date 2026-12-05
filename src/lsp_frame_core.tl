@@ -1,3 +1,4 @@
+(import stdlib.clone as clone_gen)
 (import package_profile_core as pkg_profile)
 (import cli_option_core as cli_option)
 
@@ -372,6 +373,8 @@
 (defenum LspValidationResult
   (Valid)
   (Invalid i64 i64 String String))
+
+(clone_gen.gen-clone LspValidationResult)
 
 (defenum LspSemanticSnapshotStatus
   (Missing)
@@ -986,7 +989,10 @@
 
 (define (lsp-write-json [value : json.Json])
   (:cold) : unit
-  (lsp-frame-write-body (json.stringify value)))
+  (with-scratch
+    (unsafe
+      ;; unsafe: the memory transport copies output into its own arena.
+      (lsp-frame-write-body (json.stringify value)))))
 
 (define (lsp-write-response [id : json.Json] [result : json.Json])
   (:cold) : unit
@@ -6911,6 +6917,17 @@
 (define (lsp-validate-forms-result [text : (& str)])
   (:cold) : LspValidationResult
   (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [dispatch : sym_i64_env.SymI64Env (parser.compiler-parse-dispatch-env)]
+    (with-scratch
+      (unsafe
+        ;; unsafe: validation discards its private AST pools and rewinds both
+        ;; parser origin records and reader rows before the scratch scope ends.
+        (lsp-validate-forms-in-scratch text dispatch)))))
+
+(define (lsp-validate-forms-in-scratch
+  [text : (& str)]
+  [dispatch : sym_i64_env.SymI64Env]) : LspValidationResult
   (match (lexer.spanned-result text)
     [(Err err)
       (let
@@ -6923,7 +6940,14 @@
     [(Ok toks)
       (let
         [cur : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-        [dispatch : sym_i64_env.SymI64Env (parser.compiler-parse-dispatch-env)]
+        [pools : ast.AstNodePoolContext
+          (ast.ast-node-pool-context-new-with-capacities 1 1)]
+        [rows : i64 (reader.sp-node-pool-len)]
+        [storage : i64
+          (parser.compiler-parse-origin-storage
+            (parser.compiler-parse-control-from-cfg dispatch))]
+        [mark : parser.CompilerParseOriginCheckpoint
+          (parser.compiler-parse-origin-checkpoint storage)]
         [done : bool false]
         [result : LspValidationResult Valid]
         (set! (array-ref cur 0) 0)
@@ -6942,12 +6966,14 @@
                 (set! result (Invalid line col msg (lsp-line-at text line)))
                 (set! done true))]
             [(Ok sexpr)
-              (match (parser.parse-ast-decl-maybe
+              (match (parser.parse-ast-decl-maybe-with-pools
                 dispatch
+                pools
                 (owned_view.compiler-owned-shared-view sexpr))
                 [(Err msg)
-                  (match (parser.parse-ast-expr
+                  (match (parser.parse-ast-expr-with-pools
                     dispatch
+                    pools
                     (owned_view.compiler-owned-shared-view sexpr))
                     [(Err _)
                       (let
@@ -6957,12 +6983,17 @@
                         [col : i64 (token.span-start-col span)]
                         (set!
                           result
-                          (Invalid line col msg (lsp-line-at text line)))
+                          (Invalid
+                            line
+                            col
+                            (cdiag.compiler-diagnostic-untagged-message msg)
+                            (lsp-line-at text line)))
                         (set! done true))]
                     [(Ok _) unit])]
                 [(NoDecl)
-                  (match (parser.parse-ast-expr
+                  (match (parser.parse-ast-expr-with-pools
                     dispatch
+                    pools
                     (owned_view.compiler-owned-shared-view sexpr))
                     [(Err msg)
                       (let
@@ -6972,10 +7003,17 @@
                         [col : i64 (token.span-start-col span)]
                         (set!
                           result
-                          (Invalid line col msg (lsp-line-at text line)))
+                          (Invalid
+                            line
+                            col
+                            (cdiag.compiler-diagnostic-untagged-message msg)
+                            (lsp-line-at text line)))
                         (set! done true))]
                     [(Ok _) unit])]
                 [(or (SomeDecl _) (Decls _)) unit])]))
+        (parser.compiler-parse-origin-rollback! storage mark)
+        (reader.sp-node-pool-truncate! rows)
+        (ast.ast-node-pool-context-destroy-storage! pools)
         result)]))
 
 ;; Find the byte offset where the body of a define/defmacro begins,
@@ -12518,11 +12556,20 @@
     (set!
       check-cache
       (lsp-check-source-cache path text stdlib-roots cfgs project))
-    (lsp-typecheck-tool-session-after!)
-    (lsp-write-check-cache-response
-      id
-      (owned_view.compiler-owned-shared-view check-cache))
-    (Continue (lsp-documents-set-check-cache docs uri check-cache))))
+    (let
+      [doc-index : i64 (lsp-documents-find-index docs uri)]
+      (when
+        (>= doc-index 0)
+        (set!
+          (array-ref docs.slots doc-index).check-cache
+          (match (& check-cache)
+            [(LspCheckCacheErr message)
+              (LspCheckCacheErr (lsp-cache-string-copy message))]
+            [(LspCheckCacheOk) LspCheckCacheOk]
+            [(LspCheckCacheInvalid) LspCheckCacheInvalid])))
+      (lsp-write-check-cache-response id check-cache)
+      (lsp-typecheck-tool-session-after!)
+      (Continue docs))))
 
 (define (lsp-handle-tl-check
   [id : json.Json]
@@ -12548,27 +12595,26 @@
       (let
         [doc-index : i64 (lsp-documents-find-index docs uri)]
         (if (>= doc-index 0)
-          (let
-            [check-cache : lvf.LspCheckCache
-              (lsp-check-cache-copy
-                (& (array-ref docs.slots doc-index).check-cache))]
-            [doc-path : String
-              (string.copy (& (array-ref docs.slots doc-index).path))]
-            [doc-text : String
-              (string.copy (& (array-ref docs.slots doc-index).text))]
-            (if (lsp-check-cache-valid? check-cache)
-              (begin
-                (lsp-write-check-cache-response id check-cache)
-                (Continue docs))
-              (lsp-run-check-and-respond
-                id
-                uri
-                doc-path
-                doc-text
-                docs
-                stdlib-roots
-                cfgs
-                project)))
+          (if (lsp-check-cache-valid?
+            (& (array-ref docs.slots doc-index).check-cache))
+            (begin
+              (with-scratch
+                (unsafe
+                  ;; unsafe: the transport copies the serialized diagnostic.
+                  (lsp-write-check-cache-response
+                    id
+                    (lsp-check-cache-copy
+                      (& (array-ref docs.slots doc-index).check-cache)))))
+              (Continue docs))
+            (lsp-run-check-and-respond
+              id
+              uri
+              (string.copy (& (array-ref docs.slots doc-index).path))
+              (string.copy (& (array-ref docs.slots doc-index).text))
+              docs
+              stdlib-roots
+              cfgs
+              project))
           (match (lsp-file-uri-to-path uri)
             [(Ok path)
               (let
@@ -13514,6 +13560,20 @@
                       (lsp-json-array (json.list-empty))))])]
             [(JsonMissing) unit])
           (Continue docs)]
+        [(or
+            (string.eq method "tl/check")
+            (string.eq method "tl/getType")
+            (string.eq method "tl/expandMacro"))
+          ;; These operations may admit programs and update reusable compiler
+          ;; state. Their compiler callbacks allocate in the session.
+          (lsp-handle-tool-message!
+            method
+            message
+            docs
+            stdlib-roots
+            job-state
+            cfgs
+            project)]
         [else
           (let
             [enclosing : i64 (arena.tl_arena_current)]
@@ -13615,39 +13675,47 @@
           (match (& config-error)
             [(None) (lsp-begin-semantic-check! (& config.values))]
             [(Rejected _) (sym_i64_env.sym-i64-empty)])]
-        (cond
-          [(string.eq method "textDocument/didOpen")
-            (lsp-server-state-refresh-document-result
-              (owned_view.compiler-owned-shared-view state)
-              (lsp-did-open
-                params
-                state.documents
-                config.stdlib-bindings
-                cfgs
-                (& config-error)
-                (& project))
-              uri
-              false)]
-          [(string.eq method "textDocument/didChange")
-            (lsp-server-state-refresh-document-result
-              (owned_view.compiler-owned-shared-view state)
-              (lsp-did-change
-                params
-                state.documents
-                config.stdlib-bindings
-                cfgs
-                (& config-error)
-                (& project))
-              uri
-              false)]
-          [else
-            ;; Closing an overlay reloads the current disk file when it remains
-            ;; eligible; a preceding watched delete therefore removes the row.
-            (lsp-server-state-refresh-document-result
-              (owned_view.compiler-owned-shared-view state)
-              (lsp-did-close params state.documents)
-              uri
-              false)]))]))
+        [floor : compiler_load.CompilerLoadReaderFloor
+          (compiler_load.compiler-load-session-reader-floor)]
+        [result : LspHandleResult
+          (cond
+            [(string.eq method "textDocument/didOpen")
+              (lsp-server-state-refresh-document-result
+                (owned_view.compiler-owned-shared-view state)
+                (lsp-did-open
+                  params
+                  state.documents
+                  config.stdlib-bindings
+                  cfgs
+                  (& config-error)
+                  (& project))
+                uri
+                false)]
+            [(string.eq method "textDocument/didChange")
+              (lsp-server-state-refresh-document-result
+                (owned_view.compiler-owned-shared-view state)
+                (lsp-did-change
+                  params
+                  state.documents
+                  config.stdlib-bindings
+                  cfgs
+                  (& config-error)
+                  (& project))
+                uri
+                false)]
+            [else
+              ;; Closing an overlay reloads the current disk file when it remains
+              ;; eligible; a preceding watched delete therefore removes the row.
+              (lsp-server-state-refresh-document-result
+                (owned_view.compiler-owned-shared-view state)
+                (lsp-did-close params state.documents)
+                uri
+                false)])]
+        (when
+          (compiler_load.compiler-load-session-cache-enabled?)
+          (compiler_load.compiler-load-session-reset-pools-to-reader-floor!
+            floor))
+        result)]))
 
 (define (lsp-configuration-refresh
   [state : (& lvf.LspServerState)]
@@ -13665,6 +13733,10 @@
       draft.workspace.options
       (cli_option.clone-cli-compile-options options))
     (lsp-workspace-semantic-cache-release-all! (&mut draft.semantic-cache))
+    ;; Loader callbacks may publish imports while rebuilding diagnostics.
+    ;; Keep that work in the compiler session until all rows are ready to copy.
+    (unsafe
+      (arena.tl_arena_set previous))
     (compiler_load.compiler-load-program-cache-clear!)
     (compiler_load.compiler-load-runtime-prelude-cache-clear!)
     (tc.tc-prefix-snapshot-cache-clear!)
@@ -13707,7 +13779,12 @@
                 (sym_i64_env.sym-i64-empty)
                 (& (LspConfigDiagnostic.Rejected error))
                 (& (compiler_check_core.CompilerCheckSourceProject.File)))]))))
-    (set! draft.documents docs)
+    (set!
+      draft.documents
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle owner))
+        (lsp-documents-copy docs)))
     (lsp-server-state-finish-swap state draft owner previous)))
 
 (define (lsp-handle-configuration-change
@@ -14595,23 +14672,11 @@
                     job-state
                     (lsp-resolved-cfgs (& resolved.values))
                     (& project))])]
-            (cond
-              [(lsp-tool-method-mutates-document? method)
-                (lsp-server-state-copy-document-result
-                  state
-                  document-result
-                  true)]
-              ;; `tl/check` memoizes its result in the open document without
-              ;; changing text or declarations.
-              [(string.eq method "tl/check")
-                (lsp-server-state-copy-document-result
-                  state
-                  document-result
-                  false)]
-              [else
-                (match document-result
-                  [(Continue _) (Continue state)]
-                  [(Exit _) (Exit state)])]))])]))
+            (if (lsp-tool-method-mutates-document? method)
+              (lsp-server-state-copy-document-result state document-result true)
+              (match document-result
+                [(Continue _) (Continue state)]
+                [(Exit _) (Exit state)])))])]))
 
 (define (lsp-known-tool-method? [method : (& method str)])
   (:cold) : bool
@@ -14742,6 +14807,47 @@
   (:cold) : unit
   (compiler_load.compiler-load-session-cache-enable!))
 
+(define (lsp-frame-next
+  [state : lvf.LspServerState]
+  [stdlib-roots : (& lsp_svec.Vec)]
+  [job : tc.TcJobState]
+  [status : (&mut i64)]) : LspHandleResult
+  (let
+    [done : bool false]
+    [dispatch : bool false]
+    ;; with-scratch copies only the decoded JSON into the caller. Compiler
+    ;; callbacks may publish data during dispatch and use the session arena.
+    [message : json.Json
+      (with-scratch
+        (match (unsafe
+          ;; unsafe: input advances the memory transport's scalar cursor.
+          (lsp-frame-read-message))
+          [(Ok payload)
+            (match (json.parse (& payload))
+              [(OkJson message)
+                (set! dispatch true)
+                message]
+              [(ErrJson message)
+                (unsafe
+                  ;; unsafe: the memory transport copies the response into its own arena.
+                  (lsp-write-parse-error message))
+                JsonNull])]
+          [(Eof)
+            (set! done true)
+            JsonNull]
+          [(Err message)
+            (unsafe
+              ;; unsafe: the memory transport owns both output buffers.
+              (lsp-write-parse-error message)
+              (lsp-frame-stderr-write message))
+            (set! (deref status) 1)
+            (set! done true)
+            JsonNull]))]
+    (cond
+      [done (Exit state)]
+      [dispatch (lsp-handle-message message state stdlib-roots job)]
+      [else (Continue state)])))
+
 (define (lsp-frame-run-with-config
   [stdlib-roots : (& lsp_svec.Vec)]
   [prefix-cache-stats : bool])
@@ -14750,35 +14856,18 @@
     [done : bool false]
     [status : i64 0]
     [state : lvf.LspServerState (lsp-server-state-new)]
-    [job-state : tc.TcJobState (tc.tc-job-state-new)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
     (set! lsp-hierarchical-symbols false)
     (lsp-position-encoding-use-utf16!)
     (lsp-frame-session-cache-enable!)
     (while (not done)
-      (match (lsp-frame-read-message)
-        [(Ok payload)
-          (let
-            [text : String payload]
-            (match (json.parse (& text))
-              [(OkJson message)
-                (match (lsp-handle-message
-                  message
-                  (owned_view.compiler-owned-shared-view state)
-                  stdlib-roots
-                  job-state)
-                  [(Continue next-state) (set! state next-state)]
-                  [(Exit next-state)
-                    (set! state next-state)
-                    (set! done true)])]
-              [(ErrJson message) (lsp-write-parse-error message)]))]
-        [(Eof) (set! done true)]
-        [(Err message)
-          (lsp-write-parse-error message)
-          (lsp-frame-stderr-write message)
-          (set! status 1)
+      (match (lsp-frame-next state stdlib-roots job (&mut status))
+        [(Continue next-state) (set! state next-state)]
+        [(Exit next-state)
+          (set! state next-state)
           (set! done true)]))
     (when prefix-cache-stats (tc.tc-prefix-snapshot-cache-print-stats "lsp"))
-    (tc.tc-inlay-hints-reset-for-state! (tc.tc-job-state-inlay-hints job-state))
+    (tc.tc-job-state-retire-owned-storage! job)
     (lsp-server-state-destroy! state)
     status))
 

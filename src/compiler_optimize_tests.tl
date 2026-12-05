@@ -74383,8 +74383,9 @@ done:
         [(Result result _) result])]
     [stopped-out : ir.CompilerIrBlockList (opt.opt-function-blocks stopped)]
     (cond
-      ;; control: both loops of the clean fixture unroll.
-      [(not (= (ir.compiler-ir-block-list-count clean-out) 11)) 1]
+      ;; control: both loops of the clean fixture unroll (guard, group and
+      ;; zero-trip check X each).
+      [(not (= (ir.compiler-ir-block-list-count clean-out) 13)) 1]
       ;; The first loop's rewrite fails the post-application verify (an
       ;; unrelated duplicate var definition), so the pass stops
       ;; conservatively: the failed application rolls back whole and the
@@ -89003,7 +89004,7 @@ inl.entry.0.cont:
            return %11
          }")]
     (test.assert-true
-      (string.contains (& unroll-ir) "542551294462045608")
+      (string.contains (& unroll-ir) "542551294462045609")
       "opt-unroll emits loop-invariant no-wrap upper-bound check in __unroll_guard")
     (test.assert-true
       (string.contains (& unroll-ir) "1000000007 : u64")

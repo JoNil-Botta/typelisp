@@ -75583,7 +75583,12 @@
   (defs (& defs opt_i64_i64_map.Map))
   (latch i64)
   (preheader i64)
-  (bottom? bool))
+  (bottom? bool)
+  ;; The `lo < hi` form, whose high end is replaced by the midpoint itself
+  ;; (`hi = mid`) rather than by `mid - 1`. Only that pairing is read as strict:
+  ;; while `lo < hi` holds, `lo <= mid < hi`, so the midpoint stays in
+  ;; `[lo0, hi0)` and the range's exclusive limit is `hi0` itself.
+  (strict? bool))
 
 (define (opt-bce-mb-interval-end
   [scan : (& (OptBceMbIntervalScan blocks defs))]
@@ -75625,9 +75630,28 @@
     (match (opt-bce-mb-interval-end scan lo mid 1 lhs)
       [(No) (No)]
       [(Some seed)
-        (match (opt-bce-mb-interval-end scan hi mid -1 rhs)
+        (match (opt-bce-mb-interval-end
+          scan
+          hi
+          mid
+          (if scan.strict?
+            0
+            -1)
+          rhs)
           [(No) (No)]
-          [(Some bound) (Some mid seed mid bound 1 1 1 (I64 0) true)])])))
+          [(Some bound)
+            (Some
+              mid
+              seed
+              mid
+              bound
+              1
+              (if scan.strict?
+                0
+                1)
+              1
+              (I64 0)
+              true)])])))
 
 (define (opt-bce-mb-interval-midpoint
   [scan : (& (OptBceMbIntervalScan blocks defs))]
@@ -75688,12 +75712,24 @@
     (opt-bce-mb-resolve blocks cond-var 16))
     [(Some instr)
       (match instr
-        [(BinOp _ (Le) lhs rhs (I64))
-          (opt-bce-mb-interval-scan
-            (& (OptBceMbIntervalScan blocks defs latch preheader bottom?))
-            (ir.compiler-ir-block-list-view blocks)
-            (& lhs)
-            (& rhs))]
+        [(BinOp _ op lhs rhs (I64))
+          (match op
+            [(or (Le) (Lt))
+              (opt-bce-mb-interval-scan
+                (&
+                  (OptBceMbIntervalScan
+                    blocks
+                    defs
+                    latch
+                    preheader
+                    bottom?
+                    (match op
+                      [(Lt) true]
+                      [_ false])))
+                (ir.compiler-ir-block-list-view blocks)
+                (& lhs)
+                (& rhs))]
+            [_ (No)])]
         [_ (No)])]
     [(No) (No)]))
 
@@ -75750,8 +75786,18 @@
 ;; run. What a call is special for is PRICING, which
 ;; opt-bce-mb-call-clone-min-derived states, and DESCRIPTOR INVARIANCE, which
 ;; opt-bce-mb-stable-instr? states. Both are downstream of this predicate.
+;;
+;; An aggregate element copy (`CopyBytes`, a heap sift moving one entry over
+;; another) clones the same way: it has no destination var, its two address
+;; operands are substituted like a StorePtr's, and it is a write the descriptor
+;; stability test already sees (`opt-load-combine-may-write?`).
 (define (opt-bce-mb-body-instr-ok? [instr : (& ir.CompilerIrInstr)]) : bool
-  (or (opt-bce-version-body-instr-ok? instr) (opt-bce-mb-direct-call? instr)))
+  (or
+    (opt-bce-version-body-instr-ok? instr)
+    (opt-bce-mb-direct-call? instr)
+    (match instr
+      [(CopyBytes _ _ _) true]
+      [_ false])))
 
 ;; One loop block's BoundsCheck count, or -1 when the block is not clonable:
 ;; phis only as a prefix, whitelist body instructions, and either a
@@ -76823,8 +76869,80 @@
     (opt-bce-mb-stub-shape-ok? blocks stub user)
     (opt-bce-mb-labels-all-in? (opt-pred-map-lookup pred-map stub) body-labels)))
 
+;; A forwarding CHAIN into `user`: `stub` has the stub shape, and each of its
+;; own predecessors is a loop block or, in turn, a chain into `stub`. Every
+;; path into the chain therefore starts in the loop, so the whole chain joins
+;; the clone group: its fast twins jump twin to twin (the group's label remap)
+;; and only the last one reaches `user`, which then tells the fast arrival from
+;; the slow one by its predecessor exactly as for a single stub. Inlining leaves
+;; such chains on a loop's way out (one empty arm per inlined `if`).
+(define (opt-bce-mb-stub-chain
+  [pred-map : (& pred-map OptPredMap)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [body-labels : OptLabelSet]
+  [stub : i64]
+  [user : i64]
+  [fuel : i64]
+  [acc : OptLabelSet]) : OptBceMbMaybeLabels
+  (if (or (<= fuel 0) (not (opt-bce-mb-stub-shape-ok? blocks stub user)))
+    (No)
+    (opt-bce-mb-stub-chain-preds
+      pred-map
+      blocks
+      body-labels
+      (opt-pred-map-lookup pred-map stub)
+      stub
+      fuel
+      (opt-label-add acc stub))))
+
+(define (opt-bce-mb-stub-chain-preds
+  [pred-map : (& pred-map OptPredMap)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [body-labels : OptLabelSet]
+  [preds : OptLabelSet]
+  [stub : i64]
+  [fuel : i64]
+  [acc : OptLabelSet]) : OptBceMbMaybeLabels
+  (match preds
+    [(Nil) (Some acc)]
+    [(Dense _ _)
+      (let
+        [pred : i64 (opt-label-ref preds 0)]
+        (if (opt-label-contains body-labels pred)
+          (opt-bce-mb-stub-chain-preds
+            pred-map
+            blocks
+            body-labels
+            (opt-label-tail preds)
+            stub
+            fuel
+            acc)
+          (match (opt-bce-mb-stub-chain
+            pred-map
+            blocks
+            body-labels
+            pred
+            stub
+            (- fuel 1)
+            acc)
+            [(No) (No)]
+            [(Some next)
+              (opt-bce-mb-stub-chain-preds
+                pred-map
+                blocks
+                body-labels
+                (opt-label-tail preds)
+                stub
+                fuel
+                next)])))]))
+
+;; The chain depth a loop exit may forward through.
+(define (opt-bce-mb-stub-chain-max) : i64
+  4)
+
 ;; Classify every predecessor of the using block: loop blocks wire directly,
-;; anything else must be a forwarding stub. Returns the stub labels found.
+;; anything else must be a forwarding stub or a chain of them
+;; (`opt-bce-mb-stub-chain`). Returns the stub labels found.
 (define (opt-bce-mb-wire-preds
   [pred-map : (& pred-map OptPredMap)]
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -76845,15 +76963,23 @@
             (opt-label-tail preds)
             user
             stubs)
-          (if (opt-bce-mb-stub-ok? pred-map blocks body-labels pred user)
-            (opt-bce-mb-wire-preds
-              pred-map
-              blocks
-              body-labels
-              (opt-label-tail preds)
-              user
-              (opt-label-add stubs pred))
-            (No))))]))
+          (match (opt-bce-mb-stub-chain
+            pred-map
+            blocks
+            body-labels
+            pred
+            user
+            (opt-bce-mb-stub-chain-max)
+            stubs)
+            [(No) (No)]
+            [(Some next)
+              (opt-bce-mb-wire-preds
+                pred-map
+                blocks
+                body-labels
+                (opt-label-tail preds)
+                user
+                next)])))]))
 
 ;; The result type of a loop/stub def, needed for the materialized phi. Only
 ;; the simple typed def kinds are supported; anything else leaves the use
@@ -77986,6 +78112,8 @@
         [id : i64 (opt-bce-mb-resolve body-blocks raw 16)]
         (cond
           [(= id unchanged) true]
+          ;; step 0: the update IS its base (`hi = mid` of the strict interval)
+          [(and (= step 0) (= id update-base)) true]
           [(<= fuel 0) false]
           [else
             (match (opt-bce-mb-find-def
@@ -80371,6 +80499,887 @@
   (descriptor (& descriptor OptBceMbDescriptor))
   (counter-lens (& counter-lens opt_bce_mb_upper_vec.Vec)))
 
+;; --- the dominated-bound derivation -------------------------------------------
+;;
+;; Not every in-range index is a counter, a mask, or an affine image of one. A
+;; heap sift-down reads `heap[left]` and `heap[right]` for `left = 2*i + 1`
+;; guarded by `left < len`, and `heap[best]` for `best` one of the two; the
+;; bound every one of those indices is compared against is `len`, a loop-
+;; invariant value the function relates to the slice length nowhere. What the
+;; check needs is `0 <= index < L`. This derivation proves the index below a
+;; loop-invariant B from the comparisons that DOMINATE the check, and states the
+;; one relation it cannot see, `B <= L`, as a guard conjunct paid once per entry.
+;;
+;; THE FACTS. A Branch on an i64 compare decides it on each arm: the edge
+;; `D -> A` carries it into every block A dominates, provided A's only
+;; predecessor is D (the edge then dominates A). Inside the loop that is asked
+;; of body blocks other than the header, whose predecessors all lie in the body
+;; (a natural loop is entered only through its header); a body that can fall
+;; through is not read at all. Outside the loop the walk from the preheader up
+;; its single-predecessor chain reads the same edge facts and every executed
+;; `bounds_check i, n` (which leaves `0 <= i < n`): each block on that chain runs
+;; to its end before the loop is entered. Dominance is asked only between two
+;; loop-body labels, the queries `doms` stays exact for (see
+;; `opt-bce-mb-guard-conds`).
+;;
+;; THE RULES, over SSA values (a phi's input is read at its own edge's source):
+;;
+;;   in-range(v, L): a phi is in range when each input is (an input reached
+;;     back through the phi itself is the induction hypothesis: every value the
+;;     phi ever holds is one of its inputs, computed before it); otherwise
+;;     `v < B` (or `v <= B`) for an invariant B and `v >= 0`, under the
+;;     conjunct `B <= L` (`B < L`). The conjunct is not stated when B IS `L`.
+;;   upper(v): a dominating `v < B` / `v <= B` with B invariant; an invariant v
+;;     bounds itself; a phi takes the common B of its loop inputs, and a
+;;     preheader seed joins it under the conjunct `seed <= B` (`< B`).
+;;   v >= 0: a literal; a dominating `k <= v` with k >= 0; `x >> c`, `x / c`
+;;     and `x & m` from either nonnegative side (the NARROWING FORMS of
+;;     bounds_dom: none of them can leave the range); a phi from its inputs, as
+;;     above; `x << c` and `x + c` from `x >= 0` plus a WRAP FENCE, since
+;;     TypeLisp arithmetic wraps (SPEC 5.4); an invariant under the conjunct
+;;     `v >= 0`.
+;;   wrap fences: `x << c` needs `x <= MAX >> c`, stated as `B <= MAX >> c` on
+;;     upper(x); `x + c` needs nothing for c = 1 under a dominating strict
+;;     `x < W` (any W is at most MAX), nothing when x is `y << s` with
+;;     c < 2^s (the shift's own fence leaves 2^s - 1 of headroom), and
+;;     otherwise `B <= MAX - c` on upper(x).
+;;
+;; The guard reaches the original loop whenever any conjunct fails, and that
+;; loop keeps every check, so an index that can reach L still traps there. The
+;; conjuncts are signed i64 compares of invariants, deduplicated across the
+;; loop's checks, and priced by the guard economics like any other derivation.
+(defenum OptBceDomFacts
+  (Nil)
+  ;; From the entry of block `at` (every block of the loop when `at` is the
+  ;; none label): `lhs < rhs` when strict, else `lhs <= rhs`.
+  (Cons i64 ir.CompilerIrValue ir.CompilerIrValue bool (Box OptBceDomFacts)))
+
+(defenum OptBceDomUpper
+  (No)
+  (Some ir.CompilerIrValue bool))
+
+(defenum OptBceDomDef
+  (No)
+  (Some i64 ir.CompilerIrInstr))
+
+(defstruct OptBceDomCtx
+  (:lifetimes all body defs doms)
+  (all (& all ir.CompilerIrBlockList))
+  (body (& body ir.CompilerIrBlockList))
+  (defs (& defs opt_i64_i64_map.Map))
+  (doms (& doms OptDomInfo))
+  (preheader i64)
+  (facts OptBceDomFacts))
+
+(define (opt-bce-dom-fuel) : i64
+  12)
+
+(define (opt-bce-dom-i64-max) : i64
+  9223372036854775807)
+
+(define (opt-bce-dom-invariant?
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [value : (& ir.CompilerIrValue)]) : bool
+  (match value
+    [(I64 _) true]
+    [(Var id) (not (opt-used-contains ctx.defs id))]
+    [_ false]))
+
+(define (opt-bce-dom-canon
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [value : (& ir.CompilerIrValue)]) : ir.CompilerIrValue
+  (opt-bce-mb-canon-value ctx.all value))
+
+;; Two canonical values that are equal: the same value, or the same word of the
+;; same descriptor read twice (a slice length re-read per use).
+(define (opt-bce-dom-same?
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [a : (& ir.CompilerIrValue)]
+  [b : (& ir.CompilerIrValue)]) : bool
+  (or
+    (opt-value-eq a b)
+    (match a
+      [(Var av)
+        (match b
+          [(Var bv)
+            (match (opt-bce-mb-find-def
+              (ir.compiler-ir-block-list-view ctx.all)
+              av)
+              [(Some ai)
+                (match ai
+                  [(Word _ abase aword _)
+                    (match (opt-bce-mb-find-def
+                      (ir.compiler-ir-block-list-view ctx.all)
+                      bv)
+                      [(Some bi)
+                        (match bi
+                          [(Word _ bbase bword _)
+                            (and
+                              (= aword bword)
+                              (opt-value-eq
+                                (& (opt-bce-dom-canon ctx (& abase)))
+                                (& (opt-bce-dom-canon ctx (& bbase)))))]
+                          [_ false])]
+                      [(No) false])]
+                  [_ false])]
+              [(No) false])]
+          [_ false])]
+      [_ false])))
+
+;; The facts `cond` taken (or not) states, consed onto `rest`.
+(define (opt-bce-dom-cond-facts
+  [all : (& all ir.CompilerIrBlockList)]
+  [at : i64]
+  [cond : (& ir.CompilerIrValue)]
+  [taken? : bool]
+  [rest : OptBceDomFacts]) : OptBceDomFacts
+  (match (opt-bce-mb-canon-value all cond)
+    [(Var id)
+      (match (opt-bce-mb-find-def (ir.compiler-ir-block-list-view all) id)
+        [(Some instr)
+          (match instr
+            [(BinOp _ op raw-lhs raw-rhs (I64))
+              (let
+                [lhs : ir.CompilerIrValue
+                  (opt-bce-mb-canon-value all (& raw-lhs))]
+                [rhs : ir.CompilerIrValue
+                  (opt-bce-mb-canon-value all (& raw-rhs))]
+                ;; `a < b` taken, `b <= a` not; the other three by symmetry.
+                (match op
+                  [(Lt)
+                    (if taken?
+                      (OptBceDomFacts.Cons at lhs rhs true (box rest))
+                      (OptBceDomFacts.Cons at rhs lhs false (box rest)))]
+                  [(Le)
+                    (if taken?
+                      (OptBceDomFacts.Cons at lhs rhs false (box rest))
+                      (OptBceDomFacts.Cons at rhs lhs true (box rest)))]
+                  [(Gt)
+                    (if taken?
+                      (OptBceDomFacts.Cons at rhs lhs true (box rest))
+                      (OptBceDomFacts.Cons at lhs rhs false (box rest)))]
+                  [(Ge)
+                    (if taken?
+                      (OptBceDomFacts.Cons at rhs lhs false (box rest))
+                      (OptBceDomFacts.Cons at lhs rhs true (box rest)))]
+                  [_ rest]))]
+            [_ rest])]
+        [(No) rest])]
+    [_ rest]))
+
+;; `pred`'s Branch decides the edge into `target`: the facts that edge carries.
+(define (opt-bce-dom-edge-facts
+  [all : (& all ir.CompilerIrBlockList)]
+  [at : i64]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [target : i64]
+  [rest : OptBceDomFacts]) : OptBceDomFacts
+  (if (< instrs.len 1)
+    rest
+    (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
+      [(Branch cond then-label else-label)
+        (cond
+          [(= then-label else-label) rest]
+          [(= then-label target)
+            (opt-bce-dom-cond-facts all at (& cond) true rest)]
+          [(= else-label target)
+            (opt-bce-dom-cond-facts all at (& cond) false rest)]
+          [else rest])]
+      [_ rest])))
+
+;; Every executed `bounds_check i, n` of a block leaves `0 <= i` and `i < n`
+;; (n is a length, so nonnegative, and `i <u n` is then the signed order too).
+(define (opt-bce-dom-check-facts
+  [all : (& all ir.CompilerIrBlockList)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [rest : OptBceDomFacts]) : OptBceDomFacts
+  (let
+    [facts : OptBceDomFacts rest]
+    (for [index (iterator.range 0 instrs.len)]
+      (match (ir.compiler-ir-instr-seq-borrow instrs index)
+        [(BoundsCheck idx len _)
+          (let
+            [i : ir.CompilerIrValue (opt-bce-mb-canon-value all (& idx))]
+            (set!
+              facts
+              (OptBceDomFacts.Cons
+                (ir.compiler-ir-label-none)
+                (I64 0)
+                (ir.compiler-ir-clone-value (& i))
+                false
+                (box
+                  (OptBceDomFacts.Cons
+                    (ir.compiler-ir-label-none)
+                    i
+                    (opt-bce-mb-canon-value all (& len))
+                    true
+                    (box facts))))))]
+        [_ unit]))
+    facts))
+
+;; The preheader's single-predecessor chain: facts true on loop entry.
+(define (opt-bce-dom-chain-facts
+  [all : (& all ir.CompilerIrBlockList)]
+  [label : i64]
+  [fuel : i64]
+  [rest : OptBceDomFacts]) : OptBceDomFacts
+  (if (<= fuel 0)
+    rest
+    (let
+      [instrs : ir.CompilerIrInstrSeq
+        (opt-bce-mb-find-block-seq (ir.compiler-ir-block-list-view all) label)]
+      [facts : OptBceDomFacts (opt-bce-dom-check-facts all (& instrs) rest)]
+      [preds : OptLabelSet
+        (opt-bce-mb-all-preds (ir.compiler-ir-block-list-view all) label (Nil))]
+      (if (not (= (opt-label-count preds) 1))
+        facts
+        (let
+          [pred : i64 (opt-label-ref preds 0)]
+          [pred-instrs : ir.CompilerIrInstrSeq
+            (opt-bce-mb-find-block-seq
+              (ir.compiler-ir-block-list-view all)
+              pred)]
+          (opt-bce-dom-chain-facts
+            all
+            pred
+            (- fuel 1)
+            (opt-bce-dom-edge-facts
+              all
+              (ir.compiler-ir-label-none)
+              (& pred-instrs)
+              label
+              facts)))))))
+
+(define (opt-bce-dom-body-label?
+  [body : (& body ir.CompilerIrBlockList)]
+  [label : i64]) : bool
+  (for [block (ir.compiler-ir-block-list-view body)]
+    (match block
+      [(Block block-label _) (when (= block-label label) (return true))]))
+  false)
+
+;; Explicit predecessors of `label` among the body blocks.
+(define (opt-bce-dom-body-preds
+  [body : (& body ir.CompilerIrBlockList)]
+  [label : i64]) : i64
+  (let
+    [count : i64 0]
+    (for [block (ir.compiler-ir-block-list-view body)]
+      (match block
+        [(Block _ instrs)
+          (when
+            (opt-label-contains
+              (opt-cfg-instr-seq-successors (Nil) (& instrs))
+              label)
+            (+= count 1))]))
+    count))
+
+;; One arm's edge facts, when the arm is a non-header body block whose only
+;; predecessor is the branching block.
+(define (opt-bce-dom-arm-facts
+  [all : (& all ir.CompilerIrBlockList)]
+  [body : (& body ir.CompilerIrBlockList)]
+  [header : i64]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [arm : i64]
+  [rest : OptBceDomFacts]) : OptBceDomFacts
+  (if (and
+    (not (= arm header))
+    (opt-bce-dom-body-label? body arm)
+    (= (opt-bce-dom-body-preds body arm) 1))
+    (opt-bce-dom-edge-facts all arm instrs arm rest)
+    rest))
+
+;; The edge facts of the loop's own branches, each from the arm block on: every
+;; non-header arm with one predecessor. Empty when a body block falls through.
+(define (opt-bce-dom-body-facts
+  [all : (& all ir.CompilerIrBlockList)]
+  [body : (& body ir.CompilerIrBlockList)]
+  [header : i64]
+  [rest : OptBceDomFacts]) : OptBceDomFacts
+  (let
+    [facts : OptBceDomFacts rest]
+    (for [block (ir.compiler-ir-block-list-view body)]
+      (match block
+        [(Block _ instrs)
+          (when (opt-cfg-instr-seq-can-fallthrough? (& instrs)) (return facts))]))
+    (for [block (ir.compiler-ir-block-list-view body)]
+      (match block
+        [(Block _ instrs)
+          (when
+            (> instrs.len 0)
+            (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
+              [(Branch _ then-label else-label)
+                (unless
+                  (= then-label else-label)
+                  (set!
+                    facts
+                    (opt-bce-dom-arm-facts
+                      all
+                      body
+                      header
+                      (& instrs)
+                      then-label
+                      (opt-bce-dom-arm-facts
+                        all
+                        body
+                        header
+                        (& instrs)
+                        else-label
+                        facts))))]
+              [_ unit]))]))
+    facts))
+
+;; The loop header: the body block the preheader enters.
+(define (opt-bce-dom-header
+  [all : (& all ir.CompilerIrBlockList)]
+  [body : (& body ir.CompilerIrBlockList)]
+  [preheader : i64]) : i64
+  (let
+    [instrs : ir.CompilerIrInstrSeq
+      (opt-bce-mb-find-block-seq (ir.compiler-ir-block-list-view all) preheader)]
+    [succs : OptLabelSet (opt-cfg-instr-seq-successors (Nil) (& instrs))]
+    (for [i (iterator.range 0 (opt-label-count succs))]
+      (let
+        [succ : i64 (opt-label-ref succs i)]
+        (when (opt-bce-dom-body-label? body succ) (return succ))))
+    (ir.compiler-ir-label-none)))
+
+(define (opt-bce-dom-holds?
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [at : i64]
+  [where : i64]) : bool
+  (or
+    (not (ir.compiler-ir-label-some? at))
+    (opt-dom-info-dominates-label? ctx.doms at where)))
+
+;; A dominating `v < B` / `v <= B` with B invariant, the first one found.
+(define (opt-bce-dom-fact-upper
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [facts : (& facts OptBceDomFacts)]
+  [v : (& ir.CompilerIrValue)]
+  [where : i64]) : OptBceDomUpper
+  (match facts
+    [(OptBceDomFacts.Nil) (No)]
+    [(OptBceDomFacts.Cons at lhs rhs strict? rest)
+      (if (and
+        (opt-bce-dom-holds? ctx at where)
+        (opt-bce-dom-same? ctx (& lhs) v)
+        (opt-bce-dom-invariant? ctx (& rhs)))
+        (Some (ir.compiler-ir-clone-value (& rhs)) strict?)
+        (opt-bce-dom-fact-upper ctx rest v where))]))
+
+;; A dominating strict `v < W`, whatever W is: `v + 1` cannot wrap below it.
+(define (opt-bce-dom-fact-strict-below?
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [facts : (& facts OptBceDomFacts)]
+  [v : (& ir.CompilerIrValue)]
+  [where : i64]) : bool
+  (match facts
+    [(OptBceDomFacts.Nil) false]
+    [(OptBceDomFacts.Cons at lhs _ strict? rest)
+      (or
+        (and
+          strict?
+          (opt-bce-dom-holds? ctx at where)
+          (opt-bce-dom-same? ctx (& lhs) v))
+        (opt-bce-dom-fact-strict-below? ctx rest v where))]))
+
+;; A dominating `k <= v` (or `k < v`) with a literal k that makes v >= 0.
+(define (opt-bce-dom-fact-nonneg?
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [facts : (& facts OptBceDomFacts)]
+  [v : (& ir.CompilerIrValue)]
+  [where : i64]) : bool
+  (match facts
+    [(OptBceDomFacts.Nil) false]
+    [(OptBceDomFacts.Cons at lhs rhs strict? rest)
+      (or
+        (and
+          (match (& lhs)
+            [(I64 k)
+              (if strict?
+                (>= k -1)
+                (>= k 0))]
+            [_ false])
+          (opt-bce-dom-holds? ctx at where)
+          (opt-bce-dom-same? ctx (& rhs) v))
+        (opt-bce-dom-fact-nonneg? ctx rest v where))]))
+
+;; A loop definition of `var` and the block it sits in.
+(define (opt-bce-dom-def
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [var : i64]) : OptBceDomDef
+  (for [block (ir.compiler-ir-block-list-view ctx.body)]
+    (match block
+      [(Block label instrs)
+        (let
+          [index : i64 (opt-bce-mb-def-index (& instrs) var)]
+          (when
+            (>= index 0)
+            (return
+              (Some label (ir.compiler-ir-instr-seq-ref (& instrs) index)))))]))
+  (No))
+
+;; A guard conjunct, stated once per loop however many checks ask for it.
+(define (opt-bce-dom-cond!
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [cell : (&mut cell (__tl_dyn-array i64))]
+  [op : ir.CompilerIrBinOp]
+  [lhs : (& ir.CompilerIrValue)]
+  [rhs : (& ir.CompilerIrValue)]
+  [acc : (&mut OptBceGuardBuf)]) : unit
+  (for [index (iterator.range 0 acc.instrs.len)]
+    (match (& (array-ref acc.instrs.slots index))
+      [(BinOp _ have-op have-lhs have-rhs (I64))
+        (when
+          (and
+            (opt-binop-eq (& have-op) (& op))
+            (opt-bce-dom-same? ctx (& have-lhs) lhs)
+            (opt-bce-dom-same? ctx (& have-rhs) rhs))
+          (return unit))]
+      [_ unit]))
+  (opt-bce-version-cond cell op lhs rhs acc))
+
+;; upper(v): an invariant B with `v < B` (strict) or `v <= B` wherever v is
+;; live below `where`.
+(define (opt-bce-dom-upper
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [phis : (& phis OptNonnegPhis)]
+  [raw : (& ir.CompilerIrValue)]
+  [where : i64]
+  [fuel : i64]
+  [cell : (&mut cell (__tl_dyn-array i64))]
+  [acc : (&mut OptBceGuardBuf)]) : OptBceDomUpper
+  (let
+    [v : ir.CompilerIrValue (opt-bce-dom-canon ctx raw)]
+    (match (opt-bce-dom-fact-upper ctx (& ctx.facts) (& v) where)
+      [(Some b strict?) (Some b strict?)]
+      [(No)
+        (cond
+          [(opt-bce-dom-invariant? ctx (& v))
+            (Some (ir.compiler-ir-clone-value (& v)) false)]
+          [(<= fuel 0) (No)]
+          [else
+            (match (& v)
+              [(Var var)
+                (let
+                  [id : i64 var]
+                  (if (opt-nonneg-phis-member? phis id)
+                    (No)
+                    (match (opt-bce-dom-def ctx id)
+                      [(Some _ instr)
+                        (match instr
+                          [(Phi _ inputs _)
+                            (opt-bce-dom-upper-phi
+                              ctx
+                              (&
+                                (OptNonnegPhis.Cons
+                                  id
+                                  (box (clone-opt-nonneg-phis phis))))
+                              (& inputs)
+                              fuel
+                              cell
+                              acc)]
+                          [_ (No)])]
+                      [(No) (No)])))]
+              [_ (No)])])])))
+
+;; The common bound of a phi's loop inputs; a preheader seed joins it under
+;; `seed <= B` (`seed < B` when every loop input is strictly below B).
+(define (opt-bce-dom-upper-phi
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [phis : (& phis OptNonnegPhis)]
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
+  [fuel : i64]
+  [cell : (&mut cell (__tl_dyn-array i64))]
+  [acc : (&mut OptBceGuardBuf)]) : OptBceDomUpper
+  (let
+    [bound : ir.CompilerIrValue (I64 0)]
+    [found? : bool false]
+    [strict? : bool true]
+    (for [index (iterator.range 0 inputs.len)]
+      (let
+        [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
+        (unless
+          (= input.label ctx.preheader)
+          (match (opt-bce-dom-upper
+            ctx
+            phis
+            (& input.value)
+            input.label
+            (- fuel 1)
+            cell
+            acc)
+            [(No) (return (No))]
+            [(Some b b-strict?)
+              (if found?
+                (if (opt-bce-dom-same? ctx (& bound) (& b))
+                  (set! strict? (and strict? b-strict?))
+                  (return (No)))
+                (begin
+                  (set! bound b)
+                  (set! found? true)
+                  (set! strict? b-strict?)))]))))
+    (unless found? (return (No)))
+    (for [index (iterator.range 0 inputs.len)]
+      (let
+        [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
+        (when
+          (= input.label ctx.preheader)
+          (let
+            [seed : ir.CompilerIrValue (opt-bce-dom-canon ctx (& input.value))]
+            (unless (opt-bce-dom-invariant? ctx (& seed)) (return (No)))
+            (unless
+              (and (not strict?) (opt-bce-dom-same? ctx (& seed) (& bound)))
+              (opt-bce-dom-cond!
+                ctx
+                cell
+                (if strict?
+                  (Lt)
+                  (Le))
+                (& seed)
+                (& bound)
+                acc))))))
+    (Some bound strict?)))
+
+;; The wrap fence `x <= limit`, stated on upper(x).
+(define (opt-bce-dom-fence!
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [x : (& ir.CompilerIrValue)]
+  [where : i64]
+  [limit : i64]
+  [fuel : i64]
+  [cell : (&mut cell (__tl_dyn-array i64))]
+  [acc : (&mut OptBceGuardBuf)]) : bool
+  ;; upper(x) is its own question: the phis a nonneg or in-range proof has
+  ;; entered are no hypothesis about x's bound.
+  (match (opt-bce-dom-upper ctx (& (OptNonnegPhis.Nil)) x where fuel cell acc)
+    [(No) false]
+    [(Some b _)
+      (opt-bce-dom-cond! ctx cell (Le) (& b) (& (I64 limit)) acc)
+      acc.ok?]))
+
+;; Is `x + c` (c >= 0) free of wrapping where it is computed?
+(define (opt-bce-dom-add-no-wrap?
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [x : (& ir.CompilerIrValue)]
+  [c : i64]
+  [where : i64]
+  [fuel : i64]
+  [cell : (&mut cell (__tl_dyn-array i64))]
+  [acc : (&mut OptBceGuardBuf)]) : bool
+  (cond
+    [(= c 0) true]
+    [(and (= c 1) (opt-bce-dom-fact-strict-below? ctx (& ctx.facts) x where))
+      true]
+    [(match x
+        [(Var id)
+          (match (opt-bce-dom-def ctx id)
+            [(Some _ instr)
+              (match instr
+                [(BinOp _ op _ (I64 shift) (I64))
+                  (and
+                    (ir.compiler-ir-binop-shl? (& op))
+                    (> shift 0)
+                    (< shift 62)
+                    (< c (shl 1 shift)))]
+                [_ false])]
+            [(No) false])]
+        [_ false])
+      true]
+    [else
+      (opt-bce-dom-fence! ctx x where (- (opt-bce-dom-i64-max) c) fuel cell acc)]))
+
+;; v >= 0 wherever v is live below `where`.
+(define (opt-bce-dom-nonneg?
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [phis : (& phis OptNonnegPhis)]
+  [raw : (& ir.CompilerIrValue)]
+  [where : i64]
+  [fuel : i64]
+  [cell : (&mut cell (__tl_dyn-array i64))]
+  [acc : (&mut OptBceGuardBuf)]) : bool
+  (let
+    [v : ir.CompilerIrValue (opt-bce-dom-canon ctx raw)]
+    [id : i64
+      (match (& v)
+        [(Var var) var]
+        [_ -1])]
+    (match (& v)
+      [(I64 k) (>= k 0)]
+      [(Var _)
+        (cond
+          [(opt-bce-dom-fact-nonneg? ctx (& ctx.facts) (& v) where) true]
+          [(opt-bce-dom-invariant? ctx (& v))
+            (opt-bce-dom-cond! ctx cell (Ge) (& v) (& (I64 0)) acc)
+            acc.ok?]
+          [(opt-nonneg-phis-member? phis id) true]
+          [(<= fuel 0) false]
+          [else
+            (match (opt-bce-dom-def ctx id)
+              [(No) false]
+              [(Some def-label instr)
+                (match instr
+                  [(Phi _ inputs _)
+                    (let
+                      [inner
+                        (OptNonnegPhis.Cons
+                          id
+                          (box (clone-opt-nonneg-phis phis)))]
+                      (for [index (iterator.range 0 inputs.len)]
+                        (let
+                          [input
+                            (ir.compiler-ir-phi-input-seq-borrow
+                              (& inputs)
+                              index)]
+                          (unless
+                            (opt-bce-dom-nonneg?
+                              ctx
+                              (& inner)
+                              (& input.value)
+                              input.label
+                              (- fuel 1)
+                              cell
+                              acc)
+                            (return false))))
+                      (> inputs.len 0))]
+                  [(BinOp _ op lhs rhs (I64))
+                    (if (ir.compiler-ir-binop-shl? (& op))
+                      (match rhs
+                        [(I64 shift)
+                          (and
+                            (> shift 0)
+                            (< shift 62)
+                            (opt-bce-dom-nonneg?
+                              ctx
+                              phis
+                              (& lhs)
+                              def-label
+                              (- fuel 1)
+                              cell
+                              acc)
+                            (opt-bce-dom-fence!
+                              ctx
+                              (& lhs)
+                              def-label
+                              (shr (opt-bce-dom-i64-max) shift)
+                              (- fuel 1)
+                              cell
+                              acc))]
+                        [_ false])
+                      (match op
+                        [(Add)
+                          (match rhs
+                            [(I64 c)
+                              (and
+                                (>= c 0)
+                                (opt-bce-dom-nonneg?
+                                  ctx
+                                  phis
+                                  (& lhs)
+                                  def-label
+                                  (- fuel 1)
+                                  cell
+                                  acc)
+                                (opt-bce-dom-add-no-wrap?
+                                  ctx
+                                  (& (opt-bce-dom-canon ctx (& lhs)))
+                                  c
+                                  def-label
+                                  (- fuel 1)
+                                  cell
+                                  acc))]
+                            [_ false])]
+                        [(or (Div) (SafeDiv))
+                          (match rhs
+                            [(I64 divisor)
+                              (and
+                                (> divisor 0)
+                                (opt-bce-dom-nonneg?
+                                  ctx
+                                  phis
+                                  (& lhs)
+                                  def-label
+                                  (- fuel 1)
+                                  cell
+                                  acc))]
+                            [_ false])]
+                        [(BitAnd)
+                          (or
+                            (opt-bce-dom-nonneg?
+                              ctx
+                              phis
+                              (& lhs)
+                              def-label
+                              (- fuel 1)
+                              cell
+                              acc)
+                            (opt-bce-dom-nonneg?
+                              ctx
+                              phis
+                              (& rhs)
+                              def-label
+                              (- fuel 1)
+                              cell
+                              acc))]
+                        [_
+                          (and
+                            (ir.compiler-ir-binop-shr? (& op))
+                            (match rhs
+                              [(I64 count) (and (>= count 0) (< count 64))]
+                              [_ false])
+                            (opt-bce-dom-nonneg?
+                              ctx
+                              phis
+                              (& lhs)
+                              def-label
+                              (- fuel 1)
+                              cell
+                              acc))]))]
+                  [_ false])])])]
+      [_ false])))
+
+;; 0 <= v < L wherever v is live below `where`.
+(define (opt-bce-dom-in-range?
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [phis : (& phis OptNonnegPhis)]
+  [raw : (& ir.CompilerIrValue)]
+  [length : (& ir.CompilerIrValue)]
+  [where : i64]
+  [fuel : i64]
+  [cell : (&mut cell (__tl_dyn-array i64))]
+  [acc : (&mut OptBceGuardBuf)]) : bool
+  (let
+    [v : ir.CompilerIrValue (opt-bce-dom-canon ctx raw)]
+    [id : i64
+      (match (& v)
+        [(Var var) var]
+        [_ -1])]
+    (cond
+      [(and (>= id 0) (opt-nonneg-phis-member? phis id)) true]
+      [(<= fuel 0) false]
+      [else
+        (match (if (and (>= id 0) (not (opt-bce-dom-invariant? ctx (& v))))
+          (opt-bce-dom-def ctx id)
+          (OptBceDomDef.No))
+          [(Some _ instr)
+            (match instr
+              [(Phi _ inputs _)
+                (let
+                  [inner
+                    (OptNonnegPhis.Cons id (box (clone-opt-nonneg-phis phis)))]
+                  (for [index (iterator.range 0 inputs.len)]
+                    (let
+                      [input
+                        (ir.compiler-ir-phi-input-seq-borrow (& inputs) index)]
+                      (unless
+                        (opt-bce-dom-in-range?
+                          ctx
+                          (& inner)
+                          (& input.value)
+                          length
+                          input.label
+                          (- fuel 1)
+                          cell
+                          acc)
+                        (return false))))
+                  (> inputs.len 0))]
+              [_
+                (opt-bce-dom-in-range-bounded?
+                  ctx
+                  phis
+                  (& v)
+                  length
+                  where
+                  fuel
+                  cell
+                  acc)])]
+          [(No)
+            (opt-bce-dom-in-range-bounded?
+              ctx
+              phis
+              (& v)
+              length
+              where
+              fuel
+              cell
+              acc)])])))
+
+;; `v < B <= L` (or `v <= B < L`) and `v >= 0`.
+(define (opt-bce-dom-in-range-bounded?
+  [ctx : (& (OptBceDomCtx all body defs doms))]
+  [phis : (& phis OptNonnegPhis)]
+  [v : (& ir.CompilerIrValue)]
+  [length : (& ir.CompilerIrValue)]
+  [where : i64]
+  [fuel : i64]
+  [cell : (&mut cell (__tl_dyn-array i64))]
+  [acc : (&mut OptBceGuardBuf)]) : bool
+  (match (opt-bce-dom-upper ctx (& (OptNonnegPhis.Nil)) v where fuel cell acc)
+    [(No) false]
+    [(Some b strict?)
+      (and
+        (opt-bce-dom-nonneg? ctx phis v where fuel cell acc)
+        (begin
+          (unless
+            (and strict? (opt-bce-dom-same? ctx (& b) length))
+            (opt-bce-dom-cond!
+              ctx
+              cell
+              (if strict?
+                (Le)
+                (Lt))
+              (& b)
+              length
+              acc))
+          acc.ok?))]))
+
+;; Derive one check from the comparisons that dominate it. On failure the
+;; caller restores the guard to its mark.
+(define (opt-bce-mb-derive-dominated
+  [checks : (& (OptBceMbCheckInputs doms descriptor lens))]
+  [proof : (& (OptBceDeriveInputs all body defs sc seed bound))]
+  [cell : (&mut cell (__tl_dyn-array i64))]
+  [site : (& (OptBceCheckSite index-value length-invariant))]
+  [acc : (&mut OptBceGuardBuf)]) : bool
+  (let
+    [header : i64
+      (opt-bce-dom-header proof.all-blocks proof.body-blocks proof.sc.preheader)]
+    (if (not (ir.compiler-ir-label-some? header))
+      false
+      (let
+        [ctx
+          (OptBceDomCtx
+            proof.all-blocks
+            proof.body-blocks
+            proof.defs
+            checks.doms
+            proof.sc.preheader
+            (opt-bce-dom-body-facts
+              proof.all-blocks
+              proof.body-blocks
+              header
+              (opt-bce-dom-chain-facts
+                proof.all-blocks
+                proof.sc.preheader
+                6
+                (OptBceDomFacts.Nil))))]
+        [length : ir.CompilerIrValue
+          (opt-bce-dom-canon (& ctx) site.length-invariant)]
+        [phis (OptNonnegPhis.Nil)]
+        (and
+          (opt-bce-dom-in-range?
+            (& ctx)
+            (& phis)
+            site.index-value
+            (& length)
+            site.label
+            (opt-bce-dom-fuel)
+            cell
+            acc)
+          acc.ok?)))))
+
 ;; Derive one check against a proven-invariant length value: on success the
 ;; guard gains the conditions and the derived count ticks; on failure the
 ;; guard and hoists revert to `(mark, saved-hlen)` and the check falls back to
@@ -80405,12 +81414,22 @@
       (+= state.derived 1)
       (begin
         ;; Revert any guard instructions and descriptor hoists emitted for this
-        ;; check before trying cross-array fusion (counted shapes only).
+        ;; check before trying the dominated bound, then cross-array fusion
+        ;; (counted shapes only).
         (opt-bce-guard-restore! (&mut state.guard) mark)
         (set! state.hoists.len saved-hlen)
-        (if (< proof.sc.iphi 0)
-          (opt-bce-mb-keep-push! (&mut state.keep) site.label site.index)
-          (opt-bce-mb-derive-fused! checks proof cell site state))))))
+        (if (opt-bce-mb-derive-dominated
+          checks
+          proof
+          cell
+          (& site)
+          (&mut state.guard))
+          (+= state.derived 1)
+          (begin
+            (opt-bce-guard-restore! (&mut state.guard) mark)
+            (if (< proof.sc.iphi 0)
+              (opt-bce-mb-keep-push! (&mut state.keep) site.label site.index)
+              (opt-bce-mb-derive-fused! checks proof cell site state))))))))
 
 (define (opt-bce-mb-derive-block!
   [checks : (& (OptBceMbCheckInputs doms descriptor lens))]
@@ -81819,7 +82838,12 @@
           (opt-bce-mb-entry-decides?
             inputs.all-blocks
             inputs.shape.preheader
-            (& (Le))
+            ;; the strict form's range is `[lo0, hi0)`: entered only on
+            ;; `lo0 < hi0` (see OptBceMbIntervalScan.strict?)
+            (&
+              (if (= inputs.shape.delta 0)
+                (Lt)
+                (Le)))
             first
             (& inputs.shape.bound)
             8))
@@ -81967,17 +82991,17 @@
                       inputs.shape.latch
                       uncovered
                       (& keep))]
+                  ;; A counter-free guard has no trip range to amortize over, so
+                  ;; it must pay for itself in ONE iteration: refused when it
+                  ;; states more conjuncts (a compare and a branch each, once per
+                  ;; entry) than the checks the clone removes (a compare and a
+                  ;; branch each, per iteration). An early exit does not change
+                  ;; that bound and is not a refusal on its own: the worst case is
+                  ;; a call that leaves before the first iteration and pays the
+                  ;; few compares once, and every iteration that does run repays
+                  ;; the guard in full.
                   [free-refused? : bool
-                    (and
-                      (not inputs.shape.counted?)
-                      (or
-                        (> conjuncts derived)
-                        (and
-                          (> conjuncts 1)
-                          (opt-bce-mb-has-early-exit?
-                            (& inputs.shape.body-blocks)
-                            body-labels
-                            inputs.shape.latch))))]
+                    (and (not inputs.shape.counted?) (> conjuncts derived))]
                   [div-penalty : i64
                     (if (opt-bce-guard-has-non-pow2-div? (& guard-instrs))
                       2

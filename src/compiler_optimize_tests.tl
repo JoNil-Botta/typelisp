@@ -85431,6 +85431,186 @@ exit:
             -1
             "midpoint overflow selects the slow copy while hi + 1 still fits"))))))
 
+;; The strict interval: `lo < hi` continuing, `hi = mid` on the right arm. While
+;; `lo < hi`, `lo <= mid < hi`, so the midpoint stays in [lo0, hi0) and the
+;; fast clone drops its check. Variant 1 keeps `hi = mid` under `lo <= hi`,
+;; where the midpoint can reach `hi0`; 2 replaces `hi = mid` with `hi = mid - 1`
+;; under the strict test; 3 sets `lo = mid`. None of those is the recognized
+;; shape, so each keeps its check.
+(define (opt-strict-interval-test-blocks [variant : i64]) : ir.CompilerIrBlockList
+  (let
+    [text : String
+      "entry:
+         jump header
+       header:
+         %3 = phi [%2, entry], [%11, latch] : i64
+         %4 = phi [%0, entry], [%12, latch] : i64
+         %5 = lt %3, %4 : i64
+         branch %5, body, exit
+       body:
+         %6 = add %3, %4 : i64
+         %7 = shr %6, 1 : i64
+         bounds_check %7, %1 message \"interval\"
+         %8 = lt %7, 7 : i64
+         branch %8, left, right
+       left:
+         %9 = add %7, 1 : i64
+         jump latch
+       right:
+         %10 = sub %7, 1 : i64
+         jump latch
+       latch:
+         %11 = phi [%9, left], [%3, right] : i64
+         %12 = phi [%4, left], [%7, right] : i64
+         jump header
+       exit:
+         return %3"]
+    (irt.blocks
+      (cond
+        [(= variant 1) (string.replace text "lt %3, %4" "le %3, %4")]
+        [(= variant 2) (string.replace text "[%7, right]" "[%10, right]")]
+        [(= variant 3) (string.replace text "[%9, left]" "[%7, left]")]
+        [else text]))))
+
+(test
+  bce-version-binary-interval-strict
+  (for [variant (iterator.range 0 4)]
+    (let
+      [original : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "binary_interval_strict")
+          (opt-bce-version-test-params)
+          (I64)
+          13
+          (opt-strict-interval-test-blocks variant)
+          Ordinary
+          false)]
+      [optimized : ir.CompilerIrFunction
+        (opt.opt-bce-version-function (& original))]
+      [blocks (opt.opt-function-blocks optimized)]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-function (& optimized))))
+        "strict interval clone satisfies SSA")
+      (test.assert-i64-eq
+        (opt-bce-version-test-block-checks
+          blocks
+          (ir.compiler-ir-label "body__bce_fast"))
+        (if (= variant 0)
+          0
+          -1)
+        "only the strict midpoint under `hi = mid` loses the fast check")
+      (test.assert-i64-eq
+        (opt-bce-version-test-block-checks blocks (ir.compiler-ir-label "body"))
+        1
+        "the checked original keeps its check"))))
+
+;; A heap sift-down: no counter, an early exit at the header and another at
+;; `pick`. `left = 2*i + 1` is read under `left < n`, `right = left + 1` under
+;; `right < n`, `best` is one of the two, and `i` advances to `best`; its seed
+;; passed the entry's own check. Every index is below `n` or below `len`, so the
+;; guard states `n <= len`, `seed < n` and the shift's wrap fence
+;; `n <= MAX >> 1`: three conjuncts against four removed checks, admitted
+;; although the loop exits early. Variant 1 reads `2*i + 2`, whose add has no
+;; shift headroom and no fence on a non-invariant upper bound; 2 tests `left`
+;; against the loop-variant `i`. Neither proves anything, and nothing versions.
+(define (opt-dominated-bound-test-blocks [variant : i64]) : ir.CompilerIrBlockList
+  (let
+    [text : String
+      "entry:
+         bounds_check %2, %1 message \"seed\"
+         jump header
+       header:
+         %3 = phi [%2, entry], [%12, swap] : i64
+         %4 = shl %3, 1 : i64
+         %5 = add %4, 1 : i64
+         %6 = ge %5, %0 : i64
+         branch %6, exit, body
+       body:
+         bounds_check %5, %1 message \"left\"
+         %7 = add %5, 1 : i64
+         %8 = lt %7, %0 : i64
+         branch %8, right, pick
+       right:
+         bounds_check %7, %1 message \"right\"
+         jump pick
+       pick:
+         %9 = phi [%5, body], [%7, right] : i64
+         bounds_check %9, %1 message \"best\"
+         %10 = lt %9, 40 : i64
+         branch %10, swap, exit
+       swap:
+         bounds_check %3, %1 message \"idx\"
+         %12 = mov %9 : i64
+         jump header
+       exit:
+         return %3"]
+    (irt.blocks
+      (cond
+        [(= variant 1) (string.replace text "add %4, 1" "add %4, 2")]
+        [(= variant 2) (string.replace text "ge %5, %0" "ge %5, %3")]
+        [else text]))))
+
+(test
+  bce-version-dominated-bound
+  (for [variant (iterator.range 0 3)]
+    (let
+      [original : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "dominated_bound")
+          (opt-bce-version-test-params)
+          (I64)
+          13
+          (opt-dominated-bound-test-blocks variant)
+          Ordinary
+          false)]
+      [optimized : ir.CompilerIrFunction
+        (opt.opt-bce-version-function (& original))]
+      [blocks (opt.opt-function-blocks optimized)]
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-function (& original))))
+        "dominated-bound input satisfies SSA")
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-function (& optimized))))
+        "dominated-bound clone satisfies SSA")
+      (test.assert-i64-eq
+        (+
+          (+
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "body__bce_fast"))
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "right__bce_fast")))
+          (+
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "pick__bce_fast"))
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "swap__bce_fast"))))
+        (if (= variant 0)
+          0
+          -4)
+        "only the dominated indices lose their fast checks")
+      (test.assert-i64-eq
+        (+
+          (+
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "body"))
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "right")))
+          (+
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "pick"))
+            (opt-bce-version-test-block-checks
+              blocks
+              (ir.compiler-ir-label "swap"))))
+        4
+        "the checked original keeps every check"))))
+
 (test
   natural-loop-absence-cache-keeps-reachable-self-edges
   (let

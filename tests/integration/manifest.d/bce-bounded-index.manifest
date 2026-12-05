@@ -1,0 +1,7 @@
+# Bounds checks removed from loops whose index is bounded by dominating
+# comparisons (heap sift-down, `lo < hi` binary search), and the traps that
+# must survive when the index can reach the length.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+bce_bounded_index|all|0,1,2|tests/integration/bce_bounded_index.tl|42|-3069447620801279556\n|16 0|stdlib/io.tl stdlib/string.tl stdlib/vector.tl|-
+bce_bounded_index_sift_trap|all|0,1,2|tests/integration/bce_bounded_index.tl|134|-|16 1|stdlib/io.tl stdlib/string.tl stdlib/vector.tl|expected-stderr:tl: $SRC:34:49: array index out of bounds: index=16 length=16\n
+bce_bounded_index_search_trap|all|0,1,2|tests/integration/bce_bounded_index.tl|134|-|16 2|stdlib/io.tl stdlib/string.tl stdlib/vector.tl|expected-stderr:tl: $SRC:54:32: array index out of bounds: index=16 length=16\n

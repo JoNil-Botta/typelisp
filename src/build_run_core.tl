@@ -27,6 +27,7 @@
 (import compiler_assemble_linux_x64 as linux_asm)
 (import linker_elf_static as static_elf)
 (import linker_pe_static as static_pe)
+(import linker_pe_pair as pe_pair)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
@@ -675,7 +676,6 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [user-cfgs : sym_i64_env.SymI64Env]
-  [pdb-arg : String]
   [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : compiler_driver_core.ResultCompilerDriverLowered
   (let
@@ -701,11 +701,7 @@
             (source-tool-link-inputs-merge
               (source-tool-link-inputs-from-decls decls paths)
               (clone-source-tool-link-inputs link-inputs))]
-          (set!
-            (deref link-inputs)
-            (if (string.eq (& pdb-arg) "")
-              inputs
-              (source-tool-link-inputs-add-raw-arg inputs pdb-arg))))]
+          (set! (deref link-inputs) inputs))]
       [_ unit])
     (compiler_driver_core.compiler-driver-lower-loaded-escaping-with-opt-level-and-profile-state
       (string.copy source)
@@ -839,7 +835,6 @@
   [opt-level : i64]
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
-  [pdb-arg : String]
   [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : ResultSourceToolString
   (let
@@ -855,7 +850,6 @@
         opt-level
         mode
         cfgs
-        pdb-arg
         link-inputs)]
     (match (compiler_driver_core.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
       source
@@ -1368,11 +1362,17 @@
         (source-tool-link-inputs-raw-args inputs)
         (source-tool-link-inputs-archives inputs)))))
 
+;; A Windows debug image and its PDB share a directory and a stem.
+(define (source-tool-pdb-path [bin-path : (& str)])
+  (:cold) : String
+  (source-tool-replace-extension (string.copy bin-path) ".pdb"))
+
 (define (source-tool-windows-linker-args
   [obj-path : String]
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
-  [debug? : bool])
+  [debug? : bool]
+  [pdb-name : String])
   (:cold) : process.ProcessStringList
   (let
     [args : process.ProcessStringList
@@ -1403,8 +1403,12 @@
         "/Brepro"
         (process.args-cons
           "/OPT:REF"
+          ;; The PDB is written beside the image under the image's stem; the
+          ;; image names it by its published basename.
           (if debug?
-            (process.args-cons "/DEBUG" args)
+            (process.args-cons
+              "/DEBUG"
+              (process.args-cons (str_cat.str-cat "/PDBALTPATH:" pdb-name) args))
             args))))))
 
 (define (source-tool-windows-linker-command
@@ -1412,12 +1416,18 @@
   [obj-path : String]
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
-  [debug? : bool])
+  [debug? : bool]
+  [pdb-name : String])
   (:cold) : ResultSourceToolCommand
   (Ok
     (source-tool-bind-command
       (& tools.linker)
-      (source-tool-windows-linker-args obj-path bin-path link-inputs debug?))))
+      (source-tool-windows-linker-args
+        obj-path
+        bin-path
+        link-inputs
+        debug?
+        pdb-name))))
 
 (define (source-tool-archiver-command-many
   [tools : (& native_tools.SourceToolBindings)]
@@ -1558,8 +1568,12 @@
   (:cold) : unit
   (source-tool-try-remove-file-if-exists asm-path)
   (source-tool-try-remove-file-if-exists obj-path)
+  ;; A Windows debug link writes its PDB beside the image.
   (if remove-bin
-    (source-tool-try-remove-file-if-exists bin-path)
+    (begin
+      (source-tool-try-remove-file-if-exists
+        (source-tool-pdb-path (& bin-path)))
+      (source-tool-try-remove-file-if-exists bin-path))
     io.OkIoUnit)
   (source-tool-try-remove-dir-if-exists temp-dir)
   unit)
@@ -1666,11 +1680,8 @@
                 (fs.windows?)
                 (source-tool-package-archive? (& inputs.origins) (& archive))))))))))
 
-(define (source-tool-pe-host-reason
-  [inputs : (& SourceToolLinkInputs)]
-  [debug? : bool]) : String
+(define (source-tool-pe-host-reason [inputs : (& SourceToolLinkInputs)]) : String
   (cond
-    [debug? "Win64 debug information"]
     [(> (process.args-count inputs.libs) 0)
       (str_cat.str-cat "native library: " (process.args-ref inputs.libs 0))]
     [(> (process.args-count inputs.search-dirs) 0)
@@ -1683,14 +1694,36 @@
         (process.args-ref inputs.raw-args 0))]
     [else ""]))
 
+;; Write the PDB, then its image, and compare both read-backs with the
+;; linked bytes. A failure removes only the files this call created.
+(define (source-tool-publish-pe-pair
+  [bin-path : (& str)]
+  [pdb-name : (& str)]
+  [image : (& byte_buf.ByteBuf)]
+  [pdb : (& byte_buf.ByteBuf)])
+  (:cold) : SourceToolCommandStatus
+  (let
+    [pdb-path : String (source-tool-pdb-path bin-path)]
+    (try (static_elf.publish (& pdb-path) (byte_buf.as-bytes pdb)))
+    (match (static_elf.publish bin-path (byte_buf.as-bytes image))
+      [(Err why)
+        (fs.remove-file-status (& pdb-path))
+        (return (Err why))]
+      [(Ok) unit])
+    (match (pe_pair.check-written bin-path (& pdb-path) pdb-name image pdb)
+      [(Ok) (Ok)]
+      [(Err why)
+        (fs.remove-file-status bin-path)
+        (fs.remove-file-status (& pdb-path))
+        (Err (str_cat.str-cat "Error: static PE debug pair: " why))])))
+
 (define (source-tool-static-pe?
   [target : be_state.CompilerBackendTarget]
-  [inputs : (& SourceToolLinkInputs)]
-  [debug? : bool]) : bool
+  [inputs : (& SourceToolLinkInputs)]) : bool
   (and
     (be_facts.compiler-backend-target-windows? target)
     (let
-      [reason (source-tool-pe-host-reason inputs debug?)]
+      [reason (source-tool-pe-host-reason inputs)]
       (string.eq (& reason) ""))))
 
 (define (source-tool-link
@@ -1700,6 +1733,7 @@
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool]
+  [pdb-name : String]
   [external-fallback : (&mut bool)])
   (:cold) : SourceToolCommandStatus
   (match target
@@ -1775,24 +1809,40 @@
               (Err message))]))]
     [(Windows)
       (let
-        [reason (source-tool-pe-host-reason (& link-inputs) debug?)]
+        [reason (source-tool-pe-host-reason (& link-inputs))]
         (when
           (string.eq (& reason) "")
           (let
             [result : SourceToolCommandStatus
               (with-scratch
-                (match (static_pe.link (& obj-path) (& link-inputs.archives))
-                  [(NeedsHost why)
-                    (set! (deref external-fallback) true)
-                    (Err why)]
-                  [(Failed why)
-                    (Err (str_cat.str-cat "Error: static PE link: " why))]
-                  [(Linked image)
-                    (match (static_elf.publish
-                      (& bin-path)
-                      (byte_buf.as-bytes (& image.bytes)))
-                      [(Ok) (Ok)]
-                      [(Err why) (Err why)])]))]
+                (if debug?
+                  (match (static_pe.link-debug
+                    (& obj-path)
+                    (& link-inputs.archives)
+                    (& pdb-name))
+                    [(NeedsHost why)
+                      (set! (deref external-fallback) true)
+                      (Err why)]
+                    [(Failed why)
+                      (Err (str_cat.str-cat "Error: static PE link: " why))]
+                    [(Linked pair)
+                      (source-tool-publish-pe-pair
+                        (& bin-path)
+                        (& pdb-name)
+                        (& pair.image.bytes)
+                        (& pair.pdb))])
+                  (match (static_pe.link (& obj-path) (& link-inputs.archives))
+                    [(NeedsHost why)
+                      (set! (deref external-fallback) true)
+                      (Err why)]
+                    [(Failed why)
+                      (Err (str_cat.str-cat "Error: static PE link: " why))]
+                    [(Linked image)
+                      (match (static_elf.publish
+                        (& bin-path)
+                        (byte_buf.as-bytes (& image.bytes)))
+                        [(Ok) (Ok)]
+                        [(Err why) (Err why)])])))]
             (unless
               (deref external-fallback)
               (source-tool-link-plan! target (& link-inputs.origins) "")
@@ -1816,7 +1866,8 @@
                 obj-path
                 bin-path
                 (owned_view.compiler-owned-shared-view link-inputs)
-                debug?))]
+                debug?
+                pdb-name))]
           (match (source-tool-run-command-for
             tools
             (Linker)
@@ -1880,6 +1931,7 @@
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool]
+  [pdb-name : String]
   [external-fallback : (&mut bool)])
   (:cold) : SourceToolCommandStatus
   (let
@@ -1896,6 +1948,7 @@
       bin-path
       link-inputs
       debug?
+      pdb-name
       external-fallback)))
 
 (define (source-tool-assemble-text-and-link
@@ -1910,6 +1963,8 @@
   (:cold) : SourceToolCommandStatus
   (let
     [fallback : bool false]
+    ;; The private link directory keeps the published image's basename.
+    [pdb-name : String (fs.basename (& (source-tool-pdb-path (& bin-path))))]
     [_
       (try
         (with-scratch
@@ -1921,6 +1976,7 @@
       bin-path
       link-inputs
       debug?
+      pdb-name
       (&mut fallback))))
 
 (define (source-tool-archive-profile [target : be_state.CompilerBackendTarget]) : String
@@ -2151,11 +2207,10 @@
 ;; --- One link route ----------------------------------------------------------
 ;;
 ;; What a link route compiles: a source file with its stdlib roots and cfg
-;; environment and optional PDB argument, a program the caller already
-;; lowered (the test harness), or
+;; environment, a program the caller already lowered (the test harness), or
 ;; assembly the caller already emitted (doctests).
 (defenum SourceToolProgram
-  (Source cli_svec.Vec sym_i64_env.SymI64Env String)
+  (Source cli_svec.Vec sym_i64_env.SymI64Env)
   (Lowered
     ir.CompilerIrProgram
     ir.CompilerSourceSpans
@@ -2217,7 +2272,7 @@
   [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : ResultSourceToolString
   (match program
-    [(Source stdlib-roots cfgs pdb-arg)
+    [(Source stdlib-roots cfgs)
       (source-tool-emit-assembly
         source
         target
@@ -2225,7 +2280,6 @@
         opt-level
         mode
         cfgs
-        pdb-arg
         link-inputs)]
     [(Lowered lowered spans lower-state harness-entry?)
       (match (compiler_driver_core.compiler-driver-emit-lowered-with-harness-entry
@@ -2373,43 +2427,74 @@
   (source-tool-try-remove-dir-if-exists dir)
   unit)
 
-;; A Windows `/DEBUG` link names its PDB after `/OUT`. Name it after the
-;; destination instead, so the PDB keeps its place and embedded path.
-(define (source-tool-pdb-arg-for-destination
-  [target : be_state.CompilerBackendTarget]
-  [link-dir : (& SourceToolLinkDestination)]
-  [destination : (& str)]
-  [debug? : bool])
-  (:cold) : String
-  (match target
-    [(Windows)
-      (match link-dir
-        [(Private _)
-          (if debug?
-            (str_cat.str-cat
-              "/PDB:"
-              (source-tool-replace-extension (string.copy destination) ".pdb"))
-            "")]
-        [_ ""])]
-    [(Linux) ""]))
-
 ;; Move a privately linked output onto its destination.
-(define (source-tool-publish-linked-output
-  [link-dir : (& link-dir SourceToolLinkDestination)]
+(define (source-tool-replace-linked
   [linked : (& linked str)]
   [destination : (& destination str)])
   (:cold) : SourceToolCommandStatus
+  (match (fs.try-atomic-replace linked destination)
+    [(OkIoUnit) (Ok)]
+    [(ErrIoUnit error)
+      (Err
+        (str_cat.str-cat
+          "build: failed to replace "
+          (string.copy destination)
+          ": "
+          (io.error-message error)))]))
+
+;; The PDB replaces its destination before the image does. If the image
+;; cannot follow, the previous PDB returns beside the previous image.
+(define (source-tool-replace-linked-pair
+  [linked : (& linked str)]
+  [destination : (& destination str)])
+  (:cold) : SourceToolCommandStatus
+  (let
+    [pdb : String (source-tool-pdb-path linked)]
+    [pdb-destination : String (source-tool-pdb-path destination)]
+    [previous : String (str_cat.str-cat (string.copy (& pdb)) ".previous")]
+    [kept : bool
+      (match (source-tool-try-file-exists? (& pdb-destination))
+        [(OkIoBool false) false]
+        [_
+          (match (fs.try-rename (& pdb-destination) (& previous))
+            [(OkIoUnit) true]
+            [(ErrIoUnit error)
+              (return
+                (Err
+                  (str_cat.str-cat
+                    "build: failed to set aside "
+                    pdb-destination
+                    ": "
+                    (io.error-message error))))])])]
+    (match (source-tool-replace-linked (& pdb) (& pdb-destination))
+      [(Ok) unit]
+      [(Err message)
+        (when
+          kept
+          (let
+            [_ : io.ResultIoUnit
+              (fs.try-rename (& previous) (& pdb-destination))]
+            unit))
+        (return (Err message))])
+    (match (source-tool-replace-linked linked destination)
+      [(Ok) (Ok)]
+      [(Err message)
+        (if kept
+          (fs.try-atomic-replace (& previous) (& pdb-destination))
+          (fs.try-remove-file (& pdb-destination)))
+        (Err message)])))
+
+(define (source-tool-publish-linked-output
+  [link-dir : (& link-dir SourceToolLinkDestination)]
+  [linked : (& linked str)]
+  [destination : (& destination str)]
+  [pdb? : bool])
+  (:cold) : SourceToolCommandStatus
   (match link-dir
     [(Private _)
-      (match (fs.try-atomic-replace linked destination)
-        [(OkIoUnit) (Ok)]
-        [(ErrIoUnit error)
-          (Err
-            (str_cat.str-cat
-              "build: failed to replace "
-              (string.copy destination)
-              ": "
-              (io.error-message error)))])]
+      (if pdb?
+        (source-tool-replace-linked-pair linked destination)
+        (source-tool-replace-linked linked destination))]
     [_ (Ok)]))
 
 (define (source-tool-build-source-in-temp
@@ -2463,12 +2548,7 @@
               source
               (Source
                 stdlib-roots
-                (target_cfg.compiler-target-user-cfgs (& cfg-names))
-                (source-tool-pdb-arg-for-destination
-                  target
-                  (& link-dir)
-                  (& destination)
-                  debug?))
+                (target_cfg.compiler-target-user-cfgs (& cfg-names)))
               target
               opt-level
               mode
@@ -2483,7 +2563,8 @@
               (match (source-tool-publish-linked-output
                 (& link-dir)
                 (& files.bin)
-                (& destination))
+                (& destination)
+                (and debug? (be_facts.compiler-backend-target-windows? target)))
                 [(Err message)
                   (events.report-error message)
                   1]
@@ -2591,8 +2672,7 @@
           source
           (Source
             stdlib-roots
-            (target_cfg.compiler-target-user-cfgs (& cfg-names))
-            "")
+            (target_cfg.compiler-target-user-cfgs (& cfg-names)))
           target
           opt-level
           mode

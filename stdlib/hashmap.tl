@@ -70,6 +70,9 @@
 (import stdlib.comptime)
 
 ;; lint-allow: unused-import
+(import stdlib.checked_size)
+
+;; lint-allow: unused-import
 (import stdlib.clone)
 (import stdlib.eq)
 (import stdlib.hash)
@@ -949,7 +952,7 @@
             (let
               [rounded : i64 1]
               (while (< rounded capacity)
-                (set! rounded (* rounded 2)))
+                (set! rounded (stdlib.checked_size.add rounded rounded)))
               rounded)))
         (define (growth-limit-for [capacity : i64]) : i64
           ,growth-limit-body)
@@ -1044,7 +1047,7 @@
             [new-capacity : i64
               (if (< old-capacity 1)
                 1
-                (* old-capacity 2))]
+                (stdlib.checked_size.add old-capacity old-capacity))]
             [fresh : (__tl_dyn-array GeneratedHashmapSlot)
               (__tl_make-array GeneratedHashmapSlot new-capacity)]
             [scan : i64 0]

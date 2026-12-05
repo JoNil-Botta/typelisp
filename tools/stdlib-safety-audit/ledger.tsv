@@ -178,6 +178,8 @@ call	function:stdlib.arena/rewind-safe!	function:stdlib.arena/mark-raw-handle
 call	function:stdlib.arena/rewind-safe!	function:stdlib.arena/raw-handle
 call	function:stdlib.arena/set!	extern:stdlib.arena/tl_arena_set
 call	function:stdlib.arena/set!	function:stdlib.arena/raw-handle
+call	function:stdlib.checked_size/add	extern:stdlib.checked_size/size-abort
+call	function:stdlib.checked_size/elements	extern:stdlib.checked_size/size-abort
 call	function:stdlib.comptime/borrowed-owner-hook	function:stdlib.comptime/comptime-error
 call	function:stdlib.comptime/comptime-error	function:stdlib.comptime/comptime-error
 call	function:stdlib.comptime/current-module	function:stdlib.comptime/comptime-error
@@ -232,6 +234,7 @@ call	function:stdlib.comptime/type-info	function:stdlib.comptime/type-info
 call	function:stdlib.vector.generated.core.i64/capacity	function:stdlib.vector.generated.core.i64/slots
 call	function:stdlib.vector.generated.core.i64/copy-range!	function:stdlib.vector.generated.core.i64/copy-range!
 call	function:stdlib.vector.generated.core.i64/get	function:stdlib.vector.generated.core.i64/len
+call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.checked_size/add
 call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/allocate-slots
 call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/copy-range!
 call	function:stdlib.vector.generated.core.i64/new	function:stdlib.vector.generated.core.i64/with-capacity
@@ -376,7 +379,8 @@ decl	extern:stdlib.arena/tl_arena_make_small	extern	stdlib/arena.tl	128	1	ordina
 decl	extern:stdlib.arena/tl_arena_set	extern	stdlib/arena.tl	141	3	unsafe	-	-	-
 decl	extern:stdlib.arena/tl_region_mark	extern	stdlib/arena.tl	137	1	ordinary	-	-	-
 decl	extern:stdlib.arena/tl_region_reset	extern	stdlib/arena.tl	149	3	unsafe	-	-	-
-decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	96	1	ordinary	-	-	-
+decl	extern:stdlib.checked_size/size-abort	extern	stdlib/checked_size.tl	7	1	ordinary	-	-	-
+decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	99	1	ordinary	-	-	-
 decl	function:main	function	tools/stdlib-safety-audit/roots.tl	6	3	ordinary	-	-	-
 decl	function:stdlib.arena/current	function	stdlib/arena.tl	171	3	ordinary	-	-	-
 decl	function:stdlib.arena/destroy	function	stdlib/arena.tl	245	5	unsafe	-	-	-
@@ -394,6 +398,8 @@ decl	function:stdlib.arena/raw-handle	function	stdlib/arena.tl	215	3	ordinary	-	
 decl	function:stdlib.arena/rewind	function	stdlib/arena.tl	254	5	unsafe	-	-	-
 decl	function:stdlib.arena/rewind-safe!	function	stdlib/arena.tl	263	3	ordinary	-	-	-
 decl	function:stdlib.arena/set!	function	stdlib/arena.tl	235	5	unsafe	-	-	-
+decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	12	3	ordinary	-	-	-
+decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	26	3	ordinary	-	-	-
 decl	function:stdlib.comptime/borrowed-owner-hook	function	stdlib/comptime.tl	488	3	ordinary	-	-	-
 decl	function:stdlib.comptime/box-element-type	function	stdlib/comptime.tl	461	3	ordinary	-	-	-
 decl	function:stdlib.comptime/comptime-error	function	stdlib/comptime.tl	277	3	ordinary	-	-	-
@@ -541,7 +547,7 @@ decl	macro:stdlib.eq/struct-eq-fields	macro	stdlib/eq.tl	53	3	ordinary	-	-	-
 decl	macro:stdlib.eq/tuple-eq-elements	macro	stdlib/eq.tl	87	3	ordinary	-	-	-
 decl	macro:stdlib.vector.generated.core.i64/push!	macro	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
 decl	macro:stdlib.vector.generated.core.i64/set!	macro	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
-decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	114	3	ordinary	-	-	-
+decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	117	3	ordinary	-	-	-
 decl	struct:stdlib.arena/Arena	struct	stdlib/arena.tl	112	1	ordinary	-	-	-
 decl	struct:stdlib.arena/ArenaMark	struct	stdlib/arena.tl	116	1	ordinary	-	-	-
 decl	struct:stdlib.arena/ArenaPhase	struct	stdlib/arena.tl	120	1	ordinary	-	-	-
@@ -571,6 +577,7 @@ extern-link	extern:stdlib.arena/tl_arena_make_small	tl_arena_make_small
 extern-link	extern:stdlib.arena/tl_arena_set	tl_arena_set
 extern-link	extern:stdlib.arena/tl_region_mark	tl_region_mark
 extern-link	extern:stdlib.arena/tl_region_reset	tl_region_reset
+extern-link	extern:stdlib.checked_size/size-abort	tl_abort_string
 extern-link	extern:stdlib.vector/tl_oob_abort	tl_oob_abort
 operation	function:main	surface:begin
 operation	function:stdlib.arena/current	surface:unsafe
@@ -586,6 +593,15 @@ operation	function:stdlib.arena/phase	surface:unsafe
 operation	function:stdlib.arena/rewind	surface:unsafe
 operation	function:stdlib.arena/rewind-safe!	surface:unsafe
 operation	function:stdlib.arena/set!	surface:unsafe
+operation	function:stdlib.checked_size/add	surface:+
+operation	function:stdlib.checked_size/add	surface:-
+operation	function:stdlib.checked_size/add	surface:<
+operation	function:stdlib.checked_size/add	surface:>
+operation	function:stdlib.checked_size/add	surface:if
+operation	function:stdlib.checked_size/elements	surface:/
+operation	function:stdlib.checked_size/elements	surface:<
+operation	function:stdlib.checked_size/elements	surface:>
+operation	function:stdlib.checked_size/elements	surface:if
 operation	function:stdlib.vector.generated.core.i64/allocate-slots	surface:__tl_make-array
 operation	function:stdlib.vector.generated.core.i64/capacity	surface:array-length
 operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:+
@@ -600,7 +616,6 @@ operation	function:stdlib.vector.generated.core.i64/get	surface:<
 operation	function:stdlib.vector.generated.core.i64/get	surface:>=
 operation	function:stdlib.vector.generated.core.i64/get	surface:array-ref
 operation	function:stdlib.vector.generated.core.i64/get	surface:if
-operation	function:stdlib.vector.generated.core.i64/grow	surface:*
 operation	function:stdlib.vector.generated.core.i64/grow	surface:<
 operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-data
 operation	function:stdlib.vector.generated.core.i64/grow	surface:array-length
@@ -763,6 +778,15 @@ reaches-operation	function:stdlib.arena/phase	surface:unsafe
 reaches-operation	function:stdlib.arena/rewind	surface:unsafe
 reaches-operation	function:stdlib.arena/rewind-safe!	surface:unsafe
 reaches-operation	function:stdlib.arena/set!	surface:unsafe
+reaches-operation	function:stdlib.checked_size/add	surface:+
+reaches-operation	function:stdlib.checked_size/add	surface:-
+reaches-operation	function:stdlib.checked_size/add	surface:<
+reaches-operation	function:stdlib.checked_size/add	surface:>
+reaches-operation	function:stdlib.checked_size/add	surface:if
+reaches-operation	function:stdlib.checked_size/elements	surface:/
+reaches-operation	function:stdlib.checked_size/elements	surface:<
+reaches-operation	function:stdlib.checked_size/elements	surface:>
+reaches-operation	function:stdlib.checked_size/elements	surface:if
 reaches-operation	function:stdlib.vector.generated.core.i64/allocate-slots	surface:__tl_make-array
 reaches-operation	function:stdlib.vector.generated.core.i64/capacity	surface:array-length
 reaches-operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:+
@@ -777,9 +801,10 @@ reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:<
 reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:array-ref
 reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:if
-reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:*
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:+
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:-
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:<
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:>
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-set!
@@ -793,10 +818,11 @@ reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:unsafe
 reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:<
 reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:__tl_make-array
 reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:if
-reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:*
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:+
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:-
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:<
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:=
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:>
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:>=
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_array-data
 reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_array-set!
@@ -948,6 +974,7 @@ scc	extern:stdlib.arena/tl_arena_make_small	extern:stdlib.arena/tl_arena_make_sm
 scc	extern:stdlib.arena/tl_arena_set	extern:stdlib.arena/tl_arena_set
 scc	extern:stdlib.arena/tl_region_mark	extern:stdlib.arena/tl_region_mark
 scc	extern:stdlib.arena/tl_region_reset	extern:stdlib.arena/tl_region_reset
+scc	extern:stdlib.checked_size/size-abort	extern:stdlib.checked_size/size-abort
 scc	extern:stdlib.vector/tl_oob_abort	extern:stdlib.vector/tl_oob_abort
 scc	function:main	function:main
 scc	function:stdlib.arena/current	function:stdlib.arena/current
@@ -966,6 +993,8 @@ scc	function:stdlib.arena/raw-handle	function:stdlib.arena/raw-handle
 scc	function:stdlib.arena/rewind	function:stdlib.arena/rewind
 scc	function:stdlib.arena/rewind-safe!	function:stdlib.arena/rewind-safe!
 scc	function:stdlib.arena/set!	function:stdlib.arena/set!
+scc	function:stdlib.checked_size/add	function:stdlib.checked_size/add
+scc	function:stdlib.checked_size/elements	function:stdlib.checked_size/elements
 scc	function:stdlib.comptime/borrowed-owner-hook	function:stdlib.comptime/borrowed-owner-hook
 scc	function:stdlib.comptime/box-element-type	function:stdlib.comptime/box-element-type
 scc	function:stdlib.comptime/comptime-error	function:stdlib.comptime/comptime-error
@@ -1189,19 +1218,19 @@ unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@420:51
 unresolved-call	macro:stdlib.eq/struct-eq-fields	unknown@55:22
 unresolved-call	macro:stdlib.eq/struct-eq-fields	unknown@72:18
 unresolved-call	macro:stdlib.eq/tuple-eq-elements	unknown@89:22
-unresolved-call	macro:stdlib.vector.generated.core.i64/push!	unknown@981:16
-unresolved-call	macro:stdlib.vector.generated.core.i64/push!	unknown@981:32
-unresolved-call	macro:stdlib.vector.generated.core.i64/set!	unknown@979:16
-unresolved-call	macro:stdlib.vector.generated.core.i64/set!	unknown@979:32
-unresolved-call	macro:stdlib.vector/vector	unknown@214:18
-unresolved-call	macro:stdlib.vector/vector	unknown@217:33
-unresolved-call	macro:stdlib.vector/vector	unknown@218:31
-unresolved-call	macro:stdlib.vector/vector	unknown@242:26
-unresolved-call	macro:stdlib.vector/vector	unknown@260:50
-unresolved-call	macro:stdlib.vector/vector	unknown@273:50
-unresolved-call	macro:stdlib.vector/vector	unknown@292:36
-unresolved-call	macro:stdlib.vector/vector	unknown@971:15
-unresolved-call	macro:stdlib.vector/vector	unknown@982:13
+unresolved-call	macro:stdlib.vector.generated.core.i64/push!	unknown@988:16
+unresolved-call	macro:stdlib.vector.generated.core.i64/push!	unknown@988:32
+unresolved-call	macro:stdlib.vector.generated.core.i64/set!	unknown@986:16
+unresolved-call	macro:stdlib.vector.generated.core.i64/set!	unknown@986:32
+unresolved-call	macro:stdlib.vector/vector	unknown@217:18
+unresolved-call	macro:stdlib.vector/vector	unknown@220:33
+unresolved-call	macro:stdlib.vector/vector	unknown@221:31
+unresolved-call	macro:stdlib.vector/vector	unknown@245:26
+unresolved-call	macro:stdlib.vector/vector	unknown@263:50
+unresolved-call	macro:stdlib.vector/vector	unknown@276:50
+unresolved-call	macro:stdlib.vector/vector	unknown@295:36
+unresolved-call	macro:stdlib.vector/vector	unknown@978:15
+unresolved-call	macro:stdlib.vector/vector	unknown@989:13
 unsafe-declaration-path	extern:stdlib.arena/tl_arena_destroy	present
 unsafe-declaration-path	extern:stdlib.arena/tl_arena_set	present
 unsafe-declaration-path	extern:stdlib.arena/tl_region_reset	present
@@ -1232,6 +1261,7 @@ coverage	extern:stdlib.arena/tl_arena_make_small	unreviewed
 coverage	extern:stdlib.arena/tl_arena_set	unreviewed
 coverage	extern:stdlib.arena/tl_region_mark	unreviewed
 coverage	extern:stdlib.arena/tl_region_reset	unreviewed
+coverage	extern:stdlib.checked_size/size-abort	unreviewed
 coverage	extern:stdlib.vector/tl_oob_abort	unreviewed
 coverage	function:main	unreviewed
 coverage	function:stdlib.arena/current	unreviewed
@@ -1250,6 +1280,8 @@ coverage	function:stdlib.arena/raw-handle	unreviewed
 coverage	function:stdlib.arena/rewind	unreviewed
 coverage	function:stdlib.arena/rewind-safe!	unreviewed
 coverage	function:stdlib.arena/set!	unreviewed
+coverage	function:stdlib.checked_size/add	unreviewed
+coverage	function:stdlib.checked_size/elements	unreviewed
 coverage	function:stdlib.comptime/borrowed-owner-hook	unreviewed
 coverage	function:stdlib.comptime/box-element-type	unreviewed
 coverage	function:stdlib.comptime/comptime-error	unreviewed

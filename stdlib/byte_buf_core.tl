@@ -4,6 +4,7 @@
 ;# and full conversion surface from `stdlib.byte_buf`. Compiler-hot modules that
 ;# only need builder-style byte accumulation can import this small module without
 ;# pulling the full public owner/view API.
+(import stdlib.checked_size)
 (import stdlib.string)
 
 ;: Append-only owned binary byte buffer. Only the prefix `[0, len)` is live.
@@ -86,7 +87,7 @@
       [doubled : i64
         (if (< old-capacity 1)
           1
-          (* old-capacity 2))]
+          (checked_size.add old-capacity old-capacity))]
       [new-capacity : i64
         (if (< doubled min-capacity)
           min-capacity
@@ -106,15 +107,18 @@
     buf
     (if (< (array-length buf.slots) 1)
       1
-      (* (array-length buf.slots) 2))))
+      (checked_size.add (array-length buf.slots) (array-length buf.slots)))))
 
 ;: Reserve space for `additional` more bytes without changing `len`.
+;: A `len + additional` that is not a representable size traps before growth.
 (define (byte-buf-builder-reserve
   [buf : (&mut buf ByteBufBuilder)]
   [additional : i64]) : unit
-  (if (<= additional 0)
-    unit
-    (byte-buf-builder-grow-to buf (+ buf.len additional))))
+  (cond
+    [(<= additional 0) unit]
+    ;; Spare capacity cannot overflow for a live prefix inside the backing.
+    [(<= additional (- (array-length buf.slots) buf.len)) unit]
+    [else (byte-buf-builder-grow-to buf (checked_size.add buf.len additional))]))
 
 ;: Append one byte to `buf`, growing if needed.
 (define (byte-buf-builder-push [buf : (&mut buf ByteBufBuilder)] [value : u8]) : unit

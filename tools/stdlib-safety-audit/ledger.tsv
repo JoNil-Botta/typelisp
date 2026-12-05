@@ -174,6 +174,7 @@ coverage	enum:stdlib.env/EnvMaybeStringList	unreviewed
 coverage	enum:stdlib.env/EnvMaybeStringVec	unreviewed
 coverage	enum:stdlib.format/DebugBuilderKind	unreviewed
 coverage	enum:stdlib.format/DebugIntegerMode	unreviewed
+coverage	enum:stdlib.format/FormatLayout	unreviewed
 coverage	enum:stdlib.format/FormatResult	unreviewed
 coverage	enum:stdlib.fs/FsDirectoryPayload	unreviewed
 coverage	enum:stdlib.fs/FsFileKind	unreviewed
@@ -1927,7 +1928,6 @@ coverage	macro:stdlib.format/format-expand-arguments-finish	unreviewed
 coverage	macro:stdlib.format/format-expand-call	unreviewed
 coverage	macro:stdlib.format/format-select-plain-template	unreviewed
 coverage	macro:stdlib.format/format-stream-direct-owner-at-resolved!	unreviewed
-coverage	macro:stdlib.format/format-stream-value-at!	unreviewed
 coverage	macro:stdlib.format/format-stream-value-at-default-resolved!	unreviewed
 coverage	macro:stdlib.format/format-stream-value-at-resolved!	unreviewed
 coverage	macro:stdlib.format/format-value	unreviewed
@@ -3494,6 +3494,8 @@ evidence	function:stdlib.format/format-float-parts	memory-validity	-	-
 evidence	function:stdlib.format/format-float-parts	untrusted-input	fixture|tests/integration/stdlib_json.tl|    [(OkJsonNumberText text) (string.eq text "0.125")]	-
 evidence	function:stdlib.format/format-i64-exponent-core	memory-validity	-	-
 evidence	function:stdlib.format/format-i64-exponent-core	untrusted-input	-	-
+evidence	function:stdlib.format/format-layout	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+evidence	function:stdlib.format/format-layout	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
 evidence	function:stdlib.format/format-pointer-core	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq address "0x0")	-
 evidence	function:stdlib.format/format-precision-count-runtime	untrusted-input	-	-
 evidence	function:stdlib.format/format-rendered-display-length	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
@@ -4141,6 +4143,12 @@ evidence	function:stdlib.io/file-write	resource-state	inline|stdlib/io.tl|io-fil
 evidence	function:stdlib.io/file-write-status	data-race-ordering	-	-
 evidence	function:stdlib.io/file-write-status	memory-validity	-	-
 evidence	function:stdlib.io/file-write-status	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+evidence	function:stdlib.io/format-stderr-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_live_writer.tl|      (io.eprintln "err-{}tail" (WriterChange 0))	-
+evidence	function:stdlib.io/format-stderr-write-piece!	resource-state	fixture|tests/integration/format_stdio_live_writer.tl|      (io.eprintln "err-{}tail" (WriterChange 0))	-
+evidence	function:stdlib.io/format-stdio-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
+evidence	function:stdlib.io/format-stdio-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
+evidence	function:stdlib.io/format-stdout-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))	-
+evidence	function:stdlib.io/format-stdout-write-piece!	resource-state	fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))	-
 evidence	function:stdlib.io/io-windows-close	abi-callback	-	-
 evidence	function:stdlib.io/io-windows-close	resource-state	fixture|tests/integration/windows_file_errors.tl|      (expect-ok (io.file-close reader))	inline|stdlib/io.tl|io-file-handle-api|windows-0
 evidence	function:stdlib.io/io-windows-fd-handle	abi-callback	-	-
@@ -6292,6 +6300,9 @@ evidence	macro:stdlib.format/format-materialize-at!	lifetime-ownership	fixture|t
 evidence	macro:stdlib.format/format-materialize-at!	memory-validity	-	-
 evidence	macro:stdlib.format/format-materialize-at!	resource-state	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	-
 evidence	macro:stdlib.format/format-parse	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+evidence	macro:stdlib.format/format-stream-value-at!	abi-callback	fixture|tests/integration/format_stdio_live_writer.tl|    [(format.FormatErr status) (= status 77)]	-
+evidence	macro:stdlib.format/format-stream-value-at!	lifetime-ownership	-	-
+evidence	macro:stdlib.format/format-stream-value-at!	untrusted-input	-	-
 evidence	macro:stdlib.format/format-value-resolved	lifetime-ownership	-	-
 evidence	macro:stdlib.format/format-value-resolved	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq address "0x0")	-
 evidence	macro:stdlib.format/format-value-resolved	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
@@ -7166,6 +7177,7 @@ proof	function:stdlib.format/format-float-fixed-core	safe-wrapper	blocked	Source
 proof	function:stdlib.format/format-float-fixed-parts	safe-wrapper	blocked	Consistent IEEE decomposition and validated precision.	Compute the fixed-point coefficient and use bounded scratch before final layout.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-float-parts	safe-wrapper	blocked	IEEE fields, bias and digit budget from one source width.	Handle zero and special values, otherwise derive the shortest finite spelling.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-i64-exponent-core	safe-wrapper	blocked	Integer, validated precision and case selection.	Render signed or unsigned decimal magnitude in exponent layout.	-	JoNil-Botta/typelisp#7467
+proof	function:stdlib.format/format-layout	safe-wrapper	blocked	Live borrowed rendered bytes and formatting options.	Reject negative width or present negative precision. Return KeepRendered for unchanged bytes, otherwise construct ReplaceRendered with the requested byte layout. Copy and fill ranges and result storage require review.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-pointer-core	safe-wrapper	blocked	Integer representation of a target address.	Render the integer in minimal lowercase hexadecimal with a 0x prefix.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-precision-count-runtime	safe-wrapper	blocked	Signed dynamic count.	Return a nonnegative count or abort before using it as a layout size.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-rendered-display-length	safe-wrapper	blocked	Nonnegative byte count and validated precision.	Leave numeric lengths intact and limit nonnumeric lengths to the requested byte precision.	-	JoNil-Botta/typelisp#7467
@@ -7410,6 +7422,9 @@ proof	function:stdlib.io/file-read-chunk-status	unsafe-public-api	blocked	Slot i
 proof	function:stdlib.io/file-seek	unsafe-public-api	blocked	A currently open original file and an absolute offset.	On successful seek clear EOF and cached-read readiness. Return an error if the seek fails.	Keep the original slot continuously owned and exclude close, reuse and racing access for the call.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-write	safe-wrapper	blocked	Borrow the input bytes for a write on the designated handle.	Check mode and state, advance across short writes, and report a host error or completion.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-write-status	unsafe-public-api	blocked	Slot table is initialized and contents remain borrowed for the entire write.	Reject invalid or read-only slots with status 38, otherwise complete the write on the registered descriptor.	Keep the slot in its original writable incarnation until the write finishes.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/format-stderr-write-piece!	safe-wrapper	blocked	Live exclusive Formatter and live borrowed bytes for the synchronous write.	Forward the formatter and bytes to format-stdio-write-piece! with descriptor 2. The sink preserves prior errors and skips empty pieces. Its call closure and host-write obligations remain open.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/format-stdio-write-piece!	safe-wrapper	blocked	The caller supplies the descriptor, a live exclusive Formatter and live borrowed bytes for the synchronous write.	Skip empty pieces and preserve a prior error. Otherwise store the complete-write routine’s status for stderr when fd is 2 or stdout for every other fd.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/format-stdout-write-piece!	safe-wrapper	blocked	Live exclusive Formatter and live borrowed bytes for the synchronous write.	Forward the formatter and bytes to format-stdio-write-piece! with descriptor 1. The sink preserves prior errors and skips empty pieces. Its call closure and host-write obligations remain open.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/io-windows-close	unsafe-public-api	blocked	Descriptor is a standard stream or encodes an owned native handle.	Return zero for descriptors 0 through 2 and leave their streams open. For other values call CloseHandle once and return zero on success. On failure capture GetLastError immediately, save the mapped status and return -1.	For a file, supply the original handle bits and own the close attempt. Exclude competing users and repeated close. Read the saved status after -1 before another I/O operation can replace it.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/io-windows-fd-handle	safe-wrapper	blocked	Input encodes a representable native handle or one of the three standard descriptor numbers.	Map 0, 1 and 2 through GetStdHandle and sign-extend other values. This conversion does not retain a handle reference.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/io-windows-flush	unsafe-public-api	blocked	Descriptor encodes the intended writable handle.	Call FlushFileBuffers and preserve GetLastError on failure. Flushing does not close the handle.	Keep the writer live and serialize flush with writes requiring this durability boundary.	JoNil-Botta/typelisp#7468
@@ -8125,6 +8140,7 @@ proof	macro:stdlib.format/format-arguments-materialize	safe-wrapper	blocked	Chec
 proof	macro:stdlib.format/format-arguments-package	safe-wrapper	blocked	Literal plan and checked arguments with valid borrow extents.	Package a replayable renderer and its typed anchors with one evaluation of value operands.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-materialize-at!	safe-wrapper	blocked	Checked renderer and live operands for synchronous use.	Register the local sink, run the renderer, unregister it and materialize the initialized prefix only after successful status.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-parse	safe-wrapper	blocked	Literal template and argument carrier.	Parse selectors, counts and captures into a plan or issue a compile-time diagnostic.	-	JoNil-Botta/typelisp#7467
+proof	macro:stdlib.format/format-stream-value-at!	safe-wrapper	blocked	A classified stream plan with its Formatter, piece writer, start index and candidate in scope.	Emit scoped writes for the borrowed prefix and dispatch through the live Formatter after a hook can change its writer or context. Tuple classification and generated calls remain open.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-value-resolved	safe-wrapper	blocked	A checked argument type and parsed format options.	For p, extract the pointer value once and pass its address bits to format-pointer-core. A shared reference borrows the pointer slot.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-write-expand	safe-wrapper	blocked	Mutable nominal writer with matching checked cell and capability hooks.	Register the scoped writer cell, dispatch synchronously, unregister the token and restore the updated writer.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/write!	safe-wrapper	blocked	Checked writer binding, template or retained arguments, and matching adapter.	Stream pieces in order, preserving the first error and the configured newline policy.	-	JoNil-Botta/typelisp#7467

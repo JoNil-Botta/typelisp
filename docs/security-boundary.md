@@ -7,7 +7,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 | Question | Current disposition |
 |---|---|
 | Is the report consistent with this checkout? | The `trusted-boundary-report` gate regenerates it, resolves its marked evidence references, and compares the bytes. |
-| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners: 2245. Blocked proofs: 1504. Submitted proofs awaiting substantive review: 35. Other production roots remain unassessed. |
+| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners: 2245. Blocked proofs: 1509. Submitted proofs awaiting substantive review: 35. Other production roots remain unassessed. |
 | Is the language ready for safety stabilization? | **Blocked.** Complete dispositions, resolved findings, substantive witnesses and passing gates for both supported hosts are required. |
 
 | Required input | Coverage in this report |
@@ -117,9 +117,9 @@ Identities in the [checked policy](../tools/public-language-surface/policy.tsv):
 
 The [ledger](../tools/stdlib-safety-audit/ledger.tsv) covers the import closure of [its roots](../tools/stdlib-safety-audit/roots.tl). Other production roots remain unassessed. Its `decl` and `coverage` records identify individual owners, including generated specializations.
 
-Disposition coverage in this import closure is incomplete. Unreviewed owners: 2245. Blocked proofs: 1504. Submitted proofs: 35. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
+Disposition coverage in this import closure is incomplete. Unreviewed owners: 2245. Blocked proofs: 1509. Submitted proofs: 35. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
 
-Distinct unresolved call sites (owner and site): 410. Owners with unresolved sites: 239. Owners with blocked call closures: 809. Counts combine identical records across graph profiles. An unresolved site key can name a location or a candidate declaration.
+Distinct unresolved call sites (owner and site): 416. Owners with unresolved sites: 241. Owners with blocked call closures: 813. Counts combine identical records across graph profiles. An unresolved site key can name a location or a candidate declaration.
 
 Distinct observed operations without a matching surface ID: 0.
 
@@ -2440,6 +2440,10 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `function:stdlib.format/format-i64-exponent-core`, risk `untrusted-input`. Positive: missing. Adversarial: missing.
 
+- Evidence for `function:stdlib.format/format-layout`, risk `memory-validity`. Positive: [`fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))`](../tests/integration/format_audit_bytes.tl). Adversarial: missing.
+
+- Evidence for `function:stdlib.format/format-layout`, risk `untrusted-input`. Positive: [`fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))`](../tests/integration/format_audit_bytes.tl). Adversarial: missing.
+
 - Evidence for `function:stdlib.format/format-pointer-core`, risk `memory-validity`. Positive: [`fixture|tests/integration/format_audit_bytes.tl|      (string.eq address "0x0")`](../tests/integration/format_audit_bytes.tl). Adversarial: missing.
 
 - Evidence for `function:stdlib.format/format-precision-count-runtime`, risk `untrusted-input`. Positive: missing. Adversarial: missing.
@@ -3733,6 +3737,18 @@ A proof group covers every configuration with a listed graph profile or shared s
 - Evidence for `function:stdlib.io/file-write-status`, risk `memory-validity`. Positive: missing. Adversarial: missing.
 
 - Evidence for `function:stdlib.io/file-write-status`, risk `resource-state`. Positive: [`inline|stdlib/io.tl|io-file-handle-api|linux-0`](../stdlib/io.tl). Adversarial: missing.
+
+- Evidence for `function:stdlib.io/format-stderr-write-piece!`, risk `lifetime-ownership`. Positive: [`fixture|tests/integration/format_stdio_live_writer.tl|      (io.eprintln "err-{}tail" (WriterChange 0))`](../tests/integration/format_stdio_live_writer.tl). Adversarial: missing.
+
+- Evidence for `function:stdlib.io/format-stderr-write-piece!`, risk `resource-state`. Positive: [`fixture|tests/integration/format_stdio_live_writer.tl|      (io.eprintln "err-{}tail" (WriterChange 0))`](../tests/integration/format_stdio_live_writer.tl). Adversarial: missing.
+
+- Evidence for `function:stdlib.io/format-stdio-write-piece!`, risk `lifetime-ownership`. Positive: [`fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)`](../tests/integration/format_stdio_arena.tl). Adversarial: missing.
+
+- Evidence for `function:stdlib.io/format-stdio-write-piece!`, risk `resource-state`. Positive: [`fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)`](../tests/integration/format_stdio_arena.tl). Adversarial: missing.
+
+- Evidence for `function:stdlib.io/format-stdout-write-piece!`, risk `lifetime-ownership`. Positive: [`fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))`](../tests/integration/format_stdio_live_writer.tl). Adversarial: missing.
+
+- Evidence for `function:stdlib.io/format-stdout-write-piece!`, risk `resource-state`. Positive: [`fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))`](../tests/integration/format_stdio_live_writer.tl). Adversarial: missing.
 
 - Evidence for `function:stdlib.io/io-windows-close`, risk `abi-callback`. Positive: missing. Adversarial: missing.
 
@@ -8036,6 +8052,12 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - Evidence for `macro:stdlib.format/format-parse`, risk `untrusted-input`. Positive: [`fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))`](../tests/integration/format_audit_bytes.tl). Adversarial: missing.
 
+- Evidence for `macro:stdlib.format/format-stream-value-at!`, risk `abi-callback`. Positive: [`fixture|tests/integration/format_stdio_live_writer.tl|    [(format.FormatErr status) (= status 77)]`](../tests/integration/format_stdio_live_writer.tl). Adversarial: missing.
+
+- Evidence for `macro:stdlib.format/format-stream-value-at!`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
+
+- Evidence for `macro:stdlib.format/format-stream-value-at!`, risk `untrusted-input`. Positive: missing. Adversarial: missing.
+
 - Evidence for `macro:stdlib.format/format-value-resolved`, risk `lifetime-ownership`. Positive: missing. Adversarial: missing.
 
 - Evidence for `macro:stdlib.format/format-value-resolved`, risk `memory-validity`. Positive: [`fixture|tests/integration/format_audit_bytes.tl|      (string.eq address "0x0")`](../tests/integration/format_audit_bytes.tl). Adversarial: missing.
@@ -9784,6 +9806,8 @@ A proof group covers every configuration with a listed graph profile or shared s
 
 - `function:stdlib.format/format-i64-exponent-core` (safe-wrapper, blocked). Applicability: G1. Preconditions: Integer, validated precision and case selection.. Postconditions: Render signed or unsigned decimal magnitude in exponent layout.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7467.
 
+- `function:stdlib.format/format-layout` (safe-wrapper, blocked). Applicability: G1. Preconditions: Live borrowed rendered bytes and formatting options.. Postconditions: Reject negative width or present negative precision. Return KeepRendered for unchanged bytes, otherwise construct ReplaceRendered with the requested byte layout. Copy and fill ranges and result storage require review.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7467.
+
 - `function:stdlib.format/format-pointer-core` (safe-wrapper, blocked). Applicability: G1. Preconditions: Integer representation of a target address.. Postconditions: Render the integer in minimal lowercase hexadecimal with a 0x prefix.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7467.
 
 - `function:stdlib.format/format-precision-count-runtime` (safe-wrapper, blocked). Applicability: G1. Preconditions: Signed dynamic count.. Postconditions: Return a nonnegative count or abort before using it as a layout size.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7467.
@@ -10271,6 +10295,12 @@ A proof group covers every configuration with a listed graph profile or shared s
 - `function:stdlib.io/file-write` (safe-wrapper, blocked). Applicability: G1. Preconditions: Borrow the input bytes for a write on the designated handle.. Postconditions: Check mode and state, advance across short writes, and report a host error or completion.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/file-write-status` (unsafe-public-api, blocked). Applicability: G1. Preconditions: Slot table is initialized and contents remain borrowed for the entire write.. Postconditions: Reject invalid or read-only slots with status 38, otherwise complete the write on the registered descriptor.. Caller obligations: Keep the slot in its original writable incarnation until the write finishes.. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io/format-stderr-write-piece!` (safe-wrapper, blocked). Applicability: G1. Preconditions: Live exclusive Formatter and live borrowed bytes for the synchronous write.. Postconditions: Forward the formatter and bytes to format-stdio-write-piece! with descriptor 2. The sink preserves prior errors and skips empty pieces. Its call closure and host-write obligations remain open.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io/format-stdio-write-piece!` (safe-wrapper, blocked). Applicability: G1. Preconditions: The caller supplies the descriptor, a live exclusive Formatter and live borrowed bytes for the synchronous write.. Postconditions: Skip empty pieces and preserve a prior error. Otherwise store the complete-write routine’s status for stderr when fd is 2 or stdout for every other fd.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io/format-stdout-write-piece!` (safe-wrapper, blocked). Applicability: G1. Preconditions: Live exclusive Formatter and live borrowed bytes for the synchronous write.. Postconditions: Forward the formatter and bytes to format-stdio-write-piece! with descriptor 1. The sink preserves prior errors and skips empty pieces. Its call closure and host-write obligations remain open.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/io-windows-close` (unsafe-public-api, blocked). Applicability: G2. Preconditions: Descriptor is a standard stream or encodes an owned native handle.. Postconditions: Return zero for descriptors 0 through 2 and leave their streams open. For other values call CloseHandle once and return zero on success. On failure capture GetLastError immediately, save the mapped status and return -1.. Caller obligations: For a file, supply the original handle bits and own the close attempt. Exclude competing users and repeated close. Read the saved status after -1 before another I/O operation can replace it.. Issue: JoNil-Botta/typelisp#7468.
 
@@ -11701,6 +11731,8 @@ A proof group covers every configuration with a listed graph profile or shared s
 - `macro:stdlib.format/format-materialize-at!` (safe-wrapper, blocked). Applicability: G1. Preconditions: Checked renderer and live operands for synchronous use.. Postconditions: Register the local sink, run the renderer, unregister it and materialize the initialized prefix only after successful status.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7467.
 
 - `macro:stdlib.format/format-parse` (safe-wrapper, blocked). Applicability: G1. Preconditions: Literal template and argument carrier.. Postconditions: Parse selectors, counts and captures into a plan or issue a compile-time diagnostic.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7467.
+
+- `macro:stdlib.format/format-stream-value-at!` (safe-wrapper, blocked). Applicability: G1. Preconditions: A classified stream plan with its Formatter, piece writer, start index and candidate in scope.. Postconditions: Emit scoped writes for the borrowed prefix and dispatch through the live Formatter after a hook can change its writer or context. Tuple classification and generated calls remain open.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7467.
 
 - `macro:stdlib.format/format-value-resolved` (safe-wrapper, blocked). Applicability: G1. Preconditions: A checked argument type and parsed format options.. Postconditions: For p, extract the pointer value once and pass its address bits to format-pointer-core. A shared reference borrows the pointer slot.. Caller obligations: -. Issue: JoNil-Botta/typelisp#7467.
 

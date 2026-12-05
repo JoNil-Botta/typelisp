@@ -2,9 +2,98 @@
 ;# addressable scratch. Only a validated NetStep leaves an operation.
 (import stdlib.net)
 (import stdlib.net.ip)
-(import stdlib.local_ipc_linux as linux)
+(import stdlib.local_ipc_slots as slots)
 (import stdlib.byte_buf)
 (cfg (not windows) (import stdlib.crypto_random))
+
+;: Linux `struct pollfd`: 8 bytes, 4-aligned.
+(defstruct LinuxPollFd
+  (:repr c)
+  (fd i32)
+  (events i16)
+  (revents i16))
+
+;: A `socklen_t` value-result argument.
+(defstruct LinuxSockLen
+  (:repr c)
+  (value u32))
+
+;: Linux x86-64 POLLIN value.
+(define pollin : i64
+  1)
+
+;: Linux x86-64 POLLOUT value.
+(define pollout : i64
+  4)
+
+;: Linux x86-64 POLLERR value.
+(define pollerr : i64
+  8)
+
+;: Linux x86-64 POLLHUP value.
+(define pollhup : i64
+  16)
+
+;: Linux x86-64 POLLNVAL value.
+(define pollnval : i64
+  32)
+
+;: Linux x86-64 SOL-SOCKET value.
+(define sol-socket : i64
+  1)
+
+;: Linux x86-64 MSG-NOSIGNAL value.
+(define msg-nosignal : i64
+  16384)
+
+;: Linux x86-64 FD-MAX value.
+(define fd-max : i64
+  2147483647)
+
+;: EBADF means the kernel no longer recognizes the descriptor.
+(define ebadf : i64
+  9)
+
+;: Linux x86-64 EINTR value.
+(define eintr : i64
+  4)
+
+;: Linux x86-64 EINPROGRESS value.
+(define einprogress : i64
+  115)
+
+;: Linux x86-64 EALREADY value.
+(define ealready : i64
+  114)
+
+;: The errno of a raw syscall result, or 0 when it is not in -4095..-1.
+(define (host-errno [result : i64]) : i64
+  (if (and (< result 0) (>= result -4095))
+    (- 0 result)
+    0))
+
+;: The syscall itself.
+(unsafe
+  (define (host-raw
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [number : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [a : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [b : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [c : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [d : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [e : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [f : i64]) : i64
+    (cfg
+      windows
+      -38
+      (unsafe
+        (syscall number a b c d e f)))))
 
 ;: Linux x86-64 getrandom with GRND_NONBLOCK. An unseeded kernel reports
 ;: EAGAIN. Only EINTR can retry through the bounded checked fill driver.
@@ -14,9 +103,9 @@
     (let
       [status : i64
         (unsafe
-          (linux.host-raw
-            318
-            (linux.ptr-arg (byte_buf.bytes-mut-data chunk))
+          (host-raw
+            (syscall-number (GetRandom))
+            (cast (ptr->int (byte_buf.bytes-mut-data chunk)) : i64)
             (byte_buf.bytes-mut-length chunk)
             1
             0
@@ -29,6 +118,12 @@
             (crypto_random.CryptoRandomLinuxSystemError status))]
         [else (crypto_random.CryptoRandomHostFilled status)]))))
 
+;: Linux sockaddr_un with a pathname including its trailing NUL.
+(defstruct UnixAddress
+  (:repr c)
+  (family u16)
+  (path (Array u8 108)))
+
 ;: sockaddr_in and sockaddr_in6 share family and big-endian port. Bytes 4..7
 ;: are the IPv4 address or zero IPv6 flowinfo. The kernel takes 16 or 28 bytes.
 (defstruct Address
@@ -39,6 +134,36 @@
   (v4-or-flow (Array u8 4))
   (v6 (Array u8 16))
   (scope u32))
+
+;: Linux socket domains and base types, before creation flags are added.
+(define af-unix : i64
+  1)
+(define af-inet : u16
+  2)
+(define af-inet6 : u16
+  10)
+(define sock-stream : i64
+  1)
+(define sock-dgram : i64
+  2)
+
+;: Atomic descriptor duplication with FD_CLOEXEC.
+(define f-dupfd-cloexec : i64
+  1030)
+
+;: IPv4 and SOL_SOCKET option selectors.
+(define ipproto-ip : i64
+  0)
+(define ip-ttl : i64
+  2)
+(define ipv6-unicast-hops : i64
+  16)
+(define so-broadcast : i64
+  6)
+
+;: A valid Linux descriptor fits in pollfd.fd.
+(define (valid-fd? [fd : i64]) : bool
+  (and (>= fd 0) (<= fd fd-max)))
 
 ;: Linux UAPI SOCK_NONBLOCK | SOCK_CLOEXEC, used at descriptor creation.
 (define socket-flags : i64
@@ -98,10 +223,10 @@
     [hi (cast (shr port 8) : u8)]
     [lo (cast port : u8)]
     (match value
-      [(V4 a) (Address 2 hi lo a.address.octets (make-array u8 16) 0)]
+      [(V4 a) (Address af-inet hi lo a.address.octets (make-array u8 16) 0)]
       [(V6 a)
         (Address
-          10
+          af-inet6
           hi
           lo
           (make-array u8 4)
@@ -119,11 +244,11 @@
   (let
     [port (+ (* (cast a.port-high : i64) 256) (cast a.port-low : i64))]
     (cond
-      [(and (= family 4) (= a.family 2) (= size 16))
+      [(and (= family 4) (= a.family af-inet) (= size 16))
         (net.socket-addr-v4 (ip.Ipv4Addr a.v4-or-flow) port)]
       [(and
           (= family 6)
-          (= a.family 10)
+          (= a.family af-inet6)
           (= size 28)
           (ip.ipv4-eq? (& (ip.Ipv4Addr a.v4-or-flow)) (& (ip.ipv4 0 0 0 0))))
         (net.socket-addr-v6 (ip.Ipv6Addr a.v6) port (cast a.scope : i64))]
@@ -161,16 +286,16 @@
 ;: Check the result of the initial connect before entering the wait state.
 (define (connect-pending-result? [raw : i64]) : bool
   (let
-    [code (linux.host-errno raw)]
-    (or (= code linux.eintr) (pending-connect? code))))
+    [code (host-errno raw)]
+    (or (= code eintr) (pending-connect? code))))
 
 ;: Pending connect results are valid only in the nonblocking connect state machine.
 (define (pending-connect? [code : i64]) : bool
-  (or (= code linux.einprogress) (= code linux.ealready)))
+  (or (= code einprogress) (= code ealready)))
 
 ;: A terminal native failure keeps only a bounded errno.
 (define (failed-result [raw : i64]) : net.NetStep
-  (Failed (errno-error (linux.host-errno raw))))
+  (Failed (errno-error (host-errno raw))))
 
 ;: A malformed native result has no trusted host code.
 (define (corrupt) : net.NetStep
@@ -204,6 +329,9 @@
 ;: The closed socket syscall set used by this leaf. Numeric selectors are
 ;: fixed by the Linux x86-64 ABI and cannot be changed by an importer.
 (defenum SocketCall
+  (GetRandom)
+  (NewFstatAt)
+  (Read)
   (Close)
   (Poll)
   (Socket)
@@ -224,6 +352,9 @@
 ;: Resolve a socket operation to its Linux x86-64 __NR value.
 (define (syscall-number [op : SocketCall]) : i64
   (match op
+    [(NewFstatAt) 262]
+    [(GetRandom) 318]
+    [(Read) 0]
     [(Close) 3]
     [(Poll) 7]
     [(Socket) 41]
@@ -255,28 +386,27 @@
     (match backend.calls
       [(Kernel)
         (unsafe
-          (linux.host-raw (syscall-number op) a b c d e f))]
+          (host-raw (syscall-number op) a b c d e f))]
       [(Injected invoke) (invoke (syscall-number op) a b c d e f)])))
 
-;: Both socket kinds require atomic nonblocking and close-on-exec flags.
+;: Atomically create a nonblocking, close-on-exec socket in the requested domain.
+(unsafe
+  (define (create-fd [backend : Host] [domain : i64] [kind : i64]) : i64
+    (unsafe
+      (host backend (Socket) domain (bit-or socket-flags kind) 0 0 0 0))))
+
+;: Open an Internet stream or datagram.
 (unsafe
   (define (open-socket [backend : Host] [family : i64] [kind : net.SocketKind]) : i64
     (unsafe
-      (host
+      (create-fd
         backend
-        (Socket)
         (if (= family 4)
-          2
-          10)
-        (bit-or
-          socket-flags
-          (if (= (net.kind-code kind) 3)
-            2
-            1))
-        0
-        0
-        0
-        0))))
+          (cast af-inet : i64)
+          (cast af-inet6 : i64))
+        (if (= (net.kind-code kind) 3)
+          sock-dgram
+          sock-stream)))))
 
 ;: The portable backlog is fixed at 128; the host may cap it.
 (unsafe
@@ -289,7 +419,7 @@
 (unsafe
   (define (dup-fd [backend : Host] [fd : i64]) : i64
     (unsafe
-      (host backend (Fcntl) fd 1030 0 0 0 0))))
+      (host backend (Fcntl) fd f-dupfd-cloexec 0 0 0 0))))
 
 ;: Close once. Linux can recycle the descriptor even on an interrupted close.
 (unsafe
@@ -297,12 +427,44 @@
     (unsafe
       (host backend (Close) fd 0 0 0 0 0))))
 
+;: Both adapters publish the Linux descriptor as the first payload word.
+(define word-fd : i64
+  0)
+
+;: Consume the exclusive close claim. Poison before the syscall and never
+;: retry close, even if it reports EINTR. Lost numbers may have been reused.
+(unsafe
+  (define (close-slot!
+    [backend : Host]
+    [table : (& slots.SlotTable)]
+    [slot : i64]) : i64
+    (let
+      [fd
+        (unsafe
+          (slots.slot-get table slot word-fd))]
+      [lost?
+        (=
+          (unsafe
+            (slots.slot-poison table slot))
+          slots.poison-lost)]
+      (unsafe
+        (slots.slot-set! table slot word-fd -1))
+      (let
+        [raw
+          (if lost?
+            -9
+            (unsafe
+              (close-fd backend fd)))]
+        (unsafe
+          (slots.slot-free! table slot))
+        raw))))
+
 ;: Query the local or peer address using a fresh socklen_t and checked scratch.
 (unsafe
   (define (query [backend : Host] [fd : i64] [family : i64] [peer? : bool]) : net.NetStep
     (let
       [a (empty-native-address)]
-      [size (linux.LinuxSockLen 28)]
+      [size (LinuxSockLen 28)]
       [result
         (unsafe
           (host
@@ -353,7 +515,7 @@
     [name : i64]
     [n : i64]) : net.NetStep
     (let
-      [value (linux.LinuxSockLen (cast n : u32))]
+      [value (LinuxSockLen (cast n : u32))]
       (result-step
         (unsafe
           (host
@@ -384,25 +546,25 @@
               [(NoDelay) ipproto-tcp]
               [(UnicastHopLimit)
                 (if (= family 4)
-                  0
+                  ipproto-ip
                   ipproto-ipv6)]
-              [_ linux.sol-socket])]
+              [_ sol-socket])]
           ;; SO_BROADCAST, IP_TTL/IPV6_UNICAST_HOPS, and SO_ERROR.
           [name : i64
             (match req.option
               [(NoDelay) tcp-nodelay]
-              [(Broadcast) 6]
+              [(Broadcast) so-broadcast]
               [(UnicastHopLimit)
                 (if (= family 4)
-                  2
-                  16)]
+                  ip-ttl
+                  ipv6-unicast-hops)]
               [(TakeError) so-error])]
           (if set?
             (unsafe
               (set-int backend fd level name req.value))
             (let
-              [value (linux.LinuxSockLen 0)]
-              [size (linux.LinuxSockLen 4)]
+              [value (LinuxSockLen 0)]
+              [size (LinuxSockLen 4)]
               [result
                 (unsafe
                   (host
@@ -431,49 +593,89 @@
                         (OptionValue n)
                         (corrupt))])]))))])))
 
-;: A single finite poll. net.wait-ready recomputes the original absolute
-;: deadline and cancellation slice after timeouts, EINTR and EAGAIN.
+;: Outcomes shared by IPC and Internet socket waits.
+(defenum PollResult
+  (Idle)
+  (Wake)
+  (Lost)
+  (Malformed)
+  (PollError i64))
+
+;: Validate the complete successful poll record. On failure output scratch is unspecified.
+(define (poll-result
+  [raw : i64]
+  [fd : i64]
+  [events : i64]
+  [seen-fd : i64]
+  [seen-events : i64]
+  [flags : i64]) : PollResult
+  (let
+    [known (bit-or events (bit-or pollerr (bit-or pollhup pollnval)))]
+    (cond
+      [(< raw 0)
+        (if (= (host-errno raw) 0)
+          (Malformed)
+          (PollError (host-errno raw)))]
+      [(or (!= fd seen-fd) (!= events seen-events)) (Malformed)]
+      [(and (= raw 0) (= flags 0)) (Idle)]
+      [(or (!= raw 1) (= flags 0) (!= (bit-and flags (bit-not known)) 0))
+        (Malformed)]
+      [(!= (bit-and flags pollnval) 0) (Lost)]
+      [else (Wake)])))
+
+;: Poll one descriptor, or use fd -1 for a finite zero-descriptor delay.
+(unsafe
+  (define (poll-slice [backend : Host] [fd : i64] [events : i64] [ms : i64]) : PollResult
+    (when (or (< ms 1) (> ms 100)) (return (Malformed)))
+    (when
+      (and (= fd -1) (= events 0))
+      (let
+        [raw
+          (unsafe
+            (host backend (Poll) 0 0 ms 0 0 0))]
+        (return (poll-result raw fd 0 fd 0 0))))
+    (when
+      (or (not (valid-fd? fd)) (and (!= events pollin) (!= events pollout)))
+      (return (Malformed)))
+    (let
+      [p (LinuxPollFd (cast fd : i32) (cast events : i16) 0)]
+      [raw
+        (unsafe
+          (host
+            backend
+            (Poll)
+            (cast (ptr->int (ptr-addr-of p)) : i64)
+            1
+            ms
+            0
+            0
+            0))]
+      (poll-result
+        raw
+        fd
+        events
+        (cast p.fd : i64)
+        (cast p.events : i64)
+        (cast p.revents : i64)))))
+
+;: Map the bounded wait to the network contract.
 (unsafe
   (define (wait-one [backend : Host] [fd : i64] [ms : i64] [read? : bool]) : net.NetStep
     (if (or (< ms 1) (> ms 100))
       (Failed (net.error (InvalidRange)))
-      (let
-        [interest : i64
+      (match (unsafe
+        (poll-slice
+          backend
+          fd
           (if read?
-            linux.pollin
-            linux.pollout)]
-        [p (linux.LinuxPollFd (cast fd : i32) (cast interest : i16) 0)]
-        [result
-          (unsafe
-            (host
-              backend
-              (Poll)
-              (cast (ptr->int (ptr-addr-of p)) : i64)
-              1
-              ms
-              0
-              0
-              0))]
-        [flags (cast p.revents : i64)]
-        (cond
-          [(< result 0) (result-step result)]
-          [(and (= result 0) (= flags 0)) (Blocked)]
-          [(or
-              (!= result 1)
-              (= flags 0)
-              (!=
-                (bit-and
-                  flags
-                  (bit-not
-                    (bit-or
-                      interest
-                      (bit-or
-                        linux.pollerr
-                        (bit-or linux.pollhup linux.pollnval)))))
-                0))
-            (corrupt)]
-          [(!= (bit-and flags linux.pollnval) 0) (Failed (errno-error 9))]
-          [else (Complete)])))))
+            pollin
+            pollout)
+          ms))
+        [(Wake) (Complete)]
+        [(Idle) (Blocked)]
+        [(Lost) (Failed (errno-error ebadf))]
+        [(Malformed) (corrupt)]
+        [(PollError code) (result-step (- 0 code))]))))
 
 ;: Make one sendto or recvmsg attempt. Only the MSG_TRUNC output bit indicates truncation.
 (unsafe
@@ -607,7 +809,7 @@
   (define (accept-child [backend : Host] [fd : i64] [family : i64]) : net.NetStep
     (let
       [a (empty-native-address)]
-      [size (linux.LinuxSockLen 28)]
+      [size (LinuxSockLen 28)]
       [child
         (unsafe
           (host
@@ -621,7 +823,7 @@
             0))]
       (cond
         [(< child 0) (accept-error child)]
-        [(or (= child fd) (> child linux.fd-max)) (corrupt)]
+        [(or (= child fd) (not (valid-fd? child))) (corrupt)]
         [else
           (match (decode a size.value family)
             [(Address peer) (Accepted child peer)]
@@ -647,7 +849,7 @@
           (SendTo))]
       [flags : i64
         (match op
-          [(Write) linux.msg-nosignal]
+          [(Write) msg-nosignal]
           [(Peek) msg-peek]
           [_ 0])]
       [n

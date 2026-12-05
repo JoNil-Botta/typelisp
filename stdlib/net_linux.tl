@@ -9,53 +9,43 @@
 (import stdlib.net_linux_sys as sys)
 (import stdlib.byte_buf)
 (import stdlib.time)
+(import stdlib.local_ipc_slots as slots)
 
 ;: Monotonic milliseconds, or a negative value when the native clock is unavailable.
 (define (now-ms [_context : i64]) : i64
   (time.ms-or (time.monotonic-ms) -1))
 
-;: Each slot holds its generation/lifecycle, fd, family generation-tagged lease and socket kind.
-;: Relative to generation * 8, lifecycle is free (0), reserved (1), live (2)
-;: or revoked (4). Only publication and close change it. The lease starts at
-;: base + 2. A claim adds 1 by CAS, and the sole revoker adds 2 unconditionally.
-;: Whichever participant reaches base + 4 owns cleanup and frees the slot last.
+;: Net payload words follow the shared lifecycle and poison header.
+(define word-family : i64
+  1)
+(define word-kind : i64
+  2)
+
+;: Publish only after all resource fields are initialized.
 (unsafe
   (define (publish
     [backend : sys.Host]
-    [table : (MutPtr i64)]
+    [table : (& slots.SlotTable)]
     [fd : i64]
     [family : i64]
     [kind : net.SocketKind]) : net.NetStep
     (let
-      [i : i64 0]
-      (while (< i 256)
+      [slot
+        (unsafe
+          (slots.slot-reserve! table))]
+      (when
+        (>= slot 0)
+        (unsafe
+          (slots.slot-set! table slot sys.word-fd fd))
+        (unsafe
+          (slots.slot-set! table slot word-family family))
+        (unsafe
+          (slots.slot-set! table slot word-kind (net.kind-code kind)))
         (let
-          [slot
+          [token
             (unsafe
-              (ptr-offset table (* i 5)))]
-          [old
-            (unsafe
-              (atomic-load slot))]
-          (when
-            (and
-              (= (% old 8) 0)
-              (< (/ old 8) 36028797018963966)
-              (=
-                (unsafe
-                  (atomic-cas! slot old (+ old 1)))
-                old))
-            (unsafe
-              (atomic-store! (ptr-offset slot 1) fd))
-            (unsafe
-              (atomic-store! (ptr-offset slot 2) family))
-            (unsafe
-              (atomic-store! (ptr-offset slot 3) (+ old 10)))
-            (unsafe
-              (atomic-store! (ptr-offset slot 4) (net.kind-code kind)))
-            (unsafe
-              (atomic-store! slot (+ old 10)))
-            (return (net.Created (+ (* (+ (/ old 8) 1) 256) i)))))
-        (+= i 1))
+              (slots.slot-publish! table slot))]
+          (when (>= token 0) (return (net.Created token)))))
       (unsafe
         (sys.close-fd backend fd))
       (Failed (net.error (ResourceExhausted))))))
@@ -151,17 +141,29 @@
                   [(PendingError failure)
                     (if (sys.pending-connect? failure.code)
                       (set! phase (WaitConnect))
-                      (return (net.Failed failure)))]
+                      (return step))]
                   [(Interrupt) unit]
                   [(Blocked) (set! phase (WaitConnect))]
                   [_ (return step)]))])))
       (sys.corrupt))))
 
+;: Only EBADF from a descriptor operation (including POLLNVAL) loses the fd.
+;: A stored SO_ERROR is a PendingError and still requires cleanup.
+(define (lost-fd? [step : net.NetStep]) : bool
+  (match step
+    [(Failed failure)
+      (and
+        (= failure.code sys.ebadf)
+        (match failure.domain
+          [(LinuxErrno) true]
+          [_ false]))]
+    [_ false]))
+
 ;: Roll back every unpublished descriptor once, outside the operation budget.
 (unsafe
   (define (create
     [backend : sys.Host]
-    [table : (MutPtr i64)]
+    [table : (& slots.SlotTable)]
     [req : net.NetRequest]
     [buffer : byte_buf.ByteBuf]) : net.NetReply
     (let
@@ -175,7 +177,7 @@
           (unsafe
             (sys.open-socket backend family req.kind))]
         (when
-          (or (< fd 0) (> fd 2147483647))
+          (not (sys.valid-fd? fd))
           (return (net.NetReply (sys.descriptor-error fd) buffer calls)))
         (let
           [reply
@@ -189,15 +191,25 @@
                 buffer
                 calls)]
             [_
-              (unsafe
-                (sys.close-fd backend fd))
-              (net.NetReply reply buffer calls)]))))))
+              (unless
+                (lost-fd? reply)
+                (let
+                  [_closed
+                    (unsafe
+                      (sys.close-fd backend fd))]
+                  unit))
+              (net.NetReply
+                (match reply
+                  [(PendingError failure) (net.Failed failure)]
+                  [_ reply])
+                buffer
+                calls)]))))))
 
 ;: Dispatch an already validated request while the generation holds the descriptor.
 (unsafe
   (define (live-operation
     [backend : sys.Host]
-    [table : (MutPtr i64)]
+    [table : (& slots.SlotTable)]
     [fd : i64]
     [family : i64]
     [req : net.NetRequest]
@@ -210,7 +222,7 @@
               (sys.dup-fd backend fd))]
           (cond
             [(< other 0) (sys.descriptor-error other)]
-            [(or (= other fd) (> other 2147483647)) (sys.corrupt)]
+            [(or (= other fd) (not (sys.valid-fd? other))) (sys.corrupt)]
             [else
               (unsafe
                 (publish backend table other family req.kind))]))]
@@ -276,89 +288,39 @@
           (sys.option backend fd family req true))]
       [_ (Failed (net.error (UnsupportedCapability)))])))
 
-;: The slot is exclusively claimed. Poison it before close, then make it
-;: available under a fresh generation even when close reports EINTR.
-(unsafe
-  (define (release-fd [backend : sys.Host] [slot : (MutPtr i64)] [base : i64]) : net.NetStep
-    (let
-      [fd
-        (unsafe
-          (atomic-load (ptr-offset slot 1)))]
-      (unsafe
-        (atomic-store! (ptr-offset slot 1) -1))
-      (let
-        [result
-          (if (< fd 0)
-            -9
-            (unsafe
-              (sys.close-fd backend fd)))]
-        (unsafe
-          (atomic-store! slot base))
-        (sys.result-step result)))))
-
-;: Release an acquired lease. A revoker that observed it busy left the fd to us.
-(unsafe
-  (define (release-claim
-    [backend : sys.Host]
-    [slot : (MutPtr i64)]
-    [base : i64]) : unit
-    (when
-      (=
-        (unsafe
-          (atomic-fetch-add! (ptr-offset slot 3) -1))
-        (+ base 5))
-      (let
-        [_closed
-          (unsafe
-            (release-fd backend slot base))]
-        unit))))
-
-;: Only the successful revoker performs this handoff. Its reference keeps
-;: the slot out of the free list until it marks the generation's lease.
-(unsafe
-  (define (finish-close
-    [backend : sys.Host]
-    [slot : (MutPtr i64)]
-    [base : i64]
-    [buffer : byte_buf.ByteBuf]) : net.NetReply
-    (unless
-      (=
-        (unsafe
-          (atomic-fetch-add! (ptr-offset slot 3) 2))
-        (+ base 2))
-      (return (net.NetReply (Complete) buffer 0)))
-    (let
-      [calls : i64
-        (if (<
-          (unsafe
-            (atomic-load (ptr-offset slot 1)))
-          0)
-          0
-          1)]
-      (net.NetReply
-        (unsafe
-          (release-fd backend slot base))
-        buffer
-        calls))))
-
-;: Revocation cannot race a claim on the lifecycle word. The lease handoff
-;: then takes one atomic step even if a claimant has paused before validation.
+;: Finish revocation now or hand cleanup to the last active operation.
 (unsafe
   (define (close-token
     [backend : sys.Host]
-    [slot : (MutPtr i64)]
-    [base : i64]
+    [table : (& slots.SlotTable)]
+    [token : i64]
     [buffer : byte_buf.ByteBuf]) : net.NetReply
     (let
-      [live (+ base 2)]
-      (unless
-        (=
-          (unsafe
-            (atomic-cas! slot live (+ base 4)))
-          live)
-        (return (net.NetReply (Failed (net.error (Closed))) buffer 0)))
-      (unsafe
-        (finish-close backend slot base buffer)))))
+      [claim
+        (unsafe
+          (slots.token-close! table token))]
+      (cond
+        [(= claim slots.close-stale)
+          (net.NetReply (Failed (net.error (Closed))) buffer 0)]
+        [(= claim slots.close-deferred) (net.NetReply (Complete) buffer 0)]
+        [else
+          (let
+            [lost?
+              (=
+                (unsafe
+                  (slots.slot-poison table claim))
+                slots.poison-lost)]
+            [raw
+              (unsafe
+                (sys.close-slot! backend table claim))]
+            (net.NetReply
+              (if (= raw 0)
+                (Complete)
+                (sys.failed-result raw))
+              buffer
+              (if lost?
+                0
+                1)))]))))
 
 ;: Validate direct capability requests as well as requests from the public socket wrappers.
 (define (validate-operation
@@ -408,7 +370,7 @@
 (unsafe
   (define (dispatch
     [backend : sys.Host]
-    [table : (MutPtr i64)]
+    [table : (& slots.SlotTable)]
     [ctx : i64]
     [req : net.NetRequest]
     [buffer : byte_buf.ByteBuf]) : net.NetReply
@@ -446,52 +408,48 @@
             (create backend table req buffer)))]
       [_ unit])
     (when
-      (< req.token 256)
+      (< (slots.token-word req.token) 0)
       (return (net.NetReply (Failed (net.error (Closed))) buffer 0)))
     (let
-      [slot
-        (unsafe
-          (ptr-offset table (* (% req.token 256) 5)))]
-      [base (* (/ req.token 256) 8)]
-      [live (+ base 2)]
-      [busy (+ base 3)]
+      [slot (slots.token-slot req.token)]
+      ;; Payload is atomic. If the slot is recycled after this check, the
+      ;; generation CAS in acquire or close rejects the old token.
       (unless
         (and
           (=
-            (unsafe
-              (atomic-load slot))
-            live)
+            (slots.generation-phase
+              (unsafe
+                (slots.slot-state table slot)))
+            (slots.token-word req.token))
           (=
             (unsafe
-              (atomic-load (ptr-offset slot 4)))
+              (slots.slot-get table slot word-kind))
             (net.kind-code req.kind)))
         (return (net.NetReply (Failed (net.error (Closed))) buffer 0)))
       (match req.operation
         [(Close)
           (return
             (unsafe
-              (close-token backend slot base buffer)))]
+              (close-token backend table req.token buffer)))]
         [_ unit])
       (let
-        [seen
+        [claim
           (unsafe
-            (atomic-cas! (ptr-offset slot 3) live busy))]
-        [published?
-          (=
-            (unsafe
-              (atomic-load slot))
-            live)]
-        (unless
-          (and (= seen live) published?)
+            (slots.lease-acquire table req.token true))]
+        (when
+          (< claim 0)
           (when
-            (= seen live)
-            (unsafe
-              (release-claim backend slot base)))
+            (= claim slots.lease-claimed)
+            (let
+              [_closed
+                (unsafe
+                  (sys.close-slot! backend table slot))]
+              unit))
           (return
             (net.NetReply
               (Failed
                 (net.error
-                  (if (and (= seen busy) published?)
+                  (if (= claim slots.lease-busy)
                     (Busy)
                     (Closed))))
               buffer
@@ -499,10 +457,10 @@
       (let
         [fd
           (unsafe
-            (atomic-load (ptr-offset slot 1)))]
+            (slots.slot-get table slot sys.word-fd))]
         [family
           (unsafe
-            (atomic-load (ptr-offset slot 2)))]
+            (slots.slot-get table slot word-family))]
         [valid
           (if (< fd 0)
             (net.Err (net.error (Closed)))
@@ -513,16 +471,18 @@
             [(Ok)
               (unsafe
                 (live-operation backend table fd family req (&mut buffer)))])]
-        ;; EBADF or POLLNVAL means the kernel no longer owns this number for us.
-        (match step
-          [(Failed failure)
-            (when
-              (= failure.code 9)
+        (when
+          (lost-fd? step)
+          (unsafe
+            (slots.slot-poison! table slot slots.poison-lost)))
+        (when
+          (unsafe
+            (slots.lease-release! table slot))
+          (let
+            [_closed
               (unsafe
-                (atomic-store! (ptr-offset slot 1) -1)))]
-          [_ unit])
-        (unsafe
-          (release-claim backend slot base))
+                (sys.close-slot! backend table slot))]
+            unit))
         (net.NetReply
           step
           buffer
@@ -530,30 +490,29 @@
             1
             0))))))
 
-;: Construct a Linux socket capability with capacity for 256 simultaneous owners.
+;: Adapter storage lives in the same arena as the dispatch closure.
+(defstruct AdapterState
+  (backend sys.Host)
+  (table slots.SlotTable))
+
+;: Construct an independent table with 256 simultaneous owners.
 (unsafe
   (define (adapter-with-host [backend : sys.Host]) : net.NetAdapter
     (let
-      [host-words (/ (+ (comptime (size-of (type sys.Host))) 7) 8)]
-      [storage : (__tl_dyn-array i64) (__tl_make-array i64 (+ 1280 host-words))]
-      [table
+      [storage (__tl_make-array (AdapterState backend (slots.make-table 3)))]
+      [state
         (unsafe
           (__tl_array-data storage))]
-      (unsafe
-        (ptr-write!
-          (ptr-cast (ptr-offset table 1280) : (MutPtr sys.Host))
-          backend))
       (net.NetAdapter
         0
         backend.clock
         (lambda ([ctx : i64] [req : net.NetRequest] [buffer : byte_buf.ByteBuf]) : net.NetReply
-          (unsafe
-            (dispatch
-              (ptr-read (ptr-cast (ptr-offset table 1280) : (Ptr sys.Host)))
-              table
-              ctx
-              req
-              buffer)))))))
+          (let
+            [adapter
+              (unsafe
+                (ptr-read state))]
+            (unsafe
+              (dispatch adapter.backend (& adapter.table) ctx req buffer))))))))
 
 ;: Linux x86-64 TCP and UDP factory. Each adapter supports 256 simultaneous descriptor owners.
 (define (adapter) : net.NetAdapter

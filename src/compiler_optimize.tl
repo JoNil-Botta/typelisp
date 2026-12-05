@@ -74972,8 +74972,10 @@
       (opt-label-count (opt-bce-label-set-copy (& scan.body-labels)))
       (Nil))))
 
-;; The literal step of the instruction defining `inext`, or 0 for a shape that
-;; is not a counter increment at all. Any literal step of either sign: the
+;; The literal step of the instruction defining `inext`, or `No` for a shape
+;; that is not a literal increment at all -- never 0, so a caller asking for a
+;; zero step (the strict interval's `hi = mid`) cannot mistake `mid * 3` or
+;; `mid + x` for one. Any literal step of either sign: the
 ;; derivations reason about the SET of executed-trip counter values, which a
 ;; descending counter has just as much as an ascending one, and the shared
 ;; guard finisher adds the no-wrap condition where the magnitude needs it.
@@ -74985,20 +74987,20 @@
 (define (opt-bce-mb-counter-literal-step
   [op : (& ir.CompilerIrBinOp)]
   [rhs : (& ir.CompilerIrValue)]
-  [ity : (& ast.AstType)]) : i64
+  [ity : (& ast.AstType)]) : OptUnrollMaybeI64
   (match ity
     [(I64)
       (match rhs
         [(I64 k)
           (match op
-            [(Add) k]
+            [(Add) (Some k)]
             [(Sub)
               (if (= k (- (- 0 9223372036854775807) 1))
-                0
-                (- 0 k))]
-            [_ 0])]
-        [_ 0])]
-    [_ 0]))
+                (No)
+                (Some (- 0 k)))]
+            [_ (No)])]
+        [_ (No)])]
+    [_ (No)]))
 
 ;; The largest literal offset a shifted limit may carry. Nothing in the
 ;; argument needs it small -- the peel's own overflow check is what keeps the
@@ -75147,22 +75149,31 @@
       [(Some instr)
         (match instr
           [(BinOp _ add-op add-lhs add-rhs ity)
-            (let
-              [step : i64
-                (opt-bce-mb-counter-literal-step (& add-op) (& add-rhs) (& ity))]
-              (if (and
-                ;; The step's sign must be the one the compare's direction
-                ;; assumes: a counter walking AWAY from the limit it is tested
-                ;; against has no bounded trip range at all.
-                (if descending?
-                  (< step 0)
-                  (> step 0))
-                (match add-lhs
-                  [(Var add-src)
-                    (= (opt-bce-mb-resolve body-blocks add-src 16) iphi)]
-                  [_ false]))
-                (opt-bce-mb-counter-shifted iphi seed inext bound step shifted)
-                (No)))]
+            (match (opt-bce-mb-counter-literal-step
+              (& add-op)
+              (& add-rhs)
+              (& ity))
+              [(No) (No)]
+              [(Some step)
+                (if (and
+                  ;; The step's sign must be the one the compare's direction
+                  ;; assumes: a counter walking AWAY from the limit it is tested
+                  ;; against has no bounded trip range at all.
+                  (if descending?
+                    (< step 0)
+                    (> step 0))
+                  (match add-lhs
+                    [(Var add-src)
+                      (= (opt-bce-mb-resolve body-blocks add-src 16) iphi)]
+                    [_ false]))
+                  (opt-bce-mb-counter-shifted
+                    iphi
+                    seed
+                    inext
+                    bound
+                    step
+                    shifted)
+                  (No))])]
           ;; MONOTONE CURSOR (#8261): the back-edge value is a merge whose
           ;; inputs are each `iphi` or `iphi + 1` (the bounded-value rule the
           ;; conditionally advancing phis already use, here against the phi
@@ -78123,9 +78134,12 @@
                 (match instr
                   [(BinOp _ op lhs rhs ty)
                     (and
-                      (=
-                        (opt-bce-mb-counter-literal-step (& op) (& rhs) (& ty))
-                        step)
+                      (match (opt-bce-mb-counter-literal-step
+                        (& op)
+                        (& rhs)
+                        (& ty))
+                        [(Some literal) (= literal step)]
+                        [(No) false])
                       (match lhs
                         [(Var src)
                           (=

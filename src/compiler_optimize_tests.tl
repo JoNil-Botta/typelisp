@@ -85435,8 +85435,9 @@ exit:
 ;; `lo < hi`, `lo <= mid < hi`, so the midpoint stays in [lo0, hi0) and the
 ;; fast clone drops its check. Variant 1 keeps `hi = mid` under `lo <= hi`,
 ;; where the midpoint can reach `hi0`; 2 replaces `hi = mid` with `hi = mid - 1`
-;; under the strict test; 3 sets `lo = mid`. None of those is the recognized
-;; shape, so each keeps its check.
+;; under the strict test; 3 sets `lo = mid`; 4 sets `hi = mid + n` and 5
+;; `hi = mid * 3`, neither a literal step, so neither may pass for the zero step
+;; of `hi = mid`. None of those is the recognized shape, so each keeps its check.
 (define (opt-strict-interval-test-blocks [variant : i64]) : ir.CompilerIrBlockList
   (let
     [text : String
@@ -85470,11 +85471,21 @@ exit:
         [(= variant 1) (string.replace text "lt %3, %4" "le %3, %4")]
         [(= variant 2) (string.replace text "[%7, right]" "[%10, right]")]
         [(= variant 3) (string.replace text "[%9, left]" "[%7, left]")]
+        [(= variant 4)
+          (string.replace
+            (string.replace text "sub %7, 1" "add %7, %0")
+            "[%7, right]"
+            "[%10, right]")]
+        [(= variant 5)
+          (string.replace
+            (string.replace text "sub %7, 1" "mul %7, 3")
+            "[%7, right]"
+            "[%10, right]")]
         [else text]))))
 
 (test
   bce-version-binary-interval-strict
-  (for [variant (iterator.range 0 4)]
+  (for [variant (iterator.range 0 6)]
     (let
       [original : ir.CompilerIrFunction
         (Function

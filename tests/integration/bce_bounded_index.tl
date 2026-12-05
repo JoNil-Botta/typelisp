@@ -14,6 +14,9 @@
 ;;        the end of the heap and the checked loop aborts on the child read.
 ;;     2  `n` for the search is size + 1: the guard fails and the checked
 ;;        search aborts on the midpoint that reaches the length.
+;;     3  `lower-bound-wide` sets `hi = mid + extra`, which is no strict
+;;        interval: with size 10, extra 6 and key 17 the midpoint reaches 12
+;;        and every opt level aborts on it.
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.vector)
@@ -91,6 +94,23 @@
       (while (< k 8)
         (set! acc (+ (* acc 7) (lower-bound keys 0 n (* k 9))))
         (set! k (+ k 1)))
-      (set! acc (+ (* acc 7) (lower-bound keys 0 n (* size 4)))))
+      (set! acc (+ (* acc 7) (lower-bound keys 0 n (* size 4))))
+      (when (= mode 3) (set! acc (+ acc (lower-bound-wide keys size 6 17)))))
     (io.println "{}" acc)
     42))
+
+(define (lower-bound-wide
+  [keys : (& keys (Slice i64))]
+  [n : i64]
+  [extra : i64]
+  [key : i64]) : i64
+  (let
+    [lo : i64 0]
+    [hi : i64 n]
+    (while (< lo hi)
+      (let
+        [mid : i64 (shr (+ lo hi) 1)]
+        (if (< (array-ref keys mid) key)
+          (set! lo (+ mid 1))
+          (set! hi (+ mid extra)))))
+    lo))

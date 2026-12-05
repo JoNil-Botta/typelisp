@@ -5096,9 +5096,8 @@
 (defenum CompilerIrParam
   (Param String ast.AstType i64))
 
-;; `$` is excluded by lex.is-symbol-char, so source cannot spell this name.
-;; SPEC 2.3 makes `\x01` spell `x01`, not byte 1. The invalid-symbol prefix
-;; separates hidden ABI parameters from users without runtime allocation.
+;; Display name for the caller-owned slot selected by ReturnStorage.index.
+;; Macro-built ordinary parameters may have the same display text.
 (define (compiler-ir-hidden-sret-param-name) : String
   "$__sret")
 

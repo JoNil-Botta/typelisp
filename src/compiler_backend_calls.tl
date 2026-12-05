@@ -92,7 +92,7 @@
   [dst : i64]
   [suffix : String]) : String
   (be_operand.compiler-backend-asm-label
-    (be_state.compiler-backend-string-shared-view function)
+    function
     (compiler_ir_types.compiler-ir-label
       (&
         (str_cat.str-cat
@@ -8001,7 +8001,7 @@
           edge-next)]
       (str_cat.str-cat
         (be_operand.compiler-backend-asm-label
-          (be_state.compiler-backend-global-shared-view function)
+          function
           edge-label)
         ":\n"
         copies
@@ -11912,7 +11912,7 @@
   [copies : String]) : String
   (str_cat.str-cat
     (be_operand.compiler-backend-asm-label
-      (be_state.compiler-backend-global-shared-view function)
+      function
       edge-label)
     ":\n"
     copies
@@ -12161,7 +12161,7 @@
           unit))]
     [done-label : String
       (be_operand.compiler-backend-asm-label
-        (be_state.compiler-backend-global-shared-view function)
+        function
         (compiler_ir_types.compiler-ir-label
           (&
             (str_cat.str-cat
@@ -12169,7 +12169,7 @@
               "_disp_j"))))]
     [default-stub-label : String
       (be_operand.compiler-backend-asm-label
-        (be_state.compiler-backend-global-shared-view function)
+        function
         (compiler_ir_types.compiler-ir-label
           (&
             (str_cat.str-cat
@@ -12188,7 +12188,7 @@
       (if total-switch
         ""
         (be_operand.compiler-backend-asm-label
-          (be_state.compiler-backend-global-shared-view function)
+          function
           default-label))]
     (str_cat.str-cat
       load-index
@@ -12455,7 +12455,7 @@
         index-reg
         "\n    ja "
         (be_operand.compiler-backend-asm-label
-          (be_state.compiler-backend-global-shared-view function)
+          function
           default-label)
         "\n"))
     (compiler-backend-emit-switch-table-lookup

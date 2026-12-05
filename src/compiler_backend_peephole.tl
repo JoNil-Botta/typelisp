@@ -233,7 +233,7 @@
               backend-state
               stream
               (be_operand.compiler-backend-asm-label
-                (be_state.compiler-backend-global-shared-view label-scope)
+                label-scope
                 cur-label)))
           (compiler-backend-peephole-carry-safe-scan-seq
             backend-state

@@ -847,10 +847,10 @@
           [else (+ vars 4)])
         vars))))
 
-(define (compiler-backend-asm-label [function : String] [label : i64]) : String
+(define (compiler-backend-asm-label [function : (& str)] [label : i64]) : String
   (str_cat.str-cat
     ".L"
-    (compiler-backend-asm-safe-symbol function)
+    (compiler-backend-asm-safe-symbol (be_state.compiler-backend-string-shared-view function))
     "_"
     (compiler_ir_types.compiler-ir-label-text label)))
 
@@ -2204,7 +2204,7 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : (& compiler_ir_types.CompilerIrValue)]
   [ty : (& ty compiler_ast_types.AstType)]
-  [reg : String]
+  [reg : (& str)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [mov : String (compiler-backend-float-move ty)]
@@ -2215,7 +2215,7 @@
             true
             assignments
             id
-            reg
+            (be_state.compiler-backend-string-shared-view reg)
             ty
             backend-state))]
       [(Global name)
@@ -2460,7 +2460,7 @@
 (define (compiler-backend-emit-load-value
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : (& compiler_ir_types.CompilerIrValue)]
-  [reg : String]
+  [reg : (& str)]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [line : be_state.CompilerBackendAsmBuf
@@ -2472,7 +2472,7 @@
           (&mut line)
           assignments
           value
-          reg
+          (be_state.compiler-backend-string-shared-view reg)
           backend-state))]
     (Ok (be_state.compiler-backend-asm-buf-finish (& line)))))
 
@@ -3873,26 +3873,26 @@
 
 ;; Exclude an already-chosen register R (so a second scavenge at the same point
 ;; cannot collide with it).
-(define (compiler-backend-one-exclude [r : String]) : (__tl_dyn-array String)
-  (__tl_make-array r))
+(define (compiler-backend-one-exclude [r : (& str)]) : (__tl_dyn-array String)
+  (__tl_make-array (be_state.compiler-backend-string-shared-view r)))
 
 ;; Exclude two already-chosen registers without excluding unrelated pool
 ;; registers. Used for address operands that must survive a load temp.
-(define (compiler-backend-two-exclude [r1 : String] [r2 : String]) : (__tl_dyn-array
+(define (compiler-backend-two-exclude [r1 : (& str)] [r2 : (& str)]) : (__tl_dyn-array
     String)
   (let
     [a : (__tl_dyn-array String) (__tl_make-array String 2)]
-    (set! (array-ref a 0) r1)
-    (set! (array-ref a 1) r2)
+    (set! (array-ref a 0) (be_state.compiler-backend-string-shared-view r1))
+    (set! (array-ref a 1) (be_state.compiler-backend-string-shared-view r2))
     a))
 
 ;; Exclude three already-chosen or live-through registers without excluding
 ;; unrelated pool registers.
 (define (compiler-backend-three-exclude
-  [r1 : String]
-  [r2 : String]
+  [r1 : (& str)]
+  [r2 : (& str)]
   [r3 : String]) : (__tl_dyn-array String)
-  (__tl_make-array r1 r2 r3))
+  (__tl_make-array (be_state.compiler-backend-string-shared-view r1) (be_state.compiler-backend-string-shared-view r2) r3))
 
 ;; Four live-through registers to keep a scavenge off. The select-on-flags path
 ;; needs both select operand homes AND both compare operand homes excluded at
@@ -4342,12 +4342,12 @@
 (define (compiler-backend-scavenge-exclude-append
   [exclude : (__tl_dyn-array String)]
   [n : i64]
-  [extra : String]) : (__tl_dyn-array String)
+  [extra : (& str)]) : (__tl_dyn-array String)
   (let
     [a : (__tl_dyn-array String) (__tl_make-array String (+ n 1))]
     (for [i (iterator.range 0 n)]
       (set! (array-ref a i) (owned_view.compiler-owned-element-view exclude i)))
-    (set! (array-ref a n) extra)
+    (set! (array-ref a n) (be_state.compiler-backend-string-shared-view extra))
     a))
 
 ;; Exclude set = the HW-fixed regs PLUS the home registers of two source operands.

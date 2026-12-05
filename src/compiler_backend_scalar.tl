@@ -1737,7 +1737,7 @@
                   [text : String
                     (str_cat.str-cat
                       (be_operand.compiler-backend-asm-label
-                        (be_state.compiler-backend-string-shared-view function)
+                        function
                         label)
                       ":\n"
                       asm)]
@@ -11626,7 +11626,7 @@
             assignments
             lhs
             fty
-            (be_state.compiler-backend-string-shared-view dst-home)
+            dst-home
             backend-state))
         (compiler-backend-emit-float-register-copy lhs-home dst-home fty))]
     (Ok
@@ -11862,7 +11862,7 @@
                 assignments
                 rhs
                 fty
-                (be_state.compiler-backend-global-shared-view rhs-temp)
+                rhs-temp
                 backend-state))]
           [lhs-asm
             (try
@@ -11870,7 +11870,7 @@
                 assignments
                 lhs
                 fty
-                (be_state.compiler-backend-global-shared-view lhs-reg)
+                lhs-reg
                 backend-state))]
           (Ok
             (str_cat.str-cat
@@ -11890,7 +11890,7 @@
                 assignments
                 lhs
                 fty
-                (be_state.compiler-backend-global-shared-view lhs-reg)
+                lhs-reg
                 backend-state))]
           (Ok
             (str_cat.str-cat
@@ -11949,7 +11949,7 @@
                   assignments
                   rhs
                   fty
-                  (be_state.compiler-backend-global-shared-view rhs-temp)
+                  rhs-temp
                   backend-state))]
             [asm
               (try
@@ -12940,7 +12940,7 @@
             (be_operand.compiler-backend-scavenge-exclude-append
               (compiler-backend-binop-scavenge-exclude-for-op op)
               5
-              (be_state.compiler-backend-global-shared-view hoist-reg)))
+              hoist-reg))
           (if (string.eq hoist-reg "")
             5
             6)
@@ -13006,7 +13006,7 @@
               (be_operand.compiler-backend-scavenge-exclude-append
                 src-excl
                 5
-                (be_state.compiler-backend-global-shared-view hoist-reg)))
+                hoist-reg))
             (if (string.eq hoist-reg "")
               5
               6)
@@ -14372,7 +14372,7 @@
                   (be_operand.compiler-backend-scavenge-exclude-append
                     rhs-temp-exclude0
                     1
-                    (be_state.compiler-backend-global-shared-view lhs-home)))]
+                    lhs-home))]
               [rhs-temp-exclude-n : i64
                 (if (string.eq lhs-home "")
                   1
@@ -14390,7 +14390,7 @@
                     assignments
                     rhs
                     fty
-                    (be_state.compiler-backend-global-shared-view rhs-temp)
+                    rhs-temp
                     backend-state))]
               [lhs-asm
                 (try
@@ -14398,7 +14398,7 @@
                     assignments
                     lhs
                     fty
-                    (be_state.compiler-backend-global-shared-view lhs-temp)
+                    lhs-temp
                     backend-state))]
               (Ok
                 (str_cat.str-cat
@@ -14418,7 +14418,7 @@
                     assignments
                     lhs
                     fty
-                    (be_state.compiler-backend-global-shared-view lhs-temp)
+                    lhs-temp
                     backend-state))]
               (Ok
                 (str_cat.str-cat
@@ -14466,7 +14466,7 @@
           5
           "%rax")
         6
-        (be_state.compiler-backend-global-shared-view rhs-home))]
+        rhs-home)]
     (cond
       [direct-compare-home? rhs-home]
       [else
@@ -14935,7 +14935,7 @@
           (str_cat.str-cat
             "    jne "
             (be_operand.compiler-backend-asm-label
-              (be_state.compiler-backend-global-shared-view function)
+              function
               true-label)
             "\n    jmp "
             (be_operand.compiler-backend-asm-label function false-target)
@@ -15135,7 +15135,7 @@
     "    "
     jcc
     " "
-    (be_operand.compiler-backend-asm-label (be_state.compiler-backend-string-shared-view function) label)
+    (be_operand.compiler-backend-asm-label function label)
     "\n"))
 
 (define (compiler-backend-emit-compare-branch-jumps
@@ -15545,7 +15545,7 @@
                 assignments
                 left
                 ty
-                (be_state.compiler-backend-global-shared-view left-reg)
+                left-reg
                 backend-state))]
           (Ok
             (str_cat.str-cat
@@ -16424,7 +16424,7 @@
                 assignments
                 src
                 ty
-                (be_state.compiler-backend-global-shared-view dst-home)
+                dst-home
                 backend-state))]
           [op-asm (try (compiler-backend-float-unop-reg-asm op ty dst-home))]
           (Ok (str_cat.str-cat src-asm op-asm)))
@@ -16437,7 +16437,7 @@
                 assignments
                 src
                 ty
-                (be_state.compiler-backend-global-shared-view result-reg)
+                result-reg
                 backend-state))]
           [op-asm (try (compiler-backend-float-unop-reg-asm op ty result-reg))]
           (Ok
@@ -19399,7 +19399,7 @@
       (compiler-backend-u64-to-float-cast-label current-label dst "_done")]
     [high-symbol : String
       (be_operand.compiler-backend-asm-label
-        (be_state.compiler-backend-global-shared-view function)
+        function
         high-label)]
     [done-symbol : String
       (be_operand.compiler-backend-asm-label function done-label)]
@@ -19488,7 +19488,7 @@
       (compiler-backend-float-to-u64-cast-label current-label dst "_done")]
     [high-symbol : String
       (be_operand.compiler-backend-asm-label
-        (be_state.compiler-backend-global-shared-view function)
+        function
         high-label)]
     [done-symbol : String
       (be_operand.compiler-backend-asm-label function done-label)]
@@ -19541,7 +19541,7 @@
               assignments
               src
               from-ty
-              (be_state.compiler-backend-global-shared-view dst-home)
+              dst-home
               backend-state))]
         (Ok
           (str_cat.str-cat
@@ -19559,7 +19559,7 @@
               assignments
               src
               from-ty
-              (be_state.compiler-backend-global-shared-view tmp-reg)
+              tmp-reg
               backend-state))]
         (Ok
           (str_cat.str-cat
@@ -19732,7 +19732,7 @@
                 assignments
                 src
                 from-ty
-                (be_state.compiler-backend-global-shared-view src-tmp)
+                src-tmp
                 backend-state)
               (be_state.ResultCompilerBackend.Ok "")))]
         (Ok
@@ -20039,7 +20039,7 @@
                       assignments
                       src
                       from-ty
-                      (be_state.compiler-backend-global-shared-view src-tmp)
+                      src-tmp
                       backend-state)
                     (be_state.ResultCompilerBackend.Ok "")))]
               (Ok
@@ -20158,7 +20158,7 @@
                 assignments
                 src
                 from-ty
-                (be_state.compiler-backend-global-shared-view tmp-reg)
+                tmp-reg
                 backend-state))]
           (Ok
             (str_cat.str-cat

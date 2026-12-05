@@ -1538,7 +1538,7 @@
         (be_operand.compiler-backend-scavenge-reg-here
           (be_scalar.compiler-backend-scavenge-exclude-merge
             (be_operand.compiler-backend-one-exclude
-              (be_state.compiler-backend-global-shared-view dst-reg))
+              dst-reg)
             1
             protect
             protect-n)
@@ -1552,8 +1552,8 @@
         (be_operand.compiler-backend-scavenge-reg-here
           (be_scalar.compiler-backend-scavenge-exclude-merge
             (be_operand.compiler-backend-two-exclude
-              (be_state.compiler-backend-global-shared-view dst-reg)
-              (be_state.compiler-backend-global-shared-view src-reg))
+              dst-reg
+              src-reg)
             2
             protect
             protect-n)
@@ -1567,7 +1567,7 @@
           (be_operand.compiler-backend-emit-load-value
             assignments
             src
-            (be_state.compiler-backend-global-shared-view src-reg)
+            src-reg
             backend-state)
           (be_state.ResultCompilerBackend.Ok "")))]
     (Ok
@@ -1642,7 +1642,7 @@
                 (be_operand.compiler-backend-emit-load-value
                   assignments
                   dst
-                  (be_state.compiler-backend-global-shared-view dst-reg)
+                  dst-reg
                   backend-state)
                 (be_state.ResultCompilerBackend.Ok "")))]
           (compiler-backend-emit-copy-from-base
@@ -1789,7 +1789,7 @@
             (be_operand.compiler-backend-scavenge-reg-here
               (be_scalar.compiler-backend-scavenge-exclude-merge
                 (be_operand.compiler-backend-one-exclude
-                  (be_state.compiler-backend-global-shared-view src-home))
+                  src-home)
                 1
                 protect
                 protect-n)
@@ -1803,7 +1803,7 @@
               (match (be_operand.compiler-backend-emit-load-value
                 assignments
                 base
-                (be_state.compiler-backend-global-shared-view dst-reg)
+                dst-reg
                 backend-state)
                 [(Ok load-asm)
                   (if near?
@@ -1914,8 +1914,8 @@
           (be_operand.compiler-backend-scavenge-reg-here
             (be_scalar.compiler-backend-scavenge-exclude-merge
               (be_operand.compiler-backend-two-exclude
-                (be_state.compiler-backend-global-shared-view src-home)
-                (be_state.compiler-backend-global-shared-view offset-home))
+                src-home
+                offset-home)
               2
               protect
               protect-n)
@@ -2036,8 +2036,8 @@
             (be_operand.compiler-backend-scavenge-reg-here
               (be_scalar.compiler-backend-scavenge-exclude-merge
                 (be_operand.compiler-backend-two-exclude
-                  (be_state.compiler-backend-global-shared-view operand-a)
-                  (be_state.compiler-backend-global-shared-view operand-b))
+                  operand-a
+                  operand-b)
                 2
                 protect
                 protect-n)
@@ -2051,7 +2051,7 @@
               (be_operand.compiler-backend-emit-load-value
                 assignments
                 dst
-                (be_state.compiler-backend-global-shared-view dst-reg)
+                dst-reg
                 backend-state)
               (be_state.ResultCompilerBackend.Ok "")))]
         [copy-xmm : String
@@ -2061,7 +2061,7 @@
             (be_operand.compiler-backend-scavenge-reg-here
               (be_scalar.compiler-backend-scavenge-exclude-merge
                 (be_operand.compiler-backend-three-exclude
-                  (be_state.compiler-backend-global-shared-view dst-reg)
+                  dst-reg
                   operand-a
                   operand-b)
                 3
@@ -2143,8 +2143,8 @@
             (be_operand.compiler-backend-scavenge-reg-here
               (be_scalar.compiler-backend-scavenge-exclude-merge
                 (be_operand.compiler-backend-two-exclude
-                  (be_state.compiler-backend-global-shared-view operand-a)
-                  (be_state.compiler-backend-global-shared-view operand-b))
+                  operand-a
+                  operand-b)
                 2
                 protect
                 protect-n)
@@ -2158,7 +2158,7 @@
               (be_operand.compiler-backend-emit-load-value
                 assignments
                 src
-                (be_state.compiler-backend-global-shared-view src-reg)
+                src-reg
                 backend-state)
               (be_state.ResultCompilerBackend.Ok "")))]
         [copy-xmm : String
@@ -2168,7 +2168,7 @@
             (be_operand.compiler-backend-scavenge-reg-here
               (be_scalar.compiler-backend-scavenge-exclude-merge
                 (be_operand.compiler-backend-three-exclude
-                  (be_state.compiler-backend-global-shared-view src-reg)
+                  src-reg
                   operand-a
                   operand-b)
                 3
@@ -5386,7 +5386,7 @@
               (be_operand.compiler-backend-scavenge-reg
                 alu-dst
                 (be_operand.compiler-backend-two-exclude
-                  (be_state.compiler-backend-global-shared-view dst-home)
+                  dst-home
                   x-home)
                 2
                 "%r10"
@@ -5408,7 +5408,7 @@
               (be_operand.compiler-backend-emit-load-value
                 assignments
                 x
-                (be_state.compiler-backend-global-shared-view dst-home)
+                dst-home
                 backend-state))]
           (Ok
             (str_cat.str-cat
@@ -5443,8 +5443,8 @@
               (be_operand.compiler-backend-scavenge-reg
                 alu-dst
                 (be_operand.compiler-backend-three-exclude
-                  (be_state.compiler-backend-global-shared-view offset-home)
-                  (be_state.compiler-backend-global-shared-view dst-home)
+                  offset-home
+                  dst-home
                   (string.copy (& x-home)))
                 3
                 "%r10"
@@ -5508,7 +5508,7 @@
               (be_operand.compiler-backend-emit-load-value
                 assignments
                 x
-                (be_state.compiler-backend-global-shared-view dst-home)
+                dst-home
                 backend-state))]
           (Ok
             (str_cat.str-cat
@@ -8701,7 +8701,7 @@
                       (match (be_operand.compiler-backend-emit-load-value
                         assignments
                         func
-                        (be_state.compiler-backend-global-shared-view scav-clo)
+                        scav-clo
                         backend-state)
                         [(Ok func-asm)
                           (let
@@ -8854,7 +8854,7 @@
           (match (be_operand.compiler-backend-emit-load-value
             assignments
             func
-            (be_state.compiler-backend-global-shared-view clo-reg)
+            clo-reg
             backend-state)
             [(Ok func-asm)
               (match (be_facts.compiler-backend-target-arg-reg
@@ -9006,7 +9006,7 @@
             (match (be_operand.compiler-backend-emit-load-value
               assignments
               func
-              (be_state.compiler-backend-global-shared-view call-reg)
+              call-reg
               backend-state)
               [(be_state.ResultCompilerBackend.Ok func-asm)
                 (be_state.ResultCompilerBackend.Ok
@@ -9204,7 +9204,7 @@
               (match (be_operand.compiler-backend-emit-load-value
                 assignments
                 func
-                (be_state.compiler-backend-global-shared-view call-reg)
+                call-reg
                 backend-state)
                 [(be_state.ResultCompilerBackend.Ok func-asm)
                   (be_state.ResultCompilerBackend.Ok
@@ -9699,7 +9699,7 @@
                 (be_operand.compiler-backend-scavenge-exclude-append
                   src-exclude
                   5
-                  (be_state.compiler-backend-global-shared-view hoist-reg)))
+                  hoist-reg))
               (if (string.eq hoist-reg "")
                 5
                 6)
@@ -9734,7 +9734,7 @@
           (be_operand.compiler-backend-scavenge-exclude-append
             (be_scalar.compiler-backend-binop-scavenge-exclude-for-op op)
             5
-            (be_state.compiler-backend-global-shared-view hoist-reg)))
+            hoist-reg))
         (if (string.eq hoist-reg "")
           5
           6)
@@ -23292,8 +23292,7 @@
                           (let
                             [asm : String
                               (be_operand.compiler-backend-asm-label
-                                (be_state.compiler-backend-global-shared-view
-                                  label-scope)
+                                label-scope
                                 label)]
                             [found : i64 -1]
                             [i : i64 scan]
@@ -25721,8 +25720,7 @@
                       (compiler-backend-swb-text-reg-mask saving-prologue-body)]
                     [saving-asm-label : String
                       (be_operand.compiler-backend-asm-label
-                        (be_state.compiler-backend-global-shared-view
-                          label-scope)
+                        label-scope
                         wrap-saving-label)]
                     [guarded-body : String
                       (if shrinkwrap-active?

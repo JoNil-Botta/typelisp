@@ -1200,7 +1200,7 @@
       (be_operand.compiler-backend-emit-load-value
         assignments
         base
-        (be_state.compiler-backend-string-shared-view base-reg)
+        base-reg
         backend-state)
       (if (string.eq home base-reg)
         (Ok "")
@@ -1266,7 +1266,7 @@
             (be_operand.compiler-backend-scavenge-exclude-append
               addr-exclude
               7
-              (be_state.compiler-backend-global-shared-view base-reg))]
+              base-reg)]
           [index-reg : String
             (if (string.eq index-home "")
               (be_operand.compiler-backend-scavenge-reg-here
@@ -1289,7 +1289,7 @@
                   (be_operand.compiler-backend-emit-load-value
                     assignments
                     index
-                    (be_state.compiler-backend-global-shared-view index-reg)
+                    index-reg
                     backend-state))]
               (Ok
                 (be_state.CompilerBackendSimdIndexedAddress
@@ -1475,7 +1475,7 @@
                     assignments
                     value
                     elem-ty
-                    (be_state.compiler-backend-global-shared-view xmm-reg)
+                    xmm-reg
                     backend-state))]
               (Ok
                 (str_cat.str-cat
@@ -1492,7 +1492,7 @@
                   (be_operand.compiler-backend-emit-load-value
                     assignments
                     value
-                    (be_state.compiler-backend-global-shared-view gp-reg)
+                    gp-reg
                     backend-state))]
               (match (& elem-ty)
                 [(or (I32) (U32))
@@ -4164,8 +4164,7 @@
                       (be_operand.compiler-backend-emit-load-value
                         assignments
                         active-lanes
-                        (be_state.compiler-backend-global-shared-view
-                          active-reg)
+                        active-reg
                         program-index.backend-state))]
                   [high-asm : String
                     (match selector-high
@@ -4762,7 +4761,7 @@
       (be_operand.compiler-backend-scavenge-exclude-append
         exclude
         7
-        (be_state.compiler-backend-global-shared-view carry-gp))]
+        carry-gp)]
     [bits-gp : String
       (be_operand.compiler-backend-scavenge-reg
         -1
@@ -5331,7 +5330,7 @@
       (be_operand.compiler-backend-scavenge-exclude-append
         index-exclude
         7
-        (be_state.compiler-backend-global-shared-view index-reg))]
+        index-reg)]
     [mask-reg : String
       (be_operand.compiler-backend-scavenge-reg-here
         mask-exclude
@@ -5347,7 +5346,7 @@
           (be_operand.compiler-backend-emit-load-value
             assignments
             index
-            (be_state.compiler-backend-global-shared-view index-reg)
+            index-reg
             backend-state)))]
     [end-asm
       (simd-try-emission
@@ -5355,7 +5354,7 @@
         (be_operand.compiler-backend-emit-load-value
           assignments
           end-value
-          (be_state.compiler-backend-global-shared-view count-reg)
+          count-reg
           backend-state))]
     [full-label : String
       (simd-local-label
@@ -7932,8 +7931,8 @@
           (be_operand.compiler-backend-scavenge-reg
             dst
             (be_operand.compiler-backend-three-exclude
-              (be_state.compiler-backend-global-shared-view mask-home)
-              (be_state.compiler-backend-global-shared-view true-home)
+              mask-home
+              true-home
               (be_state.compiler-backend-global-shared-view false-home))
             3
             "%rax"
@@ -7953,7 +7952,7 @@
           (be_operand.compiler-backend-scavenge-reg
             dst
             (be_operand.compiler-backend-two-exclude
-              (be_state.compiler-backend-global-shared-view result-reg)
+              result-reg
               mask-home)
             2
             "%r8"
@@ -7997,7 +7996,7 @@
           (be_operand.compiler-backend-scavenge-reg
             dst
             (be_operand.compiler-backend-two-exclude
-              (be_state.compiler-backend-global-shared-view result-reg)
+              result-reg
               conditional-reg)
             2
             "%r10"
@@ -8397,7 +8396,7 @@
   [dst : i64]
   [suffix : String]) : String
   (be_operand.compiler-backend-asm-label
-    (be_state.compiler-backend-string-shared-view function)
+    function
     (compiler_ir_types.compiler-ir-label
       (&
         (str_cat.str-cat

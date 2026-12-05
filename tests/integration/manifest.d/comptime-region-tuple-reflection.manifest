@@ -1,0 +1,4 @@
+# Tuple reflection beneath a with-arena region tag (#10780).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+comptime_region_tuple_reflection|all|-|tests/integration/comptime_region_tuple_reflection.tl|0|region/bool/2\nregion/i64/2\n|-|stdlib/comptime.tl stdlib/io.tl|-

@@ -7,7 +7,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 | Question | Current disposition |
 |---|---|
 | Is the report consistent with this checkout? | The `trusted-boundary-report` gate regenerates it, resolves its marked evidence references, and compares the bytes. |
-| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners: 1709. Blocked proofs: 1959. Submitted proofs awaiting substantive review: 116. Other production roots remain unassessed. |
+| Does every applicable operation and safe wrapper have a reviewed disposition? | **Incomplete.** 83 of 83 distinct observed operations match the surface policy. Unreviewed owners: 1712. Blocked proofs: 1967. Submitted proofs awaiting substantive review: 116. Other production roots remain unassessed. |
 | Is the language ready for safety stabilization? | **Blocked.** Complete dispositions, resolved findings, substantive witnesses and passing gates for both supported hosts are required. |
 
 | Required input | Coverage in this report |
@@ -117,9 +117,9 @@ Identities in the [checked policy](../tools/public-language-surface/policy.tsv):
 
 The [ledger](../tools/stdlib-safety-audit/ledger.tsv) covers the import closure of [its roots](../tools/stdlib-safety-audit/roots.tl). Other production roots remain unassessed. Its `decl` and `coverage` records identify individual owners, including generated specializations.
 
-Disposition coverage in this import closure is incomplete. Unreviewed owners: 1709. Blocked proofs: 1959. Submitted proofs: 116. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
+Disposition coverage in this import closure is incomplete. Unreviewed owners: 1712. Blocked proofs: 1967. Submitted proofs: 116. Submission records an obligation and witnesses. Substantive review and execution remain release requirements.
 
-Distinct unresolved call sites (owner and site): 410. Owners with unresolved sites: 239. Owners with blocked call closures: 809. Counts combine identical records across graph profiles. An unresolved site key can name a location or a candidate declaration.
+Distinct unresolved call sites (owner and site): 419. Owners with unresolved sites: 243. Owners with blocked call closures: 815. Counts combine identical records across graph profiles. An unresolved site key can name a location or a candidate declaration.
 
 Distinct observed operations without a matching surface ID: 0.
 
@@ -1242,6 +1242,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.format/format-i64-exponent-core` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
+- `function:stdlib.format/format-layout` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
+
 - `function:stdlib.format/format-pointer-core` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
 - `function:stdlib.format/format-precision-count-runtime` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
@@ -1261,6 +1263,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 - `function:stdlib.format/format-width-count-runtime` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
 - `function:stdlib.format/format-write-fill!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
+
+- `function:stdlib.format/format-write-layout!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
 - `function:stdlib.format/formatter-borrow` (safe-wrapper, submitted). Applicability: G1.
 
@@ -2030,7 +2034,13 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.io/file-write-status` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
+- `function:stdlib.io/format-stderr-write-piece!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
 - `function:stdlib.io/format-stderr-write-raw` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io/format-stdio-write-piece!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
+- `function:stdlib.io/format-stdout-write-piece!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.io/format-stdout-write-raw` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
@@ -3974,6 +3984,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `macro:stdlib.format/format-stream-direct-owner-at-resolved!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
+- `macro:stdlib.format/format-stream-plan!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
+
 - `macro:stdlib.format/format-stream-value-at!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
 - `macro:stdlib.format/format-stream-value-at-default-resolved!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
@@ -4054,9 +4066,13 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `macro:stdlib.io/print-to-fd` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
+- `macro:stdlib.io/print-to-fd-resolved` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
 - `macro:stdlib.io/println` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `macro:stdlib.io/println-to-fd` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
+- `macro:stdlib.io/println-to-fd-resolved` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `macro:stdlib.json/checked-live-prefix-length` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 

@@ -174,6 +174,7 @@ coverage	enum:stdlib.env/EnvMaybeStringList	unreviewed
 coverage	enum:stdlib.env/EnvMaybeStringVec	unreviewed
 coverage	enum:stdlib.format/DebugBuilderKind	unreviewed
 coverage	enum:stdlib.format/DebugIntegerMode	unreviewed
+coverage	enum:stdlib.format/FormatLayout	unreviewed
 coverage	enum:stdlib.format/FormatResult	unreviewed
 coverage	enum:stdlib.fs/FsDirectoryPayload	unreviewed
 coverage	enum:stdlib.fs/FsFileKind	unreviewed
@@ -1409,6 +1410,8 @@ coverage	macro:stdlib.clone/deep	unreviewed
 coverage	macro:stdlib.clone/gen-clone	unreviewed
 coverage	macro:stdlib.clone/gen-clone-named	unreviewed
 coverage	macro:stdlib.clone/nominal-hook-name	unreviewed
+coverage	macro:stdlib.format/format-stream-piece-at-resolved!	unreviewed
+coverage	macro:stdlib.format/format-write-literal-pieces	unreviewed
 coverage	macro:stdlib.fs/path-join-fold	unreviewed
 coverage	macro:stdlib.fs/path-join-many	unreviewed
 coverage	macro:stdlib.math/abs	unreviewed
@@ -3273,6 +3276,8 @@ evidence	function:stdlib.format/format-float-parts	memory-validity	-	-
 evidence	function:stdlib.format/format-float-parts	untrusted-input	fixture|tests/integration/stdlib_json.tl|    [(OkJsonNumberText text) (string.eq text "0.125")]	-
 evidence	function:stdlib.format/format-i64-exponent-core	memory-validity	-	-
 evidence	function:stdlib.format/format-i64-exponent-core	untrusted-input	-	-
+evidence	function:stdlib.format/format-layout	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+evidence	function:stdlib.format/format-layout	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
 evidence	function:stdlib.format/format-pointer-core	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq address "0x0")	fixture|tests/integration/format_json_scalar_contract.tl|        (string.eq (format.format-pointer-core largest) "0xffffffffffffffff")
 evidence	function:stdlib.format/format-precision-count-runtime	untrusted-input	-	-
 evidence	function:stdlib.format/format-rendered-display-length	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
@@ -3287,6 +3292,8 @@ evidence	function:stdlib.format/format-u64-radix-digit-count	untrusted-input	fix
 evidence	function:stdlib.format/format-width-count-runtime	untrusted-input	-	-
 evidence	function:stdlib.format/format-write-fill!	aliasing	-	-
 evidence	function:stdlib.format/format-write-fill!	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
+evidence	function:stdlib.format/format-write-layout!	abi-callback	-	-
+evidence	function:stdlib.format/format-write-layout!	lifetime-ownership	-	-
 evidence	function:stdlib.format/formatter-borrow	aliasing	fixture|tests/integration/format_writer_contracts.tl|          (= first-error -9223372036854775808)	fixture|tests/integration/format_writer_contracts.tl|          (= other.status 0)
 evidence	function:stdlib.format/formatter-borrow	lifetime-ownership	fixture|tests/integration/format_writer_contracts.tl|          (= first-error -9223372036854775808)	fixture|tests/integration/format_writer_contracts.tl|          (= other.status 0)
 evidence	function:stdlib.format/formatter-result	lifetime-ownership	fixture|tests/integration/format_writer_contracts.tl|          (ok? initial-result)	fixture|tests/integration/format_writer_contracts.tl|          (min-error? (format.formatter-result (& sink))))))))
@@ -4394,9 +4401,15 @@ evidence	function:stdlib.io/file-write	resource-state	inline|stdlib/io.tl|io-fil
 evidence	function:stdlib.io/file-write-status	data-race-ordering	-	-
 evidence	function:stdlib.io/file-write-status	memory-validity	-	-
 evidence	function:stdlib.io/file-write-status	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
+evidence	function:stdlib.io/format-stderr-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_live_writer.tl|      (io.eprintln "err-{}tail" (WriterChange 0))	-
+evidence	function:stdlib.io/format-stderr-write-piece!	resource-state	fixture|tests/integration/format_stdio_live_writer.tl|      (io.eprintln "err-{}tail" (WriterChange 0))	-
 evidence	function:stdlib.io/format-stderr-write-raw	lifetime-ownership	-	-
 evidence	function:stdlib.io/format-stderr-write-raw	memory-validity	-	-
 evidence	function:stdlib.io/format-stderr-write-raw	resource-state	-	-
+evidence	function:stdlib.io/format-stdio-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
+evidence	function:stdlib.io/format-stdio-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
+evidence	function:stdlib.io/format-stdout-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))	-
+evidence	function:stdlib.io/format-stdout-write-piece!	resource-state	fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))	-
 evidence	function:stdlib.io/format-stdout-write-raw	lifetime-ownership	-	-
 evidence	function:stdlib.io/format-stdout-write-raw	memory-validity	-	-
 evidence	function:stdlib.io/format-stdout-write-raw	resource-state	-	-
@@ -7239,6 +7252,9 @@ evidence	macro:stdlib.format/format-select-plain-template	untrusted-input	-	-
 evidence	macro:stdlib.format/format-stream-direct-owner-at-resolved!	abi-callback	-	-
 evidence	macro:stdlib.format/format-stream-direct-owner-at-resolved!	lifetime-ownership	-	-
 evidence	macro:stdlib.format/format-stream-direct-owner-at-resolved!	untrusted-input	-	-
+evidence	macro:stdlib.format/format-stream-plan!	abi-callback	fixture|tests/integration/format_stdio_live_writer.tl|    [(format.FormatErr status) (= status 77)]	-
+evidence	macro:stdlib.format/format-stream-plan!	lifetime-ownership	-	-
+evidence	macro:stdlib.format/format-stream-plan!	untrusted-input	-	-
 evidence	macro:stdlib.format/format-stream-value-at!	abi-callback	-	-
 evidence	macro:stdlib.format/format-stream-value-at!	lifetime-ownership	-	-
 evidence	macro:stdlib.format/format-stream-value-at!	untrusted-input	-	-
@@ -7359,12 +7375,16 @@ evidence	macro:stdlib.io/print-positional-to-fd	resource-state	-	-
 evidence	macro:stdlib.io/print-to-fd	abi-callback	-	-
 evidence	macro:stdlib.io/print-to-fd	lifetime-ownership	-	-
 evidence	macro:stdlib.io/print-to-fd	resource-state	-	-
+evidence	macro:stdlib.io/print-to-fd-resolved	abi-callback	-	-
+evidence	macro:stdlib.io/print-to-fd-resolved	lifetime-ownership	-	-
 evidence	macro:stdlib.io/println	abi-callback	-	-
 evidence	macro:stdlib.io/println	lifetime-ownership	-	-
 evidence	macro:stdlib.io/println	resource-state	-	-
 evidence	macro:stdlib.io/println-to-fd	abi-callback	-	-
 evidence	macro:stdlib.io/println-to-fd	lifetime-ownership	-	-
 evidence	macro:stdlib.io/println-to-fd	resource-state	-	-
+evidence	macro:stdlib.io/println-to-fd-resolved	abi-callback	-	-
+evidence	macro:stdlib.io/println-to-fd-resolved	lifetime-ownership	-	-
 evidence	macro:stdlib.json/checked-live-prefix-length	memory-validity	inline|stdlib/tests/json_sequence_api.tl|arrays|linux-0	-
 evidence	macro:stdlib.json/checked-live-prefix-length	untrusted-input	-	-
 evidence	macro:stdlib.json/decode-bool	abi-callback	-	-
@@ -8274,6 +8294,7 @@ proof	function:stdlib.format/format-float-fixed-core	safe-wrapper	blocked	Source
 proof	function:stdlib.format/format-float-fixed-parts	safe-wrapper	blocked	Consistent IEEE decomposition and validated precision.	Compute the fixed-point coefficient and use bounded scratch before final layout.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-float-parts	safe-wrapper	blocked	IEEE fields, bias and digit budget from one source width.	Handle zero and special values, otherwise derive the shortest finite spelling.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-i64-exponent-core	safe-wrapper	blocked	Integer, validated precision and case selection.	Render signed or unsigned decimal magnitude in exponent layout.	-	JoNil-Botta/typelisp#7467
+proof	function:stdlib.format/format-layout	safe-wrapper	blocked	Live borrowed rendered bytes and formatting options.	Reject negative width or present negative precision. Return KeepRendered for unchanged bytes, otherwise construct ReplaceRendered with the requested byte layout. Copy and fill ranges and result storage require review.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-pointer-core	safe-wrapper	blocked	Integer representation of a target address.	Render the integer in minimal lowercase hexadecimal with a 0x prefix.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-precision-count-runtime	safe-wrapper	blocked	Signed dynamic count.	Return a nonnegative count or abort before using it as a layout size.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-rendered-display-length	safe-wrapper	blocked	Nonnegative byte count and validated precision.	Leave numeric lengths intact and limit nonnumeric lengths to the requested byte precision.	-	JoNil-Botta/typelisp#7467
@@ -8284,6 +8305,7 @@ proof	function:stdlib.format/format-u64-radix-core	safe-wrapper	blocked	Supporte
 proof	function:stdlib.format/format-u64-radix-digit-count	safe-wrapper	blocked	Shift is 1, 3 or 4.	Count the minimal digits needed for one power-of-two radix value. The legal shifts terminate within 64 digits. The standalone entry has no shift-domain guard.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-width-count-runtime	safe-wrapper	blocked	Signed dynamic count.	Return a nonnegative count or abort before using it as a layout size.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/format-write-fill!	unsafe-public-api	blocked	Writable destination interval with representable start and count.	Fill exactly count bytes with the fill byte.	Establish capacity, exclusive access and nonnegative offsets before the call.	JoNil-Botta/typelisp#7467
+proof	function:stdlib.format/format-write-layout!	safe-wrapper	blocked	A live Formatter, a synchronous borrowing writer, scoped text and layout options.	Write the original or replacement exactly once while its storage is live. Prove that the callback does not retain the loan and preserves status.	-	JoNil-Botta/typelisp#7467
 proof	function:stdlib.format/formatter-borrow	safe-wrapper	submitted	Live exclusive borrow of an initialized Formatter.	Returns the exclusive reference to the same Formatter with the input lifetime and leaves the stored state unchanged.	-	-
 proof	function:stdlib.format/formatter-result	safe-wrapper	submitted	Live shared borrow of an initialized Formatter.	Returns FormatOk for zero status or FormatErr with the exact nonzero status. The result contains no reference to the Formatter.	-	-
 proof	function:stdlib.format/formatter-result-at	unsafe-public-api	blocked	Initialized formatter cell.	Map its status to FormatOk or FormatErr.	Supply the aligned address of a readable formatter through the status load.	JoNil-Botta/typelisp#7467
@@ -8668,7 +8690,10 @@ proof	function:stdlib.io/file-read-chunk-status	unsafe-public-api	blocked	Slot i
 proof	function:stdlib.io/file-seek	unsafe-public-api	blocked	A currently open original file and an absolute offset.	On successful seek clear EOF and cached-read readiness. Return an error if the seek fails.	Keep the original slot continuously owned and exclude close, reuse and racing access for the call.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-write	safe-wrapper	blocked	Borrow the input bytes for a write on the designated handle.	Check mode and state, advance across short writes, and report a host error or completion.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/file-write-status	unsafe-public-api	blocked	Slot table is initialized and contents remain borrowed for the entire write.	Reject invalid or read-only slots with status 38, otherwise complete the write on the registered descriptor.	Keep the slot in its original writable incarnation until the write finishes.	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/format-stderr-write-piece!	safe-wrapper	blocked	Live exclusive Formatter and live borrowed bytes for the synchronous write.	Forward the formatter and bytes to format-stdio-write-piece! with descriptor 2. The sink preserves prior errors and skips empty pieces. Its call closure and host-write obligations remain open.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/format-stderr-write-raw	safe-wrapper	blocked	Keep standard error writable during the call.	Borrow data for the fd 2 write and return its status, including failure after partial output.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/format-stdio-write-piece!	safe-wrapper	blocked	The caller supplies the descriptor, a live exclusive Formatter and live borrowed bytes for the synchronous write.	Skip empty pieces and preserve a prior error. Otherwise store the complete-write routine’s status for stderr when fd is 2 or stdout for every other fd.	-	JoNil-Botta/typelisp#7468
+proof	function:stdlib.io/format-stdout-write-piece!	safe-wrapper	blocked	Live exclusive Formatter and live borrowed bytes for the synchronous write.	Forward the formatter and bytes to format-stdio-write-piece! with descriptor 1. The sink preserves prior errors and skips empty pieces. Its call closure and host-write obligations remain open.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/format-stdout-write-raw	safe-wrapper	blocked	Keep standard output writable during the call.	Borrow data for the fd 1 write and return its status, including failure after partial output.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/format-write-raw-FileHandle	safe-wrapper	blocked	The integer context must identify the formatter's original writable file, and the borrowed String must remain live through the call.	Pass the String's byte view to file-write-status. One slot acquisition covers mode lookup and the descriptor write, and the sink returns the write status.	Retain writer authority and original file identity across formatter use, including between separate writes.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.io/invalid-path-error	safe-wrapper	submitted	Supply a valid borrowed string, including a zero-length or interior view. The result belongs to the active arena.	Copy exactly the view length from offset zero of that view. No pointer into the source escapes in the owned diagnostic path.	-	-
@@ -9633,19 +9658,20 @@ proof	macro:stdlib.format/format-debug-at!	safe-wrapper	blocked	Well-typed opera
 proof	macro:stdlib.format/format-debug-root-resolved!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Resolve the options once and initiate one top-level Debug context. Remaining cases must bind the reflected type to the runtime operand and preserve the selected effects.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-direct-hook-call-at!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Invoke one validated owner-module direct hook through the live Formatter. Check module identity, receiver lifetime and callable effect at every emitted owner call.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-direct-hook-materialize	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Use the common String sink for a direct Display owner hook. Check module identity, receiver lifetime and callable effect at every emitted owner call.	-	JoNil-Botta/typelisp#7467
-proof	macro:stdlib.format/format-expand	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Bind supplied arguments, validate a completed plan, and emit it into the sink named by `stream-formatter`: `__tl_format_string_sink` builds one flat `str-cat`, `__tl_format_retained_sink` finishes a retained Arguments package, and any other expression supplies the exclusive Formatter borrow. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
+proof	macro:stdlib.format/format-expand	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Bind supplied arguments, validate the plan and emit into the selected sink. The String sink builds a flat str-cat and the retained sink finishes an Arguments package. The marked private writer pair enters the scoped plan walker. Ordinary Formatter expressions use a flat sequence that preserves formatter evaluation and the final status read. Prove hygiene and selected calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-expand-arguments-finish	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Finish an Arguments package after the standard streaming binder has classified every supplied operand. Keep captured operands alive until replay completes and pair the renderer with the same typed anchor tuple.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-expand-call	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Classify and bind one direct format operand before continuing expansion. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-materialize-at!	safe-wrapper	blocked	Checked renderer and live operands for synchronous use.	Register the local sink, run the renderer, unregister it and materialize the initialized prefix only after successful status.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-parse	safe-wrapper	blocked	Literal template and argument carrier.	Parse selectors, counts and captures into a plan or issue a compile-time diagnostic.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-select-plain-template	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Choose the direct writer for a literal with no fields or escapes. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-direct-owner-at-resolved!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Resolve and invoke a nominal owner's direct formatter hook when available. Remaining cases must bind the reflected type to the runtime operand and preserve the selected effects.	-	JoNil-Botta/typelisp#7467
+proof	macro:stdlib.format/format-stream-plan!	safe-wrapper	blocked	A classified stream plan with its Formatter, piece writer, start index and candidate in scope.	Classify and stream one value, using scoped writes for the borrowed prefix and the live Formatter after a hook may change its writer or context. Tuple classification, evaluation count, hygienic binding and selected generated calls remain open on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-value-at!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Classify and stream one value through an exclusive Formatter reference. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-value-at-default-resolved!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Stream one default-display value, preferring its canonical direct hook. Remaining cases must bind the reflected type to the runtime operand and preserve the selected effects.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-value-at-resolved!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Stream one value through the same conversion path used by `format`. Remaining cases must bind the reflected type to the runtime operand and preserve the selected effects.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-value	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Unwrap retained-renderer type witnesses before entering the central formatting dispatcher. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-value-resolved	safe-wrapper	blocked	A checked argument type and parsed format options.	For p, extract the pointer value once and pass its address bits to format-pointer-core. A shared reference borrows the pointer slot.	-	JoNil-Botta/typelisp#7467
-proof	macro:stdlib.format/format-write-callback-dispatch	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Stream either retained Arguments or a literal template into one raw formatter callback. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
+proof	macro:stdlib.format/format-write-callback-dispatch	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Stream retained Arguments through the raw Formatter or expand a literal into the owned or explicitly borrowed writer path. A scoped plan may use the borrowed writer for its prefix. Later pieces use the live callback and context after a renderer receives the Formatter, preserving the first write error. Prove evaluation count, hygiene and selected calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-write-expand	safe-wrapper	blocked	Mutable nominal writer with matching checked cell and capability hooks.	Register the scoped writer cell, dispatch synchronously, unregister the token and restore the updated writer.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-write-literal-callback	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Stream a literal plan immediately while its generated shared borrows live. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/named	safe-wrapper	submitted	Two unevaluated Expr operands at a named argument site.	Emit __tl_format_named_argument with the original name and value once in that order. The marker performs no runtime evaluation, access or hook dispatch.	-	-
@@ -9680,8 +9706,10 @@ proof	macro:stdlib.io/print-default-to-fd	safe-wrapper	blocked	The selected gene
 proof	macro:stdlib.io/print-format	safe-wrapper	blocked	Expansion must select the matching standard writer.	Splice the template and operands into the target sink, preserving the macro's newline choice.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print-positional-to-fd	safe-wrapper	blocked	The selected generated writer and its context must agree with the stream and argument evaluation lifetime.	Expansion delegates scalar pieces or format dispatch to the sink. Producer observations do not establish which writes succeeded at runtime.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print-to-fd	safe-wrapper	blocked	The selected generated writer and its context must agree with the stream and argument evaluation lifetime.	Expansion delegates scalar pieces or format dispatch to the sink. Producer observations do not establish which writes succeeded at runtime.	-	JoNil-Botta/typelisp#7468
+proof	macro:stdlib.io/print-to-fd-resolved	safe-wrapper	blocked	A caller-scoped allocation expression and the selected raw and optional borrowed stdio adapters.	Reflect the allocation type at expansion time. Use the explicit borrowed adapter when rendering is arena-scoped, or the compact owned route otherwise. Prove the scoped choice and generated calls.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/println	safe-wrapper	blocked	Expansion must select the matching standard writer.	Splice the template and operands into the target sink, preserving the macro's newline choice.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/println-to-fd	safe-wrapper	blocked	The selected generated writer and its context must agree with the stream and argument evaluation lifetime.	Expansion delegates scalar pieces or format dispatch to the sink. Producer observations do not establish which writes succeeded at runtime.	-	JoNil-Botta/typelisp#7468
+proof	macro:stdlib.io/println-to-fd-resolved	safe-wrapper	blocked	A descriptor and compatible writer expressions in the original call context.	Pass the explicit writers and allocation witness into the newline printing expansion. Prove operand forwarding and writer identity.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.json/checked-live-prefix-length	safe-wrapper	blocked	Length and capacity expressions describe the same storage.	Evaluate each once and return the validated count or abort before indexing.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.json/decode-bool	safe-wrapper	blocked	Boolean value to encode or strategy value to decode.	Map boolean payloads through JsonBool and fail decoding on the wrong kind.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.json/decode-float	safe-wrapper	blocked	Reflected f32 or f64 field type.	Select source-width number hooks and return only representable finite decoded values.	-	JoNil-Botta/typelisp#7467

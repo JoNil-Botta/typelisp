@@ -60814,9 +60814,22 @@
 ;; B is a do-while. The asymmetry between the ascending `<` and the descending
 ;; `>=` is the latch's own: an ascending body runs over [seed, bound - 1], so K
 ;; more copies plus a trip need `seed + K < bound`; a descending one runs over
-;; [floor, seed], so they need `seed - K >= floor`.
+;; [floor, seed], so they need `seed - K >= floor`. A group that falls out into
+;; the zero-trip check (opt-unroll-guard-offset) owes the remainder nothing, so
+;; it asks the same predicate against `bound - (K-1)` / `floor + (K-1)`: K
+;; trips, not K+1. The check itself is this predicate against the loop's own
+;; end.
 (define (opt-unroll-guard-op [mode : i64]) : ir.CompilerIrBinOp
   (cond [(= mode 1) (Ge)] [(= mode 2) (Gt)] [else (Lt)]))
+
+;; The `ngroup` offset of a group of K copies falling out into FALLOUT: K when
+;; that is B or a further guard, whose skip arm enters B, which must still owe a
+;; trip; K-1 when it is the zero-trip check DONE, which leaves B when no trip is
+;; left (see the remainder note above opt-unroll-apply).
+(define (opt-unroll-guard-offset [copies : i64] [fallout : i64] [done : i64]) : i64
+  (if (= fallout done)
+    (- copies 1)
+    copies))
 
 ;; The same predicate with a literal-zero seed folded into the immediate, which
 ;; is one instruction rather than two: `0 < n` is `n > 0`, `0 >= n` is `n <= 0`,
@@ -63267,7 +63280,7 @@
 ;; cloned BoundsCheck ok-labels of the two groups cannot collide.
 (defstruct OptUnrollGroup
   (mode i64)
-  (copies i64)
+  (offset i64)
   (bound-safe? bool)
   (zero-seed? bool)
   (nowrap-max i64))
@@ -63304,7 +63317,7 @@
           (Add)
           (Sub))
         (ir.compiler-ir-clone-value bound)
-        (I64 group.copies)
+        (I64 group.offset)
         (ast.ty-node-persist ty)))
     (unless
       group.bound-safe?
@@ -63448,7 +63461,9 @@
   (mode i64)
   (inext i64)
   (frame i64)
-  (suffix-base i64))
+  (suffix-base i64)
+  (fallout i64)
+  (done i64))
 
 (defstruct OptUnrollCascadeCtx
   (:lifetimes instrs others iphi-ty ity bound inits seed inext3 chains)
@@ -63476,15 +63491,14 @@
       seed
       inext3
       chains)]
+  [remap2 : (&mut remap2 (__tl_dyn-array ir.CompilerIrValue))]
   [cell : (&mut cell (__tl_dyn-array i64))]) : OptUnrollCascade
   (let
     [other-count : i64 (opt-unroll-phi-list-count ctx.others)]
     [label : i64 ctx.edges.back]
-    ;; Sized by the ORIGINAL frame: the remap is only ever indexed by the
-    ;; body's own pre-clone var ids, exactly as the first level's is.
-    [remap2 : (__tl_dyn-array ir.CompilerIrValue)
-      (__tl_make-array ir.CompilerIrValue ctx.settings.frame)]
-    [_fill2 : unit (opt-unroll-remap-fill (&mut remap2) 0)]
+    ;; The caller's, so the zero-trip check can read the last copy's defs off
+    ;; it afterwards.
+    [_fill2 : unit (opt-unroll-remap-fill remap2 0)]
     [cguard-label : i64 (opt-clone-suffixed label "__unroll_guard2")]
     [cunrolled-label : i64 (opt-clone-suffixed label "__unroll_body2")]
     [j : i64 (opt-bce-version-alloc-var cell)]
@@ -63503,14 +63517,14 @@
         ctx.others
         (& (opt-unroll-ku-values ku2-ids 0 other-count))
         (& (opt_dense_i64_vec.new))
-        (&mut remap2)
+        remap2
         cell
         ctx.ity
         (&mut (opt-unroll-sum-chains-none)))]
     [inext3-2 : ir.CompilerIrValue
-      (opt-unroll-subst-value (& remap2) (Var ctx.settings.inext))]
+      (opt-unroll-subst-value remap2 (Var ctx.settings.inext))]
     [chains2 : ir.CompilerIrValueSeq
-      (opt-unroll-phi-chain-values (& remap2) ctx.others)]
+      (opt-unroll-phi-chain-values remap2 ctx.others)]
     [ngroup2 : i64 (opt-bce-version-alloc-var cell)]
     [gwrap2 : i64 (opt-bce-version-alloc-var cell)]
     [gfirst2 : i64 (opt-bce-version-alloc-var cell)]
@@ -63541,7 +63555,10 @@
           (&mut cguard-builder)
           (OptUnrollGroup
             ctx.settings.mode
-            (opt-unroll-cascade-copies)
+            (opt-unroll-guard-offset
+              (opt-unroll-cascade-copies)
+              ctx.settings.fallout
+              ctx.settings.done)
             ctx.settings.bound-safe?
             false
             0)
@@ -63566,7 +63583,7 @@
           (& no-sums))
         (OptUnrollGroupLoop
           (OptUnrollPhiEdges cguard-label -1 cunrolled-label)
-          label
+          ctx.settings.fallout
           iu2
           ctx.settings.mode
           gu2
@@ -63596,12 +63613,14 @@
 
 ;; The blocks that replace B, in emission order: the first level's guard and
 ;; group, then -- when the ladder stepped down -- the cascade's guard and group,
-;; then B itself as the final remainder loop.
+;; then the zero-trip check X when there is one, then B itself as the final
+;; remainder loop.
 (define (opt-unroll-new-blocks
   [guard-block : ir.CompilerIrBlock]
   [unrolled-block : ir.CompilerIrBlock]
   [sum-exit : OptMaybeBlock]
   [cascade : OptUnrollCascade]
+  [done-block : OptMaybeBlock]
   [tail-block : ir.CompilerIrBlock]) : ir.CompilerIrBlockList
   (let
     [out : ir.CompilerIrBlockBuilder (ir.compiler-ir-block-builder-new)]
@@ -63615,6 +63634,9 @@
       [(Some cguard cunrolled _ _ _ _ _ _)
         (ir.compiler-ir-block-builder-push! (&mut out) cguard)
         (ir.compiler-ir-block-builder-push! (&mut out) cunrolled)])
+    (match done-block
+      [(No) unit]
+      [(Some block) (ir.compiler-ir-block-builder-push! (&mut out) block)])
     (ir.compiler-ir-block-builder-push! (&mut out) tail-block)
     (ir.compiler-ir-block-builder-to-list out)))
 
@@ -63645,6 +63667,289 @@
             (ir.compiler-ir-block-builder-push!
               out
               (ir.clone-compiler-ir-block block))])])))
+
+;; --- a remainder that runs ZERO times on a multiple of K ---------------------
+;;
+;; B is a do-while and always runs at least once, so a group that falls out into
+;; B has to leave it a trip: with `seed < bound - K` a trip count that is a
+;; multiple of K ran its last K trips in B, one at a time, instead of in a
+;; group (an even count under K=2 always ran two remainder trips, never none).
+;; Now the LAST level of the ladder admits K trips rather than K+1 (the same
+;; strict latch predicate against `bound - (K-1)`, opt-unroll-guard-offset) and
+;; falls out into a fresh block X that asks B's own latch question once more:
+;;
+;;   X: xc = inext3 <latch> bound; Branch xc B EXIT
+;;
+;; so B runs exactly the trips that are left, and none when none are. A
+;; cascade's first group still falls out into the second guard, whose skip arm
+;; enters B, so it keeps the K+1 guard. Every guard's SKIP arm still enters B:
+;; there nothing has run yet, and the do-while owes its first trip whatever the
+;; counter says.
+;;
+;; X is a new predecessor of EXIT, so B's defs no longer dominate EXIT. A body
+;; def's value on X's edge is its clone in the last group's last copy -- the
+;; value it had on the last trip -- which is what that group's remap holds for
+;; it. An EXIT phi reading a def on B's edge reads that clone on X's edge, and
+;; every other read after the loop goes through a fresh EXIT phi merging the
+;; two (which needs B to be EXIT's only predecessor, so the phi dominates the
+;; reads). Two kinds of def have no such clone and keep the old shape when read
+;; after the loop: B's phis (the remap holds the last copy's INPUT), the latch
+;; compare (the copies skip it), and a private sum chain's partial (opt-unroll-sum-chains: every copy but the joined
+;; back value holds a quarter of the sum). So does a def read by an
+;; instruction the rewrite cannot reach, and a loop whose seed or inits are B
+;; defs, which X's edge would also stop dominating.
+;; Reads of B's defs after the loop, by READS: EXIT's phi inputs (0), every
+;; other read outside B (1), or only the reads the merge-phi rewrite cannot
+;; reach (2: opt-copy-subst-instr leaves vector, mask and slot operands alone,
+;; so those instructions are the ones opt-unroll-const-guard-exit-instr-ok?
+;; refuses).
+(define (opt-unroll-exit-reads-instrs
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [from : i64]
+  [reads : i64]
+  [acc : opt_i64_i64_map.Map]) : opt_i64_i64_map.Map
+  (if (< reads 2)
+    (opt-unroll-const-outside-uses-instrs instrs from acc)
+    (begin
+      (for [index (iterator.range from (ir.compiler-ir-instr-seq-count instrs))]
+        (unless
+          (opt-unroll-const-guard-exit-instr-ok?
+            (ir.compiler-ir-instr-seq-borrow instrs index))
+          (set!
+            acc
+            (opt-collect-instr-seq-uses-from
+              (&mut (ir.compiler-ir-id-list-new))
+              acc
+              (& instrs.slots)
+              index
+              (+ index 1)))))
+      acc)))
+
+(define (opt-unroll-exit-uses
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [label : i64]
+  [exit-label : i64]
+  [reads : i64]) : opt_i64_i64_map.Map
+  (let
+    [uses : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 32)]
+    (for [block blocks]
+      (match block
+        [(Block block-label instrs)
+          (cond
+            [(= block-label exit-label)
+              (let
+                [phi-end : i64 (opt-unroll-phi-prefix-count (& instrs) 0)]
+                (set!
+                  uses
+                  (if (= reads 0)
+                    (opt-collect-instr-seq-uses-from
+                      (&mut (ir.compiler-ir-id-list-new))
+                      uses
+                      (& instrs.slots)
+                      0
+                      phi-end)
+                    (opt-unroll-exit-reads-instrs (& instrs) phi-end reads uses))))]
+            [(or (= reads 0) (= block-label label)) unit]
+            [else
+              (set! uses (opt-unroll-exit-reads-instrs (& instrs) 0 reads uses))])]))
+    uses))
+
+(define (opt-unroll-value-in?
+  [value : (& ir.CompilerIrValue)]
+  [set : (& set opt_i64_i64_map.Map)]) : bool
+  (match value
+    [(Var var) (opt-used-contains set var)]
+    [_ false]))
+
+;; The merge records for X's edge into EXIT, or No when it cannot be repaired.
+(define (opt-unroll-exit-plan
+  [blocks : (& ir.CompilerIrBlockList)]
+  [label : i64]
+  [exit-label : i64]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [phi-count : i64]
+  [skip : i64]
+  [seed : (& seed ir.CompilerIrValue)]
+  [others : (& others OptUnrollPhiList)]
+  [sums : (& sums OptUnrollSumChains)]) : OptUceExitRecsMaybe
+  (let
+    [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
+    [defs : opt_i64_i64_map.Map
+      (opt-unroll-block-defs
+        (& instrs.slots)
+        0
+        last
+        (opt_i64_i64_map.with-capacity 32))]
+    [phi-uses : opt_i64_i64_map.Map
+      (opt-unroll-exit-uses
+        (ir.compiler-ir-block-list-view blocks)
+        label
+        exit-label
+        0)]
+    [outside : opt_i64_i64_map.Map
+      (opt-unroll-exit-uses
+        (ir.compiler-ir-block-list-view blocks)
+        label
+        exit-label
+        1)]
+    [opaque : opt_i64_i64_map.Map
+      (opt-unroll-exit-uses
+        (ir.compiler-ir-block-list-view blocks)
+        label
+        exit-label
+        2)]
+    [merged? : bool false]
+    (when
+      (or
+        (opt-unroll-value-in? seed (& defs))
+        (not (opt-cfg-block-exists? blocks exit-label)))
+      (return (No)))
+    (for [index (iterator.range 0 (opt-unroll-phi-list-count others))]
+      (match (opt-unroll-phi-list-ref others index)
+        [(Phi _ init _ _)
+          (when (opt-unroll-value-in? (& init) (& defs)) (return (No)))]))
+    (for [index (iterator.range 0 last)]
+      (let
+        [dst : i64
+          (ir.compiler-ir-instr-array-loop-dst-or
+            (& instrs.slots)
+            index
+            (- 0 1))]
+        [read? : bool (opt-used-contains (& outside) dst)]
+        (when
+          (and
+            (>= dst 0)
+            (or read? (opt-used-contains (& phi-uses) dst))
+            (or
+              (< index phi-count)
+              (= index skip)
+              (opt-used-contains (& opaque) dst)
+              (and
+                (>= sums.phi 0)
+                (!= dst sums.back)
+                (opt-cmp-sink-instr-uses-var?
+                  (ir.compiler-ir-instr-seq-borrow instrs index)
+                  sums.phi))))
+          (return (No)))
+        (when (and (>= dst 0) read?) (set! merged? true))))
+    (when
+      (and
+        merged?
+        (!= (opt-label-count (opt-cfg-predecessors blocks exit-label)) 1))
+      (return (No)))
+    (opt-unroll-const-guard-exit-recs instrs last (& outside) phi-count (Nil))))
+
+;; INSTRS[FROM..] with their reads of merged defs rewritten, in order.
+(define (opt-unroll-exit-subst-from!
+  [builder : (&mut builder ir.CompilerIrInstrBuilder)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [from : i64]
+  [env : (& env OptCopyEnv)]) : unit
+  (let
+    [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
+    (for [index (iterator.range from (ir.compiler-ir-instr-seq-count instrs))]
+      (ir.compiler-ir-instr-builder-push!
+        builder
+        (opt-rotate-ssa-subst-instr
+          (&mut rw)
+          env
+          (ir.compiler-ir-instr-seq-borrow instrs index))))))
+
+;; EXIT's phis each gain X's input, then the merge phis, then its other reads
+;; rewritten to them.
+(define (opt-unroll-exit-block-instrs
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [remap : (& (__tl_dyn-array ir.CompilerIrValue))]
+  [labels : (& labels OptCloneLabels)]
+  [phis : (& phis ir.CompilerIrInstrSeq)]
+  [env : (& env OptCopyEnv)]) : ir.CompilerIrInstrSeq
+  (let
+    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+    [phi-end : i64 (opt-unroll-phi-prefix-count instrs 0)]
+    [merged : i64 (ir.compiler-ir-instr-seq-count phis)]
+    [builder : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity (+ count merged))]
+    (for [index (iterator.range 0 phi-end)]
+      (match (ir.compiler-ir-instr-seq-ref instrs index)
+        [(Phi dst inputs ty)
+          (ir.compiler-ir-instr-builder-push!
+            (&mut builder)
+            (ir.CompilerIrInstr.Phi
+              dst
+              (opt-clone-extend-exit-phi-inputs inputs remap labels)
+              ty))]
+        [_ unit]))
+    (ir.compiler-ir-instr-builder-append-seq-range!
+      (&mut builder)
+      phis
+      0
+      merged)
+    (opt-unroll-exit-subst-from! (&mut builder) instrs phi-end env)
+    (ir.compiler-ir-instr-builder-to-seq builder)))
+
+;; X itself: B's own latch question asked of the last group's counter.
+(defstruct OptUnrollDone
+  (label i64)
+  (loop i64)
+  (exit i64)
+  (mode i64))
+
+(define (opt-unroll-done-block
+  [done : OptUnrollDone]
+  [last-next : (& ir.CompilerIrValue)]
+  [bound : (& ir.CompilerIrValue)]
+  [ity : (& ast.AstType)]
+  [cell : (&mut cell (__tl_dyn-array i64))]) : OptMaybeBlock
+  (let
+    [test : i64 (opt-bce-version-alloc-var cell)]
+    [builder : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity 2)]
+    (ir.compiler-ir-instr-builder-push!
+      (&mut builder)
+      (ir.CompilerIrInstr.BinOp
+        test
+        (opt-unroll-guard-op done.mode)
+        (ir.compiler-ir-clone-value last-next)
+        (ir.compiler-ir-clone-value bound)
+        (ast.ty-node-persist ity)))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut builder)
+      (ir.CompilerIrInstr.Branch (Var test) done.loop done.exit))
+    (Some (Block done.label (ir.compiler-ir-instr-builder-to-seq builder)))))
+
+;; The function's blocks with X's edge into EXIT repaired. B is left alone (the
+;; unroll rewrite replaces it next), so this runs before that rewrite, while
+;; none of the new blocks exist.
+(define (opt-unroll-exit-rewrite-blocks!
+  [out : (&mut out ir.CompilerIrBlockBuilder)]
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [label : i64]
+  [exit-label : i64]
+  [remap : (& (__tl_dyn-array ir.CompilerIrValue))]
+  [labels : (& labels OptCloneLabels)]
+  [phis : (& phis ir.CompilerIrInstrSeq)]
+  [env : (& env OptCopyEnv)]) : unit
+  (for [block blocks]
+    (match block
+      [(Block block-label instrs)
+        (ir.compiler-ir-block-builder-push!
+          out
+          (cond
+            [(= block-label exit-label)
+              (ir.CompilerIrBlock.Block
+                block-label
+                (opt-unroll-exit-block-instrs (& instrs) remap labels phis env))]
+            [(or (= block-label label) (opt-copy-env-empty? env))
+              (ir.clone-compiler-ir-block block)]
+            [else
+              (let
+                [builder : ir.CompilerIrInstrBuilder
+                  (ir.compiler-ir-instr-builder-with-capacity
+                    (ir.compiler-ir-instr-seq-count instrs))]
+                (opt-unroll-exit-subst-from! (&mut builder) (& instrs) 0 env)
+                (ir.CompilerIrBlock.Block
+                  block-label
+                  (ir.compiler-ir-instr-builder-to-seq builder)))]))])))
 
 ;; Evaluate a non-negative constant i64 expression (including un-folded
 ;; preheader seeds such as `mul 0, 17` created by strength reduction).
@@ -64130,6 +64435,32 @@
             planned-copy-count)]
         [_prepare-sums : unit
           (opt-unroll-sum-chains-prepare! (&mut sums) (&mut cell))]
+        ;; The zero-trip check X, when B's exit edge can be repaired for it
+        ;; (see the remainder note above). FALLOUT is where the ladder's last
+        ;; group lands: X, or B itself as before.
+        [exit-label : i64
+          (match (opt-unroll-self-latch label (& instrs) 1)
+            [(Some _ target) target]
+            [(No) (ir.compiler-ir-label-none)])]
+        [exit-plan : OptUceExitRecsMaybe
+          (opt-unroll-exit-plan
+            blocks
+            label
+            exit-label
+            (& instrs)
+            phi-count
+            cond-index
+            (& seed)
+            (& others)
+            (& sums))]
+        [done-label : i64
+          (match (& exit-plan)
+            [(No) (ir.compiler-ir-label-none)]
+            [(Some _) (opt-clone-suffixed label "__unroll_done")])]
+        [fallout : i64
+          (match (& exit-plan)
+            [(No) label]
+            [(Some _) done-label])]
         ;; Private sums amortize their single exit join over a wider group.
         [copy-count : i64
           (if (>= sums.phi 0)
@@ -64178,6 +64509,14 @@
           (if (opt-unroll-cascade-body-ok? (& instrs.slots) phi-count last)
             (opt-unroll-cascade-count copy-count)
             0)]
+        ;; Sized by the ORIGINAL frame, as `remap` is: it is only ever indexed by
+        ;; the body's own pre-clone var ids.
+        [remap2 : (__tl_dyn-array ir.CompilerIrValue)
+          (__tl_make-array
+            ir.CompilerIrValue
+            (if (< cascade-count 1)
+              0
+              frame))]
         [cascade : OptUnrollCascade
           (if (< cascade-count 1)
             (No)
@@ -64191,7 +64530,9 @@
                   latch-mode
                   inext
                   frame
-                  copy-count)
+                  copy-count
+                  fallout
+                  done-label)
                 (OptUnrollPhiEdges guard-label label sum-exit-label)
                 (& iphi-ty)
                 (& ity)
@@ -64200,18 +64541,22 @@
                 (& seed)
                 (& inext3)
                 (& exit-chains))
+              (&mut remap2)
               (&mut cell)))]
         ;; Both of the first level's exits -- the guard's skip arm and the
-        ;; group's fall-out -- go to the cascade when there is one, and
-        ;; straight to B when there is not.
+        ;; group's fall-out -- go to the cascade when there is one. Without
+        ;; one the skip arm enters B and the fall-out lands on FALLOUT.
         [next-label : i64 (opt-unroll-cascade-entry cascade label)]
+        [group-exit : i64 (opt-unroll-cascade-entry cascade fallout)]
+        [group-offset : i64
+          (opt-unroll-guard-offset copy-count group-exit done-label)]
         [sum-exit : OptMaybeBlock
           (if (< sums.phi 0)
             (No)
             (begin
               (ir.compiler-ir-instr-builder-push!
                 (&mut sum-exit-builder)
-                (ir.CompilerIrInstr.Jump next-label))
+                (ir.CompilerIrInstr.Jump group-exit))
               (Some
                 (Block
                   sum-exit-label
@@ -64240,7 +64585,7 @@
               frame))]
         [nowrap-max-ngroup : i64
           (match nowrap-max-bound
-            [(Some max-b) (- max-b copy-count)]
+            [(Some max-b) (- max-b group-offset)]
             [(None) -1])]
         [guard-builder : ir.CompilerIrInstrBuilder
           (ir.compiler-ir-instr-builder-with-capacity 7)]
@@ -64249,7 +64594,7 @@
             (&mut guard-builder)
             (OptUnrollGroup
               latch-mode
-              copy-count
+              group-offset
               bound-nonneg?
               zero-seed?
               nowrap-max-ngroup)
@@ -64263,6 +64608,22 @@
           (Block
             guard-label
             (ir.compiler-ir-instr-builder-to-seq guard-builder))]
+        ;; Where the last group's copies left their defs: the values X's edge
+        ;; reads and EXIT's merge phis take.
+        [exit-remap : (__tl_dyn-array ir.CompilerIrValue)
+          (if (< cascade-count 1)
+            remap
+            remap2)]
+        [done-block : OptMaybeBlock
+          (match (& exit-plan)
+            [(No) (No)]
+            [(Some _)
+              (opt-unroll-done-block
+                (OptUnrollDone done-label label exit-label latch-mode)
+                (& (opt-unroll-subst-value (& exit-remap) (Var inext)))
+                (& bound)
+                (& ity)
+                (&mut cell))])]
         [unrolled-block : ir.CompilerIrBlock
           (opt-unroll-group-block
             (OptUnrollGroupCtx
@@ -64277,7 +64638,7 @@
               (OptUnrollPhiEdges guard-label -1 unrolled-label)
               (if (>= sums.phi 0)
                 sum-exit-label
-                next-label)
+                group-exit)
               iu
               latch-mode
               gu
@@ -64297,7 +64658,12 @@
                 (OptUnrollTail
                   iphi
                   inext
-                  (OptUnrollPhiEdges guard-label label sum-exit-label))
+                  (OptUnrollPhiEdges
+                    guard-label
+                    label
+                    (if (= fallout label)
+                      sum-exit-label
+                      done-label)))
                 (& seed)
                 (& inext3)
                 (& others)
@@ -64309,29 +64675,64 @@
                 (OptUnrollTail
                   iphi
                   inext
-                  (OptUnrollPhiEdges cguard label cbody))
+                  (OptUnrollPhiEdges
+                    cguard
+                    label
+                    (if (= fallout label)
+                      cbody
+                      done-label)))
                 jvalue
                 cnext
                 (& others)
                 jothers
                 cchains)])]
         [tail-block : ir.CompilerIrBlock (Block label tail-instrs)]
-        (Result
-          (opt-blocks-build
-            blocks
-            opt-unroll-rewrite-blocks!
-            pred-label
-            label
-            guard-label
-            (&
-              (opt-unroll-new-blocks
-                guard-block
-                unrolled-block
-                sum-exit
-                cascade
-                tail-block)))
-          (array-ref cell 0)
-          true))]))
+        [new-blocks : ir.CompilerIrBlockList
+          (opt-unroll-new-blocks
+            guard-block
+            unrolled-block
+            sum-exit
+            cascade
+            done-block
+            tail-block)]
+        (match exit-plan
+          [(No)
+            (Result
+              (opt-blocks-build
+                blocks
+                opt-unroll-rewrite-blocks!
+                pred-label
+                label
+                guard-label
+                (& new-blocks))
+              (array-ref cell 0)
+              true)]
+          [(Some recs)
+            (match (opt-unroll-const-guard-exit-phis
+              (& recs)
+              (& exit-remap)
+              label
+              done-label
+              (&mut cell))
+              [(Result exit-phis exit-env)
+                (Result
+                  (opt-blocks-build
+                    (opt-blocks-build
+                      blocks
+                      opt-unroll-exit-rewrite-blocks!
+                      label
+                      exit-label
+                      (& exit-remap)
+                      (& (Edge label done-label))
+                      (& exit-phis)
+                      (& exit-env))
+                    opt-unroll-rewrite-blocks!
+                    pred-label
+                    label
+                    guard-label
+                    (& new-blocks))
+                  (array-ref cell 0)
+                  true)])]))]))
 
 ;; --- constant fill -> tl_mem_fill8 (fill_call) --------------------------------
 ;;

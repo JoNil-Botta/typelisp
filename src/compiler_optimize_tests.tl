@@ -38852,8 +38852,8 @@ exit:
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& merge-func)))))
         1]
-      ;; entry, guard, unrolled body, remainder loop, exit.
-      [(not (= (ir.compiler-ir-block-list-count merge) 5)) 2]
+      ;; entry, guard, unrolled body, check, remainder loop, exit.
+      [(not (= (ir.compiler-ir-block-list-count merge) 6)) 2]
       ;; TWO copies, not sixteen: the load-and-store factor.
       [(not
           (=
@@ -38879,7 +38879,7 @@ exit:
             1))
         5]
       ;; Idempotent: a second pass finds nothing left to rewrite.
-      [(not (= (ir.compiler-ir-block-list-count idempotent) 5)) 6]
+      [(not (= (ir.compiler-ir-block-list-count idempotent) 6)) 6]
       [(not
           (=
             (opt-unroll-test-count-store-ptr-in-block
@@ -38905,7 +38905,7 @@ exit:
       ;; The other side of the factor table: a store-only body keeps sixteen.
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& fill-func)))))
         10]
-      [(not (= (ir.compiler-ir-block-list-count fill) 5)) 11]
+      [(not (= (ir.compiler-ir-block-list-count fill) 6)) 11]
       [(not
           (=
             (opt-unroll-test-count-store-ptr-in-block
@@ -38948,6 +38948,137 @@ exit:
 ;;   mode 2  the loop-VARIANT floor: the latch compares against the value the
 ;;           body just loaded, which the block itself defines, so `floor + K`
 ;;           is not a preheader-computable quantity at all.
+;; The remainder runs zero times on a multiple of K: the last group falls out
+;; into `body__unroll_done`, which re-asks the latch and leaves for the exit
+;; when no trip is left, and admits K trips (`n - (K-1)`), not K+1. The fixtures
+;; are the K=2 load-and-store copy; the exit reads the counter's next value
+;; either directly (a fresh merge phi) or through its own phi (which gains the
+;; check's input), and a loop that reads the counter PHI after it keeps the old
+;; shape.
+(define (opt-unroll-done-test-function [entry : String] [exit : String]) : ir.CompilerIrFunction
+  (irt.func
+    (str_cat.str-cat
+      "function @unroll_done(n=%0:i64, dst=%1:i64, src=%2:i64) -> i64 vars 13 {
+entry:
+"
+      entry
+      "
+body:
+  %3 = phi [0, entry], [%9, body] : i64
+  %4 = gep %1, %3 : i64
+  %6 = gep %2, %3 : i64
+  %7 = load %6 : i64
+  store_ptr %4, %7 : i64
+  %9 = add %3, 1 : i64
+  %10 = lt %9, %0 : bool
+  branch %10, body, exit
+exit:
+"
+      exit
+      "
+}")))
+
+(define (opt-unroll-done-test-instrs
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [name : (& name str)]) : ir.CompilerIrInstrSeq
+  (match (opt.opt-cfg-find-block blocks (ir.compiler-ir-label name))
+    [(No) (ir.compiler-ir-instr-seq-empty)]
+    [(Some block)
+      (match block
+        [(Block _ instrs) instrs])]))
+
+;; The literal the guard subtracts from `n`, or -1.
+(define (opt-unroll-done-test-offset
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
+  (let
+    [instrs : ir.CompilerIrInstrSeq
+      (opt-unroll-done-test-instrs blocks "body__unroll_guard")]
+    (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+      (match (ir.compiler-ir-instr-seq-borrow instrs index)
+        [(BinOp _ (Sub) _ (I64 offset) _) (return offset)]
+        [_ unit]))
+    (- 0 1)))
+
+;; 0 when the check branches back into the remainder or out to the exit.
+(define (opt-unroll-done-test-check
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
+  (let
+    [instrs : ir.CompilerIrInstrSeq
+      (opt-unroll-done-test-instrs blocks "body__unroll_done")]
+    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+    (cond
+      [(not (= count 2)) 1]
+      [else
+        (match (ir.compiler-ir-instr-seq-borrow instrs 1)
+          [(Branch _ stay leave)
+            (if (and
+              (= stay (ir.compiler-ir-label "body"))
+              (= leave (ir.compiler-ir-label "exit")))
+              0
+              2)]
+          [_ 3])])))
+
+;; The input count of the exit's first phi, or -1 without one.
+(define (opt-unroll-done-test-exit-phi-inputs
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : i64
+  (let
+    [instrs : ir.CompilerIrInstrSeq (opt-unroll-done-test-instrs blocks "exit")]
+    (if (= (ir.compiler-ir-instr-seq-count instrs) 0)
+      (- 0 1)
+      (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+        [(Phi _ inputs _) inputs.len]
+        [_ (- 0 1)]))))
+
+(define (compiler-optimize-unroll-done-self-test) : i64
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [direct-func : ir.CompilerIrFunction
+      (opt.opt-unroll-function
+        bases
+        (& (opt-unroll-done-test-function "  jump body" "  return %9")))]
+    [direct : ir.CompilerIrBlockList (opt.opt-function-blocks direct-func)]
+    [phi-func : ir.CompilerIrFunction
+      (opt.opt-unroll-function
+        bases
+        (&
+          (opt-unroll-done-test-function
+            "  %11 = lt 0, %0 : bool
+  branch %11, body, exit"
+            "  %12 = phi [0, entry], [%9, body] : i64
+  return %12")))]
+    [phi-out : ir.CompilerIrBlockList (opt.opt-function-blocks phi-func)]
+    [kept-func : ir.CompilerIrFunction
+      (opt.opt-unroll-function
+        bases
+        (& (opt-unroll-done-test-function "  jump body" "  return %3")))]
+    [kept : ir.CompilerIrBlockList (opt.opt-function-blocks kept-func)]
+    (cond
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& direct-func)))))
+        1]
+      ;; entry, guard, group, check, remainder, exit
+      [(not (= (ir.compiler-ir-block-list-count direct) 6)) 2]
+      [(not (= (opt-unroll-done-test-offset (& direct)) 1)) 3]
+      [(not (= (opt-unroll-done-test-check (& direct)) 0)) 4]
+      ;; `return %9` now reads a merge of the remainder's and the group's.
+      [(not (= (opt-unroll-done-test-exit-phi-inputs (& direct)) 2)) 5]
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& phi-func))))) 6]
+      [(not (= (opt-unroll-done-test-check (& phi-out)) 0)) 7]
+      ;; entry, remainder, check: the exit's own phi, no merge phi in front.
+      [(not (= (opt-unroll-done-test-exit-phi-inputs (& phi-out)) 3)) 8]
+      ;; The phi has no clone on the check's edge: no check, and the guard
+      ;; keeps leaving the remainder a trip.
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& kept-func))))) 9]
+      [(not (= (ir.compiler-ir-block-list-count kept) 5)) 10]
+      [(not (= (opt-unroll-done-test-offset (& kept)) 2)) 11]
+      [else 42])))
+
+(test
+  unroll-remainder-zero-trip-exit
+  (test.assert-i64-eq
+    (compiler-optimize-unroll-done-self-test)
+    42
+    "the unrolled group falls out into a check that leaves for the exit when no trip remains, with the exit's reads merged"))
+
 (define (opt-unroll-descending-test-body [mode : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%3 = phi [%2, entry], [%9, body] : i64")
@@ -39041,9 +39172,9 @@ exit:
       (opt.opt-function-blocks variant-floor-func)]
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& down-func))))) 1]
-      ;; entry, guard, unrolled body, remainder loop, exit -- the remainder
-      ;; loop is kept exactly as it is for the ascending form.
-      [(not (= (ir.compiler-ir-block-list-count down) 5)) 2]
+      ;; entry, guard, unrolled body, check, remainder loop, exit -- the
+      ;; remainder loop is kept exactly as it is for the ascending form.
+      [(not (= (ir.compiler-ir-block-list-count down) 6)) 2]
       ;; The load-and-store class factor, unchanged for the descending
       ;; direction: two copies, each with its own load and its own store.
       [(not
@@ -74068,8 +74199,8 @@ done:
     (cond
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))) 1]
       ;; All THREE loops unrolled in one invocation: 7 original blocks +
-      ;; guard, group and sum exit per rewrite.
-      [(not (= (ir.compiler-ir-block-list-count out) 16)) 2]
+      ;; guard, group, sum exit and zero-trip check per rewrite.
+      [(not (= (ir.compiler-ir-block-list-count out) 19)) 2]
       [(match (opt.opt-cfg-find-block
           out
           (ir.compiler-ir-label "loop0__unroll_body"))
@@ -74092,7 +74223,7 @@ done:
       ;; nothing (the generated labels and the body-size cap reject every
       ;; remainder and unrolled body).
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& round2))))) 6]
-      [(not (= (ir.compiler-ir-block-list-count round2-out) 16)) 7]
+      [(not (= (ir.compiler-ir-block-list-count round2-out) 19)) 7]
       [else 42])))
 
 (define (compiler-optimize-loop-budget-bce-self-test) : i64
@@ -81133,7 +81264,8 @@ done:
     [round2-out : ir.CompilerIrBlockList (opt.opt-function-blocks round2)]
     ;; The nearest refused neighbour: same class factor (16), same counted
     ;; shape, but the body only STORES -- no Load -- so the gate refuses it a
-    ;; cascade and it keeps the five-block single-group form.
+    ;; cascade and it keeps the single-group form: entry, guard, group, the
+    ;; zero-trip check, remainder, exit.
     [fill-func : ir.CompilerIrFunction
       (opt.opt-unroll-function
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -81186,7 +81318,7 @@ done:
       ;; The store-only neighbour keeps its single group.
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& fill-func)))))
         13]
-      [(not (= (ir.compiler-ir-block-list-count fill) 5)) 14]
+      [(not (= (ir.compiler-ir-block-list-count fill) 6)) 14]
       [(match (opt.opt-cfg-find-block
           fill
           (ir.compiler-ir-label "body__unroll_body2"))

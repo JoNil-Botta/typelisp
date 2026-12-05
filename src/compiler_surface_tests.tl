@@ -1896,10 +1896,37 @@
 
 (cfg
   compiler-surface-selftest
+  (define (surface-identity-resolve-boundary-ok?) : bool
+    (let
+      [name : i64 (ci.intern "surface-name")]
+      [intern-state : ci.InternCompatState
+        (ci.intern-compat-state-capture-active)]
+      [structural-session : cis.InternStructuralSessionHandle
+        (cis.intern-structural-session-handle-from-source-names
+          (ci.intern-source-name-session-handle-from-state intern-state))]
+      [remap : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+      (set! (array-ref remap 0) name)
+      (and
+        (=
+          (surface_identity.surface-identity-resolve-portable-id
+            structural-session
+            0
+            (& remap))
+          name)
+        (=
+          (surface_identity.surface-identity-resolve-portable-id
+            structural-session
+            0
+            (& (__tl_make-array i64 0)))
+          -1)))))
+
+(cfg
+  compiler-surface-selftest
   (define (surface-ast-selftest-main) : i64
     (if (and
       (surface-ast-decl-meta-tests-ok?)
       (surface-ast-tests-ok?)
+      (surface-identity-resolve-boundary-ok?)
       (surface-ast-test-metadata-row-ok? 1 true)
       (surface-ast-test-metadata-row-ok? 2 false)
       (surface-ast-test-metadata-row-ok? 3 false))

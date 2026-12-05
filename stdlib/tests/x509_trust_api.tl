@@ -8,13 +8,16 @@
 (import stdlib.x509)
 (import stdlib.x509_trust as trust)
 (import stdlib.x509_trust_linux as linux)
-(import (vector.vector String core) as strings)
+(import stdlib.x509_trust_windows as windows)
+(import (vector.vector String) as strings)
 (import (vector.vector trust.Restriction core) as restrictions)
+(import (vector.vector windows.Excluded core) as excluded)
 
 (include-str rsa-hex "stdlib/tests/fixtures/x509/rsa.hex.in")
 (include-str ec-hex "stdlib/tests/fixtures/x509/ec.hex.in")
 (include-str ed-hex "stdlib/tests/fixtures/x509/ed.hex.in")
 (include-str pss-hex "stdlib/tests/fixtures/x509/pss.hex.in")
+(include-str windows-root-blob "stdlib/tests/fixtures/x509/windows-root-blob.hex.in")
 (include-str rsa-pem "stdlib/tests/fixtures/x509/rsa.pem.in")
 
 (define (hex-nibble [code : char]) : i64
@@ -61,7 +64,8 @@
   (match source
     [(trust.Explicit label) (str_cat.str-cat "explicit:" (string.copy label))]
     [(trust.ExplicitPath path) (str_cat.str-cat "path:" (string.copy path))]
-    [(trust.LinuxBundle path) (str_cat.str-cat "bundle:" (string.copy path))]))
+    [(trust.LinuxBundle path) (str_cat.str-cat "bundle:" (string.copy path))]
+    [(trust.WindowsStore store) (str_cat.str-cat "store:" (string.copy store))]))
 
 ;; Owned facts about anchor `index`, so tests need no borrowed temporaries.
 (define (anchor-source [set : (& set trust.Anchors)] [index : i64]) : String
@@ -439,7 +443,9 @@
       [bad-allow : restrictions.Vec (restrictions.with-capacity 1)]
       [bad-deny : restrictions.Vec (restrictions.with-capacity 2)]
       (restrictions.push! bad-allow (eku-allow "0500"))
-      (restrictions.push! bad-deny (trust.DisallowedAfter 0))
+      (restrictions.push!
+        bad-deny
+        (trust.DisallowedAfter 0 (trust.Issuance) (trust.AllUsages)))
       (restrictions.push! bad-deny (eku-deny "300406012a"))
       (match (add-restricted "bad-allow" bad-allow limits)
         [(trust.AnchorsOk _)
@@ -574,9 +580,437 @@
             [_ (test.assert-true false (trust.error-message (& error)))])]))
     unit))
 
+;; Append one serialized property record.
+(define (record
+  [out : byte_buf.ByteBuf]
+  [id : i64]
+  [encoding : i64]
+  [value : (& bytes)]) : byte_buf.ByteBuf
+  (let
+    [buf : byte_buf.ByteBuf out]
+    (for [field (array id encoding (byte_buf.bytes-length value))]
+      (for [shift (iterator.range 0 4)]
+        (set!
+          buf
+          (byte_buf.push buf (cast (bit-and (shr field (* 8 shift)) 255) : u8)))))
+    (byte_buf.append-bytes buf value)))
+
+;; An element: a skipped SHA-1 property, optional extra records, the certificate.
+(define (element [certificate : i64] [extra : byte_buf.ByteBuf]) : byte_buf.ByteBuf
+  (let
+    [hash : byte_buf.ByteBuf
+      (hex-bytes "0102030405060708090a0b0c0d0e0f1011121314")]
+    [out : byte_buf.ByteBuf
+      (record (byte_buf.new) 3 1 (byte_buf.as-bytes (& hash)))]
+    [der-bytes : byte_buf.ByteBuf (fixture certificate)]
+    (set! out (byte_buf.append-bytes out (byte_buf.as-bytes (& extra))))
+    (record out 32 1 (byte_buf.as-bytes (& der-bytes)))))
+
+;; serverAuth-only EKU list and a filetime value.
+(define (server-auth-eku) : byte_buf.ByteBuf
+  (hex-bytes "300a06082b06010505070301"))
+
+(define (eku-record [id : i64]) : byte_buf.ByteBuf
+  (let
+    [list : byte_buf.ByteBuf (server-auth-eku)]
+    (record (byte_buf.new) id 1 (byte_buf.as-bytes (& list)))))
+
+(define (element-kind [result : (& windows.ElementResult)]) : i64
+  (match result
+    [(windows.ElementOk _) 0]
+    [(windows.ElementMalformed _) 1]
+    [(windows.ElementRestrictionInvalid _ _) 2]))
+
+(define (parser-tests) : unit
+  (let
+    [plain : byte_buf.ByteBuf (element 0 (byte_buf.new))]
+    [size : i64 (byte_buf.len (& plain))]
+    (match (windows.parse-element (byte_buf.as-bytes (& plain)))
+      [(windows.ElementOk parsed)
+        (test.assert-i64-eq
+          (byte_buf.len (& parsed.der))
+          (byte_buf.len (& (fixture 0)))
+          "certificate DER")
+        (test.assert-i64-eq (restrictions-len (& parsed)) 0 "no restrictions")]
+      [_ (test.assert-true false "plain element")])
+    (let
+      [cut : byte_buf.ByteBuf
+        (byte_buf.from-bytes
+          (byte_buf.bytes-slice-view (byte_buf.as-bytes (& plain)) 0 (- size 1)))]
+      (test.assert-i64-eq
+        (element-kind (& (windows.parse-element (byte_buf.as-bytes (& cut)))))
+        1
+        "truncated certificate record"))
+    (let
+      [trailing : byte_buf.ByteBuf
+        (byte_buf.push (element 0 (byte_buf.new)) (cast 0 : u8))]
+      (test.assert-i64-eq
+        (element-kind
+          (& (windows.parse-element (byte_buf.as-bytes (& trailing)))))
+        1
+        "trailing bytes"))
+    (let
+      [overlong : byte_buf.ByteBuf (element 0 (byte_buf.new))]
+      (set! overlong (byte_buf.set! overlong 8 (cast 255 : u8)))
+      (test.assert-i64-eq
+        (element-kind
+          (& (windows.parse-element (byte_buf.as-bytes (& overlong)))))
+        1
+        "overlong record length"))
+    (let
+      [encoding : byte_buf.ByteBuf (element 0 (byte_buf.new))]
+      (set! encoding (byte_buf.set! encoding 4 (cast 2 : u8)))
+      (test.assert-i64-eq
+        (element-kind
+          (& (windows.parse-element (byte_buf.as-bytes (& encoding)))))
+        1
+        "unexpected encoding field"))
+    (let
+      [hash : byte_buf.ByteBuf (hex-bytes "0102")]
+      [none : byte_buf.ByteBuf
+        (record (byte_buf.new) 3 1 (byte_buf.as-bytes (& hash)))]
+      (test.assert-i64-eq
+        (element-kind (& (windows.parse-element (byte_buf.as-bytes (& none)))))
+        1
+        "no certificate property"))
+    (let
+      [ec : byte_buf.ByteBuf (fixture 1)]
+      [twice : byte_buf.ByteBuf
+        (element 0 (record (byte_buf.new) 32 1 (byte_buf.as-bytes (& ec))))]
+      (test.assert-i64-eq
+        (element-kind (& (windows.parse-element (byte_buf.as-bytes (& twice)))))
+        1
+        "duplicate certificate property"))
+    ;; Read from a Windows registry export. The captured property headers
+    ;; fix the reserved word at 1 independently of the synthetic writer.
+    (let
+      [blob : byte_buf.ByteBuf (hex-bytes (& windows-root-blob))]
+      (match (windows.parse-element (byte_buf.as-bytes (& blob)))
+        [(windows.ElementRestrictionInvalid id certificate)
+          (test.assert-i64-eq id 105 "captured chain policy")
+          (test.assert-i64-eq
+            (byte_buf.len (& certificate))
+            1437
+            "captured DER")
+          (let
+            [limits : trust.Limits (trust.default-limits)]
+            (match (x509.parse-der
+              (byte_buf.as-bytes (& certificate))
+              limits.certificate)
+              [(x509.CertificateOk _) unit]
+              [_ (test.assert-true false "captured DER must parse")]))]
+        [_ (test.assert-true false "captured Windows registry Blob")]))
+    (let
+      [server : byte_buf.ByteBuf (server-auth-eku)]
+      [filetime : byte_buf.ByteBuf (hex-bytes "00c0b8f0d8e1d601")]
+      [deny : byte_buf.ByteBuf (eku-record 122)]
+      [issued : byte_buf.ByteBuf (eku-record 127)]
+      [extra : byte_buf.ByteBuf
+        (record (eku-record 9) 126 1 (byte_buf.as-bytes (& filetime)))]
+      (set! extra (byte_buf.append-bytes extra (byte_buf.as-bytes (& deny))))
+      (set! extra (byte_buf.append-bytes extra (byte_buf.as-bytes (& issued))))
+      (set! extra (record extra 104 1 (byte_buf.as-bytes (& filetime))))
+      (set! extra (element 0 extra))
+      (match (windows.parse-element (byte_buf.as-bytes (& extra)))
+        [(windows.ElementOk parsed)
+          (test.assert-i64-eq
+            (restrictions-len (& parsed))
+            3
+            "three restrictions")
+          (for [item (& parsed.restrictions)]
+            (match item
+              [(trust.EkuAllow list)
+                (test.assert-true
+                  (trust.bytes-equal?
+                    (byte_buf.as-bytes list)
+                    (byte_buf.as-bytes (& server)))
+                  "allow list")]
+              [(trust.DisallowedAfter ticks _ (trust.OnlyUsages list))
+                (test.assert-i64-eq ticks 0x01d6e1d8f0b8c000 "FILETIME bytes")
+                (test.assert-true
+                  (trust.bytes-equal?
+                    (byte_buf.as-bytes list)
+                    (byte_buf.as-bytes (& server)))
+                  "cutoff scope")]
+              [_ (test.assert-true false "paired property decoded")]))
+          (let
+            [items (restrictions.view (& parsed.restrictions))]
+            (match (& (array-ref items 1))
+              [(trust.DisallowedAfter _ (trust.ValidationTime) _) unit]
+              [_ (test.assert-true false "Disable uses validation time")])
+            (match (& (array-ref items 2))
+              [(trust.DisallowedAfter _ (trust.Issuance) _) unit]
+              [_ (test.assert-true false "NotBefore uses issuance time")]))]
+        [_ (test.assert-true false "restricted element")]))
+    (for [id (array (cast 9 : i64) 83 84 104 105 122 126 127 128)]
+      (let
+        [junk : byte_buf.ByteBuf (hex-bytes "0500")]
+        [bad : byte_buf.ByteBuf
+          (element 0 (record (byte_buf.new) id 1 (byte_buf.as-bytes (& junk))))]
+        (match (windows.parse-element (byte_buf.as-bytes (& bad)))
+          [(windows.ElementRestrictionInvalid property _)
+            (test.assert-i64-eq property id "excluded property id")]
+          [_ (test.assert-true false "undecodable restricting property")])))
+    unit))
+
+(define (restrictions-len [parsed : (& windows.Element)]) : i64
+  (restrictions.len (& parsed.restrictions)))
+
+;; Fake hives. Each store is a string of entry codes; `scenario` selects:
+;; 0 union, 1 current-user disabled, 2 AuthRoot disabled, 3 undecodable
+;; restriction, 4 AuthRoot denied, 5 truncated ROOT blob, 6 missing Blob,
+;; 7 bad Flags, 8 missing stores, 9 empty Root, 10 malformed disallowed DER,
+;; 11 all roots excluded, 12 additional policy and enterprise Root stores.
+(define (store-entries-for [scenario : i64] [path : (& str)]) : String
+  (cond
+    [(string.eq
+        path
+        "Software\\Microsoft\\SystemCertificates\\Root\\Certificates")
+      "c"]
+    [(string.eq
+        path
+        "SOFTWARE\\Microsoft\\SystemCertificates\\ROOT\\Certificates")
+      (if (= scenario 5)
+        "ta"
+        "ba")]
+    [(string.eq
+        path
+        "SOFTWARE\\Microsoft\\SystemCertificates\\AuthRoot\\Certificates")
+      (if (= scenario 3)
+        "xd"
+        "Bd")]
+    [(string.eq
+        path
+        "SOFTWARE\\Microsoft\\SystemCertificates\\Disallowed\\Certificates")
+      (if (= scenario 10)
+        "z"
+        "d")]
+    [(and
+        (= scenario 12)
+        (string.contains path "Root\\Certificates")
+        (or
+          (string.contains path "Policies\\Microsoft")
+          (string.contains path "EnterpriseCertificates")))
+      "B"]
+    [else ""]))
+
+;; Entry code -> blob: a/b/c/d plain fixtures 0..3, B fixture 1 with an EKU
+;; allow list, x fixture 1 with an undecodable EKU list, t truncated.
+(define (entry-blob [code : char]) : byte_buf.ByteBuf
+  (match code
+    ['a' (element 0 (byte_buf.new))]
+    ['b' (element 1 (byte_buf.new))]
+    ['c' (element 2 (byte_buf.new))]
+    ['d' (element 3 (byte_buf.new))]
+    ['B' (element 1 (eku-record 9))]
+    ['z'
+      (let
+        [junk : byte_buf.ByteBuf (hex-bytes "0500")]
+        (record (byte_buf.new) 32 1 (byte_buf.as-bytes (& junk))))]
+    ['x'
+      (let
+        [junk : byte_buf.ByteBuf (hex-bytes "0500")]
+        (element 1 (record (byte_buf.new) 9 1 (byte_buf.as-bytes (& junk)))))]
+    [_
+      (let
+        [whole : byte_buf.ByteBuf (element 0 (byte_buf.new))]
+        (byte_buf.from-bytes
+          (byte_buf.bytes-slice-view (byte_buf.as-bytes (& whole)) 0 20)))]))
+
+(define (current-user? [hive : windows.Hive]) : bool
+  (match hive
+    [(windows.CurrentUser) true]
+    [(windows.Machine) false]))
+
+;; Fakes check that HKCU paths (spelled `Software\...`) use the user hive and
+;; honour the caller caps.
+(define (fake-registry [scenario : i64]) : windows.Registry
+  (windows.Registry
+    (lambda ([hive : windows.Hive] [path : String] [cap : i64]) : windows.KeyList
+      (cond
+        [(!=
+            (current-user? hive)
+            (string.is-string-prefix-at (& path) "Software\\" 0))
+          (windows.KeysFailed 99)]
+        [(and (= scenario 4) (string.contains (& path) "AuthRoot"))
+          (windows.KeysDenied)]
+        [else
+          (let
+            [codes : String (store-entries-for scenario (& path))]
+            [names : strings.Vec (strings.with-capacity 0)]
+            (for [index (iterator.range 0 (string-length (& codes)))]
+              (strings.push-ref!
+                (&mut names)
+                (string.substring (& codes) index 1)))
+            (cond
+              [(= scenario 8) (windows.KeysMissing)]
+              [(= scenario 9) (windows.Keys (strings.with-capacity 0))]
+              [(= scenario 11)
+                (if (string.contains (& path) "AuthRoot")
+                  (let
+                    [only : strings.Vec (strings.with-capacity 1)]
+                    (strings.push-ref! (&mut only) "x")
+                    (windows.Keys only))
+                  (windows.KeysMissing))]
+              [(= (string-length (& codes)) 0) (windows.KeysMissing)]
+              [(> (string-length (& codes)) cap) (windows.KeysTooMany)]
+              [else (windows.Keys names)]))]))
+    (lambda ([hive : windows.Hive] [path : String] [name : String] [cap : i64]) : windows.ValueRead
+      (cond
+        [(!=
+            (current-user? hive)
+            (string.is-string-prefix-at (& path) "Software\\" 0))
+          (windows.ValueFailed 99)]
+        [(string.eq (& name) "Flags")
+          (match scenario
+            [1 (windows.Value (hex-bytes "01000000"))]
+            [2 (windows.Value (hex-bytes "08000000"))]
+            [7 (windows.Value (hex-bytes "0100"))]
+            [_ (windows.ValueMissing)])]
+        [(and (= scenario 6) (string.contains (& path) "ROOT\\Certificates\\b"))
+          (windows.ValueMissing)]
+        [else
+          (let
+            [blob : byte_buf.ByteBuf
+              (entry-blob
+                (string.char-at (& path) (- (string-length (& path)) 1)))]
+            (if (> (byte_buf.len (& blob)) cap)
+              (windows.ValueTooLarge)
+              (windows.Value blob)))]))))
+
+(define (expect-system
+  [scenario : i64]
+  [count : i64]
+  [skipped : i64]
+  [message : String]) : trust.Anchors
+  (match (windows.system-anchors
+    (& (fake-registry scenario))
+    (trust.default-limits))
+    [(windows.SystemOk loaded)
+      (test.assert-i64-eq
+        (trust.count (& loaded.anchors))
+        count
+        (string.copy (& message)))
+      (test.assert-i64-eq (excluded.len (& loaded.excluded)) skipped message)
+      loaded.anchors]
+    [(windows.SystemErr error _)
+      (test.assert-true
+        false
+        (str_cat.str-cat message ": " (trust.error-message (& error))))
+      (trust.empty)]))
+
+(define (expect-system-error
+  [scenario : i64]
+  [kind : String]
+  [source : String]
+  [message : String]) : unit
+  (match (windows.system-anchors
+    (& (fake-registry scenario))
+    (trust.default-limits))
+    [(windows.SystemOk _)
+      (test.assert-true false (str_cat.str-cat message ": loaded"))]
+    [(windows.SystemErr error _)
+      (test.assert-string-eq
+        (& (kind-name (& error.kind)))
+        (& kind)
+        (string.copy (& message)))
+      (test.assert-string-eq
+        (& (source-name (& error.source)))
+        (& source)
+        message)]))
+
+(define (registry-tests) : unit
+  ;; HKCU Root c, ROOT a b, AuthRoot B d, Disallowed d: d is removed, the two
+  ;; copies of b merge and keep AuthRoot's EKU restriction.
+  (let
+    [set : trust.Anchors (expect-system 0 3 0 "store union")]
+    (test.assert-string-eq
+      (& (anchor-source (& set) 0))
+      "store:HKCU\\Software\\Microsoft\\SystemCertificates\\Root"
+      "store order")
+    (test.assert-i64-eq
+      (anchor-restrictions (& set) 2)
+      1
+      "duplicate gains the store restriction"))
+  (expect-system 1 2 0 "current-user roots disabled")
+  (expect-system 2 3 0 "AuthRoot alone disabled")
+  (expect-system 12 3 0 "all physical Root stores contribute")
+  (expect-system 3 2 1 "undecodable restriction excludes the anchor everywhere")
+  (expect-system-error
+    4
+    "denied"
+    "store:HKLM\\SOFTWARE\\Microsoft\\SystemCertificates\\AuthRoot"
+    "denied store")
+  (expect-system-error
+    5
+    "malformed"
+    "store:HKLM\\SOFTWARE\\Microsoft\\SystemCertificates\\ROOT"
+    "truncated blob")
+  (expect-system-error
+    6
+    "malformed"
+    "store:HKLM\\SOFTWARE\\Microsoft\\SystemCertificates\\ROOT"
+    "missing Blob")
+  (expect-system-error
+    7
+    "malformed"
+    "store:HKLM\\SOFTWARE\\Policies\\Microsoft\\SystemCertificates\\Root\\ProtectedRoots"
+    "malformed policy flags")
+  (expect-system-error
+    8
+    "unavailable"
+    "store:system Root"
+    "no Root store exists")
+  (expect-system-error
+    9
+    "empty"
+    "store:system Root"
+    "Root store exists but is empty")
+  (expect-system-error
+    10
+    "malformed"
+    "store:HKLM\\SOFTWARE\\Microsoft\\SystemCertificates\\Disallowed"
+    "invalid DER in Disallowed")
+  (match (windows.system-anchors (& (fake-registry 11)) (trust.default-limits))
+    [(windows.SystemErr error skipped)
+      (test.assert-string-eq
+        (& (kind-name (& error.kind)))
+        "empty"
+        "all roots excluded")
+      (let
+        [items (excluded.view (& skipped))]
+        (test.assert-i64-eq (length items) 1 "excluded diagnostic count")
+        (test.assert-string-eq
+          (& (array-ref items 0).entry)
+          "x"
+          "excluded entry")
+        (test.assert-i64-eq (array-ref items 0).property 9 "excluded property"))]
+    [_
+      (test.assert-true
+        false
+        "excluded sole entry does not produce a trusted set")])
+  (for [cap (iterator.range 0 4)]
+    (let
+      [limits : trust.Limits (trust.default-limits)]
+      (cond
+        [(= cap 0) (set! limits.max-anchors 2)]
+        [(= cap 1) (set! limits.max-input-bytes 1)]
+        [(= cap 2) (set! limits.max-total-bytes 1500)]
+        [else (set! limits.max-restrictions 0)])
+      (match (windows.system-anchors (& (fake-registry 0)) limits)
+        [(windows.SystemErr error _)
+          (test.assert-string-eq
+            (& (kind-name (& error.kind)))
+            "limit"
+            "registry cap")]
+        [_ (test.assert-true false "registry cap overflow")])))
+  unit)
+
 (define (main) : i64
   (explicit-tests)
   (explicit-error-tests)
   (restriction-tests)
   (linux-tests)
+  (parser-tests)
+  (registry-tests)
   42)

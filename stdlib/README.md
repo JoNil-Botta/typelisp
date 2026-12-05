@@ -168,8 +168,11 @@ so this section only maps the modules by area. Import a module with
   `x509_time`, `x509` (owned certificate models,
   exact signed bytes and parsed extensions; no trust/signature decisions),
   `x509_trust` (bounded, deduplicated trust-anchor sets from explicit DER/PEM
-  roots or paths, with store usage restrictions) and `x509_trust_linux` (fixed
-  system bundle discovery; the Windows system store is a follow-up).
+  roots or paths, with store usage restrictions), `x509_trust_linux` (fixed
+  system bundle discovery) and `x509_trust_windows` (registry Root store union,
+  Disallowed filtering, ProtectedRoots policy and the serialized-element parser,
+  over an injected registry) with `x509_trust_windows_host` (the live
+  read-only registry adapter through six named ntdll imports).
   See [certificate parsing](../docs/x509.md) for limits, the supported profile
   and trust-anchor sources.
   `x509_path` builds and validates bounded RFC 5280 paths for TLS server

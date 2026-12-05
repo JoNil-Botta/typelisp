@@ -2924,6 +2924,74 @@
                 2)
               1)))])))
 
+;; FREQ-3: every block of a loop maps to its innermost header, after
+;; `compiler-reg-loop-nest-depths!` has already stamped the same nest. The
+;; inner body and latch take the inner header; the outer latch the outer one.
+(cfg
+  test
+  (define (compiler-reg-block-frequency-inner-headers-ok?) : bool
+    (match (irt.func
+      "function @inner_headers(n=%0:i64) -> i64 vars 6 {
+         entry:
+           jump outer
+         outer:
+           %1 = phi [0, entry], [%4, outer_latch] : i64
+           %2 = lt %1, %0 : i64
+           branch %2, inner, exit
+         inner:
+           %3 = phi [0, outer], [%5, inner_latch] : i64
+           branch %2, inner_latch, outer_latch
+         inner_latch:
+           %5 = add %3, 1 : i64
+           jump inner
+         outer_latch:
+           %4 = add %1, 1 : i64
+           jump outer
+         exit:
+           return %1
+         }")
+      [(Function _ _ _ _ blocks _ _)
+        (let
+          [seq : ir.CompilerIrBlockSeq
+            (live.compiler-live-ir-block-list-to-seq (& blocks))]
+          [count : i64 (ir.compiler-ir-block-seq-count (& seq))]
+          [depths : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+          [inner-header : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+          [nest : reg.CompilerRegLoopNest
+            (reg.compiler-reg-loop-nest-build-seq (& seq))]
+          [_depths : unit
+            (reg.compiler-reg-loop-nest-depths! (& nest) (&mut depths))]
+          [_inner : unit
+            (reg.compiler-reg-block-frequency-inner-headers!
+              nest
+              depths
+              (&mut inner-header))]
+          [outer : i64 (compiler-reg-loop-park-block-index (& seq) "outer")]
+          [inner : i64 (compiler-reg-loop-park-block-index (& seq) "inner")]
+          (and
+            (=
+              (array-ref
+                inner-header
+                (compiler-reg-loop-park-block-index (& seq) "entry"))
+              -1)
+            (= (array-ref inner-header outer) outer)
+            (= (array-ref inner-header inner) inner)
+            (=
+              (array-ref
+                inner-header
+                (compiler-reg-loop-park-block-index (& seq) "inner_latch"))
+              inner)
+            (=
+              (array-ref
+                inner-header
+                (compiler-reg-loop-park-block-index (& seq) "outer_latch"))
+              outer)
+            (=
+              (array-ref
+                inner-header
+                (compiler-reg-loop-park-block-index (& seq) "exit"))
+              -1)))])))
+
 ;; How many instructions of `seq` define `var`.
 (cfg
   test
@@ -15964,6 +16032,7 @@
     (cfg test (compiler-reg-loop-park-declines-ok?) true)
     (cfg test (compiler-reg-loop-split-round-ok?) true)
     (cfg test (compiler-reg-loop-split-phi-refused-ok?) true)
+    (cfg test (compiler-reg-block-frequency-inner-headers-ok?) true)
     (cfg test (compiler-reg-loop-split-nested-ok?) true)
     (cfg test (compiler-reg-loop-split-sibling-ok?) true)
     (cfg test (compiler-reg-loop-park-deep-parks-ok?) true)

@@ -11952,7 +11952,10 @@
     [count : i64 (array-length inner-header)]
     [members (& nest.members)]
     [headers : i64 nest.header-count]
-    [generation : i64 0]
+    ;; `compiler-reg-loop-nest-depths!` already stamped this nest with
+    ;; generations 1..headers; restarting there would find every latch
+    ;; stamped and list no members, leaving only the headers mapped.
+    [generation : i64 headers]
     (for [index (iterator.range 0 count)]
       (set! (array-ref inner-header index) (- 0 1)))
     (for [index (iterator.range 0 headers)]

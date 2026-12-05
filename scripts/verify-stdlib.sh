@@ -242,6 +242,7 @@ ssh_channel_bodies.tl
 ssh_client_transport.tl
 ssh_codec.tl
 ssh_credentials.tl
+ssh_agent.tl
 ssh_exec.tl
 ssh_extensions.tl
 ssh_kex.tl
@@ -441,6 +442,7 @@ stdlib_check_manifest() {
 stdlib/tests/dns_wire.tl|pass|-
 stdlib/tests/net_conformance.tl|pass|-
 stdlib/tests/ssh_credentials_backend_fixture.tl|pass|-
+stdlib/tests/ssh_agent_api.tl|pass|-
 stdlib/tests/arena_policy_escape_string.tl|fail|cannot escape with-arena 'inner'
 stdlib/tests/arena_policy_escape_text_buf.tl|fail|cannot escape with-arena 'inner'
 stdlib/tests/comptime_api.tl|pass|-

@@ -1240,9 +1240,13 @@
   (compiler-load-default-session-use!)
   (compiler-load-tli-release!)
   (let
+    [child : CompilerLoadSessionState (compiler-load-serial-test-session-state)]
     [released
       (compiler-load-session-state-dependency-catalog-release!
         (compiler-load-serial-test-session-state))]
+    (compiler-load-session-state-surface-summaries-reset! (& child))
+    (compiler-load-session-state-embedded-provenance-reset! (& child))
+    (compiler-load-session-state-dotted-path-cache-reset! child)
     (compiler-load-default-session-state-set! previous.previous-default)
     (compiler-load-session-state-restore! previous.active)
     (match released
@@ -3573,21 +3577,79 @@
 (define compiler-load-reader-publication : i64
   0)
 
+(define (compiler-load-reader-floor-at [storage : i64]) : CompilerLoadReaderFloor
+  (CompilerLoadReaderFloor
+    compiler-load-reader-publication
+    (reader.sp-node-pool-reset-generation-value)
+    (reader.sp-node-pool-len)
+    (parser.compiler-parse-origin-word storage 1)
+    (parser.compiler-parse-origin-checkpoint storage)))
+
 (define (compiler-load-session-reader-floor) : CompilerLoadReaderFloor
-  (let
-    [storage : i64
-      (parser.compiler-parse-origin-storage
-        (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty)))]
-    (CompilerLoadReaderFloor
-      compiler-load-reader-publication
-      (reader.sp-node-pool-reset-generation-value)
-      (reader.sp-node-pool-len)
-      (parser.compiler-parse-origin-word storage 1)
-      (parser.compiler-parse-origin-checkpoint storage))))
+  (compiler-load-reader-floor-at
+    (parser.compiler-parse-origin-storage
+      (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty)))))
+
+;; A serial edit appends to the same pool as its cold imports. The durable
+;; prefix includes everything allocated before the last admission, since its
+;; pooled rows may reference those addresses. The suffix belongs to the edit.
+(define compiler-load-edit-owner : i64
+  0)
+(define compiler-load-edit-mark : i64
+  0)
+(define compiler-load-edit-can-rewind : bool
+  false)
+(define compiler-load-edit-reader-floor : CompilerLoadReaderFloor
+  (CompilerLoadReaderFloor 0 0 0 0 (parser.CompilerParseOriginCheckpoint 0 0 0)))
+(define compiler-load-edit-expansion-floor : ci.InternExpansionCheckpoint
+  (ci.intern-expansion-checkpoint))
+
+(define (compiler-load-edit-storage-checkpoint! [owner : i64]) : unit
+  ;; A nested import can publish while its caller is using scratch. Capture
+  ;; the expansion descriptors and edit mark at the serial edit boundary.
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle owner))
+    (set! compiler-load-edit-expansion-floor (ci.intern-expansion-checkpoint))
+    (set! compiler-load-edit-mark (arena.tl_region_mark))))
+
+(define (compiler-load-edit-checkpoint!) : unit
+  (when
+    (> compiler-load-edit-owner 0)
+    ;; A nested parser may have installed a different interner. Observe the
+    ;; standalone sidecar without synchronizing it to that temporary table.
+    (set!
+      compiler-load-edit-reader-floor
+      (compiler-load-reader-floor-at
+        (parser.compiler-parse-standalone-origin-storage)))
+    (compiler-load-edit-storage-checkpoint! compiler-load-edit-owner)))
+
+(define (compiler-load-edit-begin! [owner : i64]) : unit
+  (ast.ast-node-pool-edit-owner-set! owner)
+  (parser.compiler-parse-edit-owner-set! owner)
+  (set! compiler-load-edit-owner owner)
+  (set! compiler-load-edit-can-rewind true)
+  (compiler-load-edit-storage-checkpoint! owner))
+
+(define (compiler-load-edit-end!) : unit
+  (ast.ast-node-pool-edit-owner-set! 0)
+  (parser.compiler-parse-edit-owner-set! 0)
+  (when
+    compiler-load-edit-can-rewind
+    (ci.intern-expansion-rollback!
+      (unsafe
+        (ptr-read (ptr-addr-of compiler-load-edit-expansion-floor))))
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle compiler-load-edit-owner))
+      (unsafe
+        (arena.tl_region_reset compiler-load-edit-mark))))
+  (set! compiler-load-edit-owner 0))
 
 (define (compiler-load-session-state-note-persistent!
   [state : CompilerLoadSessionState]) : unit
   (+= compiler-load-reader-publication 1)
+  (compiler-load-edit-checkpoint!)
   (if (>
     (ast.ast-node-pool-len)
     (compiler-load-session-state-ast-floor-value state))
@@ -3618,6 +3680,7 @@
   [state : CompilerLoadSessionState]
   [pools : ast.AstNodePoolContext]) : unit
   (+= compiler-load-reader-publication 1)
+  (compiler-load-edit-checkpoint!)
   (if (>
     (ast.ast-node-pool-context-expr-len pools)
     (compiler-load-session-state-ast-floor-value state))
@@ -3862,6 +3925,22 @@
       (array-ref state.intern-state 0))
     (array-ref state.embedded-provenance-owner-arena 0)))
 
+(cfg
+  test
+  (define compiler-load-test-live-cache-owners : i64
+    0))
+
+;; These cache owners belong to one load session, including short-lived
+;; package command sessions created by the editor.
+(define (compiler-load-cache-arena-make) : i64
+  (cfg test (+= compiler-load-test-live-cache-owners 1) unit)
+  (arena.tl_arena_make_small))
+
+(define (compiler-load-cache-arena-destroy! [owner : i64]) : unit
+  (cfg test (-= compiler-load-test-live-cache-owners 1) unit)
+  (unsafe
+    (arena.tl_arena_destroy owner)))
+
 (define (compiler-load-session-state-embedded-provenance-arena
   [state : (& state CompilerLoadSessionState)]) : i64
   (if (array-ref state.intern-state-ready 0)
@@ -3872,7 +3951,7 @@
         (owned_view.compiler-owned-cell-set!
           state.embedded-provenance-owner-arena
           0
-          (arena.tl_arena_make_small))
+          (compiler-load-cache-arena-make))
         unit)
       (array-ref state.embedded-provenance-owner-arena 0))))
 
@@ -3933,8 +4012,7 @@
       0
       0)
     (if (> owner 0)
-      (unsafe
-        (arena.tl_arena_destroy owner))
+      (compiler-load-cache-arena-destroy! owner)
       unit)))
 
 (define compiler-load-stdlib-origin-trusted : i64
@@ -4412,32 +4490,45 @@
       (ast.ty-node-pool-reset!))))
 
 (define (compiler-load-session-reset-pools-to-reader-floor!
-  [floor : CompilerLoadReaderFloor]) : unit
+  [start : CompilerLoadReaderFloor]) : unit
   ;; Call only after the default parser's reader-backed results have been
   ;; consumed. Mid-check resets can occur inside lint with an outer tree live.
   (compiler-load-session-reset-pools!)
-  (when
-    (and
-      (compiler-load-session-cache-enabled?)
-      (= compiler-load-reader-publication floor.publication)
-      (= (reader.sp-node-pool-reset-generation-value) floor.reader-generation)
-      (>= (reader.sp-node-pool-len) floor.rows))
-    (let
-      [storage : i64
-        (parser.compiler-parse-origin-storage
-          (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty)))]
-      [now : parser.CompilerParseOriginCheckpoint
-        (parser.compiler-parse-origin-checkpoint storage)]
-      (when
-        (and
-          (=
-            (parser.compiler-parse-origin-word storage 1)
-            floor.origin-generation)
-          (>= now.occurrences floor.origins.occurrences)
-          (>= now.runs floor.origins.runs)
-          (>= now.wide-spans floor.origins.wide-spans))
-        (parser.compiler-parse-origin-rollback! storage floor.origins)
-        (reader.sp-node-pool-truncate! floor.rows)))))
+  (let
+    [floor : CompilerLoadReaderFloor
+      (if (and
+        (> compiler-load-edit-owner 0)
+        (!= start.publication compiler-load-reader-publication))
+        compiler-load-edit-reader-floor
+        start)]
+    (when
+      (and
+        (compiler-load-session-cache-enabled?)
+        (= compiler-load-reader-publication floor.publication)
+        (= (reader.sp-node-pool-reset-generation-value) floor.reader-generation)
+        (>= (reader.sp-node-pool-len) floor.rows))
+      (let
+        [storage : i64
+          (parser.compiler-parse-origin-storage
+            (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty)))]
+        [now : parser.CompilerParseOriginCheckpoint
+          (parser.compiler-parse-origin-checkpoint storage)]
+        (when
+          (and
+            (=
+              (parser.compiler-parse-origin-word storage 1)
+              floor.origin-generation)
+            (>= now.occurrences floor.origins.occurrences)
+            (>= now.runs floor.origins.runs)
+            (>= now.wide-spans floor.origins.wide-spans))
+          (parser.compiler-parse-origin-rollback! storage floor.origins)
+          (reader.sp-node-pool-truncate! floor.rows)
+          (return unit))))
+    ;; Sidecars still visible after a generation switch can carry slot keys
+    ;; into this edit. Keep their addresses until the session is retired.
+    (when
+      (> compiler-load-edit-owner 0)
+      (set! compiler-load-edit-can-rewind false))))
 
 (define (compiler-load-session-state-reset-pools-with-pools!
   [state : CompilerLoadSessionState]
@@ -4583,7 +4674,7 @@
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
   [modules : ast.AstDeclModuleList]
-  [seen : sym_i64_env.SymI64Env]) : unit
+  [seen : sym_i64_env.SymI64Env]) : bool
   (for [index (iterator.range 0 compiler-load-runtime-prelude-cache-capacity)]
     (let
       [store? : bool
@@ -4593,11 +4684,12 @@
             (compiler-load-prelude-cache-key-equal? slot-key (& key))])]
       (when
         store?
-        (return
-          (owned_view.compiler-owned-cell-set!
-            state.runtime-prelude-cache
-            index
-            (CompilerLoadPreludeCacheFull key decls paths modules seen)))))))
+        (owned_view.compiler-owned-cell-set!
+          state.runtime-prelude-cache
+          index
+          (CompilerLoadPreludeCacheFull key decls paths modules seen))
+        (return true))))
+  false)
 
 (define (compiler-load-session-state-runtime-prelude-cache-store
   [state : CompilerLoadSessionState]
@@ -4608,14 +4700,15 @@
   [seen : sym_i64_env.SymI64Env]) : unit
   (compiler-load-session-state-runtime-prelude-cache-ensure!
     (owned_view.compiler-owned-shared-view state))
-  (compiler-load-session-state-runtime-prelude-cache-store-at
-    state
-    (owned_view.compiler-owned-reference-shared-view key)
-    (owned_view.compiler-owned-reference-shared-view decls)
-    (owned_view.compiler-owned-reference-shared-view paths)
-    (owned_view.compiler-owned-reference-shared-view modules)
-    seen)
-  (compiler-load-session-state-note-persistent! state))
+  (when
+    (compiler-load-session-state-runtime-prelude-cache-store-at
+      state
+      (owned_view.compiler-owned-reference-shared-view key)
+      (owned_view.compiler-owned-reference-shared-view decls)
+      (owned_view.compiler-owned-reference-shared-view paths)
+      (owned_view.compiler-owned-reference-shared-view modules)
+      seen)
+    (compiler-load-session-state-note-persistent! state)))
 
 (define (compiler-load-session-state-runtime-prelude-cache-store-with-pools
   [state : CompilerLoadSessionState]
@@ -4627,14 +4720,15 @@
   [pools : ast.AstNodePoolContext]) : unit
   (compiler-load-session-state-runtime-prelude-cache-ensure!
     (owned_view.compiler-owned-shared-view state))
-  (compiler-load-session-state-runtime-prelude-cache-store-at
-    state
-    (owned_view.compiler-owned-reference-shared-view key)
-    (owned_view.compiler-owned-reference-shared-view decls)
-    (owned_view.compiler-owned-reference-shared-view paths)
-    (owned_view.compiler-owned-reference-shared-view modules)
-    seen)
-  (compiler-load-session-state-note-persistent-with-pools! state pools))
+  (when
+    (compiler-load-session-state-runtime-prelude-cache-store-at
+      state
+      (owned_view.compiler-owned-reference-shared-view key)
+      (owned_view.compiler-owned-reference-shared-view decls)
+      (owned_view.compiler-owned-reference-shared-view paths)
+      (owned_view.compiler-owned-reference-shared-view modules)
+      seen)
+    (compiler-load-session-state-note-persistent-with-pools! state pools)))
 
 (define (compiler-load-root-cache-ids-from
   [roots : (& roots svec.Vec)]
@@ -5137,7 +5231,7 @@
     (owned_view.compiler-owned-cell-set!
       state.dotted-path-cache-owner-arena
       0
-      (arena.tl_arena_make_small))
+      (compiler-load-cache-arena-make))
     unit)
   (array-ref state.dotted-path-cache-owner-arena 0))
 
@@ -5148,8 +5242,7 @@
     [owner : i64 (array-ref state.dotted-path-cache-owner-arena 0)]
     (set! (array-ref state.dotted-path-cache-owner-arena 0) 0)
     (if (> owner 0)
-      (unsafe
-        (arena.tl_arena_destroy owner))
+      (compiler-load-cache-arena-destroy! owner)
       unit))
   (set! (array-ref state.dotted-path-cache-generation 0) (ci.intern-generation)))
 
@@ -8042,7 +8135,7 @@
     (if (> owner 0)
       owner
       (let
-        [fresh : i64 (arena.tl_arena_make_small)]
+        [fresh : i64 (compiler-load-cache-arena-make)]
         (owned_view.compiler-owned-cell-set!
           state.surface-summary-owner-arena
           0
@@ -8097,8 +8190,7 @@
         (unsafe
           (arena.tl_arena_set state.owner-arena))
         unit)
-      (unsafe
-        (arena.tl_arena_destroy payload-owner)))))
+      (compiler-load-cache-arena-destroy! payload-owner))))
 
 (define (compiler-load-surface-summaries-reset!) : unit
   (compiler-load-session-state-surface-summaries-reset!

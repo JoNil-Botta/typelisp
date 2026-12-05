@@ -4292,8 +4292,8 @@
 ;;     pool, so the owner is that pool's own `shared-arena` ("the context cells
 ;;     are part of the pool's retained ownership graph").
 ;;   * `ast-node-pool-context-capture-active-raw` describes the ACTIVE pool, so
-;;     the owner is `node-pool-base-arena` -- the arena that same file already
-;;     requires the pool's backing arrays to live in.
+;;     the base arena owns its cells outside a serial edit. During an edit,
+;;     matching captures use the admission checkpoint described below.
 ;;   * `ast-node-pool-context-new` takes the owner as an argument and has no
 ;;     default, so a new call site cannot silently inherit the current arena.
 ;;
@@ -4371,18 +4371,19 @@
     owner-arena
     owner-arena))
 
-;: The context that describes the ACTIVE pool. Its owner is the pool's own base
-;: arena, unconditionally -- this is the context `ast-node-pool-context-install!`
-;: publishes into the process-global, and a global has no reset cadence to align
-;: a generation's destroy to, so ownership is the only thing that can make it
-;: safe.
+;; Captures must survive nested macro generations. During a loader edit its
+;; admission checkpoint provides that lifetime; edit end restores the caller's
+;; live wrapper cells before retiring the suffix.
 (define (ast-node-pool-context-capture-active-raw) : AstNodePoolContext
   (let
     [captured : AstNodePoolContext
       (ast-node-pool-context-new-with-pool-owner
         (ast-node-pool-state-capture)
         (ty-node-pool-state-capture)
-        node-pool-base-arena
+        (ast-edit-capture-arena
+          ast-node-pool-segment-bases
+          ty-node-pool-revision-cell
+          node-pool-base-arena)
         node-pool-owner-arena)]
     (ast-node-pool-state-capture-to-cell!
       (ast-pool-cell-data captured.expr-pool))
@@ -4560,8 +4561,7 @@
   (ast-node-pool-context-new-with-pool-owner
     (ast-expr-pool-cell-read pools.expr-pool)
     (ast-type-pool-cell-read pools.type-pool)
-    ;; A snapshot describes the same pool, so it has the same owner.
-    (ast-node-pool-context-base-arena pools)
+    (ast-node-pool-context-payload-arena pools)
     pools.owner-arena))
 
 (define (ast-node-pool-context-capture-active! [pools : AstNodePoolContext]) : unit
@@ -4796,6 +4796,67 @@
 
 (defmacro (ast-node-pool-context-owner-arena [pools : Expr]) : i64
   `(__tl-project-field-name ,pools "owner-arena"))
+
+;; During a serial loader edit, logical rows keep their existing IDs and
+;; segment addresses. Their variable-sized payloads and capture cells follow
+;; the edit checkpoint. Foreign pools and the directories used to grow either pool
+;; keep their own structural owners.
+(define ast-edit-payload-arena : i64
+  0)
+(define ast-edit-expr-bases : i64
+  0)
+(define ast-edit-type-cursor : u64
+  (cast 0 : u64))
+(define ast-edit-previous-type-arena : i64
+  -1)
+(define ast-edit-entry-selection : AstPoolSelection
+  (AstPoolSelection (AstNodePoolContext 0 0 0) false 0))
+
+(define (ast-node-pool-edit-owner-set! [owner : i64]) : unit
+  (if (= owner 0)
+    (unsafe
+      ;; Captures made during this edit can survive a nested macro generation,
+      ;; but their wrapper cells may belong to the suffix about to be retired.
+      ;; Publish the final cursors through the original caller's live cells.
+      (when
+        (and
+          (= ast-edit-type-cursor ty-node-pool-revision-cell)
+          (= ast-edit-expr-bases ast-node-pool-segment-bases))
+        (if ast-edit-entry-selection.installed
+          (ast-pool-selection-restore! ast-edit-entry-selection)
+          (ast-node-pool-active-context-clear!)))
+      (set!
+        (deref (ast-type-pool-cursor-ptr ast-edit-type-cursor)).parse-arena
+        ast-edit-previous-type-arena))
+    (begin
+      (set!
+        ast-edit-entry-selection
+        (AstPoolSelection
+          (ast-node-pool-context-active-live)
+          ast-node-pool-active-context-installed?
+          ast-node-pool-active-context-owner))
+      (set! ast-edit-expr-bases ast-node-pool-segment-bases)
+      (set! ast-edit-type-cursor ty-node-pool-revision-cell)
+      (unsafe
+        (let
+          [cursor (ast-type-pool-cursor-ptr ast-edit-type-cursor)]
+          (set! ast-edit-previous-type-arena (deref cursor).parse-arena)
+          (set! (deref cursor).parse-arena owner)))))
+  (set! ast-edit-payload-arena owner))
+
+(define (ast-edit-capture-arena [bases : i64] [cursor : u64] [base : i64]) : i64
+  (if (and
+    (> ast-edit-payload-arena 0)
+    (= ast-edit-expr-bases bases)
+    (= ast-edit-type-cursor cursor))
+    ast-edit-payload-arena
+    base))
+
+(define (ast-node-pool-context-payload-arena [pools : AstNodePoolContext]) : i64
+  (ast-edit-capture-arena
+    (ast-node-pool-context-expr-segment-bases pools)
+    (ast-type-pool-cell-read pools.type-pool).revision-cell
+    (ast-node-pool-context-base-arena pools)))
 
 ;; Segments have no interior pointers into their backing arenas, so adding one
 ;; never copies or relocates prior nodes. Expression and type segments use
@@ -12526,7 +12587,7 @@
         persist-in-place
         (unsafe
           (ptr->int (__tl_array-data key-cache))))]
-    [dest-arena : i64 (ast-node-pool-context-base-arena dest-pools)]
+    [dest-arena : i64 (ast-node-pool-context-payload-arena dest-pools)]
     [out-program : AstProgram
       (begin
         (unsafe

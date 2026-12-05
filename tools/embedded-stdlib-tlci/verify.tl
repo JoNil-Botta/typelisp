@@ -185,6 +185,12 @@
     "stdlib.core_macros/__tl-box-place")
     [(Resolved first)
       (let
+        [slot : i64
+          (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-session-index
+            first.catalog-generation)]
+        [copy : tlci_loader.TlciLoadedImage
+          (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-session-image-shared-view
+            slot)]
         [second-ok : bool
           (match (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-catalog-lookup
             "stdlib.core_macros/and")
@@ -199,6 +205,14 @@
         [operands : (__tl_dyn-array compiler_ctfe.CompilerCtfeValue)
           (__tl_make-array
             (compiler_ctfe.CompilerCtfeValue.Expr operand (Expr)))]
+        ;; Check the copy's revocation storage while the image is still live.
+        ;; A wrong owner must fail here, before any post-close query.
+        (unless
+          (match (& copy.lifetime)
+            [(EmbeddedFrame frame generation)
+              (and (= frame slot) (= generation first.catalog-generation))]
+            [_ false])
+          (return false))
         (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
           (compiler_ast_types.ast-node-pool-context-shared-view (& pools))
           operands
@@ -235,11 +249,23 @@
                 embedded-verify-cookie)
                 [(Err _) true]
                 [(Ok _) false])]
+            [copy-revoked : bool
+              (not (tlci_loader.tlci-loader-image-live? (& copy)))]
             [fresh : bool
               (match (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-catalog-lookup
                 "stdlib.core_macros/__tl-box-place")
                 [(Resolved next)
-                  (!= next.catalog-generation first.catalog-generation)]
+                  (and
+                    (!= next.catalog-generation first.catalog-generation)
+                    (not (tlci_loader.tlci-loader-image-live? (& copy)))
+                    (match (tlci_loader.tlci-loader-release copy)
+                      [(Err _) true]
+                      [(Ok) false])
+                    (match (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-catalog-lookup
+                      "stdlib.core_macros/__tl-box-place")
+                      [(Resolved current)
+                        (= current.catalog-generation next.catalog-generation)]
+                      [_ false]))]
                 [_ false])]
             [still-revoked : bool
               (match (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-session-dispatch
@@ -248,7 +274,15 @@
                 [(Err _) true]
                 [(Ok _) false])]
             (compiler_embedded_stdlib_tlci.compiler-embedded-stdlib-tlci-session-close!)
-            (and second-ok dispatched marked shell revoked fresh still-revoked))))]
+            (and
+              second-ok
+              dispatched
+              marked
+              shell
+              revoked
+              copy-revoked
+              fresh
+              still-revoked))))]
     [_ false]))
 
 (define (main) : i64

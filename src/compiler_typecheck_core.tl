@@ -866,6 +866,12 @@
             (ptr-cast (__tl_array-data cell) : (Ptr TcMacroCallSiteStateData))))
         : i64))))
 
+(define (tc-empty-index-map) : tc_i64_i64_map.Map
+  (tc_i64_i64_map.Map
+    (__tl_make-array tc_i64_i64_map.GeneratedHashmapSlot 0)
+    0
+    0))
+
 (define (tc-checked-let-binding-fact-state-new) : TcCheckedLetBindingFactState
   (let
     [cell : (__tl_dyn-array TcCheckedLetBindingFactStateData)
@@ -880,8 +886,8 @@
         (__tl_make-array TcCheckedLetBindingFact 0)
         0
         0
-        (tc_i64_i64_map.with-capacity 1)
-        (tc_i64_i64_map.with-capacity 1)
+        (tc-empty-index-map)
+        (tc-empty-index-map)
         (__tl_make-array TcCheckedBinaryFact 0)
         0
         0
@@ -2370,10 +2376,8 @@
             (set!
               (deref data).facts
               (__tl_make-array TcCheckedLetBindingFact 0))
-            (set! (deref data).by-hash (tc_i64_i64_map.with-capacity 1))
-            (set!
-              (deref data).declaration-ordinals
-              (tc_i64_i64_map.with-capacity 1))
+            (set! (deref data).by-hash (tc-empty-index-map))
+            (set! (deref data).declaration-ordinals (tc-empty-index-map))
             (set!
               (deref data).binary-facts
               (__tl_make-array TcCheckedBinaryFact 0))
@@ -3461,7 +3465,7 @@
 
 ;; The part of a typecheck context that every context derived from one root
 ;; shares. Only the root constructors allocate it, in the owning job's
-;; lifetime arena; the `tc-context-with-*` derivations reuse it. The leading
+;; arena (or the matching loader edit). Derived contexts reuse it. The leading
 ;; words hold the addresses of the three fields that accessors hand out by
 ;; reference, so each is one load at a constant offset (an address-taken local
 ;; would keep the accessor from being inlined); `symbols-address` comes first.
@@ -3901,15 +3905,24 @@
     "typecheck: a typecheck context was created while a compatibility pool context is active"
     ""))
 
-;; Allocate a root context's shared block in the job's lifetime arena, which
-;; outlives every context of the job (a caller's scratch arena might not).
+;; Root contexts for the edit's pools live through import admission or final
+;; result export. Other root contexts follow their owning job.
 (define (tc-context-shared-new
   [job-state : TcJobState]
   [shared : TcContextShared]) : u64
   (let
     [guard : String (tc-context-compat-guard-message)]
     [_guard : unit (when (> (string.string-length guard) 0) (io.panic guard))]
-    [owner : i64 (tc-job-state-field job-state owner-arena i64)]
+    [job-owner : i64 (tc-job-state-field job-state owner-arena i64)]
+    [owner : i64
+      (if (and
+        (> cload.compiler-load-edit-owner 0)
+        (= job-state.address (tc-serial-job-state).address))
+        (ast.ast-edit-capture-arena
+          (ast.ast-node-pool-context-expr-segment-bases shared.pools)
+          (ast.ast-type-pool-cell-read shared.pools.type-pool).revision-cell
+          job-owner)
+        job-owner)]
     [home : i64 (arena.tl_arena_current)]
     [_enter : unit
       (if (= owner 0)
@@ -10202,7 +10215,9 @@
   (let
     [resolved : ast.AstType (tc-resolve-type ctx ty)]
     (and
-      (tc-selected-view-type? ctx (tc-global-shared-view resolved))
+      (or
+        (tc-selected-nominal-holder-view? ctx (& resolved))
+        (tc-selected-view-type? ctx (tc-global-shared-view resolved)))
       (not (tc-type-copyable? ctx (tc-global-shared-view resolved)))
       (match (tc-type-strip-region resolved)
         [(ast.AstType.Enum _) true]
@@ -19796,9 +19811,7 @@
   (let
     [arg : ast.AstExpr (tc-context-expr-get ctx id)]
     [operand-id : i64
-      (tc-call-temporary-borrow-operand-id
-        (tc-context-expr-bases ctx)
-        (tc-global-shared-view arg))]
+      (tc-call-temporary-borrow-operand-id ctx env (tc-global-shared-view arg))]
     (match (tc-call-temporary-borrow-type
       ctx
       env
@@ -19943,9 +19956,7 @@
     lease
     intern
     bind)
-  (if (tc-call-temporary-borrow-arg?
-    (tc-context-expr-bases ctx)
-    (tc-context-expr-get ctx arg-id))
+  (if (tc-call-temporary-borrow-arg? ctx env (tc-context-expr-get ctx arg-id))
     (tc-infer-selected-temporary-borrow-arg
       ctx
       env
@@ -20210,7 +20221,8 @@
                         (and
                           (not
                             (tc-call-temporary-borrow-arg?
-                              (tc-context-expr-bases ctx)
+                              ctx
+                              env
                               (tc-context-expr-get ctx arg-id)))
                           (tc-type-eq
                             (ast.clone-ast-type ty)
@@ -46995,7 +47007,7 @@
     -1
     -1
     0
-    (tc_i64_i64_map.with-capacity 0)
+    (tc-empty-index-map)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
@@ -65708,11 +65720,12 @@
 ;; borrow and the diagnostic that borrow would build.
 (define (tc-call-string-temporary-arg?
   [ctx : TcContext]
+  [env : TcTypeEnv]
   [arg : ast.AstExpr]
   [want : ast.AstType]
   [got : ast.AstType]) : bool
   (and
-    (tc-borrow-operand-temporary? (tc-context-expr-bases ctx) arg)
+    (tc-borrow-operand-temporary? ctx (TcMaybeTypeEnv.Some env) arg)
     (tc-call-string-temporary-ref-compatible? ctx want got)))
 
 (define (tc-call-effective-arg-type
@@ -65722,6 +65735,7 @@
   [want : ast.AstType]) : ResultTcType
   ;; Slice formals require an already-borrowed argument.  Do not run the
   ;; ordinary immutable-reference auto-borrow path for them.
+  (try (tc-call-borrow-variant-retarget! ctx env (& arg) (& want)))
   (if (tc-call-slice-ref-formal? ctx (tc-global-shared-view want))
     (tc-call-arg-expr-type ctx env arg)
     (if (tc-call-immutable-ref-formal? ctx (tc-global-shared-view want))
@@ -65771,6 +65785,7 @@
               ;; a place, so skip the place borrow and its diagnostic
               [(tc-call-string-temporary-arg?
                   ctx
+                  env
                   (tc-global-shared-view arg)
                   (tc-global-shared-view want)
                   (tc-global-shared-view got))
@@ -65819,6 +65834,7 @@
   [arg-id : i64]
   [arg : ast.AstExpr]
   [want : ast.AstType]) : ResultTcExpr
+  (try (tc-call-borrow-variant-retarget! ctx env (& arg) (& want)))
   (if (tc-call-slice-ref-formal? ctx (tc-global-shared-view want))
     (Ok arg)
     (if (tc-call-immutable-ref-formal? ctx (tc-global-shared-view want))
@@ -65867,6 +65883,7 @@
                   (Ok arg)]
                 [(tc-call-string-temporary-arg?
                     ctx
+                    env
                     (tc-global-shared-view arg)
                     (tc-global-shared-view want)
                     (tc-global-shared-view got))
@@ -84915,7 +84932,7 @@
       (if (tc-macro-walk-field state ctfe-needs-metadata)
         (let
           [owner : i64
-            (ast.ast-node-pool-context-base-arena (tc-context-pools ctx))]
+            (ast.ast-node-pool-context-payload-arena (tc-context-pools ctx))]
           [built : ctfe_support.CtfeEnv
             (in-arena
               (unsafe
@@ -86655,6 +86672,9 @@
   (let
     [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
     [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+    (when
+      (and (< root 0) (tc-borrow-nullary-variant? ctx env name))
+      (return (ResultTcBorrowPlace.Err (tc-temporary-borrow-position-message))))
     (if (>= root 0)
       (match (tc-dotted-place-expr-id
         (tc-context-structural-session ctx)
@@ -87075,7 +87095,10 @@
       ;; A successfully typed place cannot be a temporary. Direct call
       ;; arguments recover temporary borrows from this error; other positions
       ;; keep the diagnostic without rescanning successful place borrows.
-      (if (tc-borrow-operand-temporary? expr-bases place-expr)
+      (if (tc-borrow-operand-temporary?
+        ctx
+        (TcMaybeTypeEnv.Some env)
+        place-expr)
         (ResultTcType.Err (tc-temporary-borrow-position-message))
         (Err message))]))
 
@@ -87086,55 +87109,161 @@
 ;; the call returns, and borrows that storage with the call-temporary lifetime.
 ;; These classifiers only read shallow node views from the live pool; they
 ;; neither mutate rows nor retain a view after returning.
-;; Whether a borrow operand is a temporary rather than a place: a call,
-;; constructor, literal, or other value expression. A type annotation is
-;; transparent. Projections stay places, so a field of a temporary is still a
-;; borrow of a non-place.
+;; Before typing, the effect scan needs candidate operand IDs for cleanup
+;; edges. Only an inferred cleanup ever attaches an edge to such a candidate.
+;; Generated names can be retargeted while typing; keep those candidates too.
+(define (tc-borrow-variant-candidate? [ctx : TcContext] [name : i64]) : bool
+  (or
+    (>= name (ci.intern-capacity))
+    (and
+      (>= name 0)
+      (tc-bare-variant-declared-name? ctx (ci.intern-dotted-final-id name)))))
+
+;; Resolve the borrowed name while the call formal is available. The ordinary
+;; enum resolver records its choice on the operand, so subsequent place and
+;; temporary checks (including lowering) see the same constructor.
+(define (tc-call-borrow-variant-retarget!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [arg : (& arg ast.AstExpr)]
+  [want : (& want ast.AstType)]) : ResultTcUnit
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-bases ctx)
+    arg)
+    [(Borrow _ _ operand)
+      (let
+        [id : i64 operand]
+        [annotation : i64 -1]
+        (while true
+          (match (tc-context-expr-get ctx id)
+            [(or (Spanned inner _) (MacroExpansion inner _ _)) (set! id inner)]
+            [(Ann inner ty)
+              (set! annotation ty)
+              (set! id inner)]
+            [(Var name)
+              (when
+                (and
+                  (tc-bare-variant-name-gate? ctx name)
+                  (tc-bare-variant-name-id? name)
+                  (not (tc-name-lexically-bound-id? env name)))
+                (let
+                  [expected : i64
+                    (if (>= annotation 0)
+                      annotation
+                      (match (tc-type-strip-region
+                        (tc-resolve-type ctx (ast.clone-ast-type want)))
+                        [(or (Ref _ inner) (MutRef _ inner)) inner]
+                        [_ -1]))]
+                  (when
+                    (>= expected 0)
+                    (let
+                      [_
+                        (try
+                          (tc-expected-bare-variant-retarget!
+                            ctx
+                            env
+                            id
+                            name
+                            (tc-context-type-get ctx expected)))]
+                      unit))))
+              (return Ok)]
+            [_ (return Ok)]))
+        Ok)]
+    [_ Ok]))
+
+;; A resolved name needs its lexical environment to distinguish a value
+;; constructor from a place. Without it this is the conservative effect scan.
 (define (tc-borrow-operand-temporary?
-  [expr-bases : i64]
+  [ctx : TcContext]
+  [scope : TcMaybeTypeEnv]
   [operand : ast.AstExpr]) : bool
   (match operand
-    [(or (ast.AstExpr.Spanned inner-box _)
-         (ast.AstExpr.MacroExpansion inner-box _ _)
-         (ast.AstExpr.Ann inner-box _))
-      (tc-borrow-operand-id-temporary? expr-bases inner-box)]
-    [(or (ast.AstExpr.Var _) (ast.AstExpr.StructGet _ _)
-         (ast.AstExpr.TupleRef _ _) (ast.AstExpr.ArrayRef _ _)
-         (ast.AstExpr.BoxGet _) (ast.AstExpr.BoxTake _))
+    [(or (ast.AstExpr.Spanned inner _) (ast.AstExpr.MacroExpansion inner _ _)
+         (ast.AstExpr.Ann inner _))
+      (tc-borrow-operand-temporary? ctx scope (tc-context-expr-get ctx inner))]
+    [(ast.AstExpr.Var raw)
+      (match scope
+        [(TcMaybeTypeEnv.Some env)
+          (tc-borrow-nullary-variant?
+            ctx
+            env
+            (macro-expression-probe-name-id ctx env raw))]
+        [(TcMaybeTypeEnv.No) (tc-borrow-variant-candidate? ctx raw)])]
+    [(or (ast.AstExpr.StructGet _ _) (ast.AstExpr.TupleRef _ _)
+         (ast.AstExpr.ArrayRef _ _) (ast.AstExpr.BoxGet _)
+         (ast.AstExpr.BoxTake _))
       false]
     [_ true]))
 
-(define (tc-borrow-operand-id-temporary? [expr-bases : i64] [id : i64]) : bool
-  (tc-borrow-operand-temporary?
-    expr-bases
-    (ast.ast-expr-segment-bases-get expr-bases id)))
+;; A name can denote lexical or module storage, a field path, or a variant.
+;; Only the nullary constructor denotes a fresh value here.
+(define (tc-borrow-nullary-variant?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]) : bool
+  (when
+    (or
+      (not (tc-borrow-variant-candidate? ctx name))
+      (tc-name-lexically-bound-id? env name)
+      (>= (tc-dotted-place-root-source-id ctx env name) 0))
+    (return false))
+  (let
+    [direct : i64 (tc-selected-value-symbol-handle ctx name)]
+    [handle : i64
+      (cond
+        [(csym.compiler-symbols-handle-found? direct) direct]
+        [(tc-bare-variant-name-id? name)
+          (tc-bare-variant-visible-handle ctx name)]
+        [else
+          (match (tc-enum-qualified-variant-lookup-handle ctx name)
+            [(Some variant) variant]
+            [(None) -1])])]
+    (and
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-enum-variant))
+      (match (csym.compiler-registries-variant-fields-indexed
+        (tc-context-symbols ctx)
+        handle)
+        [(Ok fields) (ast.ast-type-list-empty? (& fields))]
+        [(Err _) false]))))
 
-;; The operand node of a call argument that borrows a temporary, or -1. This
-;; reads through span and expansion wrappers by node ID. It does not evaluate
-;; operands or retain their arena-backed handles.
+;; The operand node of a call argument that borrows a temporary, or -1.
 (define (tc-call-temporary-borrow-operand-id
-  [expr-bases : i64]
+  [ctx : TcContext]
+  [env : TcTypeEnv]
   [arg : ast.AstExpr]) : i64
   (match arg
     [(or (ast.AstExpr.Spanned inner-box _)
          (ast.AstExpr.MacroExpansion inner-box _ _))
-      (tc-call-temporary-borrow-operand-id-at expr-bases inner-box)]
+      (tc-call-temporary-borrow-operand-id-at ctx env inner-box)]
     [(ast.AstExpr.Borrow _ _ operand-box)
-      (if (tc-borrow-operand-id-temporary? expr-bases operand-box)
+      (if (tc-borrow-operand-temporary?
+        ctx
+        (TcMaybeTypeEnv.Some env)
+        (tc-context-expr-get ctx operand-box))
         operand-box
         -1)]
     [_ -1]))
 
-(define (tc-call-temporary-borrow-operand-id-at [expr-bases : i64] [id : i64]) : i64
-  (tc-call-temporary-borrow-operand-id
-    expr-bases
-    (ast.ast-expr-segment-bases-get expr-bases id)))
+(define (tc-call-temporary-borrow-operand-id-at
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]) : i64
+  (tc-call-temporary-borrow-operand-id ctx env (tc-context-expr-get ctx id)))
 
-(define (tc-call-temporary-borrow-arg? [expr-bases : i64] [arg : ast.AstExpr]) : bool
-  (>= (tc-call-temporary-borrow-operand-id expr-bases arg) 0))
+(define (tc-call-temporary-borrow-arg?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [arg : ast.AstExpr]) : bool
+  (>= (tc-call-temporary-borrow-operand-id ctx env arg) 0))
 
-(define (tc-call-temporary-borrow-arg-id? [expr-bases : i64] [id : i64]) : bool
-  (>= (tc-call-temporary-borrow-operand-id-at expr-bases id) 0))
+(define (tc-call-temporary-borrow-arg-id?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]) : bool
+  (>= (tc-call-temporary-borrow-operand-id-at ctx env id) 0))
 
 ;; A call argument that failed to type as an ordinary expression: a borrowed
 ;; temporary types here instead (section 3.10). Ordinary typing rejects every
@@ -87145,9 +87274,7 @@
   [arg : ast.AstExpr]
   [want : ast.AstType]
   [failed : ResultTcType]) : ResultTcType
-  (if (tc-call-temporary-borrow-arg?
-    (tc-context-expr-bases ctx)
-    (tc-global-shared-view arg))
+  (if (tc-call-temporary-borrow-arg? ctx env (tc-global-shared-view arg))
     (let
       [ty (try (tc-call-temporary-borrow-type ctx env arg want))]
       (set! tc-call-temporary-borrow-typed true)
@@ -87410,9 +87537,7 @@
       (let
         [arg : ast.AstExpr
           (tc-context-expr-get ctx (ast.ast-expr-list-get args index 0))]
-        (if (tc-call-temporary-borrow-arg?
-          expr-bases
-          (tc-global-shared-view arg))
+        (if (tc-call-temporary-borrow-arg? ctx env (tc-global-shared-view arg))
           (let
             [lifetime : i64
               (tc-call-reference-formal-lifetime
@@ -87461,7 +87586,8 @@
                     (tc-context-expr-get
                       ctx
                       (tc-call-temporary-borrow-operand-id
-                        expr-bases
+                        ctx
+                        env
                         (tc-global-shared-view arg))))
                     [(ResultTcType.Ok operand-ty)
                       (tc-cleanup-owning-aggregate-type? ctx operand-ty)]
@@ -98021,7 +98147,14 @@
 
 (define (tc-macro-owner-text-copy [state : TcMacroState] [text : (& str)]) : String
   (let
-    [owner : i64 (tc-macro-state-owner-arena state)]
+    [owner : i64
+      (if (and
+        (> cload.compiler-load-edit-owner 0)
+        (=
+          state.address
+          (tc-job-state-macro-state (tc-serial-job-state)).address))
+        cload.compiler-load-edit-owner
+        (tc-macro-state-owner-arena state))]
     (in-arena
       (unsafe
         (arena.from-raw-handle owner))
@@ -102877,9 +103010,10 @@
                 collector.prefix-only
                 (or
                   (tc-global-effect-global-place? ctx bound place true)
-                  (tc-borrow-operand-id-temporary?
-                    (tc-context-expr-bases ctx)
-                    place)))
+                  (tc-borrow-operand-temporary?
+                    ctx
+                    TcMaybeTypeEnv.No
+                    (tc-context-expr-get ctx place))))
               (tc-global-effect-contextual! collector))
             (when
               mutable
@@ -102888,9 +103022,10 @@
               (and
                 (not collector.prefix-only)
                 (or (not collector.address-only) collector.capture-scan)
-                (tc-borrow-operand-id-temporary?
-                  (tc-context-expr-bases ctx)
-                  place))
+                (tc-borrow-operand-temporary?
+                  ctx
+                  TcMaybeTypeEnv.No
+                  (tc-context-expr-get ctx place)))
               (tc-global-effect-record! collector node 2 place)
               (unless
                 collector.address-only
@@ -106542,8 +106677,8 @@
             ;; Macro expansion itself runs in a reclaimable arena. The CTFE
             ;; metadata cache is the one session value reused by downstream
             ;; comptime checks, so keep both its initial build and any splice
-            ;; extension in the checked AST pool's durable base owner.
-            (ast.ast-node-pool-context-base-arena (tc-context-pools ctx))
+            ;; extension with the checked AST payloads.
+            (ast.ast-node-pool-context-payload-arena (tc-context-pools ctx))
             (tc-macro-walk-field state macro-expand-ctfe-env-owner-arena))]
         (in-arena
           (unsafe
@@ -111606,7 +111741,7 @@
   (let
     [_resume : unit
       (unsafe
-        (arena.tl_arena_set (ast.ast-node-pool-context-base-arena pools)))]
+        (arena.tl_arena_set (ast.ast-node-pool-context-payload-arena pools)))]
     [program : ast.AstProgram (ast.ast-program decls)]
     (match (ast.ast-program-copy-append-above-with-maps
       pools
@@ -111674,7 +111809,7 @@
                     [_resume : unit
                       (unsafe
                         (arena.tl_arena_set
-                          (ast.ast-node-pool-context-base-arena pools)))]
+                          (ast.ast-node-pool-context-payload-arena pools)))]
                     [owned-generator : String (string.copy (& generator))]
                     [owned-path : String (string.copy (& import-path))]
                     [_store : unit
@@ -133464,7 +133599,7 @@
           [base-arena : arena.Arena
             (unsafe
               (arena.from-raw-handle
-                (ast.ast-node-pool-context-base-arena pools)))]
+                (ast.ast-node-pool-context-payload-arena pools)))]
           (in-arena
             base-arena
             (match expanded
@@ -133493,7 +133628,8 @@
       (let
         [base-arena : arena.Arena
           (unsafe
-            (arena.from-raw-handle (ast.ast-node-pool-context-base-arena pools)))]
+            (arena.from-raw-handle
+              (ast.ast-node-pool-context-payload-arena pools)))]
         (in-arena
           base-arena
           (Err
@@ -133540,7 +133676,7 @@
             [_resume : unit
               (unsafe
                 (arena.tl_arena_set
-                  (ast.ast-node-pool-context-base-arena pools)))]
+                  (ast.ast-node-pool-context-payload-arena pools)))]
             [paths : ast.AstDeclPathList
               (macro-decl-generation-copy-paths expanded-paths)]
             (match copied
@@ -133550,7 +133686,7 @@
       (let
         [_resume : unit
           (unsafe
-            (arena.tl_arena_set (ast.ast-node-pool-context-base-arena pools)))]
+            (arena.tl_arena_set (ast.ast-node-pool-context-payload-arena pools)))]
         [owned : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-copy
             (cdiag.compiler-diagnostic-box-shared-view diag))]
@@ -139980,6 +140116,23 @@
             (tc-selected-loan-array? ctx (tc-global-shared-view target)))))]
     [_ false]))
 
+;; Once arena tags have been erased, a region on a nominal holder is a
+;; borrow of that holder, including its stored loans. Its parts share the
+;; root's loans, so this classification does not expand its product shape.
+(define (tc-selected-nominal-holder-view?
+  [ctx : TcContext]
+  [resolved : (& ast.AstType)]) : bool
+  (match resolved
+    [(ast.AstType.Region _ inner)
+      (let
+        [target : ast.AstType
+          (tc-resolve-type ctx (tc-context-type-get ctx inner))]
+        (match (& target)
+          [(or (ast.AstType.StructArgs _ _) (ast.AstType.EnumArgs _ _))
+            (tc-selected-holding-type? ctx target)]
+          [_ false]))]
+    [_ false]))
+
 ;; A fixed or dynamic array whose elements are supported references.
 (define (tc-selected-reference-array?
   [ctx : TcContext]
@@ -140637,7 +140790,9 @@
           reference
           -1
           false)]
-      [(tc-selected-view-type? ctx (tc-global-shared-view resolved))
+      [(or
+          (tc-selected-view-type? ctx (tc-global-shared-view resolved))
+          (tc-selected-nominal-holder-view? ctx (& resolved)))
         (ownership_normalize.OwnershipNormalizeTypeClass key true 1 -1 false)]
       ;; An array of references (or of aggregates holding them) holds its
       ;; elements' loans, and their cleanup obligations if they have any.

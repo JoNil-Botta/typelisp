@@ -1,0 +1,1 @@
+format_debug_write_extent|all|0,2|tests/integration/format_debug_write_extent.tl|42|-|-|stdlib/format.tl stdlib/string.tl|stage-stdlib

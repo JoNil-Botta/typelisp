@@ -112,7 +112,7 @@ if ! timeout -k 2s 5s "$sshd" -t -e -f "$run_dir/sshd.conf" > "$run_dir/sshd.log
     fail_fixture "sshd config validation failed"
 fi
 
-source="$ROOT/tests/integration/ssh_openssh_loopback.tl"
+source="$ROOT/tests/fixtures/ssh_openssh_loopback.tl"
 bin="$run_dir/client-test"
 "$COMPILER" build "$source" -o "$bin" --target linux-x86_64 \
     --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT"

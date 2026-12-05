@@ -8150,7 +8150,7 @@ high:
         (be_scalar.compiler-backend-compare-setcc
           bases
           ge-op-4
-          (owned_view.compiler-owned-shared-view region-region-u32))
+          region-region-u32)
         "setae")
       (string.eq
         (be_operand.compiler-backend-compare-cmov
@@ -8757,7 +8757,7 @@ high:
             (ir.compiler-ir-value-seq-prepend
               (& (I64 42))
               (& (ir.compiler-ir-value-seq-empty)))))
-        (owned_view.compiler-owned-shared-view ty)
+        ty
         4
         index
         (cdiag.compiler-diagnostic-at-start "" "")
@@ -22945,7 +22945,7 @@ entry:
       (= (be_scalar.compiler-backend-simd-scratch-census mixed (Avx2)) 128)
       (=
         (be_scalar.compiler-backend-simd-scratch-census
-          (owned_view.compiler-owned-shared-view widest)
+          widest
           (Avx512))
         448)
       (= (be_scalar.compiler-backend-simd-scratch-census native (Avx2)) 0)
@@ -27095,7 +27095,7 @@ entry:
         direct-assignments
         2
         (owned_view.compiler-owned-shared-view words)
-        (owned_view.compiler-owned-shared-view ty)
+        ty
         4
         index
         (owned_view.compiler-owned-shared-view diag)
@@ -34196,7 +34196,7 @@ entry:
         target
         (Platform)
         index
-        (owned_view.compiler-owned-shared-view mixed-group)
+        mixed-group
         0
         0
         0)
@@ -34206,7 +34206,7 @@ entry:
           target
           (Platform)
           index
-          (owned_view.compiler-owned-shared-view mixed-group)
+          mixed-group
           6
           0
           6))

@@ -1888,8 +1888,8 @@
         backend-state
         type-segment-bases
         assignments
-        (be_state.compiler-backend-global-shared-view base)
-        (be_state.compiler-backend-global-shared-view offset)
+        base
+        offset
         elem-ty
         size)]
     (if (not (string.eq dst-spelling ""))
@@ -3056,7 +3056,7 @@
               (match (be_calls.compiler-backend-emit-phi-edge-copies
                 ctx.type-segment-bases
                 ctx.assignments
-                (be_state.compiler-backend-global-shared-view ctx.blocks)
+                ctx.blocks
                 target
                 ctx.current-label
                 ctx.program-index
@@ -4906,7 +4906,7 @@
                     ctx
                     div-dst
                     (be_state.compiler-backend-global-shared-view div-lhs)
-                    (be_state.compiler-backend-global-shared-view magic)
+                    magic
                     hoist-reg
                     false
                     (be_scalar.compiler-backend-binop-wants-remainder? div-op)
@@ -4991,13 +4991,15 @@
                         (compiler-backend-divmod-overrides-install-spellings!
                           function-state
                           alu-dst
-                          (be_state.compiler-backend-global-shared-view src)
+                          src
                           (match (& direct-store)
                             [(Some _ _ _ _ _ _ _) div-dst]
                             [(No) -1])
-                          (match (& direct-store)
-                            [(Some _ _ _ _ _ _ _) src]
-                            [(No) ""]))
+                          (&
+                            (match (& direct-store)
+                              [(Some _ _ _ _ _ _ _)
+                                (be_state.compiler-backend-global-shared-view src)]
+                              [(No) ""])))
                         ;; The fused bundle starts at Gep0; div-instr is five IR
                         ;; instructions later (Load0, Gep1, Load1, producer).
                         (be_state.compiler-backend-function-state-set-emit-current-count!
@@ -5389,7 +5391,7 @@
           [addr : String
             (be_scalar.compiler-backend-base-address
               disp
-              (be_state.compiler-backend-global-shared-view base-reg))]
+              base-reg)]
           [base-asm
             (try
               (be_operand.compiler-backend-emit-load-value
@@ -5568,9 +5570,9 @@
       (be_scalar.compiler-backend-inline-aggregate-gep-operand
         backend-state
         type-segment-bases
-        (owned_view.compiler-owned-reference-shared-view base)
+        base
         offset
-        (owned_view.compiler-owned-reference-shared-view elem-ty)
+        elem-ty
         gep-disp)]
     [raw-home : String
       (if (string.eq rip "")
@@ -6964,7 +6966,7 @@
           (be_calls.compiler-backend-emit-phi-edge-copies
             ctx.type-segment-bases
             ctx.assignments
-            (be_state.compiler-backend-global-shared-view ctx.blocks)
+            ctx.blocks
             true-label
             ctx.current-label
             ctx.program-index
@@ -8266,7 +8268,7 @@
               (be_calls.compiler-backend-emit-mov-phi-copy-edge
                 ctx.type-segment-bases
                 ctx.assignments
-                (be_state.compiler-backend-global-shared-view ctx.blocks)
+                ctx.blocks
                 target-label
                 ctx.current-label
                 dst
@@ -8283,7 +8285,7 @@
                   (be_calls.compiler-backend-emit-trivial-phi-return-edge
                     ctx.type-segment-bases
                     ctx.source-function
-                    (be_state.compiler-backend-global-shared-view ctx.blocks)
+                    ctx.blocks
                     target-label
                     ctx.current-label
                     ctx.assignments
@@ -8346,7 +8348,7 @@
           name)
         (be_calls.compiler-backend-inline-memory-call-target
           (be_state.compiler-backend-symbol-text-index program-index name)
-          (be_state.compiler-backend-global-shared-view call-symbol)))]
+          call-symbol))]
     [extern-call-info : i64
       (be_operand.compiler-backend-index-extern-call-info program-index name)]
     [param-types : compiler_ast_types.AstTypeList
@@ -8398,7 +8400,7 @@
             name
             (be_state.compiler-backend-state-library-object?
               program-index.backend-state)
-            (be_state.compiler-backend-global-shared-view instr-diag))
+            instr-diag)
             [(Ok inline-asm)
               (Ok
                 (str_cat.str-cat
@@ -9076,8 +9078,8 @@
         type-segment-bases
         target
         (Platform)
-        (be_state.compiler-backend-global-shared-view args)
-        (be_state.compiler-backend-global-shared-view param-types)
+        args
+        param-types
         c-abi?
         program-index)]
     ;; The args + 16-byte base-save region are reserved in the prologue frame
@@ -9161,8 +9163,8 @@
         type-segment-bases
         target
         (Platform)
-        (be_state.compiler-backend-global-shared-view args)
-        (be_state.compiler-backend-global-shared-view param-types)
+        args
+        param-types
         true
         program-index)]
     ;; Mirrors the direct C-ABI store-result path: the frame reserves this region
@@ -9284,7 +9286,7 @@
           (be_scalar.compiler-backend-binop-direct-width-ok?
             type-segment-bases
             op
-            (be_state.compiler-backend-global-shared-view ty))
+            ty)
           (be_scalar.compiler-backend-binop-direct-immediate-ok?
             type-segment-bases
             (be_scalar.compiler-backend-binop-direct-mnemonic op)
@@ -9640,7 +9642,7 @@
   [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
   [dst : i64]
   [lhs : compiler_ir_types.CompilerIrValue]
-  [magic : String]
+  [magic : (& str)]
   [hoist-reg : String]
   [allow-own : bool]
   [want-remainder? : bool]
@@ -9671,7 +9673,7 @@
             (be_scalar.compiler-backend-divmod-src-home-safe?
               backend-state
               want-remainder?
-              (be_state.compiler-backend-global-shared-view lhs-home)
+              lhs-home
               dst-home))]
         [dst-src? : bool
           (and
@@ -9681,7 +9683,7 @@
             (not (string.eq dst-home hoist-reg))
             (not (string.eq dst-home lhs-home)))]
         [src-exclude : (__tl_dyn-array String)
-          (be_scalar.compiler-backend-divmod-dividend-exclude magic)]
+          (be_scalar.compiler-backend-divmod-dividend-exclude (be_state.compiler-backend-string-shared-view magic))]
         (cond
           [own-src? lhs-home]
           [dst-src? dst-home]
@@ -9844,15 +9846,15 @@
 (define (compiler-backend-divmod-overrides-install-spellings!
   [function-state : be_state.CompilerBackendFunctionState]
   [first-var : i64]
-  [first-reg : String]
+  [first-reg : (& str)]
   [second-var : i64]
-  [second-reg : String]) : unit
+  [second-reg : (& str)]) : unit
   (compiler-backend-divmod-overrides-install!
     function-state
     first-var
-    (compiler_abi.compiler-abi-register-id-from-spelling first-reg)
+    (compiler_abi.compiler-abi-register-id-from-spelling (be_state.compiler-backend-string-shared-view first-reg))
     second-var
-    (compiler_abi.compiler-abi-register-id-from-spelling second-reg)))
+    (compiler_abi.compiler-abi-register-id-from-spelling (be_state.compiler-backend-string-shared-view second-reg))))
 
 ;; Emit a Gep+StorePtr as the already-existing direct fused store, but return
 ;; only its assembly so the surrounding divmod bundle can own one emergency
@@ -9955,7 +9957,7 @@
             (compiler-backend-divmod-overrides-install-spellings!
               function-state
               div-dst
-              (be_state.compiler-backend-global-shared-view src)
+              src
               -1
               "")
             (match (compiler-backend-emit-instr
@@ -10038,7 +10040,7 @@
         (compiler-backend-divmod-overrides-install-spellings!
           ctx.function-state
           producer-dst
-          (be_state.compiler-backend-global-shared-view src)
+          src
           -1
           "")
         (match (match producer-instr
@@ -10127,7 +10129,7 @@
             (compiler-backend-divmod-overrides-install-spellings!
               function-state
               producer-dst
-              (be_state.compiler-backend-global-shared-view src)
+              src
               div-dst
               (be_state.compiler-backend-global-shared-view src))
             (match (match producer-instr
@@ -10355,8 +10357,7 @@
                                   ctx
                                   div-dst
                                   div-lhs
-                                  (be_state.compiler-backend-global-shared-view
-                                    magic)
+                                  magic
                                   hoist-reg
                                   true
                                   (be_scalar.compiler-backend-binop-wants-remainder?
@@ -10445,7 +10446,7 @@
                       (& ctx)
                       div-dst
                       div-lhs
-                      (be_state.compiler-backend-global-shared-view magic)
+                      magic
                       hoist-reg
                       false
                       (be_scalar.compiler-backend-binop-wants-remainder? div-op)
@@ -11380,7 +11381,7 @@
                         cast-dst)
                       (be_scalar.compiler-backend-divmod-safe-literal?
                         ctx.type-segment-bases
-                        (be_state.compiler-backend-global-shared-view src)
+                        src
                         bin-ty))
                     ;; The Mov and Cast are elided, but the BinOp still owns
                     ;; its scratch requirements at lookahead point 2. The
@@ -11416,7 +11417,7 @@
               (be_operand.compiler-backend-branch-uses-var? rhs dst)
               (be_scalar.compiler-backend-divmod-safe-literal?
                 ctx.type-segment-bases
-                (be_state.compiler-backend-global-shared-view src)
+                src
                 bin-ty))
             (let
               [prefix
@@ -11589,8 +11590,8 @@
           ctx.backend-state
           ctx.type-segment-bases
           ctx.assignments
-          (owned_view.compiler-owned-reference-shared-view base)
-          (owned_view.compiler-owned-reference-shared-view offset)
+          base
+          offset
           (owned_view.compiler-owned-reference-shared-view elem-ty)
           copy-size)
         "")]
@@ -12382,8 +12383,8 @@
             (if guard?
               (be_scalar.compiler-backend-shift-guard-asm
                 ctx.type-segment-bases
-                (be_state.compiler-backend-global-shared-view ty)
-                (compiler_ir_types.compiler-ir-binop-rhs-type op ty)
+                ty
+                (compiler_ir_types.compiler-ir-binop-rhs-type op (be_state.compiler-backend-global-shared-view ty))
                 (be_state.compiler-backend-global-shared-view count-reg)
                 backend-state)
               "")
@@ -13195,7 +13196,7 @@
           (be_scalar.compiler-backend-compare-setcc
             ctx.type-segment-bases
             op
-            (be_state.compiler-backend-global-shared-view operand-ty))]
+            operand-ty)]
         [true-jcc : String
           (be_scalar.compiler-backend-compare-true-jcc
             ctx.type-segment-bases
@@ -14981,7 +14982,7 @@
         [exclude : (__tl_dyn-array String)
           (be_scalar.compiler-backend-param-register-exclude
             backend-state
-            (be_state.compiler-backend-global-shared-view all-params)
+            all-params
             assignments)]
         [exclude-n : i64
           (be_scalar.compiler-backend-param-register-exclude-count
@@ -15975,19 +15976,19 @@
                     target
                     (Internal)
                     program-index
-                    (compiler_ast_types.clone-ast-type (& ty))
+                    (& (compiler_ast_types.clone-ast-type (& ty)))
                     int-idx
                     float-idx
                     position)]
                 [param-exclude : (__tl_dyn-array String)
                   (be_scalar.compiler-backend-param-register-exclude
                     backend-state
-                    (owned_view.compiler-owned-reference-shared-view all-params)
+                    all-params
                     assignments)]
                 [param-exclude-n : i64
                   (be_scalar.compiler-backend-param-register-exclude-count
                     backend-state
-                    (owned_view.compiler-owned-reference-shared-view all-params)
+                    all-params
                     assignments)]
                 [w0-sse : bool
                   (be_facts.compiler-backend-group-word-sse?
@@ -16229,14 +16230,12 @@
                             [exclude-n : i64
                               (be_scalar.compiler-backend-param-register-exclude-count
                                 backend-state
-                                (owned_view.compiler-owned-reference-shared-view
-                                  all-params)
+                                all-params
                                 assignments)]
                             [exclude : (__tl_dyn-array String)
                               (be_scalar.compiler-backend-param-register-exclude
                                 backend-state
-                                (owned_view.compiler-owned-reference-shared-view
-                                  all-params)
+                                all-params
                                 assignments)]
                             (be_state.compiler-backend-asm-append
                               phase3
@@ -25118,16 +25117,15 @@
               (be_scalar.compiler-backend-shrinkwrap-prefix-asm
                 type-segment-bases
                 target
-                (be_state.compiler-backend-global-shared-view emit-params)
+                emit-params
                 emit-vars
                 assignments
-                (be_state.compiler-backend-global-shared-view label-scope)
+                label-scope
                 name
-                (be_state.compiler-backend-global-shared-view emit-blocks-list)
-                (be_state.compiler-backend-global-shared-view
-                  shrinkwrap-bare-label)
+                emit-blocks-list
+                shrinkwrap-bare-label
                 shrinkwrap-prefix-count
-                (be_state.compiler-backend-global-shared-view ret-ty)
+                ret-ty
                 program-index
                 false
                 false)
@@ -25155,16 +25153,15 @@
             (be_scalar.compiler-backend-shrinkwrap-prefix-asm
               type-segment-bases
               target
-              (be_state.compiler-backend-global-shared-view emit-params)
+              emit-params
               emit-vars
               assignments
-              (be_state.compiler-backend-global-shared-view label-scope)
+              label-scope
               name
-              (be_state.compiler-backend-global-shared-view emit-blocks-list)
-              (be_state.compiler-backend-global-shared-view
-                shrinkwrap-bare-label)
+              emit-blocks-list
+              shrinkwrap-bare-label
               shrinkwrap-prefix-count
-              (be_state.compiler-backend-global-shared-view ret-ty)
+              ret-ty
               program-index
               true
               shrinkwrap-flip?))]
@@ -25377,7 +25374,7 @@
             ;; nothing plans 0 bytes and keeps its layout.
             [simd-scratch-bytes : i64
               (be_scalar.compiler-backend-simd-scratch-census
-                (be_state.compiler-backend-global-shared-view emit-blocks-list)
+                emit-blocks-list
                 (be_state.compiler-backend-function-state-current-mode
                   function-state))]
             [dynamic-slot-base : i64 (+ dynamic-frame-base simd-scratch-bytes)]

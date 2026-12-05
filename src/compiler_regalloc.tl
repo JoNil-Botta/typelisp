@@ -9855,6 +9855,51 @@
             true)]
         [else false]))))
 
+;; Two-cycle moves first. A phi web that closes a loop through an if/else --
+;; `hi' = phi [mid, hi]` at the merge feeding `hi = phi [.., hi']` at the
+;; header -- yields the moves hi->hi' and hi'->hi. Merging that pair removes
+;; the arm copy AND the back-edge copy (and with it the latch's edge block),
+;; while merging hi' with `mid` first removes only the other arm's copy and
+;; then interferes with hi. The newest-first walk below reaches the merge
+;; block's inputs in operand order, so it would take `mid`. Flag every move
+;; whose reverse is also a move; the merge walk tries those first. Only the order
+;; changes: every merge still goes through the same interference checks.
+;; Returns an empty array when no move has a reverse partner.
+(define (compiler-reg-move-two-cycle-flags
+  [moves : (& moves CompilerRegMoveSeq)]) : (__tl_dyn-array i64)
+  (let
+    [count : i64 moves.len]
+    [index : reg_i64_i64_map.Map
+      (reg_i64_i64_map.with-capacity (compiler-reg-bits-map-capacity count))]
+    [flags : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [any? : bool false]
+    (for [slot (iterator.range 0 count)]
+      (let
+        [item : CompilerRegMove (array-ref moves.slots slot)]
+        (reg_i64_i64_map.insert-ref!
+          (&mut index)
+          (compiler-reg-move-pair-hash item.src item.dst)
+          slot)))
+    (for [slot (iterator.range 0 count)]
+      (let
+        [item : CompilerRegMove (array-ref moves.slots slot)]
+        [other : i64
+          (reg_i64_i64_map.get-value-or
+            (& index)
+            (compiler-reg-move-pair-hash item.dst item.src)
+            -1)]
+        (when
+          (and
+            (>= other 0)
+            (= (array-ref moves.slots other).src item.dst)
+            (= (array-ref moves.slots other).dst item.src))
+          (set! (array-ref flags slot) 1)
+          (set! (array-ref flags other) 1)
+          (set! any? true))))
+    (if any?
+      flags
+      (__tl_make-array i64 0))))
+
 (define (compiler-reg-coalesce-map-merge-moves!
   [parents : (__tl_dyn-array i64)]
   [sizes : (__tl_dyn-array i64)]
@@ -9870,28 +9915,38 @@
   [sv-parents : (__tl_dyn-array i64)]) : bool
   (let
     [slots : (__tl_dyn-array CompilerRegMove) moves.slots]
-    [index : i64 (- moves.len 1)]
+    [two-cycle : (__tl_dyn-array i64) (compiler-reg-move-two-cycle-flags moves)]
+    [pass : i64
+      (if (> (array-length two-cycle) 0)
+        0
+        1)]
     [out : bool changed]
-    (while (>= index 0)
+    (while (< pass 2)
       (let
-        [item : CompilerRegMove (array-ref slots index)]
-        [did-merge : bool
-          (compiler-reg-coalesce-map-try-merge!
-            (compiler-reg-global-shared-view parents)
-            (compiler-reg-global-shared-view sizes)
-            (compiler-reg-global-shared-view next)
-            (compiler-reg-global-shared-view tail)
-            (compiler-reg-global-shared-view root-start)
-            (compiler-reg-global-shared-view root-end)
-            geometry
-            intervals
-            facts
-            item.src
-            item.dst
-            item.strict
-            (&mut sv-parents))]
-        (set! out (or out did-merge)))
-      (-= index 1))
+        [index : i64 (- moves.len 1)]
+        (while (>= index 0)
+          (when
+            (or (= pass 1) (= (array-ref two-cycle index) 1))
+            (let
+              [item : CompilerRegMove (array-ref slots index)]
+              [did-merge : bool
+                (compiler-reg-coalesce-map-try-merge!
+                  (compiler-reg-global-shared-view parents)
+                  (compiler-reg-global-shared-view sizes)
+                  (compiler-reg-global-shared-view next)
+                  (compiler-reg-global-shared-view tail)
+                  (compiler-reg-global-shared-view root-start)
+                  (compiler-reg-global-shared-view root-end)
+                  geometry
+                  intervals
+                  facts
+                  item.src
+                  item.dst
+                  item.strict
+                  (&mut sv-parents))]
+              (set! out (or out did-merge))))
+          (-= index 1)))
+      (+= pass 1))
     out))
 
 (define (compiler-reg-coalesce-map-fixpoint!
@@ -11952,7 +12007,10 @@
     [count : i64 (array-length inner-header)]
     [members (& nest.members)]
     [headers : i64 nest.header-count]
-    [generation : i64 0]
+    ;; `compiler-reg-loop-nest-depths!` already stamped this nest with
+    ;; generations 1..headers; restarting there would find every latch
+    ;; stamped and list no members, leaving only the headers mapped.
+    [generation : i64 headers]
     (for [index (iterator.range 0 count)]
       (set! (array-ref inner-header index) (- 0 1)))
     (for [index (iterator.range 0 headers)]

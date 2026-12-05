@@ -74,4 +74,5 @@ tests/fixtures/format-rust-reference/*.expected binary
 tests/fixtures/lint-baseline/golden.jsonl text eol=lf
 # x509 path-validation fixtures are line-parsed byte oracles (include-str).
 stdlib/tests/fixtures/x509_path/** text eol=lf
-stdlib/tests/fixtures/x509/windows-root-blob.hex.in text eol=lf
+# X.509 hex fixtures are decoded in byte pairs from include-str data.
+stdlib/tests/fixtures/x509/*.hex.in text eol=lf

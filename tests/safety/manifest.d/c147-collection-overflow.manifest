@@ -1,0 +1,8 @@
+# Safety corpus cases: checked collection capacity and length growth (#7546).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+hashmap_with_capacity_overflow_trap|run-trap|tests/safety/hashmap_with_capacity_overflow_trap.tl|134|size: arithmetic overflow
+byte_buf_reserve_overflow_trap|run-trap|tests/safety/byte_buf_reserve_overflow_trap.tl|134|size: arithmetic overflow
+byte_buf_builder_reserve_overflow_trap|run-trap|tests/safety/byte_buf_builder_reserve_overflow_trap.tl|134|size: arithmetic overflow
+vector_growth_overflow_trap|run-trap|tests/safety/vector_growth_overflow_trap.tl|134|size: arithmetic overflow
+vector_cleanup_growth_overflow_trap|run-trap|tests/safety/vector_cleanup_growth_overflow_trap.tl|134|size: arithmetic overflow

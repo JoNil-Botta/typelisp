@@ -51,10 +51,8 @@
     ;; linked helper for either call identity or an address-taking reference.
     (when
       (and (> mode 0) (< mode 4))
-      (set!
-        index
-        (be_data.compiler-backend-runtime-index-instr
-          index
+      (let
+        [instr : ir.CompilerIrInstr
           (Call
             0
             (if (= mode 1)
@@ -63,7 +61,8 @@
                 alias
                 source))
             (Nil)
-            (Unit)))))
+            (Unit))]
+        (be_data.compiler-backend-runtime-index-instr (&mut index) (& instr))))
     (when
       (and (>= mode 4) (<= mode 6))
       (set!
@@ -76,11 +75,9 @@
       (set! refs.len 1))
     (when
       (= mode 7)
-      (set!
-        index
-        (be_data.compiler-backend-runtime-index-instr
-          index
-          (TailCall alias (Nil) (Unit)))))
+      (let
+        [instr : ir.CompilerIrInstr (TailCall alias (Nil) (Unit))]
+        (be_data.compiler-backend-runtime-index-instr (&mut index) (& instr))))
     (test.assert-i64-eq
       (be_data.compiler-backend-runtime-used-leaf-mask state index refs externs)
       (if (= mode 0)

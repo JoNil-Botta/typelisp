@@ -495,9 +495,12 @@
       (match (package-cache-verify-entry entry-path key)
         [(Ok inventory) (CompleteHit inventory)]
         [(Err failure)
-          (if failure.unavailable
-            (Unavailable failure.reason)
-            (PartialOrCorrupt (string.copy entry-path) failure.reason))])]
+          (let
+            [message
+              (inventory.verification-message (& failure) (& failure.path))]
+            (if failure.unavailable
+              (Unavailable message)
+              (PartialOrCorrupt (string.copy entry-path) message)))])]
     [(ErrFsFileKind (IoNotFound _)) (Miss (string.copy entry-path))]
     [(ErrFsFileKind _)
       (Unavailable "checkout inventory: cannot inspect cache root")]))

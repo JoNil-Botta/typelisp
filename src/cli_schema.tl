@@ -108,20 +108,23 @@ Summary:
   (CommandPage
     "cache"
     "Inspect the package cache"
-    "location status"
+    "location status verify"
     "Usage:
     typelisp cache location [options]
     typelisp cache status [options]
+    typelisp cache verify [options]
 
 Commands:
     location  Show the effective package cache root
     status    Observe lock references, cache metadata, sizes and orphan entries
+    verify    Verify the checkout of every locked cache reference
 "
     "    --manifest-path <path>\t        Select a package manifest
     --message-format <human|json>\t Write schema-1 NDJSON with json
 "
     "
-Both commands are read-only. Status observes metadata without verifying source integrity.
+All commands are read-only. Status observes metadata without verifying source integrity.
+Verify exits nonzero if any locked checkout fails verification.
 "))
 
 (define (cli-check-page) : CommandPage
@@ -189,6 +192,8 @@ Summary:
     --baseline-ratchet <report|stale>\t  Explain a baseline ratchet override with --lint
     --check\t                         Enable legacy enforcement with --lint
     --name-case\t                     Enable name-case warnings with --lint
+    --noncanonical-boolean-expression\t  Enable noncanonical-boolean-expression warnings with --lint
+    --identical-if-branches\t         Enable identical-if-branches warnings with --lint
     --redundant-begin\t               Enable redundant-begin warnings with --lint
     --manual-result-propagation\t     Enable manual-result-propagation warnings with --lint
     --redundant-function-name\t       Enable redundant-function-name warnings with --lint
@@ -408,7 +413,7 @@ Summary:
     "Lint source files or a package"
     ""
     "Usage:
-    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--noncanonical-boolean-expression] [--identical-if-branches] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
 
 Summary:
     Lint source files or every source in a package.
@@ -428,6 +433,8 @@ Summary:
     --manual-result-propagation\t    Enable staged manual Result propagation lint (inventory summary on stderr)
     --prefer-dotted-field\t          Deprecated compatibility flag; dotted fields are required
     --name-case\t                    Enable staged declaration/binder casing lints
+    --noncanonical-boolean-expression\t  Enable staged canonical boolean expression lint
+    --identical-if-branches\t        Enable staged identical if branches lint
     --manifest-path <file>\t         Defaults to nearest typelisp.pkg upward
     --profile dev|release\t          Package dependency profile (default dev)
     --release\t                      Alias for --profile release

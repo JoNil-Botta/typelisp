@@ -1890,7 +1890,8 @@
         carrier-budget
         (lower_i64_i64_map.new)
         (lower_i64_i64_map.new)
-        (ast.ast-expr-list-empty-shared))]
+        (ast.ast-expr-list-empty-shared)
+        (tc_core.tc-context-expr-segment-bases ctx))]
     [canonical : bool
       (lower.lower-exposure-has-address?
         ctx

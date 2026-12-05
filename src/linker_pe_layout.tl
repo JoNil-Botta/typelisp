@@ -120,10 +120,11 @@
     [rows (order g)]
     (for [i (iterator.range 0 g.sections.len)]
       (let
+        [live (graph.live? g (array-ref rows i))]
         [s : (&mut g graph.LinkSection)
           (&mut (array-ref g.sections.slots (array-ref rows i)))]
         (when
-          s.live
+          live
           (unless
             (and (> s.class 0) (<= s.class class-count))
             (return (Err "invalid live section class")))
@@ -187,12 +188,12 @@
       [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
       [source
         (+
-          (if s.live
+          (if (graph.section-live? g s)
             (array-ref p.sections s.class).rva
             0)
           s.offset)]
       [edge
-        (if s.live
+        (if (graph.section-live? g s)
           s.first-edge
           -1)]
       (while (>= edge 0)
@@ -210,9 +211,7 @@
             (unless
               absolute?
               (when
-                (or
-                  (< sym.section 0)
-                  (not (array-ref g.sections.slots sym.section).live))
+                (or (< sym.section 0) (not (graph.live? g sym.section)))
                 (return (Err "relocation to unselected section")))
               (set! c (array-ref g.sections.slots sym.section).class)
               (when

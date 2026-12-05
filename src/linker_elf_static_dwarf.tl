@@ -292,7 +292,7 @@
                       (return (Err "DWARF line leaves code section")))
                     (+= pc v.value)))]
               [else (return (Err "unsupported DWARF line opcode"))])))
-        (when owner.live (keep! s start)))))
+        (when (graph.section-live? g owner) (keep! s start)))))
   (finish-unit! s)
   (Ok))
 
@@ -347,7 +347,7 @@
               (unless
                 (and (= s.owner owner) (= s.addend size))
                 (return (Err "invalid DWARF range endpoint")))))
-          (when (array-ref g.sections.slots owner).live (keep! s start)))))
+          (when (graph.live? g owner) (keep! s start)))))
     (unless (= s.at (- n term)) (return (Err "missing DWARF range terminator")))
     (while (< s.at n)
       (unless (= (take! s) 0) (return (Err "invalid DWARF range terminator"))))
@@ -454,7 +454,7 @@
       (unless
         (and (> entries 0) (= op 0))
         (return (Err "invalid DWARF location list terminator"))))
-    (when (array-ref g.sections.slots owner).live (keep! s start))
+    (when (graph.live? g owner) (keep! s start))
     (Ok)))
 
 (define (offset!
@@ -645,7 +645,7 @@
                     (try (location! g locs owner low (+ low length))))
                   (set! param (take! s))))))
           (when
-            (array-ref g.sections.slots owner).live
+            (graph.live? g owner)
             (when
               (and (> length 0) (= (array-ref owners owner) (cast 0 : u8)))
               (set! (array-ref owners owner) (cast 3 : u8)))

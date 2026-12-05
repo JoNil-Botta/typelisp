@@ -20714,6 +20714,15 @@
           0
           (tc-arena-owner-kind-none)
           TcSliceViewCallKind.None))]
+    ;; An intrinsic wrapper still has a call signature. A direct temporary
+    ;; borrow needs its formal lifetime, the other parameters and the result.
+    (when
+      (and
+        (or (= info.arm 2) (= info.arm 7) (= info.arm 15) (= info.arm 16))
+        (tc-call-args-borrow-temporary? ctx env (& args)))
+      (let
+        [declared : i64 (tc-selected-call-declared-function ctx env raw-name)]
+        (when (>= declared 0) (set! info.declared declared) (set! info.arm 0))))
     (match (tc-selected-call-target
       ctx
       env
@@ -87266,6 +87275,19 @@
   [env : TcTypeEnv]
   [id : i64]) : bool
   (>= (tc-call-temporary-borrow-operand-id-at ctx env id) 0))
+
+(define (tc-call-args-borrow-temporary?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [args : (& args ast.AstExprList)]) : bool
+  (for [index (iterator.range 0 args.len)]
+    (when
+      (tc-call-temporary-borrow-arg-id?
+        ctx
+        env
+        (ast.ast-expr-list-get args index 0))
+      (return true)))
+  false)
 
 ;; A call argument that failed to type as an ordinary expression: a borrowed
 ;; temporary types here instead (section 3.10). Ordinary typing rejects every

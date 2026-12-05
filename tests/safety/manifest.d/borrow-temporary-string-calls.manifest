@@ -1,0 +1,2 @@
+borrow_temporary_string_calls_ok|run-exit|tests/safety/borrow_temporary_string_calls_ok.tl|42|-
+borrow_temporary_string_view_reject|check-fail|tests/safety/borrow_temporary_string_view_reject.tl|-|typecheck: temporary dropped while still borrowed

@@ -6,6 +6,7 @@
 (cfg windows (import stdlib.net_windows_tcp as tcp))
 (import stdlib.net.ip)
 (import stdlib.byte_buf)
+(cfg windows (import stdlib.iterator))
 (import stdlib.thread)
 (import stdlib.test)
 (import stdlib.io)
@@ -432,15 +433,19 @@
     0))
 (cfg
   windows
-  (define send-size : i64
-    4194304))
-(cfg
-  windows
   (define send-calls : i64
     0))
 (cfg
   windows
-  (define short-send? : bool
+  (define sent-bytes : i64
+    0))
+(cfg
+  windows
+  (define send-blocked? : bool
+    false))
+(cfg
+  windows
+  (define inject-short-send? : bool
     false))
 (cfg
   windows
@@ -579,12 +584,15 @@
     [count : i32]
     [flags : i32])
     (:export-symbol "tcp_loopback_observe_send") : i32
+    (when
+      inject-short-send?
+      (test.assert-i64-eq (cast count : i64) 8 "injected send request")
+      (return 3))
     (let
       [table (native)]
-      (test.assert-i64-eq
-        (cast count : i64)
-        send-size
-        "full buffer submitted to Winsock")
+      (test.assert-true
+        (and (> count 0) (<= (cast count : i64) net.stream-transfer-max))
+        "native send stays within the public chunk cap")
       (when
         (= send-calls 0)
         (let
@@ -606,7 +614,16 @@
         [rc
           (unsafe
             (table.send socket bytes count flags))]
-        (when (and (> rc 0) (< rc count)) (set! short-send? true))
+        (cond
+          [(> rc 0) (+= sent-bytes (cast rc : i64))]
+          [(and
+              (= rc -1)
+              (=
+                (unsafe
+                  (table.last-error))
+                10035))
+            (set! send-blocked? true)]
+          [else unit])
         rc))))
 
 ;; Address-only COFF relocations to these exact local C-ABI entry points.
@@ -735,33 +752,87 @@
 
 (cfg
   windows
-  (define (backpressure! [token : i64] [budget : net.NetLimits]) : unit
+  (define (check-injected-short-send! [token : i64]) : unit
     (let
-      [bytes (byte_buf.with-capacity send-size)]
+      [bytes (byte_buf.with-capacity 8)]
       [req (net.request (net.Write) (net.Stream) token)]
-      [blocked? : bool false]
-      (set! req.limits budget)
-      (set! bytes.len send-size)
+      (set! req.limits (limits 5000))
+      (set! bytes.len 8)
+      (set! inject-short-send? true)
+      (let
+        [reply (windows.dispatch 0 req bytes)]
+        (set! inject-short-send? false)
+        (test.assert-i64-eq reply.calls 1 "one injected send attempt")
+        (match reply.step
+          [(Data 3 false) unit]
+          [_ (io.panic "Winsock positive short return normalizes to Data(3)")])))))
+
+(cfg
+  windows
+  (define (backpressure!
+    [sender : (&mut net.TcpStream)]
+    [peer : (&mut net.TcpStream)]) : unit
+    (let
+      [size : i64 1048576]
+      [bytes (byte_buf.with-capacity size)]
+      (set! bytes.len size)
+      (for [i (iterator.range 0 size)]
+        (set! (array-ref bytes.slots i) (cast (% i 251) : u8)))
       (set! send-calls 0)
-      (set! short-send? false)
-      ;; The peer never drains. Dispatch this full buffer in a single native
-      ;; send, beyond the public write-all chunk size, and compare its count.
-      (while (and (not blocked?) (< send-calls 128))
+      (set! sent-bytes 0)
+      (set! send-blocked? false)
+      ;; Leave the peer undrained until write-all returns its committed prefix.
+      (let
+        [before select-calls]
+        [budget (limits 500)]
+        [result
+          (net.tcp-stream-write-all!
+            sender
+            (byte_buf.as-bytes (& bytes))
+            0
+            size
+            budget)]
+        (test.assert-true
+          (and
+            (> result.count 0)
+            (< result.count size)
+            (= result.count sent-bytes)
+            (> send-calls 1)
+            send-blocked?
+            (> select-calls before)
+            (match result.status
+              [(Err e)
+                (match e.kind
+                  [(TimedOut) true]
+                  [_ false])]
+              [_ false]))
+          "public write-all times out after committed native sends and backpressure")
+        (test.assert-true
+          (net.status-ok? (net.tcp-stream-shutdown! sender (net.ShutdownWrite)))
+          "finish the committed prefix")
         (let
-          [before send-calls]
-          [reply (windows.dispatch 0 req bytes)]
-          (test.assert-i64-eq send-calls (+ before 1) "one native send attempt")
-          (match reply.step
-            [(Data n _) (test.assert-true (> n 0) "send made progress")]
-            [(Failed e)
-              (test.assert-i64-eq e.code 10035 "send reports WSAEWOULDBLOCK")
-              (set! blocked? true)]
-            [_ (io.panic "backpressure send result")])
-          (set! bytes reply.buffer)))
-      (test.assert-true
-        short-send?
-        "native send returns a positive short count")
-      (test.assert-true blocked? "undrained peer backpressures native send"))))
+          [drain-budget (limits 5000)]
+          ;; Clear the source pattern so missing receive writes cannot pass.
+          (for [i (iterator.range 0 result.count)]
+            (set! (array-ref bytes.slots i) (cast 255 : u8)))
+          (check-transfer
+            (net.tcp-stream-read-exact!
+              peer
+              (byte_buf.as-mut-bytes (&mut bytes))
+              0
+              result.count
+              drain-budget)
+            result.count)
+          (for [i (iterator.range 0 result.count)]
+            (test.assert-i64-eq
+              (cast (array-ref bytes.slots i) : i64)
+              (% i 251)
+              "committed prefix byte"))
+          (let
+            [tail (read-byte! peer (&mut bytes) drain-budget)]
+            (test.assert-true
+              (and (net.status-ok? tail.status) (= tail.count 0) tail.eof?)
+              "EOF immediately after the committed prefix")))))))
 
 (cfg
   windows
@@ -877,6 +948,18 @@
             connect.address
             (checked (net.tcp-listener-local-address! (&mut listener))))
           (set! connect.limits budget)
+          (with
+            ([sender
+                (match (net.tcp-stream-connect api connect.address budget)
+                  [(StreamOk s) s]
+                  [_ (io.panic "connect backpressure sender")])
+                net.cleanup-tcp-stream]
+              [receiver
+                (match (net.tcp-listener-accept! (&mut listener) budget)
+                  [(AcceptOk s _) s]
+                  [_ (io.panic "accept backpressure receiver")])
+                net.cleanup-tcp-stream])
+            (backpressure! (&mut sender) (&mut receiver)))
           ;; The client is only a token. The readiness worker never aliases a
           ;; public stream owner or competes for its mutable borrow.
           (let
@@ -891,7 +974,7 @@
                     [_ (io.panic "accept blocked stream")])
                   net.cleanup-tcp-stream])
               (blocked-stream! (&mut peer))
-              (backpressure! token (limits 5000))
+              (check-injected-short-send! token)
               (close-during-wait! token)))))
       (unsafe
         (ws.winsock-write-published-table! (native))))))

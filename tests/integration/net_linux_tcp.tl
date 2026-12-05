@@ -591,6 +591,7 @@
         (syscall 2 (ptr->int (__tl_array-data path)) 524288 0))]
     [line : u16 0]
     [fd : i64 -1]
+    [lease-observed? : bool true]
     (test.assert-true (>= proc 0) "open waiter syscall file")
     ;; The handoff identifies the adapter's descriptor. Reading syscall 7
     ;; establishes kernel entry before the other thread changes any state.
@@ -635,17 +636,20 @@
         [req (net.request (net.Close) (net.Listener) actor.token)]
         [reply (actor.api.dispatch actor.api.context req (byte_buf.new))]
         (test.assert-true
+          (match reply.step
+            [(Complete) true]
+            [_ false])
+          "same-token close completed")
+        ;; Only a wake on the observed slice proves that the lease was
+        ;; still active when this actor ran. Inspect that evidence after join.
+        (set!
+          lease-observed?
           (and
             (= reply.calls 0)
-            (match reply.step
-              [(Complete) true]
-              [_ false]))
-          "same-token close deferred while poll owns the descriptor")
-        (test.assert-i64-eq
-          (unsafe
-            (syscall 72 fd 1 0))
-          1
-          "leased descriptor remains open"))
+            (=
+              (unsafe
+                (syscall 72 fd 1 0))
+              1))))
       (unsafe
         (atomic-store! (ptr-addr-of wait-canceled) 1)))
     ;; Submit a connection to wake poll. The listener can close as soon as
@@ -666,16 +670,17 @@
           (sys.close-fd host client))
         0
         "close wake client"))
-    42))
+    (if lease-observed?
+      42
+      43)))
 
-(define (readiness-race [revoke? : bool]) : unit
+(define (readiness-trial [revoke? : bool] [deadline : i64]) : bool
   (let
     [api
       (unsafe
         (linux.adapter-with-host
           (sys.Host (sys.Injected wait-host) linux.now-ms)))]
-    [deadline (+ (linux.now-ms 0) 3000)]
-    [budget (net.NetLimits (net.Deadline deadline) cancel-wait? 64)]
+    [budget (net.NetLimits (net.Deadline deadline) cancel-wait? 256)]
     (set! wait-fd -1)
     (set! wait-entries 0)
     (set! observed-entry 0)
@@ -715,48 +720,67 @@
                   [(ThreadWaitReady) true]
                   [_ false])
                 "wait actor finished")
-              (test.assert-i64-eq
-                (thread.join-result-value-or
-                  (unsafe
-                    (thread.join worker))
-                  -1)
-                42
-                "join wait actor")
-              (test.assert-true
-                (and wait-ready (= observed-entry wait-entries))
-                "the observed native poll returned readiness after the handoff")
-              (match reply
-                [(AcceptOk s _)
-                  (net.cleanup-tcp-stream s)
-                  (io.panic "wait published a child after cancel or revoke")]
-                [(AcceptError failure)
-                  (test.assert-true
-                    (match failure.kind
-                      [(Canceled) (not revoke?)]
-                      [(Closed) revoke?]
-                      [_ false])
-                    "accept stopped after native wait")])
-              (when
-                revoke?
-                (test.assert-i64-eq
-                  wait-closes
-                  1
-                  "wait lease closed exactly once")
-                (test.assert-i64-eq
-                  (unsafe
-                    (syscall 72 wait-fd 1 0))
-                  -9
-                  "leased descriptor closed")
+              (let
+                [outcome
+                  (thread.join-result-value-or
+                    (unsafe
+                      (thread.join worker))
+                    -1)]
+                [same-slice? (and wait-ready (= observed-entry wait-entries))]
                 (test.assert-true
-                  (match (net.tcp-listener-try-accept! (&mut listener))
-                    [(AcceptError failure)
+                  (or (= outcome 42) (= outcome 43))
+                  "join wait actor")
+                (when
+                  same-slice?
+                  (test.assert-i64-eq
+                    outcome
+                    42
+                    "close deferred with live leased descriptor"))
+                (match reply
+                  [(AcceptOk s _)
+                    (net.cleanup-tcp-stream s)
+                    (io.panic "wait published a child after cancel or revoke")]
+                  [(AcceptError failure)
+                    (test.assert-true
                       (match failure.kind
-                        [(Closed) true]
-                        [_ false])]
-                    [(AcceptOk s _)
-                      (net.cleanup-tcp-stream s)
-                      false])
-                  "revoked owner stays closed")))])))))
+                        [(Canceled) (not revoke?)]
+                        [(Closed) revoke?]
+                        [_ false])
+                      "accept stopped after native wait")])
+                (when
+                  revoke?
+                  (test.assert-i64-eq
+                    wait-closes
+                    1
+                    "wait lease closed exactly once")
+                  (test.assert-i64-eq
+                    (unsafe
+                      (syscall 72 wait-fd 1 0))
+                    -9
+                    "leased descriptor closed")
+                  (test.assert-true
+                    (match (net.tcp-listener-try-accept! (&mut listener))
+                      [(AcceptError failure)
+                        (match failure.kind
+                          [(Closed) true]
+                          [_ false])]
+                      [(AcceptOk s _)
+                        (net.cleanup-tcp-stream s)
+                        false])
+                    "revoked owner stays closed"))
+                same-slice?))])))))
+
+(define (readiness-race [revoke? : bool]) : unit
+  (let
+    [deadline (+ (linux.now-ms 0) 5000)]
+    [observed? : bool false]
+    ;; Scheduling can let a slice expire between /proc observation and wake.
+    ;; Each inconclusive trial disposes of its listener before the next bind.
+    (while (and (not observed?) (< (linux.now-ms 0) deadline))
+      (set! observed? (readiness-trial revoke? deadline)))
+    (test.assert-true
+      observed?
+      "handoff and readiness in one observed native poll")))
 
 (define (main) : i64
   (exchange 4)

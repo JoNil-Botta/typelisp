@@ -254,9 +254,11 @@
   (match (cache.package-cache-verify-entry candidate key)
     [(Ok proof) (Admitted proof)]
     [(Err failure)
-      (if failure.unavailable
-        (Unavailable failure.reason)
-        (Invalid failure.reason))]))
+      (let
+        [message (proof.verification-message (& failure) (& failure.path))]
+        (if failure.unavailable
+          (Unavailable message)
+          (Invalid message)))]))
 
 (define (transaction-winner-unavailable
   [candidate : (& str)]

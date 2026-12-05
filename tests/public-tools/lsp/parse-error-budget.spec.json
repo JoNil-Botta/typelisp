@@ -1,0 +1,18 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_count": 15,
+  "message_checks": [
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/lib.tl\"", "raw_contains": "\"code\":\"E0206\""},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/main.tl\"", "raw_contains": "\"version\":2,\"kind\":\"parse\",\"index\":99}", "raw_contains": "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"severity\":3,\"source\":\"typelisp\",\"code\":\"E0900\"", "raw_contains": "aborting after 100 errors; the rest of the file was not parsed", "raw_not_contains": "\"index\":100}"},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/lib.tl\",\"diagnostics\":[]"},
+    {"jsonpath_id": 2, "raw_contains": "\"success\":false", "raw_contains": "parse: malformed define", "raw_not_contains": "aborting after"},
+    {"jsonpath_id": 3, "jsonpath_result": null},
+    {"jsonpath_id": 4, "raw_contains": "\"result\":", "raw_not_contains": "\"error\":"},
+    {"jsonpath_id": 5, "raw_contains": "\"result\":{\"data\":["},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/exact.tl\"", "raw_contains": "\"version\":1,\"kind\":\"parse\",\"index\":99}", "raw_not_contains": "\"code\":\"E0900\"", "raw_not_contains": "\"index\":100}"},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/main.tl\",\"diagnostics\":[]", "raw_not_contains": "\"code\":\"E0900\""},
+    {"jsonpath_id": 8, "raw_contains": "value : i64"},
+    {"jsonpath_id": 6, "raw_contains": "\"success\":true"}
+  ]
+}

@@ -18418,14 +18418,10 @@
                               (begin
                                 (set!
                                   leaqs
-                                  (if (< leaq-count (array-length leaqs))
-                                    (begin
-                                      (set! (array-ref leaqs leaq-count) c)
-                                      leaqs)
-                                    (compiler-backend-sweep-i64-push
-                                      leaqs
-                                      leaq-count
-                                      c)))
+                                  (compiler-backend-sweep-i64-push
+                                    leaqs
+                                    leaq-count
+                                    c))
                                 (+= leaq-count 1)
                                 (if (< c watermark)
                                   (set! watermark c)

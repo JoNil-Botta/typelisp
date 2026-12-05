@@ -3,9 +3,8 @@
 ;# An `Anchors` set holds owned, strictly parsed certificates. Each `Anchor`
 ;# keeps its source and any store-attached usage restrictions. Explicit roots
 ;# come from caller DER/PEM bytes (`load-der`, `load-pem`) or a caller path
-;# (`load-path`). `x509_trust_linux` loads the Linux system bundle into the
-;# same type; the Windows system store is a follow-up. `union` combines two
-;# sets in argument order.
+;# (`load-path`). `x509_trust_linux` and `x509_trust_windows` load system
+;# stores into the same type. `union` combines two sets in argument order.
 ;# To replace system anchors, do not load them. No source wins implicitly.
 ;#
 ;# Sets deduplicate by exact DER: the first copy keeps its source and gains the
@@ -13,8 +12,8 @@
 ;# restriction applies on its own, so a duplicate never widens trust. Loads are
 ;# atomic: an error returns no set.
 ;# Diagnostics name the source label or path and never contain certificate
-;# bytes. Trust-anchor parsing admits a zero serial (`x509.Limits.zero-serial`)
-;# because deployed roots use it; every other strict DER rule still applies.
+;# bytes. Trust-anchor parsing admits signed certificate serials (`x509.Limits.zero-serial`)
+;# because deployed roots use them; every other strict DER rule still applies.
 ;# Nothing here is process-global: file access goes through a `Files` value.
 ;#
 ;# ```typelisp
@@ -71,28 +70,39 @@
     (>= limits.max-total-bytes 0)
     (>= limits.max-restrictions 0)))
 
-;: Where an anchor or error came from: a caller label, a caller file path, or
-;: a Linux system bundle path.
+;: Where an anchor or error came from: a caller label, a file path, or a
+;: Windows physical store named `HKLM\...` / `HKCU\...`.
 (defenum Source
   (Explicit String)
   (ExplicitPath String)
-  (LinuxBundle String))
+  (LinuxBundle String)
+  (WindowsStore String))
+
+;: The time a distrust cutoff is compared with.
+(defenum CutoffClock
+  (Issuance)
+  (ValidationTime))
+
+;: A cutoff can apply to all usages or a DER SEQUENCE OF OBJECT IDENTIFIER.
+(defenum DeniedUsages
+  (AllUsages)
+  (OnlyUsages byte_buf.ByteBuf))
 
 ;: Store-attached usage restrictions; an anchor with none is unrestricted.
 ;: Explicit and Linux bundle anchors carry none; a store reader or a caller of
 ;: `add` attaches them. An anchor holds each distinct restriction once.
 ;: `EkuAllow` holds the exact DER `SEQUENCE OF OBJECT IDENTIFIER` of an allow
 ;: list (empty allows nothing). `EkuDeny` lists usages the anchor must not
-;: serve. `DisallowedAfter` is a Windows FILETIME (100 ns ticks since
-;: 1601-01-01 UTC): certificates under this anchor whose notBefore is at or
-;: after it are distrusted, for the `EkuDeny` usages when that list is present
-;: and for every usage otherwise. `Unrecognised` keeps a store property that
+;: serve. `DisallowedAfter` holds a Windows FILETIME (100 ns ticks since
+;: 1601-01-01 UTC), the clock it compares against and the usages it covers.
+;: Each cutoff keeps its scope when exact-DER duplicates are merged.
+;: `Unrecognised` keeps a store property that
 ;: restricts trust but has no decoder here (property id, raw value). A path
 ;: validator must refuse an anchor carrying a restriction it does not know.
 (defenum Restriction
   (EkuAllow byte_buf.ByteBuf)
   (EkuDeny byte_buf.ByteBuf)
-  (DisallowedAfter i64)
+  (DisallowedAfter i64 CutoffClock DeniedUsages)
   (Unrecognised i64 byte_buf.ByteBuf))
 
 (import (vector.vector Restriction core) as restrictions)
@@ -243,9 +253,32 @@
       (match right
         [(EkuDeny b) (bytes-equal? (byte_buf.as-bytes a) (byte_buf.as-bytes b))]
         [_ false])]
-    [(DisallowedAfter a)
+    [(DisallowedAfter a a-clock a-usages)
       (match right
-        [(DisallowedAfter b) (= a b)]
+        [(DisallowedAfter b b-clock b-usages)
+          (and
+            (= a b)
+            (match a-clock
+              [(Issuance)
+                (match b-clock
+                  [(Issuance) true]
+                  [_ false])]
+              [(ValidationTime)
+                (match b-clock
+                  [(ValidationTime) true]
+                  [_ false])])
+            (match a-usages
+              [(AllUsages)
+                (match b-usages
+                  [(AllUsages) true]
+                  [_ false])]
+              [(OnlyUsages a-list)
+                (match b-usages
+                  [(OnlyUsages b-list)
+                    (bytes-equal?
+                      (byte_buf.as-bytes a-list)
+                      (byte_buf.as-bytes b-list))]
+                  [_ false])]))]
         [_ false])]
     [(Unrecognised a-id a)
       (match right
@@ -259,9 +292,8 @@
 (define (restrictions-valid? [items : (& r restrictions.Vec)]) : bool
   (for [item items]
     (match item
-      [(EkuAllow list)
-        (unless (oid-list-valid? (byte_buf.as-bytes list)) (return false))]
-      [(EkuDeny list)
+      [(or (EkuAllow list) (EkuDeny list)
+           (DisallowedAfter _ _ (OnlyUsages list)))
         (unless (oid-list-valid? (byte_buf.as-bytes list)) (return false))]
       [_ unit]))
   true)
@@ -321,7 +353,14 @@
   (match item
     [(EkuAllow list) (EkuAllow (byte_buf.from-bytes (byte_buf.as-bytes list)))]
     [(EkuDeny list) (EkuDeny (byte_buf.from-bytes (byte_buf.as-bytes list)))]
-    [(DisallowedAfter time) (DisallowedAfter time)]
+    [(DisallowedAfter time clock usages)
+      (DisallowedAfter
+        time
+        clock
+        (match usages
+          [(AllUsages) (AllUsages)]
+          [(OnlyUsages list)
+            (OnlyUsages (byte_buf.from-bytes (byte_buf.as-bytes list)))]))]
     [(Unrecognised id value)
       (Unrecognised id (byte_buf.from-bytes (byte_buf.as-bytes value)))]))
 
@@ -330,7 +369,8 @@
   (match source
     [(Explicit label) (Explicit (string.copy label))]
     [(ExplicitPath path) (ExplicitPath (string.copy path))]
-    [(LinuxBundle path) (LinuxBundle (string.copy path))]))
+    [(LinuxBundle path) (LinuxBundle (string.copy path))]
+    [(WindowsStore store) (WindowsStore (string.copy store))]))
 
 ;: Error result naming `source`.
 (define (fail [kind : FailureKind] [source : Source]) : Result
@@ -367,7 +407,7 @@
     [(> (byte_buf.bytes-length input) limits.max-input-bytes)
       (fail (LimitExceeded) source)]
     [else
-      (match (x509.parse-der input limits.certificate)
+      (match (x509.parse-anchor-der input limits.certificate)
         [(x509.CertificateErr error) (fail (Malformed error 0) source)]
         [(x509.CertificateOk certificate)
           (add
@@ -429,7 +469,7 @@
             [out : Anchors set]
             [items (pem_blocks.view (& blocks))]
             (for [index (iterator.range 0 (length items))]
-              (match (x509.parse-der
+              (match (x509.parse-anchor-der
                 (byte_buf.as-bytes (& (array-ref items index).der))
                 limits.certificate)
                 [(x509.CertificateErr error)
@@ -462,7 +502,7 @@
           (for [item (& anchor.restrictions)]
             (restrictions.push! copied (copy-restriction item)))
           ;; Certificates are move-only, so the copy re-parses the exact DER.
-          (match (x509.parse-der
+          (match (x509.parse-anchor-der
             (byte_buf.as-bytes (& anchor.certificate.der))
             limits.certificate)
             [(x509.CertificateErr error)
@@ -564,7 +604,9 @@
         [(ExplicitPath path)
           (str_cat.str-cat "anchor file " (string.copy path))]
         [(LinuxBundle path)
-          (str_cat.str-cat "system bundle " (string.copy path))])]
+          (str_cat.str-cat "system bundle " (string.copy path))]
+        [(WindowsStore store)
+          (str_cat.str-cat "Windows store " (string.copy store))])]
     [what : String
       (match (& error.kind)
         [(InvalidLimit) "invalid limits"]

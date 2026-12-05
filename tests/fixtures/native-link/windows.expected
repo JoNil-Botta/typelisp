@@ -1563,11 +1563,27 @@ native-link-v1 {
       },
       {
         "dll": "ntdll.dll",
+        "symbol": "NtClose"
+      },
+      {
+        "dll": "ntdll.dll",
         "symbol": "NtCreateFile"
       },
       {
         "dll": "ntdll.dll",
+        "symbol": "NtEnumerateKey"
+      },
+      {
+        "dll": "ntdll.dll",
         "symbol": "NtMapViewOfSection"
+      },
+      {
+        "dll": "ntdll.dll",
+        "symbol": "NtOpenKeyEx"
+      },
+      {
+        "dll": "ntdll.dll",
+        "symbol": "NtQueryValueKey"
       },
       {
         "dll": "ntdll.dll",
@@ -1612,6 +1628,14 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "RtlCaptureStackBackTrace"
+      },
+      {
+        "dll": "ntdll.dll",
+        "symbol": "RtlFormatCurrentUserKeyPath"
+      },
+      {
+        "dll": "ntdll.dll",
+        "symbol": "RtlFreeUnicodeString"
       },
       {
         "dll": "kernel32.dll",

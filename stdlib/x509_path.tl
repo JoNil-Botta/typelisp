@@ -741,9 +741,13 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Anchor restrictions
-;: Windows FILETIME ticks (100 ns since 1601-01-01 UTC) to epoch milliseconds.
+;: First epoch millisecond at or after a Windows FILETIME cutoff.
 (define (filetime-ms [ticks : i64]) : i64
-  (- (/ ticks 10000) 11644473600000))
+  (+
+    (- (/ ticks 10000) 11644473600000)
+    (if (> (% ticks 10000) 0)
+      1
+      0)))
 
 ;: True when a validated SEQUENCE OF OID names serverAuth.
 (define (lists-server-auth? [list : (& l byte_buf.ByteBuf)]) : bool
@@ -756,22 +760,25 @@
       (let
         [entry : der.Range (der.contents (der.read! input (&mut inner)))]
         (when
-          (and (not inner.failed) (x509.oid-is? input entry (server-auth-oid)))
+          (and
+            (not inner.failed)
+            (or
+              (x509.oid-is? input entry (server-auth-oid))
+              (x509.oid-is? input entry (any-eku-oid))))
           (return true))))
     false))
 
 ;: Whether the anchor may terminate a serverAuth path for `leaf`. An EKU
 ;: allow-list must name serverAuth, a deny-list must not; a malformed list
-;: fails closed. `DisallowedAfter` distrusts leaves whose notBefore is at or
-;: after it, unless a deny-list is present (it then covers only the denied
-;: usages, which here exclude serverAuth). Unrecognised kinds fail closed.
+;: fails closed. Each cutoff applies independently using its own clock and
+;: usage scope. Unrecognised kinds fail closed.
 (define (anchor-check
   [anchor : (& a trust.Anchor)]
-  [leaf : (& l x509.Certificate)]) : Check
+  [leaf : (& l x509.Certificate)]
+  [now-ms : i64]) : Check
   (let
     [items : (& a (Slice trust.Restriction))
       (restrictions.view (& anchor.restrictions))]
-    [deny-list : bool false]
     (for [index (iterator.range 0 (length items))]
       (match (& (array-ref items index))
         [(trust.Unrecognised id _)
@@ -788,25 +795,34 @@
             (return
               (Fail (AnchorEkuRestricted (trust.copy-source (& anchor.source))))))]
         [(trust.EkuDeny list)
-          (set! deny-list true)
           (when
             (or
               (not (trust.oid-list-valid? (byte_buf.as-bytes list)))
               (lists-server-auth? list))
             (return
               (Fail (AnchorEkuRestricted (trust.copy-source (& anchor.source))))))]
-        [(trust.DisallowedAfter _) unit]))
-    (when
-      (not deny-list)
-      (for [index (iterator.range 0 (length items))]
-        (match (& (array-ref items index))
-          [(trust.DisallowedAfter ticks)
+        [(trust.DisallowedAfter ticks clock usages)
+          (let
+            [instant : i64
+              (match clock
+                [(trust.Issuance) leaf.not-before.epoch-ms]
+                [(trust.ValidationTime) now-ms])]
+            [applies : bool
+              (match usages
+                [(trust.AllUsages) true]
+                [(trust.OnlyUsages list)
+                  (unless
+                    (trust.oid-list-valid? (byte_buf.as-bytes list))
+                    (return
+                      (Fail
+                        (AnchorEkuRestricted
+                          (trust.copy-source (& anchor.source))))))
+                  (lists-server-auth? list)])]
             (when
-              (>= leaf.not-before.epoch-ms (filetime-ms ticks))
+              (and applies (>= instant (filetime-ms ticks)))
               (return
                 (Fail
-                  (AnchorDisallowedAfter (trust.copy-source (& anchor.source))))))]
-          [_ unit])))
+                  (AnchorDisallowedAfter (trust.copy-source (& anchor.source)))))))]))
     (Pass)))
 
 ;; ---------------------------------------------------------------------------
@@ -992,7 +1008,7 @@
         (when
           (issued-by? current (& anchor.certificate))
           (when (not (spend! search)) (return (fail-at (BudgetExhausted) -1)))
-          (match (anchor-check anchor leaf)
+          (match (anchor-check anchor leaf now-ms)
             [(Fail reason) (record! search reason (+ position 1))]
             [(Pass)
               (match (verify-signature current (& anchor.certificate))

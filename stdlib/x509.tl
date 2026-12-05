@@ -54,8 +54,8 @@
 (import (vector.vector pem.Block core) as pem_blocks)
 
 ;: Per-certificate DER, serial, extension and name budgets and PEM bundle caps.
-;: `zero-serial` admits a zero certificate serial for trust-anchor inputs only;
-;: several deployed roots carry serial 0, which RFC 5280 asks users to tolerate.
+;: `zero-serial` admits zero certificate serials. The trust loader also admits
+;: canonical signed certificate serials and zero AKI serials with this option.
 (defstruct Limits
   (der der.Limits)
   (max-serial-bytes i64)
@@ -279,25 +279,33 @@
       (set! position (+ position 1)))
     true))
 
-;: Require a positive canonical serial (zero when `zero?`), including AKI serials.
+;: Value policies for canonical DER INTEGER contents.
+(defenum SerialPolicy
+  (PositiveSerial)
+  (NonnegativeSerial)
+  (SignedSerial))
+
+;: Validate the DER integer and its encoded width before applying the profile.
 (define (serial!
   [input : (& input bytes)]
   [state : (&mut state der.Cursor)]
   [value : der.Tlv]
   [cap : i64]
-  [zero? : bool]) : der.Range
+  [policy : SerialPolicy]) : der.Range
   (der.integer! input state value)
-  (when
-    (not state.failed)
-    (when
-      (or
-        (> (- value.end value.content) cap)
-        (>= (cast (byte_buf.bytes-ref input value.content) : i64) 128)
-        (and
-          (not zero?)
-          (= (- value.end value.content) 1)
-          (= (byte_buf.bytes-ref input value.content) (cast 0 : u8))))
-      (der.fail! state (der.InvalidValue) value.content)))
+  (unless
+    state.failed
+    (let
+      [width : i64 (- value.end value.content)]
+      [first : i64 (cast (byte_buf.bytes-ref input value.content) : i64)]
+      (when
+        (or
+          (> width cap)
+          (match policy
+            [(PositiveSerial) (or (>= first 128) (and (= width 1) (= first 0)))]
+            [(NonnegativeSerial) (>= first 128)]
+            [(SignedSerial) false]))
+        (der.fail! state (der.InvalidValue) value.content))))
   (der.contents value))
 
 ;: Read a canonical nonnegative integer that fits i64.
@@ -369,7 +377,7 @@
   [cap : i64]) : der.Range
   (let
     [value : der.Tlv (take! input state position end 0 2 false)]
-    (serial! input state value cap false)))
+    (serial! input state value cap (PositiveSerial))))
 
 ;: Read the one complete optional parameter value.
 (define (parameter!
@@ -893,7 +901,8 @@
   [input : (& input bytes)]
   [state : (&mut state der.Cursor)]
   [value : der.Tlv]
-  [limits : Limits]) : AuthorityKeyIdentifier
+  [limits : Limits]
+  [serial-policy : SerialPolicy]) : AuthorityKeyIdentifier
   (tag! state value 16 true)
   (let
     [position : i64 value.content]
@@ -923,7 +932,7 @@
           [(= field.tag 2)
             (set!
               serial
-              (serial! input state field limits.max-serial-bytes false))]
+              (serial! input state field limits.max-serial-bytes serial-policy))]
           [else unit])))
     (when
       (or
@@ -1038,6 +1047,7 @@
   [state : (&mut state der.Cursor)]
   [wrapper : der.Tlv]
   [limits : Limits]
+  [aki-policy : SerialPolicy]
   [out : (&mut out Certificate)]) : unit
   (let
     [outer : i64 wrapper.content]
@@ -1111,7 +1121,9 @@
                 (der.fail! state (der.InvalidValue) inner.content))
               (set! out.subject-key-id (der.contents inner))]
             [(= kind 35)
-              (set! out.authority-key-id (aki! input state inner limits))]
+              (set!
+                out.authority-key-id
+                (aki! input state inner limits aki-policy))]
             [(= kind 17)
               (tag! state inner 16 true)
               (set!
@@ -1153,13 +1165,13 @@
           state
           (take! input state (&mut position) rsa.end 0 2 false)
           limits.der.max-bytes
-          false)
+          (PositiveSerial))
         (serial!
           input
           state
           (take! input state (&mut position) rsa.end 0 2 false)
           limits.der.max-bytes
-          false)
+          (PositiveSerial))
         (complete! state position rsa.end))]
     [(oid-is? input algorithm.oid "2b6570")
       (when (!= key.length 32) (der.fail! state (der.InvalidValue) key.start))]
@@ -1222,6 +1234,28 @@
 
 ;: Parse one borrowed DER certificate and allocate its owner only after success.
 (define (parse-der [input : (& input bytes)] [limits : Limits]) : CertificateResult
+  (parse-der-with-serial-policy
+    input
+    limits
+    (if limits.zero-serial
+      (NonnegativeSerial)
+      (PositiveSerial))))
+
+;: Parse trust-anchor inputs with legacy signed serials. Disabling the serial
+;: allowance in the caller's limits restores the positive-only profile.
+(define (parse-anchor-der [input : (& input bytes)] [limits : Limits]) : CertificateResult
+  (parse-der-with-serial-policy
+    input
+    limits
+    (if limits.zero-serial
+      (SignedSerial)
+      (PositiveSerial))))
+
+;: Only the legacy signed-anchor profile permits a zero AKI serial.
+(define (parse-der-with-serial-policy
+  [input : (& input bytes)]
+  [limits : Limits]
+  [policy : SerialPolicy]) : CertificateResult
   (when
     (not (limits-valid? limits))
     (return (CertificateErr (der.Error (der.InvalidLimit) 0))))
@@ -1234,13 +1268,14 @@
       0
       (&mut state))
     (when state.failed (return (CertificateErr state.error)))
-    (parse-validated input limits state)))
+    (parse-validated input limits state policy)))
 
 ;: Decode schema fields after canonical validation, preserving its work budget.
 (define (parse-validated
   [input : (& input bytes)]
   [limits : Limits]
-  [initial : der.Cursor]) : CertificateResult
+  [initial : der.Cursor]
+  [policy : SerialPolicy]) : CertificateResult
   (let
     [state : der.Cursor initial]
     [position : i64 0]
@@ -1272,12 +1307,7 @@
     (set! out.version (+ version 1))
     (set!
       out.serial
-      (serial!
-        input
-        (&mut state)
-        serial
-        limits.max-serial-bytes
-        limits.zero-serial))
+      (serial! input (&mut state) serial limits.max-serial-bytes policy))
     (set! out.tbs (der.encoded tbs))
     (set! out.signature-algorithm signature-algorithm)
     (let
@@ -1359,7 +1389,15 @@
             (der.fail! (&mut state) (der.InvalidTag) optional.start))
           (set! previous optional.tag)
           (if (= optional.tag 3)
-            (extensions! input (&mut state) optional limits (&mut out))
+            (extensions!
+              input
+              (&mut state)
+              optional
+              limits
+              (match policy
+                [(SignedSerial) (NonnegativeSerial)]
+                [_ (PositiveSerial)])
+              (&mut out))
             (begin
               (der.bits! input (&mut state) optional)
               (if (= optional.tag 1)

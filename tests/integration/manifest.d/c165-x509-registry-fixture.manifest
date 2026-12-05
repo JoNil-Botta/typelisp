@@ -1,0 +1,1 @@
+x509_trust_windows_fixture|windows|0,1,2|tests/integration/x509_trust_windows_fixture.tl|42|-|-|stdlib/tests/fixtures/x509/ec-acc.hex.in stdlib/tests/fixtures/x509/trustwave-p256.hex.in stdlib/x509_trust_windows_host.tl stdlib/x509_trust_windows.tl stdlib/x509_trust.tl stdlib/x509.tl|stage-stdlib

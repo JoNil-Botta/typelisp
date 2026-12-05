@@ -77,6 +77,21 @@
     [(path.UnsupportedAlgorithm) wire.alert-unsupported-certificate]
     [_ wire.alert-bad-certificate]))
 
+;: The server Certificate must have an empty request context. This client
+;: offers no extensions for any CertificateEntry in the chain.
+(define (server-certificate-metadata-alert [chain : (& wire.TlsCertificate)]) : i64
+  (unless
+    (= (buf.len (& chain.context)) 0)
+    (return wire.alert-illegal-parameter))
+  (let
+    [i : i64 0]
+    (while (< i (array-length chain.entries))
+      (unless
+        (= (array-length (array-ref chain.entries i).extensions) 0)
+        (return wire.alert-unsupported-extension))
+      (set! i (+ i 1))))
+  0)
+
 ;: Validate the presented chain against explicit anchors at an explicit instant.
 ;: The verified key is copied into independent public-key storage.
 (define (verify
@@ -87,9 +102,8 @@
   [now-ms : i64]) : Verification
   (let
     [count : i64 (array-length chain.entries)]
-    (unless
-      (= (buf.len (& chain.context)) 0)
-      (return (Rejected wire.alert-illegal-parameter)))
+    [code (server-certificate-metadata-alert chain)]
+    (unless (= code 0) (return (Rejected code)))
     (unless
       (and
         (x509.limits-valid? policy.certificate)
@@ -107,10 +121,6 @@
         (let
           [entry : (& chain wire.TlsCertificateEntry)
             (& (array-ref chain.entries index))]
-          ;; This client offers no CertificateEntry extensions.
-          (unless
-            (= (array-length entry.extensions) 0)
-            (return (Rejected wire.alert-unsupported-extension)))
           (match (x509.parse-der
             (buf.as-bytes (& entry.data))
             policy.certificate)

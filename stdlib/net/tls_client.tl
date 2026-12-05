@@ -553,7 +553,9 @@
               (= (array-length chain.entries) 0)
               (return wire.alert-decode-error))
             (let
+              [code (verify.server-certificate-metadata-alert (& chain))]
               [authenticate c.auth.verify]
+              (unless (= code 0) (return code))
               (match (authenticate
                 (& chain)
                 (& c.auth.anchors)

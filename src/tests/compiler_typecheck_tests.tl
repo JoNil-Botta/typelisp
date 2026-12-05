@@ -6476,8 +6476,48 @@
 (define (compiler-typecheck-op-eq-mismatch-source) : String
   "(define (main) : bool (= 1 true))")
 
+(define (compiler-typecheck-equality-tests-ok?) : bool
+  (let
+    [bare-referent-error : String
+      "typecheck: equality cannot compare bare str, bytes, or Slice operands"]
+    (and
+      (compiler-typecheck-error-ok?
+        "(define (main [a : i32] [b : i64]) : bool (!= a b))"
+        "typecheck: equality operands must match")
+      (compiler-typecheck-ok?
+        "(defstruct Pair (first i64) (second i64))
+(define (compare [x : Pair] [y : Pair] [a : String] [b : String]) : bool
+  (let [_pair-eq (= x y)] [_pair-ne (!= x y)]
+    [_text-eq (= a b)] [_text-ne (!= a b)]
+    (if (= true true) (!= unit unit) false)))")
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a (Slice i64))] [b : (& b (Slice i64))]) : bool
+  (= (deref a) (deref b)))"
+        (string.copy (& bare-referent-error)))
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a (Slice i64))] [b : (& b (Slice i64))]) : bool
+  (!= (deref a) (deref b)))"
+        (string.copy (& bare-referent-error)))
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a bytes)] [b : (& b bytes)]) : bool
+  (= (deref a) (deref b)))"
+        (string.copy (& bare-referent-error)))
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a bytes)] [b : (& b bytes)]) : bool
+  (!= (deref a) (deref b)))"
+        (string.copy (& bare-referent-error)))
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a str)] [b : (& b str)]) : bool
+  (= (deref a) (deref b)))"
+        (string.copy (& bare-referent-error)))
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a str)] [b : (& b str)]) : bool
+  (!= (deref a) (deref b)))"
+        bare-referent-error))))
+
 (define (compiler-typecheck-operator-tests-ok?) : bool
   (and
+    (compiler-typecheck-equality-tests-ok?)
     (compiler-typecheck-error-ok?
       (compiler-typecheck-op-eq-mismatch-source)
       "typecheck: equality operands must match")

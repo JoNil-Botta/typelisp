@@ -1,26 +1,26 @@
 (defenum S
-  (Empty)
+  (empty)
   (Full i64))
 
 (defstruct Fields
-  (Empty S))
+  (empty S))
 
 (define (value [s : (& S)]) : i64
   (match s
-    [Empty 7]
+    [empty 7]
     [(Full x) x]))
 
 (define (tail) : i64
-  (value (& S.Empty)))
+  (value (& S.empty)))
 
 (define (keep [s : (& S)]) : (& S)
   s)
 
-(define (shadow [Empty : S]) : i64
-  (value (keep (& Empty))))
+(define (shadow [empty : S]) : i64
+  (value (keep (& empty))))
 
-(define (project [S : Fields]) : i64
-  (value (keep (& S.Empty))))
+(define (project [fields : Fields]) : i64
+  (value (keep (& fields.empty))))
 
 (define (write [s : (&mut S)]) : i64
   (set! (deref s) (Full 5))
@@ -28,8 +28,8 @@
 
 (define (main) : i64
   (+
-    (value (& Empty))
+    (value (& empty))
     (tail)
     (shadow (Full 11))
     (project (Fields (Full 12)))
-    (write (&mut Empty))))
+    (write (&mut empty))))

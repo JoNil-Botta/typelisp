@@ -4649,7 +4649,7 @@
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
   [modules : ast.AstDeclModuleList]
-  [seen : sym_i64_env.SymI64Env]) : unit
+  [seen : sym_i64_env.SymI64Env]) : bool
   (for [index (iterator.range 0 compiler-load-runtime-prelude-cache-capacity)]
     (let
       [store? : bool
@@ -4659,11 +4659,12 @@
             (compiler-load-prelude-cache-key-equal? slot-key (& key))])]
       (when
         store?
-        (return
-          (owned_view.compiler-owned-cell-set!
-            state.runtime-prelude-cache
-            index
-            (CompilerLoadPreludeCacheFull key decls paths modules seen)))))))
+        (owned_view.compiler-owned-cell-set!
+          state.runtime-prelude-cache
+          index
+          (CompilerLoadPreludeCacheFull key decls paths modules seen))
+        (return true))))
+  false)
 
 (define (compiler-load-session-state-runtime-prelude-cache-store
   [state : CompilerLoadSessionState]
@@ -4674,14 +4675,15 @@
   [seen : sym_i64_env.SymI64Env]) : unit
   (compiler-load-session-state-runtime-prelude-cache-ensure!
     (owned_view.compiler-owned-shared-view state))
-  (compiler-load-session-state-runtime-prelude-cache-store-at
-    state
-    (owned_view.compiler-owned-reference-shared-view key)
-    (owned_view.compiler-owned-reference-shared-view decls)
-    (owned_view.compiler-owned-reference-shared-view paths)
-    (owned_view.compiler-owned-reference-shared-view modules)
-    seen)
-  (compiler-load-session-state-note-persistent! state))
+  (when
+    (compiler-load-session-state-runtime-prelude-cache-store-at
+      state
+      (owned_view.compiler-owned-reference-shared-view key)
+      (owned_view.compiler-owned-reference-shared-view decls)
+      (owned_view.compiler-owned-reference-shared-view paths)
+      (owned_view.compiler-owned-reference-shared-view modules)
+      seen)
+    (compiler-load-session-state-note-persistent! state)))
 
 (define (compiler-load-session-state-runtime-prelude-cache-store-with-pools
   [state : CompilerLoadSessionState]
@@ -4693,14 +4695,15 @@
   [pools : ast.AstNodePoolContext]) : unit
   (compiler-load-session-state-runtime-prelude-cache-ensure!
     (owned_view.compiler-owned-shared-view state))
-  (compiler-load-session-state-runtime-prelude-cache-store-at
-    state
-    (owned_view.compiler-owned-reference-shared-view key)
-    (owned_view.compiler-owned-reference-shared-view decls)
-    (owned_view.compiler-owned-reference-shared-view paths)
-    (owned_view.compiler-owned-reference-shared-view modules)
-    seen)
-  (compiler-load-session-state-note-persistent-with-pools! state pools))
+  (when
+    (compiler-load-session-state-runtime-prelude-cache-store-at
+      state
+      (owned_view.compiler-owned-reference-shared-view key)
+      (owned_view.compiler-owned-reference-shared-view decls)
+      (owned_view.compiler-owned-reference-shared-view paths)
+      (owned_view.compiler-owned-reference-shared-view modules)
+      seen)
+    (compiler-load-session-state-note-persistent-with-pools! state pools)))
 
 (define (compiler-load-root-cache-ids-from
   [roots : (& roots svec.Vec)]

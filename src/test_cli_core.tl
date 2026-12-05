@@ -5297,7 +5297,9 @@
     (tltest-write-integration-header (& source)))
   (unless
     (tltest-decls-have-main? (& decls))
-    (when invocation.staging.active (tltest-write-integration-header (& source)))
+    (when
+      invocation.staging.active
+      (tltest-write-integration-header (& source)))
     (io.print-error
       (cdiag.compiler-diagnostic-tool-message
         (TestHarness)

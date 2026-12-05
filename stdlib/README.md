@@ -157,6 +157,7 @@ so this section only maps the modules by area. Import a module with
   `ssh_transport` (client transport engine over an injected duplex stream),
   `ssh_kex_exchange` (authenticated curve25519-sha256 client exchange),
   `ssh_aes128_gcm` (RFC 5647 packet protection with per-key limits),
+  `ssh_private_key` (caller-selected OpenSSH Ed25519 credential provider),
   `ssh_userauth_client` (public-key userauth over a handed-off transport session),
   `ssh_exec` (one session channel and one exec over the authenticated connection),
   `ssh_client_transport` (authenticated client transport: exchange events, host trust and the userauth handoff),

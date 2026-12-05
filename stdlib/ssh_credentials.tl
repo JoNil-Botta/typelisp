@@ -159,18 +159,26 @@
   [work : i64]) : (CallControl cancel-life)
   (CallControl source deadline-ms work))
 
-;: Cooperative checkpoint. Charge before bounded work, including any scans.
-;: A noninterruptible backend operation must reserve its work before starting.
-(define (checkpoint!
-  [control : (&mut ctl (CallControl cancel-life))]
-  [work : i64]) : Status
+;: Check cancellation and deadline without spending work.
+(define (poll [control : (& (CallControl cancel-life))]) : Status
   (when
     (not (= (atomic.atomic-i64-load (& control.cancel.flag) 0) 0))
     (return (Failed Canceled)))
   (match (time.monotonic-ms)
     [(OkTimeMs now)
-      (when (>= now control.deadline-ms) (return (Failed Deadline)))]
-    [_ (return (Failed Unavailable))])
+      (if (>= now control.deadline-ms)
+        (Failed Deadline)
+        Done)]
+    [_ (Failed Unavailable)]))
+
+;: Cooperative checkpoint. Charge before bounded work, including any scans.
+;: A noninterruptible backend operation must reserve its work before starting.
+(define (checkpoint!
+  [control : (&mut ctl (CallControl cancel-life))]
+  [work : i64]) : Status
+  (match (poll (& (deref control)))
+    [(Failed why) (return (Failed why))]
+    [(Done) unit])
   (when
     (or (< work 0) (< control.work-left work))
     (return (Failed ResourceLimit)))

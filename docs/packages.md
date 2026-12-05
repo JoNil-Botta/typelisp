@@ -315,19 +315,29 @@ in cache path order. Staging and quarantine directories are excluded.
   entry during the scan.
 
 Sizes count regular-file bytes, including metadata, repository internals and
-derived outputs. Link and special nodes contribute no bytes. Filesystem
-observations are best effort while publishers are active. Every entry reports
-unverified integrity. Status does not authenticate the recorded inventory
-digest or verify the checkout. Neither query invokes Git, downloads sources, acquires
-a writer lock, creates directories, repairs entries, or changes files.
+derived outputs. Link and special nodes contribute no bytes. Status reports
+unverified integrity for every entry.
 
-Both commands accept `--message-format <human|json>`. JSON uses the schema-1
+`typelisp cache verify` checks each lock reference against its locked Git
+commit and checkout inventory using the same source validator as a build.
+It reads and hashes tracked files and rejects extra inputs. Root cache proof
+files and `.git` are outside the source inventory. Generated files under the
+root `target/` directory are allowed, and tracked files there still have to
+match the commit. Orphan entries are listed with unverified integrity. Verify
+reports unavailable if the published directory changes during the check.
+Size is best effort and can be unavailable for a verified checkout.
+
+All three commands run without invoking Git, accessing the network, acquiring
+a writer lock, creating directories, repairing entries, or changing files.
+They accept `--message-format <human|json>`. JSON uses the schema-1
 [CLI event stream](cli-events.md). Unavailable observations, inventory or lock
 errors, missing or non-regular selected manifests, and invalid arguments yield
-a nonzero exit. Ordinary missing, partial and corrupt cache states can be
-inspected successfully. Run `typelisp cache --help` for the supported commands
-and options. The CLI rejects unknown commands or options, positional arguments,
-missing or duplicate option values, and unsupported message formats.
+a nonzero exit. Status can report ordinary missing, partial and corrupt cache
+states successfully. Verify reports all selected failures before exiting
+nonzero, and succeeds with no locked references when the inventory is readable.
+Run `typelisp cache --help` for the supported commands and options. The CLI
+rejects unknown commands or options, positional arguments, missing or duplicate
+option values, and unsupported message formats.
 
 To enable Bash completion for these commands, run
 `source scripts/typelisp-cache-completion.sh` from the repository checkout.

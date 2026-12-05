@@ -91162,6 +91162,371 @@ inl.entry.0.cont:
   bitfold-rewrites-choose-and-majority-across-widths
   (test.assert-i64-eq (opt-bitfold-self-test) 0 "bitfold fixtures"))
 
+;; --- loop_promote -----------------------------------------------------------
+;;
+;; A two-lane u32 array is reserved in the entry block, written there, updated
+;; in a counted loop at literal lanes, and read back after the loop at a
+;; computed lane -- the read that keeps aggregate_split off it. The loop has a
+;; second exit, the `yes` arm of the body's branch to `early`, and `exit` joins
+;; the two exit paths with a phi. `shape`:
+;;   0  POSITIVE: the loop is promoted
+;;   1  NEGATIVE: the loop calls out
+;;   2  NEGATIVE: the array's address is passed to a call (escapes)
+;;   3  NEGATIVE: the loop reads the array at a computed lane
+;;   4  NEGATIVE: the loop reads and writes a u8 at the u32 lane's offset
+;;   5  NEGATIVE: the loop reads and writes a u8 inside the u32 lane
+;;   6  NEGATIVE: the closure runs through a reassigned parameter
+(define (opt-promote-phi
+  [a : ir.CompilerIrValue]
+  [la : String]
+  [b : ir.CompilerIrValue]
+  [lb : String]) : ir.CompilerIrPhiInputSeq
+  (ir.compiler-ir-phi-input-seq-prepend
+    a
+    (ir.compiler-ir-label (& la))
+    (&
+      (ir.compiler-ir-phi-input-seq-prepend
+        b
+        (ir.compiler-ir-label (& lb))
+        (& (ir.compiler-ir-phi-input-seq-empty))))))
+
+(define (opt-promote-fixture [shape : i64]) : ir.CompilerIrFunction
+  (Function
+    (opt-test-symbol "main")
+    (if (= shape 6)
+      (ir.compiler-ir-param-seq-prepend
+        (Param "p" (I64) 28)
+        (ir.compiler-ir-param-seq-empty))
+      (ir.compiler-ir-param-seq-empty))
+    (I64)
+    31
+    (ir.compiler-ir-blocks
+      (opt-agsplit-block
+        "entry"
+        (opt-test-instrs
+          (ir.CompilerIrInstr.EntryArgc 0)
+          (ir.CompilerIrInstr.Alloc 1 (U64))
+          (ir.CompilerIrInstr.Alloc 2 (U64))
+          (ir.CompilerIrInstr.AddrOf 3 2 2)
+          (ir.CompilerIrInstr.Gep 4 (Var 3) (I64 0) (U32))
+          (ir.CompilerIrInstr.StorePtr (Var 4) (I64 5) (U32))
+          (ir.CompilerIrInstr.Gep 5 (Var 3) (I64 1) (U32))
+          (ir.CompilerIrInstr.StorePtr (Var 5) (I64 9) (U32))
+          (if (= shape 2)
+            (ir.CompilerIrInstr.Call
+              17
+              cbi.compiler-builtin-id-tl-alloc
+              (One (Var 3))
+              (I64))
+            (ir.CompilerIrInstr.Mov 17 (I64 0) (I64)))
+          (if (= shape 6)
+            (ir.CompilerIrInstr.Mov 28 (Var 3) (I64))
+            (ir.CompilerIrInstr.Mov 28 (I64 0) (I64)))
+          (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "pre"))))
+      (opt-agsplit-block
+        "pre"
+        (opt-test-instrs
+          (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "head"))))
+      (opt-agsplit-block
+        "head"
+        (opt-test-instrs
+          (ir.CompilerIrInstr.Phi
+            6
+            (opt-promote-phi (I64 0) "pre" (Var 13) "body")
+            (I64))
+          (ir.CompilerIrInstr.BinOp 7 Lt (Var 6) (Var 0) (I64))
+          (ir.CompilerIrInstr.Branch
+            (Var 7)
+            (ir.compiler-ir-label "body")
+            (ir.compiler-ir-label "exit"))))
+      (opt-agsplit-block
+        "body"
+        (opt-test-instrs
+          (ir.CompilerIrInstr.Gep
+            8
+            (if (= shape 6)
+              (Var 28)
+              (Var 3))
+            (I64 0)
+            (U32))
+          (ir.CompilerIrInstr.Load 9 (Var 8) (U32))
+          (if (or (= shape 4) (= shape 5))
+            (ir.CompilerIrInstr.Gep
+              24
+              (Var 3)
+              (if (= shape 4)
+                (I64 0)
+                (I64 1))
+              (U8))
+            (ir.CompilerIrInstr.Mov 24 (I64 0) (I64)))
+          (if (or (= shape 4) (= shape 5))
+            (ir.CompilerIrInstr.Load 25 (Var 24) (U8))
+            (ir.CompilerIrInstr.Mov 25 (I64 0) (I64)))
+          (if (or (= shape 4) (= shape 5))
+            (ir.CompilerIrInstr.StorePtr (Var 24) (Var 25) (U8))
+            (ir.CompilerIrInstr.Mov 25 (Var 25) (I64)))
+          (ir.CompilerIrInstr.BinOp 16 BitAnd (Var 6) (I64 1) (I64))
+          (ir.CompilerIrInstr.Gep
+            10
+            (Var 3)
+            (if (= shape 3)
+              (Var 16)
+              (I64 1))
+            (U32))
+          (ir.CompilerIrInstr.Load 11 (Var 10) (U32))
+          (ir.CompilerIrInstr.BinOp 12 Add (Var 9) (Var 11) (U32))
+          (ir.CompilerIrInstr.StorePtr (Var 8) (Var 11) (U32))
+          (ir.CompilerIrInstr.StorePtr (Var 10) (Var 12) (U32))
+          (if (= shape 1)
+            (ir.CompilerIrInstr.Call
+              18
+              cbi.compiler-builtin-id-tl-alloc
+              (One (I64 8))
+              (I64))
+            (ir.CompilerIrInstr.Mov 18 (I64 0) (I64)))
+          (ir.CompilerIrInstr.BinOp 13 Add (Var 6) (I64 1) (I64))
+          (ir.CompilerIrInstr.BinOp 26 Lt (I64 2) (Var 13) (I64))
+          (ir.CompilerIrInstr.Branch
+            (Var 26)
+            (ir.compiler-ir-label "early")
+            (ir.compiler-ir-label "head"))))
+      (opt-agsplit-block
+        "early"
+        (opt-test-instrs
+          (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "exit"))))
+      (opt-agsplit-block
+        "exit"
+        (opt-test-instrs
+          (ir.CompilerIrInstr.Phi
+            27
+            (opt-promote-phi (Var 6) "head" (I64 7) "early")
+            (I64))
+          (ir.CompilerIrInstr.BinOp 14 BitAnd (Var 0) (I64 1) (I64))
+          (ir.CompilerIrInstr.Gep 15 (Var 3) (Var 14) (U32))
+          (ir.CompilerIrInstr.Load 19 (Var 15) (U32))
+          (ir.CompilerIrInstr.Gep 20 (Var 3) (I64 0) (U32))
+          (ir.CompilerIrInstr.Load 21 (Var 20) (U32))
+          (ir.CompilerIrInstr.BinOp 22 Mul (Var 19) (I64 1000) (I64))
+          (ir.CompilerIrInstr.BinOp 23 Add (Var 22) (Var 21) (I64))
+          (ir.CompilerIrInstr.BinOp 29 Mul (Var 27) (I64 1000000) (I64))
+          (ir.CompilerIrInstr.BinOp 30 Add (Var 23) (Var 29) (I64))
+          (ir.CompilerIrInstr.Return (Some (Var 30))))))
+    Ordinary
+    false))
+
+;; A small interpreter for the fixture's instruction set: one 64-byte frame
+;; object at address 4096, u32 lanes kept whole at their byte offset.
+(define (opt-promote-value
+  [vars : (& vars (__tl_dyn-array i64))]
+  [value : (& value ir.CompilerIrValue)]) : i64
+  (match value
+    [(Var id) (array-ref vars id)]
+    [(I64 literal) literal]
+    [_ -1]))
+
+(define (opt-promote-elem-size [ty : (& ty ast.AstType)]) : i64
+  (match ty
+    [(U8) 1]
+    [(U32) 4]
+    [_ 8]))
+
+(define (opt-promote-mask [ty : (& ty ast.AstType)] [value : i64]) : i64
+  (match ty
+    [(U32) (bit-and value 4294967295)]
+    [_ value]))
+
+(define (opt-promote-block-index
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [label : i64]) : i64
+  (match blocks
+    [(Array seq)
+      (let
+        [found : i64 -1]
+        (for [b (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(Block l _) (when (= l label) (set! found b))]))
+        found)]))
+
+;; The returned value, or -1 on anything the interpreter does not model.
+(define (opt-promote-eval [func : (& func ir.CompilerIrFunction)] [argc : i64]) : i64
+  (match func
+    [(Function _ _ _ frame blocks _ _)
+      (let
+        [vars : (__tl_dyn-array i64) (__tl_make-array i64 (+ frame 1))]
+        [mem : (__tl_dyn-array i64) (__tl_make-array i64 64)]
+        [block : i64 0]
+        [prev : i64 -1]
+        [result : i64 -1]
+        [steps : i64 0]
+        (while (and (>= block 0) (< steps 100000))
+          (match (& blocks)
+            [(Array seq)
+              (match (ir.compiler-ir-block-seq-borrow seq block)
+                [(Block label instrs)
+                  (let
+                    [next : i64 -1]
+                    (for [at (iterator.range 0 instrs.len)]
+                      (+= steps 1)
+                      (match (& (array-ref instrs.slots at))
+                        [(EntryArgc dst) (set! (array-ref vars dst) argc)]
+                        [(Alloc _ _) unit]
+                        [(AddrOf dst _ _) (set! (array-ref vars dst) 4096)]
+                        [(Gep dst base index ty)
+                          (set!
+                            (array-ref vars dst)
+                            (+
+                              (opt-promote-value (& vars) base)
+                              (*
+                                (opt-promote-value (& vars) index)
+                                (opt-promote-elem-size ty))))]
+                        [(Load dst address ty)
+                          (set!
+                            (array-ref vars dst)
+                            (opt-promote-mask
+                              ty
+                              (array-ref
+                                mem
+                                (- (opt-promote-value (& vars) address) 4096))))]
+                        [(StorePtr address value ty)
+                          (set!
+                            (array-ref
+                              mem
+                              (- (opt-promote-value (& vars) address) 4096))
+                            (opt-promote-mask
+                              ty
+                              (opt-promote-value (& vars) value)))]
+                        [(Mov dst value ty)
+                          (set!
+                            (array-ref vars dst)
+                            (opt-promote-mask
+                              ty
+                              (opt-promote-value (& vars) value)))]
+                        [(BinOp dst op lhs rhs ty)
+                          (let
+                            [a : i64 (opt-promote-value (& vars) lhs)]
+                            [b : i64 (opt-promote-value (& vars) rhs)]
+                            (set!
+                              (array-ref vars dst)
+                              (opt-promote-mask
+                                ty
+                                (match op
+                                  [(Add) (+ a b)]
+                                  [(Mul) (* a b)]
+                                  [(BitAnd) (bit-and a b)]
+                                  [(Lt)
+                                    (if (< a b)
+                                      1
+                                      0)]
+                                  [_ -1]))))]
+                        [(Phi dst inputs _)
+                          (for [k (iterator.range 0 inputs.len)]
+                            (let
+                              [input
+                                (ir.compiler-ir-phi-input-seq-borrow inputs k)]
+                              (when
+                                (= input.label prev)
+                                (set!
+                                  (array-ref vars dst)
+                                  (opt-promote-value (& vars) (& input.value))))))]
+                        [(Jump target) (set! next target)]
+                        [(Branch cond yes no)
+                          (set!
+                            next
+                            (if (!= (opt-promote-value (& vars) cond) 0)
+                              yes
+                              no))]
+                        [(Return maybe)
+                          (match maybe
+                            [(Some value)
+                              (set! result (opt-promote-value (& vars) value))]
+                            [(No) unit])]
+                        [_ (set! steps 1000000)]))
+                    (set! prev label)
+                    (set!
+                      block
+                      (if (< next 0)
+                        -1
+                        (opt-promote-block-index (& blocks) next))))])]))
+        (if (>= steps 100000)
+          -1
+          result))]))
+
+(define (opt-promote-count [func : (& func ir.CompilerIrFunction)] [kind : i64]) : i64
+  (opt-agsplit-count-function func kind 0))
+
+;; 42 when every shape behaves.
+(define (compiler-optimize-loop-promote-self-test) : i64
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [status : i64 42]
+    (for [shape (iterator.range 0 7)]
+      (let
+        [before : ir.CompilerIrFunction (opt-promote-fixture shape)]
+        [after : ir.CompilerIrFunction
+          (opt.opt-loop-promote-function (opt-promote-fixture shape))]
+        [loads : i64 (opt-promote-count (& after) (opt-agsplit-kind-load))]
+        [stores : i64
+          (opt-promote-count (& after) (opt-agsplit-kind-store-ptr))]
+        ;; The pass leaves the lane vars multi-def for `ssa`; the whole
+        ;; level-2 pipeline over the fixture must verify.
+        (unless
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-function
+                (&
+                  (match (opt-test-optimize-program-with-level
+                    (Program
+                      (ir.compiler-ir-global-seq-empty)
+                      (ir.compiler-ir-function-seq-prepend
+                        (& (opt-promote-fixture shape))
+                        (& (ir.compiler-ir-function-seq-empty)))
+                      (ir.compiler-ir-extern-seq-empty)
+                      (ir.CompilerIrReturnStorageAuthority.None))
+                    2)
+                    [(Program _ funcs _ _authority)
+                      (ir.compiler-ir-function-seq-ref funcs 0)])))))
+          (set! status (+ 100 shape)))
+        ;; the body's 2 loads and 2 stores become 2 preheader loads and
+        ;; 2 stores on each of the 2 exit edges, and the frame grows by 2 lane
+        ;; vars and 2 + 2 * 2 lane addresses; the 2 entry stores and 2 exit
+        ;; loads stay
+        (if (= shape 0)
+          (when
+            (or
+              (!= loads 4)
+              (!= stores 6)
+              (!= (opt.opt-function-frame (& after)) 39))
+            (set! status (+ 200 (* 10 loads) stores)))
+          (when
+            (or
+              (!=
+                (opt.opt-function-frame (& after))
+                (opt.opt-function-frame (& before)))
+              (!= loads (opt-promote-count (& before) (opt-agsplit-kind-load)))
+              (!=
+                stores
+                (opt-promote-count (& before) (opt-agsplit-kind-store-ptr))))
+            (set! status (+ 300 shape))))
+        ;; the same result for zero, one and several trips
+        (when
+          (or (= shape 0) (= shape 3))
+          (for [argc (iterator.range 0 5)]
+            (when
+              (or
+                (!=
+                  (opt-promote-eval (& before) argc)
+                  (opt-promote-eval (& after) argc))
+                (< (opt-promote-eval (& before) argc) 0))
+              (set! status (+ 400 (* 10 shape) argc)))))))
+    status))
+
+(test
+  loop-promote-keeps-a-loop-array-in-vars
+  (test.assert-i64-eq
+    (compiler-optimize-loop-promote-self-test)
+    42
+    "compiler-optimize-loop-promote-self-test"))
+
 ;; --- versioning-guard bound merging (bce_guard_min) --------------------------
 (define (opt-gm-function [name : String] [text : String]) : ir.CompilerIrFunction
   (Function

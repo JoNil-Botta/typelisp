@@ -1249,10 +1249,12 @@
   [redundant-begin : bool]
   [manual-result-propagation : bool]
   [_prefer-dotted-field : bool]
-  [name-case : bool]) : LintPolicyAssignments
+  [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]) : LintPolicyAssignments
   (let
     [slots : (__tl_dyn-array LintPolicyAssignment)
-      (__tl_make-array LintPolicyAssignment 8)]
+      (__tl_make-array LintPolicyAssignment 10)]
     [len : i64 0]
     (if deprecated-string-concat
       (set!
@@ -1320,6 +1322,24 @@
           len
           (lint_core.lint-rule-type-name-case-id)
           "--name-case expands type-name-case at-least-warn")))
+    (when
+      noncanonical-boolean-expression
+      (set!
+        len
+        (lint-policy-legacy-assignment-add
+          (&mut slots)
+          len
+          (lint_core.lint-rule-noncanonical-boolean-expression-id)
+          "--noncanonical-boolean-expression at-least-warn")))
+    (when
+      identical-if-branches
+      (set!
+        len
+        (lint-policy-legacy-assignment-add
+          (&mut slots)
+          len
+          (lint_core.lint-rule-identical-if-branches-id)
+          "--identical-if-branches at-least-warn")))
     (LintPolicyAssignments slots len)))
 
 (define (lint-policy-legacy-resolution
@@ -1328,7 +1348,9 @@
   [redundant-begin : bool]
   [manual-result-propagation : bool]
   [prefer-dotted-field : bool]
-  [name-case : bool]) : LintPolicyResolution
+  [name-case : bool]
+  [noncanonical-boolean-expression : bool]
+  [identical-if-branches : bool]) : LintPolicyResolution
   (lint-policy-resolve
     (lint-policy-groups-empty)
     (lint-policy-legacy-assignments
@@ -1337,7 +1359,9 @@
       redundant-begin
       manual-result-propagation
       prefer-dotted-field
-      name-case)))
+      name-case
+      noncanonical-boolean-expression
+      identical-if-branches)))
 
 (defstruct LintPolicyResolvedFinding
   (finding lint_core.LintFinding)

@@ -3593,6 +3593,8 @@
   0)
 (define compiler-load-edit-mark : i64
   0)
+(define compiler-load-edit-can-rewind : bool
+  false)
 (define compiler-load-edit-reader-floor : CompilerLoadReaderFloor
   (CompilerLoadReaderFloor 0 0 0 0 (parser.CompilerParseOriginCheckpoint 0 0 0)))
 
@@ -3615,6 +3617,7 @@
 (define (compiler-load-edit-begin! [owner : i64]) : unit
   (ast.ast-node-pool-edit-owner-set! owner)
   (set! compiler-load-edit-owner owner)
+  (set! compiler-load-edit-can-rewind true)
   (set!
     compiler-load-edit-mark
     (in-arena
@@ -3624,7 +3627,7 @@
 
 (define (compiler-load-edit-end!) : unit
   (when
-    (> compiler-load-edit-mark 0)
+    compiler-load-edit-can-rewind
     (in-arena
       (unsafe
         (arena.from-raw-handle compiler-load-edit-owner))
@@ -4498,7 +4501,9 @@
           (return unit))))
     ;; Sidecars still visible after a generation switch can carry slot keys
     ;; into this edit. Keep their addresses until the session is retired.
-    (when (> compiler-load-edit-owner 0) (set! compiler-load-edit-mark 0))))
+    (when
+      (> compiler-load-edit-owner 0)
+      (set! compiler-load-edit-can-rewind false))))
 
 (define (compiler-load-session-state-reset-pools-with-pools!
   [state : CompilerLoadSessionState]

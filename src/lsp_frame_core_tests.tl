@@ -3117,13 +3117,13 @@
                   65536))
               (io.panic "warm import retained edit storage")))
           (when
-            (= version 5)
+            (or (= version 2) (= version 5))
             (unless
               (>
                 (compiler_load.compiler-load-session-state-program-cache-store-count-value
                   load)
                 prior-stores)
-              (io.panic "macro-generated import missed durable admission")))))
+              (io.panic "new import missed durable admission")))))
       (unless
         (>
           (compiler_load.compiler-load-session-state-program-cache-store-count-value
@@ -3151,6 +3151,40 @@
                     definition.symbol))]
               [_ false]))
           (io.panic "previously published index lost its import definition"))))
+    ;; Read the earlier parsed import after both admissions and journal replay.
+    ;; Rechecking the overlay must use that cache entry and resolve its alias.
+    (let
+      [hits
+        (compiler_load.compiler-load-session-state-program-cache-hit-count-value
+          load)]
+      [stores
+        (compiler_load.compiler-load-session-state-program-cache-store-count-value
+          load)]
+      (set!
+        state
+        (lsp-test-deliver
+          state
+          (lsp-test-document-event "textDocument/didChange" first source 4)
+          transport
+          job))
+      (unless
+        (and
+          (>
+            (compiler_load.compiler-load-session-state-program-cache-hit-count-value
+              load)
+            hits)
+          (=
+            stores
+            (compiler_load.compiler-load-session-state-program-cache-store-count-value
+              load))
+          (match (&
+            (array-ref
+              state.documents.slots
+              (lsp.lsp-documents-find-index state.documents first)).check-cache)
+            [(LspCheckCacheOk) true]
+            [_ false]))
+        (io.panic
+          "earlier import could not be reused after a generated admission")))
     (lsp.lsp-server-state-destroy! state)
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)

@@ -3560,8 +3560,34 @@
         (ci.intern-persistent-arena-floor-refresh!)
         (set! (array-ref state.intern-floor 0) new-intern-floor)))))
 
+(defstruct CompilerLoadReaderFloor
+  (publication i64)
+  (reader-generation i64)
+  (rows i64)
+  (origin-generation i64)
+  (origins parser.CompilerParseOriginCheckpoint))
+
+;; The spanned reader pool is shared even by nested load sessions. A cold
+;; import or prelude published in any such session can retain the intervening
+;; rows. Only a terminal caller with an unchanged publication may rewind.
+(define compiler-load-reader-publication : i64
+  0)
+
+(define (compiler-load-session-reader-floor) : CompilerLoadReaderFloor
+  (let
+    [storage : i64
+      (parser.compiler-parse-origin-storage
+        (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty)))]
+    (CompilerLoadReaderFloor
+      compiler-load-reader-publication
+      (reader.sp-node-pool-reset-generation-value)
+      (reader.sp-node-pool-len)
+      (parser.compiler-parse-origin-word storage 1)
+      (parser.compiler-parse-origin-checkpoint storage))))
+
 (define (compiler-load-session-state-note-persistent!
   [state : CompilerLoadSessionState]) : unit
+  (+= compiler-load-reader-publication 1)
   (if (>
     (ast.ast-node-pool-len)
     (compiler-load-session-state-ast-floor-value state))
@@ -3591,6 +3617,7 @@
 (define (compiler-load-session-state-note-persistent-with-pools!
   [state : CompilerLoadSessionState]
   [pools : ast.AstNodePoolContext]) : unit
+  (+= compiler-load-reader-publication 1)
   (if (>
     (ast.ast-node-pool-context-expr-len pools)
     (compiler-load-session-state-ast-floor-value state))
@@ -4383,6 +4410,34 @@
       (ast.ast-node-protected-floor-set! 0)
       (ast.ast-node-pool-reset!)
       (ast.ty-node-pool-reset!))))
+
+(define (compiler-load-session-reset-pools-to-reader-floor!
+  [floor : CompilerLoadReaderFloor]) : unit
+  ;; Call only after the default parser's reader-backed results have been
+  ;; consumed. Mid-check resets can occur inside lint with an outer tree live.
+  (compiler-load-session-reset-pools!)
+  (when
+    (and
+      (compiler-load-session-cache-enabled?)
+      (= compiler-load-reader-publication floor.publication)
+      (= (reader.sp-node-pool-reset-generation-value) floor.reader-generation)
+      (>= (reader.sp-node-pool-len) floor.rows))
+    (let
+      [storage : i64
+        (parser.compiler-parse-origin-storage
+          (parser.compiler-parse-control-from-cfg (sym_i64_env.sym-i64-empty)))]
+      [now : parser.CompilerParseOriginCheckpoint
+        (parser.compiler-parse-origin-checkpoint storage)]
+      (when
+        (and
+          (=
+            (parser.compiler-parse-origin-word storage 1)
+            floor.origin-generation)
+          (>= now.occurrences floor.origins.occurrences)
+          (>= now.runs floor.origins.runs)
+          (>= now.wide-spans floor.origins.wide-spans))
+        (parser.compiler-parse-origin-rollback! storage floor.origins)
+        (reader.sp-node-pool-truncate! floor.rows)))))
 
 (define (compiler-load-session-state-reset-pools-with-pools!
   [state : CompilerLoadSessionState]

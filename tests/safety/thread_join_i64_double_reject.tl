@@ -7,8 +7,8 @@
       42))
     [(thread_i64.I64SpawnErr _) 1]
     [(thread_i64.I64SpawnOk worker)
-      (begin
-        (thread_i64.join worker)
+      (let
+        [_first-join (thread_i64.join worker)]
         (match (thread_i64.join worker)
           [(thread_i64.I64JoinOk value) value]
           [(thread_i64.I64JoinErr _) 2]))]))

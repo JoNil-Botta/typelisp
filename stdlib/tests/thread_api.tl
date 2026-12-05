@@ -458,21 +458,26 @@
   (let
     [base : i64 40]
     [delta : i64 2]
-    (thread_i64.spawn
-      (lambda () : i64
-        17))
-    (thread_i64.spawn
-      (lambda () : i64
-        (+ base delta)))
-    (thread.spawn-string
-      (lambda () : String
-        (str_cat.str-cat "thread:" (string.int->string (+ base 2)))))
-    (thread.spawn-i64-vec
-      (lambda () : i64-vec.Vec
-        (thread-api-i64-vec-build 10)))
-    (thread.spawn-box-i64
-      (lambda () : (Box i64)
-        (box 42)))
+    [_uncaptured-i64-spawn
+      (thread_i64.spawn
+        (lambda () : i64
+          17))]
+    [_captured-i64-spawn
+      (thread_i64.spawn
+        (lambda () : i64
+          (+ base delta)))]
+    [_string-spawn
+      (thread.spawn-string
+        (lambda () : String
+          (str_cat.str-cat "thread:" (string.int->string (+ base 2)))))]
+    [_vector-spawn
+      (thread.spawn-i64-vec
+        (lambda () : i64-vec.Vec
+          (thread-api-i64-vec-build 10)))]
+    [_box-spawn
+      (thread.spawn-box-i64
+        (lambda () : (Box i64)
+          (box 42)))]
     unit))
 
 (define (thread-api-negative-semaphore-rejected?) : bool

@@ -138,12 +138,20 @@
 ;: Linux socket domains and base types, before creation flags are added.
 (define af-unix : i64
   1)
+
+;: Linux IPv4 socket family.
 (define af-inet : u16
   2)
+
+;: Linux IPv6 socket family.
 (define af-inet6 : u16
   10)
+
+;: Linux byte stream socket type.
 (define sock-stream : i64
   1)
+
+;: Linux datagram socket type.
 (define sock-dgram : i64
   2)
 
@@ -154,10 +162,16 @@
 ;: IPv4 and SOL_SOCKET option selectors.
 (define ipproto-ip : i64
   0)
+
+;: IPv4 unicast time-to-live option.
 (define ip-ttl : i64
   2)
+
+;: IPv6 unicast hop limit option.
 (define ipv6-unicast-hops : i64
   16)
+
+;: SOL_SOCKET option for sending broadcast datagrams.
 (define so-broadcast : i64
   6)
 

@@ -18,6 +18,8 @@
 ;: Net payload words follow the shared lifecycle and poison header.
 (define word-family : i64
   1)
+
+;: Portable socket kind checked before acquire and close.
 (define word-kind : i64
   2)
 

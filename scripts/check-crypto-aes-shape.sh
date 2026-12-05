@@ -390,9 +390,11 @@ verify_shape() {
                     A "check_fixed," A "encrypt_checked_bang," A "expand_bang," S "bytes_set_length_bang," S "fixed_zero," S "storage_close," S "storage_live_question," S "storage_new", "")
                 add_spec(G "gctr_bang", 13, 6, -1, 0, 0, 1, 0, "str", 16, 4,
                     A "encrypt_checked_bang,tl_abort_string", "@abort:shift,@abort:oob")
-                add_spec(G "prepare_bang", 6, 3, -1, 0, 0, 1, 0, "str", 7, 0,
+                # remainder copy of a constant-distance unrolled loop is dead and folded (#10747)
+                add_spec(G "prepare_bang", 6, 2, -1, 0, 0, 1, 0, "str", 7, 0,
                     A "check_fixed," A "encrypt_checked_bang", "@abort:shift,@abort:oob")
-                add_spec(G "seal_operation", 6, 4, -1, 0, 0, 0, 0, "none", 12, 0,
+                # remainder copy of a constant-distance unrolled loop is dead and folded (#10747)
+                add_spec(G "seal_operation", 6, 2, -1, 0, 0, 0, 0, "none", 12, 0,
                     B "with_capacity," G "gctr_bang," G "prepare_bang," G "validate_lengths," H "authenticate_bang," S "fixed_zero," S "storage_close", "@abort:oob")
                 add_spec(G "validate_lengths", 3, 0, -1, 0, 0, 0, 0, "none", 0, 0, "", "")
 

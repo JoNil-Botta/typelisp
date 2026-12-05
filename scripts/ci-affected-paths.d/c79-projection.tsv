@@ -1,5 +1,2 @@
 path	required	advisory	reason
-src/compiler_incremental_config.tl	stage2-inline-typelisp-tests	@compiler	Resolved configuration projection and phase mutation matrix.
-src/compiler_incremental_identity.tl	stage2-inline-typelisp-tests	@compiler	Canonical compiler query identity and dependent trace, graph and planner tests.
-src/compiler_incremental_config_tests.tl	stage2-inline-typelisp-tests	@compiler	Resolved configuration projection and phase mutation matrix.
 src/tests/resolved_config_tests.tl	stage2-inline-typelisp-tests	@compiler	Resolved compiler configuration precedence and effect inventory.

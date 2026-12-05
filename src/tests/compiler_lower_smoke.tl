@@ -488,7 +488,7 @@
           [(Err diag _)
             (io.panic
               (diagnostic.compiler-diagnostic-message (__tl-box-place diag)))])]
-      (driver.compiler-driver-state-release-file-state! state)
+      (driver.compiler-driver-state-release-file-state! (& state))
       (load.compiler-load-session-state-restore! previous-load)
       ok)))
 

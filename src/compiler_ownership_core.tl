@@ -2233,10 +2233,7 @@
                       loan-next
                       work
                       limit)]
-                  (when
-                    (= verdict -2)
-                    (set! (deref at) j)
-                    (return b))
+                  (when (= verdict -2) (set! (deref at) j) (return b))
                   (when (= verdict 0) (set! (array-ref point-run point) -1)))))
             (set! j (+ j 1)))))
       (set! b (+ b 1)))
@@ -2383,11 +2380,11 @@
                       (cond
                         [(= j 0) -1]
                         [(match (& (array-ref instructions (- j 1)).operation)
-                          [(or (OwnershipOperation.Borrow _)
-                               (OwnershipOperation.Reborrow _)
-                               (OwnershipOperation.UseLoan _))
-                            true]
-                          [_ false])
+                            [(or (OwnershipOperation.Borrow _)
+                                 (OwnershipOperation.Reborrow _)
+                                 (OwnershipOperation.UseLoan _))
+                              true]
+                            [_ false])
                           (ownership-reborrow-run
                             body
                             instructions
@@ -2437,8 +2434,7 @@
                       (+ (array-ref ancestors holder.index) 1))
                     (set!
                       cursor
-                      (ownership-loan-parent
-                        (& (array-ref body.loans cursor))))))]
+                      (ownership-loan-parent (& (array-ref body.loans cursor))))))]
               [_ unit]))
           (set! j (+ j 1)))
         (set! b (+ b 1))))
@@ -2585,7 +2581,8 @@
               [_ unit])
             (set! j (+ j 1)))
           (set! b (+ b 1))))
-      (set! b
+      (set!
+        b
         (ownership-reborrow-windows!
           body
           offsets

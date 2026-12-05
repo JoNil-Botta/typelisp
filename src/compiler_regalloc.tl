@@ -5232,13 +5232,14 @@
 ;;
 ;; Liveness is the least fixpoint of live-in(b) = uses(b) | (live-out(b) & ~defs(b))
 ;; and live-out(b) = the union of live-in(s) over b's successors s, over the block
-;; uses/defs of `compiler-live-instr-use-def-ids!`. It is solved one variable at
-;; a time (#8417): a backward walk from the blocks with an upward-exposed use
-;; marks each predecessor live-out and enters it live-in unless it defines the
-;; variable. A block is entered at most once per variable, so the work is the
-;; size of the live regions plus their predecessor edges, and storage is linear
-;; in blocks, vars and operands; the dense blocks x vars bit matrices this
-;; replaces grew quadratically on long functions. `compiler-reg-extend-interval`
+;; uses/defs of `compiler-live-instr-use-def-ids!`. It is solved for 64
+;; variables at a time (#8417): a backward walk from the blocks with an
+;; upward-exposed use marks each predecessor live-out and enters it live-in
+;; unless it defines the variable, carrying one bit per variable in a block
+;; word. A block is re-entered only when it gains bits, so the work is at most
+;; the size of the live regions plus their predecessor edges, and storage is
+;; linear in blocks, vars and operands; the dense blocks x vars bit matrices
+;; this replaces grew quadratically on long functions. `compiler-reg-extend-interval`
 ;; keeps a min/max, so the order in which points arrive does not matter.
 ;; ---------------------------------------------------------------------------
 ;; Compressed rows: row r's items are items[starts[r] .. starts[r + 1]).
@@ -5296,10 +5297,47 @@
             (-= index 1))))
       (CompilerRegCsr starts items))))
 
+;; Index of the lowest set bit of a nonzero word. The low half of the word is
+;; tested before each shift, so an arithmetic `shr` of bit 63 is harmless.
+(define (compiler-reg-lowest-bit-index [word : i64]) : i64
+  (let
+    [rest : i64 word]
+    [index : i64 0]
+    (when
+      (= (bit-and rest 4294967295) 0)
+      (set! rest (shr rest 32))
+      (+= index 32))
+    (when (= (bit-and rest 65535) 0) (set! rest (shr rest 16)) (+= index 16))
+    (when (= (bit-and rest 255) 0) (set! rest (shr rest 8)) (+= index 8))
+    (when (= (bit-and rest 15) 0) (set! rest (shr rest 4)) (+= index 4))
+    (when (= (bit-and rest 3) 0) (set! rest (shr rest 2)) (+= index 2))
+    (when (= (bit-and rest 1) 0) (+= index 1))
+    index))
+
+;; Stores `block` in marks[i] for every set bit i of `bits`.
+(define (compiler-reg-mark-bits!
+  [marks : (&mut marks (__tl_dyn-array i64))]
+  [bits : i64]
+  [block : i64]) : unit
+  (let
+    [rest : i64 bits]
+    (while (!= rest 0)
+      (let
+        [bit : i64 (compiler-reg-lowest-bit-index rest)]
+        (set! (array-ref marks bit) block)
+        (set! rest (bit-and rest (bit-not (shl 1 bit))))))
+    unit))
+
 ;; Extends every var's hull over the block boundaries where it is live:
 ;; bounds[b], block b's entry, when live-in at b, and bounds[b + 1], its exit,
 ;; when live-out of b. Bounds grow with the block index, so the lowest and
 ;; highest live-in and live-out blocks decide the hull.
+;;
+;; Vars with an upward-exposed use are solved 64 at a time, one bit each in a
+;; per-block word: a block popped with new live-in bits ORs them into each
+;; predecessor's live-out word and enters the bits the predecessor neither
+;; defines nor already has live-in. Long live regions in one group share the
+;; walk; a block is pushed again only when it gains bits.
 (define (compiler-reg-sparse-live-extend!
   [vars : i64]
   [use-blocks : (& CompilerRegCsr)]
@@ -5312,84 +5350,179 @@
     ;; Every read is in range by construction -- a var below `vars` and its
     ;; successor in the var rows' `vars + 1` starts, an offset between
     ;; consecutive starts, a block below `count` (the rows' items, predecessor
-    ;; lists and stack entries) or one past it in the `count + 1` bounds, and a
-    ;; stack depth below `count` because each block is pushed at most once per
-    ;; var.
+    ;; lists and stack entries) or one past it in the `count + 1` bounds, a
+    ;; bit below the group's 64, and a stack depth below `count` because a
+    ;; block is on the stack only while its pending word is nonzero.
     [count : i64 (- (array-length bounds) 1)]
-    ;; Per-block stamps: the var whose walk last set them.
-    [def-mark : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [in-mark : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    ;; Live-in blocks whose predecessors are still to visit; each block is
-    ;; pushed at most once per var.
+    ;; Per block, one bit per group var: live-in, live-out, defined, and
+    ;; live-in bits whose predecessors are still to visit.
+    [live-in : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [live-out : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [pending : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [stack : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    (compiler-reg-fill-i64-array (&mut def-mark) -1)
-    (compiler-reg-fill-i64-array (&mut in-mark) -1)
-    (for [var (iterator.range 0 vars)]
+    ;; Bit i stands for group[i]; per bit, its lowest and highest live-in and
+    ;; live-out blocks.
+    [group : (__tl_dyn-array i64) (__tl_make-array i64 64)]
+    [in-lo : (__tl_dyn-array i64) (__tl_make-array i64 64)]
+    [in-hi : (__tl_dyn-array i64) (__tl_make-array i64 64)]
+    [out-lo : (__tl_dyn-array i64) (__tl_make-array i64 64)]
+    [out-hi : (__tl_dyn-array i64) (__tl_make-array i64 64)]
+    [var : i64 0]
+    (while (< var vars)
       (let
+        [width : i64 0]
         [top : i64 0]
-        [in-lo : i64 count]
-        [in-hi : i64 -1]
-        [out-lo : i64 count]
-        [out-hi : i64 -1]
-        (for [index
-          (iterator.range
-            (array-ref def-blocks.starts var)
-            (array-ref def-blocks.starts (+ var 1)))]
-          (set! (array-ref def-mark (array-ref def-blocks.items index)) var))
-        (for [index
-          (iterator.range
-            (array-ref use-blocks.starts var)
-            (array-ref use-blocks.starts (+ var 1)))]
-          (let
-            [block : i64 (array-ref use-blocks.items index)]
-            (when
-              (!= (array-ref in-mark block) var)
-              (set! (array-ref in-mark block) var)
-              (set! (array-ref stack top) block)
-              (+= top 1))))
+        ;; The lowest and highest blocks whose words the group sets; the
+        ;; scans and the reset for the next group stay between them.
+        [low : i64 count]
+        [high : i64 -1]
+        ;; Every group var has a use, so each bit ends up live-in somewhere; a
+        ;; bit is live-out somewhere when one of its live-in blocks has a
+        ;; predecessor.
+        [in-all : i64 0]
+        [out-all : i64 0]
+        ;; The next 64 vars with an upward-exposed use form the group, each
+        ;; seeded with its def blocks and its live-in use blocks.
+        (while (and (< var vars) (< width 64))
+          (when
+            (<
+              (array-ref use-blocks.starts var)
+              (array-ref use-blocks.starts (+ var 1)))
+            (let
+              [mask : i64 (shl 1 width)]
+              (set! (array-ref group width) var)
+              (set! in-all (bit-or in-all mask))
+              (for [index
+                (iterator.range
+                  (array-ref def-blocks.starts var)
+                  (array-ref def-blocks.starts (+ var 1)))]
+                (let
+                  [block : i64 (array-ref def-blocks.items index)]
+                  (set! low (live.compiler-live-set-min low block))
+                  (set! high (live.compiler-live-set-max high block))
+                  (set!
+                    (array-ref defs block)
+                    (bit-or (array-ref defs block) mask))))
+              (for [index
+                (iterator.range
+                  (array-ref use-blocks.starts var)
+                  (array-ref use-blocks.starts (+ var 1)))]
+                (let
+                  [block : i64 (array-ref use-blocks.items index)]
+                  (set! low (live.compiler-live-set-min low block))
+                  (set! high (live.compiler-live-set-max high block))
+                  (set!
+                    (array-ref live-in block)
+                    (bit-or (array-ref live-in block) mask))
+                  (when
+                    (= (array-ref pending block) 0)
+                    (set! (array-ref stack top) block)
+                    (+= top 1))
+                  (set!
+                    (array-ref pending block)
+                    (bit-or (array-ref pending block) mask))))
+              (+= width 1)))
+          (+= var 1))
         (while (> top 0)
           (let
             [block : i64 (array-ref stack (- top 1))]
+            [fresh : i64 (array-ref pending block)]
             (-= top 1)
-            (set! in-lo (live.compiler-live-set-min in-lo block))
-            (set! in-hi (live.compiler-live-set-max in-hi block))
+            (set! (array-ref pending block) 0)
             (for [index
               (iterator.range 0 (array-length (array-ref preds block).items))]
               (let
                 [pred : i64 (array-ref (array-ref preds block).items index)]
-                (set! out-lo (live.compiler-live-set-min out-lo pred))
-                (set! out-hi (live.compiler-live-set-max out-hi pred))
+                [gained : i64
+                  (bit-and
+                    fresh
+                    (bit-not
+                      (bit-or (array-ref defs pred) (array-ref live-in pred))))]
+                (set! low (live.compiler-live-set-min low pred))
+                (set! high (live.compiler-live-set-max high pred))
+                (set! out-all (bit-or out-all fresh))
+                (set!
+                  (array-ref live-out pred)
+                  (bit-or (array-ref live-out pred) fresh))
                 (when
-                  (and
-                    (!= (array-ref def-mark pred) var)
-                    (!= (array-ref in-mark pred) var))
-                  (set! (array-ref in-mark pred) var)
-                  (set! (array-ref stack top) pred)
-                  (+= top 1))))))
-        (when
-          (>= in-hi 0)
-          (compiler-reg-extend-interval
-            starts
-            ends
-            var
-            (array-ref bounds in-lo))
-          (compiler-reg-extend-interval
-            starts
-            ends
-            var
-            (array-ref bounds in-hi)))
-        (when
-          (>= out-hi 0)
-          (compiler-reg-extend-interval
-            starts
-            ends
-            var
-            (array-ref bounds (+ out-lo 1)))
-          (compiler-reg-extend-interval
-            starts
-            ends
-            var
-            (array-ref bounds (+ out-hi 1))))))
+                  (!= gained 0)
+                  (set!
+                    (array-ref live-in pred)
+                    (bit-or (array-ref live-in pred) gained))
+                  (when
+                    (= (array-ref pending pred) 0)
+                    (set! (array-ref stack top) pred)
+                    (+= top 1))
+                  (set!
+                    (array-ref pending pred)
+                    (bit-or (array-ref pending pred) gained)))))))
+        ;; Lowest blocks first, then highest, each scan stopping once
+        ;; every bit has been seen.
+        (let
+          [seen-in : i64 0]
+          [seen-out : i64 0]
+          [block : i64 low]
+          (while (and
+            (<= block high)
+            (or (!= seen-in in-all) (!= seen-out out-all)))
+            (compiler-reg-mark-bits!
+              (&mut in-lo)
+              (bit-and (array-ref live-in block) (bit-not seen-in))
+              block)
+            (compiler-reg-mark-bits!
+              (&mut out-lo)
+              (bit-and (array-ref live-out block) (bit-not seen-out))
+              block)
+            (set! seen-in (bit-or seen-in (array-ref live-in block)))
+            (set! seen-out (bit-or seen-out (array-ref live-out block)))
+            (+= block 1))
+          (set! seen-in 0)
+          (set! seen-out 0)
+          (set! block (+ high 1))
+          (while (and
+            (> block low)
+            (or (!= seen-in in-all) (!= seen-out out-all)))
+            (-= block 1)
+            (compiler-reg-mark-bits!
+              (&mut in-hi)
+              (bit-and (array-ref live-in block) (bit-not seen-in))
+              block)
+            (compiler-reg-mark-bits!
+              (&mut out-hi)
+              (bit-and (array-ref live-out block) (bit-not seen-out))
+              block)
+            (set! seen-in (bit-or seen-in (array-ref live-in block)))
+            (set! seen-out (bit-or seen-out (array-ref live-out block)))))
+        (for [bit (iterator.range 0 width)]
+          (let
+            [member : i64 (array-ref group bit)]
+            (compiler-reg-extend-interval
+              starts
+              ends
+              member
+              (array-ref bounds (array-ref in-lo bit)))
+            (compiler-reg-extend-interval
+              starts
+              ends
+              member
+              (array-ref bounds (array-ref in-hi bit)))
+            (when
+              (!= (bit-and out-all (shl 1 bit)) 0)
+              (compiler-reg-extend-interval
+                starts
+                ends
+                member
+                (array-ref bounds (+ (array-ref out-lo bit) 1)))
+              (compiler-reg-extend-interval
+                starts
+                ends
+                member
+                (array-ref bounds (+ (array-ref out-hi bit) 1))))))
+        (for [block (iterator.range low (+ high 1))]
+          (set! (array-ref live-in block) 0)
+          (set! (array-ref live-out block) 0)
+          (set! (array-ref defs block) 0))))
     unit))
 
 (define (compiler-reg-bits-mentions-instr-seq

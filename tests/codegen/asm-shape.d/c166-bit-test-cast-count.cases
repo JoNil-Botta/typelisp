@@ -1,0 +1,73 @@
+# Bit tests through a cast count (gate stage2-regalloc-backend-asm-shape-gates).
+# `(shr word (cast (bit-and b 63) : u64))` reads a count the range facts and
+# the backend both bound through the same-width cast: the shift needs no guard,
+# the `and` emits as a move because `bt` (and any 64-bit shift) masks the count
+# itself, and a `bit_test_eq` branch on the shifted bit -- taken when the bit is
+# clear -- fuses into one `btq` with the targets swapped.
+
+args --stdlib-root {{root}}/stdlib
+
+file bit_test_cast_count.tl
+(define (mask-test [mask : (& (Slice u64))] [b : i64]) : bool
+  (let
+    [word : u64 (array-ref mask (shr b 6))]
+    (!= (bit-and (shr word (cast (bit-and b 63) : u64)) 1) 0)))
+
+;; Skip every byte whose bit is clear in `mask`.
+(define (skip [mask : (& (Slice u64))] [text : (& (Slice u8))] [start : i64]) : i64
+  (let
+    [sp : i64 start]
+    (while (and
+      (< sp (length text))
+      (not (mask-test mask (cast (array-ref text sp) : i64))))
+      (set! sp (+ sp 1)))
+    sp))
+end-file
+
+file bit_test_cast_count_run.tl
+(define (mask-test [mask : (& (Slice u64))] [b : i64]) : bool
+  (let
+    [word : u64 (array-ref mask (shr b 6))]
+    (!= (bit-and (shr word (cast (bit-and b 63) : u64)) 1) 0)))
+
+;; Skip every byte whose bit is clear in `mask`.
+(define (skip [mask : (& (Slice u64))] [text : (& (Slice u8))] [start : i64]) : i64
+  (let
+    [sp : i64 start]
+    (while (and
+      (< sp (length text))
+      (not (mask-test mask (cast (array-ref text sp) : i64))))
+      (set! sp (+ sp 1)))
+    sp))
+
+(define (main) : i64
+  (let
+    [m : (Array u64 4) (array 0 0 0 0)]
+    [t : (Array u8 6) (array 1 2 65 66 200 67)]
+    (set! (array-ref m 3) (shl (cast 1 : u64) (cast (- 200 192) : u64)))
+    (set! (array-ref m 1) (shl (cast 1 : u64) (cast (- 67 64) : u64)))
+    (if (and
+      (= (skip (& m) (& t) 0) 4)
+      (= (skip (& m) (& t) 5) 5)
+      (= (skip (& m) (& t) 6) 6))
+      42
+      1)))
+end-file
+
+case bit-test-cast-count-skip-loop
+source {{work}}/bit_test_cast_count.tl
+args --no-entry
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_bit_test_cast_count_skip
+count >= 1 ^[[:space:]]+btq %
+count = 0 ^[[:space:]]+and[a-z]* [$]63,
+count = 0 shift_large
+count = 0 %cl
+
+case bit-test-cast-count-run
+source {{work}}/bit_test_cast_count_run.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 42

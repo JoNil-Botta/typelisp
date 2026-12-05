@@ -2148,28 +2148,38 @@
 ;; before the instruction is emitted -- and the instruction often turns out not
 ;; to use the scratch at all (a fused address whose base already had a register
 ;; home, say), leaving a save/restore pair around text that never writes the
-;; register. Two facts make dropping such a pair provable from the text alone:
+;; register. Three facts make dropping such a pair provable from the text alone:
 ;;
-;;   * the register is %r8..%r15. Those eight are the only general-purpose
-;;     registers no x86-64 instruction touches IMPLICITLY (%rax/%rdx feed
-;;     mul/div/cqto, %rcx/%rsi/%rdi feed the string and shift forms, %rsp/%rbp
-;;     feed push/pop/leave), so "not named in the text" means "not written";
+;;   * no spelling of the register appears in the text (for %rax..%rdx that
+;;     includes the high-byte form);
+;;   * the register is %r8..%r15, which no x86-64 instruction touches
+;;     IMPLICITLY; or it is a legacy register (%rax/%rdx feed mul/div/cqto,
+;;     %rcx/%rsi/%rdi the string, loop and %cl-less forms, %rbp leave/enter)
+;;     and every line of the text is one compiler-backend-emergency-line-explicit?
+;;     classifies as naming every register it touches. %rsp is never borrowed;
 ;;   * the text contains no `call` (the substring also covers `syscall`): a
 ;;     callee may clobber any caller-saved register without naming it.
 ;;
-;; Then no spelling of the register appears in the bracketed text, so the value
-;; the wrap would have preserved is still there when the wrap ends. Dropping
-;; the pair is strictly better than emitting it: two fewer instructions, and no
-;; frame slot named for a save that was never needed.
+;; Then the value the wrap would have preserved is still there when the wrap
+;; ends. Dropping the pair is strictly better than emitting it: two fewer
+;; instructions, and no frame slot named for a save that was never needed.
 (define (compiler-backend-emergency-reg-untouched-by-text?
   [text : (& text str)]
   [reg : i64]) : bool
   (and
     (compiler-backend-emergency-text-park-allowed? text)
-    (>= reg compiler_abi.compiler-reg-id-r8)
+    (>= reg compiler_abi.compiler-reg-id-rax)
     (<= reg compiler_abi.compiler-reg-id-r15)
+    (not (= reg compiler_abi.compiler-reg-id-rsp))
     (let
       [name : String (compiler_abi.compiler-abi-register-spelling reg)]
+      [high : String
+        (cond
+          [(= reg compiler_abi.compiler-reg-id-rax) "%ah"]
+          [(= reg compiler_abi.compiler-reg-id-rbx) "%bh"]
+          [(= reg compiler_abi.compiler-reg-id-rcx) "%ch"]
+          [(= reg compiler_abi.compiler-reg-id-rdx) "%dh"]
+          [else ""])]
       (and
         (not (be_operand.compiler-backend-string-contains? text name))
         (not
@@ -2183,7 +2193,153 @@
         (not
           (be_operand.compiler-backend-string-contains?
             text
-            (compiler-backend-register-part name 1)))))))
+            (compiler-backend-register-part name 1)))
+        (or
+          (string.eq high "")
+          (not (be_operand.compiler-backend-string-contains? text high)))
+        (or
+          (>= reg compiler_abi.compiler-reg-id-r8)
+          (compiler-backend-emergency-text-explicit? text))))))
+
+;; Does every line of `text` name every general-purpose register it reads or
+;; writes? Labels qualify; any other line must be an instruction
+;; compiler-backend-emergency-line-explicit? accepts.
+(define (compiler-backend-emergency-text-explicit? [text : (& text str)]) : bool
+  (let
+    [len : i64 (string.string-length text)]
+    [start : i64 0]
+    [ok : bool true]
+    (while (and ok (< start len))
+      (let
+        [end : i64 start]
+        (while (and (< end len) (not (= (string.string-ref text end) '\n')))
+          (+= end 1))
+        (set! ok (compiler-backend-emergency-line-explicit? text start end))
+        (set! start (+ end 1))))
+    ok))
+
+;; Is the mnemonic at [start, start + len) ROOT, or ROOT plus one size suffix?
+(define (compiler-backend-emergency-mnemonic-is?
+  [text : (& text str)]
+  [start : i64]
+  [len : i64]
+  [root : (& root str)]) : bool
+  (let
+    [root-len : i64 (string.string-length root)]
+    (and
+      (be_operand.compiler-backend-string-prefix-at? text root start)
+      (or
+        (= len root-len)
+        (and
+          (= len (+ root-len 1))
+          (let
+            [c : char (string.string-ref text (+ start root-len))]
+            (or (= c 'b') (= c 'w') (= c 'l') (= c 'q'))))))))
+
+;; One line of bracketed text whose register effects are all spelled out: blank,
+;; a label, or an instruction from a fixed list none of whose forms has an
+;; implicit general-purpose operand at the operand count it is written with.
+;; Zero-operand forms (cqto, the string ops, leave, rdtsc, ...) and one-operand
+;; mul/imul/div/idiv are absent, as are cmpxchg, mulx, xchg, loop, jrcxz and every
+;; prefix (rep, lock): the line is then unclassified and the park is kept.
+(define (compiler-backend-emergency-line-explicit?
+  [text : (& text str)]
+  [line-start : i64]
+  [line-end : i64]) : bool
+  (let
+    [start : i64 line-start]
+    (while (and
+      (< start line-end)
+      (or
+        (= (string.string-ref text start) ' ')
+        (= (string.string-ref text start) '\t')))
+      (+= start 1))
+    (let
+      [end : i64 start]
+      (while (and
+        (< end line-end)
+        (not (= (string.string-ref text end) ' '))
+        (not (= (string.string-ref text end) '\t')))
+        (+= end 1))
+      (let
+        [len : i64 (- end start)]
+        ;; Operands: top-level commas plus one, or zero for a bare mnemonic.
+        [operands : i64 0]
+        [depth : i64 0]
+        [i : i64 end]
+        (while (< i line-end)
+          (let
+            [c : char (string.string-ref text i)]
+            (cond
+              [(= c '(') (+= depth 1)]
+              [(= c ')') (-= depth 1)]
+              [(and (= c ',') (= depth 0)) (+= operands 1)]
+              [(and (= operands 0) (not (= c ' ')) (not (= c '\t')))
+                (set! operands 1)]
+              [else unit]))
+          (+= i 1))
+        (cond
+          [(= len 0) true]
+          [(= (string.string-ref text (- end 1)) ':') (= end line-end)]
+          [(= operands 0) false]
+          [(be_operand.compiler-backend-string-prefix-at? text "j" start)
+            (not
+              (or
+                (be_operand.compiler-backend-string-prefix-at?
+                  text
+                  "jrcxz"
+                  start)
+                (be_operand.compiler-backend-string-prefix-at?
+                  text
+                  "jecxz"
+                  start)
+                (be_operand.compiler-backend-string-prefix-at?
+                  text
+                  "jcxz"
+                  start)))]
+          [(be_operand.compiler-backend-string-prefix-at? text "set" start)
+            true]
+          [(or
+              (compiler-backend-emergency-mnemonic-is? text start len "inc")
+              (compiler-backend-emergency-mnemonic-is? text start len "dec")
+              (compiler-backend-emergency-mnemonic-is? text start len "neg")
+              (compiler-backend-emergency-mnemonic-is? text start len "not")
+              (compiler-backend-emergency-mnemonic-is? text start len "shl")
+              (compiler-backend-emergency-mnemonic-is? text start len "shr")
+              (compiler-backend-emergency-mnemonic-is? text start len "sar")
+              (compiler-backend-emergency-mnemonic-is? text start len "sal")
+              (compiler-backend-emergency-mnemonic-is? text start len "rol")
+              (compiler-backend-emergency-mnemonic-is? text start len "ror"))
+            true]
+          [(< operands 2) false]
+          [else
+            (or
+              (be_operand.compiler-backend-string-prefix-at? text "cmov" start)
+              (compiler-backend-emergency-mnemonic-is? text start len "mov")
+              (compiler-backend-emergency-mnemonic-is? text start len "movabs")
+              (compiler-backend-emergency-mnemonic-is? text start len "movzb")
+              (compiler-backend-emergency-mnemonic-is? text start len "movzw")
+              (compiler-backend-emergency-mnemonic-is? text start len "movsb")
+              (compiler-backend-emergency-mnemonic-is? text start len "movsw")
+              (compiler-backend-emergency-mnemonic-is? text start len "movsl")
+              (compiler-backend-emergency-mnemonic-is? text start len "movd")
+              (compiler-backend-emergency-mnemonic-is? text start len "movsd")
+              (compiler-backend-emergency-mnemonic-is? text start len "movss")
+              (compiler-backend-emergency-mnemonic-is? text start len "lea")
+              (compiler-backend-emergency-mnemonic-is? text start len "add")
+              (compiler-backend-emergency-mnemonic-is? text start len "sub")
+              (compiler-backend-emergency-mnemonic-is? text start len "adc")
+              (compiler-backend-emergency-mnemonic-is? text start len "sbb")
+              (compiler-backend-emergency-mnemonic-is? text start len "and")
+              (compiler-backend-emergency-mnemonic-is? text start len "or")
+              (compiler-backend-emergency-mnemonic-is? text start len "xor")
+              (compiler-backend-emergency-mnemonic-is? text start len "cmp")
+              (compiler-backend-emergency-mnemonic-is? text start len "test")
+              (compiler-backend-emergency-mnemonic-is? text start len "imul")
+              (compiler-backend-emergency-mnemonic-is? text start len "bt")
+              (compiler-backend-emergency-mnemonic-is? text start len "bts")
+              (compiler-backend-emergency-mnemonic-is? text start len "btr")
+              (compiler-backend-emergency-mnemonic-is? text start len "btc"))])))))
 
 ;; Is `xmm` already parking another pending save in this wrap?
 (define (compiler-backend-emergency-park-taken?
@@ -9737,6 +9893,7 @@
 
 (define (compiler-backend-shift-count-bounds-instr-seq!
   [bounds : (&mut bounds (__tl_dyn-array i64))]
+  [cast-defined : (&mut cast-defined (__tl_dyn-array i64))]
   [instrs : compiler_ir_types.CompilerIrInstrSeq]) : unit
   (let
     [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
@@ -9754,15 +9911,58 @@
           (compiler-backend-shift-count-bounds-note! bounds dst -1)
           (compiler-backend-shift-count-bounds-note! bounds src -1)]
         [_
-          (compiler-backend-shift-count-bounds-note!
-            bounds
-            (let
-              [instr
-                (be_state.compiler-backend-global-array-element-shared-view
-                  slots
-                  index)]
-              (compiler_ir_types.compiler-ir-instr-dst instr))
-            -1)]))))
+          (let
+            [instr
+              (be_state.compiler-backend-global-array-element-shared-view
+                slots
+                index)]
+            [dst : i64 (compiler_ir_types.compiler-ir-instr-dst instr)]
+            ;; A same-width cast takes its source's bound once every block is
+            ;; seen (compiler-backend-shift-count-bounds-casts!).
+            (if (and
+              (>= (compiler-backend-same-width-int-cast-src instr) 0)
+              (>= dst 0)
+              (< dst (array-length cast-defined)))
+              (set! (array-ref cast-defined dst) 1)
+              (compiler-backend-shift-count-bounds-note! bounds dst -1)))]))))
+
+;; The source var of a cast between integer types of one width (64 or 32 bits),
+;; or -1. The cast changes no bit of the value, so a bound on its source bounds
+;; it too, and a shift masking its count masks either one the same way.
+(define (compiler-backend-same-width-int-cast-src
+  [instr : (& compiler_ir_types.CompilerIrInstr)]) : i64
+  (match instr
+    [(Cast _ (Var src) from-ty to-ty)
+      (let
+        [width : i64 (compiler-backend-shift-count-mask-width from-ty)]
+        (if (and
+          (> width 0)
+          (= width (compiler-backend-shift-count-mask-width to-ty)))
+          src
+          -1))]
+    [_ -1]))
+
+;; Each same-width cast's destination takes its source's bound. A source that a
+;; cast itself defines may not have its final bound yet, so it gives none.
+(define (compiler-backend-shift-count-bounds-casts!
+  [bounds : (&mut bounds (__tl_dyn-array i64))]
+  [cast-defined : (& cast-defined (__tl_dyn-array i64))]
+  [instrs : compiler_ir_types.CompilerIrInstrSeq]) : unit
+  (for [index (iterator.range 0 instrs.len)]
+    (let
+      [instr (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
+      [src : i64 (compiler-backend-same-width-int-cast-src instr)]
+      (when
+        (>= src 0)
+        (compiler-backend-shift-count-bounds-note!
+          bounds
+          (compiler_ir_types.compiler-ir-instr-dst instr)
+          (if (and
+            (< src (array-length bounds))
+            (= (array-ref cast-defined src) 0)
+            (> (array-ref bounds src) 0))
+            (- (array-ref bounds src) 1)
+            -1))))))
 
 (define (compiler-backend-shift-count-bounds
   [vars : i64]
@@ -9775,6 +9975,8 @@
         (if (< vars 0)
           0
           vars))]
+    [cast-defined : (__tl_dyn-array i64)
+      (__tl_make-array i64 (array-length bounds))]
     [seq : compiler_ir_types.CompilerIrBlockSeq
       (compiler_liveness.compiler-live-ir-block-list-to-seq (& blocks))]
     [block-count : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
@@ -9785,7 +9987,17 @@
     (for [b (iterator.range 0 block-count)]
       (match (compiler_ir_types.compiler-ir-block-seq-ref seq b)
         [(Block _ instrs)
-          (compiler-backend-shift-count-bounds-instr-seq! (&mut bounds) instrs)]))
+          (compiler-backend-shift-count-bounds-instr-seq!
+            (&mut bounds)
+            (&mut cast-defined)
+            instrs)]))
+    (for [b (iterator.range 0 block-count)]
+      (match (compiler_ir_types.compiler-ir-block-seq-ref seq b)
+        [(Block _ instrs)
+          (compiler-backend-shift-count-bounds-casts!
+            (&mut bounds)
+            (& cast-defined)
+            instrs)]))
     bounds))
 
 ;; x86 masks a 32-bit shift's `%cl` count by 31 and a 64-bit one's by 63, so a
@@ -9796,7 +10008,9 @@
 ;; the shift guard stays elided. Per var id over the emitted blocks: 1 when its
 ;; single definition is that `bit_and` over a var (not one a load or gep just
 ;; before defines, which the fusion cluster may leave without a home) and every
-;; use counted in `use-counts` is such a shift count; 0 otherwise.
+;; use counted in `use-counts` is such a shift count, or its one use is a
+;; same-width cast (compiler-backend-same-width-int-cast-src) defined only there
+;; whose every use is such a shift count; 0 otherwise.
 (define (compiler-backend-shift-count-mask-width
   [ty : (& ty compiler_ast_types.AstType)]) : i64
   (match ty
@@ -9816,6 +10030,10 @@
     [defs : (__tl_dyn-array i64) (__tl_make-array i64 n)]
     [masks : (__tl_dyn-array i64) (__tl_make-array i64 n)]
     [reads : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    ;; Per var, one plus the source of its same-width cast definition (0 for
+    ;; none), and one plus the destination of a cast reading it.
+    [cast-src : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [cast-of : (__tl_dyn-array i64) (__tl_make-array i64 n)]
     [out : (__tl_dyn-array i64) (__tl_make-array i64 n)]
     [seq : compiler_ir_types.CompilerIrBlockSeq
       (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
@@ -9858,7 +10076,14 @@
                                     (= prev src)]
                                   [_ false]))))
                           (set! (array-ref masks d) (+ m 1)))]
-                      [_ unit]))
+                      [_
+                        (let
+                          [src : i64
+                            (compiler-backend-same-width-int-cast-src instr)]
+                          (when
+                            (and (>= src 0) (< src n) (>= dst 0) (< dst n))
+                            (set! (array-ref cast-src dst) (+ src 1))
+                            (set! (array-ref cast-of src) (+ dst 1))))]))
                   (match instr
                     [(BinOp _ op _ (Var count) ty)
                       (when
@@ -9866,9 +10091,12 @@
                           (compiler-backend-binop-shift-op? op)
                           (>= count 0)
                           (< count n))
-                        ;; A width mismatch poisons the count for good.
+                        ;; A width mismatch poisons the count for good. A cast
+                        ;; count carries its source's mask.
                         (if (=
-                          (array-ref masks count)
+                          (if (> (array-ref cast-src count) 0)
+                            (array-ref masks (- (array-ref cast-src count) 1))
+                            (array-ref masks count))
                           (compiler-backend-shift-count-mask-width ty))
                           (set!
                             (array-ref reads count)
@@ -9880,9 +10108,21 @@
         (and
           (= (array-ref defs v) 1)
           (> (array-ref masks v) 0)
-          (> (array-ref reads v) 0)
           (< v (array-length use-counts))
-          (= (array-ref use-counts v) (array-ref reads v)))
+          (or
+            (and
+              (> (array-ref reads v) 0)
+              (= (array-ref use-counts v) (array-ref reads v)))
+            (let
+              [c : i64 (- (array-ref cast-of v) 1)]
+              (and
+                (>= c 0)
+                (< c (array-length use-counts))
+                (= (array-ref use-counts v) 1)
+                (= (array-ref defs c) 1)
+                (= (array-ref cast-src c) (+ v 1))
+                (> (array-ref reads c) 0)
+                (= (array-ref use-counts c) (array-ref reads c))))))
         (set! (array-ref out v) 1)))
     out))
 

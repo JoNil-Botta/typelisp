@@ -660,8 +660,8 @@
 
 (define (compiler-backend-call-actual-type
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
-  [value : compiler_ir_types.CompilerIrValue]) : compiler_ast_types.AstType
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
+  [value : (& compiler_ir_types.CompilerIrValue)]) : compiler_ast_types.AstType
   (match (be_facts.compiler-backend-value-type types global-types value)
     [(Some ty) ty]
     [(No) (I64)]))
@@ -669,7 +669,7 @@
 (define (compiler-backend-call-actual-param-type-for-index
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [fixed-types : (& fixed-types compiler_ast_types.AstTypeList)]
   [fixed-count : i64]
@@ -685,17 +685,17 @@
       (compiler-backend-call-actual-type
         types
         global-types
-        (be_facts.compiler-backend-call-arg-at args index)))
+        (& (be_facts.compiler-backend-call-arg-at args index))))
     (compiler-backend-call-actual-type
       types
       global-types
-      (be_facts.compiler-backend-call-arg-at args index))))
+      (& (be_facts.compiler-backend-call-arg-at args index)))))
 
 (define (compiler-backend-call-actual-param-types-fill
   [type-segment-bases : i64]
   [out : (&mut out compiler_ast_types.AstTypeList)]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [args : compiler_ir_types.CompilerIrCallArgs]
   [fixed-types : compiler_ast_types.AstTypeList]
   [fixed-count : i64]
@@ -709,7 +709,7 @@
           (compiler-backend-call-actual-param-type-for-index
             type-segment-bases
             types
-            (be_state.compiler-backend-global-shared-view global-types)
+            global-types
             args
             fixed-types
             fixed-count
@@ -727,7 +727,7 @@
 (define (compiler-backend-call-actual-param-types-from
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [args : compiler_ir_types.CompilerIrCallArgs]
   [fixed-types : compiler_ast_types.AstTypeList]
   [fixed-count : i64]
@@ -751,7 +751,7 @@
   [type-segment-bases : i64]
   [out : (&mut out compiler_ast_types.AstTypeList)]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [args : compiler_ir_types.CompilerIrCallArgs]
   [declared-types : compiler_ast_types.AstTypeList]
   [decl-index : i64]
@@ -828,8 +828,7 @@
                   (&
                     (compiler-backend-call-actual-param-type-at
                       types
-                      (be_state.compiler-backend-global-shared-view
-                        global-types)
+                      global-types
                       args
                       arg-index))))
               (compiler_ast_types.ast-type-list-push
@@ -838,8 +837,7 @@
                   (&
                     (compiler-backend-call-actual-param-type-at
                       types
-                      (be_state.compiler-backend-global-shared-view
-                        global-types)
+                      global-types
                       args
                       (+ arg-index 1)))))
               (compiler-backend-call-c-abi-param-types-fill
@@ -859,8 +857,7 @@
                   (&
                     (compiler-backend-call-actual-param-type-at
                       types
-                      (be_state.compiler-backend-global-shared-view
-                        global-types)
+                      global-types
                       args
                       arg-index))))
               (compiler-backend-call-c-abi-param-types-fill
@@ -877,7 +874,7 @@
 (define (compiler-backend-call-c-abi-param-types-from
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [args : compiler_ir_types.CompilerIrCallArgs]
   [declared-types : compiler_ast_types.AstTypeList]
   [arg-index : i64]
@@ -900,20 +897,20 @@
 
 (define (compiler-backend-call-actual-param-type-at
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [args : (& compiler_ir_types.CompilerIrCallArgs)]
   [index : i64]) : compiler_ast_types.AstType
   (if (< index (compiler_ir_types.compiler-ir-call-args-count args))
     (compiler-backend-call-actual-type
       types
       global-types
-      (be_facts.compiler-backend-call-arg-at args index))
+      (& (be_facts.compiler-backend-call-arg-at args index)))
     (I64)))
 
 (define (compiler-backend-call-actual-param-types
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [args : compiler_ir_types.CompilerIrCallArgs]) : compiler_ast_types.AstTypeList
   (compiler-backend-call-actual-param-types-from
     type-segment-bases
@@ -927,7 +924,7 @@
 (define (compiler-backend-call-c-abi-param-types
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [args : compiler_ir_types.CompilerIrCallArgs]
   [declared-types : compiler_ast_types.AstTypeList]
   [program-index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
@@ -945,7 +942,7 @@
   [name : i64]
   [args : compiler_ir_types.CompilerIrCallArgs]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [extern-call-info : i64]
   [index : be_state.CompilerBackendProgramIndex]) : compiler_ast_types.AstTypeList
   (let
@@ -2049,8 +2046,8 @@
       [arg-ty : compiler_ast_types.AstType
         (compiler-backend-call-actual-type
           types
-          (Empty)
-          (be_facts.compiler-backend-call-arg-at args index))]
+          (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+          (& (be_facts.compiler-backend-call-arg-at args index)))]
       [memory-size : i64
         (be_facts.compiler-backend-abi-memory-size
           type-segment-bases
@@ -2099,7 +2096,7 @@
   [name : i64]
   [args : compiler_ir_types.CompilerIrCallArgs]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
   (let
     [extern-call-info : i64
@@ -2152,7 +2149,7 @@
   [target : be_state.CompilerBackendTarget]
   [instr : compiler_ir_types.CompilerIrInstr]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
   (match instr
     [(compiler_ir_types.CompilerIrInstr.Call _ name args _)
@@ -2254,7 +2251,7 @@
   [instrs : compiler_ir_types.CompilerIrInstrSeq]
   [scan : CompilerBackendOutgoingFrameScan]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [program-index : be_state.CompilerBackendProgramIndex]) : CompilerBackendOutgoingFrameScan
   (let
     [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
@@ -2284,7 +2281,7 @@
                   target
                   instr
                   types
-                  (be_state.compiler-backend-global-shared-view global-types)
+                  global-types
                   program-index)))))))
     (CompilerBackendOutgoingFrameScan needed max-space)))
 
@@ -2294,7 +2291,7 @@
   [blocks : compiler_ir_types.CompilerIrBlockList]
   [scan : CompilerBackendOutgoingFrameScan]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [program-index : be_state.CompilerBackendProgramIndex]) : CompilerBackendOutgoingFrameScan
   (match blocks
     [(Array seq)
@@ -2315,7 +2312,7 @@
   [index : i64]
   [scan : CompilerBackendOutgoingFrameScan]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [program-index : be_state.CompilerBackendProgramIndex]) : CompilerBackendOutgoingFrameScan
   (if (>= index (compiler_ir_types.compiler-ir-block-seq-count blocks))
     scan
@@ -2332,7 +2329,7 @@
             instrs
             scan
             types
-            (be_state.compiler-backend-global-shared-view global-types)
+            global-types
             program-index)
           types
           global-types
@@ -2343,7 +2340,7 @@
   [target : be_state.CompilerBackendTarget]
   [blocks : compiler_ir_types.CompilerIrBlockList]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [program-index : be_state.CompilerBackendProgramIndex]) : i64
   (let
     [scan : CompilerBackendOutgoingFrameScan
@@ -8880,7 +8877,7 @@
   [ty : compiler_ast_types.AstType]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [vars : i64]
   [plan : be_state.CompilerBackendRuntimePlan]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
@@ -10071,7 +10068,7 @@
   [args : compiler_ir_types.CompilerIrCallArgs]
   [ty : compiler_ast_types.AstType]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
@@ -10256,7 +10253,7 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [arg-assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [_externs : compiler_ir_types.CompilerIrExternSeq]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -12623,7 +12620,7 @@
         [(Some param-types _) param-types]
         [(No) (compiler_ast_types.ast-type-list-new)])]
     [_
-      (match (be_facts.compiler-backend-value-type types (Empty) func)
+      (match (be_facts.compiler-backend-value-type types (& (be_state.CompilerBackendGlobalTypeTable.Empty)) (& func))
         [(Some ty)
           (match (be_facts.compiler-backend-program-index-extern-signature
             type-segment-bases
@@ -12651,7 +12648,7 @@
       (compiler-backend-call-c-abi-param-types
         type-segment-bases
         types
-        (be_state.CompilerBackendGlobalTypeTable.Empty)
+        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
         args
         declared-param-types
         program-index)
@@ -12662,7 +12659,7 @@
         (compiler-backend-call-actual-param-types
           type-segment-bases
           types
-          (be_state.CompilerBackendGlobalTypeTable.Empty)
+          (& (be_state.CompilerBackendGlobalTypeTable.Empty))
           args)))))
 
 (define (compiler-backend-spmd-private-vector-arg-reg [index : i64]) : String

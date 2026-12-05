@@ -389,13 +389,13 @@
       symbols)))
 
 (define (compiler-backend-global-type-lookup
-  [types : be_state.CompilerBackendGlobalTypeTable]
+  [types : (& be_state.CompilerBackendGlobalTypeTable)]
   [name : i64]) : compiler_regalloc.CompilerRegMaybeType
   (match types
     [(Empty) (No)]
     [(Dense ids values)
       (match (backend_i64_i64_map.get
-        (& ids)
+        ids
         (compiler_ir_types.compiler-ir-symbol-id name))
         [(LookupFound index)
           (Some (owned_view.compiler-owned-element-view values index))]
@@ -441,8 +441,8 @@
 
 (define (compiler-backend-value-type
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
-  [value : compiler_ir_types.CompilerIrValue]) : compiler_regalloc.CompilerRegMaybeType
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
+  [value : (& compiler_ir_types.CompilerIrValue)]) : compiler_regalloc.CompilerRegMaybeType
   (match value
     [(Var id) (compiler_regalloc.compiler-reg-var-types-lookup types id)]
     [(Global name) (compiler-backend-global-type-lookup global-types name)]

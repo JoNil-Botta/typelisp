@@ -3842,7 +3842,7 @@
   [index : i64]
   [load-dst : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]) : bool
   (if (< index instrs.len)
     (let
@@ -4097,7 +4097,7 @@
 
 (define (compiler-backend-rax-forwardable-consumer?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [rax-var : i64]
   [instr : (& compiler_ir_types.CompilerIrInstr)]) : bool
@@ -4127,7 +4127,7 @@
 
 (define (compiler-backend-rest-starts-rax-forwardable-consumer?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [rax-var : i64]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
@@ -4176,7 +4176,7 @@
           (when
             (compiler-backend-rax-forwardable-consumer?
               ctx.types
-              (be_state.compiler-backend-global-shared-view ctx.global-types)
+              (& ctx.global-types)
               ctx.assignments
               rax-var
               instr)
@@ -4324,7 +4324,7 @@
     [operand-ty : compiler_ast_types.AstType
       (be_scalar.compiler-backend-binop-operand-ty
         ctx.types
-        (be_state.compiler-backend-global-shared-view ctx.global-types)
+        (& ctx.global-types)
         (be_state.compiler-backend-global-shared-view op)
         (be_state.compiler-backend-global-shared-view lhs)
         (be_state.compiler-backend-global-shared-view rhs)
@@ -4588,7 +4588,7 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]
   [base : (& base compiler_ir_types.CompilerIrValue)]
   [offset0 : (& offset0 compiler_ir_types.CompilerIrValue)]
@@ -5142,8 +5142,7 @@
                                     ctx.type-segment-bases
                                     assignments
                                     types
-                                    (owned_view.compiler-owned-reference-shared-view
-                                      (& ctx.global-types))
+                                    (& ctx.global-types)
                                     ctx.use-counts
                                     base
                                     offset
@@ -5221,7 +5220,7 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [use-counts : (& use-counts (__tl_dyn-array i64))]
   [base : (& base compiler_ir_types.CompilerIrValue)]
   [offset : (& offset compiler_ir_types.CompilerIrValue)]
@@ -5289,7 +5288,7 @@
                 (not
                   (be_scalar.compiler-backend-binop-f64?
                     types
-                    (be_state.compiler-backend-global-shared-view global-types)
+                    global-types
                     lhs
                     rhs
                     ty))
@@ -6845,8 +6844,7 @@
                   (not
                     (be_scalar.compiler-backend-binop-f64?
                       types
-                      (owned_view.compiler-owned-reference-shared-view
-                        (& ctx.global-types))
+                      (& ctx.global-types)
                       lhs
                       rhs
                       cmp-ty)))
@@ -7369,7 +7367,7 @@
       ctx.type-segment-bases
       ctx.assignments
       ctx.types
-      (be_state.compiler-backend-global-shared-view ctx.global-types)
+      (& ctx.global-types)
       ctx.use-counts
       (& base)
       (& offset)
@@ -8051,8 +8049,7 @@
                                         after-load2
                                         load-dst2
                                         ctx.types
-                                        (be_state.compiler-backend-global-shared-view
-                                          ctx.global-types)
+                                        (& ctx.global-types)
                                         ctx.use-counts)
                                       ;; M6-A: `.ptr` and `.len` of the same
                                       ;; string/vector are the canonical pair, and
@@ -8329,7 +8326,7 @@
   [args : compiler_ir_types.CompilerIrCallArgs]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [vars : i64]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -8516,7 +8513,7 @@
           (be_calls.compiler-backend-call-actual-param-types
             type-segment-bases
             types
-            (Empty)
+            (& (be_state.CompilerBackendGlobalTypeTable.Empty))
             args)
           declared)])))
 
@@ -9053,7 +9050,7 @@
   [slots : compiler_ir_types.CompilerIrCAbiReturnSlotSeq]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
@@ -10570,8 +10567,7 @@
                 (not
                   (be_scalar.compiler-backend-binop-f64?
                     ctx.types
-                    (be_state.compiler-backend-global-shared-view
-                      ctx.global-types)
+                    (& ctx.global-types)
                     lhs
                     rhs
                     cmp-ty)))
@@ -11719,8 +11715,7 @@
                               (not
                                 (be_scalar.compiler-backend-binop-f64?
                                   ctx.types
-                                  (be_state.compiler-backend-global-shared-view
-                                    ctx.global-types)
+                                  (& ctx.global-types)
                                   lhs
                                   rhs
                                   cmp-ty)))
@@ -13191,7 +13186,7 @@
         [operand-ty : compiler_ast_types.AstType
           (be_scalar.compiler-backend-binop-operand-ty
             ctx.types
-            (be_state.compiler-backend-global-shared-view ctx.global-types)
+            (& ctx.global-types)
             (be_state.compiler-backend-global-shared-view op)
             (owned_view.compiler-owned-reference-shared-view lhs)
             (owned_view.compiler-owned-reference-shared-view rhs)
@@ -13217,7 +13212,7 @@
           (string.eq false-jcc "")
           (be_scalar.compiler-backend-binop-f64?
             ctx.types
-            (be_state.compiler-backend-global-shared-view ctx.global-types)
+            (& ctx.global-types)
             lhs
             rhs
             ty))
@@ -13281,7 +13276,7 @@
     (be_simd.compiler-backend-var-single-use? ctx.use-counts dst)
     (be_scalar.compiler-backend-rax-forwardable-binop?
       ctx.types
-      (be_state.compiler-backend-global-shared-view ctx.global-types)
+      (& ctx.global-types)
       ctx.assignments
       op
       lhs
@@ -13289,7 +13284,7 @@
       ty)
     (compiler-backend-rest-starts-rax-forwardable-consumer?
       ctx.types
-      (be_state.compiler-backend-global-shared-view ctx.global-types)
+      (& ctx.global-types)
       ctx.assignments
       dst
       (& instrs)
@@ -13330,7 +13325,7 @@
           [float? : bool
             (be_scalar.compiler-backend-binop-f64?
               ctx.types
-              (be_state.compiler-backend-global-shared-view ctx.global-types)
+              (& ctx.global-types)
               lhs
               rhs
               ty)]
@@ -13424,8 +13419,7 @@
                     (be_state.compiler-backend-global-shared-view rhs)
                     (be_scalar.compiler-backend-binop-operand-ty
                       ctx.types
-                      (be_state.compiler-backend-global-shared-view
-                        ctx.global-types)
+                      (& ctx.global-types)
                       op
                       lhs
                       rhs
@@ -14082,7 +14076,7 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [ret-ty : compiler_ast_types.AstType]
   [plan : be_state.CompilerBackendRuntimePlan]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
@@ -14137,7 +14131,7 @@
                 assignments
                 vars
                 types
-                global-types
+                (owned_view.compiler-owned-reference-shared-view global-types)
                 ret-ty
                 plan
                 functions
@@ -24172,7 +24166,7 @@
   [func : compiler_ir_types.CompilerIrFunction]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
   [globals : compiler_ir_types.CompilerIrGlobalSeq]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [externs : compiler_ir_types.CompilerIrExternSeq]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -25361,7 +25355,7 @@
                 target
                 (be_state.compiler-backend-global-shared-view emit-blocks-list)
                 plan-types
-                (be_state.compiler-backend-global-shared-view global-types)
+                global-types
                 program-index)]
             ;; The base the dynamic bottom-of-frame slots (cycle temps,
             ;; emergency spill) count down from: the maximum callee-save
@@ -25553,7 +25547,7 @@
               assignments
               slot-vars
               types
-              (be_state.compiler-backend-global-shared-view global-types)
+              global-types
               ret-ty
               plan
               (be_state.compiler-backend-global-shared-view functions)
@@ -26673,7 +26667,7 @@
   [func : compiler_ir_types.CompilerIrFunction]
   [all-functions : compiler_ir_types.CompilerIrFunctionSeq]
   [globals : compiler_ir_types.CompilerIrGlobalSeq]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [externs : compiler_ir_types.CompilerIrExternSeq]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -26724,7 +26718,7 @@
   [func : compiler_ir_types.CompilerIrFunction]
   [all-functions : compiler_ir_types.CompilerIrFunctionSeq]
   [globals : compiler_ir_types.CompilerIrGlobalSeq]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [externs : compiler_ir_types.CompilerIrExternSeq]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -27087,7 +27081,7 @@
                 (be_state.compiler-backend-global-shared-view func)
                 (owned_view.compiler-owned-reference-shared-view all-functions)
                 (owned_view.compiler-owned-reference-shared-view globals)
-                (owned_view.compiler-owned-reference-shared-view global-types)
+                global-types
                 (owned_view.compiler-owned-reference-shared-view externs)
                 plan
                 program-index
@@ -27158,7 +27152,7 @@
   [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
   [all-functions : (& all-functions compiler_ir_types.CompilerIrFunctionSeq)]
   [globals : (& globals compiler_ir_types.CompilerIrGlobalSeq)]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [program-index : be_state.CompilerBackendProgramIndex]

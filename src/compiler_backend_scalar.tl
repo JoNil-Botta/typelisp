@@ -6625,7 +6625,7 @@
 
 (define (compiler-backend-binop-operand-ty
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [op : compiler_ir_types.CompilerIrBinOp]
   [lhs : compiler_ir_types.CompilerIrValue]
   [rhs : compiler_ir_types.CompilerIrValue]
@@ -6639,7 +6639,7 @@
       [_ false])
       (match (be_facts.compiler-backend-value-type
         types
-        (be_state.compiler-backend-global-shared-view global-types)
+        global-types
         lhs)
         [(Some ty) ty]
         [(No)
@@ -6661,7 +6661,7 @@
 
 (define (compiler-backend-value-float?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [value : (& compiler_ir_types.CompilerIrValue)]) : bool
   (match value
     [(F64 _) true]
@@ -6681,7 +6681,7 @@
 ;; via compiler-backend-binop-operand-ty.
 (define (compiler-backend-binop-f64?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [lhs : (& compiler_ir_types.CompilerIrValue)]
   [rhs : (& compiler_ir_types.CompilerIrValue)]
   [ty : (& ty compiler_ast_types.AstType)]) : bool
@@ -6689,7 +6689,7 @@
     true
     (if (compiler-backend-value-float?
       types
-      (be_state.compiler-backend-global-shared-view global-types)
+      global-types
       lhs)
       true
       (compiler-backend-value-float? types global-types rhs))))
@@ -13195,7 +13195,7 @@
 (define (compiler-backend-emit-binop
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
@@ -13207,7 +13207,7 @@
     [float? : bool
       (compiler-backend-binop-f64?
         types
-        (be_state.compiler-backend-global-shared-view global-types)
+        global-types
         lhs
         rhs
         ty)]
@@ -13901,7 +13901,7 @@
 
 (define (compiler-backend-rax-forwardable-binop?
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
   [lhs : (& compiler_ir_types.CompilerIrValue)]
@@ -14100,7 +14100,7 @@
 (define (compiler-backend-emit-binop-to-rax
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
@@ -14111,7 +14111,7 @@
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (compiler-backend-rax-forwardable-binop?
     types
-    (be_state.compiler-backend-global-shared-view global-types)
+    global-types
     assignments
     op
     lhs
@@ -14161,7 +14161,7 @@
 (define (compiler-backend-emit-binop-with-rax-value
   [type-segment-bases : i64]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [rax-var : i64]
   [dst : i64]
@@ -14173,7 +14173,7 @@
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (compiler-backend-rax-forwardable-binop?
     types
-    (be_state.compiler-backend-global-shared-view global-types)
+    global-types
     assignments
     op
     lhs
@@ -14183,7 +14183,7 @@
       [operand-ty : compiler_ast_types.AstType
         (compiler-backend-binop-operand-ty
           types
-          (be_state.compiler-backend-global-shared-view global-types)
+          global-types
           op
           (be_state.compiler-backend-global-shared-view lhs)
           (be_state.compiler-backend-global-shared-view rhs)
@@ -14576,7 +14576,7 @@
   [source-function : i64]
   [blocks : compiler_ir_types.CompilerIrBlockList]
   [types : compiler_regalloc.CompilerRegVarTypes]
-  [global-types : be_state.CompilerBackendGlobalTypeTable]
+  [global-types : (& be_state.CompilerBackendGlobalTypeTable)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [op : compiler_ir_types.CompilerIrBinOp]
@@ -14593,7 +14593,7 @@
         blocks)]
     (if (compiler-backend-binop-f64?
       types
-      (be_state.compiler-backend-global-shared-view global-types)
+      global-types
       lhs
       rhs
       ty)

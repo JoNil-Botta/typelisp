@@ -133,6 +133,7 @@
       (add-words! out "linux-x86_64 windows-x86_64" 32)]
     [(string.eq name "--backend-mode")
       (add-words! out "scalar sse2 avx2 avx512" 32)]
+    [(string.eq value "<auto|N>") (words.push-ref! out "auto")]
     [(string.contains-char value '|')
       (if (= (string.string-ref value 0) '<')
         (add-words!
@@ -215,9 +216,11 @@
         [(not (cli.cli-flag? arg)) "--manifest-path --profile --release"]
         [else ""])]
     [(and (string.eq command "test") (string.eq arg "--list"))
-      "--list --check --combined --prefix-cache-stats"]
+      "--list --check --combined --prefix-cache-stats --jobs"]
     [(and (string.eq command "test") (string.eq arg "--check"))
-      "--list --combined"]
+      "--list --combined --jobs"]
+    [(and (string.eq command "test") (string.eq arg "--jobs"))
+      "--list --check --jobs"]
     [(and (string.eq command "test") (string.eq arg "--combined"))
       "--list --check --combined --manifest-path --release --profile"]
     [(and (string.eq command "test") (string.eq arg "--prefix-cache-stats"))

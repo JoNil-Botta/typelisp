@@ -541,6 +541,8 @@ Options:
     --suite-timeout-ms <N>         Deadline for the whole inline test invocation
     --show-output <failures|all|none>  Show captured test streams (default failures)
     --fail-fast                    Stop launching cases after the first unexpected failure
+    --jobs <auto|N>                Limit concurrent test processes to auto or 1 to 64 (default 1)
+    --verbose                      Report effective jobs and staging usage
     --prefix-cache-stats           Print typecheck prefix-cache stats for a batch
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward when no file is provided
     --profile dev|release          Package profile (default dev)

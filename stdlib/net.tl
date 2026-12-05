@@ -72,7 +72,8 @@
   (NoHostCode)
   (LinuxErrno)
   (WindowsWsa)
-  (WindowsKernel))
+  (WindowsKernel)
+  (MonotonicClock))
 
 ;: Bounded diagnostic code, never a descriptor, address or peer payload.
 (defstruct NetError
@@ -84,11 +85,23 @@
 (define (error [kind : NetErrorKind]) : NetError
   (NetError kind (NoHostCode) 0))
 
+;: A required clock sample failed before a host error code was available.
+(define (clock-error) : NetError
+  (NetError (UnsupportedTarget) (MonotonicClock) 0))
+
+;: Identify a failed socket deadline clock after checking adapter metadata.
+(define (clock-error? [failure : NetError]) : bool
+  (and (= failure.kind (UnsupportedTarget)) (= failure.domain (MonotonicClock))))
+
 ;: Normalize untrusted adapter error codes to the unsigned 32-bit domain.
 (define (checked-error [failure : NetError]) : NetError
   (if (or (< failure.code 0) (> failure.code 4294967295))
     (error failure.kind)
     (match failure.domain
+      [(MonotonicClock)
+        (if (clock-error? failure)
+          (clock-error)
+          (error failure.kind))]
       [(NoHostCode) (error failure.kind)]
       [_ failure])))
 
@@ -703,7 +716,7 @@
         (let
           [now : i64 (adapter.now-ms adapter.context)]
           (cond
-            [(< now 0) (Err (error (UnsupportedTarget)))]
+            [(< now 0) (Err (clock-error))]
             [(>= now deadline) (Err (error (TimedOut)))]
             [(<= work 0) (Err (error (WorkExhausted)))]
             [else (Ok)]))]
@@ -726,7 +739,7 @@
       (let
         [now : i64 (adapter.now-ms adapter.context)]
         (cond
-          [(< now 0) (SliceError (error (UnsupportedTarget)))]
+          [(< now 0) (SliceError (clock-error))]
           [(>= now deadline) (SliceError (error (TimedOut)))]
           [else
             (let

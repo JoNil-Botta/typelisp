@@ -371,3 +371,251 @@ run test --batch "{{dir}}/batch" --combined --show-output none --target {{host-t
 stdout contains TypeLisp test batch passed: 2 test(s) in 2 file(s)
 stderr not-contains type mismatch
 stderr not-contains --combined fallback
+
+case jobs-validation
+run test "{{work}}/isolated.tl" --jobs
+exit 1
+stderr contains --jobs
+run test "{{work}}/isolated.tl" --jobs 0
+exit 1
+stderr contains --jobs expects auto or an integer from 1 to 64
+run test "{{work}}/isolated.tl" --jobs -2
+exit 1
+stderr contains --jobs
+run test "{{work}}/isolated.tl" --jobs +2
+exit 1
+stderr contains --jobs expects auto or an integer from 1 to 64
+run test "{{work}}/isolated.tl" --jobs 65
+exit 1
+stderr contains --jobs expects auto or an integer from 1 to 64
+run test "{{work}}/isolated.tl" --jobs 2g
+exit 1
+stderr contains --jobs expects auto or an integer from 1 to 64
+run test "{{work}}/isolated.tl" --jobs 18446744073709551618
+exit 1
+stderr contains --jobs expects auto or an integer from 1 to 64
+run test "{{work}}/isolated.tl" --jobs 1 --jobs auto
+exit 1
+stderr contains duplicate --jobs
+run test "{{work}}/isolated.tl" --jobs 1 --check
+exit 1
+stderr contains --jobs cannot be combined with --check or --list
+run test "{{work}}/isolated.tl" --jobs auto --list
+exit 1
+stderr contains --jobs cannot be combined with --check or --list
+run test "{{work}}/isolated.tl" --jobs 2 --isolation in-process --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains --jobs greater than 1 requires process isolation
+run test "{{work}}/second.tl" --jobs 2 --isolation in-process --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr contains ok second-file
+run test "{{work}}/second.tl" --jobs auto --verbose --exact absent --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr contains effective jobs 0
+
+case jobs-results-stay-in-ordinal-order
+file skew.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+(import stdlib.time)
+
+(test slow (time.sleep-ms 150) (io.println "slow output"))
+(test quick
+  (let [raw : (__tl_dyn-array u8) (__tl_make-array u8 2)]
+    (set! (array-ref raw 1) (cast 255 : u8))
+    (let [output : byte_buf.ByteBuf (byte_buf.from-array raw)]
+      (io.stdout-write (byte_buf.as-bytes (& output))))))
+(test last (io.println "last output"))
+end-file
+run test "{{dir}}/skew.tl" --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+run test "{{dir}}/skew.tl" --jobs 1 --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+run test "{{dir}}/skew.tl" --jobs 2 --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+sh cmp "{{dir}}/step1.stdout" "{{dir}}/step2.stdout" && cmp "{{dir}}/step1.stderr" "{{dir}}/step2.stderr"
+sh cmp "{{dir}}/step1.stdout" "{{dir}}/step3.stdout" && cmp "{{dir}}/step1.stderr" "{{dir}}/step3.stderr"
+sh printf '%s\n' "{{dir}}/skew.tl" "{{work}}/second.tl" > "{{dir}}/batch"
+step batch-serial
+run test --batch "{{dir}}/batch" --jobs 1 --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+step batch-parallel
+run test --batch "{{dir}}/batch" --jobs 2 --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+sh cmp "{{dir}}/step4.stdout" "{{dir}}/step5.stdout" && cmp "{{dir}}/step4.stderr" "{{dir}}/step5.stderr"
+step batch-combined
+run test --batch "{{dir}}/batch" --combined --jobs 2 --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp test batch passed: 4 test(s) in 2 file(s)
+stderr contains ok second-file
+
+case jobs-fixed-wave
+file wave.tl
+(import stdlib.io)
+(import stdlib.test)
+(import stdlib.time)
+
+(define (exists? [path : (& str)]) : bool
+  (match (io.try-file-exists? path)
+    [(OkIoBool exists) exists]
+    [_ false]))
+
+(test first
+  (unless (exists? "reverse")
+    (let [_result (time.sleep-ms 180)] unit))
+  (test.assert-true false "lowest failing ordinal"))
+
+(test second
+  (when (exists? "reverse")
+    (let [_result (time.sleep-ms 180)] unit))
+  (when (exists? "both-fail")
+    (test.assert-true false "higher failing ordinal")))
+
+(test third
+  (io.println "sliding refill would start this"))
+end-file
+cwd {{dir}}
+step forward
+run test wave.tl --jobs 2 --fail-fast --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains lowest failing ordinal
+stderr contains ok second
+stderr contains 1 not-run
+sh touch "{{dir}}/reverse"
+step reversed
+run test wave.tl --jobs 2 --fail-fast --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains 1 not-run
+sh cmp "{{dir}}/step1.stderr" "{{dir}}/step2.stderr"
+sh touch "{{dir}}/both-fail"
+step two-failures
+run test wave.tl --jobs 2 --fail-fast --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains lowest failing ordinal
+stderr contains higher failing ordinal
+stderr contains 1 not-run
+
+case jobs-failure-near-wave-boundary
+file boundary.tl
+(import stdlib.io)
+(import stdlib.test)
+
+(define (early-failure?) : bool
+  (match (io.try-file-exists? "early-failure")
+    [(OkIoBool exists) exists]
+    [_ false]))
+
+(test first unit)
+(test second unit)
+(test third unit)
+(test fourth (test.assert-false (early-failure?) "fourth failure"))
+(test fifth (test.assert-true (early-failure?) "fifth failure"))
+end-file
+cwd {{dir}}
+sh touch "{{dir}}/early-failure"
+run test boundary.tl --jobs 2 --fail-fast --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains FAILED fourth
+stderr not-contains test fifth
+stderr contains 1 not-run
+run test boundary.tl --jobs 3 --fail-fast --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains FAILED fourth
+stderr contains ok fifth
+stderr contains 0 not-run
+sh rm "{{dir}}/early-failure"
+run test boundary.tl --jobs 2 --fail-fast --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains ok fourth
+stderr contains FAILED fifth
+stderr contains 0 not-run
+
+case jobs-child-failures
+run test "{{work}}/isolated.tl" --jobs 4 --show-output none --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains FAILED once-aborted
+stderr contains FAILED timeout
+stderr contains timed out after 25 ms
+stderr contains ok continued
+run test "{{work}}/overflow.tl" --jobs 2 --show-output none --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains output limit exceeded (stdout
+stderr contains ok after-output-limit
+
+case jobs-late-stage-failure
+file early.tl
+(import stdlib.byte_buf)
+(import stdlib.env)
+(import stdlib.io)
+
+(test witness
+  (io.write-file (env.var-value "TYPELISP_JOBS_WITNESS") (byte_buf.str-as-bytes "yes")))
+end-file
+file late.tl
+(test invalid (+ 1 true))
+end-file
+cwd {{dir}}
+sh mkdir "{{dir}}/staged"
+sh printf '%s\n' "{{dir}}/early.tl" "{{dir}}/late.tl" > "{{dir}}/batch"
+exec env TMPDIR="{{dir}}/staged" TEMP="{{dir}}/staged" TYPELISP_JOBS_WITNESS="{{dir}}/child-started" "{{compiler}}" test --batch "{{dir}}/batch" --jobs 2 --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 2
+stderr contains batch source failed
+stderr not-contains test witness
+sh test ! -e "{{dir}}/child-started" && test -z "$(ls -A "{{dir}}/staged")"
+
+case jobs-window-does-not-refill-behind-slow-ordinal
+file window.tl
+(import stdlib.byte_buf)
+(import stdlib.io)
+(import stdlib.test)
+(import stdlib.time)
+
+(define (exists? [path : (& str)]) : bool
+  (match (io.try-file-exists? path)
+    [(OkIoBool exists) exists]
+    [_ false]))
+
+(test head
+  (let [remaining : i64 200]
+    (while (and (> remaining 0) (not (exists? "quick-started")))
+      (let [_result (time.sleep-ms 10)] (-= remaining 1))))
+  (test.assert-true (exists? "quick-started") "two children overlap")
+  (time.sleep-ms 100)
+  (test.assert-false (exists? "third-started") "head still owns the render window"))
+
+(test quick
+  (io.write-file "quick-started" (byte_buf.str-as-bytes "yes")))
+
+(test third
+  (io.write-file "third-started" (byte_buf.str-as-bytes "yes")))
+end-file
+cwd {{dir}}
+run test window.tl --jobs 2 --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stderr contains 3 passed; 0 failed
+sh test -f "{{dir}}/quick-started" && test -f "{{dir}}/third-started"
+
+case jobs-package-inline-and-integration
+file typelisp.pkg
+(package (name "jobs_package") (version "0.1.0") (kind "bin"))
+end-file
+file src/main.tl
+(import stdlib.io)
+(import stdlib.time)
+
+(define (main) : i64 0)
+(test first (time.sleep-ms 150) (io.println "inline output"))
+end-file
+file tests/a.tl
+(import stdlib.io)
+
+(define (main) : i64 (io.println "integration a") 0)
+end-file
+file tests/b.tl
+(import stdlib.io)
+
+(define (main) : i64 (io.println "integration b") 0)
+end-file
+cwd {{dir}}
+step serial
+run test --jobs 1 --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+stdout contains TypeLisp package tests passed: 3 test(s) in 3 file(s)
+step parallel
+run test --jobs 4 --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+sh cmp "{{dir}}/step1.stdout" "{{dir}}/step2.stdout" && cmp "{{dir}}/step1.stderr" "{{dir}}/step2.stderr"
+step automatic
+run test --jobs auto --show-output all --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+sh cmp "{{dir}}/step1.stdout" "{{dir}}/step3.stdout" && cmp "{{dir}}/step1.stderr" "{{dir}}/step3.stderr"

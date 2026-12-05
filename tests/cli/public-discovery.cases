@@ -93,10 +93,25 @@ stderr contains --timeout-ms <N>
 stderr contains --suite-timeout-ms <N>
 stderr contains --show-output <failures|all|none>
 stderr contains --fail-fast
+stderr contains --jobs <auto|N>
+stderr contains --verbose
 run __complete --prefix=in test --isolation
 stdout contains in-process
 run __complete --prefix=fail test --show-output
 stdout contains failures
+run __complete --prefix=-- test file.tl
+stdout contains --jobs
+stdout contains --verbose
+run __complete --prefix= test --jobs
+stdout contains auto
+stdout not-contains N
+run __complete --prefix=-- test --jobs 2
+stdout contains --verbose
+stdout not-contains --list
+stdout not-contains --check
+run __complete --prefix=-- test --check
+stdout contains --filter
+stdout not-contains --jobs
 
 case discovery-boundaries
 run __complete --prefix=-- run file.tl
@@ -132,6 +147,7 @@ stdout contains --filter
 stdout not-contains --combined
 stdout not-contains --check
 stdout not-contains --prefix-cache-stats
+stdout not-contains --jobs
 run __complete --prefix=--comb test --batch inputs
 stdout contains --combined
 run __complete --prefix= run --manifest-path --

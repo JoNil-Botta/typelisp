@@ -183,6 +183,9 @@
 
 ;: Map portable socket errors while preserving their original metadata.
 (define (socket-failure [error : net.NetError]) : Exchange
+  (when
+    (net.clock-error? error)
+    (return (Exhausted (QueryError (ClockUnavailable) (SocketError error)))))
   (Exhausted
     (QueryError
       (match error.kind
@@ -871,6 +874,12 @@
       [_ unit])
     (match (& result)
       [(Truncated) (set! result (exchange budget attempt identity edns? (Tcp)))]
+      [_ unit])
+    (match (& result)
+      [(Exhausted error)
+        (when
+          (or (= error.kind (ClockUnavailable)) (= error.kind (Canceled)))
+          (return result))]
       [_ unit])
     (match (clock-check budget attempt.deadline)
       [(Stopped error)

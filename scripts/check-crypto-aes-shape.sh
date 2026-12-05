@@ -286,7 +286,8 @@ verify_shape() {
             add_spec(A "shift_rows_bang", 1, 1, -1, 0, 0, 0, 0, "none", 2, 0, "", "")
             add_spec(A "cipher_bang", 4, 2, -1, 0, 0, 0, 0, "none", 2, 1,
                 A "add_round_key_bang," A "mix_columns_bang," A "shift_rows_bang," A "squeeze_bang," A "sub_bytes_bang," K "block_bang," S "wipe_words_bang", "")
-            add_spec(A "expand_bang", 17, 7, -1, 0, 1, 0, 0, "str", 21, 3,
+            # remainder copy of a constant-distance unrolled loop is dead and folded (#10747)
+            add_spec(A "expand_bang", 17, 6, -1, 0, 1, 0, 0, "str", 21, 3,
                 A "sub_block_bang," S "wipe_words_bang", "@abort:div")
             add_spec(A "check_fixed", 6, 0, -1, 0, 0, 0, 0, "none", 0, 0,
                 S "fixed_length," S "live_capacity", "")

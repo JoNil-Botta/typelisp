@@ -1,0 +1,83 @@
+do none
+target -
+opt -
+
+case compiler-result-must-use
+file discarded.tl
+(import compiler_ast_types as ast)
+(import compiler_ctfe as ctfe)
+(import tlci_core as tlci)
+(import tlci_loader as loader)
+(import tlci_pages as pages)
+
+(define (discard-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
+  (ctfe.compiler-ctfe-eval expr env 1)
+  unit)
+
+(define (discard-aux-lookup [rodata : (& (__tl_dyn-array u8))])
+  (tlci.tlci-aux-find rodata 0)
+  unit)
+
+(define (discard-dispatch
+  [image : (& loader.TlciLoadedImage)]
+  [operands : (& (__tl_dyn-array i64))])
+  (loader.tlci-loader-dispatch-macro image "missing" 0 operands 0)
+  unit)
+
+(define (discard-release [region : pages.TlciPageRegion])
+  (pages.tlci-pages-release region)
+  unit)
+end-file
+file handled.tl
+(import compiler_ast_types as ast)
+(import compiler_ctfe as ctfe)
+(import tlci_core as tlci)
+
+(define (acknowledge-evaluation [expr : (& ast.AstExpr)] [env : (& ctfe.CtfeEnv)])
+  (let [_eval-result (ctfe.compiler-ctfe-eval expr env 1)]
+    unit))
+
+(define (check-aux-lookup [rodata : (& (__tl_dyn-array u8))]) : i64
+  (match (tlci.tlci-aux-find rodata 0)
+    [(Missing) 0]
+    [(Ok _ _) 1]
+    [(Err _) -1]))
+
+(define (discard-pattern-observation [observe : (-> ctfe.CtfePatternMatch)])
+  (observe)
+  unit)
+end-file
+step source-lint
+run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains unused must-use value of type compiler_ctfe/ResultCtfe
+stdout contains unused must-use value of type tlci_core/ResultTlciAuxLookup
+stdout contains unused must-use value of type tlci_loader/ResultTlciMacroDispatch
+stdout contains unused must-use value of type tlci_pages/ResultTlciPageUnit
+stdout contains lint: 4 finding(s)
+stdout contains lint: 0 finding(s)
+stdout not-contains handled.tl:
+
+step emit-interfaces
+run compile "{{dir}}/discarded.tl" --emit-tli --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" -o "{{dir}}/results.tli"
+exit 0
+stderr empty
+
+step hydrated-lint
+run lint "{{dir}}/discarded.tl" "{{dir}}/handled.tl" --format flat --stdlib-root "{{root}}/stdlib" --extra-tli "{{dir}}/results.tli"
+exit 0
+stderr empty
+stdout contains unused must-use value of type compiler_ctfe/ResultCtfe
+stdout contains unused must-use value of type tlci_core/ResultTlciAuxLookup
+stdout contains unused must-use value of type tlci_loader/ResultTlciMacroDispatch
+stdout contains unused must-use value of type tlci_pages/ResultTlciPageUnit
+stdout contains lint: 4 finding(s)
+stdout contains lint: 0 finding(s)
+stdout not-contains handled.tl:
+
+step handled-check
+run lint "{{dir}}/handled.tl" --check --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib"
+exit 0
+stderr empty
+stdout contains lint: 0 finding(s)

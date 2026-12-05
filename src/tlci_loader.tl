@@ -73,14 +73,17 @@
   (live (__tl_dyn-array bool)))
 
 (defenum ResultTlciLoadedImage
+  (:must-use)
   (Ok TlciLoadedImage)
   (Err String))
 
 (defenum ResultTlciLoaderUnit
+  (:must-use)
   (Ok)
   (Err String))
 
 (defenum ResultTlciLoaderI64
+  (:must-use)
   (Ok i64)
   (Err String))
 
@@ -126,6 +129,7 @@
   (function-addr i64))
 
 (defenum ResultTlciMacroEntry
+  (:must-use)
   (Ok TlciMacroEntry)
   (Err String))
 
@@ -134,6 +138,7 @@
   (entry-index i64))
 
 (defenum TlciMacroEntryLookup
+  (:must-use)
   (Resolved TlciResolvedMacroEntry)
   (Shell TlciResolvedMacroEntry)
   (Missing)
@@ -144,6 +149,7 @@
   (result-handle i64))
 
 (defenum ResultTlciMacroDispatch
+  (:must-use)
   (Ok TlciMacroDispatch)
   (Err String))
 

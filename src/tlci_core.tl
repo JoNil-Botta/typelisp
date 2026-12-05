@@ -220,34 +220,42 @@
     imports))
 
 (defenum ResultTlciString
+  (:must-use)
   (Ok String)
   (Err String))
 
 (defenum ResultTlciI64
+  (:must-use)
   (Ok i64)
   (Err String))
 
 (defenum ResultTlciSpmdSpecialization
+  (:must-use)
   (Ok TlciSpmdSpecialization)
   (Err String))
 
 (defenum ResultTlciSpmdCallable
+  (:must-use)
   (Ok TlciSpmdCallable)
   (Err String))
 
 (defenum ResultTlciSpmdCallables
+  (:must-use)
   (Ok TlciSpmdCallables)
   (Err String))
 
 (defenum ResultTlciMetadata
+  (:must-use)
   (Ok TlciMetadata)
   (Err String))
 
 (defenum ResultTlciImage
+  (:must-use)
   (Ok TlciImage)
   (Err String))
 
 (defenum ResultTlciBytes
+  (:must-use)
   (Ok (__tl_dyn-array u8))
   (Err String))
 
@@ -256,6 +264,7 @@
   (CodeBearing))
 
 (defenum TlciImageHostAdmission
+  (:must-use)
   (MetadataOnly)
   (CodeBearing)
   (Rejected String))
@@ -265,6 +274,7 @@
 ;; catalogs remain governed by their ABI/schema checks; only frontend surface
 ;; hydration uses this stricter admission result.
 (defenum TlciProducerIdentityAdmission
+  (:must-use)
   (ExactMatch)
   (Mismatch)
   (Missing)
@@ -328,6 +338,7 @@
   (trailer-offset i64))
 
 (defenum ResultTlciAuxDirectory
+  (:must-use)
   (Missing)
   (Ok TlciAuxDirectory)
   (Err String))
@@ -339,15 +350,18 @@
   (directory TlciAuxDirectory))
 
 (defenum ResultTlciAuxCheckedDirectory
+  (:must-use)
   (Missing)
   (Ok TlciAuxCheckedDirectory)
   (Err String))
 
 (defenum ResultTlciAuxBytes
+  (:must-use)
   (Ok (__tl_dyn-array u8))
   (Err String))
 
 (defenum ResultTlciAuxLookup
+  (:must-use)
   (Missing)
   (Ok i64 (__tl_dyn-array u8))
   (Err String))
@@ -357,12 +371,14 @@
 ;; cryptographic authenticity proof; the transcript and rolling algorithm are
 ;; fixed by `tlci-package-source-binding-schema-version`.
 (defenum TlciPackageSourceBindingRead
+  (:must-use)
   (Bound i64)
   (MissingOrLegacy)
   (UnsupportedSchema i64)
   (Malformed String))
 
 (defenum TlciPackageSourceBindingAdmission
+  (:must-use)
   (Match i64)
   ;; Keep this ordering stable: expected/current-source digest first, actual
   ;; image digest second.
@@ -395,6 +411,7 @@
   (macro-entry-count i64))
 
 (defenum ResultTlciHostAbi
+  (:must-use)
   (Ok)
   (Err String))
 

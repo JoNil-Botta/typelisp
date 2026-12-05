@@ -719,6 +719,66 @@
           0
           "not canceled")
         (windows.test-reset!)
+        (windows.test-script!
+          windows.call-write-file
+          1
+          0
+          windows.error-io-pending
+          -1)
+        (windows.test-script!
+          windows.call-overlapped-result
+          1
+          0
+          windows.error-io-incomplete
+          -1)
+        (windows.test-script!
+          windows.call-wait-object
+          1
+          windows.wait-timeout
+          0
+          -1)
+        (windows.test-script!
+          windows.call-overlapped-result
+          2
+          0
+          windows.error-io-incomplete
+          -1)
+        (windows.test-script! windows.call-cancel-io 1 1 0 -1)
+        (windows.test-script! windows.call-wait-object 2 0 0 -1)
+        (windows.test-script!
+          windows.call-overlapped-result
+          3
+          0
+          windows.error-operation-aborted
+          3)
+        (let
+          [sent
+            (local_ipc.write-all!
+              (&mut connection)
+              (byte_buf.as-bytes (& buffer))
+              0
+              8
+              (+ (now) 5000)
+              (lambda () : bool
+                (> (windows.test-call-count windows.call-wait-object) 0))
+              16)]
+          (test.assert-i64-eq
+            sent.count
+            3
+            "cancellation retained committed bytes")
+          (test.assert-i64-eq
+            (status-code sent.status)
+            (error-code kind-canceled 0)
+            "canceled while pending")
+          (test.assert-i64-eq
+            (windows.test-call-count windows.call-write-file)
+            1
+            "committed bytes were not retried")
+          (test.assert-i64-eq
+            (windows.test-call-count windows.call-cancel-io)
+            1
+            "one pending cancellation"))
+        (windows.test-reset!)
         (windows.test-script! windows.call-read-file 1 1 0 -1)
         (windows.test-script! windows.call-overlapped-result 1 1 0 9)
         (test.assert-i64-eq
@@ -758,6 +818,52 @@
           1
           "storage released")
         (test.assert-i64-eq (busy-slots) 0 "slot free")))))
+
+;; An agent refusal reads only a short response. The tail of the Windows
+;; staging area used for the request must already be clear.
+(cfg
+  (all test (not windows))
+  (test
+    local-ipc-windows-scrubs-staged-write
+    (let
+      [_reset : unit (windows.test-reset!)]
+      [adapter : local_ipc.LocalIpcAdapter (windows.adapter)]
+      [_construction : unit (script-construction!)]
+      [token : i64 (direct-connect (& adapter) "\\\\.\\pipe\\agent")]
+      [request : byte_buf.ByteBuf
+        (byte_buf.from-string "agent secret preimage")]
+      [size : i64 request.len]
+      (test.assert-true (> token 0) "connected")
+      (windows.test-script! windows.call-write-file 1 1 0 -1)
+      (windows.test-script! windows.call-overlapped-result 1 1 0 size)
+      (test.assert-i64-eq
+        (io-step-code (adapter.write-once 0 token request).step)
+        size
+        "signing request written")
+      (windows.test-script! windows.call-read-file 1 1 0 -1)
+      (windows.test-script! windows.call-overlapped-result 2 1 0 1)
+      (test.assert-i64-eq
+        (io-step-code (adapter.read-once 0 token (zero-buffer 1)).step)
+        1
+        "one-byte reply")
+      (let
+        [block : i64
+          (unsafe
+            (windows.slot-get (slots.token-slot token) windows.word-block))]
+        [offset : i64 0]
+        (while (< offset size)
+          (test.assert-i64-eq
+            (unsafe
+              (cast
+                (ptr-read
+                  (windows.byte-at block (+ windows.staging-offset offset)))
+                : i64))
+            0
+            "no request bytes in Windows staging")
+          (+= offset 1)))
+      (windows.test-script! windows.call-close-handle 1 1 0 -1)
+      (windows.test-script! windows.call-close-handle 2 1 0 -1)
+      (test.assert-i64-eq (status-code (adapter.close 0 token)) 0 "closed"))))
 
 ;; A pending read whose completion is larger than the buffer polling it would
 ;; lose bytes: it is corruption that poisons the slot, and close still releases

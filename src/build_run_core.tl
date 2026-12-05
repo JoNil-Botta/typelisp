@@ -215,6 +215,33 @@
       "checkout"
       (process.args-cons "--detach" (process.args-single checkout-ref)))))
 
+(define (source-tool-git-rev-parse-command [root : String] [revision : String])
+  (:cold) : process.ProcessCommand
+  (source-tool-command6
+    (source-tool-git-executable)
+    "-c"
+    "core.longpaths=true"
+    "-C"
+    root
+    "rev-parse"
+    revision))
+
+;; Reads root/.git only: --git-dir after -C disables enclosing-repository
+;; discovery and overrides an inherited GIT_DIR of any spelling.
+(define (source-tool-git-local-rev-parse-command
+  [root : String]
+  [revision : String])
+  (:cold) : process.ProcessCommand
+  (source-tool-command7
+    (source-tool-git-executable)
+    "-c"
+    "core.longpaths=true"
+    "-C"
+    root
+    "--git-dir=.git"
+    "rev-parse"
+    revision))
+
 (define (source-tool-git-object-command
   [root : (& str)]
   [args : process.ProcessStringList])
@@ -232,6 +259,18 @@
       args)
     "GIT_NO_LAZY_FETCH"
     "1"))
+
+(define (source-tool-git-inventory-command [root : (& str)] [commit : (& str)])
+  (:cold) : process.ProcessCommand
+  (source-tool-git-object-command
+    root
+    (process.args-cons
+      "ls-tree"
+      (process.args-cons
+        "-rtlz"
+        (process.args-cons
+          "--full-tree"
+          (process.args-single (string.copy commit)))))))
 
 (define (source-tool-args-from-argv
   [idx : i64]

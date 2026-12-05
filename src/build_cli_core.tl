@@ -1930,14 +1930,8 @@
           (& alias)
           "rev-parse"
           true
-          (build_run_core.source-tool-command7
-            (build_run_core.source-tool-git-executable)
-            "-c"
-            "core.longpaths=true"
-            "-C"
+          (build_run_core.source-tool-git-local-rev-parse-command
             (string.copy (& root))
-            "--git-dir=.git"
-            "rev-parse"
             "HEAD")))]
     [commit : String (build-trim-command-output output)]
     (if (package_cache_core.package-cache-canonical-commit? (& commit))
@@ -2143,15 +2137,9 @@
           (& alias)
           "ls-tree"
           false
-          (build_run_core.source-tool-git-object-command
+          (build_run_core.source-tool-git-inventory-command
             (& stage)
-            (process.args-cons
-              "ls-tree"
-              (process.args-cons
-                "-rtlz"
-                (process.args-cons
-                  "--full-tree"
-                  (process.args-single (string.copy (& key.commit)))))))))]
+            (& key.commit))))]
     (Ok (BuildPackageCheckoutProof raw listing))))
 
 (define (build-package-cache-fetch-git) : BuildPackageCacheFetch
@@ -3396,13 +3384,8 @@
         (build-run-captured
           "build: cannot resolve root compiler source identity"
           (process.output
-            (build_run_core.source-tool-command6
-              (build_run_core.source-tool-git-executable)
-              "-c"
-              "core.longpaths=true"
-              "-C"
+            (build_run_core.source-tool-git-rev-parse-command
               (string.copy repo-root)
-              "rev-parse"
               "HEAD"))
           "rev-parse"
           ""
@@ -3413,13 +3396,8 @@
         (build-run-captured
           "build: cannot resolve root compiler source tree"
           (process.output
-            (build_run_core.source-tool-command6
-              (build_run_core.source-tool-git-executable)
-              "-c"
-              "core.longpaths=true"
-              "-C"
+            (build_run_core.source-tool-git-rev-parse-command
               repo-root
-              "rev-parse"
               "HEAD^{tree}"))
           "rev-parse"
           ""

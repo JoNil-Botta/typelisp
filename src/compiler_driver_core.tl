@@ -1755,7 +1755,7 @@
     (let
       [pools : compiler_ast_types.AstNodePoolContext
         (compiler-driver-state-pool-context state)]
-      (compiler-driver-state-reset-load-session! state pools)
+      (compiler-driver-state-reset-load-session! (& state) pools)
       (compiler-driver-state-bind-owned-source-names! (& state))
       (compiler-driver-state-reset-typecheck! (& state))
       (compiler_typecheck_core.compiler-typecheck-reset-intern-owned-state!)

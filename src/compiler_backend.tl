@@ -18178,10 +18178,17 @@
                   (__tl_make-array i64 new-cap)))
               true)))))))
 
+(define (sweep-scratch-or [arr : (__tl_dyn-array i64)] [cap : i64]) : (__tl_dyn-array
+    i64)
+  (if (> (array-length arr) 0)
+    arr
+    (__tl_make-array i64 cap)))
+
 (define (compiler-backend-sweep-region-records!
   [backend-state : be_state.CompilerBackendState]
   [stream : be_state.CompilerBackendStreamState]
   [recs : (& recs (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord))]
+  [recs-ptr : (Ptr be_state.CompilerBackendPeepholeLineRecord)]
   [live : (&mut live (__tl_dyn-array i64))]
   [rstart : i64]
   [rend : i64]
@@ -18195,25 +18202,43 @@
   [addr-len : i64]) : unit
   (let
     [stream : be_state.CompilerBackendStreamState stream]
+    [sdata : (MutPtr be_state.CompilerBackendStreamStateData)
+      (be_state.compiler-backend-stream-state-ptr stream)]
     [delta : i64 (- 0 disp)]
     [sweepable : bool true]
     [win64-tail : bool false]
     [watermark : i64 4611686018427387904]
-    [leaqs : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [leaqs : (__tl_dyn-array i64)
+      (unsafe
+        (sweep-scratch-or (deref sdata).sweep-scratch-leaqs 16))]
     [leaq-count : i64 0]
     [none : i64 be_peephole.compiler-backend-sweep-no-candidate]
-    [reads-lo : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [reads-hi : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [reads-lo : (__tl_dyn-array i64)
+      (unsafe
+        (sweep-scratch-or (deref sdata).sweep-scratch-reads-lo 64))]
+    [reads-hi : (__tl_dyn-array i64)
+      (unsafe
+        (sweep-scratch-or (deref sdata).sweep-scratch-reads-hi 64))]
     [read-count : i64 0]
-    [cand-pos : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [cand-off : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [cand-pos : (__tl_dyn-array i64)
+      (unsafe
+        (sweep-scratch-or (deref sdata).sweep-scratch-cand-pos 64))]
+    [cand-off : (__tl_dyn-array i64)
+      (unsafe
+        (sweep-scratch-or (deref sdata).sweep-scratch-cand-off 64))]
     [cand-count : i64 0]
     [i : i64 rstart]
     ;; ---- pass 1 ----
     (while (and sweepable (< i rend))
       (let
-        [line (& (array-ref recs i))]
-        [kind : i64 (be_peephole.compiler-backend-peephole-record-kind line)]
+        [rp : (Ptr be_state.CompilerBackendPeepholeLineRecord)
+          (unsafe
+            (ptr-offset recs-ptr i))]
+        [meta : i64
+          (unsafe
+            (deref rp).meta)]
+        [kind : i64
+          (bit-and meta be_peephole.compiler-backend-peephole-record-kind-mask)]
         (cond
           [(= kind be_peephole.compiler-backend-sweep-line-kind-skip) unit]
           [(= kind be_peephole.compiler-backend-sweep-line-kind-label)
@@ -18222,230 +18247,227 @@
               (set! sweepable false)
               (set! delta 0))]
           [else
-            (let
-              [meta : i64 line.meta]
-              (if (not
-                (=
-                  (bit-and
-                    meta
-                    be_peephole.compiler-backend-peephole-record-sweep-inert-bit)
-                  0))
-                ;; Sweep-inert record: no rsp motion, read, candidate or
-                ;; epilogue effect by construction (the bit's comment at
-                ;; the record packing gives the exact invariant); only
-                ;; Win64-tail poisoning remains.
-                (when win64-tail (set! sweepable false))
-                (let
-                  [cand-raw : i64 line.cand]
-                  (if (not (= cand-raw none))
-                    ;; Verified candidate store: flags, mem-count and
-                    ;; epilogue are empty by construction, so only
-                    ;; Win64-tail poisoning and the candidate pushes
-                    ;; remain.
-                    (begin
-                      (when win64-tail (set! sweepable false))
-                      (set!
-                        cand-pos
-                        (if (< cand-count (array-length cand-pos))
-                          (begin
-                            (set! (array-ref cand-pos cand-count) i)
-                            cand-pos)
-                          (compiler-backend-sweep-i64-push
-                            cand-pos
-                            cand-count
-                            i)))
-                      (set!
-                        cand-off
-                        (if (< cand-count (array-length cand-off))
-                          (begin
-                            (set!
-                              (array-ref cand-off cand-count)
-                              (- cand-raw delta))
-                            cand-off)
-                          (compiler-backend-sweep-i64-push
-                            cand-off
-                            cand-count
-                            (- cand-raw delta))))
-                      (+= cand-count 1))
+            (if (not
+              (=
+                (bit-and
+                  meta
+                  be_peephole.compiler-backend-peephole-record-sweep-inert-bit)
+                0))
+              ;; Sweep-inert record: no rsp motion, read, candidate or
+              ;; epilogue effect by construction (the bit's comment at
+              ;; the record packing gives the exact invariant); only
+              ;; Win64-tail poisoning remains.
+              (when win64-tail (set! sweepable false))
+              (let
+                [cand-raw : i64
+                  (unsafe
+                    (deref rp).cand)]
+                (if (not (= cand-raw none))
+                  ;; Verified candidate store: flags, mem-count and
+                  ;; epilogue are empty by construction, so only
+                  ;; Win64-tail poisoning and the candidate pushes
+                  ;; remain.
+                  (begin
+                    (when win64-tail (set! sweepable false))
+                    (set!
+                      cand-pos
+                      (if (< cand-count (array-length cand-pos))
+                        (begin
+                          (set! (array-ref cand-pos cand-count) i)
+                          cand-pos)
+                        (compiler-backend-sweep-i64-push cand-pos cand-count i)))
+                    (set!
+                      cand-off
+                      (if (< cand-count (array-length cand-off))
+                        (begin
+                          (set!
+                            (array-ref cand-off cand-count)
+                            (- cand-raw delta))
+                          cand-off)
+                        (compiler-backend-sweep-i64-push
+                          cand-off
+                          cand-count
+                          (- cand-raw delta))))
+                    (+= cand-count 1))
+                  (let
+                    [line (& (array-ref recs i))]
+                    [flags : i64
+                      (be_peephole.compiler-backend-peephole-record-flags line)]
+                    [push? : bool
+                      (compiler-backend-sweep-line-flag?
+                        flags
+                        be_peephole.compiler-backend-sweep-line-flag-push)]
+                    [pop? : bool
+                      (compiler-backend-sweep-line-flag?
+                        flags
+                        be_peephole.compiler-backend-sweep-line-flag-pop)]
+                    [leaq? : bool
+                      (compiler-backend-sweep-line-flag?
+                        flags
+                        be_peephole.compiler-backend-sweep-line-flag-leaq)]
+                    [leave? : bool
+                      (compiler-backend-sweep-line-flag?
+                        flags
+                        be_peephole.compiler-backend-sweep-line-flag-leave)]
+                    [subq? : bool
+                      (compiler-backend-sweep-line-flag?
+                        flags
+                        be_peephole.compiler-backend-sweep-line-flag-subq)]
+                    [rsp-dst? : bool
+                      (compiler-backend-sweep-line-flag?
+                        flags
+                        be_peephole.compiler-backend-sweep-line-flag-rsp-dst)]
+                    [tracked-rsp-write? : bool
+                      (compiler-backend-sweep-line-flag?
+                        flags
+                        be_peephole.compiler-backend-sweep-line-flag-tracked-rsp-write)]
+                    [win64-rbp-set? : bool
+                      (and
+                        win64
+                        (compiler-backend-sweep-line-flag?
+                          flags
+                          be_peephole.compiler-backend-sweep-line-flag-win64-rbp-set))]
+                    [epilogue-raw : i64 line.epilogue]
+                    [win64-epilogue-c : i64
+                      (if (or (not win64) (= epilogue-raw none))
+                        none
+                        (- epilogue-raw delta))]
+                    [win64-epilogue-leaq? : bool
+                      (and
+                        (not (= win64-epilogue-c none))
+                        (< win64-epilogue-c lo))]
+                    [win64-tail-ok? : bool
+                      (or
+                        pop?
+                        leave?
+                        (compiler-backend-sweep-line-flag?
+                          flags
+                          be_peephole.compiler-backend-sweep-line-flag-ret)
+                        (compiler-backend-sweep-line-flag?
+                          flags
+                          be_peephole.compiler-backend-sweep-line-flag-jmp))]
+                    (if (and win64-tail (not win64-tail-ok?))
+                      (set! sweepable false)
+                      unit)
+                    (if (and leave? (not win64))
+                      (set! sweepable false)
+                      unit)
+                    ;; general line: replay the recorded %rsp classification.
                     (let
-                      [flags : i64
-                        (be_peephole.compiler-backend-peephole-record-flags
+                      [mem-count : i64
+                        (be_peephole.compiler-backend-peephole-record-mem-count
                           line)]
-                      [push? : bool
+                      [w : i64
+                        (be_peephole.compiler-backend-peephole-record-width
+                          line)]
+                      ;; "(%rsp," indexed / truncated.
+                      (when
                         (compiler-backend-sweep-line-flag?
                           flags
-                          be_peephole.compiler-backend-sweep-line-flag-push)]
-                      [pop? : bool
-                        (compiler-backend-sweep-line-flag?
-                          flags
-                          be_peephole.compiler-backend-sweep-line-flag-pop)]
-                      [leaq? : bool
-                        (compiler-backend-sweep-line-flag?
-                          flags
-                          be_peephole.compiler-backend-sweep-line-flag-leaq)]
-                      [leave? : bool
-                        (compiler-backend-sweep-line-flag?
-                          flags
-                          be_peephole.compiler-backend-sweep-line-flag-leave)]
-                      [subq? : bool
-                        (compiler-backend-sweep-line-flag?
-                          flags
-                          be_peephole.compiler-backend-sweep-line-flag-subq)]
-                      [rsp-dst? : bool
-                        (compiler-backend-sweep-line-flag?
-                          flags
-                          be_peephole.compiler-backend-sweep-line-flag-rsp-dst)]
-                      [tracked-rsp-write? : bool
-                        (compiler-backend-sweep-line-flag?
-                          flags
-                          be_peephole.compiler-backend-sweep-line-flag-tracked-rsp-write)]
-                      [win64-rbp-set? : bool
+                          be_peephole.compiler-backend-sweep-line-flag-fatal-mem)
+                        (set! sweepable false))
+                      ;; bare %rsp: only the tracked subq/addq $imm dst and
+                      ;; proven Win64 prologue/epilogue shapes are allowed.
+                      (when
                         (and
-                          win64
                           (compiler-backend-sweep-line-flag?
                             flags
-                            be_peephole.compiler-backend-sweep-line-flag-win64-rbp-set))]
-                      [epilogue-raw : i64 line.epilogue]
-                      [win64-epilogue-c : i64
-                        (if (or (not win64) (= epilogue-raw none))
-                          none
-                          (- epilogue-raw delta))]
-                      [win64-epilogue-leaq? : bool
+                            be_peephole.compiler-backend-sweep-line-flag-bare-rsp)
+                          (not win64-rbp-set?))
+                        (set! sweepable false))
+                      (when
                         (and
-                          (not (= win64-epilogue-c none))
-                          (< win64-epilogue-c lo))]
-                      [win64-tail-ok? : bool
-                        (or
-                          pop?
-                          leave?
                           (compiler-backend-sweep-line-flag?
                             flags
-                            be_peephole.compiler-backend-sweep-line-flag-ret)
-                          (compiler-backend-sweep-line-flag?
-                            flags
-                            be_peephole.compiler-backend-sweep-line-flag-jmp))]
-                      (if (and win64-tail (not win64-tail-ok?))
-                        (set! sweepable false)
-                        unit)
-                      (if (and leave? (not win64))
-                        (set! sweepable false)
-                        unit)
-                      ;; general line: replay the recorded %rsp classification.
-                      (let
-                        [mem-count : i64
-                          (be_peephole.compiler-backend-peephole-record-mem-count
-                            line)]
-                        [w : i64
-                          (be_peephole.compiler-backend-peephole-record-width
-                            line)]
-                        ;; "(%rsp," indexed / truncated.
-                        (when
-                          (compiler-backend-sweep-line-flag?
-                            flags
-                            be_peephole.compiler-backend-sweep-line-flag-fatal-mem)
-                          (set! sweepable false))
-                        ;; bare %rsp: only the tracked subq/addq $imm dst and
-                        ;; proven Win64 prologue/epilogue shapes are allowed.
-                        (when
-                          (and
-                            (compiler-backend-sweep-line-flag?
-                              flags
-                              be_peephole.compiler-backend-sweep-line-flag-bare-rsp)
-                            (not win64-rbp-set?))
-                          (set! sweepable false))
-                        (when
-                          (and
-                            (compiler-backend-sweep-line-flag?
-                              flags
-                              be_peephole.compiler-backend-sweep-line-flag-bare-rsp-tail)
-                            (not win64-rbp-set?)
-                            (not win64-epilogue-leaq?)
-                            (not tracked-rsp-write?))
-                          (set! sweepable false))
-                        (for [k (iterator.range 0 mem-count)]
-                          (let
-                            ;; `popq MEM` increments %rsp BEFORE computing
-                            ;; its destination address, so its frame
-                            ;; operand is canonical at delta-8 -- the same
-                            ;; bias the FPO rebase pass applies (it lowers
-                            ;; delta before rewriting a pop's refs). Every
-                            ;; other line, push included (`push m` reads its
-                            ;; operand at the ORIGINAL %rsp), is canonical
-                            ;; at delta.
-                            [c : i64
-                              (-
-                                (if (= k 0)
-                                  line.value
-                                  (be_peephole.compiler-backend-sweep-line-mem-off-nth
-                                    (be_peephole.compiler-backend-peephole-record-data
-                                      line)
-                                    (be_peephole.compiler-backend-peephole-record-mnemonic-start
-                                      line)
-                                    (be_peephole.compiler-backend-peephole-record-end
-                                      line)
-                                    k))
-                                (if pop?
-                                  (- delta 8)
-                                  delta))]
-                            (if leaq?
-                              ;; A frame address: remember its canonical offset;
-                              ;; pass 2 resolves the addressed object's extent
-                              ;; for it and poisons only that span.
-                              (if win64-epilogue-leaq?
-                                unit
-                                (begin
-                                  (set!
-                                    leaqs
-                                    (compiler-backend-sweep-i64-push
-                                      leaqs
-                                      leaq-count
-                                      c))
-                                  (+= leaq-count 1)
-                                  (if (< c watermark)
-                                    (set! watermark c)
-                                    unit)))
+                            be_peephole.compiler-backend-sweep-line-flag-bare-rsp-tail)
+                          (not win64-rbp-set?)
+                          (not win64-epilogue-leaq?)
+                          (not tracked-rsp-write?))
+                        (set! sweepable false))
+                      (for [k (iterator.range 0 mem-count)]
+                        (let
+                          ;; `popq MEM` increments %rsp BEFORE computing
+                          ;; its destination address, so its frame
+                          ;; operand is canonical at delta-8 -- the same
+                          ;; bias the FPO rebase pass applies (it lowers
+                          ;; delta before rewriting a pop's refs). Every
+                          ;; other line, push included (`push m` reads its
+                          ;; operand at the ORIGINAL %rsp), is canonical
+                          ;; at delta.
+                          [c : i64
+                            (-
+                              (if (= k 0)
+                                line.value
+                                (be_peephole.compiler-backend-sweep-line-mem-off-nth
+                                  (be_peephole.compiler-backend-peephole-record-data
+                                    line)
+                                  (be_peephole.compiler-backend-peephole-record-mnemonic-start
+                                    line)
+                                  (be_peephole.compiler-backend-peephole-record-end
+                                    line)
+                                  k))
+                              (if pop?
+                                (- delta 8)
+                                delta))]
+                          (if leaq?
+                            ;; A frame address: remember its canonical offset;
+                            ;; pass 2 resolves the addressed object's extent
+                            ;; for it and poisons only that span.
+                            (if win64-epilogue-leaq?
+                              unit
                               (begin
                                 (set!
-                                  reads-lo
-                                  (if (< read-count (array-length reads-lo))
-                                    (begin
-                                      (set! (array-ref reads-lo read-count) c)
-                                      reads-lo)
-                                    (compiler-backend-sweep-i64-push
-                                      reads-lo
-                                      read-count
-                                      c)))
-                                (set!
-                                  reads-hi
-                                  (if (< read-count (array-length reads-hi))
-                                    (begin
-                                      (set!
-                                        (array-ref reads-hi read-count)
-                                        (+ c w))
-                                      reads-hi)
-                                    (compiler-backend-sweep-i64-push
-                                      reads-hi
-                                      read-count
-                                      (+ c w))))
-                                (+= read-count 1))))))
-                      ;; rsp motion
-                      (if (and rsp-dst? (not pop?))
-                        (if win64-epilogue-leaq?
-                          (begin
-                            (set! delta (- 0 win64-epilogue-c))
-                            (set! win64-tail true))
-                          (if tracked-rsp-write?
-                            (if subq?
-                              (+= delta line.value)
-                              (-= delta line.value))
-                            (set! sweepable false)))
-                        unit)
-                      (if push?
-                        (+= delta 8)
-                        unit)
-                      (if pop?
-                        (-= delta 8)
-                        unit))))))])
+                                  leaqs
+                                  (compiler-backend-sweep-i64-push
+                                    leaqs
+                                    leaq-count
+                                    c))
+                                (+= leaq-count 1)
+                                (if (< c watermark)
+                                  (set! watermark c)
+                                  unit)))
+                            (begin
+                              (set!
+                                reads-lo
+                                (if (< read-count (array-length reads-lo))
+                                  (begin
+                                    (set! (array-ref reads-lo read-count) c)
+                                    reads-lo)
+                                  (compiler-backend-sweep-i64-push
+                                    reads-lo
+                                    read-count
+                                    c)))
+                              (set!
+                                reads-hi
+                                (if (< read-count (array-length reads-hi))
+                                  (begin
+                                    (set!
+                                      (array-ref reads-hi read-count)
+                                      (+ c w))
+                                    reads-hi)
+                                  (compiler-backend-sweep-i64-push
+                                    reads-hi
+                                    read-count
+                                    (+ c w))))
+                              (+= read-count 1))))))
+                    ;; rsp motion
+                    (if (and rsp-dst? (not pop?))
+                      (if win64-epilogue-leaq?
+                        (begin
+                          (set! delta (- 0 win64-epilogue-c))
+                          (set! win64-tail true))
+                        (if tracked-rsp-write?
+                          (if subq?
+                            (+= delta line.value)
+                            (-= delta line.value))
+                          (set! sweepable false)))
+                      unit)
+                    (if push?
+                      (+= delta 8)
+                      unit)
+                    (if pop?
+                      (-= delta 8)
+                      unit)))))])
         (+= i 1)))
     ;; ---- pass 2 ----
     ;; Coverage window over the eligibility windows (the em window's
@@ -18589,7 +18611,13 @@
                   be_state.compiler-backend-sweep-swept-funcs-metric
                   1))
               unit)
-            unit))))))
+            unit))))
+    (unsafe
+      (set! (deref sdata).sweep-scratch-leaqs leaqs)
+      (set! (deref sdata).sweep-scratch-reads-lo reads-lo)
+      (set! (deref sdata).sweep-scratch-reads-hi reads-hi)
+      (set! (deref sdata).sweep-scratch-cand-pos cand-pos)
+      (set! (deref sdata).sweep-scratch-cand-off cand-off))))
 
 (define (compiler-backend-borrowed-copy-to-owned
   [buf : (text_buf_borrowed.TextBufBorrowed asm)]) : text_buf.TextBuf
@@ -18615,17 +18643,22 @@
         (let
           [recs : (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord)
             v.lines]
+          [recs-ptr : (Ptr be_state.CompilerBackendPeepholeLineRecord)
+            (ptr-cast
+              (__tl_array-data recs)
+              : (Ptr be_state.CompilerBackendPeepholeLineRecord))]
           [live : (__tl_dyn-array i64)
             (owned_view.compiler-owned-reference-shared-view (& v.live))]
           [count : i64 v.len]
           [cursor : i64 start-cursor]
-          [i : i64 0]
-          (while (and (< i count) (< cursor (deref data).sweep-count))
+          [g-len : i64 v.sweep-global-label-len]
+          [b-len : i64 v.sweep-boundary-len]
+          [g-idx : i64 0]
+          [b-idx : i64 0]
+          (while (and (< g-idx g-len) (< cursor (deref data).sweep-count))
             (let
-              [line : be_state.CompilerBackendPeepholeLineRecord
-                (be_state.compiler-backend-global-array-element-shared-view
-                  recs
-                  i)]
+              [i : i64 (array-ref v.sweep-global-labels g-idx)]
+              [line (& (array-ref recs i))]
               (if (compiler-backend-sweep-label-matches?
                 stream
                 (be_peephole.compiler-backend-peephole-record-data line)
@@ -18634,33 +18667,50 @@
                 cursor)
                 (let
                   [rstart : i64 (+ i 1)]
+                  [_adv : unit
+                    (while (and
+                      (< b-idx b-len)
+                      (< (array-ref v.sweep-boundaries b-idx) rstart))
+                      (+= b-idx 1))]
                   [rend : i64
-                    (be_peephole.compiler-backend-sweep-region-end-records
-                      (be_state.compiler-backend-global-shared-view recs)
-                      rstart
+                    (if (< b-idx b-len)
+                      (array-ref v.sweep-boundaries b-idx)
                       count)]
-                  (compiler-backend-sweep-region-records!
-                    backend-state
-                    stream
-                    (& recs)
-                    (&mut live)
-                    rstart
-                    rend
-                    (array-ref (deref data).sweep-lo-arr cursor)
-                    (array-ref (deref data).sweep-hi-arr cursor)
-                    (array-ref (deref data).sweep-disp-arr cursor)
-                    (array-ref (deref data).sweep-em-lo-arr cursor)
-                    (array-ref (deref data).sweep-em-hi-arr cursor)
-                    (= (array-ref (deref data).sweep-win64-arr cursor) 1)
-                    (if (> (array-length (deref data).sweep-addr-start-arr) 0)
-                      (array-ref (deref data).sweep-addr-start-arr cursor)
-                      0)
-                    (if (> (array-length (deref data).sweep-addr-len-arr) 0)
-                      (array-ref (deref data).sweep-addr-len-arr cursor)
-                      0))
+                  [cands-end : i64
+                    (if (< b-idx b-len)
+                      (array-ref v.sweep-boundary-cands b-idx)
+                      v.sweep-cand-total)]
+                  [cands-start : i64
+                    (array-ref v.sweep-global-label-cands g-idx)]
+                  (when
+                    (> (- cands-end cands-start) 0)
+                    (compiler-backend-sweep-region-records!
+                      backend-state
+                      stream
+                      (& recs)
+                      recs-ptr
+                      (&mut live)
+                      rstart
+                      rend
+                      (array-ref (deref data).sweep-lo-arr cursor)
+                      (array-ref (deref data).sweep-hi-arr cursor)
+                      (array-ref (deref data).sweep-disp-arr cursor)
+                      (array-ref (deref data).sweep-em-lo-arr cursor)
+                      (array-ref (deref data).sweep-em-hi-arr cursor)
+                      (= (array-ref (deref data).sweep-win64-arr cursor) 1)
+                      (if (> (array-length (deref data).sweep-addr-start-arr) 0)
+                        (array-ref (deref data).sweep-addr-start-arr cursor)
+                        0)
+                      (if (> (array-length (deref data).sweep-addr-len-arr) 0)
+                        (array-ref (deref data).sweep-addr-len-arr cursor)
+                        0)))
                   (+= cursor 1)
-                  (set! i rend))
-                (+= i 1))))
+                  (+= g-idx 1)
+                  (while (and
+                    (< g-idx g-len)
+                    (< (array-ref v.sweep-global-labels g-idx) rend))
+                    (+= g-idx 1)))
+                (+= g-idx 1))))
           cursor)))))
 
 ;; ============================================================================
@@ -27728,7 +27778,7 @@ tl_shared_object_init:
             (be_state.compiler-backend-state-stream-state
               program-index.backend-state))
             (begin
-              (compiler-backend-assembly-stream-process-buffer!
+              (compiler-backend-assembly-stream-append-passthrough-buffer!
                 prefix-buf
                 program-index.backend-state
                 (be_state.compiler-backend-state-stream-state
@@ -28220,7 +28270,20 @@ tl_shared_object_init:
         (deref data).records-lines
         (__tl_make-array be_state.CompilerBackendPeepholeLineRecord 0))
       (set! (deref data).records-live (__tl_make-array i64 0))
-      (set! (deref data).records-len 0))))
+      (set! (deref data).records-len 0)
+      (set!
+        (deref data).sweep-scratch-cand-pos
+        (deref data).sweep-scratch-empty)
+      (set!
+        (deref data).sweep-scratch-cand-off
+        (deref data).sweep-scratch-empty)
+      (set!
+        (deref data).sweep-scratch-reads-lo
+        (deref data).sweep-scratch-empty)
+      (set!
+        (deref data).sweep-scratch-reads-hi
+        (deref data).sweep-scratch-empty)
+      (set! (deref data).sweep-scratch-leaqs (deref data).sweep-scratch-empty))))
 
 ;; SCAV2: true iff the pending line (owned String or asm byte range) is a
 ;; noreturn abort call. Threaded as `prev-abort?` so the guard-ok label emitted
@@ -28435,6 +28498,26 @@ tl_shared_object_init:
       (set! (deref data).assembly-batch-count 0)
       (set! (deref data).assembly-raw-ready false)
       (set! (deref data).assembly-active true))))
+
+(define (compiler-backend-assembly-stream-append-passthrough-buffer!
+  [raw : text_buf.TextBuf]
+  [backend-state : be_state.CompilerBackendState]
+  [stream : be_state.CompilerBackendStreamState]) : unit
+  (unless
+    (or
+      (not (be_facts.compiler-backend-assembly-stream-active? stream))
+      (text_buf.empty? (& raw)))
+    (compiler-backend-assembly-stream-flush-batch! backend-state stream)
+    (let
+      [data : (MutPtr be_state.CompilerBackendStreamStateData)
+        (be_state.compiler-backend-stream-state-ptr stream)]
+      (unsafe
+        (in-arena
+          (arena.from-raw-handle
+            (arena.raw-handle (deref data).assembly-home-arena))
+          (set!
+            (deref data).assembly-out
+            (text_buf.append (deref data).assembly-out (text_buf.render raw))))))))
 
 (define (compiler-backend-assembly-stream-begin-raw!
   [backend-state : be_state.CompilerBackendState]

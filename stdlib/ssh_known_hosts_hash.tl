@@ -35,7 +35,8 @@
   (structural-indeterminate bool)
   (status Status))
 
-;: Complete ordered entries and exact batch counts.
+;: Complete ordered entries and exact batch counts. Decoded bytes count all
+;: successful Base64 output, including fields rejected for the wrong width.
 (defstruct Batch
   (entries (__tl_dyn-array Entry) (:opaque))
   (count i64)
@@ -72,10 +73,18 @@
   (Field secret.SecretFixed (:owned))
   (InvalidField))
 
+;: Test-only count of field decode attempts.
+(cfg
+  test
+  (define field-decodes : i64
+    0))
+
 ;: Accept only canonical RFC 4648 encodings of exactly 20 bytes.
-(define (decode-field [text : (& text str)]) : DecodedField
+(define (decode-field [text : (& text str)] [decoded : (&mut i64)]) : DecodedField
+  (cfg test (+= field-decodes 1))
   (match (base64.decode (buf.str-as-bytes text) 20)
     [(Base64DecodeOk raw)
+      (set! (deref decoded) (+ (deref decoded) raw.len))
       (match (secret.fixed-from-bytes (secret.Secret20) (buf.as-bytes (& raw)))
         [(SecretFixedOk field) (Field field)]
         [(SecretFixedErr _) (InvalidField)])]
@@ -85,12 +94,13 @@
 (define (evaluate-one
   [selector : (& parse.KnownHostsHashedSelector)]
   [identity : (& parse.KnownHostsIdentity)]
-  [parser : (& parse.KnownHostsLimits)]) : Status
+  [parser : (& parse.KnownHostsLimits)]
+  [decoded : (&mut i64)]) : Status
   (unless (string.eq (& selector.version) "1") (return (UnsupportedVersion)))
-  (match (decode-field (& selector.salt-base64))
+  (match (decode-field (& selector.salt-base64) decoded)
     [(InvalidField) (MalformedV1)]
     [(Field salt)
-      (match (decode-field (& selector.digest-base64))
+      (match (decode-field (& selector.digest-base64) decoded)
         [(InvalidField)
           (secret.close-fixed salt)
           (MalformedV1)]
@@ -119,6 +129,7 @@
     [v1 : i64 0]
     (unless
       (and
+        (parse.limits-valid? parser)
         (<= 0 limits.max-records)
         (<= limits.max-records hard.max-records)
         (<= 0 limits.max-candidates)
@@ -171,6 +182,7 @@
               [_ unit])))))
     (let
       [entries (__tl_make-array Entry count)]
+      [decoded : i64 0]
       [out : i64 0]
       (for [source (iterator.range 0 (length sources))]
         (let
@@ -190,7 +202,7 @@
                     (parse.record-indeterminate? record)
                     (match record.selector
                       [(KnownHostsHashedPending hash)
-                        (evaluate-one (& hash) identity parser)]
+                        (evaluate-one (& hash) identity parser (&mut decoded))]
                       [_ (StructuralOnly)])))
                 (+= out 1))))))
       ;; Match bits are consumed only after all compatibility calls finish.
@@ -221,7 +233,7 @@
             count
             candidates
             encoded
-            (* calls 40)
+            decoded
             calls
             matches
             malformed

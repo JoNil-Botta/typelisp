@@ -167,29 +167,38 @@
 (define (max-key-bytes) : i64
   (+ 19 (* 2 (wire.default-limits).max-mpint-bytes)))
 
-;: Classify the exact admitted SSH public-key format token.
-(define (supported-format? [format : (& format str)]) : bool
-  (or (string.eq format "ssh-ed25519") (string.eq format "ssh-rsa")))
+;: An admitted blob, a disjoint unsupported envelope, or a malformed blob.
+(defenum BlobFormat
+  (AdmittedBlob)
+  (UnsupportedBlob)
+  (MalformedBlob))
 
-;: Validate a complete canonical blob and its outer format with the wire codec.
-(define (valid-blob? [view : (& view bytes)] [format : (& format str)]) : bool
+;: Validate the outer and embedded names. The wire codec checks the full
+;: payload for admitted keys and leaves the unsupported suffix opaque.
+(define (blob-format [view : (& view bytes)] [format : (& format str)]) : BlobFormat
   (let
     [size (buf.bytes-length view)]
-    (and
-      (<= size (max-key-bytes))
-      (match (key.key-blob
-        view
-        (& (wire.SshSpan 0 size))
-        (& (wire.default-limits)))
-        [(InvalidKey _) false]
-        [(Key parsed)
-          (and
-            (equal-blob?
-              (wire.span-bytes view (& parsed.format))
-              (buf.str-as-bytes format))
-            (match parsed.key
-              [(OtherFormat _) false]
-              [_ true]))]))))
+    (when (> size (max-key-bytes)) (return (MalformedBlob)))
+    (match (key.key-blob
+      view
+      (& (wire.SshSpan 0 size))
+      (& (wire.default-limits)))
+      [(InvalidKey _) (MalformedBlob)]
+      [(Key parsed)
+        (unless
+          (equal-blob?
+            (wire.span-bytes view (& parsed.format))
+            (buf.str-as-bytes format))
+          (return (MalformedBlob)))
+        (match parsed.key
+          [(OtherFormat _) (UnsupportedBlob)]
+          [_ (AdmittedBlob)])])))
+
+;: Whether the blob is canonical and uses an admitted key format.
+(define (valid-blob? [view : (& view bytes)] [format : (& format str)]) : bool
+  (match (blob-format view format)
+    [(AdmittedBlob) true]
+    [_ false]))
 
 ;: Compare every byte when public key lengths agree.
 (define (equal-blob? [left : (& bytes)] [right : (& bytes)]) : bool
@@ -256,31 +265,30 @@
   (match record.key
     [(KnownHostsKeyIndeterminate _) (Malformed)]
     [(KnownHostsKeyFields format encoded)
-      (if (not (supported-format? (& format)))
-        (OtherFormat)
-        (begin
-          (+= obs.decodes 1)
-          (match (base64.decode (buf.str-as-bytes (& encoded)) (max-key-bytes))
-            [(Base64DecodeErr _) (Malformed)]
-            [(Base64DecodeOk raw)
-              (let
-                [view (buf.as-bytes (& raw))]
-                (if (not (valid-blob? view (& format)))
-                  (Malformed)
-                  (let
-                    [equal (equal-blob? candidate view)]
-                    (+= obs.compares 1)
-                    (match record.marker
-                      [(KnownHostsNoMarker)
-                        (if equal
-                          (ExactOrdinary)
-                          (DifferentOrdinary))]
-                      [(KnownHostsRevokedMarker)
-                        (if equal
-                          (ExactRevoked)
-                          (DifferentRevoked))]
-                      [(KnownHostsCertAuthorityMarker) (CertAuthority)]
-                      [(KnownHostsMarkerIndeterminate _) (Unsupported)]))))])))]))
+      (+= obs.decodes 1)
+      (match (base64.decode (buf.str-as-bytes (& encoded)) (max-key-bytes))
+        [(Base64DecodeErr _) (Malformed)]
+        [(Base64DecodeOk raw)
+          (let
+            [view (buf.as-bytes (& raw))]
+            (match (blob-format view (& format))
+              [(MalformedBlob) (Malformed)]
+              [(UnsupportedBlob) (OtherFormat)]
+              [(AdmittedBlob)
+                (let
+                  [equal (equal-blob? candidate view)]
+                  (+= obs.compares 1)
+                  (match record.marker
+                    [(KnownHostsNoMarker)
+                      (if equal
+                        (ExactOrdinary)
+                        (DifferentOrdinary))]
+                    [(KnownHostsRevokedMarker)
+                      (if equal
+                        (ExactRevoked)
+                        (DifferentRevoked))]
+                    [(KnownHostsCertAuthorityMarker) (CertAuthority)]
+                    [(KnownHostsMarkerIndeterminate _) (Unsupported)]))]))])]))
 
 ;: Scan every semantic record. Hash and marker facts are independent, so a
 ;: malformed hash is retained even on a record with an unsupported marker.

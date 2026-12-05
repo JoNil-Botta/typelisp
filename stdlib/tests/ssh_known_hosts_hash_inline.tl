@@ -5,6 +5,7 @@
 (import stdlib.ssh_known_hosts_hash as hashed)
 (import stdlib.ssh_known_hosts_parse as parse)
 (import stdlib.str_cat)
+(import stdlib.string)
 (import stdlib.test)
 (import stdlib.tests.ssh_known_hosts_api as cases)
 
@@ -173,6 +174,84 @@
         prior
         "limits precede all HMAC calls"))))
 
+;: Verify decoded bytes independently of malformed fields and HMAC calls.
+(define (check-decoded-bytes) : unit
+  (let
+    [selectors
+      (array
+        (cases.matching-hash)
+        "|1|AAECAwQFBgcICQoLDA0ODxAREhM=|AA=A"
+        "|1|AA=A|AA=A"
+        "|1|AAECAwQFBgcICQoLDA0ODxAREhM=|AA==")]
+    [expected : (Array i64 4) (array 40 20 0 21)]
+    (for [i (iterator.range 0 (length selectors))]
+      (let
+        [text
+          (str_cat.str-cat
+            (string.copy (& (array-ref selectors i)))
+            " ssh-ed25519 AAAA")]
+        [prior (primitive-count)]
+        [calls : i64
+          (if (= i 0)
+            1
+            0)]
+        (match (batch
+          (buf.str-as-bytes (& text))
+          22
+          (& (hashed.Limits 1 1 57 40)))
+          [(Complete out)
+            (test.assert-i64-eq
+              out.decoded-bytes
+              (array-ref expected i)
+              "decoded bytes")
+            (test.assert-i64-eq
+              out.calls
+              calls
+              "only complete fields reach HMAC")
+            (test.assert-i64-eq out.malformed (- 1 calls) "malformed v1 count")]
+          [_ (io.panic "exact decoded budget rejected")])
+        (when
+          (>= prior 0)
+          (test.assert-i64-eq
+            (- (primitive-count) prior)
+            calls
+            "actual HMAC count"))))))
+
+;: Invalid parser limits reject even empty batches before any work.
+(define (check-invalid-parser-limits) : unit
+  (let
+    [identity (cases.identity 22)]
+    [parser (parse.default-limits)]
+    [text (str_cat.str-cat (cases.matching-hash) " ssh-ed25519 AAAA")]
+    (match (parse.scan-borrowed
+      (buf.str-as-bytes (& text))
+      "fixture"
+      (& identity)
+      (& parser))
+      [(KnownHostsScanErr _) (io.panic "parse batch fixture")]
+      [(KnownHostsScanOk parsed)
+        (let
+          [sources (array parsed)]
+          [prior (primitive-count)]
+          [decodes : i64 (cfg test hashed.field-decodes -1)]
+          (set! parser.max-lines 0)
+          (for [count (iterator.range 0 2)]
+            (match (hashed.evaluate
+              (slice-view sources 0 count)
+              (& identity)
+              (& parser)
+              (& (hashed.default-limits)))
+              [(Limit) unit]
+              [_ (io.panic "expected invalid parser limits")]))
+          (test.assert-i64-eq
+            (primitive-count)
+            prior
+            "invalid limits precede HMAC")
+          (test.assert-i64-eq
+            (cfg test hashed.field-decodes -1)
+            decodes
+            "invalid limits precede field decodes"))])))
+
 (include-str openssh-lines "stdlib/tests/fixtures/openssh-known-hosts/ssh-keygen-hashed.txt")
 
 ;: Check hash batch openssh fixture.
@@ -214,6 +293,8 @@
   (check-position-and-max)
   (check-mixed-results)
   (check-limits-before-work)
+  (check-decoded-bytes)
+  (check-invalid-parser-limits)
   (check-openssh-fixture)
   42)
 
@@ -222,5 +303,9 @@
 (test ssh-known-hosts-hash-mixed-results (check-mixed-results))
 
 (test ssh-known-hosts-hash-limits-before-work (check-limits-before-work))
+
+(test ssh-known-hosts-hash-decoded-bytes (check-decoded-bytes))
+
+(test ssh-known-hosts-hash-invalid-parser-limits (check-invalid-parser-limits))
 
 (test ssh-known-hosts-hash-openssh-fixture (check-openssh-fixture))

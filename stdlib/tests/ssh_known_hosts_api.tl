@@ -94,7 +94,7 @@
       "example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILtyRJKCHiFT+JGfG4Ks3U/mF+IMzUg+UzRkUwbD+r09\n"]
     [(= index 5)
       (str_cat.str-cat "@cert-authority example.com " (ed-fields) "\n")]
-    [(= index 6) "example.com ssh-custom AAAA\n"]
+    [(= index 6) "example.com ssh-custom AAAACnNzaC1jdXN0b20AAAABeA==\n"]
     [else
       "@revoked example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILtyRJKCHiFT+JGfG4Ks3U/mF+IMzUg+UzRkUwbD+r09\n"]))
 
@@ -125,13 +125,13 @@
         (test.assert-i64-eq
           report.key-decodes
           (+
-            (if (or (= first 0) (and (>= first 2) (!= first 6)))
+            (if (!= first 1)
               1
               0)
-            (if (or (= second 0) (and (>= second 2) (!= second 6)))
+            (if (!= second 1)
               1
               0))
-          "every matching supported payload decoded")
+          "every matching payload decoded")
         (test.assert-i64-eq
           report.key-compares
           (+
@@ -163,6 +163,53 @@
       (decision-code (& report.decision))
       expected
       "selector or key decision")))
+
+;: Matching revoked rows must prove their embedded format before trust wins.
+(define (check-revoked-envelopes [candidate : (& kex.HostCandidate)]) : unit
+  (let
+    [tokens
+      (array
+        (string.slice (ed-fields) 12 68)
+        "AA=A"
+        "AAAAAA=="
+        "AAAACnNzaA=="
+        "AAABAQ=="
+        "AAAACnNzaC1jdXN0b20AAAABeA==")]
+    [trust (policy-row 3)]
+    (for [i (iterator.range 0 (length tokens))]
+      (let
+        [token (string.copy (& (array-ref tokens i)))]
+        [disjoint-envelope (= i (- (length tokens) 1))]
+        [row (str_cat.str-cat "@revoked example.com ssh-custom " token "\n")]
+        (check-decision
+          candidate
+          (string.copy (& row))
+          (identity 22)
+          (if disjoint-envelope
+            6
+            0))
+        (for [order (iterator.range 0 2)]
+          (let
+            [text
+              (if (= order 0)
+                (str_cat.str-cat (string.copy (& row)) (string.copy (& trust)))
+                (str_cat.str-cat (string.copy (& trust)) (string.copy (& row))))]
+            [policy (prepare text "" (identity 22))]
+            [report (hosts.evaluate (& policy) candidate)]
+            (test.assert-i64-eq
+              (decision-code (& report.decision))
+              (if disjoint-envelope
+                3
+                0)
+              "only a disjoint unsupported envelope can coexist with trust")
+            (test.assert-i64-eq
+              report.key-decodes
+              2
+              "both key payloads decoded")
+            (test.assert-i64-eq
+              report.key-compares
+              1
+              "only admitted key compared")))))))
 
 ;: Exercise wildcard/negation, explicit port, IPv6, malformed-key relevance and markers.
 (define (selector-cases [candidate : (& kex.HostCandidate)]) : unit
@@ -606,6 +653,7 @@
     [ed-alt (verified false (identity 2222))]
     [rsa (verified true (identity 2222))]
     (decision-table (kex.candidate (& ed)))
+    (check-revoked-envelopes (kex.candidate (& ed)))
     (check-work-permutations (kex.candidate (& ed)))
     (check-endpoint-mismatch (kex.candidate (& ed)) (identity 2222))
     (check-endpoint-mismatch

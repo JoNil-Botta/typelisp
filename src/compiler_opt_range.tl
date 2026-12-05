@@ -3493,10 +3493,11 @@
 
 ;; A checked shift (it aborts on a count outside [0, width)) whose count var the
 ;; range facts place inside [0, width) can never abort. The backend proves that
-;; only for a count defined by `bit_and c, <literal>`, so the rewrite masks the
-;; count with `width - 1`: the same value, since the count is already in range,
-;; and a form the backend's guard elision reads. A count already defined by a
-;; literal `bit_and` is left alone, which also keeps the rewrite from repeating.
+;; only for a count defined by `bit_and c, <literal>`, or by a same-width cast
+;; of one, so the rewrite masks the count with `width - 1`: the same value,
+;; since the count is already in range, and a form the backend's guard elision
+;; reads. A count already in either form is left alone, which also keeps the
+;; rewrite from repeating.
 (define (opt-range-shift-count-maskable?
   [st : (& OptRangeState)]
   [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
@@ -3523,6 +3524,23 @@
       [_ false])))
 
 (define (opt-range-count-literal-masked?
+  [st : (& OptRangeState)]
+  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [v : i64]) : bool
+  (if (and
+    (>= v 0)
+    (< v st.frame)
+    (= (array-ref st.def-count v) 1)
+    (= (array-ref st.def-kind v) 4)
+    (>= (array-ref st.copy-src v) 0))
+    ;; A 64-bit to 64-bit cast (the prescan records its source as a copy).
+    (opt-range-count-literal-masked-def?
+      st
+      block-dense
+      (array-ref st.copy-src v))
+    (opt-range-count-literal-masked-def? st block-dense v)))
+
+(define (opt-range-count-literal-masked-def?
   [st : (& OptRangeState)]
   [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
   [v : i64]) : bool

@@ -279,9 +279,8 @@
   (Occupied)
   (Done ResultPublication))
 
-;; Admit the current stage path under the slot lock, after the last caller
-;; checkpoint on each rename attempt. The walk verifies contents; it relies
-;; on exclusive stage ownership through the subsequent rooted rename.
+;; Admit the current stage under the slot lock on each rename attempt.
+;; The caller owns the stage exclusively through the rooted rename.
 (define (try-publish!
   [stage : (&mut Stage)]
   [staging : (& rooted.Directory)]
@@ -293,7 +292,6 @@
   (when
     (cancel ValidateStage)
     (return (Done (Err (cancel-message ValidateStage)))))
-  (when (cancel Rename) (return (Done (Err (cancel-message Rename)))))
   (let
     [proof : cache.PackageVerifiedInventory
       (match (admit (& stage.path) key)
@@ -309,7 +307,9 @@
         (&mut stage.directory)
         destination
         component
-        rooted.never-cancelled)]
+        ;; Rename is a read-only cancellation poll after the inventory walk.
+        (lambda () : bool
+          (cancel Rename)))]
     (when (rooted.ok? result.operation) (set! stage.state Committed))
     (match result.operation
       [(AlreadyExists)

@@ -418,19 +418,18 @@
 
 (define changed-path : String
   "")
-(define changed-entry : String
-  "")
+(define change-on-repair : bool
+  false)
 
-(define (change-stage-at-rename [phase : tx.Checkpoint]) : bool
-  (match phase
-    [(Rename)
-      ;; On repair, change the file only after the winner was moved.
-      (unless
-        (io.file-exists? (string.copy (& changed-entry)))
-        (package-cache-expect-ok
-          (cache.package-cache-write-file (& changed-path) "src/leaf" "world")
-          "change staged file: "))]
-    [_ unit])
+(define (change-stage-at-checkpoint [phase : tx.Checkpoint]) : bool
+  (when
+    (match phase
+      [(LockSlot) (not change-on-repair)]
+      [(Quarantine) change-on-repair]
+      [_ false])
+    (package-cache-expect-ok
+      (cache.package-cache-write-file (& changed-path) "src/leaf" "world")
+      "change staged file: "))
   false)
 
 (define (transaction-changed-stage
@@ -456,7 +455,7 @@
       (let
         [path : String (string.copy (tx.stage-path (& stage)))]
         (set! changed-path (string.copy (& path)))
-        (set! changed-entry (string.copy (& entry)))
+        (set! change-on-repair repair)
         (package-cache-expect-ok
           (package-cache-write-fixture (& path) key)
           "write stage: ")
@@ -467,7 +466,7 @@
           destination-path
           (& slot)
           key
-          change-stage-at-rename
+          change-stage-at-checkpoint
           transaction-admit)
           [(Ok _) (io.panic "published a changed nested file")]
           [(Err message)
@@ -481,6 +480,54 @@
         (transaction-require
           (not (io.file-exists? entry))
           "changed stage was visible")))))
+
+(define admission-cancelled : bool
+  false)
+
+(define (cancel-during-admission
+  [candidate : (& str)]
+  [key : (& cache.PackageCacheKey)]) : tx.Admission
+  (let
+    [admission : tx.Admission (transaction-admit candidate key)]
+    (set! admission-cancelled true)
+    admission))
+
+(define (transaction-cancel-during-admission
+  [staging : (& rooted.Directory)]
+  [staging-path : (& str)]
+  [destination : (& rooted.Directory)]
+  [destination-path : (& str)]
+  [key : (& cache.PackageCacheKey)]) : unit
+  (with
+    ([stage (transaction-stage staging staging-path) tx.drop-stage])
+    (let
+      [path : String (string.copy (tx.stage-path (& stage)))]
+      (package-cache-expect-ok
+        (package-cache-write-fixture (& path) key)
+        "write stage: ")
+      (set! admission-cancelled false)
+      (match (tx.publish!
+        (&mut stage)
+        staging
+        destination
+        destination-path
+        "cancelled"
+        key
+        (lambda ([_phase : tx.Checkpoint]) : bool
+          admission-cancelled)
+        cancel-during-admission)
+        [(Ok _) (io.panic "published after cancellation during admission")]
+        [(Err reason)
+          (transaction-require
+            (string.contains (& reason) "cancelled")
+            (& reason))])
+      (transaction-finish (&mut stage) staging)
+      (transaction-require
+        (not (io.file-exists? path))
+        "cancelled stage remained")
+      (transaction-require
+        (not (io.file-exists? (fs.path-join destination-path "cancelled")))
+        "cancelled stage was visible"))))
 
 (define (transaction-exercise
   [root-path : (& str)]
@@ -651,6 +698,12 @@
               (io.file-exists?
                 (fs.path-join (& destination-path) "never-published")))
             "failed attempt exposed a final path")))
+      (transaction-cancel-during-admission
+        (& staging)
+        (& staging-path)
+        (& destination)
+        (& destination-path)
+        key)
       (transaction-changed-stage
         (& staging)
         (& staging-path)

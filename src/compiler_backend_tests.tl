@@ -24181,8 +24181,7 @@ entry:
     [prev-fuse-free-counts : (__tl_dyn-array i64)
       (state-fuse-free-counts backend-state)]
     [prev-loop-active : bool (state-emit-instrs-loop-active backend-state)]
-    [prev-continue-pending : bool
-      (state-emit-instrs-continue-pending backend-state)]
+    [prev-next-index : i64 (state-emit-instrs-next-index backend-state)]
     [prev-identity-tail : bool
       (state-identity-tail-forwarder-active backend-state)]
     [vars : i64 8]
@@ -24204,7 +24203,7 @@ entry:
         (backend.compiler-backend-addr-of-forwarding-disable! backend-state)
         (backend.compiler-backend-fuse-need-disable! backend-state)
         (set-state-emit-instrs-loop-active! backend-state false)
-        (set-state-emit-instrs-continue-pending! backend-state false)
+        (set-state-emit-instrs-next-index! backend-state -1)
         (set-state-identity-tail-forwarder-active! backend-state false))]
     (match (backend.compiler-backend-emit-instr
       (be_state.CompilerBackendEmissionContext
@@ -24253,9 +24252,7 @@ entry:
               (set-state-emit-instrs-loop-active!
                 backend-state
                 prev-loop-active)
-              (set-state-emit-instrs-continue-pending!
-                backend-state
-                prev-continue-pending)
+              (set-state-emit-instrs-next-index! backend-state prev-next-index)
               (set-state-identity-tail-forwarder-active!
                 backend-state
                 prev-identity-tail))]
@@ -24278,9 +24275,7 @@ entry:
               (set-state-emit-instrs-loop-active!
                 backend-state
                 prev-loop-active)
-              (set-state-emit-instrs-continue-pending!
-                backend-state
-                prev-continue-pending)
+              (set-state-emit-instrs-next-index! backend-state prev-next-index)
               (set-state-identity-tail-forwarder-active!
                 backend-state
                 prev-identity-tail))]
@@ -24370,8 +24365,7 @@ entry:
     [prev-fuse-free-counts : (__tl_dyn-array i64)
       (state-fuse-free-counts backend-state)]
     [prev-loop-active : bool (state-emit-instrs-loop-active backend-state)]
-    [prev-continue-pending : bool
-      (state-emit-instrs-continue-pending backend-state)]
+    [prev-next-index : i64 (state-emit-instrs-next-index backend-state)]
     [prev-identity-tail : bool
       (state-identity-tail-forwarder-active backend-state)]
     [prev-emergency-pending : bool
@@ -24489,9 +24483,7 @@ entry:
               (set-state-emit-instrs-loop-active!
                 backend-state
                 prev-loop-active)
-              (set-state-emit-instrs-continue-pending!
-                backend-state
-                prev-continue-pending)
+              (set-state-emit-instrs-next-index! backend-state prev-next-index)
               (set-state-identity-tail-forwarder-active!
                 backend-state
                 prev-identity-tail)
@@ -24550,9 +24542,7 @@ entry:
               (set-state-emit-instrs-loop-active!
                 backend-state
                 prev-loop-active)
-              (set-state-emit-instrs-continue-pending!
-                backend-state
-                prev-continue-pending)
+              (set-state-emit-instrs-next-index! backend-state prev-next-index)
               (set-state-identity-tail-forwarder-active!
                 backend-state
                 prev-identity-tail)
@@ -41571,8 +41561,8 @@ b_keep:
         (set-state-emit-current-site! state-b 4)
         (set-state-emit-instrs-loop-active! state-a true)
         (set-state-emit-instrs-loop-active! state-b false)
-        (set-state-emit-instrs-continue-pending! state-a false)
-        (set-state-emit-instrs-continue-pending! state-b true)
+        (set-state-emit-instrs-next-index! state-a -1)
+        (set-state-emit-instrs-next-index! state-b 0)
         (set-state-identity-tail-forwarder-active! state-a true)
         (set-state-identity-tail-forwarder-active! state-b false)
         (set-state-current-phi-targets!
@@ -41687,8 +41677,8 @@ b_keep:
         (= (state-emit-current-count state-b) 11)
         (state-emit-instrs-loop-active state-a)
         (not (state-emit-instrs-loop-active state-b))
-        (not (state-emit-instrs-continue-pending state-a))
-        (state-emit-instrs-continue-pending state-b)
+        (< (state-emit-instrs-next-index state-a) 0)
+        (>= (state-emit-instrs-next-index state-b) 0)
         (state-identity-tail-forwarder-active state-a)
         (not (state-identity-tail-forwarder-active state-b))
         (= (__tl-project-field (state-current-phi-targets state-a) len) 1)
@@ -41907,7 +41897,7 @@ b_keep:
       (be_state.compiler-backend-mode-scalar? (state-current-mode state-b))
       (= (state-emit-instr-post-base state-b) 31)
       (= (array-ref (state-fuse-use-counts state-b) 4) 37)
-      (state-emit-instrs-continue-pending state-b))))
+      (>= (state-emit-instrs-next-index state-b) 0))))
 
 ;; ---------------------------------------------------------------------------
 ;; #block-placement fixtures.
@@ -45003,6 +44993,9 @@ b_keep:
           (regalloc.compiler-reg-assignment-table-with-min-capacity
             assignments-b
             4))
+        (be_state.compiler-backend-function-scratch-set-assignment-index!
+          function-a
+          assignments-b)
         (be_state.compiler-backend-function-state-set-bool!
           function-a
           be_state.compiler-backend-function-bool-emit-assignment-index-active
@@ -45075,6 +45068,8 @@ b_keep:
         (be_scalar.compiler-backend-set-emit-plan-reg-mask!
           state-b
           assignments-b)
+        (be_scalar.compiler-backend-finalize-callee-mask! state-a function-a)
+        (be_scalar.compiler-backend-finalize-callee-mask! state-b function-b)
         (be_calls.compiler-backend-function-state-set-current-phi-target-point!
           state-a
           11)
@@ -45377,10 +45372,10 @@ b_keep:
       (not
         (be_state.compiler-backend-function-state-bool?
           function-a
-          be_state.compiler-backend-function-bool-emit-plan-reg-mask-active))
+          be_state.compiler-backend-function-bool-emit-callee-mask-ready))
       (be_state.compiler-backend-function-state-bool?
         function-b
-        be_state.compiler-backend-function-bool-emit-plan-reg-mask-active)
+        be_state.compiler-backend-function-bool-emit-callee-mask-ready)
       (=
         (be_state.compiler-backend-function-state-i64
           function-a
@@ -45596,12 +45591,12 @@ b_keep:
     (be_state.compiler-backend-state-function-state backend-state)
     value))
 
-(define (set-state-emit-instrs-continue-pending!
+(define (set-state-emit-instrs-next-index!
   [backend-state : be_state.CompilerBackendState]
-  [value : bool]) : unit
-  (be_state.compiler-backend-function-state-set-bool!
+  [value : i64]) : unit
+  (be_state.compiler-backend-function-state-set-i64!
     (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-emit-instrs-continue-pending
+    be_state.compiler-backend-function-i64-emit-instrs-next-index
     value))
 
 (define (set-state-emit-instrs-loop-active!
@@ -45732,11 +45727,11 @@ b_keep:
   [function-state : be_state.CompilerBackendFunctionState]) : regalloc.CompilerRegAssignmentTable
   (be_state.compiler-backend-function-scratch-assignment-index function-state))
 
-(define (state-emit-instrs-continue-pending
-  [backend-state : be_state.CompilerBackendState]) : bool
-  (be_state.compiler-backend-function-state-bool?
+(define (state-emit-instrs-next-index
+  [backend-state : be_state.CompilerBackendState]) : i64
+  (be_state.compiler-backend-function-state-i64
     (be_state.compiler-backend-state-function-state backend-state)
-    be_state.compiler-backend-function-bool-emit-instrs-continue-pending))
+    be_state.compiler-backend-function-i64-emit-instrs-next-index))
 
 (define (scratch-emergency-restore-suppressed
   [function-state : be_state.CompilerBackendFunctionState]) : bool

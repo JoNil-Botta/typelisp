@@ -2212,7 +2212,7 @@
   [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [runtime-index : be_state.CompilerBackendRuntimeIndex]
-  [referenced-functions : be_state.BackendSymbolSeq]
+  [referenced-functions : (& backend_i64_i64_map.Map)]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (compiler-backend-emit-startup-init-externs-into
     backend-state
@@ -2230,7 +2230,7 @@
   [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [runtime-index : (& runtime-index be_state.CompilerBackendRuntimeIndex)]
-  [referenced-functions : (& referenced-functions be_state.BackendSymbolSeq)]
+  [referenced-functions : (& referenced-functions backend_i64_i64_map.Map)]
   [buf : text_buf.TextBuf]
   [seq-index : i64]) : text_buf.TextBuf
   (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
@@ -2321,7 +2321,7 @@
 (define (compiler-backend-runtime-used-leaf-mask
   [backend-state : be_state.CompilerBackendState]
   [runtime-index : (& runtime-index be_state.CompilerBackendRuntimeIndex)]
-  [referenced : (& referenced be_state.BackendSymbolSeq)]
+  [referenced : (& referenced be_state.BackendSymbolSet)]
   [externs : compiler_ir_types.CompilerIrExternSeq]) : i64
   (let
     [mask : i64 0]
@@ -2333,14 +2333,14 @@
             mask
             (bit-or mask (compiler-backend-runtime-leaf-bit backend-state name)))]
         [_ unit]))
-    (for [i (iterator.range 0 referenced.len)]
+    (for [i (iterator.range 0 referenced.items.len)]
       (set!
         mask
         (bit-or
           mask
           (compiler-backend-runtime-leaf-bit
             backend-state
-            (array-ref referenced.slots i)))))
+            (array-ref referenced.items.slots i)))))
     (for [i
       (iterator.range
         0
@@ -2355,7 +2355,7 @@
                 (= (bit-and mask bit) 0)
                 (be_facts.compiler-backend-extern-symbol-referenced?
                   runtime-index
-                  referenced
+                  (& referenced.seen)
                   name
                   source
                   link))
@@ -2367,7 +2367,7 @@
   [plan : be_state.CompilerBackendRuntimePlan]
   [backend-state : be_state.CompilerBackendState]
   [runtime-index : (& runtime-index be_state.CompilerBackendRuntimeIndex)]
-  [referenced : (& referenced be_state.BackendSymbolSeq)]
+  [referenced : (& referenced be_state.BackendSymbolSet)]
   [externs : compiler_ir_types.CompilerIrExternSeq]
   [emit-entry : bool]) : runtime_common.CompilerBackendRuntimeFeatures
   (let
@@ -3340,7 +3340,7 @@
   [program-index : be_state.CompilerBackendProgramIndex]
   [runtime-index : be_state.CompilerBackendRuntimeIndex]
   [closure-names : be_state.BackendSymbolSeq]
-  [referenced-symbols : be_state.BackendSymbolSeq]
+  [referenced-symbols : (& be_state.BackendSymbolSet)]
   [strings : be_state.BackendStringSeq]
   [str-descs : be_state.BackendStringSeq]
   [bytes : be_state.BackendStringSeq]
@@ -3480,7 +3480,7 @@
                             externs
                             plan
                             runtime-index
-                            referenced-symbols
+                            (& referenced-symbols.seen)
                             runtime-data-buf)]
                         (begin
                           (cfg

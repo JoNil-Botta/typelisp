@@ -46,7 +46,7 @@
           (ir.CompilerIrGlobalStorage.Word)
           false))]
     [index (be_data.compiler-backend-runtime-index-empty)]
-    [refs (be_state.BackendSymbolSeq (__tl_make-array i64 1) 0)]
+    [refs (be_state.compiler-backend-symbol-set-new 1)]
     ;; An unused extern declaration is deliberately insufficient. Keep the
     ;; linked helper for either call identity or an address-taking reference.
     (when
@@ -65,21 +65,25 @@
         (be_data.compiler-backend-runtime-index-instr (&mut index) (& instr))))
     (when
       (and (>= mode 4) (<= mode 6))
-      (set!
-        (array-ref refs.slots 0)
+      (be_state.compiler-backend-symbol-set-add!
+        (&mut refs)
         (if (= mode 4)
           link
           (if (= mode 5)
             alias
-            source)))
-      (set! refs.len 1))
+            source))
+        1))
     (when
       (= mode 7)
       (let
         [instr : ir.CompilerIrInstr (TailCall alias (Nil) (Unit))]
         (be_data.compiler-backend-runtime-index-instr (&mut index) (& instr))))
     (test.assert-i64-eq
-      (be_data.compiler-backend-runtime-used-leaf-mask state index refs externs)
+      (be_data.compiler-backend-runtime-used-leaf-mask
+        state
+        index
+        (& refs)
+        externs)
       (if (= mode 0)
         0
         (shl 1 which))
@@ -131,7 +135,7 @@
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [index (be_data.compiler-backend-runtime-index-empty)]
-    [refs (be_state.BackendSymbolSeq (__tl_make-array i64 0) 0)]
+    [refs (be_state.compiler-backend-symbol-set-new 1)]
     [externs (ir.compiler-ir-extern-seq-empty)]
     [sanitizer : i64 (ci.intern "tl_arena_sanitize_enable")]
     [state
@@ -150,7 +154,7 @@
               plan
               state
               index
-              refs
+              (& refs)
               (owned.compiler-owned-shared-view externs)
               true)]
           [library
@@ -159,7 +163,7 @@
               plan
               state
               index
-              refs
+              (& refs)
               (owned.compiler-owned-shared-view externs)
               false)]
           [win
@@ -168,7 +172,7 @@
               plan
               state
               index
-              refs
+              (& refs)
               externs
               true)]
           (test.assert-i64-eq
@@ -183,9 +187,13 @@
           (be_state.compiler-backend-state-set-archive-runtime! state true)
           (for [count (iterator.range 0 2)]
             (let
-              [archive-refs
-                (be_state.BackendSymbolSeq (__tl_make-array i64 1) count)]
-              (set! (array-ref archive-refs.slots 0) sanitizer)
+              [archive-refs (be_state.compiler-backend-symbol-set-new 1)]
+              (when
+                (= count 1)
+                (be_state.compiler-backend-symbol-set-add!
+                  (&mut archive-refs)
+                  sanitizer
+                  1))
               (let
                 [archive
                   (be_data.compiler-backend-runtime-features-for-emission
@@ -193,7 +201,7 @@
                     plan
                     state
                     index
-                    archive-refs
+                    (& archive-refs)
                     (ir.compiler-ir-extern-seq-empty)
                     true)]
                 (test.assert-i64-eq

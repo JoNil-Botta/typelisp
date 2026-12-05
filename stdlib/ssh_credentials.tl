@@ -340,6 +340,16 @@
 (define (work-deadline-ms [budget : (& (WorkBudget r ctl cancel-life))]) : i64
   budget.admission.control.deadline-ms)
 
+;: The caller's sticky cancellation source for backend I/O.
+(define (work-cancellation [budget : (& (WorkBudget r ctl cancel-life))]) : (&
+    cancel-life
+    atomic.AtomicI64Buffer)
+  (& budget.admission.control.cancel.flag))
+
+;: The amount of caller work available for backend I/O.
+(define (work-remaining [budget : (& (WorkBudget r ctl cancel-life))]) : i64
+  budget.admission.control.work-left)
+
 ;: Charge caller work and retain the first failed checkpoint.
 (define (work-checkpoint!
   [budget : (&mut (WorkBudget r ctl cancel-life))]

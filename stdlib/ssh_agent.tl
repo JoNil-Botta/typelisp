@@ -41,7 +41,6 @@
 (import stdlib.ssh_wire_core as wire)
 (import stdlib.string)
 (import stdlib.vector)
-(import stdlib.time)
 (import stdlib.crypto_random as random)
 
 ;: Maximum bytes of the frame body, including its message type.
@@ -218,12 +217,10 @@
 ;: Translate an explicit close result through the common failure categories.
 (define (agent-close! [context : (&mut c (Context r))]) : credentials.Status
   (transfer-status
-    (ipc.LocalIpcTransfer 0 (ipc.close! context.connection))
+    (ipc.LocalIpcTransfer 0 (ipc.close! context.connection) 0)
     true))
 
-;: Transfer one range, polling the credential control between bounded IPC
-;: slices. The checked IPC layer reports committed progress even if a pending
-;: operation completes as its slice expires. Never resend committed bytes.
+;: Transfer one range with the caller's deadline, cancellation and work budget.
 (define (transfer!
   [context : (&mut (Context r))]
   [buffer : (&mut buf.ByteBuf)]
@@ -231,61 +228,45 @@
   [writing : bool]
   [frame-start : bool]) : credentials.Status
   (let
-    [offset : i64 0]
     [length (buf.len buffer)]
-    (while (< offset length)
-      (let
-        [remaining (- length offset)]
-        [work
-          (if (< remaining 120)
-            (+ (* 2 remaining) 16)
-            256)]
-        (match (credentials.work-checkpoint! (&mut budget) work)
-          [(Failed why) (return (Failed why))]
-          [(Done) unit])
-        (let
-          [deadline (credentials.work-deadline-ms (& budget))]
-          [now
-            (match (time.monotonic-ms)
-              [(OkTimeMs value) value]
-              [_ (return (Failed Unavailable))])]
-          [slice
-            (if (> (- deadline now) ipc.wait-slice-ms)
-              (+ now ipc.wait-slice-ms)
-              deadline)]
-          [result
-            (if writing
-              (ipc.write-all!
-                context.connection
-                (buf.as-bytes buffer)
-                offset
-                remaining
-                slice
-                ipc.never-canceled
-                work)
-              (ipc.read-exact!
-                context.connection
-                (buf.as-mut-bytes buffer)
-                offset
-                remaining
-                slice
-                ipc.never-canceled
-                work))]
-          (+= offset result.count)
-          (match (& result.status)
-            [(Ok) unit]
-            [(Err error)
-              (match error.kind
-                [(or (TimedOut) (WorkExhausted))
-                  (unless
-                    (ipc.connection-open? context.connection)
-                    (match (credentials.work-checkpoint! (&mut budget) 0)
-                      [(Failed why) (return (Failed why))]
-                      [(Done) (return (Failed Stale))]))]
-                [_
-                  (return
-                    (transfer-status result (and frame-start (= offset 0))))])]))))
-    (credentials.work-checkpoint! (&mut budget) 0)))
+    [reserve
+      (if (< length 120)
+        (+ (* 2 length) 16)
+        256)]
+    (match (credentials.work-checkpoint! (&mut budget) reserve)
+      [(Failed why) (return (Failed why))]
+      [(Done) unit])
+    (let
+      [deadline (credentials.work-deadline-ms (& budget))]
+      [cancel : (ipc.LocalIpcCancel cancel-life)
+        (AtomicFlag (credentials.work-cancellation (& budget)))]
+      [allowance (+ reserve (credentials.work-remaining (& budget)))]
+      [result
+        (if writing
+          (ipc.write-all-with-cancel!
+            context.connection
+            (buf.as-bytes buffer)
+            0
+            length
+            deadline
+            (& cancel)
+            allowance)
+          (ipc.read-exact-with-cancel!
+            context.connection
+            (buf.as-mut-bytes buffer)
+            0
+            length
+            deadline
+            (& cancel)
+            allowance))]
+      [extra (- (- allowance result.work-left) reserve)]
+      (match (credentials.work-checkpoint!
+        (&mut budget)
+        (if (> extra 0)
+          extra
+          0))
+        [(Failed why) (Failed why)]
+        [(Done) (transfer-status result frame-start)]))))
 
 ;: Wipe transient frame or signature storage before it leaves scope.
 (define (wipe-buffer [buffer : buf.ByteBuf]) : unit
@@ -344,7 +325,6 @@
               (* (+ index 1) span.count))
               [(Failed why) (return (Failed why))]
               [(Done) unit])
-            (when (duplicate-key? context blob) (return (Failed Corrupt)))
             (match (key.key-blob response (& span) (& limits))
               [(InvalidKey _) (return (Failed Corrupt))]
               [(Key parsed)
@@ -353,14 +333,16 @@
                     (match parsed.key
                       [(Ed25519 _) 64]
                       [(Rsa _ modulus) modulus.magnitude.count]
-                      [_ (return (Failed Unsupported))])]
+                      [(OtherFormat _) 0])]
                   [algorithms : credentials.Algorithms
                     (match parsed.key
                       [(Ed25519 _) (One Ed25519)]
                       [_ (One RsaSha256)])]
+                  (when (= width 0) (continue))
+                  (when (duplicate-key? context blob) (return (Failed Corrupt)))
                   (match (credentials.admit-identity!
                     sink
-                    index
+                    (keys.len (& context.keys))
                     blob
                     algorithms)
                     [(Failed why) (return (Failed why))]
@@ -612,7 +594,7 @@
   [limits : credentials.Limits]) : (provider.OpenResult r)
   (match (ipc.connection-result connection)
     [(Err error)
-      (match (transfer-status (ipc.LocalIpcTransfer 0 (Err error)) true)
+      (match (transfer-status (ipc.LocalIpcTransfer 0 (Err error) 0) true)
         [(Failed why) (OpenFailed why)]
         [_ (OpenFailed Corrupt)])]
     [(Ok)

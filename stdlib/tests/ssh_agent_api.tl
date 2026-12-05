@@ -12,8 +12,6 @@
 (import stdlib.string)
 (import stdlib.time)
 (cfg test (import stdlib.thread))
-(cfg (all test (not windows)) (import stdlib.fs))
-(cfg (all test (not windows)) (import stdlib.str_cat))
 (cfg (all test (not windows)) (import stdlib.local_ipc_linux as linux))
 (cfg (not windows) (import stdlib.tests.local_ipc_linux_api as socket))
 (cfg windows (import stdlib.tests.local_ipc_windows_api as pipe))
@@ -80,6 +78,17 @@
       (offer
         (offer (wire.push-uint32 (put (buf.new) 12) 2) (& (public-ed)))
         (& (public-rsa))))))
+
+(define (public-ecdsa) : buf.ByteBuf
+  (let
+    [point
+      (vector-bytes
+        "BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=")]
+    (wire.push-string
+      (wire.push-string
+        (wire.push-string (buf.new) (buf.str-as-bytes "ecdsa-sha2-nistp256"))
+        (buf.str-as-bytes "nistp256"))
+      (buf.as-bytes (& point)))))
 
 (define (signed-frame [algorithm : (& str)] [signature : (& bytes)]) : buf.ByteBuf
   (let
@@ -293,6 +302,16 @@
   0)
 (define cancel-in-read : bool
   false)
+(define check-scrub : bool
+  false)
+(define pending-read-cancel : bool
+  false)
+(define pending-read-delay : bool
+  false)
+(define polls : i64
+  0)
+(define cancels : i64
+  0)
 (define cancel-source : credentials.Cancellation
   (credentials.cancellation))
 
@@ -300,6 +319,16 @@
   (time.ms-or (time.monotonic-ms) -1))
 
 (define (read-once [_context : i64] [_handle : i64] [out : buf.ByteBuf]) : ipc.LocalIpcIoReply
+  (when
+    check-scrub
+    (for [i (iterator.range 0 512)]
+      (test.assert-i64-eq
+        (cast (array-ref out.slots i) : i64)
+        0
+        "IPC staging wiped")))
+  (when
+    (or pending-read-cancel (and pending-read-delay (= polls 0)))
+    (return (ipc.LocalIpcIoReply Pending out)))
   (when
     cancel-in-read
     (credentials.cancel! (& cancel-source))
@@ -324,6 +353,33 @@
   (buf.bytes-set! (buf.as-mut-bytes (&mut tx)) tx-count (buf.ref (& out) 0))
   (+= tx-count 1)
   (ipc.LocalIpcIoReply (Progress 1) out))
+
+(define (poll-read
+  [_context : i64]
+  [_handle : i64]
+  [out : buf.ByteBuf]
+  [ms : i64]) : ipc.LocalIpcIoReply
+  (+= polls 1)
+  (cond
+    [(and pending-read-delay (> polls 1))
+      (test.assert-i64-eq cancels 0 "the pending request was not canceled")
+      (read-once 0 0 out)]
+    [pending-read-delay
+      (test.assert-i64-eq ms ipc.wait-slice-ms "first bounded wait")
+      (match (time.sleep-ms ms)
+        [(OkTimeUnit) unit]
+        [_ (io.panic "fixture delay failed")])
+      (ipc.LocalIpcIoReply Pending out)]
+    [(= polls 1)
+      (credentials.cancel! (& cancel-source))
+      (ipc.LocalIpcIoReply Pending out)]
+    [else
+      (test.assert-i64-eq cancels 1 "pending operation canceled before drain")
+      (test.assert-i64-eq ms ipc.teardown-slice-ms "separate teardown slice")
+      (ipc.LocalIpcIoReply (IoFailed (ipc.make-error (Canceled) 0)) out)]))
+
+(define (cancel-read [_context : i64] [_handle : i64]) : unit
+  (+= cancels 1))
 
 (define (close-once [_context : i64] [_handle : i64]) : ipc.LocalIpcStatus
   (+= close-count 1)
@@ -351,6 +407,12 @@
     (set! base.now-ms now)
     (set! base.read-once read-once)
     (set! base.write-once write-once)
+    (when
+      (or pending-read-cancel pending-read-delay)
+      (set! polls 0)
+      (set! cancels 0)
+      (set! base.poll-pending poll-read)
+      (set! base.cancel-pending cancel-read))
     (set! base.wait-ready wait-slice)
     (set! base.close close-once)
     (ipc.connect
@@ -394,6 +456,34 @@
           (buf.bytes-slice-view (buf.as-bytes (& tx)) 0 tx-count)
           (buf.as-bytes (& expected)))
         "exact Ed25519 and RSA requests, with no request for SHA-512"))))
+
+(test
+  agent-mixed-identities
+  (let
+    [ed (public-ed)]
+    [unsupported (public-ecdsa)]
+    [reply
+      (frame
+        (&
+          (offer
+            (offer (wire.push-uint32 (put (buf.new) 12) 2) (& unsupported))
+            (& ed))))]
+    [signature (signature-ed)]
+    [expected (expected-requests false)]
+    (with
+      ([connection
+          (fake-open
+            (append
+              reply
+              (signed-frame "ssh-ed25519" (buf.as-bytes (& signature))))
+            0)
+          ipc.cleanup-local-ipc-connection])
+      (run-script (&mut connection) false)
+      (test.assert-true
+        (credentials.same-preimage?
+          (buf.bytes-slice-view (buf.as-bytes (& tx)) 0 tx-count)
+          (buf.as-bytes (& expected)))
+        "skipping ECDSA preserves the exact Ed25519 signing request"))))
 
 (define (expect-enum-failure
   [reply : buf.ByteBuf]
@@ -565,10 +655,12 @@
 
 (test
   agent-invalid-signatures
+  (set! check-scrub true)
+  (expect-sign-failure (frame (& (put (buf.new) 5))) "refused")
+  (set! check-scrub false)
   (let
     [padding (put (buf.new) 0)]
     [oversized (agent.zero-buffer 257)]
-    (expect-sign-failure (frame (& (put (buf.new) 5))) "refused")
     (expect-sign-failure (frame (& (put (buf.new) 6))) "internal-corrupt")
     (expect-sign-failure (identities) "internal-corrupt")
     (expect-sign-failure
@@ -668,6 +760,26 @@
   (set! cancel-in-read false)
   (set! cancel-source (credentials.cancellation))
   (test.assert-i64-eq cursor 0 "no response consumed"))
+
+(test
+  agent-canceled-while-pending
+  (set! pending-read-cancel true)
+  (enum-failure (identities) "canceled")
+  (set! pending-read-cancel false)
+  (set! cancel-source (credentials.cancellation))
+  (test.assert-i64-eq polls 2 "one wait and one teardown poll")
+  (test.assert-i64-eq cancels 1 "one cancellation request")
+  (test.assert-i64-eq cursor 0 "no response consumed"))
+
+(test
+  agent-delayed-pending-response
+  (set! pending-read-delay true)
+  (with
+    ([connection (fake-open (script false) 0) ipc.cleanup-local-ipc-connection])
+    (run-script (&mut connection) false))
+  (set! pending-read-delay false)
+  (test.assert-i64-eq polls 2 "pending request completed on the second wait")
+  (test.assert-i64-eq cancels 0 "caller deadline allowed the pending response"))
 
 (test
   agent-endpoint-selection
@@ -813,7 +925,8 @@
   (define (expect-request
     [server : i64]
     [request : buf.ByteBuf]
-    [reply : buf.ByteBuf]) : unit
+    [reply : buf.ByteBuf]
+    [delay-ms : i64]) : unit
     (let
       [received (agent.zero-buffer request.len)]
       [end (deadline)]
@@ -839,6 +952,11 @@
           (buf.as-bytes (& received))
           (buf.as-bytes (& request)))
         "exact native agent request")
+      (when
+        (> delay-ms 0)
+        (match (time.sleep-ms delay-ms)
+          [(OkTimeUnit) unit]
+          [_ (io.panic "fixture delay failed")]))
       (test.assert-i64-eq
         (server-write server (buf.as-bytes (& reply)))
         reply.len
@@ -852,19 +970,26 @@
       [rsa (public-rsa)]
       [ed-signature (signature-ed)]
       [rsa-signature (signature-rsa)]
-      (expect-request server (frame (& (put (buf.new) 11))) (identities))
+      (expect-request
+        server
+        (frame (& (put (buf.new) 11)))
+        (identities)
+        (+ ipc.wait-slice-ms 50))
       (expect-request
         server
         (sign-request (& ed) 0 (preimage))
-        (signed-frame "ssh-ed25519" (buf.as-bytes (& ed-signature))))
+        (signed-frame "ssh-ed25519" (buf.as-bytes (& ed-signature)))
+        0)
       (expect-request
         server
         (sign-request (& rsa) 2 (preimage))
-        (signed-frame "rsa-sha2-256" (buf.as-bytes (& rsa-signature))))
+        (signed-frame "rsa-sha2-256" (buf.as-bytes (& rsa-signature)))
+        0)
       (expect-request
         server
         (sign-request (& rsa) 2 (short-preimage))
-        (rsa-short-frame))
+        (rsa-short-frame)
+        0)
       0)))
 
 (cfg
@@ -886,45 +1011,17 @@
           "fixture peer completion")])))
 
 (cfg
-  (all test (not windows))
-  (define (fixture-dir) : String
-    (let
-      [root (fs.current-dir)]
-      [target (str_cat.str-cat root "/target")]
-      [exp (str_cat.str-cat (string.copy (& target)) "/exp")]
-      [area (str_cat.str-cat (string.copy (& exp)) "/c168-agent")]
-      [dir
-        (str_cat.str-cat
-          (string.copy (& area))
-          "/a"
-          (string.int->string (socket.process-id)))]
-      (match (fs.try-mkdir-if-missing (& target))
-        [(OkIoUnit) unit]
-        [_ (io.panic "create fixture target")])
-      (match (fs.try-mkdir-if-missing (& exp))
-        [(OkIoUnit) unit]
-        [_ (io.panic "create fixture experiment directory")])
-      (match (fs.try-mkdir-if-missing (& area))
-        [(OkIoUnit) unit]
-        [_ (io.panic "create fixture scratch area")])
-      (test.assert-i64-eq
-        (socket.path-call 83 (& dir) 448 0)
-        0
-        "private fixture directory")
-      dir)))
-
-(cfg
   (not windows)
   (test
     agent-unix-domain-socket
     (let
-      [dir (fixture-dir)]
+      [dir (socket.scratch "ssh-agent")]
       [path (socket.in-dir (& dir) "s")]
-      [listener (socket.listen-at (& path) 1)]
       [endpoint
         (match (agent.auth-sock true (& path))
           [(Endpoint selected) selected]
           [_ (io.panic "authorized fixture socket path")])]
+      [listener (socket.listen-at (& path) 1)]
       (with
         ([connection
             (ipc.connect

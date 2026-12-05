@@ -1,0 +1,2 @@
+# Format: id|host|opt-levels|source|exit|stdout|stderr|source-imports|stdin
+borrowed_opaque_equality|all|0,1,2|tests/integration/borrowed_opaque_equality.tl|42|-|-|-|-

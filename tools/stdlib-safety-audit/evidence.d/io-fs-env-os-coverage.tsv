@@ -16,7 +16,7 @@ extern:stdlib.fs/fs-win-find-next-file	memory-validity	-	-
 extern:stdlib.fs/fs-win-find-next-file	resource-state	-	-
 extern:stdlib.io/io-win-close-handle	abi-callback	-	-
 extern:stdlib.io/io-win-close-handle	lifetime-ownership	-	-
-extern:stdlib.io/io-win-close-handle	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (ok? (rooted.close-reader! (&mut reader)))	-
+extern:stdlib.io/io-win-close-handle	resource-state	fixture|tests/integration/fs_rooted_windows_reader_prefix.tl|          (ok? (rooted.close-reader! (&mut reader)))	inline|stdlib/io.tl|io-file-handle-api|windows-0
 extern:stdlib.io/io-win-create-file	abi-callback	-	-
 extern:stdlib.io/io-win-create-file	resource-state	-	-
 extern:stdlib.io/io-win-create-file	untrusted-input	-	-
@@ -317,7 +317,7 @@ function:stdlib.io/file-write-status	data-race-ordering	-	-
 function:stdlib.io/file-write-status	memory-validity	-	-
 function:stdlib.io/file-write-status	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
 function:stdlib.io/io-windows-close	abi-callback	-	-
-function:stdlib.io/io-windows-close	resource-state	-	-
+function:stdlib.io/io-windows-close	resource-state	fixture|tests/integration/windows_file_errors.tl|      (expect-ok (io.file-close reader))	inline|stdlib/io.tl|io-file-handle-api|windows-0
 function:stdlib.io/io-windows-fd-handle	abi-callback	-	-
 function:stdlib.io/io-windows-fd-handle	lifetime-ownership	-	-
 function:stdlib.io/io-windows-fd-handle	resource-state	-	-
@@ -327,6 +327,7 @@ function:stdlib.io/io-windows-open	abi-callback	-	-
 function:stdlib.io/io-windows-open	memory-validity	-	-
 function:stdlib.io/io-windows-open	resource-state	-	-
 function:stdlib.io/io-windows-open	untrusted-input	-	-
+function:stdlib.io/io-windows-open-descriptor	resource-state	fixture|tests/integration/windows_file_errors.tl|    (io.io-windows-open-descriptor (cast 0x80000004 : i32))	fixture|tests/integration/windows_file_errors.tl|    (io.io-windows-open-descriptor (cast -1 : i32))
 function:stdlib.io/io-windows-read	abi-callback	-	-
 function:stdlib.io/io-windows-read	memory-validity	-	-
 function:stdlib.io/io-windows-read	resource-state	-	-
@@ -347,7 +348,7 @@ function:stdlib.io/linux-syscall-write	resource-state	fixture|tests/integration/
 function:stdlib.io/platform-flush	abi-callback	-	-
 function:stdlib.io/platform-flush	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
 function:stdlib.io/platform-lseek	abi-callback	-	-
-function:stdlib.io/platform-lseek	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	-
+function:stdlib.io/platform-lseek	resource-state	fixture|tests/integration/stdlib_io.tl|  (unless (binary-round-trip-ok?) (return 9))	fixture|tests/integration/windows_file_errors.tl|          (io.file-seek reader -1))
 function:stdlib.io/platform-open	abi-callback	-	-
 function:stdlib.io/platform-open	memory-validity	-	-
 function:stdlib.io/platform-open	resource-state	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (= (io.read-file-status (& after)) 0) (return 24))	fixture|tests/integration/fs_io_retained_reader.tl|      (unless (= (io.read-file-status (& before)) 2) (return 25))

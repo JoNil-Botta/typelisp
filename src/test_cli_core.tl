@@ -5312,6 +5312,7 @@
     (match (& run.test-mode)
       [(Run)
         (let
+          [header-source : String (string.copy (& source))]
           [status : i64
             (tltest-run-direct-with-entry
               source
@@ -5331,7 +5332,7 @@
             (begin
               (when
                 invocation.staging.active
-                (tltest-write-integration-header (& source)))
+                (tltest-write-integration-header (& header-source)))
               (Err status))))]
       [(Check)
         (let

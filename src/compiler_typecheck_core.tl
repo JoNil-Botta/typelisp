@@ -20683,6 +20683,110 @@
               (ast.clone-ast-type want))
             (ResultTcNameId.Ok name))])]))
 
+(define (tc-select-temporary-call!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [raw-name : i64]
+  [args : (& args ast.AstExprList)]
+  [info : (&mut info TcCallBuiltinName)]) : ResultTcUnit
+  ;; Only a callable supplies the contract for a borrowed temporary. Leave
+  ;; intrinsic-only calls on their usual operand and diagnostic path.
+  (unless
+    (and
+      (or
+        (= info.arm 2)
+        (= info.arm 7)
+        (= info.arm 15)
+        (= info.arm 16)
+        (and
+          (= info.arm 5)
+          (not (cbi.compiler-builtin-typecheck-array-length-id? info.name-id))))
+      (tc-call-args-borrow-temporary? ctx env args))
+    (return ResultTcUnit.Ok))
+  (let
+    [declared : i64 (tc-selected-call-declared-function ctx env raw-name)]
+    (when
+      (and (< declared 0) (not (tc-name-lexically-bound-id? env raw-name)))
+      (return ResultTcUnit.Ok))
+    ;; Bare length still claims an array receiver before any visible callable.
+    (when
+      (= info.name-id cbi.compiler-builtin-id-length)
+      (let
+        [operand : i64
+          (tc-call-temporary-borrow-operand-id-at
+            ctx
+            env
+            (ast.ast-expr-list-get args 0 0))]
+        ;; A context-dependent receiver (for example an empty array literal)
+        ;; could match the ordinary call only at the type of its parameter.
+        [receiver : ast.AstType
+          (match (tc-expr-id ctx env operand)
+            [(Ok ty) ty]
+            [(Err _)
+              (match (tc-type-strip-region
+                (try (tc-call-target-expr-id ctx env func-id)))
+                [(Func params _)
+                  (tc-type-strip-invalidate
+                    (tc-context-type-get
+                      ctx
+                      (ast.ast-type-list-get
+                        (& (deref params))
+                        0
+                        (ast.ast-type-id-fallback))))]
+                [_ (Unit)])])]
+        (match (tc-array-length-receiver ctx receiver)
+          [(Ok _) (return ResultTcUnit.Ok)]
+          [_ unit])))
+    (set! info.arm 0)
+    (set! info.declared declared)
+    (if (and
+      (>= declared 0)
+      (tc-stdlib-string-exported-helper-base-id? info.name-id))
+      (tc-bind-temporary-string-callee! ctx env func-id declared info.name-id)
+      ResultTcUnit.Ok)))
+
+;; Importing the module permits a bare helper call, but the function value
+;; lives under its module key. An annotation calls that resolved value with
+;; its declared signature, even when a local shadows the module name.
+(define (tc-bind-temporary-string-callee!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [func-id : i64]
+  [declared : i64]
+  [base : i64]) : ResultTcUnit
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    [key : i64 (tc-tli-hydrated-decl-canonical-id ctx declared)]
+    (when
+      (tc-stdlib-string-qualified-helper-id?
+        session
+        key
+        base
+        (ci.intern-str base))
+      (let
+        [signature (try (tc-lookup-id env key))]
+        [head : i64 (tc-call-head-var-id ctx func-id)]
+        [identity : i64
+          (macro-hygiene-global-id
+            session
+            (tc-qualified-name-module-id key)
+            base
+            false)]
+        [value : i64
+          (ast.ast-node-pool-context-expr-push
+            (tc-context-pools ctx)
+            (Var identity))]
+        (tc-dotted-macro-journal-record!
+          (tc-context-macro-state ctx)
+          head
+          (tc-context-expr-get ctx head))
+        (ast.ast-node-set!
+          head
+          (Ann value (tc-context-type-push ctx signature)))))
+    ResultTcUnit.Ok))
+
 (define (tc-infer-selected-call-resolved
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -20697,7 +20801,6 @@
     intern
     bind)
   (let
-    [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
     [raw-name : i64
       (macro-expression-probe-name-id
         ctx
@@ -20716,15 +20819,17 @@
           0
           (tc-arena-owner-kind-none)
           TcSliceViewCallKind.None))]
-    ;; An intrinsic wrapper still has a call signature. A direct temporary
-    ;; borrow needs its formal lifetime, the other parameters and the result.
-    (when
-      (and
-        (or (= info.arm 2) (= info.arm 7) (= info.arm 15) (= info.arm 16))
-        (tc-call-args-borrow-temporary? ctx env (& args)))
-      (let
-        [declared : i64 (tc-selected-call-declared-function ctx env raw-name)]
-        (when (>= declared 0) (set! info.declared declared) (set! info.arm 0))))
+    [_ : unit
+      (match (tc-select-temporary-call!
+        ctx
+        env
+        func-id
+        raw-name
+        (& args)
+        (&mut info))
+        [(Err message) (return (TcSelectedResult.Err message sink))]
+        [(Ok) unit])]
+    [func : ast.AstExpr (tc-context-expr-get ctx func-id)]
     (match (tc-selected-call-target
       ctx
       env
@@ -102285,10 +102390,10 @@
   (- -2 head))
 
 ;; The source node of a call head, through span and expansion wrappers, or -1.
-(define (tc-arena-store-head-node [ctx : TcContext] [id : i64]) : i64
+(define (tc-call-head-var-id [ctx : TcContext] [id : i64]) : i64
   (match (tc-context-expr-get ctx id)
     [(or (Spanned inner _) (MacroExpansion inner _ _))
-      (tc-arena-store-head-node ctx inner)]
+      (tc-call-head-var-id ctx inner)]
     [(Var _) id]
     [_ -1]))
 
@@ -102299,7 +102404,7 @@
   [collector : (&mut collector TcGlobalEffectCollector)]
   [func : i64]) : unit
   (let
-    [head : i64 (tc-arena-store-head-node ctx func)]
+    [head : i64 (tc-call-head-var-id ctx func)]
     [name : i64
       (if (>= head 0)
         (tc-expr-var-name-id

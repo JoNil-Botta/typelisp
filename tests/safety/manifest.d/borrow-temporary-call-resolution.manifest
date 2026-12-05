@@ -1,0 +1,3 @@
+borrow_temporary_call_resolution_ok|run-exit|tests/safety/borrow_temporary_call_resolution_ok.tl|42|-
+borrow_temporary_callable_store_reject|check-fail|tests/safety/borrow_temporary_callable_store_reject.tl|-|typecheck: temporary dropped while still borrowed
+borrow_temporary_intrinsic_length_reject|check-fail|tests/safety/borrow_temporary_intrinsic_length_reject.tl|-|typecheck: a borrowed temporary must be a direct function-call argument

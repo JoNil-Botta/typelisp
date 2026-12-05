@@ -21,6 +21,9 @@ set -eu
 # embedded parity. CI runs the two phases as two gates, so the
 # downstream gates start on the converged compiler while the proof finishes.
 # The default phase `all` runs both in one process, in the historical order.
+# TYPELISP_BOOTSTRAP_PHASE=transported replaces the compiler phase in a CI lane
+# that restored its sibling lane's stage3 fixpoint into the workdir
+# (scripts/lib-ci-bootstrap-transport.sh): it proves those bytes on this runner.
 #
 # Set TYPELISP_BOOTSTRAP_STAGE1_PATH_FILE / TYPELISP_BOOTSTRAP_STAGE2_PATH_FILE
 # to persist the stage1 / converged compiler paths for callers that reuse the
@@ -97,9 +100,9 @@ case "$BOOTSTRAP_TLCI_MUTATION" in
 esac
 BOOTSTRAP_PHASE=${TYPELISP_BOOTSTRAP_PHASE:-all}
 case "$BOOTSTRAP_PHASE" in
-    all | compiler | parity) ;;
+    all | compiler | parity | transported) ;;
     *)
-        echo "TYPELISP_BOOTSTRAP_PHASE must be all, compiler or parity" >&2
+        echo "TYPELISP_BOOTSTRAP_PHASE must be all, compiler, parity or transported" >&2
         exit 2
         ;;
 esac
@@ -198,10 +201,11 @@ bootstrap_require_isolated_workdir() {
 }
 bootstrap_require_isolated_workdir
 # The compiler phase owns the workdir. The parity phase reads the compiler it
-# produced and the assembly it left there, so it never wipes them.
-if [ "$BOOTSTRAP_PHASE" = parity ]; then
+# produced and the assembly it left there, so it never wipes them, and the
+# transported phase proves the restored workdir in place.
+if [ "$BOOTSTRAP_PHASE" = parity ] || [ "$BOOTSTRAP_PHASE" = transported ]; then
     if [ ! -d "$WORKDIR" ]; then
-        echo "bootstrap parity phase needs a finished compiler phase workdir: $WORKDIR" >&2
+        echo "bootstrap $BOOTSTRAP_PHASE phase needs a finished compiler phase workdir: $WORKDIR" >&2
         exit 1
     fi
 else
@@ -256,10 +260,11 @@ BOOTSTRAP_EMBEDDED_IMAGE="$BOOTSTRAP_EMBEDDED_WORKDIR/stdlib.tlci"
 # tree used for frontend/image admission. Keep these beside the selected src/
 # tree because compiler_build_identity includes it through src/../target.
 # The parity phase stamps nothing: both stage3.s and the envelope were built
-# with the identity the compiler phase wrote.
+# with the identity the compiler phase wrote. The transported phase keeps the
+# restored stamps, which the consumer checked against HEAD and HEAD^{tree}.
 BUILD_IDENTITY=
 BUILD_PRODUCER_IDENTITY=
-if [ "$BOOTSTRAP_PHASE" != parity ]; then
+if [ "$BOOTSTRAP_PHASE" != parity ] && [ "$BOOTSTRAP_PHASE" != transported ]; then
     BUILD_IDENTITY=$(build_provenance_hash "$0")
     BUILD_PRODUCER_IDENTITY=$(build_provenance_hash "$0" 'HEAD^{tree}')
     mkdir -p "$BOOTSTRAP_SOURCE_ROOT/target/build-stage0"
@@ -1025,6 +1030,40 @@ bootstrap_verify_stage3_route() {
     fi
 }
 
+# Reproduce the restored stage3 fixpoint on this runner: the transported stage2
+# (with the stage2 image it embeds) recompiles stage3.s, this runner's
+# toolchain assembles and links stage3, and the assembly, object, binary and
+# route receipt must equal the producer's bytes. Any difference fails; the
+# lane never falls back to trusting the transported compiler.
+bootstrap_transported_proof() {
+    bootstrap_require_isolated_workdir || return $?
+    if [ -e "$STAGE4_ASM" ] || [ -L "$STAGE4_ASM" ] || ! cmp -s "$STAGE2_ASM" "$STAGE3_ASM"; then
+        echo "a transported bootstrap must be a stage3 fixpoint" >&2
+        return 1
+    fi
+    _btp_dir="$WORKDIR/transported"
+    rm -rf "$_btp_dir"
+    mkdir -p "$_btp_dir"
+    mv "$STAGE3_ASM" "$_btp_dir/stage3.s" &&
+        mv "$STAGE3_BIN" "$_btp_dir/stage3$BIN_EXT" &&
+        mv "$STAGE3_OBJ" "$_btp_dir/stage3.$OBJ_EXT" &&
+        mv "$WORKDIR/stage3-route" "$_btp_dir/stage3-route" || return 1
+    echo "[bootstrap] transported stage2 -> stage3.s on this runner"
+    bootstrap_stage3_compile || return $?
+    bootstrap_step stage3 link assemble_compiler_output_and_link "$STAGE2_BIN" "stage3" "$STAGE3_ASM" "$STAGE3_OBJ" "$STAGE3_BIN" || return $?
+    bootstrap_stage3_record || return $?
+    for _btp_pair in "stage3.s:$STAGE3_ASM" "stage3.$OBJ_EXT:$STAGE3_OBJ" \
+        "stage3$BIN_EXT:$STAGE3_BIN" "stage3-route:$WORKDIR/stage3-route"; do
+        if ! cmp -s "$_btp_dir/${_btp_pair%%:*}" "${_btp_pair#*:}"; then
+            echo "transported ${_btp_pair%%:*} differs from this runner's rebuild (a determinism defect or runner toolchain skew)" >&2
+            return 1
+        fi
+    done
+    bootstrap_step stage3 object-parity cmp "$STAGE2_OBJ" "$STAGE3_OBJ" || return $?
+    rm -rf "$_btp_dir"
+    echo "[bootstrap] transported stage3 fixpoint reproduced byte for byte on this runner"
+}
+
 bootstrap_disk_parity() {
     _bdp_asm="$WORKDIR/stage3-disk.s"
     run_with_heartbeat "stage2 disk parity" env -u TYPELISP_STDLIB_ROOT TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$_bdp_asm" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
@@ -1082,6 +1121,7 @@ bootstrap_strict_parity() {
 case "$BOOTSTRAP_PHASE" in
     compiler) bootstrap_compiler_phase ;;
     parity) bootstrap_parity_phase ;;
+    transported) bootstrap_step stage3 transported-proof bootstrap_transported_proof ;;
     *)
         if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
             BOOTSTRAP_DEFER_FINAL_MUTATION_IMAGE=1

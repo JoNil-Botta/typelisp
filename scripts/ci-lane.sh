@@ -7,6 +7,10 @@ set -eu
 #   scripts/ci-lane.sh setup LANE
 #   scripts/ci-lane.sh fetch-api ENDPOINT OUT [JQ]
 #   scripts/ci-lane.sh aggregate HOST LANES_RESULT DOWNLOADS JOBS ARTIFACTS DIGESTS OUT
+#   scripts/ci-lane.sh verify-start CI_VERIFY_ARGS...
+#   scripts/ci-lane.sh verify-bootstrap-set
+#   scripts/ci-lane.sh verify-finish
+#   scripts/ci-lane.sh verify-stop
 #
 # check validates the affected-path fragments and checks the assignment
 # against scripts/ci-verify.sh --list-gates of both hosts. Every gate has
@@ -35,7 +39,22 @@ set -eu
 # embeds it) and one converged-compiler identity across the lanes (and one
 # compile-profile compiler where two lanes build it), records each lane's
 # seed, and writes OUT/HOST.tsv, the merged ci-timing artifact with
-# the complete-verification row, and OUT/coverage.json. Anything else fails.
+# the complete-verification row, and OUT/coverage.json. A lane that consumed
+# its sibling's bootstrap set (scripts/lib-ci-bootstrap-transport.sh) must
+# carry a passing transported-proof receipt and name the set digest its
+# sibling sealed as exported; at most one lane per host consumes. Anything
+# else fails.
+#
+# The verify-* commands split a lane job's scripts/ci-verify.sh run over
+# workflow steps, so the job can upload its bootstrap set while its other
+# gates keep running. verify-start runs ci-verify.sh with CI_VERIFY_ARGS in
+# the background (its own session on Linux), with its log, exit status and
+# step summary under target/ci-verify-background. verify-bootstrap-set
+# waits until the bootstrap-compiler gate has packed its set or left none,
+# or ci-verify.sh has ended, and prints ready=1 only for a packed set; it
+# never fails. verify-finish streams the log, waits for ci-verify.sh and
+# exits with its status (failing when it ended without one). verify-stop
+# kills a still-running ci-verify.sh and everything it started.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -434,6 +453,8 @@ lane_aggregate() {
     [ -n "$_la_lanes" ] || lane_fail "no $_la_host lanes"
     _la_parity_label=$(awk -F '\t' -v h="$_la_host" '$1 == h && $2 == "bootstrap-fixpoint" && $3 == h "-1" {print $5}' "$LANE_WORK/cells.tsv")
     [ -n "$_la_parity_label" ] || lane_fail "$_la_host-1 must own embedded parity"
+    _la_bootstrap_label=$(awk -F '\t' -v h="$_la_host" '$1 == h && $2 == "bootstrap-compiler" {print $5; exit}' "$LANE_WORK/cells.tsv")
+    [ -n "$_la_bootstrap_label" ] || lane_fail "no $_la_host bootstrap-compiler gate"
     : > "$LANE_WORK/proof-lanes.jsonl"
     : > "$LANE_WORK/timing-args"
     for _la_lane in $_la_lanes; do
@@ -472,14 +493,22 @@ lane_aggregate() {
                 END { if (count != 1) exit 1 }' "$_la_bundle/lane/timing.tsv" ||
                 lane_fail "missing successful embedded parity receipt for $_la_lane"
         fi
+        # A lane that consumed its sibling's set proved it on its own runner.
+        if [ "$(cut -f 1 "$_la_bundle/lane/transport.tsv")" = transported ]; then
+            awk -F '\t' -v label="$_la_bootstrap_label" -v host="$_la_host" '
+                $1 == label && $2 == "stage3" && $3 == "transported-proof" { count++; if (NF != 6 || $4 !~ /^[0-9]+$/ || $5 != "0" || $6 != host) exit 1 }
+                END { if (count != 1) exit 1 }' "$_la_bundle/lane/timing.tsv" ||
+                lane_fail "missing successful transported bootstrap proof receipt for $_la_lane"
+        fi
         jq -cn --arg lane "$_la_lane" --arg job "$_la_job" --argjson attempt "$_la_attempt" --arg digest "$_la_digest" \
             --argjson bootstrap "$_la_bootstrap" --rawfile owned "$LANE_WORK/owned-$_la_lane" --rawfile planned "$LANE_WORK/planned-$_la_lane" \
             --rawfile handoffs "$_la_bundle/lane/handoffs.tsv" --rawfile checkout "$_la_bundle/lane/checkout.txt" \
-            --slurpfile toolchain "$_la_bundle/toolchain.json" '
+            --rawfile transport "$_la_bundle/lane/transport.tsv" --slurpfile toolchain "$_la_bundle/toolchain.json" '
             ($owned | split("\n") | map(select(length > 0))) as $o |
             ($planned | split("\n") | map(select(length > 0))) as $p |
+            ($transport | rtrimstr("\n") | split("\t")) as $t |
             {lane: $lane, job: $job, attempt: $attempt, bundle_sha256: $digest, seed: $bootstrap.seed, bootstrap_parity: ($bootstrap|del(.seed)), checkout: ($checkout | rtrimstr("\n")),
-             toolchain: $toolchain[0],
+             toolchain: $toolchain[0], transport: {role: $t[0], sibling: $t[1], set_sha256: $t[2]},
              owned: ($o | length), planned: ($p | length), duplicates: ($p - $o),
              handoffs: ($handoffs | split("\n") | map(select(length > 0) | split("\t") | {key: .[0], value: {sha256: .[1]}}) | from_entries)}' \
             >> "$LANE_WORK/proof-lanes.jsonl"
@@ -519,6 +548,23 @@ lane_aggregate() {
     jq -e '(map(.bootstrap_parity.stage2_sha256)|unique|length)==1 and
         (map(.bootstrap_parity.stage3_asm)|unique|length)==1' "$LANE_WORK/proof-lanes.json" >/dev/null ||
         lane_fail "stage2 producer or stage3.s differs between $_la_host lanes"
+    # A consumed bootstrap set is the one its producing sibling sealed as
+    # exported in the same attempt; the checks above already matched both
+    # lanes' stage2 producer, stage3.s and converged compiler, so the consumer
+    # reproduced it. A sibling that "Re-run failed jobs" executed again in a
+    # later attempt sealed no export of that set, but it bootstrapped on its
+    # own, and those same checks bind the consumed set to its rebuild.
+    jq -e '[.[] | select(.transport.role == "transported")] | length <= 1' "$LANE_WORK/proof-lanes.json" > /dev/null ||
+        lane_fail "both $_la_host lanes consumed a transported bootstrap; one must bootstrap"
+    jq -e '. as $lanes | all(.[] | select(.transport.role == "transported");
+        . as $c | [$lanes[] | select(.lane == $c.transport.sibling)] | length == 1 and
+        (.[0] as $p | if $p.attempt == $c.attempt then
+            $p.transport.role == "exported" and $p.transport.sibling == $c.lane and $p.transport.set_sha256 == $c.transport.set_sha256
+          else $p.attempt > $c.attempt and $p.transport.role != "transported" end))' \
+        "$LANE_WORK/proof-lanes.json" > /dev/null || {
+        jq -r '.[] | "[ci-lane]   \(.lane): bootstrap \(.transport.role) \(.transport.set_sha256)"' "$LANE_WORK/proof-lanes.json" >&2
+        lane_fail "a $_la_host lane consumed a bootstrap set its sibling did not seal as exported"
+    }
     jq -e '[.[] | select(.handoffs["compile-profile"]) | .handoffs["compile-profile"].sha256] | (unique | length) <= 1' \
         "$LANE_WORK/proof-lanes.json" > /dev/null ||
         lane_fail "compile-profile compiler identity differs between $_la_host lanes"
@@ -531,6 +577,8 @@ lane_aggregate() {
          gates: $gates, lanes: $lanes[0], checkout: $lanes[0][0].checkout, stage2_sha256: ($lanes[0] | map(select(.handoffs.converged)) | .[0].handoffs.converged.sha256),
          seeds: ($lanes[0] | map(.seed.sha256 // empty) | unique), status: "pass"}' > "$_la_out/coverage.json"
     echo "[ci-lane] $_la_host: $(awk 'END { print NR }' "$LANE_WORK/gates.tsv") gates passed in their owning lanes ($(printf '%s ' $_la_lanes)); one converged compiler"
+    jq -r '.[] | select(.transport.role == "transported") | "[ci-lane] \(.lane) consumed \(.transport.sibling)'"'"'s bootstrap set \(.transport.set_sha256) and reproduced stage3.s and the converged compiler on its own runner"' \
+        "$LANE_WORK/proof-lanes.json"
 }
 
 # lane_merge_timing HOST GATES ARGS: the host's ci-timing rows in table order,
@@ -591,7 +639,106 @@ lane_merge_timing() {
         }' "$@"
 }
 
+LANE_BACKGROUND=$ROOT/target/ci-verify-background
+LANE_TRANSPORT=$ROOT/target/ci-bootstrap-transport
+
+lane_verify_running() {
+    [ ! -e "$LANE_BACKGROUND/status" ] && [ -s "$LANE_BACKGROUND/pid" ] &&
+        kill -0 "$(cat "$LANE_BACKGROUND/pid")" 2> /dev/null
+}
+
+lane_verify_start() {
+    rm -rf "$LANE_BACKGROUND" "$LANE_TRANSPORT"
+    mkdir -p "$LANE_BACKGROUND"
+    : > "$LANE_BACKGROUND/log"
+    : > "$LANE_BACKGROUND/summary.md"
+    # Step-scoped workflow files end with this step; later steps relay them.
+    GITHUB_STEP_SUMMARY=$LANE_BACKGROUND/summary.md
+    GITHUB_OUTPUT=$LANE_BACKGROUND/output
+    LANE_BACKGROUND_RUN='"$0" "$@" > "$LANE_BACKGROUND/log" 2>&1 < /dev/null
+printf "%s\n" "$?" > "$LANE_BACKGROUND/status.tmp"
+mv "$LANE_BACKGROUND/status.tmp" "$LANE_BACKGROUND/status"'
+    export GITHUB_STEP_SUMMARY GITHUB_OUTPUT LANE_BACKGROUND
+    if command -v setsid > /dev/null 2>&1; then
+        setsid sh -c "$LANE_BACKGROUND_RUN" "$ROOT/scripts/ci-verify.sh" "$@" > /dev/null 2>&1 < /dev/null &
+    else
+        sh -c "$LANE_BACKGROUND_RUN" "$ROOT/scripts/ci-verify.sh" "$@" > /dev/null 2>&1 < /dev/null &
+    fi
+    printf '%s\n' "$!" > "$LANE_BACKGROUND/pid"
+    echo "[ci-lane] scripts/ci-verify.sh runs in the background (pid $!); \"Finish CI verification\" shows its log"
+}
+
+lane_verify_bootstrap_set() {
+    while [ ! -e "$LANE_TRANSPORT/ready" ] && [ ! -e "$LANE_TRANSPORT/none" ] && lane_verify_running; do
+        sleep 5
+    done
+    if [ -e "$LANE_TRANSPORT/ready" ] && [ -s "$LANE_TRANSPORT/export/bootstrap-set.tar" ]; then
+        echo "[ci-lane] bootstrap set packed: $(cat "$LANE_TRANSPORT/export/bootstrap-set.sha256")" >&2
+        echo ready=1
+    else
+        echo "[ci-lane] no bootstrap set to upload" >&2
+        echo ready=0
+    fi
+}
+
+# Print the log from byte offset _lvf_shown on.
+lane_verify_show() {
+    _lvf_size=$(wc -c < "$LANE_BACKGROUND/log" | tr -d ' ')
+    if [ "$_lvf_size" -gt "$_lvf_shown" ]; then
+        tail -c +"$((_lvf_shown + 1))" "$LANE_BACKGROUND/log" | head -c "$((_lvf_size - _lvf_shown))"
+        _lvf_shown=$_lvf_size
+    fi
+}
+
+lane_verify_finish() {
+    [ -s "$LANE_BACKGROUND/pid" ] || lane_fail 'scripts/ci-verify.sh was never started'
+    _lvf_shown=0
+    while lane_verify_running; do
+        lane_verify_show
+        sleep 5
+    done
+    lane_verify_show
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -s "$LANE_BACKGROUND/summary.md" ]; then
+        cat "$LANE_BACKGROUND/summary.md" >> "$GITHUB_STEP_SUMMARY"
+    fi
+    _lvf_status=$(cat "$LANE_BACKGROUND/status" 2> /dev/null) || _lvf_status=
+    case "$_lvf_status" in
+        '' | *[!0-9]*) lane_fail 'scripts/ci-verify.sh ended without an exit status' ;;
+    esac
+    exit "$_lvf_status"
+}
+
+lane_verify_stop() {
+    lane_verify_running || return 0
+    _lvs_pid=$(cat "$LANE_BACKGROUND/pid")
+    echo "[ci-lane] stopping scripts/ci-verify.sh (pid $_lvs_pid) and its processes"
+    if [ -r "/proc/$_lvs_pid/winpid" ]; then
+        taskkill //F //T //PID "$(cat "/proc/$_lvs_pid/winpid")" || :
+    else
+        kill -TERM -- "-$_lvs_pid" 2> /dev/null || kill -TERM "$_lvs_pid" 2> /dev/null || :
+        sleep 5
+        kill -KILL -- "-$_lvs_pid" 2> /dev/null || :
+    fi
+}
+
 case "${1:-}" in
+    verify-start)
+        shift
+        [ "$#" -ge 1 ] || usage
+        lane_verify_start "$@"
+        ;;
+    verify-bootstrap-set)
+        [ "$#" -eq 1 ] || usage
+        lane_verify_bootstrap_set
+        ;;
+    verify-finish)
+        [ "$#" -eq 1 ] || usage
+        lane_verify_finish
+        ;;
+    verify-stop)
+        [ "$#" -eq 1 ] || usage
+        lane_verify_stop
+        ;;
     check)
         [ "$#" -eq 1 ] || usage
         lane_check

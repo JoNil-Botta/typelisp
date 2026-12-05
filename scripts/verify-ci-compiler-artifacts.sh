@@ -150,6 +150,10 @@ record_result local-envelope-requires-full-parity pass
 # VARIANT base, other-seed, other-payload, other-seed-payload, timestamp
 # (only the Windows COFF TimeDateStamp differs), missing-gate, missing-oracle
 # or extra-gate (the receipt's plan differs from the assignment closure).
+# Every other lane's bootstrap transport receipt is "built"; exported packs
+# the fixture set for the sibling, and transported consumes it with a passing
+# proof row (-tampered names another digest, -stage3-mismatch also differs in
+# stage3.s, -missing-proof has no proof row).
 build_lane() {
     host=$1 lane=$2 attempt=$3 variant=$4
     parity_mode=full
@@ -192,8 +196,21 @@ build_lane() {
       if [ "$parity_mode" = full ] && [ "$variant" != missing-parity-timing ]; then
           printf 'bootstrap fixpoint\tstage2\tparity\t500\t0\t%s\n' "$host"
       fi
+      case $variant in
+        transported | transported-tampered | transported-stage3-mismatch)
+          printf 'bootstrap compiler\tstage3\ttransported-proof\t300\t0\t%s\n' "$host" ;;
+      esac
       printf 'CI verification\tall\tpartial-verification\t%s\t0\t%s\n' "$((5000 + attempt))" "$host"; } > "$inputs/timing.tsv"
     cp "$work/sources" "$dir/draft/source-set.sha256"
+    sibling=$host-1
+    [ "$lane" != "$host-1" ] || sibling=$host-2
+    mkdir -p "$source/target/ci-bootstrap-transport"
+    case $variant in
+      exported) printf 'exported\t%s\t%s\n' "$sibling" "$transport_set" ;;
+      transported | transported-stage3-mismatch | transported-missing-proof) printf 'transported\t%s\t%s\n' "$sibling" "$transport_set" ;;
+      transported-tampered) printf 'transported\t%s\t%s\n' "$sibling" "$(printf 'tampered\n' | ci_compiler_artifact_sha256_stdin)" ;;
+      *) printf 'built\t-\t-\n' ;;
+    esac > "$source/target/ci-bootstrap-transport/receipt.tsv"
     tool_version=fixture
     [ "$variant" != other-toolchain-payload ] || tool_version=fixture-newer-image
     cica_jq -nS --arg v "$tool_version" '{as:{sha256:("7"*64),version:$v},ld:{sha256:("7"*64),version:$v},clang:{sha256:("7"*64),version:$v},"lld-link":{sha256:("7"*64),version:$v}}' > "$dir/draft/toolchain.json"
@@ -251,7 +268,7 @@ build_lane() {
                 stage2-producer-mismatch)
                     cica_jq -S '.producer_sha256=("a"*64)' "$work/record.json" > "$work/stage3-modified.json"
                     mv "$work/stage3-modified.json" "$work/record.json" ;;
-                stage3-assembly-mismatch)
+                stage3-assembly-mismatch | transported-stage3-mismatch)
                     assembly_sha=$(printf 'other assembly\n' | ci_compiler_artifact_sha256_stdin)
                     cica_jq -S --arg h "$assembly_sha" '.compiled_output.sha256=$h' "$work/record.json" > "$work/stage3-modified.json"
                     mv "$work/stage3-modified.json" "$work/record.json" ;;
@@ -298,6 +315,7 @@ artifacts_json() {
     printf '%s\n' "$@" | cica_jq -RsS --arg h "$commit" 'split("\n")|map(select(length>0)|split("|")|
       {name:.[0],expired:false,workflow_run:{id:1234,head_sha:$h},digest:("sha256:"+("9"*64)),created_at:.[1]})|{artifacts:.}' > "$_aj_out"
 }
+transport_set=$(printf 'fixture bootstrap set\n' | ci_compiler_artifact_sha256_stdin)
 T0=2026-10-27T00:00:00Z T5=2026-10-27T00:00:05Z T10=2026-10-27T00:00:10Z
 T20=2026-10-27T00:20:00Z T25=2026-10-27T00:20:05Z T30=2026-10-27T00:20:10Z
 envelope() { printf 'ci-stage-envelope-%s-r1234-a%s' "$1" "$2"; }
@@ -640,6 +658,47 @@ aggregate_case toolchain-skew rejected linux success "$work/agg.jobs.json" "$wor
     "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/linux-2-a2-other-toolchain-payload/complete@2"
 grep -q 'ran different native toolchains' "$source/target/aggregate/toolchain-skew/stderr" ||
     cica_fail 'toolchain skew was not diagnosed'
+# A lane may consume the bootstrap set its sibling sealed as exported, either
+# way round, when it reproduced stage3 (the matched stage3.s) and recorded a
+# passing transported proof. Every other transport receipt fails.
+build_lane linux linux-1 2 exported
+build_lane linux linux-2 2 transported
+aggregate_case transported pass linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+    "linux-1=$L/linux-1-a2-exported/complete@2" "linux-2=$L/linux-2-a2-transported/complete@2"
+grep -q "linux-2 consumed linux-1's bootstrap set $transport_set" "$source/target/aggregate/transported/stdout" &&
+    cica_jq -e --arg s "$transport_set" '(.lanes|map(.transport))==[{role:"exported",sibling:"linux-2",set_sha256:$s},{role:"transported",sibling:"linux-1",set_sha256:$s}] and
+      (.lanes|map(.bootstrap_parity.parity_mode))==["full","sibling"]' "$source/target/aggregate/transported/out/coverage.json" > /dev/null ||
+    cica_fail 'transported bootstrap not recorded in the coverage proof'
+build_lane windows windows-1 2 transported
+build_lane windows windows-2 2 exported
+aggregate_case transported-first-lane pass windows success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+    "windows-1=$L/windows-1-a2-transported/complete@2" "windows-2=$L/windows-2-a2-exported/complete@2"
+for variant in transported-tampered transported-stage3-mismatch transported-missing-proof; do
+    build_lane linux linux-2 2 "$variant"
+    aggregate_case "$variant" rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+        "linux-1=$L/linux-1-a2-exported/complete@2" "linux-2=$L/linux-2-a2-$variant/complete@2"
+done
+grep -q 'consumed a bootstrap set its sibling did not seal as exported' "$source/target/aggregate/transported-tampered/stderr" &&
+    grep -q 'stage2 producer or stage3.s differs' "$source/target/aggregate/transported-stage3-mismatch/stderr" &&
+    grep -q 'missing successful transported bootstrap proof receipt for linux-2' "$source/target/aggregate/transported-missing-proof/stderr" ||
+    cica_fail 'transported bootstrap rejection reason changed'
+aggregate_case transported-without-export rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+    "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/linux-2-a2-transported/complete@2"
+grep -q 'consumed a bootstrap set its sibling did not seal as exported' "$source/target/aggregate/transported-without-export/stderr" ||
+    cica_fail 'a set nobody exported was not the rejection reason'
+build_lane linux linux-1 2 transported
+aggregate_case transported-both rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+    "linux-1=$L/linux-1-a2-transported/complete@2" "linux-2=$L/linux-2-a2-transported/complete@2"
+grep -q 'both linux lanes consumed a transported bootstrap' "$source/target/aggregate/transported-both/stderr" ||
+    cica_fail 'two consuming lanes were not the rejection reason'
+case_dir=$L/linux-2-malformed-transport
+cp -R "$L/linux-2-a2-transported/complete" "$case_dir"
+printf 'transported\tlinux-2\t%s\n' "$transport_set" > "$case_dir/lane/transport.tsv"
+rebind_files
+aggregate_case transported-from-itself rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+    "linux-1=$L/linux-1-a2-exported/complete@2" "linux-2=$case_dir@2"
+grep -q 'malformed bootstrap transport receipt' "$source/target/aggregate/transported-from-itself/stderr" ||
+    cica_fail 'a malformed transport receipt was not rejected at readback'
 # The converged compiler embeds the checkout path, so a host's lanes must
 # record one path; a lane that recorded another fails, unmasked.
 case_dir=$L/linux-2-other-checkout
@@ -665,6 +724,11 @@ aggregate_case partial-rerun-without-executed-envelope rejected linux success "$
 jobs_json "$work/stale.jobs.json" "CI lane linux-1|1|success|$T0|$T10|runner-linux-1" "CI lane linux-1|2|success|$T20|$T30|runner-linux-1b" \
     "CI lane linux-2|2|success|$T20|$T30|runner-linux-2" "$agg"
 artifacts_json "$work/stale.artifacts.json" "$(envelope linux-1 1)|$T5" "$(envelope linux-1 2)|$T25" "$(envelope linux-2 2)|$T25"
+# A lane that consumed its sibling's attempt-1 set stays valid when that
+# sibling failed later and re-ran, bootstrapping on its own, in attempt 2.
+build_lane linux linux-1 1 transported
+aggregate_case partial-rerun-after-transport pass linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
+    "linux-1=$L/linux-1-a1-transported/complete@1" "linux-2=$L/linux-2-a2-base/complete@2"
 aggregate_case stale-attempt-envelope rejected linux success "$work/stale.jobs.json" "$work/stale.artifacts.json" \
     "linux-1=$L/linux-1-a1-base/complete@1" "linux-2=$L/linux-2-a2-base/complete@2"
 aggregate_case stale-envelope-renamed rejected linux success "$work/stale.jobs.json" "$work/stale.artifacts.json" \
@@ -801,5 +865,60 @@ fetch_api_case transient-502 pass 5 2 502 3
 fetch_api_case transient-503 pass 5 1 503 2 7
 fetch_api_case non-retryable-404 rejected 5 5 404 1
 fetch_api_case exhausted rejected 3 3 502 3
+# A lane's bootstrap set for its sibling (scripts/lib-ci-bootstrap-transport.sh):
+# the consumer accepts only the producer's exact tar of a stage3 fixpoint whose
+# entry checks out and whose stamps are this checkout's HEAD and tree.
+(
+    . "$ROOT/scripts/lib-ci-local.sh"
+    . "$ROOT/scripts/lib-ci-bootstrap-transport.sh"
+    t=$work/transport
+    git clone -q "$source" "$t/root"
+    mkdir -p "$t/root/target/build-stage0" "$t/root/target/embedded-stdlib-tlci" "$t/workdir/lib" "$t/workdir/stage3-object"
+    printf %s "$commit" > "$t/root/target/build-stage0/git-hash.txt"
+    printf %s "$tree" > "$t/root/target/build-stage0/tree-hash.txt"
+    printf 'image\n' > "$t/root/target/embedded-stdlib-tlci/stdlib.tlci"
+    for f in stage1 stage2 stage3; do printf '#!/bin/sh\n# %s\n' "$f" > "$t/workdir/$f"; chmod +x "$t/workdir/$f"; done
+    printf 'fixpoint\n' > "$t/workdir/stage2.s"
+    printf 'fixpoint\n' > "$t/workdir/stage3.s"
+    printf 'object\n' > "$t/workdir/stage3-object/compiler.o"
+    printf 'archive\n' > "$t/workdir/lib/libstd.a"
+    unpack_case() {
+        if ci_bootstrap_transport_unpack "$t/root" "$t/$1" "$t/$1-out" > "$t/$1.stdout" 2> "$t/$1.stderr"; then
+            [ "$2" = pass ] || cica_fail "bootstrap set accepted: $1"
+        else
+            [ "$2" = rejected ] || { cat "$t/$1.stderr" >&2; cica_fail "bootstrap set rejected: $1"; }
+            grep -q "$3" "$t/$1.stderr" || { cat "$t/$1.stderr" >&2; cica_fail "bootstrap set $1 rejected for another reason"; }
+        fi
+        record_result "bootstrap-transport-$1" "$2"
+    }
+    ci_bootstrap_transport_pack "$t/root" "$t/workdir" "$t/workdir/stage3" "$t/set" > "$t/pack.stdout"
+    unpack_case set pass
+    [ "$(cat "$t/set.stdout")" = "$(cat "$t/set/bootstrap-set.sha256")" ] && [ -x "$t/set-out/set/bootstrap-fixpoint/stage3" ] &&
+        cmp -s "$t/set-out/set/bootstrap-fixpoint/stage3.s" "$t/workdir/stage3.s" || cica_fail 'unpacked bootstrap set changed'
+    # A byte changed in transit (or a substituted set) fails the producer digest.
+    cp -R "$t/set" "$t/tampered-tar"
+    printf X | dd of="$t/tampered-tar/bootstrap-set.tar" bs=1 seek=600 conv=notrunc 2> /dev/null
+    unpack_case tampered-tar rejected "differs from its producer's recorded digest"
+    cp -R "$t/set" "$t/tampered-digest"
+    printf 'tampered\n' | ci_compiler_artifact_sha256_stdin > "$t/tampered-digest/bootstrap-set.sha256"
+    unpack_case tampered-digest rejected "differs from its producer's recorded digest"
+    # A consistent tar and digest still carry the entry's own SHA256SUMS.
+    mkdir -p "$t/repacked" "$t/tampered-entry"
+    tar -xf "$t/set/bootstrap-set.tar" -C "$t/repacked"
+    printf 'other assembly\n' > "$t/repacked/set/bootstrap-fixpoint/stage3.s"
+    tar -cf "$t/tampered-entry/bootstrap-set.tar" -C "$t/repacked" set
+    ci_bootstrap_transport_sha256 "$t/tampered-entry/bootstrap-set.tar" > "$t/tampered-entry/bootstrap-set.sha256"
+    unpack_case tampered-entry rejected 'fails its own SHA256SUMS'
+    # A stage4 fallback is never packed, and a set from another HEAD is refused.
+    if ci_bootstrap_transport_pack "$t/root" "$t/workdir" "$t/workdir/stage4" "$t/stage4" > "$t/stage4.stdout"; then
+        cica_fail 'a stage4 fallback was packed'
+    fi
+    grep -q 'stage4 fallback fixpoint is never transported' "$t/stage4.stdout" || cica_fail 'stage4 pack refusal reason changed'
+    record_result bootstrap-transport-stage4-not-packed rejected
+    printf 'other\n' >> "$t/root/src/main.tl"
+    git -C "$t/root" -c user.name=fixture -c user.email=fixture@example.invalid commit -qam other
+    cp -R "$t/set" "$t/other-head"
+    unpack_case other-head rejected 'built from another HEAD or tree'
+)
 cica_jq -sS '{schema:4,status:"pass",cases:.}' "$work/results.jsonl" > "$work/self-test.json"
 printf 'ci-compiler-artifact self-tests passed: %s cases\n' "$(jq '.cases|length' "$work/self-test.json")"

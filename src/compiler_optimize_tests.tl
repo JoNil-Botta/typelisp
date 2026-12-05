@@ -90720,6 +90720,448 @@ inl.entry.0.cont:
     2
     "abort block is not a loop exit; panic block is"))
 
+;; --- bitfold: three-input bitwise function fold ------------------------------
+;;
+;; Each fixture is one block over params %0 %1 %2 that builds a bitwise tree,
+;; then returns it. `opt-bitfold-eval` interprets the straight-line block, so a
+;; test proves the rewrite by running both bodies on the same inputs: every 1-bit
+;; assignment (the exhaustive truth table) and, per integer width, the column
+;; patterns 0xF0.., 0xCC.., 0xAA.. that put all eight assignments in every byte.
+(define (opt-bitfold-op [code : i64]) : ir.CompilerIrBinOp
+  (cond [(= code 0) (BitAnd)] [(= code 1) (BitOr)] [else (BitXor)]))
+
+(define (opt-bitfold-bin
+  [dst : i64]
+  [code : i64]
+  [lhs : i64]
+  [rhs : i64]
+  [ty : ast.AstType]) : ir.CompilerIrInstr
+  (ir.CompilerIrInstr.BinOp dst (opt-bitfold-op code) (Var lhs) (Var rhs) ty))
+
+(define (opt-bitfold-not [dst : i64] [src : i64] [ty : ast.AstType]) : ir.CompilerIrInstr
+  (ir.CompilerIrInstr.UnOp dst (BitNot) (Var src) ty))
+
+(define (opt-bitfold-test-function
+  [ty : ast.AstType]
+  [frame : i64]
+  [builder : ir.CompilerIrInstrBuilder]
+  [result : i64]) : ir.CompilerIrFunction
+  (ir.compiler-ir-instr-builder-push!
+    (&mut builder)
+    (Return (Some (Var result))))
+  (Function
+    (opt-test-symbol "bitfold")
+    (ir.compiler-ir-param-seq-prepend
+      (Param "a" (ast.clone-ast-type (& ty)) 0)
+      (ir.compiler-ir-param-seq-prepend
+        (Param "b" (ast.clone-ast-type (& ty)) 1)
+        (ir.compiler-ir-param-seq-prepend
+          (Param "c" (ast.clone-ast-type (& ty)) 2)
+          (ir.compiler-ir-param-seq-empty))))
+    ty
+    frame
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-builder-to-seq builder)))
+    Ordinary
+    false))
+
+;; The fixtures. Shapes 0-3 are choose, 4-6 majority, 7-9 must not fold.
+(define (opt-bitfold-fixture [shape : i64] [ty : ast.AstType]) : ir.CompilerIrFunction
+  (let
+    [b : ir.CompilerIrInstrBuilder (ir.compiler-ir-instr-builder-new)]
+    [t (& ty)]
+    (cond
+      ;; (a & b) ^ (~a & c)
+      [(= shape 0)
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-not 4 0 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 5 0 4 2 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 6 2 3 5 (ast.clone-ast-type t)))
+        (opt-bitfold-test-function ty 7 b 6)]
+      ;; (c & ~b) | (a & b), commuted, selector b
+      [(= shape 1)
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-not 3 1 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 4 0 2 3 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 5 0 0 1 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 6 1 4 5 (ast.clone-ast-type t)))
+        (opt-bitfold-test-function ty 7 b 6)]
+      ;; (~c & b) ^ (a & c): selector c, the `not` on the left
+      [(= shape 2)
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-not 3 2 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 4 0 3 1 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 5 0 0 2 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 6 2 4 5 (ast.clone-ast-type t)))
+        (opt-bitfold-test-function ty 7 b 6)]
+      ;; (a & b) | (c & ~a) with an unrelated op between the halves
+      [(= shape 3)
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 7 1 1 2 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-not 4 0 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 5 0 2 4 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 6 1 3 5 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 8 2 6 7 (ast.clone-ast-type t)))
+        (opt-bitfold-test-function ty 9 b 8)]
+      ;; ((a & b) ^ (a & c)) ^ (b & c)
+      [(= shape 4)
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 4 0 0 2 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 5 2 3 4 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 6 0 1 2 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 7 2 5 6 (ast.clone-ast-type t)))
+        (opt-bitfold-test-function ty 8 b 7)]
+      ;; (c & b) | ((b & a) | (c & a)), commuted and re-associated
+      [(= shape 5)
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 3 0 2 1 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 4 0 1 0 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 5 0 2 0 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 6 1 4 5 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 7 1 3 6 (ast.clone-ast-type t)))
+        (opt-bitfold-test-function ty 8 b 7)]
+      ;; ((a & b) ^ (b & c)) | (c & a): mixed spelling, still majority
+      [(= shape 6)
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 4 0 1 2 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 5 2 3 4 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 6 0 2 0 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 7 1 5 6 (ast.clone-ast-type t)))
+        (opt-bitfold-test-function ty 8 b 7)]
+      ;; NEGATIVE: shape 0 with `~a` also returned through a second reader.
+      [(= shape 7)
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-not 4 0 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 5 0 4 2 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 6 2 3 5 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 7 2 6 4 (ast.clone-ast-type t)))
+        (opt-bitfold-test-function ty 8 b 7)]
+      ;; NEGATIVE: the cheap choose form is a fixpoint.
+      [(= shape 8)
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 3 2 1 2 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 4 0 3 0 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 5 2 4 2 (ast.clone-ast-type t)))
+        (opt-bitfold-test-function ty 6 b 5)]
+      ;; NEGATIVE: (a & b) ^ (a & c) ^ (b | c) is neither function.
+      [else
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 4 0 0 2 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 5 2 3 4 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 6 1 1 2 (ast.clone-ast-type t)))
+        (ir.compiler-ir-instr-builder-push!
+          (&mut b)
+          (opt-bitfold-bin 7 2 5 6 (ast.clone-ast-type t)))
+        (opt-bitfold-test-function ty 8 b 7)])))
+
+(define (opt-bitfold-width-mask [ty : (& ty ast.AstType)]) : i64
+  (match ty
+    [(or (I8) (U8)) 255]
+    [(or (I16) (U16)) 65535]
+    [(or (I32) (U32)) 4294967295]
+    [_ -1]))
+
+(define (opt-bitfold-value
+  [env : (& env (__tl_dyn-array i64))]
+  [value : (& value ir.CompilerIrValue)]) : i64
+  (match value
+    [(Var id) (array-ref env id)]
+    [(I64 n) n]
+    [_ 0]))
+
+;; Interpret the function's single block on inputs a, b, c.
+(define (opt-bitfold-eval
+  [func : (& func ir.CompilerIrFunction)]
+  [a : i64]
+  [b : i64]
+  [c : i64]) : i64
+  (match func
+    [(Function _ _ ty frame blocks _ _)
+      (let
+        [mask : i64 (opt-bitfold-width-mask ty)]
+        [env : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+        [result : i64 0]
+        (set! (array-ref env 0) (bit-and a mask))
+        (set! (array-ref env 1) (bit-and b mask))
+        (set! (array-ref env 2) (bit-and c mask))
+        (match (ir.compiler-ir-block-list-view blocks)
+          [(slice block & _rest)
+            (match block
+              [(Block _ instrs)
+                (for [at (iterator.range 0 instrs.len)]
+                  (match (& (array-ref instrs.slots at))
+                    [(BinOp dst op lhs rhs _)
+                      (let
+                        [l : i64 (opt-bitfold-value (& env) lhs)]
+                        [r : i64 (opt-bitfold-value (& env) rhs)]
+                        (set!
+                          (array-ref env dst)
+                          (bit-and
+                            mask
+                            (match op
+                              [(BitAnd) (bit-and l r)]
+                              [(BitOr) (bit-or l r)]
+                              [(BitXor) (bit-xor l r)]
+                              [_ -7]))))]
+                    [(UnOp dst _ src _)
+                      (set!
+                        (array-ref env dst)
+                        (bit-and mask (bit-not (opt-bitfold-value (& env) src))))]
+                    [(Return (Some value))
+                      (set! result (opt-bitfold-value (& env) value))]
+                    [_ unit]))])]
+          [_ unit])
+        result)]))
+
+;; Bitwise ops in the function's single block, dead ones included.
+(define (opt-bitfold-op-count [func : (& func ir.CompilerIrFunction)]) : i64
+  (let
+    [count : i64 0]
+    (match func
+      [(Function _ _ _ _ blocks _ _)
+        (match (ir.compiler-ir-block-list-view blocks)
+          [(slice block & _rest)
+            (match block
+              [(Block _ instrs)
+                (for [at (iterator.range 0 instrs.len)]
+                  (match (& (array-ref instrs.slots at))
+                    [(or (BinOp _ _ _ _ _) (UnOp _ _ _ _)) (+= count 1)]
+                    [_ unit]))])]
+          [_ unit])])
+    count))
+
+;; 0 when `before` and `after` agree on every 1-bit assignment and on the
+;; column patterns; otherwise the failing case number.
+(define (opt-bitfold-agree
+  [before : (& ir.CompilerIrFunction)]
+  [after : (& ir.CompilerIrFunction)]) : i64
+  (let
+    [bad : i64 0]
+    (for [bits (iterator.range 0 8)]
+      (let
+        [a : i64 (bit-and (shr bits 2) 1)]
+        [b : i64 (bit-and (shr bits 1) 1)]
+        [c : i64 (bit-and bits 1)]
+        (when
+          (and
+            (= bad 0)
+            (!= (opt-bitfold-eval before a b c) (opt-bitfold-eval after a b c)))
+          (set! bad (+ bits 1)))))
+    (let
+      [pa : i64 -1085102592571150096]
+      [pb : i64 -3689348814741910324]
+      [pc : i64 -6148914691236517206]
+      (when
+        (and
+          (= bad 0)
+          (!=
+            (opt-bitfold-eval before pa pb pc)
+            (opt-bitfold-eval after pa pb pc)))
+        (set! bad 9))
+      (when
+        (and
+          (= bad 0)
+          (!=
+            (opt-bitfold-eval
+              before
+              81985529216486895
+              -81985529216486896
+              6148914691236517205)
+            (opt-bitfold-eval
+              after
+              81985529216486895
+              -81985529216486896
+              6148914691236517205)))
+        (set! bad 10)))
+    bad))
+
+;; The ops each shape must hold after the fold: the stranded interiors (left
+;; for `dce`) plus the replacement, which takes the root's slot; a refusal
+;; keeps the tree as it was.
+(define (opt-bitfold-expected-ops [shape : i64]) : i64
+  (cond
+    [(< shape 3) (+ 3 3)]
+    [(= shape 3) (+ 3 3 2)]
+    [(< shape 7) (+ 4 4)]
+    [(= shape 7) 5]
+    [(= shape 8) 3]
+    [else 5]))
+
+(define (opt-bitfold-type [code : i64]) : ast.AstType
+  (cond
+    [(= code 0) (U32)]
+    [(= code 1) (U64)]
+    [(= code 2) (U8)]
+    [(= code 3) (I16)]
+    [else (I64)]))
+
+;; 0 on success, otherwise 100 * shape + 10 * type + failure.
+(define (opt-bitfold-self-test) : i64
+  (let
+    [failure : i64 0]
+    (for [shape (iterator.range 0 10)]
+      (for [type-code (iterator.range 0 5)]
+        (when
+          (= failure 0)
+          (let
+            [before : ir.CompilerIrFunction
+              (opt-bitfold-fixture shape (opt-bitfold-type type-code))]
+            [after : ir.CompilerIrFunction
+              (opt.opt-bitfold-function
+                (opt-bitfold-fixture shape (opt-bitfold-type type-code)))]
+            [tag : i64 (+ (* shape 100) (* type-code 10))]
+            (cond
+              [(not
+                  (opt.opt-verify-ok? (& (opt.opt-verify-function (& after)))))
+                (set! failure (+ tag 1))]
+              [(!=
+                  (opt-bitfold-op-count (& after))
+                  (opt-bitfold-expected-ops shape))
+                (set! failure (+ tag 2))]
+              [(!= (opt-bitfold-agree (& before) (& after)) 0)
+                (set! failure (+ tag 3))]
+              [else unit])))))
+    failure))
+
+;; The rules themselves, independent of any IR: the choose and majority
+;; replacements equal their defining expressions on every 1-bit input.
+(define (opt-bitfold-rule-table-test) : i64
+  (let
+    [failure : i64 0]
+    (for [bits (iterator.range 0 8)]
+      (let
+        [x : i64 (bit-and (shr bits 2) 1)]
+        [y : i64 (bit-and (shr bits 1) 1)]
+        [z : i64 (bit-and bits 1)]
+        [nx : i64 (bit-xor x 1)]
+        (when
+          (!=
+            (bit-xor (bit-and x y) (bit-and nx z))
+            (bit-xor (bit-and (bit-xor y z) x) z))
+          (set! failure (+ bits 1)))
+        (when
+          (!=
+            (bit-or (bit-and x y) (bit-and nx z))
+            (bit-xor (bit-and (bit-xor y z) x) z))
+          (set! failure (+ bits 11)))
+        (when
+          (!=
+            (bit-xor (bit-xor (bit-and x y) (bit-and x z)) (bit-and y z))
+            (bit-or (bit-and x y) (bit-and z (bit-or x y))))
+          (set! failure (+ bits 21)))
+        (when
+          (!=
+            (bit-or (bit-or (bit-and x y) (bit-and x z)) (bit-and y z))
+            (bit-or (bit-and x y) (bit-and z (bit-or x y))))
+          (set! failure (+ bits 31)))))
+    (when (!= (opt.opt-bitfold-majority-table) 232) (set! failure 41))
+    (when
+      (< (opt.opt-bitfold-choose-match (opt.opt-bitfold-choose-table 0 1 2)) 0)
+      (set! failure 42))
+    (when
+      (>= (opt.opt-bitfold-choose-match (opt.opt-bitfold-majority-table)) 0)
+      (set! failure 43))
+    failure))
+
+(test
+  bitfold-rules-hold-on-every-one-bit-input
+  (test.assert-i64-eq
+    (opt-bitfold-rule-table-test)
+    0
+    "bitfold rule truth tables"))
+
+(test
+  bitfold-rewrites-choose-and-majority-across-widths
+  (test.assert-i64-eq (opt-bitfold-self-test) 0 "bitfold fixtures"))
+
 ;; --- loop_promote -----------------------------------------------------------
 ;;
 ;; A two-lane u32 array is reserved in the entry block, written there, updated

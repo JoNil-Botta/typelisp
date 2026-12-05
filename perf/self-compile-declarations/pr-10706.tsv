@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-14600	Skip redundant contextual tc-expr queries when fast result type matches expected type, resolve direct call names once, and pass AST segment bases in LowerBodyProofScan (17/17 byte-identical .s, +117 net LOC, +64 B stripped stage3, 0 new shared-views; no work skipped). Local stage3 self-on-self delta -1.743 G (-1.46%) opt1 / -1.728 G opt2.

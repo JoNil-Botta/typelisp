@@ -1,0 +1,5 @@
+owner	risk	positive	adversarial
+enum:stdlib.string/ParseI64Error	untrusted-input	fixture|tests/integration/parse_i64_contract.tl|      [(ErrParseI64 (ParseI64InvalidDigit offset)) (= offset 20)]	fixture|tests/integration/parse_i64_contract.tl|      [(ErrParseI64 (ParseI64Empty)) true]
+enum:stdlib.string/ResultParseI64	resource-state	fixture|tests/integration/parse_i64_contract.tl|      [(OkParseI64 n) (= n (- -9223372036854775807 1))]	fixture|tests/integration/parse_i64_contract.tl|      [(ErrParseI64 (ParseI64Overflow)) true]
+function:stdlib.string/parse-i64	memory-validity	fixture|tests/integration/parse_i64_contract.tl|      [(OkParseI64 n) (= n 9223372036854775807)]	fixture|tests/integration/parse_i64_contract.tl|      [(ErrParseI64 (ParseI64Empty)) true]
+function:stdlib.string/parse-i64	untrusted-input	fixture|tests/integration/parse_i64_contract.tl|      [(OkParseI64 n) (= n (- -9223372036854775807 1))]	fixture|tests/integration/parse_i64_contract.tl|      [(ErrParseI64 (ParseI64InvalidDigit offset)) (= offset 20)]

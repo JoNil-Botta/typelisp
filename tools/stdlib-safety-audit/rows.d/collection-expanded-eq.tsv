@@ -1,0 +1,5 @@
+owner	class	disposition	preconditions	postconditions	caller_obligations	issue
+function:stdlib.eq.generated.String/eq	safe-wrapper	blocked	Both operands must be live shared borrows of the exact generated type.	Compares the two shared operands using inline-eq for the generated type.	-	JoNil-Botta/typelisp#7466
+function:stdlib.eq.generated.String/eq?	safe-wrapper	blocked	Both operands must be live shared borrows of the exact generated type.	Compares the two shared operands using inline-eq for the generated type.	-	JoNil-Botta/typelisp#7466
+function:stdlib.eq.generated.i64/eq	safe-wrapper	blocked	Both operands must be live shared borrows of the exact generated type.	Compares the two shared operands using inline-eq for the generated type.	-	JoNil-Botta/typelisp#7466
+function:stdlib.eq.generated.i64/eq?	safe-wrapper	blocked	Both operands must be live shared borrows of the exact generated type.	Compares the two shared operands using inline-eq for the generated type.	-	JoNil-Botta/typelisp#7466

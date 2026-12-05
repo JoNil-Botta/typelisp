@@ -378,6 +378,7 @@
           false
           false
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           0
           consumer))]
     (arena.destroy-safe! owner)
@@ -541,6 +542,7 @@
           false
           false
           (__tl_make-array i64 0)
+          (__tl_make-array i64 0)
           0
           semantic-facts-test-consumer))]
     [file-count : i64 semantic-facts-test-expression-count]
@@ -562,6 +564,7 @@
             (arena.from-raw-handle (arena.raw-handle package-owner)))
           false
           false
+          (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           0
           semantic-facts-test-consumer))]
@@ -679,6 +682,7 @@
               (set! (array-ref ranges 1) (* 1048576 1048576))
               ranges)
             (__tl_make-array i64 0))
+          (__tl_make-array i64 0)
           0
           semantic-facts-test-carrier-consumer))]
     (arena.destroy-safe! owner)
@@ -711,6 +715,127 @@
     (test.assert-true
       (> semantic-facts-test-result-carriers 0)
       "the match scrutinee records its Result carrier against the enclosing return")))
+
+;; The coverage facts of the last coverage check: their count and whether
+;; the first fact's root and the coverage table, written
+;; `root;Enum:Variant(payload...),...;...`, are the expected ones.
+(define semantic-facts-test-coverage-count : i64
+  0)
+(define semantic-facts-test-coverage-shape-ok : bool
+  false)
+
+(define (semantic-facts-test-coverage-consumer
+  [_context : i64]
+  [snapshot : (& snapshot facts.CompilerSemanticFacts)]) : unit
+  (set!
+    semantic-facts-test-coverage-count
+    (facts.compiler-semantic-facts-coverage-count snapshot))
+  (when
+    (> semantic-facts-test-coverage-count 0)
+    (let
+      [fact : facts.CompilerSemanticCoverageTable
+        (facts.compiler-semantic-facts-coverage-table snapshot)]
+      [shape : String
+        (string.int->string
+          (facts.compiler-semantic-facts-coverage-at snapshot 0).root)]
+      (for [index (iterator.range 0 (array-length fact.enums))]
+        (let
+          [item (& (array-ref fact.enums index))]
+          (set!
+            shape
+            (str_cat.str-cat shape ";" (string.copy (& item.name)) ":"))
+          (for [variant (iterator.range 0 (array-length item.variants))]
+            (let
+              [entry (& (array-ref item.variants variant))]
+              (set!
+                shape
+                (str_cat.str-cat
+                  shape
+                  (if (= variant 0)
+                    ""
+                    ",")
+                  (string.copy (& entry.name))
+                  "("))
+              (for [slot (iterator.range 0 (array-length entry.payload))]
+                (set!
+                  shape
+                  (str_cat.str-cat
+                    shape
+                    (if (= slot 0)
+                      ""
+                      " ")
+                    (string.int->string (array-ref entry.payload slot)))))
+              (set! shape (str_cat.str-cat shape ")"))))))
+      (set!
+        semantic-facts-test-coverage-shape-ok
+        (string.eq (& shape) "0;Pair:P(1 1),Empty();Src:Original(),Mated()")))))
+
+;; Check `source` with every position of `line` listed as a scrutinee start,
+;; or none.
+(define (semantic-facts-test-coverage-source [source : String] [line : i64]) : bool
+  (set! semantic-facts-test-coverage-count 0)
+  (set! semantic-facts-test-coverage-shape-ok false)
+  (let
+    [owner : arena.Arena (arena.make)]
+    [_next-job : unit (check.compiler-check-reset-interns!)]
+    [positions : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [_fill : unit
+      (when
+        (> line 0)
+        (for [column (iterator.range 0 64)]
+          (__tl_array-push! positions (+ (* line 1048576) column))))]
+    [result : check.ResultCompilerCheck
+      (facts.compiler-check-semantic-request
+        (facts.CompilerSemanticCheckRequest
+          (check.CompilerSemanticCheckInput.Source
+            "semantic_facts_coverage_test.tl"
+            source)
+          (roots.new)
+          (check.compiler-check-language-cfgs)
+          (tc.tc-serial-job-state)
+          ;; The request borrows the facts arena destroyed after it.
+          (unsafe
+            (arena.from-raw-handle (arena.raw-handle owner)))
+          false
+          ;; The lint's mode: must-use-only plus the scrutinee positions.
+          true
+          (__tl_make-array i64 0)
+          positions
+          0
+          semantic-facts-test-coverage-consumer))]
+    (arena.destroy-safe! owner)
+    (tc.compiler-typecheck-reset-file-state!)
+    (match result
+      [(check.ResultCompilerCheck.Ok _ _) true]
+      [(check.ResultCompilerCheck.Err _ _) false])))
+
+(test
+  semantic-facts-match-scrutinee-coverage-is-opt-in
+  (let
+    [source : String
+      "(defenum Src (Original) (Mated))
+(defenum Pair (P Src Src) (Empty))
+(define (f [p : (& p Pair)]) : i64
+  (match p
+    [(P (Original) _) 1]
+    [_ 2]))"]
+    (test.assert-true
+      (semantic-facts-test-coverage-source (string.copy (& source)) 0)
+      "default check")
+    (test.assert-i64-eq
+      semantic-facts-test-coverage-count
+      0
+      "no scrutinee coverage is recorded without positions")
+    (test.assert-true
+      (semantic-facts-test-coverage-source source 4)
+      "coverage check")
+    (test.assert-i64-eq
+      semantic-facts-test-coverage-count
+      1
+      "the borrowed scrutinee records its enum once")
+    (test.assert-true
+      semantic-facts-test-coverage-shape-ok
+      "the scrutinee enum and its payload enum list their declared variants")))
 
 (test
   semantic-facts-exact-macro-argument-and-synthetic-expansion
@@ -862,6 +987,7 @@
                     (arena.from-raw-handle (arena.raw-handle owner)))
                   generated
                   false
+                  (__tl_make-array i64 0)
                   (__tl_make-array i64 0)
                   (arena.raw-handle home)
                   semantic-facts-test-consumer-in-owner)))

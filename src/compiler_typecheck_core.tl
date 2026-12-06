@@ -20714,7 +20714,13 @@
       (tc-call-args-borrow-temporary? ctx env args))
     (return ResultTcUnit.Ok))
   (let
-    [declared : i64 (tc-selected-call-declared-function ctx env raw-name)]
+    [declared : i64
+      (tc-temporary-stdlib-string-declared
+        ctx
+        env
+        raw-name
+        (tc-selected-call-declared-function ctx env raw-name)
+        info.name-id)]
     (when
       (and (< declared 0) (not (tc-name-lexically-bound-id? env raw-name)))
       (return ResultTcUnit.Ok))
@@ -20749,21 +20755,60 @@
           [_ unit])))
     (set! info.arm 0)
     (set! info.declared declared)
-    (if (and
-      (>= declared 0)
-      (tc-stdlib-string-exported-helper-base-id? info.name-id))
-      (tc-bind-temporary-string-callee! ctx env func-id declared info.name-id)
-      ResultTcUnit.Ok)))
+    (when
+      (and
+        (>= declared 0)
+        (tc-stdlib-string-exported-helper-base-id? info.name-id))
+      (tc-bind-temporary-string-callee! ctx func-id declared info.name-id))
+    ResultTcUnit.Ok))
 
-;; Importing the module permits a bare helper call, but the function value
-;; lives under its module key. An annotation calls that resolved value with
-;; its declared signature, even when a local shadows the module name.
-(define (tc-bind-temporary-string-callee!
+;; An unshadowed bare `stdlib.string` helper call (such as `string-length`,
+;; which `stdlib.runtime` also defines under the same bare alias key when the
+;; runtime prelude is loaded) must resolve to `stdlib.string`'s declaration.
+(define (tc-temporary-stdlib-string-declared
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [raw-name : i64]
+  [declared : i64]
+  [base : i64]) : i64
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    (if (and
+      (tc-stdlib-string-exported-helper-base-id? base)
+      (not (tc-name-bound-id? env raw-name))
+      (or
+        (tc-context-is-stdlib-string? ctx)
+        (tc-context-imports-stdlib-string? ctx)))
+      (let
+        [key : i64 (tc-tli-hydrated-decl-canonical-id ctx declared)]
+        (if (tc-stdlib-string-qualified-helper-id?
+          session
+          key
+          base
+          (ci.intern-str base))
+          declared
+          (let
+            [stdlib-key : i64
+              (csym.compiler-symbol-module-key-id-by-id
+                cbi.compiler-builtin-id-fix-stdlib_dot_string
+                base)]
+            [stdlib-declared : i64
+              (tc-declared-symbol-index ctx stdlib-key stdlib-key)]
+            (if (>= stdlib-declared 0)
+              stdlib-declared
+              declared))))
+      declared)))
+
+;; Importing the module permits a bare helper call, but the function value
+;; lives under its module key. Rewriting the head to that plain Var hygiene
+;; global keeps direct-call resolution, global-effect tracking, and repeat
+;; typechecks intact, even when a local shadows the module name.
+(define (tc-bind-temporary-string-callee!
+  [ctx : TcContext]
   [func-id : i64]
   [declared : i64]
-  [base : i64]) : ResultTcUnit
+  [base : i64]) : unit
   (let
     [session : cis.InternStructuralSessionHandle
       (tc-context-structural-session ctx)]
@@ -20775,7 +20820,6 @@
         base
         (ci.intern-str base))
       (let
-        [signature (try (tc-lookup-id env key))]
         [head : i64 (tc-call-head-var-id ctx func-id)]
         [identity : i64
           (macro-hygiene-global-id
@@ -20783,18 +20827,20 @@
             (tc-qualified-name-module-id key)
             base
             false)]
-        [value : i64
-          (ast.ast-node-pool-context-expr-push
-            (tc-context-pools ctx)
-            (Var identity))]
-        (tc-dotted-macro-journal-record!
-          (tc-context-macro-state ctx)
-          head
-          (tc-context-expr-get ctx head))
-        (ast.ast-node-set!
-          head
-          (Ann value (tc-context-type-push ctx signature)))))
-    ResultTcUnit.Ok))
+        (when
+          (and
+            (>= head 0)
+            (not
+              (=
+                (tc-expr-var-name-id
+                  (tc-context-expr-segment-bases ctx)
+                  (tc-context-expr-get ctx head))
+                identity)))
+          (tc-dotted-macro-journal-record!
+            (tc-context-macro-state ctx)
+            head
+            (tc-context-expr-get ctx head))
+          (ast.ast-node-set! head (Var identity)))))))
 
 (define (tc-infer-selected-call-resolved
   [ctx : TcContext]

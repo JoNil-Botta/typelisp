@@ -37544,16 +37544,19 @@
                             args
                             result-ty
                             origin)]
-                        [(or
-                            (tc_core.tc-string-ref-helper-call-id?
-                              scope.ctx
-                              scope.type-env
-                              source-id
-                              name-id)
-                            (and
-                              builtin-available
-                              (cbi.compiler-builtin-lower-string-ref-call-id?
-                                name-id)))
+                        [(and
+                            (or
+                              (tc_core.tc-string-ref-helper-call-id?
+                                scope.ctx
+                                scope.type-env
+                                source-id
+                                name-id)
+                              (and
+                                builtin-available
+                                (cbi.compiler-builtin-lower-string-ref-call-id?
+                                  name-id)))
+                            (not
+                              (lower-call-args-borrow-temporary? scope (& args))))
                           (lower-string-ref-call
                             scope
                             state
@@ -37562,11 +37565,14 @@
                             args
                             result-ty
                             origin)]
-                        [(tc_core.tc-string-length-helper-call-id?
-                            scope.ctx
-                            scope.type-env
-                            source-id
-                            name-id)
+                        [(and
+                            (tc_core.tc-string-length-helper-call-id?
+                              scope.ctx
+                              scope.type-env
+                              source-id
+                              name-id)
+                            (not
+                              (lower-call-args-borrow-temporary? scope (& args))))
                           (lower-array-length
                             scope
                             state
@@ -37575,13 +37581,16 @@
                             args
                             result-ty
                             origin)]
-                        [(lower-string-eq-helper-call-id?
-                            scope.ctx
-                            scope.env
-                            state
-                            scope.type-env
-                            source-id
-                            name-id)
+                        [(and
+                            (lower-string-eq-helper-call-id?
+                              scope.ctx
+                              scope.env
+                              state
+                              scope.type-env
+                              source-id
+                              name-id)
+                            (not
+                              (lower-call-args-borrow-temporary? scope (& args))))
                           (lower-string-eq-call
                             scope
                             state
@@ -37598,15 +37607,18 @@
                             args
                             result-ty
                             origin)]
-                        [(or
-                            (lower-string-concat-public-target? name)
-                            (lower-string-concat-legacy-call-id?
-                              scope.ctx
-                              scope.env
-                              state
-                              scope.type-env
-                              source-id
-                              name-id))
+                        [(and
+                            (or
+                              (lower-string-concat-public-target? name)
+                              (lower-string-concat-legacy-call-id?
+                                scope.ctx
+                                scope.env
+                                state
+                                scope.type-env
+                                source-id
+                                name-id))
+                            (not
+                              (lower-call-args-borrow-temporary? scope (& args))))
                           (lower-string-concat-call
                             scope
                             state
@@ -37634,7 +37646,9 @@
                             origin)]
                         [(and
                             builtin-available
-                            (cbi.compiler-builtin-lower-length-call-id? name-id))
+                            (cbi.compiler-builtin-lower-length-call-id? name-id)
+                            (not
+                              (lower-call-args-borrow-temporary? scope (& args))))
                           (lower-array-length
                             scope
                             state

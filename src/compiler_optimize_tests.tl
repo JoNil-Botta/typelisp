@@ -47862,6 +47862,504 @@ exit:
         12]
       [else 42])))
 
+;; --- c179 local IR optimization unit tests (cast_hoist, flag_exit int, CopyEdge, commute_order, gep chain) ---
+(define (opt-test-count-narrow-casts-in-blocks
+  [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [count : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii
+                (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+                (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                  [(Cast _ _ from-ty to-ty)
+                    (when
+                      (and
+                        (> (opt.opt-cast-hoist-narrow-width from-ty) 0)
+                        (> (opt.opt-cast-hoist-wide-target-kind to-ty) 0))
+                      (+= count 1))]
+                  [_ unit]))]))])
+    count))
+
+(define (opt-test-find-binop-operands
+  [blocks : (& ir.CompilerIrBlockList)]
+  [target-dst : i64]
+  [want-lhs : i64]
+  [want-rhs : i64]) : bool
+  (match blocks
+    [(Array seq)
+      (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+        (match (ir.compiler-ir-block-seq-borrow seq bi)
+          [(Block _ instrs)
+            (for [ii
+              (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(BinOp dst _ (Var l) (Var r) _)
+                  (when
+                    (= dst target-dst)
+                    (return (and (= l want-lhs) (= r want-rhs))))]
+                [_ unit]))]))])
+  false)
+
+(define (opt-test-find-gep-shape
+  [blocks : (& ir.CompilerIrBlockList)]
+  [target-dst : i64]
+  [want-base : i64]
+  [want-offset : i64]) : bool
+  (match blocks
+    [(Array seq)
+      (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+        (match (ir.compiler-ir-block-seq-borrow seq bi)
+          [(Block _ instrs)
+            (for [ii
+              (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Gep dst (Var b) (I64 off) _)
+                  (when
+                    (= dst target-dst)
+                    (return (and (= b want-base) (= off want-offset))))]
+                [_ unit]))]))])
+  false)
+
+(test
+  cast-hoist-unsigned-bit-extracts
+  (let
+    ;; Multiple u32 shr/bit_and extracts zero-extended to i64 and u64 collapse
+    ;; to one hoisted `cast %1 : u32 to u64` with extracts running at u64.
+    [multi-func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "cast_hoist_multi")
+        (irt.params "ptr=%0:u64")
+        (U64)
+        11
+        (irt.blocks
+          "entry:
+             %1 = load %0 : u32
+             %2 = shr %1, 24 : u32
+             %3 = cast %2 : u32 to i64
+             %4 = shr %1, 16 : u32
+             %5 = bit_and %4, 15 : u32
+             %6 = cast %5 : u32 to i64
+             %7 = bit_and %1, 4095 : u32
+             %8 = cast %7 : u32 to u64
+             %9 = cast %3 : i64 to u64
+             %10 = add %9, %8 : u64
+             return %10")
+        Ordinary
+        false)]
+    [multi-out : ir.CompilerIrFunction (opt.opt-cast-hoist-function multi-func)]
+    [multi-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks multi-out)]
+    ;; Signed i32 shift must NOT be hoisted.
+    [signed-func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "cast_hoist_signed_refused")
+        (irt.params "x=%0:i32")
+        (I64)
+        5
+        (irt.blocks
+          "entry:
+             %1 = shr %0, 4 : i32
+             %2 = cast %1 : i32 to i64
+             %3 = bit_and %0, 15 : i32
+             %4 = cast %3 : i32 to i64
+             return %2")
+        Ordinary
+        false)]
+    [signed-out : ir.CompilerIrFunction
+      (opt.opt-cast-hoist-function signed-func)]
+    [signed-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks signed-out)]
+    ;; Invalid shift count (>= width) must NOT be hoisted (preserves trap).
+    [trap-func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "cast_hoist_trap_shift_refused")
+        (irt.params "x=%0:u32")
+        (U64)
+        5
+        (irt.blocks
+          "entry:
+             %1 = shr %0, 32 : u32
+             %2 = cast %1 : u32 to u64
+             %3 = bit_and %0, 15 : u32
+             %4 = cast %3 : u32 to u64
+             return %2")
+        Ordinary
+        false)]
+    [trap-out : ir.CompilerIrFunction (opt.opt-cast-hoist-function trap-func)]
+    [trap-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks trap-out)]
+    ;; Extra non-cast u32 use of an extract keeps that extract at u32.
+    [mixed-use-func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "cast_hoist_mixed_use")
+        (irt.params "x=%0:u32")
+        (U64)
+        6
+        (irt.blocks
+          "entry:
+             %1 = shr %0, 4 : u32
+             %2 = cast %1 : u32 to u64
+             %3 = add %1, 1 : u32
+             %4 = cast %3 : u32 to u64
+             %5 = add %2, %4 : u64
+             return %5")
+        Ordinary
+        false)]
+    [mixed-out : ir.CompilerIrFunction
+      (opt.opt-cast-hoist-function mixed-use-func)]
+    [mixed-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks mixed-out)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& multi-out))))
+      "cast_hoist multi-extract output verifies")
+    (test.assert-i64-eq
+      (opt-test-count-narrow-casts-in-blocks (& multi-blocks))
+      1
+      "cast_hoist collapses three narrow-to-64 casts into one hoisted u32->u64 cast")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& signed-out))))
+      "cast_hoist signed-shift output verifies")
+    (test.assert-true
+      (match (& signed-blocks)
+        [(Array seq)
+          (match (ir.compiler-ir-block-seq-borrow seq 0)
+            [(Block _ instrs)
+              (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+                [(BinOp 1 _ (Var 0) (I64 4) (I32)) true]
+                [_ false])])])
+      "cast_hoist leaves signed i32 shifts untouched")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& trap-out))))
+      "cast_hoist invalid-shift output verifies")
+    (test.assert-i64-eq
+      (opt-test-count-narrow-casts-in-blocks (& trap-blocks))
+      2
+      "cast_hoist preserves trapping u32 shift count >= 32")
+    (test.assert-i64-eq
+      (opt-test-count-narrow-casts-in-blocks (& mixed-blocks))
+      2
+      "cast_hoist refuses widening an extract with non-cast narrow uses")))
+
+(test
+  flag-exit-two-value-int-flag
+  (let
+    ;; Two-value i64 flag: running = 1; while (running != 0) { ... running = 0 }
+    [int-ok : ir.CompilerIrFunction
+      (opt.opt-flag-exit-function
+        (&
+          (Function
+            (opt-test-symbol "flag_exit_int_two_val")
+            (irt.params "n=%0:i64")
+            (I64)
+            12
+            (irt.blocks
+              "entry:
+                 jump header
+               header:
+                 %1 = phi [1, entry], [%8, merge] : i64
+                 %2 = phi [0, entry], [%9, merge] : i64
+                 %3 = ne %1, 0 : i64
+                 branch %3, body, exit
+               body:
+                 %4 = ge %2, %0 : i64
+                 branch %4, halt, step
+               halt:
+                 jump merge
+               step:
+                 %5 = add %2, 1 : i64
+                 jump merge
+               merge:
+                 %8 = phi [0, halt], [%1, step] : i64
+                 %9 = phi [%2, halt], [%5, step] : i64
+                 jump header
+               exit:
+                 return %2")
+            Ordinary
+            false)))]
+    [int-ok-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks int-ok)]
+    ;; Three-value i64 flag: cleared to 0 on one arm and 2 on another -> refused.
+    [three-val : ir.CompilerIrFunction
+      (opt.opt-flag-exit-function
+        (&
+          (Function
+            (opt-test-symbol "flag_exit_int_three_val_refused")
+            (irt.params "n=%0:i64")
+            (I64)
+            14
+            (irt.blocks
+              "entry:
+                 jump header
+               header:
+                 %1 = phi [1, entry], [%8, merge] : i64
+                 %2 = phi [0, entry], [%9, merge] : i64
+                 %3 = ne %1, 0 : i64
+                 branch %3, body, exit
+               body:
+                 %4 = ge %2, %0 : i64
+                 branch %4, halt, check2
+               halt:
+                 jump merge
+               check2:
+                 %6 = eq %2, 3 : i64
+                 branch %6, alt, step
+               alt:
+                 %7 = add %2, 1 : i64
+                 jump merge
+               step:
+                 %5 = add %2, 1 : i64
+                 jump merge
+               merge:
+                 %8 = phi [0, halt], [2, alt], [%1, step] : i64
+                 %9 = phi [%2, halt], [%7, alt], [%5, step] : i64
+                 jump header
+               exit:
+                 return %2")
+            Ordinary
+            false)))]
+    [three-val-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks three-val)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& int-ok))))
+      "flag_exit two-value integer flag verifies")
+    (test.assert-true
+      (opt-flag-exit-test-jumps-to? (& int-ok-blocks) "halt" "exit")
+      "flag_exit redirects integer-flag clearing edge straight to exit")
+    (test.assert-true
+      (opt-flag-exit-test-jumps-to? (& int-ok-blocks) "header" "body")
+      "flag_exit retires the integer-flag header branch")
+    (test.assert-false
+      (opt-flag-exit-test-jumps-to? (& three-val-blocks) "header" "body")
+      "flag_exit refuses three-value integer flag with distinct clearing constants")))
+
+(test
+  copy-edge-phi-only-multi-use
+  (let
+    ;; %3 = mov %2 has 0 non-phi uses and 2 phi uses -> propagates %2 into both.
+    [phi-only-fn : ir.CompilerIrFunction
+      (opt-global-value-number-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-gvn-function
+          "copy_edge_phi_only"
+          (irt.params "cond=%0:bool, x=%1:i64")
+          (I64)
+          (irt.blocks
+            "entry:
+               %2 = add %1, 1 : i64
+               %3 = mov %2 : i64
+               branch %0, left, right
+             left:
+               jump merge
+             right:
+               jump merge
+             merge:
+               %4 = phi [%3, left], [%3, right] : i64
+               return %4")))]
+    [phi-only-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks phi-only-fn)]
+    [phi-only-inputs : ir.CompilerIrPhiInputSeq
+      (opt-flag-exit-test-phi-inputs (& phi-only-blocks) "merge" 4)]
+    ;; %3 = mov %2 has 1 phi use AND 1 preserved non-phi use (pack) -> keeps %3.
+    [split-fn : ir.CompilerIrFunction
+      (opt-global-value-number-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-gvn-function
+          "copy_edge_live_split"
+          (irt.params "cond=%0:bool, x=%1:i64")
+          (I64)
+          (irt.blocks
+            "entry:
+               %2 = add %1, 1 : i64
+               %3 = mov %2 : i64
+               branch %0, left, right
+             left:
+               %5 = pack [%3, %1] : (Tuple i64 i64)
+               %6 = word %5, 0 : i64
+               jump merge
+             right:
+               jump merge
+             merge:
+               %4 = phi [%3, left], [%2, right] : i64
+               return %4")))]
+    [split-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks split-fn)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& phi-only-fn))))
+      "CopyEdge multi-phi-use output verifies")
+    (test.assert-i64-eq
+      (ir.compiler-ir-phi-input-seq-count (& phi-only-inputs))
+      2
+      "CopyEdge keeps both merge phi edges")
+    (for [i (iterator.range 0 2)]
+      (let
+        [inp (ir.compiler-ir-phi-input-seq-ref (& phi-only-inputs) i)]
+        (test.assert-true
+          (opt.opt-value-eq (& inp.value) (& (Var 2)))
+          "CopyEdge propagates %2 through phi-only multi-edge copy %3")))
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& split-fn))))
+      "CopyEdge live-range split test verifies")
+    (let
+      [split-inputs : ir.CompilerIrPhiInputSeq
+        (opt-flag-exit-test-phi-inputs (& split-blocks) "merge" 4)]
+      [inp0 (ir.compiler-ir-phi-input-seq-ref (& split-inputs) 0)]
+      (test.assert-true
+        (opt.opt-value-eq (& inp0.value) (& (Var 3)))
+        "CopyEdge keeps live-range split %3 when non-phi pack reader survives"))))
+
+(test
+  commute-order-live-lhs-dying-rhs
+  (let
+    ;; Loop-invariant f64 LHS (%1) and dying loop-local RHS (%4) swap.
+    [fp-loop-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump body
+         body:
+           %3 = gep %0, 0 : f64
+           %4 = load %3 : f64
+           %5 = mul %1, %4 : f64
+           store_ptr %3, %5 : f64
+           branch %2, body, exit
+         exit:
+           return %1")]
+    [fp-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+    [fp-out : ir.CompilerIrBlockList
+      (opt.opt-commute-order-blocks
+        (& (irt.params "ptr=%0:u64, alpha=%1:f64, cond=%2:bool"))
+        6
+        (&mut fp-cache)
+        fp-loop-blocks)]
+    ;; Live-after integer LHS (%2) and dying RHS (%3) swap; Sub does not swap.
+    [int-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %2 = add %0, 1 : i64
+           %3 = add %1, 2 : i64
+           %4 = bit_xor %2, %3 : i64
+           %5 = sub %2, %4 : i64
+           %6 = add %2, %5 : i64
+           return %6")]
+    [int-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+    [int-out : ir.CompilerIrBlockList
+      (opt.opt-commute-order-blocks
+        (& (irt.params "a=%0:i64, b=%1:i64"))
+        7
+        (&mut int-cache)
+        int-blocks)]
+    ;; Self-loop backedge phi keeps RHS (%4) live-out -> must NOT swap.
+    [backedge-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           jump body
+         body:
+           %3 = phi [%1, entry], [%4, body] : f64
+           %4 = add %3, %1 : f64
+           %5 = mul %1, %4 : f64
+           store_ptr %0, %5 : f64
+           branch %2, body, exit
+         exit:
+           return %3")]
+    [backedge-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+    [backedge-out : ir.CompilerIrBlockList
+      (opt.opt-commute-order-blocks
+        (& (irt.params "ptr=%0:u64, alpha=%1:f64, cond=%2:bool"))
+        6
+        (&mut backedge-cache)
+        backedge-blocks)]
+    (test.assert-true
+      (opt-test-find-binop-operands (& fp-out) 5 4 1)
+      "commute_order swaps loop-invariant f64 LHS with dying RHS")
+    (test.assert-true
+      (opt-test-find-binop-operands (& int-out) 4 3 2)
+      "commute_order swaps live-after integer LHS with dying RHS")
+    (test.assert-true
+      (opt-test-find-binop-operands (& int-out) 5 2 4)
+      "commute_order never swaps non-commutative Sub")
+    (test.assert-true
+      (opt-test-find-binop-operands (& backedge-out) 5 1 4)
+      "commute_order does not swap when RHS is live-out to a backedge phi")))
+
+(test
+  gep-split-chained-const-offset
+  (let
+    ;; radix_sort unrolled shape: gep %0, 16; load; gep %3, 16 -> gep %0, 32.
+    [chain-fn : ir.CompilerIrFunction
+      (opt.opt-gep-split-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (&
+          (Function
+            (opt-test-symbol "gep_chain_const")
+            (irt.params "p=%0:u64")
+            (U64)
+            6
+            (irt.blocks
+              "entry:
+                 %3 = gep %0, 16 : u8
+                 %4 = load %3 : i64
+                 %5 = gep %3, 16 : u8
+                 store_ptr %5, %4 : i64
+                 return %5")
+            Ordinary
+            false)))]
+    [chain-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks chain-fn)]
+    ;; 3-deep mixed-type chain: gep %0, 2 : i64 (16B) -> +8B -> +8B = +32B.
+    [deep-fn : ir.CompilerIrFunction
+      (opt.opt-gep-split-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (&
+          (Function
+            (opt-test-symbol "gep_chain_deep")
+            (irt.params "p=%0:u64")
+            (I64)
+            7
+            (irt.blocks
+              "entry:
+                 %3 = gep %0, 2 : i64
+                 %4 = gep %3, 8 : u8
+                 %5 = gep %4, 8 : u8
+                 %6 = load %5 : i64
+                 return %6")
+            Ordinary
+            false)))]
+    [deep-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks deep-fn)]
+    ;; Overflowing offset sum must NOT fold.
+    [ovf-fn : ir.CompilerIrFunction
+      (opt.opt-gep-split-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (&
+          (Function
+            (opt-test-symbol "gep_chain_overflow")
+            (irt.params "p=%0:u64")
+            (I64)
+            6
+            (irt.blocks
+              "entry:
+                 %3 = gep %0, 9223372036854775800 : u8
+                 %4 = gep %3, 16 : u8
+                 %5 = load %4 : i64
+                 return %5")
+            Ordinary
+            false)))]
+    [ovf-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks ovf-fn)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& chain-fn))))
+      "chained constant-offset Gep output verifies")
+    (test.assert-true
+      (opt-test-find-gep-shape (& chain-blocks) 5 0 32)
+      "gep_split folds gep (gep %0, 16), 16 into gep %0, 32")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& deep-fn))))
+      "3-deep mixed-type chained Gep verifies")
+    (test.assert-true
+      (opt-test-find-gep-shape (& deep-blocks) 5 0 32)
+      "gep_split folds 3-deep mixed-type chain into gep %0, 32")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& ovf-fn))))
+      "overflowing chained Gep verifies")
+    (test.assert-true
+      (opt-test-find-gep-shape (& ovf-blocks) 4 3 16)
+      "gep_split refuses to fold overflowing constant Gep offsets")))
+
 ;; --- multi-block versioning pipeline self-test --------------------------------------
 ;; Full-pipeline integration: a lowered while loop whose body splits into a
 ;; store++ path and a skip path (the quicksort partition shape) must rotate

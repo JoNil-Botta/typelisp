@@ -52,6 +52,7 @@
         (linker.resolve-image
           object
           (& (process.args-empty))
+          0
           (&mut s)
           (&mut (resolve.inspection false))))]
     [raw (buf.to-array (buf.from-bytes (buf.as-bytes (& verified.bytes))))]
@@ -297,7 +298,12 @@
     (let
       [g
         (try
-          (linker.resolve-graph (io.arg 2) (& libs) (&mut state) (&mut inspect)))]
+          (linker.resolve-graph
+            (io.arg 2)
+            (& libs)
+            0
+            (&mut state)
+            (&mut inspect)))]
       [request : linker.DebugDirectory
         (if pair
           (linker.DebugDirectory.CodeView
@@ -310,11 +316,12 @@
           [(Selected selected)
             (let
               [out
-                (try
-                  (cv.project
-                    (& inspect)
-                    (& (deref selected).graph)
-                    (& (deref selected).plan)))]
+                (match (cv.project
+                  (& inspect)
+                  (& (deref selected).graph)
+                  (& (deref selected).plan))
+                  [(Ok out) out]
+                  [(Err failure) (return (Err failure.message))])]
               (try (write-image (& image) (io.arg 3)))
               (dump-lines (& out) (& (deref selected).graph))
               (return (Ok)))]
@@ -361,7 +368,7 @@
         (when
           (> (io.arg-count) 3)
           (set! libs (process.args-cons (string.copy (io.arg 3)) libs)))
-        (match (linker.link (io.arg 1) (& libs))
+        (match (linker.link (io.arg 1) (& libs) 0)
           [(or (Failed e) (NeedsHost e)) (graph.Status.Err e)]
           [(Linked image) (write-image (& image) (io.arg 2))]))])
     [(Ok) 0]

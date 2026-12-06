@@ -6,6 +6,7 @@
 (import linker_ar_dialect_reader as index)
 (import linker_coff_import_reader as coff)
 (import linker_pe_input as input)
+(import linker_pdb_msf as msf)
 (import linker_pe_imports as imp)
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
@@ -21,6 +22,7 @@
 (import (vector.vector Member core) as members)
 (import (vector.vector Library core) as files)
 (import (vector.vector Object core) as objects)
+(import (vector.vector String core) as paths)
 
 (defstruct Object
   (origin input.ObjectOrigin)
@@ -29,24 +31,44 @@
 
 (defstruct Inspection
   (enabled bool)
-  (objects objects.Vec))
+  (objects objects.Vec)
+  ;; The leading archives are the user's native libraries. Input they hold
+  ;; that this linker cannot take is left to a host linker, never an error
+  ;; of the link itself.
+  (natives i64))
 
 (define (inspection [enabled : bool]) : Inspection
   (Inspection
     enabled
     (if enabled
       (objects.new)
-      (objects.Vec (__tl_make-array Object 0) 0))))
+      (objects.Vec (__tl_make-array Object 0) 0))
+    0))
+
+(define (native? [inspect : (& Inspection)] [origin : (& input.ObjectOrigin)]) : bool
+  (and
+    (>= origin.member.ordinal 0)
+    (< (cast origin.member.archive.input : i64) inspect.natives)))
+
+;; A failure in `object`'s debug input; a native library's defers to a host.
+(define (debug-failure
+  [inspect : (& Inspection)]
+  [origin : (& input.ObjectOrigin)]
+  [message : String]) : msf.Failure
+  (if (native? inspect origin)
+    (msf.unsupported message)
+    (msf.failed message)))
 
 (define (admit!
   [g : (&mut graph.Graph)]
   [keys : (&mut names.Map)]
+  [libraries : (& paths.Vec)]
   [inspect : (&mut Inspection)]
   [origin : input.ObjectOrigin]
   [raw : (__tl_dyn-array u8)]) : graph.Status
   (let
     [first g.sections.len]
-    (try (input.object! g keys (& raw) (& origin) inspect.enabled))
+    (try (input.object! g keys (& raw) (& origin) inspect.enabled libraries))
     (when
       inspect.enabled
       (objects.push-ref! (&mut inspect.objects) (Object origin first raw)))
@@ -75,6 +97,8 @@
   (members members.Vec)
   (index hints.Map)
   (keys names.Map)
+  ;; Every archive on the link, as given, for /DEFAULTLIB checks.
+  (paths paths.Vec)
   (bytes i64))
 
 (define (new) : Libraries
@@ -83,6 +107,7 @@
     (members.new)
     (hints.with-capacity 256)
     (names.with-capacity 128)
+    (paths.new)
     0))
 
 (define (index! [libs : (&mut Libraries)] [path : (& str)] [raw : (& raw str)]) : graph.Status
@@ -188,6 +213,7 @@
               (Ok)]))])))
 
 (define (open! [libs : (&mut Libraries)] [path : (& str)]) : graph.Status
+  (paths.push-ref! (&mut libs.paths) (string.copy path))
   (match (io.try-read-file path)
     [(ErrIoBytes error) (Err (io.error-message error))]
     [(OkIoBytes contents)
@@ -255,6 +281,7 @@
       (match (admit!
         g
         (&mut libs.keys)
+        (& libs.paths)
         inspect
         (input.ObjectOrigin (ar.clone-archive-member-id (& m.id)) m.offset)
         raw)
@@ -337,7 +364,15 @@
                       (SymbolHint -1 0 0))]
                   [first g.symbols.len]
                   (if (>= hint.member 0)
-                    (try (extract! g libs s inspect hint))
+                    (match (extract! g libs s inspect hint)
+                      [(Ok) unit]
+                      [(Err why)
+                        (when
+                          (<
+                            (array-ref libs.members.slots hint.member).file
+                            inspect.natives)
+                          (set! s.needs-host true))
+                        (return (Err why))])
                     (if (string.eq (& name) "_tls_index")
                       (let
                         [sec g.sections.len]

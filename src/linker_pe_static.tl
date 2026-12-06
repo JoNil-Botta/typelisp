@@ -10,6 +10,7 @@
 (import linker_pe_verify as verify)
 (import linker_pe_codeview as cv)
 (import linker_pe_pdb as pdb)
+(import linker_pe_codeview_types as cvt)
 (import linker_pdb_msf as msf)
 (import linker_pe_rsds as rsds)
 (import stdlib.process)
@@ -230,27 +231,16 @@
 (define (resolve-graph
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [natives : i64]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]) : ResultGraph
   (let
     [g (graph.new)]
     [libs (resolve.new)]
+    [_ (set! inspect.natives natives)]
     (graph.add-section!
       (&mut g)
       (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
-    (when
-      (> (fs.file-size-status object) input.max-bytes)
-      (return (Err "COFF object exceeds input limit")))
-    (match (io.try-read-file object)
-      [(ErrIoBytes error) (return (Err (io.error-message error)))]
-      [(OkIoBytes contents)
-        (try
-          (resolve.admit!
-            (&mut g)
-            (&mut libs.keys)
-            inspect
-            (input.primary)
-            (buf.to-array contents)))])
     (for [i (iterator.range 0 (process.args-count libraries))]
       (let
         [path (process.args-ref libraries i)]
@@ -264,28 +254,54 @@
                 -1
                 0
                 "COFF archive exceeds input limit"))))
-        (try (resolve.open! (&mut libs) (& path)))))
+        (match (resolve.open! (&mut libs) (& path))
+          [(Ok) unit]
+          [(Err why)
+            (when (< i natives) (set! s.needs-host true))
+            (return (Err why))])))
+    (when
+      (> (fs.file-size-status object) input.max-bytes)
+      (return (Err "COFF object exceeds input limit")))
+    (match (io.try-read-file object)
+      [(ErrIoBytes error) (return (Err (io.error-message error)))]
+      [(OkIoBytes contents)
+        (try
+          (resolve.admit!
+            (&mut g)
+            (&mut libs.keys)
+            (& libs.paths)
+            inspect
+            (input.primary)
+            (buf.to-array contents)))])
     (try (resolve.select! (&mut g) (&mut libs) s inspect))
     (Ok g)))
 
 (define (resolve-image
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [natives : i64]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]) : ResultImage
-  (image! (try (resolve-graph object libraries s inspect)) s inspect.enabled))
+  (image!
+    (try (resolve-graph object libraries natives s inspect))
+    s
+    inspect.enabled))
 
 (defenum ResultLink
   (Linked VerifiedImage)
   (NeedsHost String)
   (Failed String))
 
-(define (link [object : (& str)] [libraries : (& process.ProcessStringList)]) : ResultLink
+(define (link
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [natives : i64]) : ResultLink
   (let
     [s (imp.new)]
     (match (resolve-image
       object
       libraries
+      natives
       (&mut s)
       (&mut (resolve.inspection false)))
       [(Ok image) (Linked image)]
@@ -306,7 +322,7 @@
   (Ok DebugInfo)
   (Err msf.Failure))
 
-;; Pack the selected image's C13 lines into a PDB. A reserved CodeView
+;; Pack the selected image's C13 lines and merged CodeView types into a PDB. A reserved CodeView
 ;; directory receives the matching RSDS record in the image bytes.
 (define (debug-info!
   [image : (&mut VerifiedImage)]
@@ -321,12 +337,17 @@
             (& (deref selected).graph)
             (& (deref selected).plan))
             [(Ok lines) lines]
-            [(Err message) (return (Err (msf.failed message)))])]
+            [(Err failure) (return (Err failure))])]
+        [types
+          (match (cvt.merge inspect (& (deref selected).graph))
+            [(Ok types) types]
+            [(Err failure) (return (Err failure))])]
         [raw
           (buf.from-array
             (try
               (pdb.build
                 (& lines)
+                (& types)
                 (& image.bytes.slots)
                 (& (deref selected).graph)
                 (& (deref selected).plan))))]
@@ -355,12 +376,13 @@
 (define (resolve-debug-image
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [natives : i64]
   [s : (&mut imp.State)]
   [pdb-name : (& str)]) : ResultDebugImage
   (let
     [inspect (resolve.inspection true)]
     [g
-      (match (resolve-graph object libraries s (&mut inspect))
+      (match (resolve-graph object libraries natives s (&mut inspect))
         [(Ok g) g]
         [(Err message) (return (Err (msf.failed message)))])]
     [request
@@ -382,7 +404,7 @@
 ;; A host linker can still link past a PDB format limit, as it can resolve an
 ;; unsupported import.
 (define (debug-failure [s : (& imp.State)] [failure : msf.Failure]) : ResultDebugLink
-  (if (or s.needs-host failure.capacity)
+  (if (or s.needs-host failure.host)
     (NeedsHost failure.message)
     (Failed failure.message)))
 
@@ -391,10 +413,11 @@
 (define (link-debug
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [natives : i64]
   [pdb-name : (& str)]) : ResultDebugLink
   (let
     [s (imp.new)]
-    (match (resolve-debug-image object libraries (&mut s) pdb-name)
+    (match (resolve-debug-image object libraries natives (&mut s) pdb-name)
       [(Ok pair) (Linked pair)]
       [(Err failure) (debug-failure (& s) failure)])))
 
@@ -426,6 +449,7 @@
           0)))
     (match (pdb.build
       (& debug)
+      (& (cvt.empty))
       (& (__tl_make-array u8 0))
       (& (graph.new))
       (& (layout.Plan (make-array layout.Span 11) 0 0 4096 0 0)))

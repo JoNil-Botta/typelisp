@@ -1,0 +1,5 @@
+path	required	advisory	reason
+scripts/verify-pe-z7-debug.sh	stage2-static-pe-link	-	A clang-cl /Z7 C library links into a public --debug pair with merged TPI/IPI streams.
+tools/pe-static-oracle/z7.c	stage2-static-pe-link	-	The /Z7 C library fixture for the merged type streams and C lines.
+tools/pe-static-oracle/typeserver.S	stage2-static-pe-link	-	An LF_TYPESERVER2 object the internal PE linker rejects.
+src/linker_coff_directive_reader.tl	stage2-static-pe-link	-	The internal PE linker reads C objects' .drectve through this reader.

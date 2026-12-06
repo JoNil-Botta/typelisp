@@ -1,0 +1,3 @@
+match_array_mut_ref_region_ok|check-ok|tests/safety/match_array_mut_ref_region_ok.tl|-|-
+match_array_mut_ref_region_reject|check-fail|tests/safety/match_array_mut_ref_region_reject.tl|tests/safety/match_array_mut_ref_region_reject.tl:13:36|error[E0210]: typecheck: let binding `q` type mismatch: expected (&mut r (&mut r i64)), found (&mut s (&mut r i64)); source lifetime `s` does not outlive required lifetime `r`
+match_boxed_array_mut_ref_region_reject|check-fail|tests/safety/match_boxed_array_mut_ref_region_reject.tl|tests/safety/match_boxed_array_mut_ref_region_reject.tl:13:36|error[E0210]: typecheck: let binding `q` type mismatch: expected (&mut r (&mut r i64)), found (&mut s (&mut r i64)); source lifetime `s` does not outlive required lifetime `r`

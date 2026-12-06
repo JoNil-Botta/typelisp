@@ -298,8 +298,8 @@
         (match program
           [(Program harness-decls-box)
             (let
-              [harness-decls : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view harness-decls-box)]
+              [harness-decls : (& harness-decls-box ast.AstDeclList)
+                (& harness-decls-box (deref harness-decls-box))]
               (and
                 (= count 2)
                 (string.eq (tltest-decl-name-at harness-decls 0) helper-name)
@@ -371,8 +371,8 @@
         (match program
           [(Program harness-decls-box)
             (let
-              [kept : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view harness-decls-box)]
+              [kept : (& harness-decls-box ast.AstDeclList)
+                (& harness-decls-box (deref harness-decls-box))]
               (and
                 (= count 1)
                 (tltest-decl-list-has-name? kept "field-root-owner")
@@ -547,8 +547,8 @@
         (match program
           [(Program harness-decls-box)
             (let
-              [harness-decls : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view harness-decls-box)]
+              [harness-decls : (& harness-decls-box ast.AstDeclList)
+                (& harness-decls-box (deref harness-decls-box))]
               (and
                 (= count 1)
                 (string.eq (tltest-decl-name-at harness-decls 0) "substring")
@@ -618,8 +618,8 @@
         (match program
           [(Program harness-decls-box)
             (let
-              [harness-decls : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view harness-decls-box)]
+              [harness-decls : (& harness-decls-box ast.AstDeclList)
+                (& harness-decls-box (deref harness-decls-box))]
               (and
                 (= count 1)
                 (string.eq (tltest-decl-name-at harness-decls 0) "substring")
@@ -688,8 +688,8 @@
         (match program
           [(Program harness-decls-box)
             (let
-              [harness-decls : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view harness-decls-box)]
+              [harness-decls : (& harness-decls-box ast.AstDeclList)
+                (& harness-decls-box (deref harness-decls-box))]
               (and
                 (= count 1)
                 (string.eq (tltest-decl-name-at harness-decls 0) "substring")
@@ -751,8 +751,8 @@
         (match program
           [(Program harness-decls-box)
             (let
-              [harness-decls : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view harness-decls-box)]
+              [harness-decls : (& harness-decls-box ast.AstDeclList)
+                (& harness-decls-box (deref harness-decls-box))]
               (and
                 (= count 1)
                 (string.eq (tltest-decl-name-at harness-decls 0) helper-name)
@@ -909,8 +909,8 @@
         (match program
           [(Program harness-decls-box)
             (let
-              [harness-decls : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view harness-decls-box)]
+              [harness-decls : (& harness-decls-box ast.AstDeclList)
+                (& harness-decls-box (deref harness-decls-box))]
               (and
                 (= count 1)
                 (tltest-decl-list-has-name? harness-decls helper-name)
@@ -985,8 +985,8 @@
         (match program
           [(Program harness-decls-box)
             (let
-              [harness-decls : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view harness-decls-box)]
+              [harness-decls : (& harness-decls-box ast.AstDeclList)
+                (& harness-decls-box (deref harness-decls-box))]
               (and
                 (= count 1)
                 (tltest-decl-list-has-name? harness-decls fetch-name)
@@ -1073,8 +1073,8 @@
         (match program
           [(Program harness-decls-box)
             (let
-              [harness-decls : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view harness-decls-box)]
+              [harness-decls : (& harness-decls-box ast.AstDeclList)
+                (& harness-decls-box (deref harness-decls-box))]
               (and
                 (= count 1)
                 (tltest-decl-list-has-name? harness-decls live-name)
@@ -1137,8 +1137,8 @@
         (match program
           [(Program harness-decls-box)
             (let
-              [harness-decls : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view harness-decls-box)]
+              [harness-decls : (& harness-decls-box ast.AstDeclList)
+                (& harness-decls-box (deref harness-decls-box))]
               (and
                 (= count 1)
                 (tltest-decl-list-has-name? harness-decls dead-name)
@@ -1200,8 +1200,8 @@
         (match program
           [(Program harness-decls-box)
             (let
-              [harness-decls : ast.AstDeclList
-                (ast.ast-decl-list-box-shared-view harness-decls-box)]
+              [harness-decls : (& harness-decls-box ast.AstDeclList)
+                (& harness-decls-box (deref harness-decls-box))]
               (and
                 (= count 1)
                 (string.eq (tltest-decl-name-at harness-decls 0) helper-name)
@@ -1219,14 +1219,14 @@
 (define (tltest-nested-module-macro-vector-typecheck-ok?
   [program : ast.AstProgram]
   [harness-paths : ast.AstDeclPathList]
-  [roots : cli_svec.Vec]
+  [roots : (& cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]) : bool
   (let
-    [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& roots))]
+    [legacy-roots : cli_svec.Vec (cli_svec.clone-vec roots)]
     (match (compiler_typecheck_api.typecheck-compiler-program-with-paths-cache
       (tltest.tltest-program-with-print-runtime program target)
       (tltest.tltest-paths-with-print-runtime target harness-paths)
-      (owned_view.compiler-owned-shared-view legacy-roots)
+      (cli_svec.clone-vec roots)
       (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))
       (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
         "typecheck-prefix-test-cli"
@@ -1260,16 +1260,16 @@
   [source : String]
   [program : ast.AstProgram]
   [harness-paths : ast.AstDeclPathList]
-  [roots : cli_svec.Vec]
+  [roots : (& cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]) : bool
   (let
-    [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& roots))]
+    [legacy-roots : cli_svec.Vec (cli_svec.clone-vec roots)]
     (match (lower.lower-compiler-program-with-decl-paths-mode-cache
       source
       (tltest.tltest-program-with-print-runtime program target)
       (tltest.tltest-paths-with-print-runtime target harness-paths)
       (Scalar)
-      (owned_view.compiler-owned-shared-view legacy-roots)
+      (cli_svec.clone-vec roots)
       (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))
       (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
         "typecheck-prefix-test-cli"
@@ -1287,7 +1287,7 @@
   [source : String]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
-  [roots : cli_svec.Vec]
+  [roots : (& cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]) : bool
   (match (tltest.tltest-build-file-harness
     (& source)
@@ -1301,7 +1301,7 @@
         (tltest-nested-module-macro-vector-typecheck-ok?
           (owned_view.compiler-owned-shared-view program)
           (owned_view.compiler-owned-shared-view harness-paths)
-          (owned_view.compiler-owned-shared-view roots)
+          roots
           target)
         (begin
           (io.print-error "nested module macro vector fixture failed typecheck")
@@ -1394,7 +1394,7 @@
               source
               decls
               paths
-              roots
+              (& roots)
               target)]))]))
 
 (test
@@ -1407,7 +1407,7 @@
   [source : String]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
-  [roots : cli_svec.Vec]
+  [roots : (& cli_svec.Vec)]
   [target : be_state.CompilerBackendTarget]) : bool
   (match (tltest.tltest-build-file-harness
     (& source)
@@ -1475,7 +1475,7 @@
               source
               decls
               paths
-              roots
+              (& roots)
               target)]))]))
 
 (test
@@ -1512,7 +1512,7 @@
             [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& roots))]
             (match (driver.compiler-driver-load-package-file-with-runtime-owned-cfg
               (owned_view.compiler-owned-shared-view source)
-              (owned_view.compiler-owned-shared-view legacy-roots)
+              (cli_svec.clone-vec (& roots))
               "."
               "tltest"
               (compiler_load.compiler-pkg-deps-empty)
@@ -1577,7 +1577,7 @@
                 (Scalar)
                 (owned_view.compiler-owned-shared-view roots)
                 (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))
-                (tltest-typecheck-cache-scope roots target))
+                (tltest-typecheck-cache-scope (& roots) target))
                 [(Ok _ _ owner)
                   (lower.compiler-lower-arena-state-release!
                     (lower.compiler-lower-state-arenas owner))
@@ -1592,10 +1592,10 @@
     (io.panic "stdlib/io imported stdout-write failed to lower string helper")))
 
 (define (tltest-typecheck-cache-scope
-  [roots : cli_svec.Vec]
+  [roots : (& cli_svec.Vec)]
   [backend-target : be_state.CompilerBackendTarget]) : String
   (let
-    [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& roots))]
+    [legacy-roots : cli_svec.Vec (cli_svec.clone-vec roots)]
     (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
       "typecheck-prefix-test-cli"
       legacy-roots
@@ -1650,57 +1650,57 @@
     (and
       (tltest.tltest-package-reserved-fixture-source?
         (string.copy (& integration-source))
-        (owned_view.compiler-owned-shared-view tests-prefix)
+        (& tests-prefix)
         true)
       (not
         (tltest.tltest-package-reserved-fixture-source?
           integration-source
-          (owned_view.compiler-owned-shared-view tests-prefix)
+          (& tests-prefix)
           false))
       (not
         (tltest.tltest-package-integration-source?
           "repo/tests/format_golden/char_literal.tl"
-          (owned_view.compiler-owned-shared-view tests-prefix)))
+          (& tests-prefix)))
       (not
         (tltest.tltest-package-integration-source?
           "repo/tests/golden/tl_emit_program.tl"
-          (owned_view.compiler-owned-shared-view tests-prefix)))
+          (& tests-prefix)))
       (not
         (tltest.tltest-package-integration-source?
           "repo/tests/inline/auto_discovery.tl"
-          (owned_view.compiler-owned-shared-view tests-prefix)))
+          (& tests-prefix)))
       (not
         (tltest.tltest-package-integration-source?
           "repo/tests/no-libc/probe.tl"
-          (owned_view.compiler-owned-shared-view tests-prefix)))
+          (& tests-prefix)))
       (not
         (tltest.tltest-package-integration-source?
           "repo/tests/public-tools/fixture.tl"
-          (owned_view.compiler-owned-shared-view tests-prefix)))
+          (& tests-prefix)))
       (not
         (tltest.tltest-package-integration-source?
           "repo/tests/safety/array_bounds_trap.tl"
-          (owned_view.compiler-owned-shared-view tests-prefix)))
+          (& tests-prefix)))
       (not
         (tltest.tltest-package-integration-source?
           "repo/tests/spmd/masked_if_i64.tl"
-          (owned_view.compiler-owned-shared-view tests-prefix)))
+          (& tests-prefix)))
       (not
         (tltest.tltest-package-integration-source?
           "repo/tests/tlci/corpus_emit.tl"
-          (owned_view.compiler-owned-shared-view tests-prefix)))
+          (& tests-prefix)))
       (tltest.tltest-package-integration-source?
         "repo/tests/integration/hello.tl"
-        (owned_view.compiler-owned-shared-view tests-prefix))
+        (& tests-prefix))
       (tltest.tltest-package-integration-source?
         "repo/tests/basic.tl"
-        (owned_view.compiler-owned-shared-view tests-prefix))
+        (& tests-prefix))
       (tltest.tltest-package-integration-source?
         "repo/tests/nested/more.tl"
-        (owned_view.compiler-owned-shared-view tests-prefix))
+        (& tests-prefix))
       (tltest.tltest-package-integration-source?
         "repo/tests/safety_extra/example.tl"
-        (owned_view.compiler-owned-shared-view tests-prefix))
+        (& tests-prefix))
       (tltest.tltest-package-integration-source?
         "repo/tests/tlci_extra/example.tl"
         tests-prefix))))

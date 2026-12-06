@@ -1,7 +1,7 @@
 # AMD64 import member oracle
 
-`example-0.bin` through `example-6.bin` are the raw archive member payloads,
-in order, from LLVM 22.1.8 `llvm-dlltool`:
+`example-0.bin` and `example-3.bin` through `example-6.bin` are raw archive
+member payloads, in order, from LLVM 22.1.8 `llvm-dlltool`:
 
 ```text
 LIBRARY example.dll
@@ -13,13 +13,11 @@ EXPORTS
 ```
 
 Generated with `llvm-dlltool -m i386:x86-64 -d example.def -l example.lib`.
-The archive's two linker-index members were omitted. The seven payloads were
+The archive's two linker-index members were omitted. The payloads were
 extracted from the remaining archive members without changing their bytes.
-The inline test in `src/linker_coff_import_member_writer.tl` compares each
-payload exactly; it does not invoke LLVM at test time.
 
-`aliases-3.bin` through `aliases-5.bin` are the short members from a second
-LLVM 22.1.8 library made with the same command and this DEF export list:
+`aliases-5.bin` is short member 5 from a second LLVM 22.1.8 library made with
+the same command and this DEF export list:
 
 ```text
 LIBRARY example.dll
@@ -28,9 +26,6 @@ EXPORTS
   Forward=kernel32.Sleep
   _Decorated@8
 ```
-
-The three fixed support objects of that library are identical to
-`example-0.bin` through `example-2.bin` and are not duplicated here.
 
 `sdk-acquire-exclusive.bin` and `sdk-acquire-shared.bin` are unchanged short
 members 4 and 5 named `KERNEL32.dll` from Microsoft's x64 SDK import library.

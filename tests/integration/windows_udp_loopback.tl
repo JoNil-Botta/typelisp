@@ -226,6 +226,14 @@
           1
           false)
         (packet
+          (net.udp-peek! (&mut copy) (buf.as-mut-bytes (&mut out)) 0 0 (limits))
+          0
+          true)
+        (packet
+          (net.udp-peek! (&mut copy) (buf.as-mut-bytes (&mut out)) 0 1 (limits))
+          1
+          false)
+        (packet
           (net.udp-receive!
             (&mut copy)
             (buf.as-mut-bytes (&mut out))

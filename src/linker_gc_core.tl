@@ -156,9 +156,6 @@
 (define (enabled? [c : (& Core)]) : bool
   c.enabled)
 
-(define (finished? [c : (& Core)]) : bool
-  c.finished)
-
 (define (set-enabled! [c : (&mut Core)] [enabled : bool]) : unit
   (set! (deref c).enabled enabled))
 

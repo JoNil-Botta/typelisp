@@ -1,0 +1,2 @@
+match_nested_mut_ref_region_ok|check-ok|tests/safety/match_nested_mut_ref_region_ok.tl|-|-
+match_nested_mut_ref_region_reject|check-fail|tests/safety/match_nested_mut_ref_region_reject.tl|tests/safety/match_nested_mut_ref_region_reject.tl:13:3|error[E0210]: typecheck: match arm result type mismatch: expected (&mut r (&mut r i64)), found (&mut s (&mut r i64))

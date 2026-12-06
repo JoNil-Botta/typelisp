@@ -69,3 +69,5 @@ TYPELISP_LINT_BASELINE_GENERATE=1 TYPELISP_LINT_WORKERS=2 scripts/check-tl-lint.
 ```
 
 Never regenerate to admit a new finding. Fix it or add a narrow `;; lint-allow: <rule-id>` with a reason instead. `scripts/lint-migrate-boolean.sh` applies the `noncanonical-boolean-expression` rewrites from saved flat lint output to selected paths.
+
+A source whose typecheck fails is tolerated as with `--check`: its syntax findings are still generated and matched, but its semantic findings (such as `unused-must-use-value`) are absent. Such files are never silent. Each one is listed as a `semantic-skipped <path>` report line (a progress event in JSON mode), and the summary counts them as `semantic-skipped=N`.

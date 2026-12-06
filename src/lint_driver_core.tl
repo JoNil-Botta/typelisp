@@ -1034,6 +1034,11 @@
 (define selfhost-lint-typed-error : String
   "")
 
+;; Set when baseline mode tolerated a typecheck failure as check mode does: the
+;; file's syntax findings still match the baseline, its semantic ones are absent.
+(define selfhost-lint-semantic-skipped : bool
+  false)
+
 (define (selfhost-lint-unsafe-surface-cache-reset!) : unit
   (set!
     selfhost-lint-unsafe-surface-cache
@@ -1620,6 +1625,7 @@
     [unused-unsafe : tc.TcUnusedUnsafeState
       (tc.tc-job-state-unused-unsafe job-state)]
     (set! selfhost-lint-typed-error "")
+    (set! selfhost-lint-semantic-skipped false)
     (when
       track-unsafe?
       (tc.tc-unused-unsafe-tracking-reset! unused-unsafe (string.copy (& path))))
@@ -1720,11 +1726,15 @@
               (let
                 [tli-error : String
                   (selfhost-lint-extra-tli-error (& (deref diag)))]
+                (when
+                  (and
+                    (string.eq (& tli-error) "")
+                    (not track-unsafe?)
+                    (!= baseline-file 0))
+                  (set! selfhost-lint-semantic-skipped true))
                 (set!
                   selfhost-lint-typed-error
-                  (if (and
-                    (string.eq (& tli-error) "")
-                    (or track-unsafe? (!= baseline-file 0)))
+                  (if (and (string.eq (& tli-error) "") track-unsafe?)
                     (let
                       [first
                         (cdiag.compiler-diagnostic-list-first (deref diag))]
@@ -1847,6 +1857,7 @@
   [policy : (& lint_policy.LintPolicyResolution)]
   [baseline-file : i64]) : lint_core.LintFindings
   (set! selfhost-lint-typed-error "")
+  (set! selfhost-lint-semantic-skipped false)
   (if (lint_policy.lint-policy-rule-enabled? policy "unused-unsafe")
     (selfhost-lint-unsafe-surface-prepare!
       path
@@ -2003,6 +2014,7 @@
   ;; Never let a prior request's compact cache survive into the next one;
   ;; explicit file/package batches reset once in their outer batch arena.
   (set! selfhost-lint-typed-error "")
+  (set! selfhost-lint-semantic-skipped false)
   (selfhost-lint-unsafe-surface-cache-reset!)
   (lint_core.lint-unused-unsafe-classifier-reset!)
   (let
@@ -4005,6 +4017,7 @@
 
 (define (selfhost-lint-reset-file-state!) : unit
   (set! selfhost-lint-typed-error "")
+  (set! selfhost-lint-semantic-skipped false)
   (lint_core.lint-unused-unsafe-classifier-reset!)
   (tc.tc-prefix-snapshot-cache-clear!)
   (compiler_check_core.compiler-check-reset-pools!)
@@ -4165,6 +4178,10 @@
               (selfhost-lint-language-cfgs invocation)
               (& invocation.policy)
               file)]
+          [_skipped : unit
+            (when
+              (and (!= file 0) selfhost-lint-semantic-skipped)
+              (baseline.semantic-skipped! invocation.baseline input-path))]
           [indexed : cdiag.CompilerDiagnosticSource
             (cdiag.compiler-diagnostic-source-index source)]
           [result : lint_result.LintResult
@@ -4253,6 +4270,10 @@
               (selfhost-lint-language-cfgs invocation)
               (& invocation.policy)
               file)]
+          [_skipped : unit
+            (when
+              (and (!= file 0) selfhost-lint-semantic-skipped)
+              (baseline.semantic-skipped! invocation.baseline input-path))]
           [indexed : cdiag.CompilerDiagnosticSource
             (cdiag.compiler-diagnostic-source-index source)]
           [result : lint_result.LintResult

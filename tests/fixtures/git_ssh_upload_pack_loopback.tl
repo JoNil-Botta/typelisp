@@ -33,8 +33,6 @@
   "")
 (define listed : String
   "")
-(define connections : i64
-  0)
 (define packed : String
   "")
 
@@ -119,7 +117,6 @@
 (define (error-name [error : (& error gs.GitSshError)]) : String
   (match error
     [(GitSshOpenRefused _) "open refused"]
-    [(GitSshEnvRefused) "env refused"]
     [(GitSshExecRefused) "exec refused"]
     [(GitSshChannelProtocol) "channel protocol"]
     [(GitSshDisconnected) "disconnected"]
@@ -136,8 +133,7 @@
     [(GitSshMissingExitStatus) "missing exit status"]
     [_ "start"]))
 
-;: Drive the fetch on the current connection. A refused env request opens a
-;: second authenticated connection for the retry.
+;: Drive the fetch on its one connection and channel.
 (define (drive [step : gs.GitSshStep] [exchange : client.Exchanger]) : String
   (match step
     [(GitSshAdvance t)
@@ -169,12 +165,6 @@
                 (base.now))
               answer.exchanger)]
           [_ (io.panic "Git SSH fixture KEX reply failed")]))]
-    [(GitSshNeedConnection t)
-      (client.close-exchanger exchange)
-      (set! connections (+ connections 1))
-      (with
-        ([stream (base.connect (& (identity))) net.cleanup-tcp-stream])
-        (run-on (&mut stream) (Retry t)))]
     [(GitSshPack bytes t)
       (set! packed (str_cat.str-cat (string.copy (& packed)) bytes))
       (drive (gs.git-ssh-step t (gs.GitSshContinue) (base.now)) exchange)]
@@ -206,14 +196,11 @@
           "Git SSH fixture fetch failed: "
           (error-name (& error))))]))
 
-(defenum Pending
-  (:cleanup close-pending)
-  (Fresh remote.GitSshUploadPackRequest)
-  (Retry gs.GitSshTransport (:owned)))
-
 ;: Log in on `stream` and run the fetch there. The stream slot of this frame
 ;: is the transport's I/O context, so the fetch runs inside it.
-(define (run-on [stream : (&mut net.TcpStream)] [pending : Pending]) : String
+(define (run-on
+  [stream : (&mut net.TcpStream)]
+  [request : remote.GitSshUploadPackRequest]) : String
   (let
     [context
       (unsafe
@@ -221,12 +208,9 @@
     [authenticated (login context)]
     [conn authenticated.conn]
     [exchange authenticated.exchange]
-    (match pending
-      [(Fresh request)
-        (drive
-          (gs.git-ssh-start conn request (session) (limits) (base.now))
-          exchange)]
-      [(Retry t) (drive (gs.git-ssh-connect t conn (base.now)) exchange)])))
+    (drive
+      (gs.git-ssh-start conn request (session) (limits) (base.now))
+      exchange)))
 
 (define (keep-going) : bool
   true)
@@ -303,16 +287,9 @@
         [version : String
           (with
             ([stream (base.connect (& (identity))) net.cleanup-tcp-stream])
-            (run-on (&mut stream) (Fresh request)))]
+            (run-on (&mut stream) request))]
         (unless
           (string.eq (& version) (& expect))
           (io.panic (str_cat.str-cat "Git SSH fixture selected " version)))
-        (unless
-          (=
-            connections
-            (if (string.eq (& expect) "v2")
-              0
-              1))
-          (io.panic "Git SSH fixture connection count"))
         (verify-pack objects)
         0))))

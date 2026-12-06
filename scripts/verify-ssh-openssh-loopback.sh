@@ -168,8 +168,9 @@ printf '[ssh-interop] PASS: wrong host pin rejected, Ed25519 auth and exec verif
 
 # Git upload-pack phase (#7080) on its own daemon instances: a daemon that
 # accepts GIT_PROTOCOL serves protocol v2; the default environment policy
-# refuses the env request and the adapter's one retry connection fetches v0.
-# Both fetch refs and a pack from real git-upload-pack and verify every object.
+# refuses the env request and the exec on the same channel fetches v0. Both
+# fetch refs and a pack from real git-upload-pack over one authenticated
+# connection and one exec session, and verify every object.
 stop_daemon
 command -v git >/dev/null 2>&1 || fail_fixture "git is missing (the Git upload-pack phase needs it)"
 repo="$run_dir/repo"
@@ -198,6 +199,10 @@ run_git_phase() {
         "$run_dir/client" "ssh://$user@$host:$port$repo" "$2" "$head" "$objects" ||
         fail_fixture "Git upload-pack $2 fetch failed"
     stop_daemon
+    [ "$(grep -c 'Accepted publickey for ' "$run_dir/sshd.log")" = 1 ] ||
+        fail_fixture "Git upload-pack $2 fetch did not use exactly one connection"
+    [ "$(grep -c 'Starting session: command ' "$run_dir/sshd.log")" = 1 ] ||
+        fail_fixture "Git upload-pack $2 fetch did not use exactly one exec channel"
 }
 run_git_phase 'AcceptEnv GIT_PROTOCOL' v2
 run_git_phase '' v0

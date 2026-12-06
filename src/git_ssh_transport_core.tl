@@ -11,14 +11,14 @@
 ;; its complete pack, the channel closed in order and the remote reported
 ;; `exit-status 0`.
 ;;
-;; The `stdlib.ssh_exec` engine closes its channel and transport on a refused
-;; env request. The adapter then asks the caller for one fresh authenticated
-;; connection (`GitSshNeedConnection`) and runs the same command there without
-;; an env request; that retry happens at most once and every later failure is
-;; terminal. No other failure retries, reconnects or downgrades.
+;; A refused env request is not a failure: the `stdlib.ssh_exec` engine sends
+;; the exec request on the same channel, and a server that ignored
+;; `GIT_PROTOCOL` advertises v0/v1. No failure retries, reconnects or
+;; downgrades.
 ;;
 ;; The adapter performs no I/O of its own: the caller drives `git-ssh-step` on
-;; readiness and answers key re-exchange steps. SSH stderr is drained into a
+;; readiness and answers key re-exchange steps. Stdout reads allocate on every
+;; step, so callers run the step loop in a scratch region. SSH stderr is drained into a
 ;; separate bounded buffer and reported, sanitized, only with a failure.
 ;; Errors carry no endpoint, command or credential byte; remote text (`ERR`,
 ;; exit-signal name, stderr) is sanitized and bounded.
@@ -44,7 +44,6 @@
   (GitSshInvalidRequest)
   (GitSshStartRefused)
   (GitSshOpenRefused i64)
-  (GitSshEnvRefused)
   (GitSshExecRefused)
   (GitSshChannelProtocol)
   (GitSshDisconnected)
@@ -80,15 +79,12 @@
   (GitSshEndOk)
   (GitSshEndExit GitSshError)
   (GitSshEndMissing)
-  (GitSshEndFailed GitSshError)
-  (GitSshEndRetry))
+  (GitSshEndFailed GitSshError))
 
-;: The exec owner: running, waiting for the retry connection, or finished with
-;: its unread output.
+;: The exec owner: running, or finished with its unread output.
 (defenum GitSshStage
   (:cleanup git-ssh-drop-stage)
   (GitSshLive ex.Exec (:owned))
-  (GitSshAwaiting)
   (GitSshDone sess.Result))
 
 ;: Everything but the exec owner. `stdin` holds planned request bytes from
@@ -106,7 +102,6 @@
   (stdin-at i64)
   (end-after bool)
   (eof-sent bool)
-  (retried bool)
   (drain bool)
   (complete bool)
   (input-ended bool)
@@ -133,16 +128,14 @@
 
 ;: Step again at once (`Advance`), wait for transport readiness (`Wait`:
 ;: readable interest, writer blocked), answer a key re-exchange step through
-;: `git-ssh-kex-*`, supply the retry connection with `git-ssh-connect` (or
-;: `git-ssh-decline`), supply wants with `git-ssh-want` after the listed
-;: `Refs`, take one session event, or finish.
+;: `git-ssh-kex-*`, supply wants with `git-ssh-want` after the listed `Refs`,
+;: take one session event, or finish.
 (defenum GitSshStep
   (:cleanup git-ssh-drop-step)
   (GitSshAdvance GitSshTransport (:owned))
   (GitSshWait bool bool GitSshTransport (:owned))
   (GitSshNeedKexInit GitSshTransport (:owned))
   (GitSshNeedKexReply GitSshTransport (:owned))
-  (GitSshNeedConnection GitSshTransport (:owned))
   (GitSshPack String GitSshTransport (:owned))
   (GitSshProgress String GitSshTransport (:owned))
   (GitSshShallow git_object.GitObjectId GitSshTransport (:owned))
@@ -206,7 +199,6 @@
         false
         false
         false
-        false
         (GitSshCancelled)
         false
         (GitSshCancelled)
@@ -264,36 +256,6 @@
     (set! state.drain true)
     (git-ssh-advance state stage)))
 
-;: Run the same command, without the env request, on the fresh authenticated
-;: connection `GitSshNeedConnection` asked for.
-(define (git-ssh-connect
-  [transport : GitSshTransport]
-  [conn : ua.Connection]
-  [now : i64]) : GitSshStep
-  (let
-    [state : GitSshState transport.state]
-    [stage : GitSshStage transport.stage]
-    (match stage
-      [(GitSshAwaiting)
-        (set! state.retried true)
-        (set! state.end (GitSshEndOk))
-        (git-ssh-open state conn (sess.NoEnv) now)]
-      [(GitSshLive x)
-        (ex.close x)
-        (ua.close-connection conn)
-        (git-ssh-fail state (GitSshChannelProtocol))]
-      [(GitSshDone _)
-        (ua.close-connection conn)
-        (git-ssh-fail state (GitSshChannelProtocol))])))
-
-;: The caller cannot supply the retry connection: the env refusal is final.
-(define (git-ssh-decline [transport : GitSshTransport]) : GitSshStep
-  (let
-    [state : GitSshState transport.state]
-    [stage : GitSshStage transport.stage]
-    (git-ssh-drop-stage stage)
-    (git-ssh-fail state (GitSshEnvRefused))))
-
 ;: Supply the exact KEX_ECDH_INIT payload owed after `GitSshNeedKexInit`. A
 ;: refused payload rejects the exchange; the next step reports the failure.
 (define (git-ssh-kex-init [transport : GitSshTransport] [payload : (& bytes)]) : GitSshTransport
@@ -305,7 +267,6 @@
         (if (ex.kex-init! (&mut x) payload)
           (GitSshTransport state (GitSshLive x))
           (GitSshTransport state (GitSshLive (ex.kex-reject x))))]
-      [(GitSshAwaiting) (GitSshTransport state (GitSshAwaiting))]
       [(GitSshDone result) (GitSshTransport state (GitSshDone result))])))
 
 ;: Supply the verified exchange output owed after `GitSshNeedKexReply`.
@@ -315,9 +276,6 @@
     [stage : GitSshStage transport.stage]
     (match stage
       [(GitSshLive x) (GitSshTransport state (GitSshLive (ex.kex-keys x keys)))]
-      [(GitSshAwaiting)
-        (tr.close-kex-keys keys)
-        (GitSshTransport state (GitSshAwaiting))]
       [(GitSshDone result)
         (tr.close-kex-keys keys)
         (GitSshTransport state (GitSshDone result))])))
@@ -329,7 +287,6 @@
     [stage : GitSshStage transport.stage]
     (match stage
       [(GitSshLive x) (GitSshTransport state (GitSshLive (ex.kex-reject x)))]
-      [(GitSshAwaiting) (GitSshTransport state (GitSshAwaiting))]
       [(GitSshDone result) (GitSshTransport state (GitSshDone result))])))
 
 ;: Whether the exchange step can read the live transport.
@@ -371,7 +328,6 @@
           [(MissingExit) (GitSshEndMissing)])
         (GitSshEndFailed (GitSshChannelProtocol)))]
     [(OpenRefused code _ _) (GitSshEndFailed (GitSshOpenRefused code))]
-    [(EnvRefused) (GitSshEndRetry)]
     [(ExecRefused) (GitSshEndFailed (GitSshExecRefused))]
     [(Cancelled) (GitSshEndFailed (GitSshCancelled))]
     [(Disconnected) (GitSshEndFailed (GitSshDisconnected))]
@@ -579,7 +535,7 @@
         (unless quiet (git-ssh-feed! state read.count) (return true))))
     false))
 
-;: The channel finished: decide its end, then retry, drain or conclude.
+;: The channel finished: decide its end, then drain or conclude.
 (define (git-ssh-finished [state : GitSshState] [x : ex.Exec]) : GitSshStep
   (match (ex.finish x)
     [(NotFinished back) (git-ssh-advance state (GitSshLive back))]
@@ -589,14 +545,7 @@
         [cause : ex.Cause outcome.cause]
         (set! state.end (git-ssh-end (& result) (& cause)))
         (set! state.fault-before-end state.faulted)
-        (match (& state.end)
-          [(GitSshEndRetry)
-            (if (or state.retried state.stopped state.faulted)
-              (begin
-                (set! state.end (GitSshEndFailed (GitSshEnvRefused)))
-                (git-ssh-conclude state))
-              (GitSshNeedConnection (GitSshTransport state (GitSshAwaiting))))]
-          [_ (git-ssh-advance state (GitSshDone result))]))]))
+        (git-ssh-advance state (GitSshDone result)))]))
 
 (define (git-ssh-live [state : GitSshState] [x : ex.Exec] [now : i64]) : GitSshStep
   (when
@@ -646,7 +595,6 @@
     (match end
       [(GitSshEndFailed error) (git-ssh-fail state error)]
       [(GitSshEndExit error) (git-ssh-fail state error)]
-      [(GitSshEndRetry) (git-ssh-fail state (GitSshEnvRefused))]
       [(GitSshEndMissing)
         (if state.faulted
           (let
@@ -723,8 +671,4 @@
         [(GitSshContinue) unit]))
     (match stage
       [(GitSshLive x) (git-ssh-live state x now)]
-      [(GitSshAwaiting)
-        (if state.stopped
-          (git-ssh-conclude state)
-          (GitSshNeedConnection (GitSshTransport state (GitSshAwaiting))))]
       [(GitSshDone result) (git-ssh-done state result)])))

@@ -1,6 +1,6 @@
 ;; Native driver for the #7080 Git-over-SSH adapter: real upload-pack v2 and
 ;; v0 captures through the authenticated SSH exec engine and a sealed scripted
-;; peer, including ls-refs, the env-refusal retry and Git failures.
+;; peer, including ls-refs, env refusal on the same channel and Git failures.
 (import stdlib.iterator)
 (import stdlib.string)
 (import git_ssh_transport_tests as fixtures)
@@ -11,18 +11,18 @@
     (fixtures.st-v0-script split split))
   (let
     [outcome : String (fixtures.st-fetch)]
-    (fixtures.st-check-fetch v2 1 "native")
+    (fixtures.st-check-fetch v2 "native")
     (string.eq
       (& outcome)
       (if v2
         "v2 deepen ofs-delta"
         "v0 deepen ofs-delta"))))
 
-(define (retry-ok? [v2 : bool]) : bool
+(define (env-refused-ok? [v2 : bool]) : bool
   (fixtures.st-env-refused-script v2)
   (let
     [outcome : String (fixtures.st-fetch)]
-    (fixtures.st-check-fetch v2 2 "native retry")
+    (fixtures.st-check-fetch v2 "native env refused")
     (string.eq
       (& outcome)
       (if v2
@@ -48,8 +48,8 @@
     (fetch-ok? true 1)
     (fetch-ok? true 512)
     (fetch-ok? false 3)
-    (retry-ok? false)
-    (retry-ok? true)
+    (env-refused-ok? false)
+    (env-refused-ok? true)
     (ls-refs-ok?)
     (failures-ok?))
     42

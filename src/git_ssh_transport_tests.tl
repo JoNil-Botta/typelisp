@@ -1,8 +1,8 @@
 ;; git_ssh_transport_tests.tl - The #7074 fetch session over one scripted SSH
 ;; exec channel (#7080): real upload-pack v2 and v0 captures through the
 ;; authenticated `stdlib.ssh_exec` engine and a sealed scripted peer, in small
-;; SSH data and transport read splits, with the env-refusal retry, every
-;; channel and Git failure, bounded stderr and cancellation at every step.
+;; SSH data and transport read splits, with env refusal on the same channel,
+;; every channel and Git failure, bounded stderr and cancellation at every step.
 (import stdlib.byte_buf as buf)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -40,8 +40,6 @@
   "")
 (define st-out-2 : String
   "")
-(define st-retry-out-0 : String
-  "")
 (define st-at-1 : i64
   0)
 (define st-at-2 : i64
@@ -60,8 +58,6 @@
   4096)
 (define st-budget : i64
   1073741824)
-(define st-decline : bool
-  false)
 (define st-interrupt-at : i64
   0)
 (define st-interrupt : i64
@@ -95,8 +91,6 @@
 (define st-envs : i64
   0)
 (define st-execs : i64
-  0)
-(define st-connections : i64
   0)
 (define st-closes : i64
   0)
@@ -140,7 +134,6 @@
   (set! st-out-0 "")
   (set! st-out-1 "")
   (set! st-out-2 "")
-  (set! st-retry-out-0 "")
   (set! st-at-1 0)
   (set! st-at-2 0)
   (set! st-err "")
@@ -150,13 +143,11 @@
   (set! st-code 0)
   (set! st-window 4096)
   (set! st-budget 1073741824)
-  (set! st-decline false)
   (set! st-interrupt-at 0)
   (set! st-interrupt 0)
   (set! st-channel 0)
   (set! st-envs 0)
   (set! st-execs 0)
-  (set! st-connections 0)
   (set! st-closes 0)
   (set! st-steps 0)
   (set! st-controls 0)
@@ -197,7 +188,7 @@
       (string.string-length (& gh.gh-v2-request))))
   (set! st-out-2 (string.copy (& gh.gh-v2-fetch))))
 
-;: A fetch whose first channel refuses the env request.
+;: A fetch whose channel refuses the env request.
 (define (st-env-refused-script [v2 : bool]) : unit
   (if v2
     (st-v2-script 7 13)
@@ -232,12 +223,7 @@
     (str_cat.str-cat
       (string.copy (& st-pending-out))
       (cond
-        [(= part 1)
-          (if (and
-            (= st-channel 2)
-            (> (string.string-length (& st-retry-out-0)) 0))
-            (string.copy (& st-retry-out-0))
-            (string.copy (& st-out-0)))]
+        [(= part 1) (string.copy (& st-out-0))]
         [(= part 2) (string.copy (& st-out-1))]
         [else (string.copy (& st-out-2))]))))
 
@@ -265,7 +251,6 @@
   (cond
     [(st-same? message (xa.env-request))
       (set! st-envs (+ st-envs 1))
-      (gh.gh-require (= st-channel 1) "env only on the first channel")
       (st-send!
         p
         (xa.head
@@ -443,7 +428,6 @@
     [(GitSshStartRefused) "StartRefused"]
     [(GitSshOpenRefused code)
       (str_cat.str-cat "OpenRefused:" (gh.gh-decimal code))]
-    [(GitSshEnvRefused) "EnvRefused"]
     [(GitSshExecRefused) "ExecRefused"]
     [(GitSshChannelProtocol) "ChannelProtocol"]
     [(GitSshDisconnected) "Disconnected"]
@@ -496,17 +480,6 @@
       (gs.git-ssh-abandon t)
       (st-retire p)
       "NeedKexReply"]
-    [(GitSshNeedConnection t)
-      (set! st-connections (+ st-connections 1))
-      (st-retire p)
-      (if st-decline
-        (st-drive (gs.git-ssh-decline t) (tx.new-peer))
-        (begin
-          (tx.reset! st-read 4096)
-          (let
-            [q (tx.new-peer)]
-            [conn (st-connection (&mut q))]
-            (st-drive (gs.git-ssh-connect t conn st-now) q))))]
     [(GitSshPack bytes t)
       (set! st-pack (str_cat.str-cat (string.copy (& st-pack)) bytes))
       (st-drive (gs.git-ssh-step t (st-control) st-now) p)]
@@ -573,8 +546,8 @@
     (str_cat.str-cat message ": got " actual ", want " expected)))
 
 ;: Check the exchange of a successful fetch: requests, EOF, pack, shallow
-;: boundary, progress, and one transport close per connection.
-(define (st-check-fetch [v2 : bool] [connections : i64] [label : String]) : unit
+;: boundary, progress, one exec on one channel and one transport close.
+(define (st-check-fetch [v2 : bool] [label : String]) : unit
   (st-is
     (string.copy (& st-sent-1))
     (if v2
@@ -588,12 +561,10 @@
   (gh.gh-require (= st-shallow 1) (str_cat.str-cat label " shallow boundary"))
   (gh.gh-require (> st-progress 0) (str_cat.str-cat label " progress"))
   (gh.gh-require (= st-execs 1) (str_cat.str-cat label " one exec"))
+  (gh.gh-require (= st-channel 1) (str_cat.str-cat label " one channel"))
   (gh.gh-require
-    (= st-closes connections)
-    (str_cat.str-cat label " each transport closed once"))
-  (gh.gh-require
-    (= st-connections (- connections 1))
-    (str_cat.str-cat label " retry connections")))
+    (= st-closes 1)
+    (str_cat.str-cat label " one connection, closed once")))
 
 ;; --- tests -------------------------------------------------------------------
 (test
@@ -601,18 +572,18 @@
   (for [split (iterator.range 1 8)]
     (st-v2-script split (+ 1 (* 13 (- split 1))))
     (st-is (st-fetch) "v2 deepen ofs-delta" "v2 outcome")
-    (st-check-fetch true 1 "v2")
+    (st-check-fetch true "v2")
     (gh.gh-require (= st-envs 1) "one env request"))
   (st-v2-script 512 4096)
   (st-is (st-fetch) "v2 deepen ofs-delta" "v2 outcome, whole packets")
-  (st-check-fetch true 1 "v2 whole"))
+  (st-check-fetch true "v2 whole"))
 
 (test
   git-ssh-v0-advertisement-selects-legacy-despite-accepted-env
   (for [split (iterator.range 1 8)]
     (st-v0-script split (+ 1 (* 11 (- split 1))))
     (st-is (st-fetch) "v0 deepen ofs-delta" "v0 outcome")
-    (st-check-fetch false 1 "v0")
+    (st-check-fetch false "v0")
     (gh.gh-require (= st-envs 1) "env accepted, legacy advertised")))
 
 (test
@@ -630,28 +601,24 @@
     (gh.gh-require (= st-execs 1) "one exec")))
 
 (test
-  git-ssh-env-refusal-retries-once-without-env
+  git-ssh-env-refusal-continues-on-the-same-channel
   (st-env-refused-script false)
-  (st-is (st-fetch) "v0 deepen ofs-delta" "env refused, legacy on retry")
-  (st-check-fetch false 2 "retry")
-  (gh.gh-require (= st-envs 1) "env only on the first channel")
+  (st-is (st-fetch) "v0 deepen ofs-delta" "env refused, legacy advertised")
+  (st-check-fetch false "env refused")
+  (gh.gh-require (= st-envs 1) "one env request")
   (st-env-refused-script true)
-  (st-is (st-fetch) "v2 deepen ofs-delta" "env refused, v2 advertised on retry")
-  (st-check-fetch true 2 "retry v2"))
+  (st-is (st-fetch) "v2 deepen ofs-delta" "env refused, v2 advertised")
+  (st-check-fetch true "env refused v2"))
 
 (test
   git-ssh-env-refusal-then-exec-refusal-is-terminal
   (st-v0-script 512 4096)
   (set! st-env-refuse true)
-  (set! st-exec-refuse 2)
-  (st-is (st-fetch) "ExecRefused" "second refusal")
-  (gh.gh-require (= st-connections 1) "one retry connection")
-  (gh.gh-require (= st-closes 2) "both transports closed")
-  (st-v0-script 512 4096)
-  (set! st-env-refuse true)
-  (set! st-decline true)
-  (st-is (st-fetch) "EnvRefused" "retry declined")
-  (gh.gh-require (= st-execs 0) "no exec without the retry"))
+  (set! st-exec-refuse 1)
+  (st-is (st-fetch) "ExecRefused" "exec refused after env refusal")
+  (gh.gh-require (= st-execs 1) "exec on the same channel")
+  (gh.gh-require (= st-channel 1) "one channel")
+  (gh.gh-require (= st-closes 1) "one connection, closed once"))
 
 (test
   git-ssh-channel-failures-are-distinct
@@ -661,7 +628,7 @@
   (st-v2-script 512 4096)
   (set! st-exec-refuse 1)
   (st-is (st-fetch) "ExecRefused" "exec refused")
-  (gh.gh-require (= st-connections 0) "no retry after an exec refusal")
+  (gh.gh-require (= st-channel 1) "one channel after an exec refusal")
   (st-v2-script 512 4096)
   (set! st-end 3)
   (st-is (st-fetch) "Disconnected" "transport disconnect")
@@ -677,7 +644,7 @@
   (st-v2-script 512 4096)
   (set! st-budget 64)
   (st-is (st-fetch) "ResourceLimit" "byte budget")
-  (gh.gh-require (= st-connections 0) "no failure retries"))
+  (gh.gh-require (= st-channel 1) "one channel after a failure"))
 
 (test
   git-ssh-exit-records-decide-success
@@ -783,7 +750,7 @@
             "TimedOut")
           (str_cat.str-cat "interrupted at " (gh.gh-decimal at)))
         (gh.gh-require (= st-closes 1) "closed once")
-        (gh.gh-require (= st-connections 0) "no retry after a stop")))))
+        (gh.gh-require (<= st-channel 1) "at most one channel after a stop")))))
 
 (test
   git-ssh-request-and-limits-are-checked

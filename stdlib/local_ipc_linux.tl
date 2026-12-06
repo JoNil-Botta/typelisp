@@ -48,53 +48,53 @@
 (import stdlib.local_ipc)
 (import stdlib.local_ipc_slots as slots)
 (import stdlib.time)
-(import stdlib.net_linux_sys)
-(import stdlib.net_linux_sys.host-errno)
+(import stdlib.net_linux_core)
+(import stdlib.net_linux_core.host-errno)
 
 ;; lint-allow: unused-import -- preserves the IPC-qualified Linux pollfd layout.
-(import stdlib.net_linux_sys.LinuxPollFd)
-(import stdlib.net_linux_sys.LinuxSockLen)
+(import stdlib.net_linux_core.LinuxPollFd)
+(import stdlib.net_linux_core.LinuxSockLen)
 
 ;: Linux x86-64 syscall numbers.
 (define syscall-read : i64
-  (net_linux_sys.syscall-number (net_linux_sys.Read)))
+  (net_linux_core.syscall-number (net_linux_core.Read)))
 
 ;: See `syscall-read`.
 (define syscall-close : i64
-  (net_linux_sys.syscall-number (net_linux_sys.Close)))
+  (net_linux_core.syscall-number (net_linux_core.Close)))
 
 ;: See `syscall-read`.
 (define syscall-poll : i64
-  (net_linux_sys.syscall-number (net_linux_sys.Poll)))
+  (net_linux_core.syscall-number (net_linux_core.Poll)))
 
 ;: See `syscall-read`.
 (define syscall-socket : i64
-  (net_linux_sys.syscall-number (net_linux_sys.Socket)))
+  (net_linux_core.syscall-number (net_linux_core.Socket)))
 
 ;: See `syscall-read`.
 (define syscall-connect : i64
-  (net_linux_sys.syscall-number (net_linux_sys.Connect)))
+  (net_linux_core.syscall-number (net_linux_core.Connect)))
 
 ;: See `syscall-read`.
 (define syscall-sendto : i64
-  (net_linux_sys.syscall-number (net_linux_sys.SendTo)))
+  (net_linux_core.syscall-number (net_linux_core.SendTo)))
 
 ;: See `syscall-read`.
 (define syscall-getsockopt : i64
-  (net_linux_sys.syscall-number (net_linux_sys.GetSockOpt)))
+  (net_linux_core.syscall-number (net_linux_core.GetSockOpt)))
 
 ;: See `syscall-read`.
 (define syscall-newfstatat : i64
-  (net_linux_sys.syscall-number (net_linux_sys.NewFstatAt)))
+  (net_linux_core.syscall-number (net_linux_core.NewFstatAt)))
 
 ;: `AF_UNIX`.
 (define af-unix : i64
-  net_linux_sys.af-unix)
+  net_linux_core.af-unix)
 
 ;: `SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC`: the only socket type this
 ;: adapter creates, atomically nonblocking and close-on-exec.
 (define socket-type : i64
-  (bit-or net_linux_sys.sock-stream net_linux_sys.socket-flags))
+  (bit-or net_linux_core.sock-stream net_linux_core.socket-flags))
 
 ;: `struct sockaddr_un`: 110 bytes, `sun_family` at 0, `sun_path[108]` at 2.
 (define sockaddr-path-offset : i64
@@ -102,7 +102,7 @@
 
 ;: `SOL_SOCKET`.
 (define sol-socket : i64
-  net_linux_sys.sol-socket)
+  net_linux_core.sol-socket)
 
 ;: `SO_PEERCRED`.
 (define so-peercred : i64
@@ -143,27 +143,27 @@
 
 ;: `MSG_NOSIGNAL`.
 (define msg-nosignal : i64
-  net_linux_sys.msg-nosignal)
+  net_linux_core.msg-nosignal)
 
 ;: `poll` event bits.
 (define pollin : i64
-  net_linux_sys.pollin)
+  net_linux_core.pollin)
 
 ;: See `pollin`.
 (define pollout : i64
-  net_linux_sys.pollout)
+  net_linux_core.pollout)
 
 ;: See `pollin`.
 (define pollerr : i64
-  net_linux_sys.pollerr)
+  net_linux_core.pollerr)
 
 ;: See `pollin`.
 (define pollhup : i64
-  net_linux_sys.pollhup)
+  net_linux_core.pollhup)
 
 ;: See `pollin`.
 (define pollnval : i64
-  net_linux_sys.pollnval)
+  net_linux_core.pollnval)
 
 ;: Linux errno values this adapter distinguishes.
 (define eperm : i64
@@ -175,11 +175,11 @@
 
 ;: See `eperm`.
 (define eintr : i64
-  net_linux_sys.eintr)
+  net_linux_core.eintr)
 
 ;: See `eperm`.
 (define ebadf : i64
-  net_linux_sys.ebadf)
+  net_linux_core.ebadf)
 
 ;: See `eperm`. Also `EWOULDBLOCK`.
 (define eagain : i64
@@ -263,15 +263,15 @@
 
 ;: See `eperm`.
 (define ealready : i64
-  net_linux_sys.ealready)
+  net_linux_core.ealready)
 
 ;: See `eperm`.
 (define einprogress : i64
-  net_linux_sys.einprogress)
+  net_linux_core.einprogress)
 
 ;: Largest descriptor a kernel returns; anything larger is adapter corruption.
 (define fd-max : i64
-  net_linux_sys.fd-max)
+  net_linux_core.fd-max)
 
 ;: Linux `struct ucred`: 12 bytes, 4-aligned.
 (defstruct LinuxUcred
@@ -384,11 +384,11 @@
 
 ;: Only this unsafe capability may pass native scratch addresses to the test script.
 (unsafe
-  (define (ipc-host) : net_linux_sys.Host
-    (net_linux_sys.Host
+  (define (ipc-host) : net_linux_core.Host
+    (net_linux_core.Host
       (cfg
         test
-        (net_linux_sys.Injected
+        (net_linux_core.Injected
           (lambda ([n : i64]
             [a : i64]
             [b : i64]
@@ -398,7 +398,7 @@
             [f : i64]) : i64
             (unsafe
               (test-host n a b c d e f))))
-        (net_linux_sys.Kernel))
+        (net_linux_core.Kernel))
       linux-now-ms)))
 
 ;: A pointer as a syscall argument.
@@ -422,7 +422,7 @@
 
 ;: Payload word of a slot's descriptor.
 (define word-fd : i64
-  net_linux_sys.word-fd)
+  net_linux_core.word-fd)
 
 ;: Release a slot whose close claim this party won: close its descriptor
 ;: unless it was lost, then free the slot.
@@ -436,7 +436,7 @@
           slots.poison-lost)]
       [result
         (unsafe
-          (net_linux_sys.close-slot! (ipc-host) (& descriptor-table) slot))]
+          (net_linux_core.close-slot! (ipc-host) (& descriptor-table) slot))]
       (cond
         [lost (Err (corrupt))]
         ;; Linux releases the descriptor even when close reports EINTR, so it
@@ -497,7 +497,7 @@
 (unsafe
   (define (close-construction [fd : i64]) : unit
     (unsafe
-      (net_linux_sys.close-fd (ipc-host) fd))
+      (net_linux_core.close-fd (ipc-host) fd))
     unit))
 
 ;: Copy the validated name into zeroed `sockaddr_un` storage.
@@ -527,9 +527,9 @@
     (let
       [result : i64
         (unsafe
-          (net_linux_sys.host
+          (net_linux_core.host
             (ipc-host)
-            (net_linux_sys.NewFstatAt)
+            (net_linux_core.NewFstatAt)
             at-fdcwd
             (ptr-arg (ptr-offset address sockaddr-path-offset))
             (ptr-arg status)
@@ -557,8 +557,11 @@
     (let
       [fd : i64
         (unsafe
-          (net_linux_sys.create-fd (ipc-host) af-unix net_linux_sys.sock-stream))]
-      (if (not (net_linux_sys.valid-fd? fd))
+          (net_linux_core.create-fd
+            (ipc-host)
+            af-unix
+            net_linux_core.sock-stream))]
+      (if (not (net_linux_core.valid-fd? fd))
         (begin
           (unsafe
             (slots.slot-unreserve! (& descriptor-table) slot))
@@ -569,9 +572,9 @@
         (let
           [result : i64
             (unsafe
-              (net_linux_sys.host
+              (net_linux_core.host
                 (ipc-host)
-                (net_linux_sys.Connect)
+                (net_linux_core.Connect)
                 fd
                 (ptr-arg address)
                 (+ length 3)
@@ -614,7 +617,7 @@
 ;: written, so this is sound for every argument.
 (define (attempt [policy : LocalIpcLinuxPathPolicy] [name : (& name bytes)]) : local_ipc.LocalIpcConnectStep
   (let
-    [address-storage (net_linux_sys.UnixAddress 0 (make-array u8 108))]
+    [address-storage (net_linux_core.UnixAddress 0 (make-array u8 108))]
     [status-storage : (Array u64 18) (make-array u64 18)]
     [address : (MutPtr u8)
       (unsafe
@@ -703,9 +706,9 @@
               (ptr-cast (ptr-addr-of length) : (MutPtr u8)))]
           [result : i64
             (unsafe
-              (net_linux_sys.host
+              (net_linux_core.host
                 (ipc-host)
-                (net_linux_sys.GetSockOpt)
+                (net_linux_core.GetSockOpt)
                 fd
                 sol-socket
                 so-peercred
@@ -788,9 +791,9 @@
               [result : i64
                 (if writing
                   (unsafe
-                    (net_linux_sys.host
+                    (net_linux_core.host
                       (ipc-host)
-                      (net_linux_sys.SendTo)
+                      (net_linux_core.SendTo)
                       fd
                       data
                       requested
@@ -798,9 +801,9 @@
                       0
                       0))
                   (unsafe
-                    (net_linux_sys.host
+                    (net_linux_core.host
                       (ipc-host)
-                      (net_linux_sys.Read)
+                      (net_linux_core.Read)
                       fd
                       data
                       requested
@@ -875,10 +878,10 @@
   [seen-events : i64]
   [revents : i64]) : LinuxWaitOutcome
   (ipc-wait-outcome
-    (net_linux_sys.poll-result result fd events seen-fd seen-events revents)))
+    (net_linux_core.poll-result result fd events seen-fd seen-events revents)))
 
 ;: Retain IPC poison and errno policy for a classified poll.
-(define (ipc-wait-outcome [outcome : net_linux_sys.PollResult]) : LinuxWaitOutcome
+(define (ipc-wait-outcome [outcome : net_linux_core.PollResult]) : LinuxWaitOutcome
   (match outcome
     [(Idle) (LinuxWaitOutcome (NotReady) slots.poison-none)]
     [(Wake) (LinuxWaitOutcome (Ready) slots.poison-none)]
@@ -926,7 +929,7 @@
             [outcome
               (ipc-wait-outcome
                 (unsafe
-                  (net_linux_sys.poll-slice
+                  (net_linux_core.poll-slice
                     (ipc-host)
                     fd
                     events
@@ -944,7 +947,7 @@
 ;: returns 0 or EINTR; anything else is corruption.
 (define (linux-delay [_context : i64] [ms : i64]) : local_ipc.LocalIpcStatus
   (match (unsafe
-    (net_linux_sys.poll-slice (ipc-host) -1 0 (bounded-slice ms)))
+    (net_linux_core.poll-slice (ipc-host) -1 0 (bounded-slice ms)))
     [(Idle) (Ok)]
     [(PollError code)
       (if (= code eintr)
@@ -1178,7 +1181,7 @@
             (set! row (+ row 1))))
         (if (< scripted 0)
           (unsafe
-            (net_linux_sys.host-raw number a b c d e f))
+            (net_linux_core.host-raw number a b c d e f))
           (begin
             (unsafe
               (test-write-outputs! number a c d e scripted))

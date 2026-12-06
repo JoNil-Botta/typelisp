@@ -1,1 +1,1 @@
-net_linux_core|linux|0,2|tests/integration/net_linux_core.tl|42|-|-|stdlib/net_linux.tl stdlib/net_linux_sys.tl stdlib/local_ipc_slots.tl|stage-stdlib
+net_linux_core|linux|0,2|tests/integration/net_linux_core.tl|42|-|-|stdlib/net_linux.tl stdlib/net_linux_core.tl stdlib/net_linux_sys.tl stdlib/local_ipc_slots.tl|stage-stdlib

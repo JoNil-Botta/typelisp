@@ -11468,7 +11468,83 @@
         2
         (ir.compiler-ir-label-none))
       (ir.compiler-ir-label "pre")
-      "load may sink to same-depth preheader but never into deeper loop")))
+      "load may sink to same-depth preheader but never into deeper loop"))
+  ;; Negative 5: addr-taken store pointer mutated through addr_of blocks load sink.
+  (let
+    [neg-addr-taken-sptr : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_addr_taken_sptr"
+        (irt.blocks
+          "entry:
+             %2 = gep %0, 8 : u8
+             %3 = addr_of %2
+             store_ptr %3, %0 : u64
+             %4 = load %0 : i64
+             store_ptr %2, 99 : i64
+             %5 = eq %1, 0 : i64
+             branch %5, fast, cold
+           fast:
+             return 0
+           cold:
+             return %4"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-addr-taken-sptr)
+        4
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "addr-taken store pointer must block disjoint-offset load sink"))
+  ;; Negative 6: addr-taken intermediate base in load pointer chain blocks sink.
+  (let
+    [neg-addr-taken-mid : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_addr_taken_mid"
+        (irt.blocks
+          "entry:
+             %2 = gep %0, 8 : u8
+             %3 = addr_of %2
+             store_ptr %3, %0 : u64
+             %4 = gep %2, 0 : u8
+             %5 = load %4 : i64
+             store_ptr %0, 99 : i64
+             %6 = eq %1, 0 : i64
+             branch %6, fast, cold
+           fast:
+             return 0
+           cold:
+             return %5"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-addr-taken-mid)
+        5
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "addr-taken intermediate gep base must block disjoint-offset load sink"))
+  ;; Negative 7: redefined base between gep and load blocks disjoint-offset sink.
+  (let
+    [neg-redef-base : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_redef_base"
+        (irt.blocks
+          "entry:
+             %2 = mov %0 : i64
+             %0 = mov %1 : i64
+             %3 = load %2 : i64
+             %4 = gep %0, 8 : u8
+             store_ptr %4, 99 : i64
+             %5 = eq %1, 0 : i64
+             branch %5, fast, cold
+           fast:
+             return 0
+           cold:
+             return %3"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-redef-base)
+        3
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "redefined base between alias and load must block load sink")))
 
 ;; Returns the lhs var id of the `BinOp` whose destination is `dst`, or -1 if it
 ;; is absent or its lhs is not a var. Used to inspect copy-propagation rewrites.

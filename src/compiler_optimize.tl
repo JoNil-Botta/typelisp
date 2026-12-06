@@ -95718,13 +95718,34 @@
   (None)
   (At i64 i64))
 
+(defenum OptSuccessorSinkAddrStep
+  (None)
+  (Step i64 i64 i64))
+
+(define (opt-successor-sink-var-redefined?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [start : i64]
+  [end : i64]
+  [var : i64]) : bool
+  (for [idx (iterator.range start end)]
+    (when
+      (=
+        (ir.compiler-ir-instr-dst (ir.compiler-ir-instr-seq-borrow instrs idx))
+        var)
+      (return true)))
+  false)
+
 (define (opt-successor-sink-addr-step
   [type-segment-bases : i64]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [limit : i64]
-  [var : i64]) : OptSuccessorSinkAddr
+  [scan-limit : i64]
+  [redef-limit : i64]
+  [var : i64]) : OptSuccessorSinkAddrStep
+  (when
+    (or (< var 0) (opt-addr-taken-var? (& opt-function-addr-taken.marks) var))
+    (return (None)))
   (let
-    [idx : i64 (- limit 1)]
+    [idx : i64 (- scan-limit 1)]
     (while (>= idx 0)
       (let
         [instr (ir.compiler-ir-instr-seq-borrow instrs idx)]
@@ -95732,6 +95753,17 @@
           (= (ir.compiler-ir-instr-dst instr) var)
           (match instr
             [(Gep _ (Var base) (I64 k) elem-ty)
+              (when
+                (or
+                  (< base 0)
+                  (= base var)
+                  (opt-addr-taken-var? (& opt-function-addr-taken.marks) base)
+                  (opt-successor-sink-var-redefined?
+                    instrs
+                    (+ idx 1)
+                    redef-limit
+                    base))
+                (return (None)))
               (let
                 [sz : i64
                   (opt-load-loc-type-size type-segment-bases (& elem-ty))]
@@ -95741,12 +95773,23 @@
                     (<= sz 1048576)
                     (>= k (- 0 1073741824))
                     (<= k 1073741824))
-                    (At base (* k sz))
-                    (At var 0))))]
-            [(Mov _ (Var base) _) (return (At base 0))]
-            [_ (return (At var 0))])))
+                    (Step base (* k sz) idx)
+                    (Step var 0 idx))))]
+            [(Mov _ (Var base) _)
+              (when
+                (or
+                  (< base 0)
+                  (opt-addr-taken-var? (& opt-function-addr-taken.marks) base)
+                  (opt-successor-sink-var-redefined?
+                    instrs
+                    (+ idx 1)
+                    redef-limit
+                    base))
+                (return (None)))
+              (return (Step base 0 idx))]
+            [_ (return (Step var 0 idx))])))
       (-= idx 1))
-    (At var 0)))
+    (Step var 0 0)))
 
 (define (opt-successor-sink-addr-offset
   [type-segment-bases : i64]
@@ -95755,17 +95798,23 @@
   [val : (& val ir.CompilerIrValue)]) : OptSuccessorSinkAddr
   (match val
     [(Var v)
-      (match (opt-successor-sink-addr-step type-segment-bases instrs limit v)
-        [(At b1 off1)
+      (match (opt-successor-sink-addr-step
+        type-segment-bases
+        instrs
+        limit
+        limit
+        v)
+        [(Step b1 off1 idx1)
           (if (= b1 v)
             (At b1 off1)
             (match (opt-successor-sink-addr-step
               type-segment-bases
               instrs
+              idx1
               limit
               b1)
-              [(At b2 off2) (At b2 (+ off1 off2))]
-              [(None) (At b1 off1)]))]
+              [(Step b2 off2 _) (At b2 (+ off1 off2))]
+              [(None) (None)]))]
         [(None) (None)])]
     [_ (None)]))
 

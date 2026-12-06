@@ -232,9 +232,7 @@
             (be_state.compiler-backend-peephole-carry-safe-insert!
               backend-state
               stream
-              (be_operand.compiler-backend-asm-label
-                (be_state.compiler-backend-global-shared-view label-scope)
-                cur-label)))
+              (be_operand.compiler-backend-asm-label label-scope cur-label)))
           (compiler-backend-peephole-carry-safe-scan-seq
             backend-state
             stream

@@ -1,0 +1,115 @@
+# Loader candidate probes: recoverable host failures (#8479), and a cwd
+# `./stdlib` that cannot reach an entry in another directory.
+do none
+opt -
+target linux-x86_64
+
+case cwd-stdlib-does-not-reach-other-entry
+hosts linux
+file entry/main.tl
+(import stdlib.io)
+(define (main) : i64
+  (io.println "{}" 42)
+  0)
+end-file
+file poisoned/stdlib/io.tl
+(module stdlib.io)
+(define poisoned : i64 1)
+end-file
+file poisoned/stdlib/comptime.tl
+(((
+end-file
+file poisoned/stdlib/core_macros.tl
+(((
+end-file
+file verify-cwd-stdlib.sh
+set -eu
+compiler=$1
+root=$2
+dir=$3
+mkdir -p "$dir/clean"
+# The entry lives in entry/; only the process's current directory differs.
+compile_in() {
+    (cd "$dir/$1" && "$compiler" compile "$4" --target linux-x86_64 \
+        --stdlib-root "$root/stdlib" $2 -o "$dir/$1.$3.s")
+}
+for mode in prebuilt no-prebuilt-stdlib; do
+    flag=
+    if [ "$mode" = no-prebuilt-stdlib ]; then flag=--no-prebuilt-stdlib; fi
+    for entry in "$dir/entry/main.tl" ../entry/main.tl; do
+        compile_in clean "$flag" "$mode" "$entry" > /dev/null
+        compile_in poisoned "$flag" "$mode" "$entry" > /dev/null
+        cmp "$dir/clean.$mode.s" "$dir/poisoned.$mode.s"
+    done
+done
+end-file
+exec sh "{{dir}}/verify-cwd-stdlib.sh" "{{compiler}}" "{{root}}" "{{dir}}"
+exit 0
+stderr empty
+
+case overlong-import-path-is-diagnosed
+hosts linux
+file verify-overlong-import.sh
+set -eu
+compiler=$1
+dir=$2
+mkdir -p "$dir/src"
+# One 20,480-byte component, then a total path past PATH_MAX.
+name=probe
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do name=$name$name; done
+deep=d
+for _ in 1 2 3 4 5 6 7 8 9 10 11; do deep=$deep.$deep; done
+ulimit -c 0
+for module in "$name" "$deep"; do
+    printf '(import %s)\n(define (main) : i64 0)\n' "$module" > "$dir/src/main.tl"
+    status=0
+    "$compiler" check "$dir/src/main.tl" > "$dir/out.txt" 2> "$dir/err.txt" || status=$?
+    if [ "$status" -ne 1 ] || grep -Fq "file-exists? failed" "$dir/err.txt" ||
+       ! grep -Fq "compiler-load: cannot read import" "$dir/err.txt"; then
+        echo "expected a recoverable import diagnostic, got exit $status" >&2
+        head -c 400 "$dir/err.txt" >&2
+        exit 1
+    fi
+done
+end-file
+exec sh "{{dir}}/verify-overlong-import.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stderr empty
+
+case denied-import-directory-is-diagnosed
+hosts linux
+file src/main.tl
+(import nested.dep)
+(define (main) : i64 0)
+end-file
+file src/nested/dep.tl
+(module nested.dep)
+(define v : i64 1)
+end-file
+file verify-denied-import.sh
+set -eu
+compiler=$1
+dir=$2
+parent="$dir/src/nested"
+mode=$(stat -c '%a' "$parent")
+trap 'chmod "$mode" "$parent"' EXIT
+ulimit -c 0
+"$compiler" check "$dir/src/main.tl" > /dev/null
+chmod a-x "$parent"
+# Privileged runners can traverse a directory despite its search bits.
+if ( : < "$parent/dep.tl" ) 2>/dev/null; then
+    echo "Skipping denied import check because this process can traverse $parent"
+    exit 0
+fi
+status=0
+"$compiler" check "$dir/src/main.tl" > "$dir/out.txt" 2> "$dir/err.txt" || status=$?
+if [ "$status" -ne 1 ] || grep -Fq "file-exists? failed" "$dir/err.txt" ||
+   ! grep -Fq "compiler-load: cannot read import" "$dir/err.txt"; then
+    echo "expected a recoverable import diagnostic, got exit $status" >&2
+    cat "$dir/err.txt" >&2
+    exit 1
+fi
+end-file
+exec sh "{{dir}}/verify-denied-import.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stderr empty

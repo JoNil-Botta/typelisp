@@ -1471,6 +1471,116 @@
       [(Ok path) (string.eq path "stdlib/core_macros.tl")]
       [_ false])))
 
+;; A candidate probe the host rejects (an overlong component or total path)
+;; settles as a recoverable diagnostic. Windows may report one as absent.
+(define (compiler-load-probe-failure-recoverable?
+  [result : load.ResultPkgResolve]) : bool
+  (match result
+    [(ManifestError _) true]
+    [(Ok _) (cfg windows true false)]
+    [(Err _) false]))
+
+(define (compiler-load-probe-resolve-in-dir [module-name : (& str)]) : load.ResultPkgResolve
+  (load.compiler-load-resolve-module-import-with-roots
+    "target/cl_probe/main.tl"
+    "target/cl_probe/"
+    module-name
+    (& (svec.new))))
+
+;; #8479: overlong import candidates return instead of aborting in
+;; `file-exists?`; absent and present candidates resolve as before.
+(define (compiler-load-import-probe-failure-recoverable-ok?) : bool
+  (load.compiler-load-test-mkdir "target/cl_probe")
+  (compiler-load-write-file-text
+    "target/cl_probe/cl_probe_dep.tl"
+    "(module cl_probe_dep)
+(define v : i64 1)")
+  (let
+    [long : String "probe"]
+    [deep : String "d"]
+    (while (< (string.string-length (& long)) 20480)
+      (set! long (str_cat.str-cat (string.copy long) (string.copy long))))
+    (while (< (string.string-length (& deep)) 4095)
+      (set! deep (str_cat.str-cat (string.copy deep) "." (string.copy deep))))
+    (let
+      [long-path : String
+        (str_cat.str-cat "target/cl_probe/" (string.copy long) ".tl")]
+      (and
+        (compiler-load-probe-failure-recoverable?
+          (compiler-load-probe-resolve-in-dir (& long)))
+        (compiler-load-probe-failure-recoverable?
+          (compiler-load-probe-resolve-in-dir (& deep)))
+        (compiler-load-probe-failure-recoverable?
+          (load.compiler-load-resolve-package-local-module-path
+            "target/cl_probe"
+            (string.copy long-path)
+            long-path
+            (& (str_cat.str-cat (string.copy long) ".tl"))
+            (& (svec.new))))
+        (match (compiler-load-probe-resolve-in-dir "cl_probe_missing")
+          [(Ok path) (string.eq path "target/cl_probe/cl_probe_missing.tl")]
+          [_ false])
+        (match (compiler-load-probe-resolve-in-dir "cl_probe_dep")
+          [(Ok path) (string.eq path "target/cl_probe/cl_probe_dep.tl")]
+          [_ false])))))
+
+;; A project-local `stdlib/` is found next to the import root, not in the
+;; process's current directory (the repository, whose `stdlib/` has `option.tl`
+;; and `tests/`): a configured root supplies what the local one lacks, and the
+;; cwd's copy is only a last resort.
+(define (compiler-load-stdlib-local-root-ignores-cwd-ok?) : bool
+  (load.compiler-load-test-mkdir "target/cl_cwd_iso_root")
+  (load.compiler-load-test-mkdir "target/cl_cwd_iso")
+  (load.compiler-load-test-mkdir "target/cl_cwd_iso/stdlib")
+  (compiler-load-write-file-text
+    "target/cl_cwd_iso_root/option.tl"
+    "(module stdlib.option)")
+  (compiler-load-write-file-text
+    "target/cl_cwd_iso/stdlib/cl_local_only.tl"
+    "(module stdlib.cl_local_only)")
+  (let
+    [roots : svec.Vec (compiler-load-string-vec-one "target/cl_cwd_iso_root")]
+    (and
+      (match (load.compiler-load-resolve-module-import-with-roots
+        "target/cl_cwd_iso/main.tl"
+        "target/cl_cwd_iso/"
+        "stdlib.option"
+        (& roots))
+        [(Ok path) (string.eq path "target/cl_cwd_iso_root/option.tl")]
+        [_ false])
+      (match (load.compiler-load-resolve-module-import-with-roots
+        "target/cl_cwd_iso/main.tl"
+        "target/cl_cwd_iso/"
+        "stdlib.cl_local_only"
+        (& roots))
+        [(Ok path) (string.eq path "target/cl_cwd_iso/stdlib/cl_local_only.tl")]
+        [_ false])
+      ;; A canonically spelled stdlib importer (the prelude) takes the root's
+      ;; copy over the cwd-relative `stdlib/` tree.
+      (match (load.compiler-load-resolve-module-import-with-roots
+        "stdlib/core_macros.tl"
+        "stdlib/"
+        "stdlib.option"
+        (& roots))
+        [(Ok path) (string.eq path "target/cl_cwd_iso_root/option.tl")]
+        [_ false])
+      ;; Inside a stdlib tree, siblings resolve from that tree.
+      (match (load.compiler-load-resolve-module-import-with-roots
+        "target/cl_cwd_iso/stdlib/tests/main.tl"
+        "target/cl_cwd_iso/stdlib/tests/"
+        "stdlib.cl_local_only"
+        (& (svec.new)))
+        [(Ok path) (string.eq path "target/cl_cwd_iso/stdlib/cl_local_only.tl")]
+        [_ false])
+      (match (load.compiler-load-resolve-module-import-with-roots
+        "target/cl_cwd_iso/main.tl"
+        "target/cl_cwd_iso/"
+        "stdlib.tests.arena_patterns"
+        (& roots))
+        ;; Supplied by nothing else, the cwd's copy only fills the gap.
+        [(Ok path) (string.eq path "stdlib/tests/arena_patterns.tl")]
+        [_ false]))))
+
 (define (compiler-load-decl-list-has-wildcard-import?
   [decls : ast.AstDeclList]
   [target-module : String]) : bool
@@ -6464,6 +6574,13 @@
   (unless
     (compiler-load-dotted-import-resolution-ok?)
     (return (io.panic "compiler-load: dotted import resolution smoke mismatch")))
+  (unless
+    (compiler-load-import-probe-failure-recoverable-ok?)
+    (return (io.panic "compiler-load: import probe failure smoke mismatch")))
+  (unless
+    (compiler-load-stdlib-local-root-ignores-cwd-ok?)
+    (return
+      (io.panic "compiler-load: stdlib root cwd isolation smoke mismatch")))
   (unless
     (compiler-load-import-suffix-resolution-ok?)
     (return (io.panic "compiler-load: import suffix resolution smoke mismatch")))

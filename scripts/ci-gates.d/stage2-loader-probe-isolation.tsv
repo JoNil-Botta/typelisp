@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-loader-probe-isolation	1131	linux	stage2 loader probe isolation	bootstrap-compiler	stage2	1024	-	scripts/verify-codegen-cases.sh tests/cli/loader-probe-isolation.cases	linux-2	-	compiler,stdlib,corpus	Checks recoverable import probe failures and that a cwd stdlib directory cannot reach an entry elsewhere.

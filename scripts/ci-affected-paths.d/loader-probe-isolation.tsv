@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/loader-probe-isolation.cases	stage2-loader-probe-isolation	@corpus	Loader probe failure and cwd stdlib isolation cases.

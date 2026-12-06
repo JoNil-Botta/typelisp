@@ -63,6 +63,7 @@ UNSAFE_DIRECT_NATIVE_OUT="$WORKDIR/unsafe-direct-native.out"
 UNSAFE_DIRECT_NATIVE_ERR="$WORKDIR/unsafe-direct-native.err"
 UNSAFE_DIRECT_SOURCE_OUT="$WORKDIR/unsafe-direct-source.out"
 UNSAFE_DIRECT_SOURCE_ERR="$WORKDIR/unsafe-direct-source.err"
+CLEANUP_CONSUMER="$WORKDIR/package-cleanup-consumer"
 TRANSITION="$WORKDIR/transition"
 TRANSITION_PRODUCER="$TRANSITION/producer"
 TRANSITION_CONSUMER="$TRANSITION/consumer"
@@ -208,6 +209,78 @@ run_transition_value() {
         fail "$label transition consumer wrote stderr"
 }
 
+reset_cleanup_consumer_target() {
+    case "$CLEANUP_CONSUMER/target" in
+        "$WORKDIR"/package-cleanup-consumer/target) ;;
+        *) fail "refusing unsafe cleanup consumer target cleanup" ;;
+    esac
+    rm -rf "$CLEANUP_CONSUMER/target"
+}
+
+# A dependency Decls macro declares a struct, its type-level cleanup function
+# and a helper. Before #10508 the field hook was never rooted and the output
+# aborted lowering; the cleanup name was also unbound at the use site.
+write_cleanup_helper_consumer() {
+    cat > "$CLEANUP_CONSUMER/src/main.tl" <<'EOF'
+(module spmd_cleanup_consumer)
+
+(import fixture.src.lib as fixture)
+
+(fixture.package-cleanup-decls)
+
+(define (main) : i64
+  (drop-package-cleanup (PackageCleanup 42))
+  fixture.package-cleanup-total)
+EOF
+}
+
+write_cleanup_visible_consumer() {
+    cat > "$CLEANUP_CONSUMER/src/main.tl" <<'EOF'
+(module spmd_cleanup_consumer)
+
+(import fixture.src.lib as fixture)
+
+(fixture.package-cleanup-decls)
+
+(define (main) : i64
+  (close-package-cleanup (PackageCleanup 42))
+  fixture.package-cleanup-total)
+EOF
+}
+
+# The helper consumer must run; the direct-call consumer is only checked,
+# because a direct call to a type-level cleanup from a non-root module does
+# not link yet (#10831).
+expect_cleanup_consumer() {
+    label=$1
+    reset_cleanup_consumer_target
+    write_cleanup_helper_consumer
+    set +e
+    "$COMPILER" run \
+        --manifest-path "$CLEANUP_CONSUMER/typelisp.pkg" \
+        --target "$NL_BOOTSTRAP_TARGET" \
+        --backend-mode scalar \
+        --opt-level 0 > "$WORKDIR/cleanup-$label.out" \
+        2> "$WORKDIR/cleanup-$label.err"
+    status=$?
+    set -e
+    [ "$status" -eq 42 ] || {
+        cat "$WORKDIR/cleanup-$label.out" >&2
+        cat "$WORKDIR/cleanup-$label.err" >&2
+        fail "$label cleanup consumer exited $status, expected 42"
+    }
+    reset_cleanup_consumer_target
+    write_cleanup_visible_consumer
+    if ! "$COMPILER" check \
+        --manifest-path "$CLEANUP_CONSUMER/typelisp.pkg" \
+        --target "$NL_BOOTSTRAP_TARGET" > "$WORKDIR/cleanup-visible-$label.out" \
+        2> "$WORKDIR/cleanup-visible-$label.err"; then
+        cat "$WORKDIR/cleanup-visible-$label.out" >&2
+        cat "$WORKDIR/cleanup-visible-$label.err" >&2
+        fail "$label cleanup consumer could not name the declared cleanup"
+    fi
+}
+
 inspect_field() {
     field=$1
     file=$2
@@ -223,6 +296,7 @@ mkdir -p "$WORKDIR"
 
 mkdir -p \
     "$UNSAFE_CONSUMER/src" \
+    "$CLEANUP_CONSUMER/src" \
     "$TRANSITION_PRODUCER/src" \
     "$TRANSITION_CONSUMER/src"
 cat > "$UNSAFE_CONSUMER/typelisp.pkg" <<'EOF'
@@ -234,6 +308,14 @@ cat > "$UNSAFE_CONSUMER/typelisp.pkg" <<'EOF'
     (fixture "../../../../tests/spmd/package_callable")))
 EOF
 write_unsafe_value_consumer
+cat > "$CLEANUP_CONSUMER/typelisp.pkg" <<'EOF'
+(package
+  (name "spmd_cleanup_consumer")
+  (version "0.1.0")
+  (kind "bin")
+  (dependencies
+    (fixture "../../../../tests/spmd/package_callable")))
+EOF
 cat > "$TRANSITION_MANIFEST" <<'EOF'
 (package
   (name "rebuild_fixture")
@@ -353,6 +435,10 @@ expect_unsafe_direct_success \
     "$UNSAFE_DIRECT_NATIVE_ERR"
 assert_profile_eq dependency_tlci_native_decls_results 1 "$UNSAFE_DIRECT_NATIVE_ERR"
 
+echo "[package-native-tlci] trusted native cleanup declarations"
+expect_cleanup_consumer native
+assert_profile_eq dependency_tlci_native_decls_results 1 "$WORKDIR/cleanup-native.err"
+
 case "$CONSUMER/target" in
     "$ROOT"/tests/spmd/package_consumer/target) ;;
     *) fail "refusing unsafe consumer target cleanup" ;;
@@ -378,6 +464,11 @@ expect_unsafe_direct_success \
     "$UNSAFE_DIRECT_SOURCE_ERR"
 assert_profile_eq dependency_tlci_native_decls_results 0 "$UNSAFE_DIRECT_SOURCE_ERR"
 assert_profile_eq dependency_tlci_interpreted_fallbacks 1 "$UNSAFE_DIRECT_SOURCE_ERR"
+
+echo "[package-native-tlci] forced-source cleanup declarations"
+expect_cleanup_consumer source
+assert_profile_eq dependency_tlci_native_decls_results 0 "$WORKDIR/cleanup-source.err"
+assert_profile_eq dependency_tlci_interpreted_fallbacks 1 "$WORKDIR/cleanup-source.err"
 
 echo "[package-native-tlci] forced-source dependency build"
 if ! "$COMPILER" build \

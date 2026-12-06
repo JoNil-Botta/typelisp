@@ -117247,7 +117247,9 @@
             (cond
               [(and
                   (ci.intern-colon-keyword-id? source-id)
-                  (string.eq (ci.intern-str source-id) ":lifetimes"))
+                  (or
+                    (string.eq (ci.intern-str source-id) ":lifetimes")
+                    (string.eq (ci.intern-str source-id) ":cleanup")))
                 (match (ast.ast-expr-unspan-with-segment-bases
                   (macro-hygiene-expr-segment-bases env)
                   (& expr))

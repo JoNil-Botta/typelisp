@@ -30,6 +30,7 @@
 (import compiler_ir_types as ir)
 (import compiler_target_cfg_core as target_cfg)
 (import build_run_core)
+(import package_dep_core)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_parse_core as parser)
@@ -5651,7 +5652,10 @@
               (string.copy (& source-set.manifest.entry))))
           (cli_svec.clone-vec roots)
           (string.copy (& source-set.manifest-dir))
-          (compiler_load.clone-compiler-pkg-deps (& source-set.manifest.deps))
+          (build_run_core.source-tool-package-deps-view
+            (& source-set.manifest.deps)
+            (package_dep_core.PackageDepContext.NormalContext)
+            (build_run_core.source-tool-backend-target-cfg backend-target))
           (match source-set.manifest.kind
             [(CompilerPkgKindBin) true]
             [(CompilerPkgKindLib) false])
@@ -5778,6 +5782,7 @@
       (match (build_run_core.source-tool-build-package-deps-only!
         (& source-set.manifest-path)
         (target_cfg.clone-compiler-target-cfg (& effective.target))
+        (package_dep_core.PackageDepContext.TestContext)
         (& cli-options)
         (& manifest))
         [(Ok) unit]
@@ -5819,7 +5824,10 @@
                 backend-target
                 (string.copy manifest-dir)
                 package-owner
-                (compiler_load.clone-compiler-pkg-deps (& manifest.deps)))]
+                (build_run_core.source-tool-package-deps-view
+                  (& manifest.deps)
+                  (package_dep_core.PackageDepContext.TestContext)
+                  (target_cfg.clone-compiler-target-cfg (& effective.target))))]
             [files : i64 0]
             [tests : i64 0]
             [failed : i64 0]

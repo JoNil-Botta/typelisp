@@ -275,7 +275,7 @@ LINT_CHUNK_DIR="$WORKDIR/chunks"
 # checks against its own rows and fails on any new or unbaselineable finding.
 # TYPELISP_LINT_BASELINE_GENERATE=1 regenerates the artifact from this source
 # set instead of checking it.
-LINT_BASELINE="$ROOT/scripts/typelisp-source-lint-baseline.jsonl"
+. "$ROOT/scripts/lib-lint-baseline.sh"
 LINT_BASELINE_GENERATE=${TYPELISP_LINT_BASELINE_GENERATE:-0}
 case "$LINT_BASELINE_GENERATE" in
     0 | 1) ;;
@@ -509,18 +509,9 @@ bounded_pool_run_job() {
     fi
     _chunk_baseline="$LINT_CHUNK_DIR/$_chunk_id.jsonl"
     if [ "$LINT_BASELINE_GENERATE" -eq 1 ]; then
-        set -- --generate-baseline "$_chunk_baseline" --baseline-root "$ROOT" --baseline-package typelisp "$@"
-    elif [ -f "$LINT_BASELINE" ] &&
-        awk -F '"' -v out="$_chunk_baseline" '
-            FILENAME == ARGV[1] { if ($0 != "") chunk[$0] = 1; next }
-            FNR == 1 { header = $0; next }
-            ($4 in chunk) {
-                if (!rows++) print header > out
-                print > out
-            }
-            END { exit rows ? 0 : 1 }
-        ' "$_lint_chunk" "$LINT_BASELINE"; then
-        set -- --baseline "$_chunk_baseline" --baseline-root "$ROOT" --baseline-package typelisp "$@"
+        set -- --generate-baseline "$_chunk_baseline" --baseline-root . --baseline-package typelisp "$@"
+    elif lint_baseline_select "$_lint_chunk" "$_chunk_baseline"; then
+        set -- --baseline "$_chunk_baseline" --baseline-root . --baseline-package typelisp "$@"
     else
         set -- --check "$@"
     fi
@@ -530,17 +521,7 @@ bounded_pool_run_job() {
             > "$_chunk_out" 2> "$_chunk_err" || _chunk_status=$?
     if [ "$_chunk_status" -eq 0 ] && [ -f "$_chunk_baseline" ] &&
         [ "$LINT_BASELINE_GENERATE" -eq 0 ]; then
-        # Baseline mode lets warnings pass; keep every unmatched finding fatal.
-        awk '
-            /^lint baseline: / {
-                seen = 1
-                for (i = 3; i <= NF; i++) {
-                    split($i, kv, "=")
-                    if ((kv[1] == "new" || kv[1] == "ambiguous-or-unbaselineable") && kv[2] != 0) bad = 1
-                }
-            }
-            END { exit (seen && !bad) ? 0 : 1 }
-        ' "$_chunk_out" || _chunk_status=1
+        lint_baseline_clean "$_chunk_out" || _chunk_status=1
     fi
     printf '%s\n' "$_chunk_status" > "$_chunk_status_file"
     # Always return 0 so every chunk runs and all findings across the corpus are collected.

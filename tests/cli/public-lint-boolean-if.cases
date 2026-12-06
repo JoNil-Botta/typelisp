@@ -14,6 +14,8 @@ file lint_boolean_if.tl
   (if c
     (+ x 1)
     (+ x 1)))
+
+(define (count-check [count : i64] [name : String]) : bool (and (not (= count 32)) (not (= name "ab c"))))
 end-file
 file lint_boolean_if_allowed.tl
 (define (canonical [a : i64] [b : i64] [c : bool]) : bool
@@ -48,14 +50,16 @@ stderr empty
 stdout contains lint_boolean_if.tl:2:8: noncanonical boolean expression: replace with (!= a b)
 stdout contains lint_boolean_if.tl:2:22: noncanonical boolean expression: replace with (not c)
 stdout contains lint_boolean_if.tl:5:3: identical if branches: both branches are identical; the condition is still evaluated
-stdout contains lint: 3 finding(s)
+stdout contains lint_boolean_if.tl:9:65: noncanonical boolean expression: replace with (!= count 32)
+stdout contains lint_boolean_if.tl:9:84: noncanonical boolean expression: replace with (!= name "ab c")
+stdout contains lint: 5 finding(s)
 step lint-boolean-if-check
 run lint "{{dir}}/lint_boolean_if.tl" --check
 exit nonzero
 stderr empty
 stdout contains [noncanonical-boolean-expression]
 stdout contains [identical-if-branches]
-stdout contains lint: 3 finding(s)
+stdout contains lint: 5 finding(s)
 step lint-boolean-if-local-allow
 run lint "{{dir}}/lint_boolean_if_allowed.tl" --check
 stderr empty

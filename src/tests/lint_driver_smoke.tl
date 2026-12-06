@@ -2013,14 +2013,11 @@
     [inline-test : i64
       (lint-driver-smoke-check-counts
         "target/lint_one_check/inline_test.tl"
-        "(define (one) : i64 1)
-(test one-is-one (one))")]
+        "(define (one) : i64 1)\n(test one-is-one (one))")]
     [cfg-test : i64
       (lint-driver-smoke-check-counts
         "target/lint_one_check/cfg_test.tl"
-        "(define (one) : i64 1)
-(cfg test (define (two) : i64 2))
-(test one-is-one (one))")]
+        "(define (one) : i64 1)\n(cfg test (define (two) : i64 2))\n(test one-is-one (one))")]
     (cond
       [(not (= plain 110)) 231]
       [(not (= inline-test 110)) 232]

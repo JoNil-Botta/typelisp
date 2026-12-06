@@ -75,6 +75,7 @@ gate_require_compiler
 if [ "$HOST_OS" = windows ]; then
     TYPELISP_BIN="$COMPILER" "$ROOT/scripts/verify-process-runtime-windows.sh"
 fi
+TYPELISP_BIN="$COMPILER" "$ROOT/scripts/verify-ssh-openssh-loopback.sh"
 
 BOUNDED_POOL_LABEL=stdlib
 . "$ROOT/scripts/lib-bounded-pool.sh"

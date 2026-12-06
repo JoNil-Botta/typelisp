@@ -6476,8 +6476,76 @@
 (define (compiler-typecheck-op-eq-mismatch-source) : String
   "(define (main) : bool (= 1 true))")
 
+(define (compiler-typecheck-bare-referent-error-ok?
+  [op : ast.AstBinOp]
+  [left : ast.AstType]
+  [right : ast.AstType]
+  [want : (& want str)]) : bool
+  (match (tc_core.tc-binop-type op left right)
+    [(Err message)
+      (string.eq (cdiag.compiler-diagnostic-untagged-message message) want)]
+    [(Ok _) false]))
+
+(define (compiler-typecheck-region-bare-equality-tests-ok?
+  [referent : (& ast.AstType)]
+  [want : (& want str)]) : bool
+  (let
+    [inner : ast.AstType
+      (ast.ast-ty-region cbi.compiler-builtin-id-fix-n referent)]
+    (and
+      (compiler-typecheck-bare-referent-error-ok?
+        (Eq)
+        (ast.ast-ty-region cbi.compiler-builtin-id-fix-m (& inner))
+        (I64)
+        want)
+      (compiler-typecheck-bare-referent-error-ok?
+        (Ne)
+        (I64)
+        (ast.ast-ty-region cbi.compiler-builtin-id-fix-m (& inner))
+        want))))
+
+(define (compiler-typecheck-bare-equality-tests-ok?) : bool
+  (let
+    [bare-referent-error : String
+      "typecheck: equality cannot compare bare str, bytes, or Slice operands"]
+    (and
+      (compiler-typecheck-region-bare-equality-tests-ok?
+        (& (Str))
+        (& bare-referent-error))
+      (compiler-typecheck-region-bare-equality-tests-ok?
+        (& (Bytes))
+        (& bare-referent-error))
+      (compiler-typecheck-region-bare-equality-tests-ok?
+        (& (ast.ast-ty-slice (& (I64))))
+        (& bare-referent-error))
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a (Slice i64))] [b : (& b (Slice i64))]) : bool
+  (= (deref a) (deref b)))"
+        (string.copy (& bare-referent-error)))
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a (Slice i64))] [b : (& b (Slice i64))]) : bool
+  (!= (deref a) (deref b)))"
+        (string.copy (& bare-referent-error)))
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a bytes)] [b : (& b bytes)]) : bool
+  (= (deref a) (deref b)))"
+        (string.copy (& bare-referent-error)))
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a bytes)] [b : (& b bytes)]) : bool
+  (!= (deref a) (deref b)))"
+        (string.copy (& bare-referent-error)))
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a str)] [b : (& b str)]) : bool
+  (= (deref a) (deref b)))"
+        (string.copy (& bare-referent-error)))
+      (compiler-typecheck-error-ok?
+        "(define (compare [a : (& a str)] [b : (& b str)]) : bool
+  (!= (deref a) (deref b)))"
+        bare-referent-error))))
+
 (define (compiler-typecheck-operator-tests-ok?) : bool
   (and
+    (compiler-typecheck-bare-equality-tests-ok?)
     (compiler-typecheck-error-ok?
       (compiler-typecheck-op-eq-mismatch-source)
       "typecheck: equality operands must match")

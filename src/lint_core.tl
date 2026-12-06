@@ -628,9 +628,6 @@
 (define (lint-findings-count [items : LintFindings]) : i64
   items.len)
 
-(define (lint-findings-capacity [items : LintFindings]) : i64
-  (array-length (lint-findings-slots items)))
-
 (define (lint-findings-with-capacity [capacity : i64]) : LintFindings
   (let
     [cap : i64
@@ -656,37 +653,23 @@
 
 (define (lint-findings-grow [items : LintFindings]) : LintFindings
   (let
-    [n : i64
-      (lint-findings-count (owned_view.compiler-owned-shared-view items))]
+    [n : i64 items.len]
     [bigger : (__tl_dyn-array LintFinding)
-      (__tl_make-array
-        LintFinding
-        (*
-          (lint-findings-capacity (owned_view.compiler-owned-shared-view items))
-          2))]
-    (lint-findings-copy-range (&mut bigger) (lint-findings-slots items) 0 n)
+      (__tl_make-array LintFinding (* (array-length items.slots) 2))]
+    (lint-findings-copy-range (&mut bigger) items.slots 0 n)
     (LintFindings bigger n)))
 
 ;: Append `finding` to the discoveries, growing the backing array as needed.
 (define (lint-findings-add [finding : LintFinding] [items : LintFindings]) : LintFindings
-  (if (<
-    (lint-findings-count (owned_view.compiler-owned-shared-view items))
-    (lint-findings-capacity (owned_view.compiler-owned-shared-view items)))
-    (let
-      [slots : (__tl_dyn-array LintFinding)
-        (lint-findings-slots (owned_view.compiler-owned-shared-view items))]
-      [n : i64 (lint-findings-count items)]
-      (set! (array-ref slots n) finding)
-      (LintFindings slots (+ n 1)))
+  (if (< items.len (array-length items.slots))
+    (begin
+      (set! (array-ref items.slots items.len) finding)
+      (set! items.len (+ items.len 1))
+      items)
     (lint-findings-add finding (lint-findings-grow items))))
 
 (define (lint-findings-ref [items : (& items LintFindings)] [index : i64]) : LintFinding
-  (let
-    [items : LintFindings
-      (owned_view.compiler-owned-reference-shared-view items)]
-    (owned_view.compiler-owned-element-view
-      (lint-findings-slots (owned_view.compiler-owned-shared-view items))
-      index)))
+  (owned_view.compiler-owned-element-view items.slots index))
 
 ;: Default nested-`if`-ladder depth threshold (an else-chain of this many `if`s
 ;: or more is flagged).

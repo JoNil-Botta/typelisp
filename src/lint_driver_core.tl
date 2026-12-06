@@ -943,22 +943,20 @@
     (& (ast.ast-node-get else-id))))
 
 (define (selfhost-lint-findings-append-from
-  [src : lint_core.LintFindings]
+  [src : (& lint_core.LintFindings)]
   [index : i64]
   [out : lint_core.LintFindings]) : lint_core.LintFindings
-  (if (>=
-    index
-    (lint_core.lint-findings-count (owned_view.compiler-owned-shared-view src)))
+  (if (>= index src.len)
     out
     (selfhost-lint-findings-append-from
-      (owned_view.compiler-owned-shared-view src)
+      src
       (+ index 1)
       (lint_core.lint-findings-add (lint_core.lint-findings-ref src index) out))))
 
 (define (selfhost-lint-findings-append
   [left : lint_core.LintFindings]
   [right : lint_core.LintFindings]) : lint_core.LintFindings
-  (selfhost-lint-findings-append-from right 0 left))
+  (selfhost-lint-findings-append-from (& right) 0 left))
 
 (defstruct SelfhostLintUnsafeSurfaceName
   (name String)
@@ -2145,16 +2143,9 @@
     (selfhost-lint-package-dead-cfgs-base invocation)
     "compile-profile-summary"))
 
-(define (selfhost-lint-dead-decls-slots [items : SelfhostLintDeadDecls]) : (__tl_dyn-array
-    SelfhostLintDeadDecl)
-  items.slots)
-
 (define (selfhost-lint-dead-decls-count
   [items : (& items SelfhostLintDeadDecls)]) : i64
   items.len)
-
-(define (selfhost-lint-dead-decls-capacity [items : SelfhostLintDeadDecls]) : i64
-  (array-length (selfhost-lint-dead-decls-slots items)))
 
 (define (selfhost-lint-dead-decls-with-capacity [capacity : i64]) : SelfhostLintDeadDecls
   (let
@@ -2181,60 +2172,37 @@
 
 (define (selfhost-lint-dead-decls-grow [items : SelfhostLintDeadDecls]) : SelfhostLintDeadDecls
   (let
-    [n : i64 (selfhost-lint-dead-decls-count items)]
-    [cap : i64
-      (selfhost-lint-dead-decls-capacity
-        (owned_view.compiler-owned-shared-view items))]
+    [n : i64 items.len]
+    [cap : i64 (array-length items.slots)]
     [new-cap : i64
       (if (< cap 1)
         1
         (* cap 2))]
     [bigger : (__tl_dyn-array SelfhostLintDeadDecl)
       (__tl_make-array SelfhostLintDeadDecl new-cap)]
-    (selfhost-lint-dead-decls-copy-range
-      (&mut bigger)
-      (selfhost-lint-dead-decls-slots items)
-      0
-      n)
+    (selfhost-lint-dead-decls-copy-range (&mut bigger) items.slots 0 n)
     (SelfhostLintDeadDecls bigger n)))
 
 (define (selfhost-lint-dead-decls-add
   [decl : SelfhostLintDeadDecl]
   [items : SelfhostLintDeadDecls]) : SelfhostLintDeadDecls
-  (if (<
-    (selfhost-lint-dead-decls-count items)
-    (selfhost-lint-dead-decls-capacity
-      (owned_view.compiler-owned-shared-view items)))
-    (let
-      [slots : (__tl_dyn-array SelfhostLintDeadDecl)
-        (selfhost-lint-dead-decls-slots
-          (owned_view.compiler-owned-shared-view items))]
-      [n : i64 (selfhost-lint-dead-decls-count items)]
-      (set! (array-ref slots n) decl)
-      (SelfhostLintDeadDecls slots (+ n 1)))
+  (if (< items.len (array-length items.slots))
+    (begin
+      (set! (array-ref items.slots items.len) decl)
+      (set! items.len (+ items.len 1))
+      items)
     (selfhost-lint-dead-decls-add decl (selfhost-lint-dead-decls-grow items))))
 
 (define (selfhost-lint-dead-decls-ref
   [items : (& items SelfhostLintDeadDecls)]
   [index : i64]) : SelfhostLintDeadDecl
-  (let
-    [items : SelfhostLintDeadDecls
-      (owned_view.compiler-owned-reference-shared-view items)]
-    (owned_view.compiler-owned-element-view
-      (selfhost-lint-dead-decls-slots
-        (owned_view.compiler-owned-shared-view items))
-      index)))
+  (owned_view.compiler-owned-element-view items.slots index))
 
 (define (selfhost-lint-dead-decls-set
   [items : SelfhostLintDeadDecls]
   [index : i64]
   [decl : SelfhostLintDeadDecl]) : SelfhostLintDeadDecls
-  (set!
-    (array-ref
-      (selfhost-lint-dead-decls-slots
-        (owned_view.compiler-owned-shared-view items))
-      index)
-    decl)
+  (set! (array-ref items.slots index) decl)
   items)
 
 (define (selfhost-lint-dead-root-add [roots : lint_svec.Vec] [name : String]) : lint_svec.Vec

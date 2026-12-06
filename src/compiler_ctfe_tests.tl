@@ -941,6 +941,22 @@
                 (ast.ast-type-cons
                   (& (I64))
                   (& (ast.ast-type-cons (& (Bool)) (& (ast.ast-type-list-new))))))))))]
+    ;; A tuple made inside `with-arena` is typed `(in scratch (Tuple ...))`.
+    [region-tuple-ty : i64
+      (ast.ast-node-push
+        (TypeLiteral
+          (ast.ty-node-push
+            (&
+              (ast.ast-ty-region
+                (ctfe.ctfe-materialize-generated-name-id "scratch")
+                (&
+                  (ast.ast-ty-tuple
+                    (ast.ast-type-cons
+                      (& (I64))
+                      (&
+                        (ast.ast-type-cons
+                          (& (Bool))
+                          (& (ast.ast-type-list-new))))))))))))]
     [str-ref-ty : i64
       (ast.ast-node-push
         (TypeLiteral
@@ -1160,6 +1176,23 @@
       (compiler-ctfe-call2
         (ctfe.ctfe-builtin "tuple-element-type")
         tuple-ty
+        (ast.ast-node-push (Literal (ast.ast-lit-int 1))))
+      env
+      (Bool))
+      unit
+      (set! ok false))
+    (if (compiler-ctfe-eval-i64-ok?
+      (compiler-ctfe-call1
+        (ctfe.ctfe-builtin "tuple-element-count")
+        region-tuple-ty)
+      env
+      2)
+      unit
+      (set! ok false))
+    (if (compiler-ctfe-eval-type-ok?
+      (compiler-ctfe-call2
+        (ctfe.ctfe-builtin "tuple-element-type")
+        region-tuple-ty
         (ast.ast-node-push (Literal (ast.ast-lit-int 1))))
       env
       (Bool))

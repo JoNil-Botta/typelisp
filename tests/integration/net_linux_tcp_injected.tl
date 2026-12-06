@@ -64,6 +64,9 @@
 (define (addr) : net.SocketAddr
   (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 43210)))
 
+(define (v6-addr) : net.SocketAddr
+  (net.V6 (net.SocketAddrV6 (ip.ipv6 0 0 0 0 0 0 0 43981) 65535 4294967295)))
+
 (unsafe
   (define (mock
     [nr : i64]
@@ -90,14 +93,54 @@
               (unsafe
                 (ptr-read (int->ptr (cast b : u64) : (Ptr sys.Address))))]
             (test.assert-true
-              (and
-                (= c 16)
-                (= sa.family 2)
-                (= sa.port-high 168)
-                (= sa.port-low 202)
-                (= (array-ref sa.v4-or-flow 0) 127)
-                (= (array-ref sa.v4-or-flow 3) 1))
-              "sockaddr_in"))]
+              (if (= call.detail 6)
+                (and
+                  (= c 28)
+                  (= sa.family 10)
+                  (= sa.port-high 255)
+                  (= sa.port-low 255)
+                  (= sa.scope 4294967295)
+                  (= (array-ref sa.v4-or-flow 0) 0)
+                  (= (array-ref sa.v4-or-flow 3) 0)
+                  (= (array-ref sa.v6 14) 171)
+                  (= (array-ref sa.v6 15) 205))
+                (and
+                  (= c 16)
+                  (= sa.family 2)
+                  (= sa.port-high 168)
+                  (= sa.port-low 202)
+                  (= (array-ref sa.v4-or-flow 0) 127)
+                  (= (array-ref sa.v4-or-flow 3) 1)))
+              "bind/connect sockaddr"))]
+        [(= nr 54)
+          (test.assert-true
+            (and
+              (= b 41)
+              (= c 26)
+              (= e 4)
+              (= f 0)
+              (=
+                (unsafe
+                  (ptr-read (int->ptr (cast d : u64) : (Ptr u32))))
+                1))
+            "IPV6_V6ONLY before bind")]
+        [(= nr 51)
+          (let
+            [size
+              (unsafe
+                (int->ptr (cast c : u64) : (MutPtr u32)))]
+            (test.assert-i64-eq
+              (cast
+                (unsafe
+                  (ptr-read size))
+                : i64)
+              28
+              "query socklen")
+            (unsafe
+              (ptr-write!
+                (int->ptr (cast b : u64) : (MutPtr sys.Address))
+                (sys.native-address (v6-addr)))
+              (ptr-write! size (cast call.detail : u32))))]
         [(= nr 50) (test.assert-i64-eq b 128 "listen backlog")]
         [(= nr 7)
           (let
@@ -180,9 +223,18 @@
               (unsafe
                 (ptr-write!
                   (int->ptr (cast b : u64) : (MutPtr sys.Address))
-                  (sys.native-address (addr))))
+                  (sys.native-address
+                    (if (= call.detail -16)
+                      (v6-addr)
+                      (addr)))))
               (unsafe
-                (ptr-write! size (cast call.detail : u32)))))]
+                (ptr-write!
+                  size
+                  (cast
+                    (if (= call.detail -16)
+                      16
+                      call.detail)
+                    : u32)))))]
         [(or (= nr 45) (= nr 44))
           (test.assert-true
             (and
@@ -222,16 +274,44 @@
   (expect 41 2 17 0)
   (expect 42 17 raw 0))
 
-(define (connect-error [api : net.NetAdapter] [work : i64]) : net.NetError
-  (expect 3 17 -4 0)
-  (match (net.tcp-stream-connect api (addr) (limits work))
+(define (stream-error [result : net.TcpStreamResult]) : net.NetError
+  (match result
     [(StreamError failure) failure]
     [(StreamOk s)
       (net.cleanup-tcp-stream s)
-      (io.panic "connect should fail")]))
+      (io.panic "unexpected stream")]))
+
+(define (connect-error [api : net.NetAdapter] [work : i64]) : net.NetError
+  (expect 3 17 -4 0)
+  (stream-error (net.tcp-stream-connect api (addr) (limits work))))
 
 (define (pending [api : net.NetAdapter]) : unit
   (set! interest 4)
+  (let
+    [unsupported-errno : (Array i64 2) (array 22 38)]
+    [i : i64 0]
+    (while (< i 2)
+      (let
+        [code (array-ref unsupported-errno i)]
+        (expect 41 2 (- 0 code) 0)
+        (let
+          [failure
+            (stream-error (net.tcp-stream-connect api (addr) (limits 4)))]
+          (test.assert-true
+            (and
+              (= failure.code code)
+              (match failure.kind
+                [(Unavailable) true]
+                [_ false]))
+            "atomic socket is unavailable without fallback")))
+      (+= i 1)))
+  (expect 41 2 2147483648 0)
+  (test.assert-true
+    (match (stream-error (net.tcp-stream-connect api (addr) (limits 4))).kind
+      [(AdapterCorrupt) true]
+      [_ false])
+    "out-of-range socket result was not used or closed")
+  (reset)
   (let
     [errors : (Array i64 5) (array 111 101 110 104 106)]
     [i : i64 0]
@@ -241,10 +321,19 @@
         (start -115)
         (expect 7 17 1 8)
         (expect 55 17 0 code)
-        (test.assert-i64-eq
-          (connect-error api 4).code
-          code
-          "pending connect errno")
+        (let
+          [failure (connect-error api 4)]
+          (test.assert-true
+            (and
+              (= failure.code code)
+              (match failure.kind
+                [(ConnectionRefused) (= code 111)]
+                [(NetworkUnreachable) (= code 101)]
+                [(TimedOut) (= code 110)]
+                [(ConnectionReset) (= code 104)]
+                [(AlreadyConnected) (= code 106)]
+                [_ false]))
+            "pending connect maps kind and retains errno"))
         (reset))
       (+= i 1)))
   (let
@@ -322,6 +411,39 @@
 
 (define (listening [api : net.NetAdapter]) : unit
   (set! interest 1)
+  (expect 41 10 17 0)
+  (expect 54 17 0 0)
+  (expect 49 17 0 6)
+  (expect 50 17 0 0)
+  (expect 51 17 0 28)
+  (expect 51 17 0 29)
+  (with
+    ([listener
+        (match (net.tcp-listener-bind api (v6-addr) (limits 4))
+          [(ListenerOk l) l]
+          [_ (io.panic "IPv6 listener")])
+        net.cleanup-tcp-listener])
+    (test.assert-true
+      (match (net.tcp-listener-local-address! (&mut listener))
+        [(Address endpoint)
+          (and
+            (= (net.socket-addr-port endpoint) 65535)
+            (= (net.socket-addr-scope-id endpoint) 4294967295)
+            (ip.ip-eq?
+              (& (net.socket-addr-ip endpoint))
+              (& (net.socket-addr-ip (v6-addr)))))]
+        [_ false])
+      "IPv6 port and scope round-trip")
+    (test.assert-true
+      (match (net.tcp-listener-local-address! (&mut listener))
+        [(AddressError failure)
+          (match failure.kind
+            [(AdapterCorrupt) true]
+            [_ false])]
+        [_ false])
+      "oversized getsockname result")
+    (expect 3 17 0 0))
+  (reset)
   (expect 41 2 17 0)
   (expect 49 17 0 0)
   (expect 50 17 -105 0)
@@ -360,12 +482,23 @@
               "pending network error retains errno")))
         (+= i 1)))
     (reset)
-    (expect 288 17 -38 0)
-    (test.assert-true
-      (match (accept-error (net.tcp-listener-try-accept! (&mut l))).kind
-        [(Unavailable) true]
-        [_ false])
-      "no accept fallback")
+    (let
+      [unsupported-errno : (Array i64 2) (array 38 22)]
+      [i : i64 0]
+      (while (< i 2)
+        (let
+          [code (array-ref unsupported-errno i)]
+          (expect 288 17 (- 0 code) 0)
+          (let
+            [failure (accept-error (net.tcp-listener-try-accept! (&mut l)))]
+            (test.assert-true
+              (and
+                (= failure.code code)
+                (match failure.kind
+                  [(Unavailable) true]
+                  [_ false]))
+              "unsupported accept4 has no fallback")))
+        (+= i 1)))
     (reset)
     (expect 288 17 -100 0)
     (expect 7 17 1 1)
@@ -393,13 +526,18 @@
         [_ false])
       "late accept readiness")
     (reset)
-    (expect 288 17 19 15)
-    (expect 3 19 -4 0)
-    (test.assert-true
-      (match (accept-error (net.tcp-listener-try-accept! (&mut l))).kind
-        [(AdapterCorrupt) true]
-        [_ false])
-      "malformed child closed")
+    (let
+      [malformed : (Array i64 3) (array 15 29 -16)]
+      [i : i64 0]
+      (while (< i 3)
+        (expect 288 17 19 (array-ref malformed i))
+        (expect 3 19 -4 0)
+        (test.assert-true
+          (match (accept-error (net.tcp-listener-try-accept! (&mut l))).kind
+            [(AdapterCorrupt) true]
+            [_ false])
+          "short, oversized or wrong-family child is closed")
+        (+= i 1)))
     (reset)
     (expect 288 17 -4 0)
     (expect 288 17 -71 0)
@@ -507,13 +645,45 @@
               [_ false])]
           [_ false])
         "malformed boolean option")
-      (expect 72 17 -22 0)
-      (match (net.tcp-stream-duplicate! (&mut s))
-        [(StreamError failure)
-          (test.assert-i64-eq failure.code 22 "atomic dup unavailable")]
-        [(StreamOk other)
-          (net.cleanup-tcp-stream other)
-          (io.panic "unexpected duplicate")])
+      (let
+        [unsupported-errno : (Array i64 2) (array 22 38)]
+        [i : i64 0]
+        (while (< i 2)
+          (let
+            [code (array-ref unsupported-errno i)]
+            (expect 72 17 (- 0 code) 0)
+            (match (net.tcp-stream-duplicate! (&mut s))
+              [(StreamError failure)
+                (test.assert-true
+                  (and
+                    (= failure.code code)
+                    (match failure.kind
+                      [(Unavailable) true]
+                      [_ false]))
+                  "atomic dup unavailable without fallback")]
+              [(StreamOk other)
+                (net.cleanup-tcp-stream other)
+                (io.panic "unexpected duplicate")]))
+          (+= i 1)))
+      (let
+        [invalid-fds : (Array i64 2) (array 17 2147483648)]
+        [i : i64 0]
+        (while (< i 2)
+          (expect 72 17 (array-ref invalid-fds i) 0)
+          (test.assert-true
+            (match (stream-error (net.tcp-stream-duplicate! (&mut s))).kind
+              [(AdapterCorrupt) true]
+              [_ false])
+            "duplicate rejected an invalid descriptor without closing it")
+          (+= i 1)))
+      (expect 48 17 0 0)
+      (test.assert-true
+        (net.status-ok? (net.tcp-stream-shutdown! (&mut s) (net.ShutdownRead)))
+        "shutdown read")
+      (expect 48 17 -107 2)
+      (test.assert-true
+        (net.status-ok? (net.tcp-stream-shutdown! (&mut s) (net.ShutdownBoth)))
+        "shutdown both normalizes ENOTCONN")
       (expect 72 17 19 0)
       (with
         ([dup

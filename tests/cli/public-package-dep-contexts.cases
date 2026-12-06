@@ -1,0 +1,214 @@
+# Package dependency contexts: test-only and target-specific dependencies stay
+# out of production emission, catalogs, links and freshness, in-process and in
+# workers (gate stage2-public-tool-cli-transcripts-2).
+do none
+target -
+opt -
+
+# `kit` declares a native library that does not exist. Any production link
+# that admitted the test-only dependency would fail to find it.
+case package-dep-contexts-production
+file typelisp.pkg
+(package
+  (name "ctxapp")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (core "vendor/core")
+    (kit "vendor/kit" (context test))
+    (lin "vendor/tdeps/linux-x86_64" (targets linux-x86_64))
+    (win "vendor/tdeps/windows-x86_64" (targets windows-x86_64))))
+end-file
+file src/main.tl
+(import core.src.lib as core)
+(cfg linux (import lin.src.lib as plat))
+(cfg windows (import win.src.lib as plat))
+(cfg test (import kit.src.lib as kit))
+(cfg test (import stdlib.test))
+
+(define (value) : i64 (+ (core.base) (plat.offset)))
+
+(define (main) : i64 (value))
+
+(test kit-visible
+  (test.assert-i64-eq (kit.seven) 7 "kit"))
+end-file
+file vendor/core/typelisp.pkg
+(package (name "core") (version "0.1.0") (kind staticlib))
+end-file
+file vendor/core/src/lib.tl
+(define (base) : i64 40)
+end-file
+file vendor/kit/typelisp.pkg
+(package
+  (name "kit")
+  (version "0.1.0")
+  (kind staticlib)
+  (link (libraries "typelisp_ctx_missing_native")))
+end-file
+file vendor/kit/src/lib.tl
+(define (seven) : i64 7)
+end-file
+file vendor/tdep-src/typelisp.pkg
+(package (name "tdep") (version "0.1.0") (kind staticlib))
+end-file
+file vendor/tdep-src/src/lib.tl
+(define (offset) : i64 2)
+end-file
+file prefs/typelisp/config.json
+{"version":1,"jobs":1}
+end-file
+# Only the requested target's directory exists; the other target's path is
+# never resolved.
+sh mkdir -p "{{dir}}/vendor/tdeps" && cp -R "{{dir}}/vendor/tdep-src" "{{dir}}/vendor/tdeps/{{host-target}}"
+step build-workers
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stderr empty
+test -s "{{dir}}/vendor/kit/target/dev/libkit.a"
+step link-plan-excludes-test-only
+exec "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} > "{{dir}}/events"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "link-plan") | .inputs[].value] as $v | ($v | length) == 2 and any($v[]; contains("libcore")) and all($v[]; (contains("libkit") or contains("ctx_missing")) | not)' "{{dir}}/events" >/dev/null
+step run-workers
+run run --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 42
+step build-fresh-ignores-test-only-source
+sh touch "{{dir}}/stamp"
+file vendor/kit/src/lib.tl
+(define (seven) : i64 7)
+(define (eight) : i64 8)
+end-file
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stderr empty
+test -z "$(find "{{dir}}/target/dev" -newer "{{dir}}/stamp" -type f)"
+step build-no-workers
+sh rm -rf "{{dir}}/target" "{{dir}}/vendor/core/target" "{{dir}}/vendor/kit/target" "{{dir}}/vendor/tdeps/{{host-target}}/target"
+exec env XDG_CONFIG_HOME="{{dir}}/prefs" APPDATA="{{dir}}/prefs" "{{compiler}}" build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stderr empty
+step run-no-workers
+exec env XDG_CONFIG_HOME="{{dir}}/prefs" APPDATA="{{dir}}/prefs" "{{compiler}}" run --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 42
+step check
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stdout contains passed
+step doc
+run doc --manifest-path "{{dir}}/typelisp.pkg"
+stderr empty
+
+# Test material sees normal and test-only dependencies; production entries do
+# not. A library may own test-only dependencies; its consumers never see them.
+case package-dep-contexts-validation
+file typelisp.pkg
+(package
+  (name "ctxtest")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (core "vendor/core")
+    (kit "vendor/kit" (context test))
+    (lib "vendor/lib")))
+end-file
+file src/main.tl
+(import core.src.lib as core)
+(import lib.src.lib as lib)
+(cfg test (import kit.src.lib as kit))
+(cfg test (import stdlib.test))
+
+;: Returns the answer.
+;: ```tl
+;: (import kit.src.lib as kit)
+;: (define (main) : i64 (kit.seven))
+;: ```
+(define (value) : i64 (+ (core.base) (lib.two)))
+
+(define (main) : i64 (value))
+
+(test kit-visible
+  (test.assert-i64-eq (kit.seven) 7 "kit"))
+end-file
+file vendor/core/typelisp.pkg
+(package (name "core") (version "0.1.0") (kind staticlib))
+end-file
+file vendor/core/src/lib.tl
+(define (base) : i64 40)
+end-file
+file vendor/kit/typelisp.pkg
+(package (name "kit") (version "0.1.0") (kind staticlib))
+end-file
+file vendor/kit/src/lib.tl
+(define (seven) : i64 7)
+end-file
+# `lib` validates itself with `libkit`, which its consumer never declares
+# and which does not exist from the consumer's point of view.
+file vendor/lib/typelisp.pkg
+(package
+  (name "lib")
+  (version "0.1.0")
+  (kind staticlib)
+  (dependencies (libkit "../lib-kit" (context test))))
+end-file
+file vendor/lib/src/lib.tl
+(cfg test (import libkit.src.lib as libkit))
+(cfg test (import stdlib.test))
+
+(define (two) : i64 2)
+
+(test libkit-visible
+  (test.assert-i64-eq (libkit.one) 1 "libkit"))
+end-file
+file vendor/lib-kit/typelisp.pkg
+(package (name "libkit") (version "0.1.0") (kind staticlib))
+end-file
+file vendor/lib-kit/src/lib.tl
+(define (one) : i64 1)
+end-file
+file prefs/typelisp/config.json
+{"version":1,"jobs":1}
+end-file
+step test
+run test --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stdout contains package tests passed: 1 test(s)
+step test-check
+run test --check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stdout contains passed
+step check
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stdout contains passed
+step doc-test
+run doc --test --manifest-path "{{dir}}/typelisp.pkg"
+step lint
+run lint --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+step build-validates-with-test-view
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stderr empty
+step library-own-validation
+sh mv "{{dir}}/vendor/lib-kit" "{{dir}}/vendor/lib-kit.away"
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stderr empty
+sh mv "{{dir}}/vendor/lib-kit.away" "{{dir}}/vendor/lib-kit"
+run test --manifest-path "{{dir}}/vendor/lib/typelisp.pkg" --target {{host-target}}
+stdout contains package tests passed: 1 test(s)
+run build --manifest-path "{{dir}}/vendor/lib/typelisp.pkg" --target {{host-target}}
+stderr empty
+run inspect "{{dir}}/vendor/lib/target/dev/lib.tli"
+stdout not-contains libkit
+step library-validation-no-workers
+sh rm -rf "{{dir}}/vendor/lib/target" "{{dir}}/vendor/lib-kit/target"
+exec env XDG_CONFIG_HOME="{{dir}}/prefs" APPDATA="{{dir}}/prefs" "{{compiler}}" test --manifest-path "{{dir}}/vendor/lib/typelisp.pkg" --target {{host-target}}
+stdout contains package tests passed: 1 test(s)
+step production-entry-rejects-test-only
+file src/main.tl
+(import core.src.lib as core)
+(import kit.src.lib as kit)
+
+(define (main) : i64 (+ (core.base) (kit.seven)))
+end-file
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains kit
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains kit
+exec env XDG_CONFIG_HOME="{{dir}}/prefs" APPDATA="{{dir}}/prefs" "{{compiler}}" check --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+exit 1
+stderr contains kit

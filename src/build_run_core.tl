@@ -32,6 +32,7 @@
 (import compiler_ast_types as ast)
 (import compiler_ir_types as ir)
 (import compiler_load as load)
+(import package_dep_core)
 (import compiler_runtime_bindings as runtime_bindings)
 (import stdlib.byte_buf)
 (import stdlib.json)
@@ -107,6 +108,13 @@
   (match target
     [(Linux) (Linux)]
     [(Windows) (Windows)]))
+
+(define (source-tool-backend-target-cfg
+  [target : be_state.CompilerBackendTarget])
+  (:cold) : target_cfg.CompilerTargetCfg
+  (match target
+    [(Linux) (target_cfg.CompilerTargetCfg.Linux)]
+    [(Windows) (target_cfg.CompilerTargetCfg.Windows)]))
 
 (define (source-tool-backend-mode [mode : cli_option.CliBackendMode])
   (:cold) : be_state.CompilerBackendMode
@@ -2648,11 +2656,44 @@
       (source-tool-worker-append-resolved-deps
         (source-tool-args-append
           (source-tool-args-append
-            (source-tool-args-append args "--resolved-dep")
-            (& dep.alias))
-          (& dep.path))
+            (source-tool-args-append
+              (source-tool-args-append
+                (source-tool-args-append args "--resolved-dep")
+                (& dep.alias))
+              (& dep.path))
+            (&
+              (package_dep_core.package-dep-context-name
+                (if dep.activation.test-only
+                  (package_dep_core.PackageDepContext.TestContext)
+                  (package_dep_core.PackageDepContext.NormalContext)))))
+          (&
+            (package_dep_core.package-dep-targets-name
+              (& dep.activation.targets))))
         deps
         (+ index 1)))))
+
+;: The active dependency view of a package for one context and requested
+;: TypeLisp target, in manifest order. Inactive declarations are dropped
+;: before any path, lock, cache, or artifact work.
+(define (source-tool-package-deps-view
+  [deps : (& load.CompilerPkgDeps)]
+  [context : package_dep_core.PackageDepContext]
+  [target : target_cfg.CompilerTargetCfg]) : load.CompilerPkgDeps
+  (let
+    [target-name : String (target_cfg.compiler-target-name target)]
+    [out : load.CompilerPkgDepList (load.compiler-pkg-dep-list-empty)]
+    (for [index
+      (iterator.range 0 (load.compiler-pkg-dep-list-count (& deps.ordered)))]
+      (let
+        [dep : load.CompilerPkgDep
+          (load.compiler-pkg-dep-list-at (& deps.ordered) index)]
+        (when
+          (package_dep_core.package-dep-active?
+            (& dep.activation)
+            (package_dep_core.clone-package-dep-context (& context))
+            (& target-name))
+          (set! out (load.compiler-pkg-dep-list-push (& out) dep)))))
+    (load.compiler-pkg-deps-from-list out)))
 
 (define (source-tool-worker-append-link-values
   [args : process.ProcessStringList]
@@ -3224,21 +3265,41 @@
                 [else unit])))]
         [_ (cli_option.cli-args-fail! args "build: invalid worker header")])]))
 
+(define (source-tool-deps-have-alias?
+  [deps : (& load.CompilerPkgDeps)]
+  [alias : (& str)]) : bool
+  (for [index
+    (iterator.range 0 (load.compiler-pkg-dep-list-count (& deps.ordered)))]
+    (let
+      [dep : load.CompilerPkgDep
+        (load.compiler-pkg-dep-list-at (& deps.ordered) index)]
+      (when (string.eq dep.alias alias) (return true))))
+  false)
+
+;; Only manifests of the worker's active dependencies travel. A rejected input
+;; for an inactive dependency, such as another target's missing directory, is
+;; dropped instead of failing the worker.
 (define (source-tool-command-with-manifest-inputs
   [command : process.ProcessCommand]
   [state : (& load.CompilerLoadSessionState)]
   [start : i64]
   [prefix-bytes : byte_buf.ByteBuf]
-  [machine? : bool]) : ResultSourceToolWorkerCommand
+  [machine? : bool]
+  [active : (& load.CompilerPkgDeps)]) : ResultSourceToolWorkerCommand
   (let
     [payload : SourceToolWorkerPayload
       (SourceToolWorkerPayload (process.args-empty) prefix-bytes)]
     (for [index (iterator.range start (array-length state.manifests))]
-      (match (source-tool-worker-append-input
-        payload
-        (& (array-ref state.manifests index)))
-        [(Ok next) (set! payload next)]
-        [(Err failure) (return (Err failure))]))
+      (unless
+        (match (& (array-ref state.manifests index).value)
+          [(Rejected alias _ _ _)
+            (not (source-tool-deps-have-alias? active alias))]
+          [(Admitted _) false])
+        (match (source-tool-worker-append-input
+          payload
+          (& (array-ref state.manifests index)))
+          [(Ok next) (set! payload next)]
+          [(Err failure) (return (Err failure))])))
     (Ok
       (source-tool-frame-worker-command
         (process.command-with-args command payload.headers)
@@ -3268,12 +3329,20 @@
 (define (source-tool-build-package-deps-only!
   [manifest-path : (& str)]
   [target : target_cfg.CompilerTargetCfg]
+  [context : package_dep_core.PackageDepContext]
   [options : (& cli_option.CliCompileOptions)]
   [manifest : (& load.CompilerPkgManifest)])
   (:cold) : ResultSourceToolDependencyWorker
   (when
     (or
-      (= (load.compiler-pkg-dep-list-count (& manifest.deps.ordered)) 0)
+      (=
+        (load.compiler-pkg-deps-count
+          (&
+            (source-tool-package-deps-view
+              (& manifest.deps)
+              (package_dep_core.clone-package-dep-context (& context))
+              (target_cfg.clone-compiler-target-cfg (& target)))))
+        0)
       options.paths.force-dependency-source)
     (return (Ok)))
   (let
@@ -3294,8 +3363,12 @@
         manifest-path)]
     [a3 : process.ProcessStringList
       (source-tool-args-append
-        (source-tool-args-append a2 "--target")
-        (& (cli_option.cli-option-target-name target)))]
+        (source-tool-args-append
+          (source-tool-args-append
+            (source-tool-args-append a2 "--target")
+            (& (cli_option.cli-option-target-name target)))
+          "--dependency-context")
+        (& (package_dep_core.package-dep-context-name context)))]
     [tools : native_tools.SourceToolBindings
       (native_tools.bindings
         (& options.paths.native-tools)
@@ -3387,7 +3460,12 @@
               (byte_buf.new)
               (byte_buf.str-as-bytes (& manifest.source-text)))
             (byte_buf.str-as-bytes (& lock-file.source)))
-          (events.machine?))
+          (events.machine?)
+          (&
+            (source-tool-package-deps-view
+              (& manifest.deps)
+              (package_dep_core.clone-package-dep-context (& context))
+              (target_cfg.clone-compiler-target-cfg (& target)))))
           [(Ok command) command]
           [(Err failure) (return (Err (ManifestFailure failure)))])]
       (match (process.output command)

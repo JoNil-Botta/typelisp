@@ -10,24 +10,24 @@ extern:stdlib.env/env-win-get-environment-strings	ordinary	original	-	windows-0 
 extern:stdlib.env/env-win-set-environment-variable	ordinary	original	-	windows-0 ABI SetEnvironmentVariableA	-	-
 extern:stdlib.fs/fs-win-are-file-apis-ansi	ordinary	unreviewed	-	windows-0 ABI AreFileApisANSI	-	-
 extern:stdlib.fs/fs-win-close-handle	unsafe	unreviewed	-	windows-0 ABI CloseHandle	-	-
-extern:stdlib.fs/fs-win-create-directory	unsafe	unreviewed	-	windows-0 ABI CreateDirectoryA	-	-
+extern:stdlib.fs/fs-win-create-directory	unsafe	unreviewed	-	windows-0 ABI CreateDirectoryW	-	-
 extern:stdlib.fs/fs-win-create-file	unsafe	unreviewed	-	windows-0 ABI CreateFileA	-	-
-extern:stdlib.fs/fs-win-delete-file	unsafe	unreviewed	-	windows-0 ABI DeleteFileA	-	-
+extern:stdlib.fs/fs-win-delete-file	unsafe	unreviewed	-	windows-0 ABI DeleteFileW	-	-
 extern:stdlib.fs/fs-win-find-close	unsafe	addendum	-	windows-0 ABI FindClose	-	-
-extern:stdlib.fs/fs-win-find-first-file	unsafe	addendum	-	windows-0 ABI FindFirstFileA	-	-
-extern:stdlib.fs/fs-win-find-next-file	unsafe	addendum	-	windows-0 ABI FindNextFileA	-	-
-extern:stdlib.fs/fs-win-get-file-attributes-ex	unsafe	unreviewed	-	windows-0 ABI GetFileAttributesExA	-	-
+extern:stdlib.fs/fs-win-find-first-file	unsafe	addendum	-	windows-0 ABI FindFirstFileW	-	-
+extern:stdlib.fs/fs-win-find-next-file	unsafe	addendum	-	windows-0 ABI FindNextFileW	-	-
+extern:stdlib.fs/fs-win-get-file-attributes-ex	unsafe	unreviewed	-	windows-0 ABI GetFileAttributesExW	-	-
 extern:stdlib.fs/fs-win-get-file-information	unsafe	unreviewed	-	windows-0 ABI GetFileInformationByHandle	-	-
-extern:stdlib.fs/fs-win-get-full-path-name	unsafe	unreviewed	-	windows-0 ABI GetFullPathNameW	-	-
 extern:stdlib.fs/fs-win-get-last-error	ordinary	unreviewed	-	windows-0 ABI GetLastError	-	-
 extern:stdlib.fs/fs-win-lock-file-ex	unsafe	unreviewed	-	windows-0 ABI LockFileEx	-	-
-extern:stdlib.fs/fs-win-move-file-ex	unsafe	unreviewed	-	windows-0 ABI MoveFileExA	-	-
+extern:stdlib.fs/fs-win-move-file-ex	unsafe	unreviewed	-	windows-0 ABI MoveFileExW	-	-
 extern:stdlib.fs/fs-win-multi-byte-to-wide-char	unsafe	unreviewed	-	windows-0 ABI MultiByteToWideChar	-	-
 extern:stdlib.fs/fs-win-nt-create-file	unsafe	unreviewed	-	windows-0 ABI NtCreateFile	-	-
-extern:stdlib.fs/fs-win-remove-directory	unsafe	unreviewed	-	windows-0 ABI RemoveDirectoryA	-	-
+extern:stdlib.fs/fs-win-remove-directory	unsafe	unreviewed	-	windows-0 ABI RemoveDirectoryW	-	-
 extern:stdlib.fs/fs-win-set-file-information	unsafe	unreviewed	-	windows-0 ABI SetFileInformationByHandle	-	-
 extern:stdlib.fs/fs-win-sleep	ordinary	unreviewed	-	windows-0 ABI Sleep	-	-
 extern:stdlib.fs/fs-win-unlock-file-ex	unsafe	unreviewed	-	windows-0 ABI UnlockFileEx	-	-
+extern:stdlib.fs/fs-win-wide-char-to-multi-byte	unsafe	unreviewed	-	windows-0 ABI WideCharToMultiByte	-	-
 extern:stdlib.fs/fs-windows-get-current-directory	unsafe	unreviewed	linux-0 ABI GetCurrentDirectoryA	windows-0 ABI GetCurrentDirectoryA	-	-
 extern:stdlib.fs/fs-windows-get-current-process-id	ordinary	unreviewed	linux-0 ABI GetCurrentProcessId	windows-0 ABI GetCurrentProcessId	-	-
 extern:stdlib.fs_rooted_windows/file-type	unsafe	unreviewed	-	windows-0 ABI GetFileType	-	-
@@ -37,12 +37,16 @@ extern:stdlib.fs_rooted_windows/open-wide	unsafe	unreviewed	-	windows-0 ABI Crea
 extern:stdlib.fs_rooted_windows/query-tag	unsafe	unreviewed	-	windows-0 ABI GetFileInformationByHandleEx	-	-
 extern:stdlib.fs_rooted_windows/volume-info	unsafe	unreviewed	-	windows-0 ABI GetVolumeInformationByHandleW	-	-
 extern:stdlib.io/io-linux-error-word	unsafe	original	linux-0 ABI tl_thread_local_word_addr	-	-	-
+extern:stdlib.io/io-win-are-file-apis-ansi	ordinary	unreviewed	-	windows-0 ABI AreFileApisANSI	-	-
 extern:stdlib.io/io-win-close-handle	unsafe	addendum	-	windows-0 ABI CloseHandle	-	-
-extern:stdlib.io/io-win-create-file	unsafe	addendum	-	windows-0 ABI CreateFileA	-	-
+extern:stdlib.io/io-win-create-file	unsafe	addendum	-	windows-0 ABI CreateFileW	-	-
 extern:stdlib.io/io-win-flush-file-buffers	unsafe	unreviewed	-	windows-0 ABI FlushFileBuffers	-	-
 extern:stdlib.io/io-win-get-file-attributes	unsafe	unreviewed	-	windows-0 ABI GetFileAttributesA	-	-
+extern:stdlib.io/io-win-get-file-attributes-wide	unsafe	unreviewed	-	windows-0 ABI GetFileAttributesW	-	-
+extern:stdlib.io/io-win-get-full-path-name	unsafe	unreviewed	-	windows-0 ABI GetFullPathNameW	-	-
 extern:stdlib.io/io-win-get-last-error	ordinary	unreviewed	-	windows-0 ABI GetLastError	-	-
 extern:stdlib.io/io-win-get-std-handle	ordinary	unreviewed	-	windows-0 ABI GetStdHandle	-	-
+extern:stdlib.io/io-win-multi-byte-to-wide-char	unsafe	unreviewed	-	windows-0 ABI MultiByteToWideChar	-	-
 extern:stdlib.io/io-win-read-file	unsafe	addendum	-	windows-0 ABI ReadFile	-	-
 extern:stdlib.io/io-win-set-file-pointer-ex	unsafe	addendum	-	windows-0 ABI SetFilePointerEx	-	-
 extern:stdlib.io/io-win-set-last-error	ordinary	unreviewed	-	windows-0 ABI SetLastError	-	-
@@ -159,8 +163,6 @@ function:stdlib.fs/fs-windows-read-dir	ordinary	unreviewed	-	windows-0 surface:_
 function:stdlib.fs/fs-windows-read-dir-pattern	ordinary	unreviewed	-	windows-0 via function:stdlib.string/concat3-borrowed => function:stdlib.string/concat3-borrowed surface:ptr-cast	-	-
 function:stdlib.fs/fs-windows-read-dir-status	ordinary	unreviewed	-	windows-0 surface:__tl_array-data	-	windows
 function:stdlib.fs/fs-windows-rename	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
-function:stdlib.fs/fs-windows-rename-path-units	unsafe	unreviewed	-	windows-0 surface:int->ptr	-	-
-function:stdlib.fs/fs-windows-replace-full-path	unsafe	unreviewed	-	windows-0 surface:__tl_array-data	-	-
 function:stdlib.fs/fs-windows-replace-with-info	unsafe	unreviewed	-	windows-0 surface:ptr-cast	-	-
 function:stdlib.fs/fs-windows-rmdir	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
 function:stdlib.fs/fs-windows-transient-error-code?	ordinary	unreviewed	-	present	host status and retry policy	-
@@ -504,6 +506,10 @@ function:stdlib.io/try-read-fd-to-byte-buf	unsafe	addendum	linux-0 surface:__tl_
 function:stdlib.io/try-read-file	ordinary	original	linux-0 surface:__tl_array-data	windows-0 surface:__tl_array-data	-	linux,windows
 function:stdlib.io/try-write-file	ordinary	original	linux-0 via function:stdlib.io/write-file-status => function:stdlib.io/write-path-status surface:__tl_array-data	windows-0 via function:stdlib.io/write-file-status => function:stdlib.io/write-path-status surface:__tl_array-data	-	linux,windows
 function:stdlib.io/valid-handle?	ordinary	addendum	linux-0 via function:stdlib.io_core/io-file-valid-handle? => function:stdlib.io_core/io-file-valid-handle? surface:atomic-load	windows-0 via function:stdlib.io_core/io-file-valid-handle? => function:stdlib.io_core/io-file-valid-handle? surface:atomic-load	-	-
+function:stdlib.io/windows-create-file	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
+function:stdlib.io/windows-extended-path	unsafe	unreviewed	-	windows-0 unsafe declaration	-	-
+function:stdlib.io/windows-extended-path-error	ordinary	unreviewed	-	windows-0 via extern:stdlib.io/io-win-set-last-error => extern:stdlib.io/io-win-set-last-error ABI SetLastError	-	-
+function:stdlib.io/windows-file-api-codepage	ordinary	unreviewed	-	windows-0 via extern:stdlib.io/io-win-are-file-apis-ansi => extern:stdlib.io/io-win-are-file-apis-ansi ABI AreFileApisANSI	-	-
 function:stdlib.io/write-all-fd-status	unsafe	original	linux-0 surface:ptr-offset	windows-0 surface:ptr-offset	-	-
 function:stdlib.io/write-bytes-fd-status	unsafe	addendum	linux-0 unsafe declaration	windows-0 unsafe declaration	-	linux,windows
 function:stdlib.io/write-file	ordinary	original	linux-0 via function:stdlib.io/platform-exit => function:stdlib.io/linux-exit surface:syscall	windows-0 via function:stdlib.io/print-error => function:stdlib.io/write-string-fd-status unsafe declaration	-	linux,windows

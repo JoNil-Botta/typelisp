@@ -1327,7 +1327,7 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
-        "symbol": "CreateDirectoryA"
+        "symbol": "CreateDirectoryW"
       },
       {
         "dll": "kernel32.dll",
@@ -1367,7 +1367,7 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
-        "symbol": "DeleteFileA"
+        "symbol": "DeleteFileW"
       },
       {
         "dll": "kernel32.dll",
@@ -1387,11 +1387,11 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
-        "symbol": "FindFirstFileA"
+        "symbol": "FindFirstFileW"
       },
       {
         "dll": "kernel32.dll",
-        "symbol": "FindNextFileA"
+        "symbol": "FindNextFileW"
       },
       {
         "dll": "kernel32.dll",
@@ -1447,7 +1447,11 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
-        "symbol": "GetFileAttributesExA"
+        "symbol": "GetFileAttributesExW"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "GetFileAttributesW"
       },
       {
         "dll": "kernel32.dll",
@@ -1555,7 +1559,7 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
-        "symbol": "MoveFileExA"
+        "symbol": "MoveFileExW"
       },
       {
         "dll": "kernel32.dll",
@@ -1619,7 +1623,7 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
-        "symbol": "RemoveDirectoryA"
+        "symbol": "RemoveDirectoryW"
       },
       {
         "dll": "kernel32.dll",

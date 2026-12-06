@@ -27549,6 +27549,60 @@
         4]
       [else 42])))
 
+;; Regression #4: SCC-packed function returning Never must NOT emit a trailing
+;; Return after the Never-typed clone Call in its wrapper entry block.
+(define (compiler-optimize-ipa-never-return-scc-wrapper-test) : i64
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [w-name : i64 (opt-test-symbol "ipa_never_scc_worker")]
+    [worker : ir.CompilerIrFunction
+      (Function
+        w-name
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, n=%6:i64")
+        (Never)
+        16
+        (irt.blocks
+          "entry:
+             %7 = add %0, %1 : i64
+             %8 = add %2, %3 : i64
+             %9 = add %4, %5 : i64
+             %10 = add %6, %7 : i64
+             %11 = add %10, %8 : i64
+             %12 = add %11, %9 : i64
+             %13 = call ipa_never_scc_worker(%0, %1, %2, %3, %4, %5, %12) : never")
+        Ordinary
+        false)]
+    [fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 1)]
+    (_ (ir.compiler-ir-function-builder-push! (&mut fb) worker))
+    [packed : ir.CompilerIrFunctionSeq
+      (opt.opt-ipa-arg-pack-program
+        bases
+        pools
+        (ir.compiler-ir-function-builder-to-seq fb)
+        (& (ir.compiler-ir-extern-seq-empty))
+        (& (ir.compiler-ir-global-seq-empty)))]
+    [new-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    (cond
+      [(!= packed.len 2) 1]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                new-bases
+                (ir.compiler-ir-function-seq-borrow (& packed) 0)))))
+        2]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                new-bases
+                (ir.compiler-ir-function-seq-borrow (& packed) 1)))))
+        3]
+      [else 42])))
+
 (define (compiler-optimize-tailrec-self-test) : i64
   (let
     [rewritten : ir.CompilerIrFunction
@@ -27605,6 +27659,7 @@
       [(not (= (compiler-optimize-ipa-fallthrough-preheader-test) 42)) 16]
       [(not (= (compiler-optimize-ipa-word-multidef-non-ssa-test) 42)) 17]
       [(not (= (compiler-optimize-ipa-entry-loop-header-caller-test) 42)) 18]
+      [(not (= (compiler-optimize-ipa-never-return-scc-wrapper-test) 42)) 19]
       [else 42])))
 
 (define (opt-count-phi-instr-seq-from

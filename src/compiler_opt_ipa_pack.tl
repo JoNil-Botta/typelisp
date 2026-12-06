@@ -2739,15 +2739,18 @@
                 (array-ref plan.fn-clone-sym f)
                 (ipa-pack-call-args ctx-addr mask (& pargs))
                 (ast.ty-node-persist ret)))
-            (ir.compiler-ir-instr-builder-push!
-              (&mut out)
-              (match ret
-                [(ast.AstType.Unit)
-                  (ir.CompilerIrInstr.Return (ir.CompilerIrMaybeValue.No))]
-                [_
+            (match ret
+              [(ast.AstType.Never) unit]
+              [(ast.AstType.Unit)
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut out)
+                  (ir.CompilerIrInstr.Return (ir.CompilerIrMaybeValue.No)))]
+              [_
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut out)
                   (ir.CompilerIrInstr.Return
                     (ir.CompilerIrMaybeValue.Some
-                      (ir.CompilerIrValue.Var call-dst)))])))
+                      (ir.CompilerIrValue.Var call-dst))))]))
           (let
             [bb : ir.CompilerIrBlockBuilder
               (ir.compiler-ir-block-builder-with-capacity 1)]

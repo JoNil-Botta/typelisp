@@ -1,6 +1,6 @@
 path	required	advisory	reason
 src/compiler_object.tl	stage2-coff-relocation-overflow-verifier	@compiler	Section-role enum check in verify-coff-relocation-overflow.sh.
-src/compiler_object_layout.tl	stage2-coff-relocation-overflow-verifier	@compiler	Section-count check in verify-coff-relocation-overflow.sh.
-src/compiler_object_elf.tl	stage2-coff-relocation-overflow-verifier	@compiler	Section-count check in verify-coff-relocation-overflow.sh.
-src/compiler_object_coff.tl	stage2-coff-relocation-overflow-verifier	@compiler	Extended relocation count in the assembled COFF fixture and the section-count check.
+src/compiler_object_layout.tl	stage2-coff-relocation-overflow-verifier	@compiler	Shared section layout the COFF writer uses to assemble the extended-count fixture.
+src/compiler_object_elf.tl	stage2-coff-relocation-overflow-verifier	@compiler	Sibling writer over the shared section records; the gate re-verifies the COFF extended-count fixture.
+src/compiler_object_coff.tl	stage2-coff-relocation-overflow-verifier	@compiler	Extended relocation count in the assembled COFF fixture.
 scripts/verify-coff-relocation-overflow.sh	stage2-coff-relocation-overflow-verifier	@compiler	The owning gate assembles the COFF extended-count fixture and verifies it.

@@ -279,7 +279,14 @@ normalize_asm() {
             }
             return out rest
         }
+        function flush_held_align() {
+            if (held_align) {
+                held_align = 0
+                body[body_n++] = ".p2align 4"
+            }
+        }
         function emit(s) {
+            flush_held_align()
             body[body_n++] = s
             if (s ~ /-[0-9]+\(%rsp\)/) body_has_red_zone_slot = 1
             if (s == "FRAME_TEARDOWN") body_has_teardown = 1
@@ -328,16 +335,40 @@ normalize_asm() {
             body_has_red_zone_slot = 0
             body_has_teardown = 0
             slot_count = 0
+            held_align = 0
+            entry_align = 0
+            pending_align = 0
         }
         {
             line = trim($0)
 
+            # Function entry alignment (runtime_prune.function-entry-align)
+            # sits right before the `.globl` of the function it aligns. ELF
+            # program text has no section switch between functions, so the
+            # line trails the previous body; a COFF COMDAT function switches
+            # section first, so it follows the switch. Attach it to the
+            # function whose `.globl` follows on both targets. Any other use
+            # of the line is compared as body code.
+            if (line == ".p2align 4" && !in_unwind) {
+                if (active) {
+                    flush_held_align()
+                    held_align = 1
+                } else {
+                    entry_align = 1
+                }
+                next
+            }
+
             if (line ~ /^\.globl[ \t]+/) {
                 split(line, parts, /[ \t]+/)
+                globl_align = entry_align || held_align
+                entry_align = 0
+                held_align = 0
                 if (active) {
                     stop_func()
                 }
                 pending = (parts[2] in wanted) ? parts[2] : ""
+                pending_align = (pending != "") ? globl_align : 0
                 next
             }
 
@@ -348,10 +379,13 @@ normalize_asm() {
                 skip_prologue = 1
                 pending = ""
                 emit("FUNC " current)
+                if (pending_align) emit("ENTRY_ALIGN")
+                pending_align = 0
                 next
             }
 
             if (!active) {
+                entry_align = 0
                 next
             }
 
@@ -380,6 +414,7 @@ normalize_asm() {
             if (line ~ /^\.section[ \t]/ || line ~ /^\.text$/ ||
                     line ~ /^\.data$/ || line ~ /^\.bss$/ ||
                     line ~ /^\.tbss[ \t]/ || line ~ /^\.rdata[ \t]/) {
+                flush_held_align()
                 stop_func()
                 next
             }
@@ -409,6 +444,7 @@ normalize_asm() {
         }
         END {
             flush_pending_stack_arg()
+            flush_held_align()
             flush_func()
             missing = 0
             for (i = 1; i <= wanted_count; i++) {

@@ -158,11 +158,15 @@ echo '(define (main) : i64 0)' > "$dir/src/input.tl"
 lint --baseline "$base"
 has 'new=0 matched-debt=0 stale=2'
 
-# A failed semantic check cannot publish a partial artifact.
-cp "$base" "$case_dir/before"
-echo '(define (main) : i64 missing-binding)' > "$dir/src/input.tl"
-expect_status 1 --generate-baseline "$base"
-cmp "$case_dir/before" "$base"
+# A failed semantic check is tolerated as with --check, never silently: the
+# syntax findings still publish and match, and the skipped file is counted.
+echo '(define (main [unused : i64]) : i64 missing-binding)' > "$dir/src/input.tl"
+lint --generate-baseline "$base"
+has 'semantic-skipped src/input.tl'
+has 'semantic-skipped=1'
+grep -F '"rule":"unused-variable"' "$base" >/dev/null
+lint --baseline "$base" --baseline-ratchet stale
+has 'new=0 matched-debt=1 stale=0 ambiguous-or-unbaselineable=0 semantic-skipped=1'
 
 # Bounded anchors that exceed the token limit cannot consume debt.
 {

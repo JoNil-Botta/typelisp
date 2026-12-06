@@ -191,6 +191,8 @@ git_bin="$run_dir/git-client"
 
 run_git_phase() {
     sshd_extra=$1
+    # The previous daemon's log still says it was listening on this port.
+    rm -f "$run_dir/sshd.log"
     start_daemon
     timeout -k 2s 60s "$git_bin" "$host" "$port" "$user" "[$host]:$port ssh-ed25519 $host_key" \
         "$run_dir/client" "ssh://$user@$host:$port$repo" "$2" "$head" "$objects" ||

@@ -9200,8 +9200,9 @@
 ;; A tail of a control-flow store receiver (form 150, over the mutable borrow
 ;; of the place it selects, SPEC 5.10): the place is formed here and recorded
 ;; for its store, which borrows it after the stored value
-;; (`normalize-receiver-store!`). The tail's value is an opaque placeholder
-;; of the place's type that only the receiver's join reads.
+;; (`normalize-receiver-store!`). A temporary contributes its value to the
+;; receiver join so the store can borrow it there. An outer place stays in
+;; its original storage and contributes only a placeholder to the join.
 (define (normalize-receiver-tail!
   [state : (&mut state NormalizeState)]
   [store : (&mut store typed.TypedStore)]
@@ -9228,10 +9229,17 @@
     [place : i64 receiver.borrowed.place]
     [retained : NormalizeNode (normalize-borrow-node-copy (& receiver.node))]
     (try (normalize-retain-node! state retained place))
-    (__tl_array-push! state.receiver-targets receiver)
-    (if (< formed 0)
-      (normalize-value-exit)
-      (normalize-value! state formed node.type (& node.source)))))
+    (let
+      [temporary? : bool
+        (and (>= place 0) (= (normalize-binder-owner (& state) place) 7))]
+      ;; A deferred temporary names the joined value at the store.
+      (when temporary? (set! receiver.borrowed.place -1))
+      (__tl_array-push! state.receiver-targets receiver)
+      (cond
+        [(< formed 0) (normalize-value-exit)]
+        [temporary?
+          (NormalizeValueResult.Ok (NormalizeValue node.type place formed))]
+        [else (normalize-value! state formed node.type (& node.source))]))))
 
 ;; An element moved out of a `for` loop's private array (form 152): the
 ;; macro's index visits each element once and no other code names the array,
@@ -9362,6 +9370,7 @@
 (define (normalize-receiver-store!
   [state : (&mut state NormalizeState)]
   [targets : (__tl_dyn-array NormalizeDeferredReceiver)]
+  [selected : i64]
   [type : i64]
   [cleanup? : bool]
   [block : i64]
@@ -9395,15 +9404,14 @@
             current)]
         [target : (& targets NormalizeDeferredReceiver)
           (& (array-ref targets index))]
+        [place : i64
+          (if (< target.borrowed.place 0)
+            selected
+            target.borrowed.place)]
         [_overwrite : unit
           (when
             cleanup?
-            (try
-              (normalize-overwrite-check!
-                state
-                arm
-                target.borrowed.place
-                source)))]
+            (try (normalize-overwrite-check! state arm place source)))]
         [mark : i64 state.reserved-count]
         [first-loan : i64 state.loan-count]
         [reserved : NormalizeValue
@@ -9411,7 +9419,7 @@
             (normalize-reserve-place!
               state
               (& target.node)
-              (NormalizeValue target.borrowed.type target.borrowed.place arm)
+              (NormalizeValue target.borrowed.type place arm)
               target.parent
               target.via))]
         (try
@@ -9735,7 +9743,7 @@
                   (if (= selected.type 13)
                     13
                     type)
-                  -1
+                  selected.place
                   selected.block))]
             [(and
                 store?
@@ -9845,6 +9853,7 @@
               (normalize-receiver-store!
                 state
                 targets
+                (array-ref operands 0)
                 type
                 cleanup?
                 active

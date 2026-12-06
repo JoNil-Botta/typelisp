@@ -265,11 +265,18 @@
 
 (define (surface-ast-read-i64! [reader : (&mut reader SurfaceAstReader)])
   (:cold) : i64
-  (if (byte_reader.available? (& reader.cursor) 8)
-    (byte_reader.read-u64! (&mut reader.cursor))
-    (begin
-      (surface-ast-reader-fail! reader "surface ast: truncated integer")
-      0)))
+  (if reader.cursor.ok?
+    (let
+      [value : i64 (byte_reader.read-u64! (&mut reader.cursor))]
+      (if reader.cursor.ok?
+        value
+        (identity.surface-identity-read-u64-failed!
+          (&mut reader.cursor)
+          byte_reader.error-invalid
+          "surface ast: truncated integer"
+          0
+          value)))
+    0))
 
 (define (surface-ast-read-bool! [reader : (&mut reader SurfaceAstReader)])
   (:cold) : bool
@@ -350,15 +357,14 @@
   (let
     [len : i64 (surface-ast-read-count! reader)]
     [offset : i64 reader.cursor.offset]
-    (if (byte_reader.available? (& reader.cursor) len)
+    ;; A successful count already checked that `len` bytes remain here.
+    (if reader.cursor.ok?
       (let
         [text : String
           (binary.surface-binary-bytes->string reader.cursor.bytes offset len)]
         (byte_reader.skip! (&mut reader.cursor) len)
         text)
-      (begin
-        (surface-ast-reader-fail! reader "surface ast: truncated string")
-        ""))))
+      "")))
 
 (define (surface-ast-read-name! [reader : (&mut reader SurfaceAstReader)])
   (:cold) : i64

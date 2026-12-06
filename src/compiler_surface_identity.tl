@@ -702,19 +702,41 @@
         (set! ok false)))
     ok))
 
+;; The failure path of a codec u64 read that goes straight to
+;; `byte_reader.read-u64!` from a reader that had not failed, so the read's
+;; failure is the reader's first. A truncation is reported under the codec's
+;; own `code` and `message` and the read yields `fallback`; the cursor does not
+;; move on failure, so the recorded offset is already the field's. Any other
+;; failure keeps `byte_reader`'s record and its `value`.
+(define (surface-identity-read-u64-failed!
+  [reader : (&mut reader byte_reader.ByteReader)]
+  [code : i64]
+  [message : String]
+  [fallback : i64]
+  [value : i64])
+  (:cold) : i64
+  (if (= reader.error-code byte_reader.error-truncated)
+    (begin
+      (set! reader.error-code code)
+      (set! reader.error-message message)
+      fallback)
+    value))
+
 (define (surface-identity-reader-u64!
   [reader : (&mut reader byte_reader.ByteReader)])
   (:cold) : i64
-  (if (byte_reader.available? reader 8)
-    (byte_reader.read-u64! reader)
+  (if reader.ok?
     (let
-      [offset : i64 reader.offset]
-      (byte_reader.fail!
-        reader
-        byte_reader.error-truncated
-        offset
-        "surface identity: truncated u64")
-      -1)))
+      [value : i64 (byte_reader.read-u64! reader)]
+      (if reader.ok?
+        value
+        (surface-identity-read-u64-failed!
+          reader
+          byte_reader.error-truncated
+          "surface identity: truncated u64"
+          -1
+          value)))
+    -1))
 
 (define (surface-identity-reader-string!
   [reader : (&mut reader byte_reader.ByteReader)])
@@ -722,7 +744,7 @@
   (let
     [len : i64 (surface-identity-reader-u64! (&mut reader))]
     [offset : i64 reader.offset]
-    (if (and (>= len 0) (byte_reader.available? reader len))
+    (if (byte_reader.available? reader len)
       (let
         [value : String
           (binary.surface-binary-bytes->string reader.bytes offset len)]

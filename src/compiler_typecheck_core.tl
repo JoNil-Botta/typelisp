@@ -20771,34 +20771,31 @@
   [raw-name : i64]
   [declared : i64]
   [base : i64]) : i64
-  (let
-    [session : cis.InternStructuralSessionHandle
-      (tc-context-structural-session ctx)]
-    (if (and
-      (tc-stdlib-string-exported-helper-base-id? base)
-      (not (tc-name-bound-id? env raw-name))
-      (or
-        (tc-context-is-stdlib-string? ctx)
-        (tc-context-imports-stdlib-string? ctx)))
-      (let
-        [key : i64 (tc-tli-hydrated-decl-canonical-id ctx declared)]
-        (if (tc-stdlib-string-qualified-helper-id?
-          session
-          key
-          base
-          (ci.intern-str base))
-          declared
-          (let
-            [stdlib-key : i64
-              (csym.compiler-symbol-module-key-id-by-id
-                cbi.compiler-builtin-id-fix-stdlib_dot_string
-                base)]
-            [stdlib-declared : i64
-              (tc-declared-symbol-index ctx stdlib-key stdlib-key)]
-            (if (>= stdlib-declared 0)
-              stdlib-declared
-              declared))))
-      declared)))
+  (if (and
+    (tc-stdlib-string-exported-helper-base-id? base)
+    (not (tc-name-lexically-bound-id? env raw-name))
+    (or
+      (tc-context-is-stdlib-string? ctx)
+      (tc-context-imports-stdlib-string? ctx))
+    (or
+      (< declared 0)
+      (and
+        (not (tc-source-value-bound-id? ctx env raw-name))
+        (=
+          (tc-qualified-name-module-id
+            (tc-tli-hydrated-decl-canonical-id ctx declared))
+          cbi.compiler-builtin-id-runtime-module))))
+    (let
+      [stdlib-key : i64
+        (csym.compiler-symbol-module-key-id-by-id
+          cbi.compiler-builtin-id-fix-stdlib_dot_string
+          base)]
+      [stdlib-declared : i64
+        (tc-declared-symbol-index ctx stdlib-key stdlib-key)]
+      (if (>= stdlib-declared 0)
+        stdlib-declared
+        declared))
+    declared))
 
 ;; Importing the module permits a bare helper call, but the function value
 ;; lives under its module key. Rewriting the head to that plain Var hygiene

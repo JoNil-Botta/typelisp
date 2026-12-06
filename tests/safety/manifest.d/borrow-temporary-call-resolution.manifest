@@ -2,5 +2,6 @@ borrow_temporary_call_resolution_ok|run-exit|tests/safety/borrow_temporary_call_
 borrow_temporary_string_direct_effect_ok|run-exit|tests/safety/borrow_temporary_string_direct_effect_ok.tl|42|-
 borrow_temporary_user_string_length_ok|run-exit|tests/safety/borrow_temporary_user_string_length_ok.tl|42|-
 borrow_temporary_user_char_at_ok|run-exit|tests/safety/borrow_temporary_user_char_at_ok.tl|42|-
+borrow_temporary_module_shadow_ok|run-exit|tests/safety/borrow_temporary_module_shadow_ok.tl|42|-
 borrow_temporary_callable_store_reject|check-fail|tests/safety/borrow_temporary_callable_store_reject.tl|-|typecheck: temporary dropped while still borrowed
 borrow_temporary_intrinsic_length_reject|check-fail|tests/safety/borrow_temporary_intrinsic_length_reject.tl|-|typecheck: a borrowed temporary must be a direct function-call argument

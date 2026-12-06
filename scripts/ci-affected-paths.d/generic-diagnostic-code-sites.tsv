@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/**.tl	generic-diagnostic-code-sites	@compiler	Any compiler source (a star also matches subdirectories; src/*.tl is taken by src.tsv) can add a construction of a generic fallback diagnostic code.
+scripts/check-generic-diagnostic-code-sites.sh	generic-diagnostic-code-sites	@compiler	The gate script and its self-test.
+scripts/generic-diagnostic-code-sites.tsv	generic-diagnostic-code-sites	@compiler	The allowlist of generic-code construction sites.

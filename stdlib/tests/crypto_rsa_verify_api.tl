@@ -2,6 +2,8 @@
 (import stdlib.crypto_rsa_core as rsa)
 (import stdlib.crypto_rsa_verify as verify)
 (import stdlib.crypto_sha256 as sha)
+(import stdlib.crypto_sha512 as sha512)
+(import stdlib.iterator)
 (import stdlib.test)
 
 ;# Pinned C2SP/Wycheproof testvectors_v1 tcId=1, commit 3fa63dd0344abb611f1fb1d77e119938603ea230.
@@ -49,7 +51,8 @@
     [(RsaVerifyOk) unit]
     [(RsaVerifyInvalidSignature) (test.assert-true false message)]
     [(RsaVerifyCoreFailure _) (test.assert-true false message)]
-    [(RsaVerifyHashFailure _) (test.assert-true false message)]))
+    [(RsaVerifyHashFailure _) (test.assert-true false message)]
+    [(RsaVerifySha512HashFailure _) (test.assert-true false message)]))
 
 (define (expect-invalid [result : verify.RsaVerifyResult] [message : String]) : unit
   (match result
@@ -553,7 +556,123 @@
                   (byte_buf.str-as-bytes (& empty))
                   (& digest))))])])))
 
+;: Check the minimum eight FF octets and every octet of the SHA-512 encoding.
+(define (assert-sha512-encoding [digest : (& sha512.Sha512Digest)]) : unit
+  (let
+    [minimum
+      (hex-bytes
+        "0001ffffffffffffffff003051300d060960864801650304020305000440431185e3cee9972b55ed620489496e85ea73bfba1a46a1b6c99ba4ab8227d4abfea171e1088a12e1284b4eb2b4a83c9c7e2a72752cac0efe953e2c2037929f9d")]
+    [view (byte_buf.as-bytes (& minimum))]
+    (test.assert-true
+      (verify.rsa-pkcs1-sha512-encoding-valid? view digest)
+      "eight FF octets")
+    (for [i (iterator.range 0 (byte_buf.bytes-length view))]
+      (let
+        [bad (mutated view i (cast 1 : u8))]
+        (test.assert-true
+          (not
+            (verify.rsa-pkcs1-sha512-encoding-valid?
+              (byte_buf.as-bytes (& bad))
+              digest))
+          "altered SHA-512 encoding octet")))
+    (let
+      [short
+        (byte_buf.append-bytes
+          (byte_buf.from-bytes-range view 0 2)
+          (byte_buf.bytes-slice-view view 3 (- (byte_buf.bytes-length view) 3)))]
+      ;; Two extra FF octets keep the block full width when the NULL is omitted.
+      [absent-null
+        (byte_buf.append-bytes
+          (hex-bytes
+            "0001ffffffffffffffffffff00304f300b06096086480165030402030440")
+          (byte_buf.bytes-slice-view
+            view
+            (- (byte_buf.bytes-length view) 64)
+            64))]
+      [trailing (byte_buf.push (byte_buf.from-bytes view) (cast 0 : u8))]
+      (test.assert-true
+        (not
+          (verify.rsa-pkcs1-sha512-encoding-valid?
+            (byte_buf.as-bytes (& absent-null))
+            digest))
+        "DigestInfo with absent algorithm parameters")
+      (test.assert-true
+        (not
+          (verify.rsa-pkcs1-sha512-encoding-valid?
+            (byte_buf.as-bytes (& short))
+            digest))
+        "seven FF octets")
+      (test.assert-true
+        (not
+          (verify.rsa-pkcs1-sha512-encoding-valid?
+            (byte_buf.as-bytes (& trailing))
+            digest))
+        "trailing octet"))))
+
+;: Verify an independently signed binary message at the public API boundary.
+(define (assert-sha512-vector) : unit
+  (let
+    [modulus
+      (hex-bytes
+        "b7de592618522f4afc19d6477fb61932dcca8d7839370d3855319359f6cbdc7b194a483b144a44a18c13e8563a5538621b32f7f53dafe80681d04f6255a04708def1bf2e46cd77327d9a015f2ed9f9c140b475804815c3525c401657cb6e01144e35dab38135dfd143ea2dda74fa2e70fd8a766e3e29c390cd37dbb6bfa9c44a8b5c0a6187aa4a8539ef8f6d5b3fa1c3a09bc250dfc73c6d2611df5a17c5b006ddd05ea425edc3f6508f721420f7976b4a8aa2328a0c9f6abf7dda4f5075f52a6df2d5d2857dcce7f9581b82ff4c2312077fe6fe17a223139b61e25d9a0e351efde8f8d2a191e2a3701b4e5e46d1264d47f7b45f9fc6b006c6537f2ef08bb0ff")]
+    [exponent (hex-bytes "010001")]
+    [input (hex-bytes "73657373696f6e006578616374")]
+    [signed
+      (hex-bytes
+        "2c2fab4494d9fdb92f5658f3de79b984524597c46bde96f3a967743435ebadb769c7a41a4e53420a80dac6ea4aeab7b2a26e435d4fdcae8fd375dcef1ee442fbffce3e7fa8c51cfb5a16138deb1422f6652bdec5454bd4246f149c5623457c9e1addd71f1d0f44a179f61d9cd820375e4b8ddb63022a01eae840fd006672f6472cf71944599ed47244791bea720ac064dedaba5dd312edae50fd227f9ed0b5d501e7c07d7e403f50a1547e49c27ddd4a6c3d49a20f0ba4805d97fa306132088323bb322b3d02d6214e6ced58beb4d2852525b395113a84bd4f55e7329e00531632cfce65b94eefd80e8b4879448d2d1a032999e6225c5bb8430deaa4455334e8")]
+    [message (byte_buf.as-bytes (& input))]
+    [signature (byte_buf.as-bytes (& signed))]
+    (match (sha512.digest message)
+      [(Sha512FinalizeOk digest) (assert-sha512-encoding (& digest))]
+      [_ (test.assert-true false "fixture SHA-512")])
+    (match (rsa.parse-public-key
+      (byte_buf.bytes-slice-view (byte_buf.as-bytes (& modulus)) 1 255)
+      (byte_buf.as-bytes (& exponent)))
+      [(ErrRsaPublicKey error)
+        (match error.kind
+          [(RsaModulusTooSmall) unit]
+          [_ (test.assert-true false "undersized modulus error")])]
+      [_ (test.assert-true false "undersized modulus accepted")])
+    (match (rsa.parse-public-key
+      (byte_buf.as-bytes (& modulus))
+      (byte_buf.as-bytes (& exponent)))
+      [(OkRsaPublicKey pk)
+        (expect-verified
+          (verify.verify-pkcs1-sha512 (& pk) message signature)
+          "SHA-512 exact message")
+        (expect-invalid
+          (verify.verify-pkcs1-sha256 (& pk) message signature)
+          "SHA-512 under SHA-256")
+        (expect-invalid
+          (verify.verify-pkcs1-sha512
+            (& pk)
+            (byte_buf.bytes-slice-view message 0 7)
+            signature)
+          "changed message")
+        (let
+          [oversized (byte_buf.append-bytes (hex-bytes "00") signature)]
+          (expect-core-failure
+            (verify.verify-pkcs1-sha512
+              (& pk)
+              message
+              (byte_buf.as-bytes (& oversized)))
+            "redundant leading signature octet"))
+        (expect-core-failure
+          (verify.verify-pkcs1-sha512
+            (& pk)
+            message
+            (byte_buf.bytes-slice-view signature 1 255))
+          "short signature")
+        (expect-core-failure
+          (verify.verify-pkcs1-sha512
+            (& pk)
+            message
+            (byte_buf.as-bytes (& modulus)))
+          "signature outside RSAVP1 domain")]
+      [_ (test.assert-true false "fixture RSA key")])))
+
 (define (main) : i64
+  (assert-sha512-vector)
   (assert-vector
     2048
     "a2b451a07d0aa5f96e455671513550514a8a5b462ebef717094fa1fee82224e637f9746d3f7cafd31878d80325b6ef5a1700f65903b469429e89d6eac8845097b5ab393189db92512ed8a7711a1253facd20f79c15e8247f3d3e42e46e48c98e254a2fe9765313a03eff8f17e1a029397a1fa26a8dce26f490ed81299615d9814c22da610428e09c7d9658594266f5c021d0fceca08d945a12be82de4d1ece6b4c03145b5d3495d4ed5411eb878daf05fd7afc3e09ada0f1126422f590975a1969816f48698bcbba1b4d9cae79d460d8f9f85e7975005d9bc22c4e5ac0f7c1a45d12569a62807d3b9a02e5a530e773066f453d1f5b4c2e9cf7820283f742b9d5"

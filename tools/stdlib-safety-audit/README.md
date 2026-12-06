@@ -175,7 +175,7 @@ runtime hooks. Samples stay on stderr.
 | --- | --- | ---: | ---: | ---: |
 | configs | Reader form visit, including predicate classification | 32,768 | 48 | 2.209 / 2.208 |
 | anchors | Visit to a fixture form in the assertion-site walker | 4,096 | 32 | 1.264 / 1.257 |
-| observe | Compiler semantic observer callback, including filtered events | 524,288 | 640 | 1,737 / 1,616 |
+| observe | Compiler semantic observer callback, including filtered events | 1,048,576 | 640 | 1,737 / 1,616 |
 | graph | Traversal edge visit, root/node scan or emitted closure observation | 16,000,000 | 32 | 426.4 / 451.7 |
 | verify | Outer-loop fact, contract, risk, pin or issue row visit, including repeat passes | 131,072 | 80 | 60.75 / 62.72 |
 | policy | Column, authority record or graph fact visited by the join | 65,536 | 96 | 282.7 / 305.1 |

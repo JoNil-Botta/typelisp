@@ -183,29 +183,47 @@
   (OkFrame Frame)
   (ErrFrame RsaArithError))
 
+;: Mask of the low 32 bits of a u64 limb product.
 (define limb-mask : u64
   (cast 4294967295 : u64))
 
-;; Workspace slots: Montgomery scratch, temporary, accumulator, Montgomery
-;; base, two auxiliaries, and the public modulus, R^2 and R of a fault check.
+;: Workspace slot: Montgomery multiplication scratch.
 (define slot-t : i64
   0)
+
+;: Workspace slot: Temporary value.
 (define slot-tmp : i64
   1)
+
+;: Workspace slot: Accumulator of an exponentiation.
 (define slot-acc : i64
   2)
+
+;: Workspace slot: Montgomery-form base of an exponentiation.
 (define slot-base : i64
   3)
+
+;: Workspace slot: First auxiliary value.
 (define slot-aux : i64
   4)
+
+;: Workspace slot: Second auxiliary value.
 (define slot-aux2 : i64
   5)
+
+;: Workspace slot: Public modulus of a fault check.
 (define slot-n : i64
   6)
+
+;: Workspace slot: R^2 mod n of a fault check.
 (define slot-rr : i64
   7)
+
+;: Workspace slot: R mod n of a fault check.
 (define slot-one : i64
   8)
+
+;: Number of workspace slots.
 (define slot-count : i64
   9)
 (cfg

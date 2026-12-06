@@ -172,33 +172,59 @@
 (define draw-capacity : i64
   544)
 
-;; Rejection stages recorded for tests only; they never reach an error.
+;: Rejection stage, recorded for tests only: p or q does not fit the factor width.
 (define stage-width : i64
   1)
+
+;: Rejection stage, recorded for tests only: a factor is not an odd value above two.
 (define stage-odd : i64
   2)
+
+;: Rejection stage, recorded for tests only: p equals q.
 (define stage-distinct : i64
   3)
+
+;: Rejection stage, recorded for tests only: a factor lies outside the balanced size window.
 (define stage-balance : i64
   4)
+
+;: Rejection stage, recorded for tests only: a factor is below the size floor.
 (define stage-floor : i64
   5)
+
+;: Rejection stage, recorded for tests only: |p - q| is not above the separation bound.
 (define stage-separation : i64
   6)
+
+;: Rejection stage, recorded for tests only: p * q does not equal n.
 (define stage-modulus : i64
   7)
+
+;: Rejection stage, recorded for tests only: d is zero, not below n, or too wide.
 (define stage-d : i64
   8)
+
+;: Rejection stage, recorded for tests only: iqmp is zero, not below p, or too wide.
 (define stage-iqmp : i64
   9)
+
+;: Rejection stage, recorded for tests only: dp is inconsistent with d and e for p.
 (define stage-dp : i64
   10)
+
+;: Rejection stage, recorded for tests only: dq is inconsistent with d and e for q.
 (define stage-dq : i64
   11)
+
+;: Rejection stage, recorded for tests only: q * iqmp is not one mod p.
 (define stage-q-inverse : i64
   12)
+
+;: Rejection stage, recorded for tests only: p failed Miller-Rabin.
 (define stage-prime-p : i64
   13)
+
+;: Rejection stage, recorded for tests only: q failed Miller-Rabin.
 (define stage-prime-q : i64
   14)
 (cfg
@@ -261,24 +287,29 @@
     [(ArithFault) (RsaPrivateFault)]
     [_ (RsaPrivateInvalidKey)]))
 
+;: Map a kernel status to a private-key check.
 (define (checked [status : arith.ArithStatus]) : Check
   (match status
     [(OkArith) (OkCheck)]
     [(ErrArith error) (ErrCheck (from-arith error))]))
 
+;: Map a kernel mask result to a private-key mask check.
 (define (checked-mask [result : arith.MaskResult]) : MaskCheck
   (match result
     [(OkMask mask) (OkMaskCheck mask)]
     [(ErrMask error) (ErrMaskCheck (from-arith error))]))
 
+;: Map a kernel limb result to a private-key limb check.
 (define (fresh [result : arith.LimbsResult]) : LimbsCheck
   (match result
     [(OkLimbs value) (OkLimbsCheck value)]
     [(ErrLimbs error) (ErrLimbsCheck (from-arith error))]))
 
+;: Constant-time equality mask of two secret limb values.
 (define (equal [a : (& arith.SecretLimbs)] [b : (& arith.SecretLimbs)]) : MaskCheck
   (checked-mask (arith.limbs-equal-mask a b)))
 
+;: Constant-time less-than mask of two secret limb values.
 (define (less [a : (& arith.SecretLimbs)] [b : (& arith.SecretLimbs)]) : MaskCheck
   (checked-mask (arith.limbs-less-mask a b)))
 

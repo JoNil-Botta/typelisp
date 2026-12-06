@@ -129,7 +129,7 @@
         (net.socket-addr-v6 (ip.Ipv6Addr a.v6) port (cast a.scope : i64))]
       [else (AddressError (net.error (AdapterCorrupt)))])))
 
-;: Map a bounded Linux errno into the existing portable domain. EMSGSIZE uses InvalidRange.
+;: Map a bounded Linux errno into the existing portable domain.
 (define (errno-error [code : i64]) : net.NetError
   (if (or (< code 1) (> code 4095))
     (net.error (AdapterCorrupt))
@@ -145,7 +145,7 @@
         [(= code 32) (BrokenPipe)]
         [(= code 38) (Unavailable)]
         [(or (= code 89) (= code 107)) (NotConnected)]
-        [(= code 90) (InvalidRange)]
+        [(= code 90) (MessageTooLarge)]
         [(= code 97) (UnsupportedAddressFamily)]
         [(= code 98) (AddressInUse)]
         [(= code 99) (AddressNotAvailable)]
@@ -541,8 +541,9 @@
               ;; MSG_TRUNC is output-only. Passing it on input changes the count ABI.
               [truncated? (!= (bit-and msg.flags 32) 0)]
               (cond
-                [(< count 0) (result-step count)]
-                [(> count n) (corrupt)]
+                [(< count 0) (failed-result count)]
+                ;; The datagram operation may have committed, but no prefix is trusted.
+                [(> count n) (MetadataFailure 0 false)]
                 [(or
                     (!= (bit-and msg.flags (bit-not (cast 32 : u32))) 0)
                     (!= msg.control-len 0)
@@ -574,7 +575,7 @@
                       (address-size family)
                       0)))]
               (cond
-                [(< count 0) (result-step count)]
+                [(< count 0) (failed-result count)]
                 [(> count n) (corrupt)]
                 [else (Data count false)]))))))))
 

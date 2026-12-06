@@ -126125,7 +126125,11 @@
               [(Ok operands count base-env syntax-pools)
                 (ctfe_support.ctfe-begin-macro-expansion!
                   (tc-context-ctfe-macro-state ctx)
-                  (tc-context-module-id ctx))
+                  (tc-context-module-id ctx)
+                  (macro-definition-path-id
+                    ctx
+                    (ci.intern
+                      (macro-decl-name-display macro-name-id fallback-module-id))))
                 (macro-result-provenance-reset-with-captured-body!
                   (tc-context-ctfe-macro-state ctx)
                   (macro-binding-prefix-transformer?
@@ -127150,7 +127154,10 @@
           source-body)]
       (ctfe_support.ctfe-begin-macro-expansion!
         (tc-context-ctfe-macro-state ctx)
-        (tc-context-module-id ctx))
+        (tc-context-module-id ctx)
+        (macro-definition-path-id
+          ctx
+          (ci.intern (macro-decl-name-display macro-name-id fallback-module-id))))
       (macro-result-provenance-reset-with-captured-body!
         (tc-context-ctfe-macro-state ctx)
         captured-body?)
@@ -127287,7 +127294,10 @@
       ;; earlier expansion cannot leak either marker into this result.
       (ctfe_support.ctfe-begin-macro-expansion!
         (tc-context-ctfe-macro-state ctx)
-        (tc-context-module-id ctx))
+        (tc-context-module-id ctx)
+        (macro-definition-path-id
+          ctx
+          (ci.intern (macro-decl-name-display macro-name-id fallback-module-id))))
       (macro-result-provenance-reset-with-captured-body!
         (tc-context-ctfe-macro-state ctx)
         (macro-binding-prefix-transformer?

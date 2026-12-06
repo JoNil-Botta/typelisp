@@ -46,7 +46,10 @@
   ;; Hash-table backing arrays outlive per-file scratch arenas. Growth switches
   ;; to this owning compiler-job arena before publishing a replacement array.
   (map-storage-arena i64)
-  (expansion-module-id i64))
+  (expansion-module-id i64)
+  ;; Interned path of the file defining the macro being evaluated, or -1.
+  ;; Spans in its body carry no file of their own (#10789).
+  (definition-path-id i64))
 
 (defstruct CompilerCtfeMacroState
   (address i64))
@@ -68,6 +71,7 @@
         false
         (ci.InternSourceNameSessionHandle 0)
         (arena.tl_arena_current)
+        -1
         -1))
     (CompilerCtfeMacroState
       (cast
@@ -147,12 +151,14 @@
 
 (define (ctfe-begin-macro-expansion!
   [state : CompilerCtfeMacroState]
-  [module-id : i64]) : unit
+  [module-id : i64]
+  [definition-path-id : i64]) : unit
   (let
     [data (compiler-ctfe-macro-state-ptr state)]
     (unsafe
       (set! (deref data).result-hygiene-free-node -1)
-      (set! (deref data).expansion-module-id module-id))))
+      (set! (deref data).expansion-module-id module-id)
+      (set! (deref data).definition-path-id definition-path-id))))
 
 (define (ctfe-result-hygiene-free-note-for-state!
   [state : CompilerCtfeMacroState]
@@ -3223,6 +3229,59 @@
       (cdiag.compiler-diagnostic-code-category
         (& (cdiag.compiler-diagnostic-code-or-empty (& diag)))))))
 
+;; The evaluator's own failures (evaluation and fuel) at a spanned node of a
+;; macro body have no file of their own: place them in the macro's
+;; definition file. A span-less failure keeps its pathless start so that
+;; typecheck anchors it at the invocation, as the native route does; only fuel
+;; exhaustion, which the native route cannot raise, takes the innermost
+;; enclosing span instead. Other kinds, such as an author's error, describe
+;; the invocation and pass through.
+(define (ctfe-diagnostic-in-definition
+  [diag : (Box cdiag.CompilerDiagnostic)]
+  [span : ast.AstSourceSpan]
+  [env : CtfeEnv])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (let
+    [diagnostic (& (deref diag))]
+    [path-id : i64
+      (unsafe
+        (deref (compiler-ctfe-macro-state-view (ctfe-env-macro-state env))).definition-path-id)]
+    [path : String
+      (if (< path-id 0)
+        ""
+        (ci.intern-str path-id))]
+    [code : String (cdiag.compiler-diagnostic-code-or-empty diagnostic)]
+    [fuel? : bool
+      (string.eq
+        (& code)
+        (cdiag.compiler-diagnostic-code-for-macro-kind (ComptimeFuel)))]
+    [span-less? : bool
+      (and
+        (= (cdiag.compiler-diagnostic-line diagnostic) 1)
+        (= (cdiag.compiler-diagnostic-col diagnostic) 1)
+        (= (cdiag.compiler-diagnostic-end-line diagnostic) 1)
+        (= (cdiag.compiler-diagnostic-end-col diagnostic) 1))]
+    (cond
+      [(not (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")) diag]
+      [(and fuel? span-less? (>= path-id 0))
+        (box
+          (cdiag.compiler-diagnostic-with-primary-span
+            diagnostic
+            (cdiag.CompilerDiagnosticSpan
+              path
+              (ast.ast-source-span-start-line span)
+              (ast.ast-source-span-start-col span)
+              (ast.ast-source-span-end-line span)
+              (ast.ast-source-span-end-col span))))]
+      [(or span-less? (< path-id 0)) diag]
+      [(or
+          fuel?
+          (string.eq
+            (& code)
+            (cdiag.compiler-diagnostic-code-for-macro-kind (ComptimeEvaluation))))
+        (box (cdiag.compiler-diagnostic-with-path diagnostic (& path)))]
+      [else diag])))
+
 (define (ctfe-evaluation-error [expr : (& ast.AstExpr)] [message : String])
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (box (ctfe-diagnostic-at-expr (ComptimeEvaluation) expr message)))
@@ -4926,8 +4985,11 @@
 
 (define (ctfe-eval-node [expr : (& ast.AstExpr)] [env : CtfeEnv] [fuel : i64]) : ResultCtfe
   (match expr
-    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _)
-         (Comptime inner-box) (Ann inner-box _))
+    [(Spanned inner-box span)
+      (match (compiler-ctfe-eval (& (ctfe-ast-get env inner-box)) env fuel)
+        [(Ok value next-fuel) (Ok value next-fuel)]
+        [(Err diag) (Err (ctfe-diagnostic-in-definition diag span env))])]
+    [(or (MacroExpansion inner-box _ _) (Comptime inner-box) (Ann inner-box _))
       (compiler-ctfe-eval (& (ctfe-ast-get env inner-box)) env fuel)]
     [(Literal lit)
       (ctfe-eval-literal lit expr (ctfe-env-structural-session env) fuel)]

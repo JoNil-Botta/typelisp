@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/fixtures/rsa-secret/generate_crt_keys.py	-	@corpus	Seeded generator of the RSA CRT key fixtures embedded in crypto_rsa_private's inline tests.

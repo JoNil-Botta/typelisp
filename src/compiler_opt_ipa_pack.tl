@@ -35,6 +35,13 @@
   7)
 (define ipa-pack-min-packed-words : i64
   3)
+
+;; When a non-SCC call sits directly in an outer loop that contains a nested
+;; inner loop, holding a loop-carried `ctx` pointer live across the outer loop
+;; steals a callee-saved GP register from the hotter inner loop. Require large
+;; packed-word savings before hoisting `ctx` across such an outer loop.
+(define ipa-pack-outer-loop-min-words : i64
+  16)
 (define ipa-pack-max-params : i64
   62)
 (define ipa-pack-max-slots : i64
@@ -527,6 +534,18 @@
 
 (define (ipa-loops-contains? [loops : (& IpaLoops)] [loop-id : i64] [b : i64]) : bool
   (array-ref loops.members (+ (* loop-id loops.bcount) b)))
+
+(define (ipa-loops-build-has-child [loops : (& IpaLoops)]) : (__tl_dyn-array
+    bool)
+  (let
+    [has-child : (__tl_dyn-array bool) (__tl_make-array bool loops.loop-count)]
+    (for [l (iterator.range 0 loops.loop-count)]
+      (let
+        [p : i64 (array-ref loops.parent l)]
+        (when
+          (and (>= p 0) (< p loops.loop-count))
+          (set! (array-ref has-child p) true))))
+    has-child))
 
 (define (ipa-loops-build [cfg : (& IpaCfg)]) : IpaLoops
   (let
@@ -1755,6 +1774,8 @@
               (when
                 (> loops.loop-count 0)
                 (let
+                  [has-child-loop : (__tl_dyn-array bool)
+                    (ipa-loops-build-has-child (& loops))]
                   [def-blk : (__tl_dyn-array i64)
                     (ipa-build-def-blocks c-params c-vars c-blocks)]
                   (match c-blocks
@@ -1988,7 +2009,19 @@
                                                                   inner-words)))
                                                             (set! best-inv einv)))))
                                                     (when
-                                                      (!= best-inv 0)
+                                                      (and
+                                                        (!= best-inv 0)
+                                                        (or
+                                                          (not
+                                                            (array-ref
+                                                              has-child-loop
+                                                              lin))
+                                                          (>=
+                                                            (ipa-pack-mask-words
+                                                              type-segment-bases
+                                                              f-params
+                                                              best-inv)
+                                                            ipa-pack-outer-loop-min-words)))
                                                       (when
                                                         (>=
                                                           site-count
@@ -3633,6 +3666,8 @@
         [loops : IpaLoops (ipa-loops-build (& cfg))]
         (when (= loops.loop-count 0) (return caller-fn))
         (let
+          [has-child-loop : (__tl_dyn-array bool)
+            (ipa-loops-build-has-child (& loops))]
           [def-blk : (__tl_dyn-array i64)
             (ipa-build-def-blocks cparams cvars cblocks)]
           [next-var : (__tl_dyn-array i64) (__tl_make-array i64 1)]
@@ -3646,143 +3681,154 @@
           (match cblocks
             [(Array seq)
               (for [b (iterator.range 0 seq.len)]
-                (when
-                  (>= (array-ref loops.innermost b) 0)
-                  (match (ir.compiler-ir-block-seq-borrow seq b)
-                    [(Block _ instrs)
-                      (for [i (iterator.range 0 instrs.len)]
-                        (match (ir.compiler-ir-instr-seq-borrow instrs i)
-                          [(Call _ cal-sym args _)
-                            (when
-                              (ipa-pack-call-args-non-sret? args)
-                              (let
-                                [f : i64
-                                  (ipa_i64_map.get-value-or
-                                    fn-id-to-idx
-                                    (ir.compiler-ir-symbol-id cal-sym)
-                                    -1)]
-                                (when
-                                  (and
-                                    (>= f 0)
-                                    (!= f c)
-                                    (!=
-                                      (array-ref plan.fn-kind f)
-                                      ipa-pack-kind-none))
-                                  (match (ir.compiler-ir-function-seq-borrow
-                                    functions
-                                    f)
-                                    [(Function _ f-params _ _ _ _ _)
-                                      (when
-                                        (=
-                                          (ir.compiler-ir-call-args-count args)
-                                          f-params.len)
-                                        (let
-                                          [mask : i64
-                                            (array-ref plan.fn-mask f)]
-                                          [store-blk : i64
-                                            (ipa-choose-caller-store-block
-                                              type-segment-bases
-                                              (& cfg)
-                                              (& loops)
-                                              (& def-blk)
-                                              cvars
-                                              b
-                                              args
-                                              f-params
-                                              mask)]
-                                          (when
-                                            (>= store-blk 0)
-                                            ;; Reuse an existing pack group if
-                                            ;; (callee, store-blk, packed args)
-                                            ;; are identical.
-                                            (let
-                                              [gidx : i64 -1]
-                                              (for [g
-                                                (iterator.range 0 group-count)]
-                                                (when
-                                                  (ipa-group-matches?
-                                                    seq
-                                                    (& (array-ref groups g))
-                                                    f
-                                                    store-blk
-                                                    mask
-                                                    args
-                                                    f-params.len)
-                                                  (set! gidx g)
-                                                  (break)))
-                                              (when
-                                                (< gidx 0)
-                                                (let
-                                                  [sc : i64
-                                                    (array-ref
-                                                      plan.fn-slot-count
-                                                      f)]
-                                                  [v0 : i64
-                                                    (array-ref next-var 0)]
-                                                  [ctx-addr : i64 (+ v0 sc)]
-                                                  (set!
-                                                    (array-ref next-var 0)
-                                                    (+ ctx-addr 1))
+                (let
+                  [lin : i64 (array-ref loops.innermost b)]
+                  (when
+                    (>= lin 0)
+                    (match (ir.compiler-ir-block-seq-borrow seq b)
+                      [(Block _ instrs)
+                        (for [i (iterator.range 0 instrs.len)]
+                          (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                            [(Call _ cal-sym args _)
+                              (when
+                                (ipa-pack-call-args-non-sret? args)
+                                (let
+                                  [f : i64
+                                    (ipa_i64_map.get-value-or
+                                      fn-id-to-idx
+                                      (ir.compiler-ir-symbol-id cal-sym)
+                                      -1)]
+                                  (when
+                                    (and
+                                      (>= f 0)
+                                      (!= f c)
+                                      (!=
+                                        (array-ref plan.fn-kind f)
+                                        ipa-pack-kind-none)
+                                      (or
+                                        (!=
+                                          (array-ref plan.fn-kind f)
+                                          ipa-pack-kind-loop)
+                                        (not (array-ref has-child-loop lin))
+                                        (>=
+                                          (array-ref plan.fn-slot-count f)
+                                          ipa-pack-outer-loop-min-words)))
+                                    (match (ir.compiler-ir-function-seq-borrow
+                                      functions
+                                      f)
+                                      [(Function _ f-params _ _ _ _ _)
+                                        (when
+                                          (=
+                                            (ir.compiler-ir-call-args-count
+                                              args)
+                                            f-params.len)
+                                          (let
+                                            [mask : i64
+                                              (array-ref plan.fn-mask f)]
+                                            [store-blk : i64
+                                              (ipa-choose-caller-store-block
+                                                type-segment-bases
+                                                (& cfg)
+                                                (& loops)
+                                                (& def-blk)
+                                                cvars
+                                                b
+                                                args
+                                                f-params
+                                                mask)]
+                                            (when
+                                              (>= store-blk 0)
+                                              ;; Reuse an existing pack group if
+                                              ;; (callee, store-blk, packed args)
+                                              ;; are identical.
+                                              (let
+                                                [gidx : i64 -1]
+                                                (for [g
+                                                  (iterator.range 0 group-count)]
                                                   (when
-                                                    (>=
-                                                      group-count
-                                                      (array-length groups))
-                                                    (let
-                                                      [grown : (__tl_dyn-array
-                                                        IpaCallerPackGroup)
-                                                        (__tl_make-array
-                                                          IpaCallerPackGroup
-                                                          (*
-                                                            (array-length
-                                                              groups)
-                                                            2))]
-                                                      (for [k
-                                                        (iterator.range
-                                                          0
-                                                          group-count)]
-                                                        (set!
-                                                          (array-ref grown k)
-                                                          (array-ref groups k)))
-                                                      (set! groups grown)))
-                                                  (set!
-                                                    (array-ref
-                                                      groups
-                                                      group-count)
-                                                    (IpaCallerPackGroup
+                                                    (ipa-group-matches?
+                                                      seq
+                                                      (& (array-ref groups g))
                                                       f
                                                       store-blk
-                                                      ctx-addr
-                                                      v0
-                                                      sc
-                                                      b
-                                                      i))
-                                                  (set! gidx group-count)
-                                                  (+= group-count 1)))
-                                              (when
-                                                (>=
-                                                  redir-count
-                                                  (array-length redirs))
-                                                (let
-                                                  [grown : (__tl_dyn-array
-                                                    IpaCallerRedirect)
-                                                    (__tl_make-array
-                                                      IpaCallerRedirect
-                                                      (*
-                                                        (array-length redirs)
-                                                        2))]
-                                                  (for [k
-                                                    (iterator.range
-                                                      0
-                                                      redir-count)]
+                                                      mask
+                                                      args
+                                                      f-params.len)
+                                                    (set! gidx g)
+                                                    (break)))
+                                                (when
+                                                  (< gidx 0)
+                                                  (let
+                                                    [sc : i64
+                                                      (array-ref
+                                                        plan.fn-slot-count
+                                                        f)]
+                                                    [v0 : i64
+                                                      (array-ref next-var 0)]
+                                                    [ctx-addr : i64 (+ v0 sc)]
                                                     (set!
-                                                      (array-ref grown k)
-                                                      (array-ref redirs k)))
-                                                  (set! redirs grown)))
-                                              (set!
-                                                (array-ref redirs redir-count)
-                                                (IpaCallerRedirect b i f gidx))
-                                              (+= redir-count 1)))))]))))]
-                          [_ unit]))])))])
+                                                      (array-ref next-var 0)
+                                                      (+ ctx-addr 1))
+                                                    (when
+                                                      (>=
+                                                        group-count
+                                                        (array-length groups))
+                                                      (let
+                                                        [grown : (__tl_dyn-array
+                                                          IpaCallerPackGroup)
+                                                          (__tl_make-array
+                                                            IpaCallerPackGroup
+                                                            (*
+                                                              (array-length
+                                                                groups)
+                                                              2))]
+                                                        (for [k
+                                                          (iterator.range
+                                                            0
+                                                            group-count)]
+                                                          (set!
+                                                            (array-ref grown k)
+                                                            (array-ref groups k)))
+                                                        (set! groups grown)))
+                                                    (set!
+                                                      (array-ref
+                                                        groups
+                                                        group-count)
+                                                      (IpaCallerPackGroup
+                                                        f
+                                                        store-blk
+                                                        ctx-addr
+                                                        v0
+                                                        sc
+                                                        b
+                                                        i))
+                                                    (set! gidx group-count)
+                                                    (+= group-count 1)))
+                                                (when
+                                                  (>=
+                                                    redir-count
+                                                    (array-length redirs))
+                                                  (let
+                                                    [grown : (__tl_dyn-array
+                                                      IpaCallerRedirect)
+                                                      (__tl_make-array
+                                                        IpaCallerRedirect
+                                                        (*
+                                                          (array-length redirs)
+                                                          2))]
+                                                    (for [k
+                                                      (iterator.range
+                                                        0
+                                                        redir-count)]
+                                                      (set!
+                                                        (array-ref grown k)
+                                                        (array-ref redirs k)))
+                                                    (set! redirs grown)))
+                                                (set!
+                                                  (array-ref redirs redir-count)
+                                                  (IpaCallerRedirect b i f gidx))
+                                                (+= redir-count 1)))))]))))]
+                            [_ unit]))]))))])
           (when (= redir-count 0) (return caller-fn))
           (set!
             (array-ref redirected-total 0)

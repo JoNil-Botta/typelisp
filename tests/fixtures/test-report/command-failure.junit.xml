@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="typelisp" tests="1" failures="0" errors="1" skipped="0" time="0.000">
+  <testsuite name="typelisp test" tests="1" failures="0" errors="1" skipped="0" time="0.000">
+    <testcase classname="typelisp test" name="typelisp test" time="0.000">
+      <properties>
+        <property name="typelisp.ordinal" value="0"/>
+        <property name="typelisp.status" value="spawn-error"/>
+        <property name="typelisp.exit-code" value="2"/>
+      </properties>
+      <error type="spawn-error" message="typelisp test failed before running tests (exit status 2)"/>
+    </testcase>
+  </testsuite>
+</testsuites>

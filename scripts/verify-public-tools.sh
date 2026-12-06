@@ -63,6 +63,7 @@ cli_transcripts_files() {
             printf '%s\n' \
                 tests/cli/public-test.cases \
                 tests/cli/public-test-integration.cases \
+                tests/cli/public-test-report.cases \
                 tests/cli/public-test-selected-import.cases \
                 tests/cli/public-inline-isolation.cases \
                 tests/cli/public-arena-early-exits.cases \

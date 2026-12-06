@@ -19,6 +19,8 @@ stdlib/tests/fixtures/openssh-*/*.txt text eol=lf
 tests/spmd/package_callable/typelisp.pkg text eol=lf
 # Application corpus inputs, expected outputs and manifests are byte oracles.
 tests/apps/** text eol=lf
+# Test report goldens are byte oracles on every host.
+tests/fixtures/test-report/** text eol=lf
 
 # ci-verify.sh and ci-affected.sh read the CI fragment tables on both hosts; keep them LF.
 scripts/ci-gates.d/*.tsv text eol=lf

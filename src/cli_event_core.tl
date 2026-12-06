@@ -1,6 +1,7 @@
 ;; One NDJSON stream per CLI process. Package workers write their own records
 ;; to captured stdout, and the scheduler relays them in its normal wait order.
 (import package_cache_core as package_cache)
+(import stdlib.base64)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -459,6 +460,32 @@
   (if (= (string.string-length value) 0)
     (append out "null")
     (json-quote out value)))
+
+;; RFC 4648 base64 of arbitrary bytes, for payloads that are not valid text.
+(define (base64-text [data : (& bytes)]) : String
+  (match (base64.encode data (* 4 (+ (/ (byte_buf.bytes-length data) 3) 1)))
+    [(Base64EncodeOk encoded) (byte_buf.to-string encoded)]
+    [(Base64EncodeErr _) ""]))
+
+;; Captured program output keeps every byte; the `String` may hold any bytes.
+;; Valid UTF-8 is a JSON string and `<key>_encoding` is "utf-8"; any other
+;; sequence is base64 with encoding "base64". Program text is never redacted
+;; or replaced.
+(define (bytes-field
+  [out : (&mut EventRecord)]
+  [key : (& str)]
+  [encoding-key : (& str)]
+  [data : (& str)]) : unit
+  (field out key)
+  (match (utf8.validate data)
+    [(Valid)
+      (append out "\"")
+      (append out (json.escape-string data))
+      (append out "\"")
+      (string-field out encoding-key "utf-8")]
+    [(Invalid _)
+      (json-quote out (& (base64-text (byte_buf.str-as-bytes data))))
+      (string-field out encoding-key "base64")]))
 
 ;; The disabled sentinel avoids clock reads and scratch work in ordinary mode.
 (define (compiler-phase-start) : i64

@@ -1626,12 +1626,7 @@
   [diagnostic-path : String]
   [edit : CompilerDiagnosticTextEdit])
   (:cold) : String
-  (let
-    [span : CompilerDiagnosticSpan edit.span]
-    [path : String (compiler-diagnostic-span-path span)]
-    (if (string.eq path "")
-      diagnostic-path
-      path)))
+  (string.copy (compiler-diagnostic-edit-path-or (& diagnostic-path) (& edit))))
 
 (define (compiler-diagnostic-edit-path-or
   [diagnostic-path : (& path str)]

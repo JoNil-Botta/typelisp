@@ -9,13 +9,14 @@ set -eu
 # producer should give its diagnostic a specific code instead. This check lists
 # every compiler source site that can construct one of the fallback codes and
 # compares the list with scripts/generic-diagnostic-code-sites.tsv. A site is
-# the top-level definition that holds the construction, so moving code inside
-# a definition does not change it.
+# the definition that holds the construction, so moving code inside a
+# definition does not change it. Every column-0 form starts a new site, and a
+# construction outside any definition is a "(top level)" site.
 #
 # A construction is any of:
-#   - a call of `compiler-diagnostic-code-parse` or
-#     `compiler-diagnostic-code-typecheck`;
-#   - the kind `UnclassifiedParse`, or `Unclassified` in compiler_diagnostic or
+#   - the symbol `compiler-diagnostic-code-parse` or
+#     `compiler-diagnostic-code-typecheck`, called or as a function value;
+#   - the kind `UnclassifiedParse`, parenthesized or bare, or `Unclassified` in compiler_diagnostic or
 #     a module that imports it (other modules have unrelated `Unclassified`
 #     kinds);
 #   - the literal code "E0100"/"E0200" or its kind tag `__tl_tc_kind:E0x00:`.
@@ -41,24 +42,40 @@ list_sites() (
     find "$base" -name '*.tl' -type f ! -name '*_tests.tl' ! -path "$base/tests/*" -print |
         LC_ALL=C sort |
         LC_ALL=C awk '
+        function has_word(text, word,   rest, at, before, after) {
+            rest = text
+            while ((at = index(rest, word)) > 0) {
+                before = at > 1 ? substr(rest, at - 1, 1) : ""
+                after = substr(rest, at + length(word), 1)
+                if (before !~ /[A-Za-z0-9?!*_<>=+-]/ && after !~ /[A-Za-z0-9?!*_<>=+-]/) return 1
+                rest = substr(rest, at + length(word))
+            }
+            return 0
+        }
         {
             file = $0
             def = "(top level)"
             imports = (file ~ /(^|\/)compiler_diagnostic\.tl$/)
             while ((getline text < file) > 0) {
                 if (text ~ /^\(import compiler_diagnostic([ )]|$)/) imports = 1
-                if (text ~ /^\((define|defmacro|defenum|defstruct) /) {
-                    name = text
-                    sub(/^\((define|defmacro|defenum|defstruct) \(?/, "", name)
+                # A column-0 form starts a new site; the nearest definition
+                # header at any indent names it, so a definition inside a
+                # top-level `cfg` is its own site.
+                if (text ~ /^\(/) def = "(top level)"
+                if (match(text, /\((define[a-z-]*|defmacro|defenum|defstruct) \(?[^ ()]/)) {
+                    name = substr(text, RSTART + 1)
+                    sub(/^(define[a-z-]*|defmacro|defenum|defstruct) \(?/, "", name)
                     sub(/[ )].*$/, "", name)
                     def = name
                 }
+                # Whole symbols, parenthesized or bare (a function value too);
+                # a module qualifier ends in a dot, which is a boundary.
                 code = ""
-                if (text ~ /compiler-diagnostic-code-parse\)/ ||
-                    text ~ /\(UnclassifiedParse\)/ ||
+                if (has_word(text, "compiler-diagnostic-code-parse") ||
+                    has_word(text, "UnclassifiedParse") ||
                     text ~ /"E0100"/ || text ~ /__tl_tc_kind:E0100:/) code = "E0100"
-                else if (text ~ /compiler-diagnostic-code-typecheck\)/ ||
-                    (imports && text ~ /\(Unclassified\)/) ||
+                else if (has_word(text, "compiler-diagnostic-code-typecheck") ||
+                    (imports && has_word(text, "Unclassified")) ||
                     text ~ /"E0200"/ || text ~ /__tl_tc_kind:E0200:/) code = "E0200"
                 if (code == "" || text ~ /^[ \t]*;/) continue
                 key = file "\t" def "\t" code
@@ -166,6 +183,26 @@ EOF
         printf 'src/producer.tl\ttagged\tE0200\tFixture tag (#6953).\nsrc/producer.tl\tgone\tE0200\tRemoved (#6953).\n' \
             >>"$fixture/allow.tsv"
         expect_fail "a stale allowlist entry" check_root "$fixture/src" "$fixture/allow.tsv"
+        cp "$fixture/allow.reasoned" "$fixture/allow.tsv"
+        printf 'src/producer.tl\ttagged\tE0200\tFixture tag (#6953).\n' >>"$fixture/allow.tsv"
+        check_root "$fixture/src" "$fixture/allow.tsv" ||
+            { echo "generic-diagnostic-code-sites self-test: the reasoned fixture was rejected" >&2; exit 1; }
+        cp "$fixture/src/producer.tl" "$fixture/producer.base"
+        printf '\n(define (bare) : String\n  (cdiag.compiler-diagnostic-code-for-parse-kind UnclassifiedParse))\n' >>"$fixture/src/producer.tl"
+        expect_fail "a bare UnclassifiedParse variant" check_root "$fixture/src" "$fixture/allow.tsv"
+        cp "$fixture/producer.base" "$fixture/src/producer.tl"
+        printf '\n(define (value) : (-> String)\n  cdiag.compiler-diagnostic-code-typecheck)\n' >>"$fixture/src/producer.tl"
+        expect_fail "a function value reference" check_root "$fixture/src" "$fixture/allow.tsv"
+        cp "$fixture/producer.base" "$fixture/src/producer.tl"
+        printf '\n(cfg\n  test\n  (define (in-cfg) : String\n    (cdiag.compiler-diagnostic-code-for-typecheck-kind Unclassified))\n  unit)\n' >>"$fixture/src/producer.tl"
+        expect_fail "a site inside a top-level cfg" check_root "$fixture/src" "$fixture/allow.tsv"
+        grep -q 'src/producer.tl	in-cfg	E0200' "$WORKDIR/self-test.err" ||
+            { echo "generic-diagnostic-code-sites self-test: the cfg site was not named" >&2; exit 1; }
+        cp "$fixture/producer.base" "$fixture/src/producer.tl"
+        printf '\n(cfg\n  test\n  (cdiag.compiler-diagnostic-code-parse)\n  unit)\n' >>"$fixture/src/producer.tl"
+        expect_fail "a definition-less site inside a top-level cfg" check_root "$fixture/src" "$fixture/allow.tsv"
+        grep -q 'src/producer.tl	(top level)	E0100' "$WORKDIR/self-test.err" ||
+            { echo "generic-diagnostic-code-sites self-test: the cfg form was credited to a definition" >&2; exit 1; }
         echo "[generic-diagnostic-code-sites] self-test passed"
         ;;
     *)

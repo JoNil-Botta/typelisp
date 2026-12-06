@@ -7,6 +7,7 @@
 (import stdlib.net_windows_tcp as tcp)
 (import stdlib.iterator)
 (import stdlib.net)
+(import stdlib.tests.net_conformance as conformance)
 (import stdlib.net.connect)
 (import stdlib.net.ip)
 (import stdlib.net.resolver)
@@ -502,6 +503,12 @@
     [_ unit])
   (test.assert-true (> startups cleanups) "close while leased")
   (when
+    conformance.transfer-active?
+    (test.assert-i64-eq
+      (conformance.take-transfer (net.Close) 0).result
+      0
+      "matrix close"))
+  (when
     (= fault invalid-kernel-handle)
     (test.assert-true
       (= s 1234605616436508552)
@@ -552,6 +559,14 @@
         (return 0)]
       [_ unit]))
   (when
+    conformance.transfer-active?
+    (set!
+      error-code
+      (if (= (conformance.take-transfer (net.Preflight) 0).result -2)
+        10004
+        10057))
+    (return -1))
+  (when
     (= fault malformed-peer)
     (unsafe
       (ptr-write! size -1))
@@ -585,6 +600,13 @@
         23))
     "sendto ABI and addressable empty view")
   (+= data-calls 1)
+  (when
+    conformance.transfer-active?
+    (return
+      (cast
+        (unsafe
+          (conformance.take-write (net.SendTo) (cast n : i64) data))
+        : i32)))
   (cond
     [(= fault partial-send) 0]
     [(= fault oversize-send)
@@ -698,6 +720,13 @@
   (+= data-calls 1)
   (unsafe
     (ptr-write! (ptr-cast from : (MutPtr core.Name)) (core.encode (address))))
+  (when
+    conformance.transfer-active?
+    (test.assert-i64-eq (cast flags : i64) 0 "matrix UDP recvfrom flags")
+    (return
+      (cast
+        (conformance.take-transfer (net.ReceiveFrom) (cast n : i64)).result
+        : i32)))
   (cond
     [(or
       (= fault always-blocked)
@@ -788,6 +817,9 @@
             "cancel before returning from readiness"))
         (return rc))]
     [_ unit])
+  (test.assert-true
+    (not conformance.transfer-active?)
+    "matrix does not enter select")
   (when
     (match script
       [(or (AcceptRace) (ReadRace)) true]
@@ -1807,6 +1839,15 @@
   (+= data-calls 1)
   (test.assert-true (and (> size 0) (or (= flags 0) (= flags 2))) "recv ABI")
   (+= read-attempts 1)
+  (when
+    conformance.transfer-active?
+    (test.assert-true (and (= s last-socket) (= flags 0)) "matrix TCP recv ABI")
+    (let
+      [result
+        (unsafe
+          (conformance.take-read (cast size : i64) p))]
+      (when (= result -2) (set! error-code 10004) (return -1))
+      (return (cast result : i32))))
   (match script
     [(ReadRace)
       (cond
@@ -1843,6 +1884,14 @@
   (when (!= udp-family 0) (return (script-send s p size flags)))
   (+= data-calls 1)
   (test.assert-true (and (> size 0) (= flags 0) (not (ptr-null? p))) "send ABI")
+  (when
+    conformance.transfer-active?
+    (test.assert-true (= s last-socket) "matrix TCP send socket")
+    (return
+      (cast
+        (unsafe
+          (conformance.take-write (net.Write) (cast size : i64) p))
+        : i32)))
   (match script
     [(Zero) 0]
     [_ 1]))
@@ -2713,6 +2762,14 @@
   (set! cleanups 0)
   unit)
 
+(define (transfer-cases) : unit
+  (set! fault 0)
+  (set! udp-family 0)
+  (set! script (Immediate))
+  (conformance.run-tcp-transfers (script-adapter) (address))
+  (set! script (DatagramOnly))
+  (conformance.run-udp-transfers (script-adapter) (address)))
+
 (define (main) : i64
   (cfg
     windows
@@ -2847,6 +2904,7 @@
               (udp-transfer-matrix 6)
               (tcp-cases)
               (resolver-connect-ownership)
+              (transfer-cases)
               (unsafe
                 (ws.winsock-write-published-table! original)))]))])
   42)

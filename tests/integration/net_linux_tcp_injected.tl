@@ -1,5 +1,6 @@
 ;# Script every host entry and descriptor, including rollback and lexical close.
 (import stdlib.net)
+(import stdlib.tests.net_conformance as conformance)
 (import stdlib.net_linux as linux)
 (import stdlib.net_linux_sys as sys)
 (import stdlib.local_ipc_linux as ipc)
@@ -68,6 +69,37 @@
   (net.V6 (net.SocketAddrV6 (ip.ipv6 0 0 0 0 0 0 0 43981) 65535 4294967295)))
 
 (unsafe
+  (define (expect-transfer [nr : i64] [data : i64] [size : i64]) : unit
+    (cond
+      [(= nr 44)
+        (expect
+          nr
+          17
+          (unsafe
+            (conformance.take-write
+              (net.Write)
+              size
+              (int->ptr (cast data : u64) : (Ptr u8))))
+          size)]
+      [(= nr 45)
+        (let
+          [result
+            (unsafe
+              (conformance.take-read
+                size
+                (int->ptr (cast data : u64) : (MutPtr u8))))]
+          (expect
+            nr
+            17
+            (if (= result -2)
+              -4
+              result)
+            size))]
+      [(= nr 3)
+        (expect nr 17 (conformance.take-transfer (net.Close) 0).result 0)]
+      [else unit])))
+
+(unsafe
   (define (mock
     [nr : i64]
     [a : i64]
@@ -76,6 +108,10 @@
     [d : i64]
     [e : i64]
     [f : i64]) : i64
+    (when
+      conformance.transfer-active?
+      (unsafe
+        (expect-transfer nr b c)))
     (test.assert-true (< used queued) "extra syscall")
     (let
       [call (array-ref script used)]
@@ -788,11 +824,17 @@
         (reset)
         (+= i 1)))))
 
+(define (transfer-cases [api : net.NetAdapter]) : unit
+  (start 0)
+  (conformance.run-tcp-transfers api (addr))
+  (reset))
+
 (define (main) : i64
   (let
     [api (adapter)]
     (pending api)
     (listening api)
     (data api)
-    (full-table api))
+    (full-table api)
+    (transfer-cases api))
   42)

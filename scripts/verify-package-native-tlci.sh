@@ -651,13 +651,15 @@ if ! "$COMPILER" run "$ROOT/tests/tlci/quasiquote/verify.tl" \
 fi
 
 # The two routes name the consumer's symbols differently (a package-qualified,
-# byte-escaped mangling on the forced-source route), number lifted functions
-# and function-local labels per job, spell the producer's abort-site path
-# differently (absolute against package-relative; the line and column rows
-# still compare), and the native route keeps an unreferenced consumer function
-# the source route drops. Compare every consumer and lifted function both
-# routes emit, after normalizing exactly those names; `main` must be among
-# them.
+# byte-escaped mangling on the forced-source route), number lifted functions,
+# function-local labels and Windows SEH unwind labels per job, spell the
+# producer's abort-site path differently (absolute against package-relative;
+# the line and column rows still compare), and the native route keeps an
+# unreferenced consumer function the source route drops. A Windows job emits
+# each distinct `.xdata` unwind record once, beside the first function with
+# that frame shape, so a body skips that block; its `.pdata` row still
+# compares. Compare every consumer and lifted function both routes emit,
+# after normalizing exactly those names; `main` must be among them.
 compare_consumer_functions() {
     awk '
         function normalize(line,    out, token) {
@@ -665,6 +667,8 @@ compare_consumer_functions() {
             gsub(/_tl_quasiquote_consumer_src_main_/, "C.", line)
             gsub(/\.Lf[0-9]+_/, ".Lf_", line)
             gsub(/_tl_f[0-9]+/, "_tl_f", line)
+            gsub(/\.L_tl_seh_end_[0-9]+/, ".L_tl_seh_end_", line)
+            gsub(/\.L_tl_xdata_[0-9]+/, ".L_tl_xdata_", line)
             gsub(/\.L_tl_abort_path_[^,]*, "[^"]*"/, "PATH", line)
             out = ""
             while (match(line, /C\.[A-Za-z0-9_]+/)) {
@@ -676,6 +680,8 @@ compare_consumer_functions() {
             return out line
         }
         FNR == 1 { side = (side == "" ? "native" : "source") }
+        /^[ \t]*\.pushsection[ \t]+\.xdata,/ { xdata = 1; next }
+        xdata { if ($0 ~ /^[ \t]*\.popsection/) xdata = 0; next }
         /^[^ \t.][^ ]*:$/ {
             name = normalize(substr($0, 1, length($0) - 1))
             keep = (name == "main" || name == "_tl_f" || index(name, "C.") == 1)

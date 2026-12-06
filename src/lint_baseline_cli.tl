@@ -111,7 +111,7 @@
         [ok true]
         [done false]
         (while (and ok (not done))
-          (match (io.file-read-chunk handle 32768)
+          (match (io.file-read-chunk (& handle) 32768)
             [(ErrIoRead _) (set! ok false)]
             [(OkIoRead chunk)
               (+= size (byte_buf.len (& chunk.bytes)))

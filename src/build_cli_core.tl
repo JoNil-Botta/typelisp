@@ -4951,7 +4951,7 @@
               [last : (__tl_dyn-array u8) (__tl_make-array u8 0)]
               [ok : bool true]
               [error-message : String ""]
-              (match (io.file-read-chunk handle sample-size)
+              (match (io.file-read-chunk (& handle) sample-size)
                 [(ErrIoRead error)
                   (set! ok false)
                   (set! error-message (io.error-message error))]
@@ -4960,12 +4960,12 @@
               (if (and ok (> size sample-size))
                 ;; This branch keeps the handle from file-open live until file-close below.
                 (match (unsafe
-                  (io.file-seek handle (- size sample-size)))
+                  (io.file-seek (& handle) (- size sample-size)))
                   [(ErrIoUnit _)
                     (set! ok false)
                     (set! error-message "seek failed")]
                   [(OkIoUnit)
-                    (match (io.file-read-chunk handle sample-size)
+                    (match (io.file-read-chunk (& handle) sample-size)
                       [(ErrIoRead error)
                         (set! ok false)
                         (set! error-message (io.error-message error))]

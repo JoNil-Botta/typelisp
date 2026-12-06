@@ -70,8 +70,10 @@ typelisp run docs/encode_file.tl -- input.bin member.staging
 typelisp run docs/decode_file.tl -- member.staging output.staging
 ```
 
-The [encoder example](encode_file.tl) uses two reusable 8 KiB buffers,
-a bounded scratch read, and the default encoder budgets. The examples
+The [encoder example](encode_file.tl) uses reusable 8 KiB pending,
+staging and output buffers, a bounded scratch read, and the default
+encoder budgets. Its reader copies the unread pending bytes passed as the
+extra view, since a callback cannot capture a borrowed `io.FileHandle`. The examples
 own both file handles and keep their staging file only after codec
 completion and successful close. They return 2 for usage or open
 failure, 3 for a transform or close failure and 4 if removal fails.

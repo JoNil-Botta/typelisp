@@ -229,7 +229,7 @@
         true])))
 
 (define (package-blob-read!
-  [file : io.FileHandle]
+  [file : (& io.FileHandle)]
   [state : (&mut PackageBlobHash)]
   [remaining : i64])
   (:cold) : i64
@@ -257,7 +257,7 @@
   (BlobUnavailable))
 
 (define (package-blob-hash-matches?
-  [file : io.FileHandle]
+  [file : (& io.FileHandle)]
   [use-sha1 : bool]
   [entry : (& inv.GitInventoryEntry)])
   (:cold) : BlobVerification
@@ -307,7 +307,7 @@
               (let
                 [result : BlobVerification
                   (package-blob-hash-matches?
-                    file
+                    (& file)
                     (= (inv.git-inventory-format-tag format) 1)
                     entry)]
                 (match (io.file-close file)

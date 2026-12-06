@@ -133,7 +133,7 @@
       [(OkIoFile reader)
         (let
           [status : i64 (replace-status source destination)]
-          [result : io.ResultIoRead (io.file-read-chunk reader 32)]
+          [result : io.ResultIoRead (io.file-read-chunk (& reader) 32)]
           (when
             (= status 0)
             (check-text destination "new payload")

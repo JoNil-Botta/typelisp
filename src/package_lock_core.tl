@@ -873,7 +873,7 @@
           "during-stage"
           path
           "injected test failure")))
-    (match (io.file-write handle (byte_buf.str-as-bytes source))
+    (match (io.file-write (& handle) (byte_buf.str-as-bytes source))
       [(ErrIoUnit error)
         (io.file-close handle)
         (package-lock-remove-stage (string.copy path))
@@ -883,7 +883,7 @@
             path
             (io.error-message error)))]
       [(OkIoUnit)
-        (match (io.file-flush handle)
+        (match (io.file-flush (& handle))
           [(ErrIoUnit error)
             (io.file-close handle)
             (package-lock-remove-stage (string.copy path))

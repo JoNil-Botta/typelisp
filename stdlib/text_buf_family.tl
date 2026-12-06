@@ -497,73 +497,65 @@
     ;: smaller chunks are coalesced into one reused batch that starts with
     ;: `capacity` bytes. Allocation stays within the batch, never the buffer's
     ;: size. The first failed write stops the walk.
-    (unsafe
-      (define (write-chunks
-        [raw : i64]
-        [chunks : (& chunks TextBufChunkList)]
-        [capacity : i64]) : i64
-        (match chunks
-          [(TextBufChunkNil) io.io-status-ok]
-          [(TextBufChunkInline chunk)
-            (unsafe
-              (io.file-write-status raw (byte_buf.str-as-bytes (& chunk))))]
-          [(TextBufChunkDense store visible-count)
-            (let
-              [count : i64 visible-count]
-              [limit : i64 (stdlib.text_buf.batched-write-threshold)]
-              [batch : byte_buf.ByteBuf (byte_buf.with-capacity capacity)]
-              [index : i64 0]
-              [status : i64 io.io-status-ok]
-              (while (and (= status io.io-status-ok) (< index count))
-                (let
-                  [chunk : (& chunks str) (& (array-ref store.slots index))]
-                  [chunk-len : i64 (string-length chunk)]
-                  [pending : i64 (byte_buf.len (& batch))]
-                  (if (and (> pending 0) (> (+ pending chunk-len) limit))
-                    (begin
-                      (set!
-                        status
-                        (unsafe
-                          (io.file-write-status
-                            raw
-                            (byte_buf.as-bytes (& batch)))))
-                      (set! batch (byte_buf.clear! batch)))
-                    unit)
-                  (cond
-                    [(not (= status io.io-status-ok)) unit]
-                    [(>= chunk-len limit)
-                      (set!
-                        status
-                        (unsafe
-                          (io.file-write-status
-                            raw
-                            (byte_buf.str-as-bytes chunk))))]
-                    [else
-                      (set!
+    (define (write-chunks
+      [file : (& file io.FileHandle)]
+      [chunks : (& chunks TextBufChunkList)]
+      [capacity : i64]) : i64
+      (match chunks
+        [(TextBufChunkNil) io.io-status-ok]
+        [(TextBufChunkInline chunk)
+          (io.file-write-handle-status file (byte_buf.str-as-bytes (& chunk)))]
+        [(TextBufChunkDense store visible-count)
+          (let
+            [count : i64 visible-count]
+            [limit : i64 (stdlib.text_buf.batched-write-threshold)]
+            [batch : byte_buf.ByteBuf (byte_buf.with-capacity capacity)]
+            [index : i64 0]
+            [status : i64 io.io-status-ok]
+            (while (and (= status io.io-status-ok) (< index count))
+              (let
+                [chunk : (& chunks str) (& (array-ref store.slots index))]
+                [chunk-len : i64 (string-length chunk)]
+                [pending : i64 (byte_buf.len (& batch))]
+                (if (and (> pending 0) (> (+ pending chunk-len) limit))
+                  (begin
+                    (set!
+                      status
+                      (io.file-write-handle-status
+                        file
+                        (byte_buf.as-bytes (& batch))))
+                    (set! batch (byte_buf.clear! batch)))
+                  unit)
+                (cond
+                  [(not (= status io.io-status-ok)) unit]
+                  [(>= chunk-len limit)
+                    (set!
+                      status
+                      (io.file-write-handle-status
+                        file
+                        (byte_buf.str-as-bytes chunk)))]
+                  [else
+                    (set!
+                      batch
+                      (byte_buf.append-bytes
                         batch
-                        (byte_buf.append-bytes
-                          batch
-                          (byte_buf.str-as-bytes chunk)))])
-                  (set! index (+ index 1))))
-              (if (and
-                (= status io.io-status-ok)
-                (> (byte_buf.len (& batch)) 0))
-                (unsafe
-                  (io.file-write-status raw (byte_buf.as-bytes (& batch))))
-                status))])))
+                        (byte_buf.str-as-bytes chunk)))])
+                (set! index (+ index 1))))
+            (if (and (= status io.io-status-ok) (> (byte_buf.len (& batch)) 0))
+              (io.file-write-handle-status file (byte_buf.as-bytes (& batch)))
+              status))]))
     (define (write-file [path : (& path str)] [buf : (& buf TextBuf)]) : i64
       (match (io.file-open path (io.OpenWriteTruncate))
         [(io.OkIoFile handle)
           (let
             [limit : i64 (stdlib.text_buf.batched-write-threshold)]
             [status : i64
-              (unsafe
-                (stdlib.text_buf.write-chunks
-                  (io.format-writer-context-FileHandle handle)
-                  (& buf.chunks)
-                  (if (< buf.len limit)
-                    buf.len
-                    limit)))]
+              (stdlib.text_buf.write-chunks
+                (& handle)
+                (& buf.chunks)
+                (if (< buf.len limit)
+                  buf.len
+                  limit))]
             [close-result : io.ResultIoUnit (io.file-close handle)]
             (if (io.result-unit-ok? close-result)
               status

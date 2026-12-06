@@ -9388,7 +9388,8 @@ nonzero value is a destination failure.
 `FormatResult` is `FormatOk` or `FormatErr status`; the formatter retains the
 first failure and skips every later plan piece and newline. `ByteBuf`, `TextBuf`,
 and `FileHandle` provide canonical adapters; `ByteBuf` and `TextBuf` use cells,
-while `FileHandle` uses its validated table ID as a direct context. Internal
+while a borrowed `FileHandle` registers its token with the formatter writer
+registry for one `format.write!` call and is unregistered before it returns. Internal
 retained-Arguments String sinks use the same checked cell capability protocol.
 Debug entry points take an exclusive Formatter reference, and child dispatch
 evaluates it once before testing status or depth. A retained Arguments tuple
@@ -9576,15 +9577,21 @@ This section specifies the v1 source-level file-handle API for `stdlib.io`.
 The handle API reuses the existing `IoError` model in `stdlib.io` (§9
 catalogs the variants); it does not introduce a new error vocabulary.
 
-**Handle type.** A file handle is an opaque `FileHandle` value: programs
-obtain it from `file-open`, pass it to read/write/close helpers, and never
-inspect its representation. Internally it carries an id into a
-stdlib-managed table storing the host descriptor, open mode, and open/closed
-state; those fields are not part of the public contract and may change. A
-handle is an aggregate value under the move-only contract in section 4.7.2:
-each successful `FileHandle` is a single owner that is closed exactly once.
-There is no implicit close; scoped `(with ...)` cleanup (section 5.19) is
-the supported pattern.
+**Handle type.** A file handle is a sealed, move-only `FileHandle` capability:
+programs obtain it only from `file-open`, lend it as `(& FileHandle)` to
+read/write/flush helpers, and give it up to `file-close`. Its single private
+field is a token that packs a stdlib-managed table slot with the exact
+generation that slot issued for this open; the table stores the host
+descriptor, open mode, and open/closed state, none of which is public.
+Outside `stdlib.io` no code, safe or unsafe, can construct a `FileHandle`,
+read, write or reflect its token, zero-initialize one, or copy it: a copy is
+a move (section 4.7.2), so a moved or closed handle cannot be named again.
+`FileHandle` is a cleanup owner, so a struct or enum field that holds one
+must be `(:owned)` and its type must declare a `:cleanup`. A reused slot
+issues a new generation, and an operation whose token generation no longer
+matches the slot returns `IoUnsupported` without touching a host
+descriptor. A slot whose generation reaches 2^53-1 is retired rather than
+reused.
 
 **Open modes.** `file-open` takes a path and an `OpenMode`:
 
@@ -9602,24 +9609,25 @@ A combined read/write mode is explicitly deferred past v1.
 | Helper | Signature | Behavior |
 |--------|-----------|----------|
 | `file-open` | `String OpenMode → ResultIoFile` | `OkIoFile FileHandle` on success; `ErrIoFile IoError` for empty paths (`IoInvalidPath`), missing files in read mode (`IoNotFound`), permission failures (`IoPermissionDenied`), and other host status codes mapped through `error-from-status`. |
-| `file-close` | `FileHandle → ResultIoUnit` | Attempts host close once and releases the slot even on failure. Returns `OkIoUnit` on success or the mapped host error on failure. Closing an already-closed handle returns `ErrIoUnit (IoUnsupported ...)` while its slot is vacant. |
+| `file-close` | `FileHandle → ResultIoUnit` | Consumes the handle, attempts host close once and releases the slot even on failure. Returns `OkIoUnit` on success or the mapped host error on failure. A handle whose file is no longer open returns `ErrIoUnit (IoUnsupported ...)`. |
 
 `ResultIoFile` is a monomorphic result enum mirroring the existing pattern:
 `(OkIoFile FileHandle)` / `(ErrIoFile IoError)`.
 
-**Close / lifetime semantics (v1).** v1 requires explicit `file-close`.
-There is no destructor, drop glue, or implicit close — an unclosed handle
-leaks its host descriptor for the life of the process, matching TypeLisp's
-no-reclamation memory direction (§7.3). While the released slot is vacant,
-operations through the closed handle return `IoUnsupported` and do not touch
-a host descriptor.
+**Close / lifetime semantics.** Every `FileHandle` must be discharged on
+every path, as for any cleanup owner: pass it to `file-close`, move it into
+a cleanup-owning aggregate, bind it in `(with ...)` (section 5.19), or
+return it. `file-close` is the only way to observe a host close failure.
+The handle's own cleanup, run by a `with` binding or an owning aggregate,
+closes a still-open file once and ignores the host result; after
+`file-close` it does nothing.
 
 **Streaming reads.** `file-read-chunk` reads up to a requested byte count
 from a read-mode handle:
 
 | Helper | Signature | Behavior |
 |--------|-----------|----------|
-| `file-read-chunk` | `FileHandle i64 → ResultIoRead` | Read up to `count` bytes; `OkIoRead FileRead` carries the bytes read plus a sticky EOF flag. |
+| `file-read-chunk` | `(& FileHandle) i64 → ResultIoRead` | Read up to `count` bytes; `OkIoRead FileRead` carries the bytes read plus a sticky EOF flag. |
 
 `FileRead` mirrors the shape of `StdinRead`: an active-arena `ByteBuf`
 payload plus a sticky `eof` flag:
@@ -9639,8 +9647,8 @@ payload plus a sticky `eof` flag:
   returns an empty `ByteBuf` with `eof` = true.
 - A negative `count` returns `ErrIoRead (IoInvalidPath ...)` (an argument
   error) without performing a host read.
-- Reading a write-only (`OpenWriteTruncate` / `OpenWriteAppend`), closed, or
-  otherwise invalid handle returns `ErrIoRead (IoUnsupported ...)`.
+- Reading a write-only (`OpenWriteTruncate` / `OpenWriteAppend`) handle, or
+  one whose file is no longer open, returns `ErrIoRead (IoUnsupported ...)`.
 - Interrupted host reads map through `error-from-status` to `IoInterrupted`;
   other host failures map to their `IoError` variant or `IoSystemCode`.
 
@@ -9658,15 +9666,15 @@ therefore remain ordinary payload bytes.
 
 | Helper | Signature | Behavior |
 |--------|-----------|----------|
-| `file-write` | `FileHandle (& r bytes) → ResultIoUnit` | Write the complete borrowed byte payload to a write-mode handle. |
-| `file-flush` | `FileHandle → ResultIoUnit` | Call `fsync` on Linux or `FlushFileBuffers` on Windows for a write-mode handle. |
+| `file-write` | `(& FileHandle) (& r bytes) → ResultIoUnit` | Write the complete borrowed byte payload to a write-mode handle. |
+| `file-flush` | `(& FileHandle) → ResultIoUnit` | Call `fsync` on Linux or `FlushFileBuffers` on Windows for a write-mode handle. |
 
 - `file-write` on an empty byte view succeeds without issuing a host write.
 - The runtime retries host short writes until all bytes are accepted. A host
   error maps through `error-from-status`; a zero-byte host write before all
   bytes are written maps to `IoSystemCode 5` / the common I/O error status.
-- Writing to or flushing an `OpenRead`, closed, invalid, or unsupported
-  handle returns `ErrIoUnit (IoUnsupported ...)`. Host flush failures map
+- Writing to or flushing an `OpenRead` handle, or one whose file is no
+  longer open, returns `ErrIoUnit (IoUnsupported ...)`. Host flush failures map
   through `error-from-status`.
 - `OpenWriteTruncate` starts from an empty file and writes advance the
   handle's file offset. `OpenWriteAppend` defines append semantics:

@@ -42,7 +42,7 @@ check_production_coverage() (
     mkdir "$coverage"
     cost_log=$coverage/costs
     total_allocated=0
-    allocation_limit=$((24 * 1024 * 1024 * 1024))
+    allocation_limit=$((32 * 1024 * 1024 * 1024))
     # Keep compiler and graph limits fixed. The observer resolves each path
     # with the compiler's canonical module identity and disables lazy loading.
     write_coverage_batches "$w/source-paths" "$coverage/modules-"

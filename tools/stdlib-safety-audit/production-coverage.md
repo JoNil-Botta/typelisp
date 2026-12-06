@@ -54,7 +54,7 @@ import and build routes.
 These are observed source declarations, including type and macro declarations.
 The eight concrete specializations are listed by compiler key in
 `coverage.tsv`. Each check uses the existing per-process observer, graph
-and policy bounds. The supplemental invocations have a separate 24 GiB
+and policy bounds. The supplemental invocations have a separate 32 GiB
 cumulative allocation cap. A single combined import program exceeded the
 observer's existing work cap on both targets.
 

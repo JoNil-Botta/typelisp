@@ -51,9 +51,12 @@
 ;; 0=normal(rx then EOF), 1=Timeout(Blocked), 2=CancelOnRead,
 ;; 3=PartialHeadThenReset, 4=BodyIdleTimeout(rx then Blocked),
 ;; 5=BodyOverallDrip(advance tick 30ms per chunk), 6=BadFraming,
-;; 7=ConnectionReset
+;; 7=ConnectionReset, 8=ChunkedTrickle(47B head then 20B every 30ms, then Blocked),
+;; 9=ChunkedTrickleWithBlocked(47B head then Blocked+20B every 30ms, then Blocked)
 (define sock-read-mode : (__tl_dyn-array i64)
   (__tl_make-array i64 128))
+(define sock-read-alt : (__tl_dyn-array bool)
+  (__tl_make-array bool 128))
 (define sock-closed-order : (__tl_dyn-array i64)
   (__tl_make-array i64 128))
 
@@ -102,6 +105,7 @@
     (set! (array-ref sock-peek-mode i) 0)
     (set! (array-ref sock-write-mode i) 0)
     (set! (array-ref sock-read-mode i) 0)
+    (set! (array-ref sock-read-alt i) false)
     (set! (array-ref sock-closed-order i) 0))
   (set! tick 1000)
   (set! canceled? false)
@@ -211,6 +215,7 @@
         (set! (array-ref sock-peek-mode tok) 0)
         (set! (array-ref sock-write-mode tok) next-create-write-mode)
         (set! (array-ref sock-read-mode tok) next-create-read-mode)
+        (set! (array-ref sock-read-alt tok) false)
         (set! next-create-write-mode 0)
         (set! next-create-read-mode 0)
         (when (= connect-mode 2) (set! canceled? true))
@@ -334,6 +339,46 @@
               (net.Failed (net.error (net.ConnectionReset)))
               buffer
               1)]
+          [(= mode 8)
+            (if (< off total)
+              (let
+                [cap : i64
+                  (if (= off 0)
+                    47
+                    20)]
+                [copied (copy-token-rx tok buffer cap)]
+                (when (> off 0) (+= tick 30))
+                (net.NetReply
+                  (net.Data (tuple-ref copied 1) false)
+                  (tuple-ref copied 0)
+                  1))
+              (net.NetReply (net.Blocked) buffer 1))]
+          [(= mode 9)
+            (cond
+              [(>= off total) (net.NetReply (net.Blocked) buffer 1)]
+              [(= off 0)
+                (let
+                  [copied (copy-token-rx tok buffer 47)]
+                  (net.NetReply
+                    (net.Data (tuple-ref copied 1) false)
+                    (tuple-ref copied 0)
+                    1))]
+              [(not (array-ref sock-read-alt tok))
+                (set! (array-ref sock-read-alt tok) true)
+                (+= tick 10)
+                (net.NetReply
+                  (net.Failed (net.error (net.WouldBlock)))
+                  buffer
+                  1)]
+              [else
+                (set! (array-ref sock-read-alt tok) false)
+                (let
+                  [copied (copy-token-rx tok buffer 20)]
+                  (+= tick 20)
+                  (net.NetReply
+                    (net.Data (tuple-ref copied 1) false)
+                    (tuple-ref copied 0)
+                    1))])]
           [(and (= wmode 6) (= total 0)) (net.NetReply (net.Blocked) buffer 1)]
           [(< off total)
             (let
@@ -1667,6 +1712,537 @@
     (expect (= open-count 0) "9 lexical close-pool closed all sockets")
     (expect (= total-closes total-creates) "9 total-closes == total-creates")))
 
+;; 10. Regression tests: #7342 capability validation, body trickle/stall refresh,
+;;     i64::MAX collect bound, and warm-pool expired absolute overall checkout.
+(define (test-review-regressions) : unit
+  (reset-net!)
+  (let
+    [state (make-resolver)]
+    [u-a (parse-url "http://a.test/review")]
+    [o-a (url.http-url-origin (& u-a))]
+    [h-a (host-headers "a.test")]
+    [ul (encode.default-request-body-limits)]
+    [p (make-pool-ok (pool.default-pool-config))]
+    ;; 10a. Mismatched #7342 capabilities rejected BEFORE I/O with clean source close.
+    ;; Seed a warm idle socket set to fail with ConnectionReset so any accidental I/O
+    ;; or stale retry would touch the socket or increment stale-retries.
+    (let
+      [tok (seed-idle-a! (&mut p) (&mut state))]
+      [before-creates total-creates]
+      [before-retries (pool.pool-stats (& p)).stale-retries]
+      [payload : byte_buf.ByteBuf (byte_buf.from-string "payload")]
+      [empty-bytes : byte_buf.ByteBuf (byte_buf.new)]
+      [cap-none : (source.HttpBodyCapability payload) (source.HttpBodyNoBody)]
+      [cap-zero : (source.HttpBodyCapability payload)
+        (source.HttpBodyTrivialZero)]
+      (set! (array-ref sock-write-mode tok) 1)
+      ;; Non-empty fixed source paired with HttpBodyNoBody -> rejected before I/O.
+      (match (source.body-bytes
+        (byte_buf.as-bytes (& payload))
+        (source.default-source-limits)
+        (http.HttpHeaderPublic))
+        [(HttpBodySourceRejected _ _) (io.panic "10a fixed src")]
+        [(HttpBodySourceReady src)
+          (match (pool.pool-request-source!
+            (&mut p)
+            (&mut state)
+            (http.HttpMethod (byte_buf.from-string "POST"))
+            (& u-a)
+            (http.clone-http-headers (& h-a))
+            (http.HttpRequestBodyFixed 7)
+            ul
+            (trailer_policy.trailer-policy-empty)
+            src
+            (& cap-none)
+            (caps))
+            [(PoolSourceResponseOk r _)
+              (pool.pool-response-abandon! (&mut p) r)
+              (io.panic "10a fixed+NoBody must reject")]
+            [(PoolSourceResponseErr
+              (PoolExchangeRejected (HttpExchangeInvalidSource) orig)
+              report)
+              (expect (string.eq orig "http://a.test:80") "10a1 origin")
+              (expect (= report.counts.closes 1) "10a1 closed")
+              (expect (= report.counts.produced 0) "10a1 0 produced")]
+            [(PoolSourceResponseErr _ _)
+              (io.panic "10a1 expected HttpExchangeInvalidSource")])])
+      ;; Non-empty fixed source paired with HttpBodyTrivialZero -> rejected before I/O.
+      (match (source.body-bytes
+        (byte_buf.as-bytes (& payload))
+        (source.default-source-limits)
+        (http.HttpHeaderPublic))
+        [(HttpBodySourceRejected _ _) (io.panic "10a2 fixed src")]
+        [(HttpBodySourceReady src)
+          (match (pool.pool-request-source!
+            (&mut p)
+            (&mut state)
+            (http.HttpMethod (byte_buf.from-string "POST"))
+            (& u-a)
+            (http.clone-http-headers (& h-a))
+            (http.HttpRequestBodyFixed 7)
+            ul
+            (trailer_policy.trailer-policy-empty)
+            src
+            (& cap-zero)
+            (caps))
+            [(PoolSourceResponseOk r _)
+              (pool.pool-response-abandon! (&mut p) r)
+              (io.panic "10a2 fixed+TrivialZero must reject")]
+            [(PoolSourceResponseErr
+              (PoolExchangeRejected (HttpExchangeInvalidSource) orig)
+              report)
+              (expect (string.eq orig "http://a.test:80") "10a2 origin")
+              (expect (= report.counts.closes 1) "10a2 closed")]
+            [(PoolSourceResponseErr _ _)
+              (io.panic "10a2 expected HttpExchangeInvalidSource")])])
+      ;; Chunked script source paired with HttpBodyNoBody and HttpBodyTrivialZero -> rejected before I/O.
+      (let
+        [empty-names : http.HttpHeaderNameSet (http.header-name-set-empty)]
+        [chunked-desc
+          (source.HttpBodyDescriptor
+            (source.HttpBodyChunked
+              (http.Http11ChunkedAuthorized)
+              (& empty-names))
+            (source.default-source-limits)
+            (http.HttpHeaderPublic))]
+        [steps : (__tl_dyn-array source.HttpBodyScriptStep)
+          (__tl_make-array source.HttpBodyScriptStep 0)]
+        [fin : source.HttpBodyProducerFinish
+          (source.HttpBodyProducerTrailers (http.headers-empty))]
+        (__tl_array-push! steps (source.HttpBodyScriptRun (cast 97 : u8) 5))
+        (__tl_array-push! steps (source.HttpBodyScriptEnd))
+        (let
+          [step-slice (slice-view (& steps) 0 (array-length steps))]
+          [script (source.HttpBodyScript step-slice (& fin) (cast 0 : u16))]
+          (match (source.body-script chunked-desc script)
+            [(HttpBodySourceRejected _ _) (io.panic "10a3 chunked src")]
+            [(HttpBodySourceReady src)
+              (match (pool.pool-request-source!
+                (&mut p)
+                (&mut state)
+                (http.HttpMethod (byte_buf.from-string "POST"))
+                (& u-a)
+                (http.clone-http-headers (& h-a))
+                (http.HttpRequestBodyChunked (http.Http11ChunkedAuthorized))
+                ul
+                (trailer_policy.trailer-policy-empty)
+                src
+                (& cap-none)
+                (caps))
+                [(PoolSourceResponseOk r _)
+                  (pool.pool-response-abandon! (&mut p) r)
+                  (io.panic "10a3 chunked+NoBody must reject")]
+                [(PoolSourceResponseErr
+                    (PoolExchangeRejected (HttpExchangeInvalidSource) _)
+                    report)
+                  (expect (= report.counts.closes 1) "10a3 closed")]
+                [(PoolSourceResponseErr _ _)
+                  (io.panic "10a3 expected HttpExchangeInvalidSource")])])
+          (match (source.body-script chunked-desc script)
+            [(HttpBodySourceRejected _ _) (io.panic "10a4 chunked src")]
+            [(HttpBodySourceReady src)
+              (match (pool.pool-request-source!
+                (&mut p)
+                (&mut state)
+                (http.HttpMethod (byte_buf.from-string "POST"))
+                (& u-a)
+                (http.clone-http-headers (& h-a))
+                (http.HttpRequestBodyChunked (http.Http11ChunkedAuthorized))
+                ul
+                (trailer_policy.trailer-policy-empty)
+                src
+                (& cap-zero)
+                (caps))
+                [(PoolSourceResponseOk r _)
+                  (pool.pool-response-abandon! (&mut p) r)
+                  (io.panic "10a4 chunked+TrivialZero must reject")]
+                [(PoolSourceResponseErr
+                    (PoolExchangeRejected (HttpExchangeInvalidSource) _)
+                    report)
+                  (expect (= report.counts.closes 1) "10a4 closed")]
+                [(PoolSourceResponseErr _ _)
+                  (io.panic "10a4 expected HttpExchangeInvalidSource")])])))
+      ;; Cross-mismatch: Exact(0) + Fixed(0) paired with HttpBodyNoBody -> rejected before I/O.
+      (match (source.body-bytes
+        (byte_buf.as-bytes (& empty-bytes))
+        (source.default-source-limits)
+        (http.HttpHeaderPublic))
+        [(HttpBodySourceRejected _ _) (io.panic "10a5 zero src")]
+        [(HttpBodySourceReady src)
+          (match (pool.pool-request-source!
+            (&mut p)
+            (&mut state)
+            (http.HttpMethod (byte_buf.from-string "POST"))
+            (& u-a)
+            (http.clone-http-headers (& h-a))
+            (http.HttpRequestBodyFixed 0)
+            ul
+            (trailer_policy.trailer-policy-empty)
+            src
+            (& cap-none)
+            (caps))
+            [(PoolSourceResponseOk r _)
+              (pool.pool-response-abandon! (&mut p) r)
+              (io.panic "10a5 Fixed0+NoBody must reject")]
+            [(PoolSourceResponseErr
+                (PoolExchangeRejected (HttpExchangeInvalidSource) _)
+                report)
+              (expect (= report.counts.closes 1) "10a5 closed")]
+            [(PoolSourceResponseErr _ _)
+              (io.panic "10a5 expected HttpExchangeInvalidSource")])])
+      ;; Cross-mismatch: HttpBodyNone + HttpRequestBodyNone paired with HttpBodyTrivialZero -> rejected before I/O.
+      (let
+        [none-desc
+          (source.HttpBodyDescriptor
+            (source.HttpBodyNone)
+            (source.default-source-limits)
+            (http.HttpHeaderPublic))]
+        (match (source.body-empty none-desc)
+          [(HttpBodySourceRejected _ _) (io.panic "10a6 none src")]
+          [(HttpBodySourceReady src)
+            (match (pool.pool-request-source!
+              (&mut p)
+              (&mut state)
+              (http.HttpMethod (byte_buf.from-string "GET"))
+              (& u-a)
+              (http.clone-http-headers (& h-a))
+              (http.HttpRequestBodyNone)
+              ul
+              (trailer_policy.trailer-policy-empty)
+              src
+              (& cap-zero)
+              (caps))
+              [(PoolSourceResponseOk r _)
+                (pool.pool-response-abandon! (&mut p) r)
+                (io.panic "10a6 None+TrivialZero must reject")]
+              [(PoolSourceResponseErr
+                  (PoolExchangeRejected (HttpExchangeInvalidSource) _)
+                  report)
+                (expect (= report.counts.closes 1) "10a6 closed")]
+              [(PoolSourceResponseErr _ _)
+                (io.panic "10a6 expected HttpExchangeInvalidSource")])]))
+      ;; HttpBodyOneShot descriptor mismatch -> rejected before I/O.
+      (let
+        [wrong-desc
+          (source.HttpBodyDescriptor
+            (source.HttpBodyExact 3)
+            (source.default-source-limits)
+            (http.HttpHeaderPublic))]
+        [cap-wrong : (source.HttpBodyCapability wrong-desc)
+          (source.body-one-shot wrong-desc)]
+        (match (source.body-bytes
+          (byte_buf.as-bytes (& payload))
+          (source.default-source-limits)
+          (http.HttpHeaderPublic))
+          [(HttpBodySourceRejected _ _) (io.panic "10a7 oneshot src")]
+          [(HttpBodySourceReady src)
+            (match (pool.pool-request-source!
+              (&mut p)
+              (&mut state)
+              (http.HttpMethod (byte_buf.from-string "POST"))
+              (& u-a)
+              (http.clone-http-headers (& h-a))
+              (http.HttpRequestBodyFixed 7)
+              ul
+              (trailer_policy.trailer-policy-empty)
+              src
+              (& cap-wrong)
+              (caps))
+              [(PoolSourceResponseOk r _)
+                (pool.pool-response-abandon! (&mut p) r)
+                (io.panic "10a7 mismatched OneShot must reject")]
+              [(PoolSourceResponseErr
+                  (PoolExchangeRejected (HttpExchangeInvalidSource) _)
+                  report)
+                (expect (= report.counts.closes 1) "10a7 closed")]
+              [(PoolSourceResponseErr _ _)
+                (io.panic "10a7 expected HttpExchangeInvalidSource")])]))
+      ;; HttpBodyReplay capability paired with independent (non-factory) source -> rejected before I/O.
+      (match (source.body-bytes-factory
+        (byte_buf.as-bytes (& payload))
+        (source.default-source-limits)
+        (http.HttpHeaderPublic)
+        2)
+        [(HttpBodyFactoryRejected _ _) (io.panic "10a8 factory")]
+        [(HttpBodyFactoryReady factory cap-replay)
+          (match (source.body-bytes
+            (byte_buf.as-bytes (& payload))
+            (source.default-source-limits)
+            (http.HttpHeaderPublic))
+            [(HttpBodySourceRejected _ _) (io.panic "10a8 indep src")]
+            [(HttpBodySourceReady indep-src)
+              (match (pool.pool-request-source!
+                (&mut p)
+                (&mut state)
+                (http.HttpMethod (byte_buf.from-string "POST"))
+                (& u-a)
+                (http.clone-http-headers (& h-a))
+                (http.HttpRequestBodyFixed 7)
+                ul
+                (trailer_policy.trailer-policy-empty)
+                indep-src
+                (& cap-replay)
+                (caps))
+                [(PoolSourceResponseOk r _)
+                  (pool.pool-response-abandon! (&mut p) r)
+                  (io.panic "10a8 indep source + HttpBodyReplay must reject")]
+                [(PoolSourceResponseErr
+                    (PoolExchangeRejected (HttpExchangeInvalidSource) _)
+                    report)
+                  (expect (= report.counts.closes 1) "10a8 closed")]
+                [(PoolSourceResponseErr _ _)
+                  (io.panic "10a8 expected HttpExchangeInvalidSource")])])
+          ;; Also verify factory + matching capability + mismatched intent rejects before create/I/O.
+          (match (pool.pool-request-factory!
+            (&mut p)
+            (&mut state)
+            (http.HttpMethod (byte_buf.from-string "POST"))
+            (& u-a)
+            (http.clone-http-headers (& h-a))
+            (http.HttpRequestBodyFixed 3)
+            ul
+            (trailer_policy.trailer-policy-empty)
+            factory
+            (& cap-replay)
+            (caps))
+            [(PoolFactoryResponseOk r _ _)
+              (pool.pool-response-abandon! (&mut p) r)
+              (io.panic "10a9 factory intent mismatch must reject")]
+            [(PoolFactoryResponseErr
+              (PoolExchangeRejected (HttpExchangeInvalidSource) _)
+              f-out
+              _)
+              (expect
+                (= (source.body-factory-creates (& f-out)) 0)
+                "10a9 0 creates")
+              (let
+                [_closed (source.body-factory-close f-out)]
+                unit)]
+            [(PoolFactoryResponseErr _ f-out _)
+              (let
+                [_closed (source.body-factory-close f-out)]
+                (io.panic "10a9 expected HttpExchangeInvalidSource"))])])
+      ;; None of the rejected calls touched the idle socket or opened any new socket!
+      (expect (= total-creates before-creates) "10a zero sockets dialed")
+      (expect (= (pool.pool-stats (& p)).idle 1) "10a warm idle untouched")
+      (expect
+        (= (pool.pool-stats (& p)).stale-retries before-retries)
+        "10a 0 stale retries")
+      ;; Verify exact HttpBodyNoBody + HttpBodyNone + HttpRequestBodyNone pair DOES retry cleanly.
+      (let
+        [none-desc
+          (source.HttpBodyDescriptor
+            (source.HttpBodyNone)
+            (source.default-source-limits)
+            (http.HttpHeaderPublic))]
+        (match (source.body-empty none-desc)
+          [(HttpBodySourceRejected _ _) (io.panic "10a10 none src")]
+          [(HttpBodySourceReady src)
+            (match (pool.pool-request-source!
+              (&mut p)
+              (&mut state)
+              (http.HttpMethod (byte_buf.from-string "GET"))
+              (& u-a)
+              (http.clone-http-headers (& h-a))
+              (http.HttpRequestBodyNone)
+              ul
+              (trailer_policy.trailer-policy-empty)
+              src
+              (& cap-none)
+              (caps))
+              [(PoolSourceResponseErr _ _)
+                (io.panic "10a10 exact NoBody stale retry failed")]
+              [(PoolSourceResponseOk resp _)
+                (expect
+                  (pool.pooled-response-retried? (& resp))
+                  "10a10 retried")
+                (match (pool.pool-response-collect! (&mut p) resp 1024 (caps))
+                  [(PoolCollectErr _) (io.panic "10a10 collect")]
+                  [(PoolCollected c)
+                    (expect (= c.head.status.code 200) "10a10 200")])])]))
+      (pool.pool-clear-idle! (&mut p)))
+    ;; 10b. pool-response-collect! with max-bytes = i64::MAX succeeds without overflow.
+    (set! default-rx "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    (match (pool.pool-request!
+      (&mut p)
+      (&mut state)
+      (http.HttpMethod (byte_buf.from-string "GET"))
+      (& u-a)
+      (http.clone-http-headers (& h-a))
+      (trailer_policy.trailer-policy-empty)
+      (caps))
+      [(PoolResponseErr _) (io.panic "10b req failed")]
+      [(PoolResponseOk resp)
+        (match (pool.pool-response-collect!
+          (&mut p)
+          resp
+          9223372036854775807
+          (caps))
+          [(PoolCollectErr _) (io.panic "10b collect i64::MAX failed")]
+          [(PoolCollected c)
+            (expect (= c.head.status.code 200) "10b 200")
+            (expect (= c.body.len 2) "10b body len=2")
+            (expect c.returned-to-pool? "10b pooled")])])
+    ;; 10c. Warm-pool checkout with already-expired HttpOverallAbsoluteMs returns TimedOut.
+    (expect (= (pool.pool-stats (& p)).idle 1) "10c pool warm before checkout")
+    (let
+      [before-reuses (pool.pool-stats (& p)).reuses]
+      [expired-deadlines
+        (connector.HttpPhaseDeadlines
+          5000
+          5000
+          5000
+          5000
+          5000
+          5000
+          (connector.HttpOverallAbsoluteMs (- tick 1)))]
+      [expired-cfg
+        (connector.HttpConnectorConfig
+          (connector.HttpPlainTcp)
+          (policy.V6ThenV4)
+          expired-deadlines
+          8
+          64
+          1024
+          1024)]
+      (match (pool.pool-checkout-origin-with-config!
+        (&mut p)
+        (&mut state)
+        (& o-a)
+        expired-cfg
+        (caps))
+        [(HttpPoolLeased lease)
+          (pool.close-pool-lease lease)
+          (io.panic "10c expired warm checkout must return TimedOut")]
+        [(HttpPoolCheckoutErr (PoolTransportError err))
+          (expect (= err.phase (connector.HttpPhaseDns)) "10c phase")
+          (expect (= err.kind (connector.TimedOut)) "10c TimedOut")
+          (expect
+            (= err.disposition (connector.HttpDispositionNotOpened))
+            "10c not opened")
+          (expect (string.eq err.origin "http://a.test:80") "10c origin")]
+        [(HttpPoolCheckoutErr _) (io.panic "10c expected PoolTransportError")])
+      (expect (= (pool.pool-stats (& p)).idle 1) "10c warm idle preserved")
+      (expect (= (pool.pool-stats (& p)).reuses before-reuses) "10c 0 reuses"))
+    (let
+      [s (pool.pool-close! p)]
+      (expect (= s.closes s.connects) "10a-c closes == connects")))
+  ;; 10d. Steady chunked framing/trailer trickle (20B every 30ms, spanning > 100ms)
+  ;;      under response-body-idle-ms=50, response-body-overall-ms=5000 succeeds
+  ;;      without TimedOut or WorkExhausted; a true idle stall > 50ms still times out.
+  (let
+    [state (make-resolver)]
+    [base (pool.default-pool-config)]
+    [trickle-deadlines
+      (connector.HttpPhaseDeadlines
+        500
+        500
+        500
+        500
+        50
+        5000
+        (connector.HttpNoOverallDeadline))]
+    [trickle-conn
+      (connector.HttpConnectorConfig
+        (connector.HttpPlainTcp)
+        (policy.V6ThenV4)
+        trickle-deadlines
+        8
+        64
+        1024
+        2)]
+    [p
+      (make-pool-ok
+        (pool.HttpPoolConfig
+          8
+          4
+          4
+          2
+          60000
+          300000
+          100
+          trickle-conn
+          base.exchange))]
+    [u-a (parse-url "http://a.test/trickle")]
+    [h-a (host-headers "a.test")]
+    [chunked-full : String
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;ext=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\nhi\r\n0;fin=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\r\n\r\n"]
+    [chunked-stall : String
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2;ext=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+    ;; 10d1. Advance-driven trickle (20B every 30ms across >100ms total) succeeds!
+    (set! default-rx (string.copy chunked-full))
+    (set! next-create-read-mode 8)
+    (let
+      [t0 tick]
+      (match (pool.pool-request!
+        (&mut p)
+        (&mut state)
+        (http.HttpMethod (byte_buf.from-string "GET"))
+        (& u-a)
+        (http.clone-http-headers (& h-a))
+        (trailer_policy.trailer-policy-empty)
+        (caps))
+        [(PoolResponseErr _) (io.panic "10d1 head failed")]
+        [(PoolResponseOk resp)
+          (match (pool.pool-response-collect! (&mut p) resp 1024 (caps))
+            [(PoolCollectErr _) (io.panic "10d1 steady trickle must succeed")]
+            [(PoolCollected c)
+              (expect (= c.head.status.code 200) "10d1 200")
+              (expect (= c.body.len 2) "10d1 body len=2")
+              (expect (> (- tick t0) 100) "10d1 spanned > 100ms")
+              (expect c.returned-to-pool? "10d1 pooled")])]))
+    (pool.pool-clear-idle! (&mut p))
+    ;; 10d2. Interleaved WouldBlock + 20B progress under io-work=2 resets stalls & succeeds!
+    (set! default-rx (string.copy chunked-full))
+    (set! next-create-read-mode 9)
+    (let
+      [t0 tick]
+      (match (pool.pool-request!
+        (&mut p)
+        (&mut state)
+        (http.HttpMethod (byte_buf.from-string "GET"))
+        (& u-a)
+        (http.clone-http-headers (& h-a))
+        (trailer_policy.trailer-policy-empty)
+        (caps))
+        [(PoolResponseErr _) (io.panic "10d2 head failed")]
+        [(PoolResponseOk resp)
+          (match (pool.pool-response-collect! (&mut p) resp 1024 (caps))
+            [(PoolCollectErr _)
+              (io.panic "10d2 interleaved trickle must succeed")]
+            [(PoolCollected c)
+              (expect (= c.head.status.code 200) "10d2 200")
+              (expect (= c.body.len 2) "10d2 body len=2")
+              (expect (> (- tick t0) 100) "10d2 spanned > 100ms")
+              (expect c.returned-to-pool? "10d2 pooled")])]))
+    (pool.pool-clear-idle! (&mut p))
+    ;; 10d3. True idle stall > 50ms after initial progress still returns TimedOut!
+    (set! default-rx (string.copy chunked-stall))
+    (set! next-create-read-mode 8)
+    (match (pool.pool-request!
+      (&mut p)
+      (&mut state)
+      (http.HttpMethod (byte_buf.from-string "GET"))
+      (& u-a)
+      (http.clone-http-headers (& h-a))
+      (trailer_policy.trailer-policy-empty)
+      (caps))
+      [(PoolResponseErr _) (io.panic "10d3 head failed")]
+      [(PoolResponseOk resp)
+        (match (pool.pool-response-collect! (&mut p) resp 1024 (caps))
+          [(PoolCollectErr (PoolTransportError err))
+            (expect
+              (= err.phase (connector.HttpPhaseResponseBody))
+              "10d3 phase")
+            (expect (= err.kind (connector.TimedOut)) "10d3 TimedOut")]
+          [_ (io.panic "10d3 true idle stall must time out")])])
+    (let
+      [s (pool.pool-close! p)]
+      (expect (= s.active 0) "10d active=0")
+      (expect (= s.idle 0) "10d idle=0")
+      (expect (= s.closes s.connects) "10d closes == connects")
+      (expect (= open-count 0) "10d no leaks"))))
+
 (define (main) : i64
   (test-config-validation)
   (test-keying-and-isolation)
@@ -1677,4 +2253,5 @@
   (test-phase-timeouts-and-cancellations)
   (test-plans-proxy-and-https)
   (test-two-client-isolation-and-cleanup)
+  (test-review-regressions)
   42)

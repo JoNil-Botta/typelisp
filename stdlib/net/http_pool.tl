@@ -891,6 +891,20 @@
                 origin-key
                 (connector.HttpRetryBeforeRequestBytes)
                 (connector.HttpDispositionNotOpened))))))
+      (let
+        [overall : net.NetDeadline
+          (connector.resolve-overall-deadline (& dial-config.deadlines) now-ms)]
+        (when
+          (connector.deadline-expired? now-ms overall)
+          (return
+            (HttpPoolCheckoutErr
+              (PoolTransportError
+                (connector.HttpTransportError
+                  (connector.HttpPhaseDns)
+                  (connector.TimedOut)
+                  origin-key
+                  (connector.HttpRetryBeforeRequestBytes)
+                  (connector.HttpDispositionNotOpened)))))))
       (pool-prune! pool now-ms)
       (let
         [identity : connector.HttpTransportIdentity
@@ -1311,6 +1325,84 @@
     [(HttpBodyReplay _) true]
     [(HttpBodyOneShot _) false]))
 
+;: Check that a `#7342` `HttpBodyDescriptor` is valid and matches `intent` framing.
+(define (descriptor-matches-intent?
+  [descriptor : (& (source.HttpBodyDescriptor input))]
+  [intent : (& http.HttpRequestBodyIntent)]) : bool
+  (and
+    (source.body-descriptor-valid? descriptor)
+    (match (& descriptor.framing)
+      [(HttpBodyNone)
+        (match intent
+          [(HttpRequestBodyNone) true]
+          [_ false])]
+      [(HttpBodyExact length)
+        (match intent
+          [(HttpRequestBodyFixed expected) (= length expected)]
+          [_ false])]
+      [(HttpBodyChunked _ _)
+        (match intent
+          [(HttpRequestBodyChunked _) true]
+          [_ false])])))
+
+;: Check that a `#7342` `HttpBodyCapability` matches `intent` framing.
+(define (capability-matches-intent?
+  [capability : (& (source.HttpBodyCapability cap-life))]
+  [intent : (& http.HttpRequestBodyIntent)]) : bool
+  (match capability
+    [(HttpBodyNoBody)
+      (match intent
+        [(HttpRequestBodyNone) true]
+        [_ false])]
+    [(HttpBodyTrivialZero)
+      (match intent
+        [(HttpRequestBodyFixed 0) true]
+        [_ false])]
+    [(HttpBodyOneShot desc) (descriptor-matches-intent? (& desc) intent)]
+    [(HttpBodyReplay replay)
+      (let
+        [desc (source.body-replay-descriptor replay)]
+        (descriptor-matches-intent? (& desc) intent))]))
+
+;: Validate that a `#7342` source descriptor, provenance, intent, and capability agree before I/O.
+(define (source-matches-capability-and-intent?
+  [descriptor : (& (source.HttpBodyDescriptor input))]
+  [attempt-origin : source.HttpBodyAttemptOrigin]
+  [intent : (& http.HttpRequestBodyIntent)]
+  [capability : (& (source.HttpBodyCapability cap-life))]) : bool
+  (and
+    (descriptor-matches-intent? descriptor intent)
+    (match capability
+      [(HttpBodyNoBody)
+        (and
+          (match (& descriptor.framing)
+            [(HttpBodyNone) true]
+            [_ false])
+          (match intent
+            [(HttpRequestBodyNone) true]
+            [_ false]))]
+      [(HttpBodyTrivialZero)
+        (and
+          (match (& descriptor.framing)
+            [(HttpBodyExact 0) true]
+            [_ false])
+          (match intent
+            [(HttpRequestBodyFixed 0) true]
+            [_ false]))]
+      [(HttpBodyOneShot cap-desc)
+        (source.body-descriptors-eq? descriptor (& cap-desc))]
+      [(HttpBodyReplay replay)
+        (let
+          [policy-desc (source.body-replay-descriptor replay)]
+          (and
+            (source.body-descriptors-eq? descriptor (& policy-desc))
+            (match attempt-origin
+              [(HttpBodyFactoryAttempt token)
+                (source.body-replay-token-eq?
+                  token
+                  (source.body-replay-token replay))]
+              [_ false])))])))
+
 ;: Move-only handle to a live pooled HTTP response stream with deterministic `:cleanup`.
 ;: Abandoning the response closes the underlying connection without returning it to the pool.
 (defstruct HttpPooledResponse
@@ -1475,6 +1567,9 @@
           start-ms
           deadlines.response-body-idle-ms
           body-cap)]
+      [init-snap : exchange.HttpExchangeBodySnapshot
+        (exchange.exchange-body-snapshot (& response.body))]
+      [prev-consumed : i64 init-snap.counts.response-body-consumed]
       [step-slot : exchange.HttpExchangeBodyStep
         (exchange.HttpExchangeBodyPending
           (exchange.HttpExchangeAdvance)
@@ -1565,38 +1660,56 @@
                         (connector.HttpRetryNotSafe)
                         (connector.HttpDispositionClosed))))))
               (let
-                [control : exchange.HttpExchangeControl
-                  (cond
-                    [(cap.canceled) (exchange.HttpExchangeCancel)]
-                    [(>= now-ms idle-deadline) (exchange.HttpExchangeTimeout)]
-                    [else (exchange.HttpExchangeContinue)])]
-                (when
-                  (match (& interest)
-                    [(HttpExchangeReadable) true]
-                    [_ false])
-                  (set! stalls (+ stalls 1))
+                [snap : exchange.HttpExchangeBodySnapshot
+                  (exchange.exchange-body-snapshot (& next-body))]
+                [consumed : i64 snap.counts.response-body-consumed]
+                (if (> consumed prev-consumed)
+                  (begin
+                    (set! prev-consumed consumed)
+                    (set! stalls 0)
+                    (set!
+                      idle-deadline
+                      (connector.phase-deadline-at
+                        now-ms
+                        deadlines.response-body-idle-ms
+                        body-cap)))
                   (when
-                    (> stalls io-work)
-                    (exchange.exchange-abandon-body next-body)
-                    (record-closed-active! pool pool-id origin-index origin-gen)
-                    (return
-                      (PoolBodyFailed
-                        (PoolTransportError
-                          (connector.HttpTransportError
-                            (connector.HttpPhaseResponseBody)
-                            (connector.WorkExhausted)
-                            origin-key
-                            (connector.HttpRetryNotSafe)
-                            (connector.HttpDispositionClosed)))))))
-                (exchange.exchange-body-set-limits!
-                  (&mut next-body)
-                  (net.NetLimits
-                    (net.Deadline idle-deadline)
-                    cap.canceled
-                    io-work))
-                (set!
-                  step-slot
-                  (exchange.exchange-body-step next-body control output))))]))
+                    (match (& interest)
+                      [(HttpExchangeReadable) true]
+                      [_ false])
+                    (set! stalls (+ stalls 1))
+                    (when
+                      (> stalls io-work)
+                      (exchange.exchange-abandon-body next-body)
+                      (record-closed-active!
+                        pool
+                        pool-id
+                        origin-index
+                        origin-gen)
+                      (return
+                        (PoolBodyFailed
+                          (PoolTransportError
+                            (connector.HttpTransportError
+                              (connector.HttpPhaseResponseBody)
+                              (connector.WorkExhausted)
+                              origin-key
+                              (connector.HttpRetryNotSafe)
+                              (connector.HttpDispositionClosed))))))))
+                (let
+                  [control : exchange.HttpExchangeControl
+                    (cond
+                      [(cap.canceled) (exchange.HttpExchangeCancel)]
+                      [(>= now-ms idle-deadline) (exchange.HttpExchangeTimeout)]
+                      [else (exchange.HttpExchangeContinue)])]
+                  (exchange.exchange-body-set-limits!
+                    (&mut next-body)
+                    (net.NetLimits
+                      (net.Deadline idle-deadline)
+                      cap.canceled
+                      io-work))
+                  (set!
+                    step-slot
+                    (exchange.exchange-body-step next-body control output)))))]))
       (exchange.exchange-drop-body-step step-slot))
     (PoolBodyFailed
       (PoolTransportError
@@ -1632,7 +1745,10 @@
               (connector.HttpDispositionClosed))))))
     (let
       [acc : byte_buf.ByteBuf (byte_buf.new)]
-      [chunk-cap : i64 (math.i64-max 1 (math.i64-min 16384 (+ max-bytes 1)))]
+      [chunk-cap : i64
+        (if (>= max-bytes 16384)
+          16384
+          (+ max-bytes 1))]
       [scratch : byte_buf.ByteBuf
         (byte_buf.from-array (__tl_make-array u8 chunk-cap))]
       [step : HttpPoolBodyRead (PoolBodyData 0 response)]
@@ -1654,7 +1770,7 @@
             (when
               (> count 0)
               (when
-                (> (+ acc.len count) max-bytes)
+                (> count (- max-bytes acc.len))
                 (pool-response-abandon! pool next-resp)
                 (return
                   (PoolCollectErr (PoolBodyLimitExceeded origin-key max-bytes))))
@@ -1663,9 +1779,9 @@
             (let
               [remaining : i64 (- max-bytes acc.len)]
               [read-cap : i64
-                (if (= remaining 0)
-                  1
-                  (math.i64-min chunk-cap (+ remaining 1)))]
+                (if (>= remaining chunk-cap)
+                  chunk-cap
+                  (+ remaining 1))]
               (set!
                 step
                 (pool-response-read!
@@ -2668,6 +2784,20 @@
         (PoolSourceResponseErr
           (tuple-ref check 1)
           (retire-source-attempt attempt))))
+    (unless
+      (let
+        [attempt-desc (source.source-descriptor (& attempt))]
+        [attempt-origin : source.HttpBodyAttemptOrigin
+          (source.body-source-origin (& attempt))]
+        (source-matches-capability-and-intent?
+          (& attempt-desc)
+          attempt-origin
+          (& intent)
+          capability))
+      (return
+        (PoolSourceResponseErr
+          (PoolExchangeRejected (exchange.HttpExchangeInvalidSource) origin-key)
+          (retire-source-attempt attempt))))
     (when
       (cap.canceled)
       (return
@@ -2719,7 +2849,14 @@
               (byte_buf.from-string (url.http-url-request-target destination)))]
           [trivial-replayable? : bool
             (match capability
-              [(or (HttpBodyNoBody) (HttpBodyTrivialZero)) true]
+              [(HttpBodyNoBody)
+                (match (& intent)
+                  [(HttpRequestBodyNone) true]
+                  [_ false])]
+              [(HttpBodyTrivialZero)
+                (match (& intent)
+                  [(HttpRequestBodyFixed 0) true]
+                  [_ false])]
               [_ false])]
           [dial : (PoolDialTarget origin origin) (PoolDialOrigin (& origin))]
           [checkout : HttpPoolCheckoutResult
@@ -3022,6 +3159,13 @@
       (return
         (PoolFactoryResponseErr
           (PoolBodyFactoryError (source.HttpBodyFactoryWrongToken) origin-key)
+          factory
+          (empty-source-report))))
+    (unless
+      (capability-matches-intent? capability intent)
+      (return
+        (PoolFactoryResponseErr
+          (PoolExchangeRejected (exchange.HttpExchangeInvalidSource) origin-key)
           factory
           (empty-source-report))))
     (when

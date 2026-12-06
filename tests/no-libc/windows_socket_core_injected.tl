@@ -581,7 +581,7 @@
     [select-table : ws.WinsockTable]) : unit
     (let
       [create (net.request (net.Create) (net.Listener) -1)]
-      (set! create.address (address))
+      (set! create.address (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 0)))
       (let
         [listener
           (match (native-dispatch create).step

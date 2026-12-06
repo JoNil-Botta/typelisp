@@ -267,12 +267,10 @@ inspect_socket_inheritance() (
         echo "FAIL [$1]: socket setup must not mutate inheritance" >&2
         exit 1
     fi
-    if [ "$1" != windows-socket-core-injected ]; then
-        if ! grep -Eq 'Name: (__imp_)?GetHandleInformation$' "$3" ||
-            ! grep -Eq 'Symbol: GetHandleInformation ' "$_socket_imports"; then
-            echo "FAIL [$1]: missing native socket handle verification" >&2
-            exit 1
-        fi
+    if ! grep -Eq 'Name: (__imp_)?GetHandleInformation$' "$3" ||
+        ! grep -Eq 'Symbol: GetHandleInformation ' "$_socket_imports"; then
+        echo "FAIL [$1]: missing native socket handle verification" >&2
+        exit 1
     fi
 )
 

@@ -33,7 +33,7 @@
 (define (compiler-backend-vector-shape-diagnostic
   [isa : (& str)]
   [type-segment-bases : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [elem-ty : (& compiler_ast_types.AstType)]
   [lanes : i64]) : be_state.ResultCompilerBackend
   (be_state.compiler-backend-instr-error
@@ -48,7 +48,7 @@
 
 (define (compiler-backend-avx2-shape-diagnostic
   [type-segment-bases : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [elem-ty : compiler_ast_types.AstType]
   [lanes : i64]) : be_state.ResultCompilerBackend
   (compiler-backend-vector-shape-diagnostic
@@ -73,7 +73,7 @@
 
 (define (compiler-backend-sse2-shape-diagnostic
   [type-segment-bases : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [elem-ty : compiler_ast_types.AstType]
   [lanes : i64]) : be_state.ResultCompilerBackend
   (compiler-backend-vector-shape-diagnostic
@@ -387,7 +387,7 @@
 
 (define (compiler-backend-avx512-shape-diagnostic
   [type-segment-bases : i64]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [elem-ty : compiler_ast_types.AstType]
   [lanes : i64]) : be_state.ResultCompilerBackend
   (compiler-backend-vector-shape-diagnostic
@@ -494,7 +494,7 @@
 
 (define (compiler-backend-vector-register-use
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : compiler_ir_types.CompilerIrValue]
+  [value : (& compiler_ir_types.CompilerIrValue)]
   [role : String]
   [width : (& str)]
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]
@@ -1150,7 +1150,7 @@
   [load? : bool]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]
-  [reg : String]
+  [reg : (& str)]
   [ty : (& compiler_ast_types.AstType)]
   [backend-state : be_state.CompilerBackendState]) : String
   (let
@@ -1223,7 +1223,7 @@
     false
     assignments
     var-id
-    (be_state.compiler-backend-string-shared-view reg)
+    reg
     ty
     backend-state))
 
@@ -2216,7 +2216,7 @@
             true
             assignments
             id
-            (be_state.compiler-backend-string-shared-view reg)
+            reg
             ty
             backend-state))]
       [(Global name)
@@ -4500,7 +4500,7 @@
 ;; Returns the first non-excluded candidate index, or -1 = "use the fallback".
 (define (compiler-backend-scavenge-emergency-fallback-free?
   [function-state : be_state.CompilerBackendFunctionState]
-  [exclude : (__tl_dyn-array String)]
+  [exclude : (& (__tl_dyn-array String))]
   [exclude-n : i64]
   [occupied-mask : i64]
   [fallback : (& str)]) : bool
@@ -4515,7 +4515,7 @@
 
 (define (compiler-backend-scavenge-emergency-cand-index
   [function-state : be_state.CompilerBackendFunctionState]
-  [exclude : (__tl_dyn-array String)]
+  [exclude : (& (__tl_dyn-array String))]
   [exclude-n : i64]
   [exclude-mask : i64]
   [occupied-mask : i64]
@@ -4608,7 +4608,7 @@
   [function-state : be_state.CompilerBackendFunctionState]
   ;; false for a peek: the same pick, without booking an emergency save.
   [commit : bool]
-  [exclude : (__tl_dyn-array String)]
+  [exclude : (& (__tl_dyn-array String))]
   [exclude-n : i64]
   [exclude-mask : i64]
   [occupied-mask : i64]
@@ -4680,7 +4680,7 @@
   [commit : bool]
   [occupied-mask : i64]
   [narrow-mask : i64]
-  [exclude : (__tl_dyn-array String)]
+  [exclude : (& (__tl_dyn-array String))]
   [exclude-n : i64]
   [fallback : String]
   [cands : (& cands (__tl_dyn-array i64))]) : String
@@ -4718,7 +4718,7 @@
   [commit : bool]
   [occupied-mask : i64]
   [narrow-mask : i64]
-  [exclude : (__tl_dyn-array String)]
+  [exclude : (& (__tl_dyn-array String))]
   [exclude-n : i64]
   [fallback : String]) : String
   (compiler-backend-scavenge-pick-masked

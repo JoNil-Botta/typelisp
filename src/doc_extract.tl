@@ -78,30 +78,10 @@
     [(GeneratedImport) "generated-module-import"]
     [(ImportAlias) "import-alias"]))
 
-(define (doc-extraction-module-doc [docs : DocExtraction])
-  (:cold) : String
-  (match docs
-    [(Extraction module-doc _) module-doc]))
-
-(define (doc-extraction-items [docs : DocExtraction])
-  (:cold) : doc_item_vec.Vec
-  (match docs
-    [(Extraction _ items) items]))
-
-(define (doc-item-kind [item : DocItem])
-  (:cold) : DocItemKind
-  (match item
-    [(Item kind _ _ _ _) kind]))
-
 (define (doc-item-name [item : DocItem])
   (:cold) : String
   (match item
     [(Item _ name _ _ _) name]))
-
-(define (doc-item-doc [item : DocItem])
-  (:cold) : String
-  (match item
-    [(Item _ _ doc-text _ _) doc-text]))
 
 (define (doc-item-signature [item : DocItem])
   (:cold) : String

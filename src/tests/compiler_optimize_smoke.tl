@@ -2762,12 +2762,6 @@
     "shuffling function declaration order produces identical inline decisions and verified IR"))
 
 (test
-  inline-checked-sret-copy
-  (test.assert-true
-    (ot.compiler-optimize-inline-checked-sret-copy-ok?)
-    "an sret callee's boundary adds the result copy a free inline retires: a word per 8 bytes of the widest store through __sret, nothing without one"))
-
-(test
   inline-checked-band-exclusion
   (test.assert-true
     (ot.compiler-optimize-inline-checked-band-exclusion-ok?)

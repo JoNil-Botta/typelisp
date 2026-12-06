@@ -4,7 +4,6 @@
 ;; inputs and the Windows linker options.
 (import stdlib.iterator)
 (import compiler_backend_state as be_state)
-(import compiler_owned_view as owned_view)
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
 (import compiler_parse_core as parser)
@@ -85,7 +84,10 @@
         (process.args-empty)
         (build_run.source-tool-link-origins-empty))]
     (source-tool-link-inputs-eq?
-      (build_run.source-tool-link-inputs-merge metadata-inputs explicit-inputs)
+      (build_run.source-tool-link-inputs-merge-with
+        (& metadata-inputs)
+        (& explicit-inputs)
+        true)
       expected)))
 
 (define (source-tool-windows-system-libs-smoke-ok?) : bool
@@ -107,7 +109,7 @@
         "")]
     (build_run.source-tool-string-list-contains?
       linker-args
-      (build_run.source-tool-windows-stack-reserve-arg))))
+      (& (build_run.source-tool-windows-stack-reserve-arg)))))
 
 (define (source-tool-windows-reproducible-linker-smoke-ok?) : bool
   (let
@@ -214,16 +216,19 @@
 ;; archives, each declared by a package.
 (define (source-tool-dependency-section-inputs) : build_run.SourceToolLinkInputs
   (build_run.source-tool-link-inputs-add-origin
-    (build_run.source-tool-link-inputs-merge
-      (build_run.source-tool-link-inputs-add-raw-arg
-        (build_run.source-tool-link-inputs-add-search-dir
-          (build_run.source-tool-link-inputs-add-lib
-            (build_run.source-tool-link-inputs-empty)
-            "m")
-          "native dir")
-        "-Wl,--as-needed")
-      (build_run.source-tool-link-inputs-from-archives
-        (source-tool-test-strings2 "wa.a" "wb.a")))
+    (build_run.source-tool-link-inputs-merge-with
+      (&
+        (build_run.source-tool-link-inputs-add-raw-arg
+          (build_run.source-tool-link-inputs-add-search-dir
+            (build_run.source-tool-link-inputs-add-lib
+              (build_run.source-tool-link-inputs-empty)
+              "m")
+            "native dir")
+          "-Wl,--as-needed"))
+      (&
+        (build_run.source-tool-link-inputs-from-archives
+          (source-tool-test-strings2 "wa.a" "wb.a")))
+      true)
     "library"
     "m"
     "package `wa` (wa/typelisp.pkg) field `linux-libraries`"))
@@ -236,16 +241,15 @@
     [inputs : build_run.SourceToolLinkInputs
       (source-tool-dependency-section-inputs)]
     [linux : process.ProcessStringList
-      (build_run.source-tool-link-inputs-linux-args
-        (owned_view.compiler-owned-shared-view inputs))]
+      (build_run.source-tool-link-inputs-linux-args (& inputs))]
     [windows : process.ProcessStringList
-      (build_run.source-tool-link-inputs-windows-args
-        (owned_view.compiler-owned-shared-view inputs))]
+      (build_run.source-tool-link-inputs-windows-args (& inputs))]
     [no-archives : process.ProcessStringList
       (build_run.source-tool-link-inputs-linux-args
-        (build_run.source-tool-link-inputs-add-lib
-          (build_run.source-tool-link-inputs-empty)
-          "m"))]
+        (&
+          (build_run.source-tool-link-inputs-add-lib
+            (build_run.source-tool-link-inputs-empty)
+            "m")))]
     [expected-linux : cli_svec.Vec (cli_svec.new)]
     [expected-windows : cli_svec.Vec (cli_svec.new)]
     (cli_svec.push-ref! (&mut expected-linux) "-Lnative dir")
@@ -277,12 +281,9 @@
     [right : build_run.SourceToolLinkInputs
       (source-tool-dependency-section-inputs)]
     [kept : build_run.SourceToolLinkInputs
-      (build_run.source-tool-link-inputs-merge-with
-        (owned_view.compiler-owned-shared-view left)
-        (owned_view.compiler-owned-shared-view right)
-        false)]
+      (build_run.source-tool-link-inputs-merge-with (& left) (& right) false)]
     [deduped : build_run.SourceToolLinkInputs
-      (build_run.source-tool-link-inputs-merge-with left right true)]
+      (build_run.source-tool-link-inputs-merge-with (& left) (& right) true)]
     [origins : build_run.SourceToolLinkOrigins
       (build_run.source-tool-link-inputs-origins (& kept))]
     (and

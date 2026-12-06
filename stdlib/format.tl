@@ -611,7 +611,8 @@
   [options : FormatOptions]) : i64
   (format-borrowed-display-length rendered-len numeric? (& options)))
 
-;: Layout can reuse the rendered text or replace it with an active-arena String.
+;: Layout can reuse the rendered text or replace it with a fresh String: in the
+;: active arena inside `with-arena`, heap memory outside one.
 (defenum FormatLayout
   (KeepRendered)
   (ReplaceRendered String))
@@ -7398,6 +7399,9 @@
     (stdlib.format.formatter-result __tl_format_stream_sink)))
 
 ;: Stream with the selected writer for the borrowed prefix.
+;:
+;: `write-piece` is evaluated once, before the Formatter, and every piece
+;: calls that one value.
 (defmacro (format-write-literal-pieces
   [template : comptime.Expr]
   [argument-carrier : comptime.Expr]
@@ -7408,6 +7412,7 @@
   (let
     [arguments : comptime.ExprList (comptime.expr-call-args argument-carrier)]
     `(let
+      [__tl_format_stream_write_piece ,write-piece]
       [__tl_format_stream_formatter
         (stdlib.format.formatter-writer ,context ,write-raw)]
       [__tl_format_stream_sink (&mut __tl_format_stream_formatter)]
@@ -7415,7 +7420,9 @@
         (stdlib.format.format-parse
           ,template
           (__tl_format_writer_pair ,@arguments)
-          (__tl_format_writer_pair __tl_format_stream_sink ,write-piece))]
+          (__tl_format_writer_pair
+            __tl_format_stream_sink
+            __tl_format_stream_write_piece))]
       (when
         (and (!= ,newline 0) (= __tl_format_stream_status 0))
         (stdlib.format.formatter-write-string! __tl_format_stream_sink "\n"))

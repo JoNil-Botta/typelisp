@@ -13,4 +13,6 @@
       (io.println "{} {:04} {}" "value" 7 text)
       (io.print "{}" view)
       (io.println)
+      (io.eprint "err {}:" view)
+      (io.eprintln "{} {:04} {}" "warn" 7 text)
       0)))

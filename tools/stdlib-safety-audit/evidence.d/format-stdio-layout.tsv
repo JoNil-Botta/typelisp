@@ -1,12 +1,12 @@
 owner	risk	positive	adversarial
 function:stdlib.format/format-layout	memory-validity	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
 function:stdlib.format/format-layout	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
-function:stdlib.io/format-stderr-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_live_writer.tl|      (io.eprintln "err-{}tail" (WriterChange 0))	-
-function:stdlib.io/format-stderr-write-piece!	resource-state	fixture|tests/integration/format_stdio_live_writer.tl|      (io.eprintln "err-{}tail" (WriterChange 0))	-
+function:stdlib.io/format-stderr-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.eprintln "{} {:04} {}" "warn" 7 text)	-
+function:stdlib.io/format-stderr-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.eprintln "{} {:04} {}" "warn" 7 text)	-
 function:stdlib.io/format-stdio-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
 function:stdlib.io/format-stdio-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
-function:stdlib.io/format-stdout-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))	-
-function:stdlib.io/format-stdout-write-piece!	resource-state	fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))	-
+function:stdlib.io/format-stdout-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
+function:stdlib.io/format-stdout-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
 macro:stdlib.format/format-stream-plan!	abi-callback	fixture|tests/integration/format_stdio_live_writer.tl|    [(format.FormatErr status) (= status 77)]	-
 macro:stdlib.format/format-stream-plan!	lifetime-ownership	-	-
 macro:stdlib.format/format-stream-plan!	untrusted-input	-	-

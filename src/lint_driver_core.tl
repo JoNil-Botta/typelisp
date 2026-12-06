@@ -1583,9 +1583,22 @@
     track-unsafe?
     track-must-use?
     0
+    false
     (lint_manual_result.manual-result-scan-disabled)
     (lint_match_coverage.coverage-scan-disabled)))
 
+(define (selfhost-lint-has-must-use-finding?
+  [findings : (& lint_core.LintFindings)]) : bool
+  (for [i (iterator.range 0 findings.len)]
+    (when
+      (string.eq
+        (& (array-ref findings.slots i).rule-id)
+        (lint_core.lint-rule-unused-must-use-value-id))
+      (return true)))
+  false)
+
+;: `identities?` records whole-file semantic facts so an active baseline can
+;: key unused-must-use-value findings; otherwise only must-use facts are kept.
 (define (selfhost-lint-typed-findings-for-baseline
   [path : (& str)]
   [source : String]
@@ -1595,6 +1608,7 @@
   [track-unsafe? : bool]
   [track-must-use? : bool]
   [baseline-file : i64]
+  [identities? : bool]
   [propagation : lint_manual_result.ManualResultScan]
   [coverage : lint_match_coverage.CoverageScan]) : lint_core.LintFindings
   (let
@@ -1619,7 +1633,9 @@
             (arena.current)
             (string.copy (& path))
             (lint_core.lint-findings-empty)
-            baseline-file
+            (if identities?
+              baseline-file
+              0)
             propagation
             coverage))]
       (when lint-pool-active? (ast.ast-node-pool-compat-context-clear!))
@@ -1656,7 +1672,7 @@
                     (unsafe
                       (arena.from-raw-handle (arena.raw-handle owner)))
                     (baseline.generated? baseline-file)
-                    (= baseline-file 0)
+                    (not identities?)
                     propagation-ranges
                     coverage-positions
                     (unsafe
@@ -1898,17 +1914,46 @@
           (cbi.compiler-builtin-initialize-for-parse!)
           (compiler_load.compiler-load-session-restore-stdlib-roots!
             (& verified-stdlib-roots))
-          (selfhost-lint-typed-findings-for-baseline
-            path
-            source
-            stdlib-roots
-            context
-            (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
-            (> unknown-count 0)
-            (or must-use? manual-result-propagation? covered-match-arm?)
-            baseline-file
-            propagation
-            coverage))
+          (let
+            [findings : lint_core.LintFindings
+              (selfhost-lint-typed-findings-for-baseline
+                path
+                (string.copy (& source))
+                stdlib-roots
+                context
+                (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
+                (> unknown-count 0)
+                (or must-use? manual-result-propagation? covered-match-arm?)
+                baseline-file
+                false
+                propagation
+                coverage)]
+            ;; Whole-file facts are large; record them in a second check only
+            ;; when an active baseline has a must-use finding to key.
+            (when
+              (and
+                (!= baseline-file 0)
+                (selfhost-lint-has-must-use-finding? (& findings)))
+              (compiler_check_core.compiler-check-reset-interns!)
+              (cbi.compiler-builtin-initialize-for-parse!)
+              (compiler_load.compiler-load-session-restore-stdlib-roots!
+                (& verified-stdlib-roots))
+              (let
+                [_identities : lint_core.LintFindings
+                  (selfhost-lint-typed-findings-for-baseline
+                    path
+                    source
+                    stdlib-roots
+                    context
+                    (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
+                    false
+                    true
+                    baseline-file
+                    true
+                    (lint_manual_result.manual-result-scan-disabled)
+                    (lint_match_coverage.coverage-scan-disabled))]
+                unit))
+            findings))
         (lint_core.lint-findings-empty))]
     [base : lint_core.LintFindings
       (if (> unknown-count 0)

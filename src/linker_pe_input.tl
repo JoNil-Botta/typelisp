@@ -332,7 +332,12 @@
                           -1)
                         0)
                         (if (= kind 1)
-                          (return (Err "duplicate unique COMDAT"))
+                          (return
+                            (Err
+                              (graph.fail!
+                                g
+                                (graph.DuplicateSymbol)
+                                (cat.str-cat "duplicate symbol: " key))))
                           (set! (array-ref sections sec).discard true))
                         (groups.insert-ref! keys key (+ base sec)))))]
                 [(!= kind 0) (return (Err "unsupported COMDAT selection"))]

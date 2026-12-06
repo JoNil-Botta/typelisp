@@ -149,7 +149,7 @@ so this section only maps the modules by area. Import a module with
   `net/resolver_config_windows`, `net/resolver_hosts_windows`,
   `net/resolver_config/adapters_windows`, `net/resolver_iphelper_windows`,
   `net/connect`, `net/resolver`, `net/resolver_linux`, `net/resolver_windows`, `net/resolver_policy`, `net/resolver_query`, `net/resolver_cache`,
-  `net/tls_transcript`, `tls_schedule`, `tls_record`,
+  `net/tls_transcript`, `tls_schedule`, `tls_record`, `net/tls_client`,
   `net/url`, `net_windows` (Windows x64 TCP/UDP adapter), `net_windows_tcp`
   (stream operations), `net_windows_udp` (UDP entry point),
   `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`,
@@ -891,6 +891,48 @@ prefer `with-arena` for scoped reclamation. Source-level `arena.set!`,
 `arena.destroy`, and `arena.rewind` require `(unsafe ...)`. `str` is specified as
 an immutable borrowed text referent, not a mutable buffer type; those policies
 should remain explicit when borrowed strings and mutable buffers are added.
+
+### TLS 1.3 client
+
+`stdlib.net.tls_client.start` takes an offer, an authentication policy, a
+randomness provider, wire limits and transcript limits. Supply
+`tls_client.system-randomness` for fresh OS entropy. The client offers
+AES-128-GCM/SHA-256 and a P-256 key share, with optional DNS SNI and one ALPN
+protocol. An empty string omits SNI and an empty byte buffer omits ALPN.
+
+KeyUpdate needs one record with five plaintext bytes. Startup requires fragment
+limits of at least 5 plaintext bytes and 22 ciphertext bytes (inner type and
+AES-GCM tag included). The smaller wire and transcript handshake-body limits
+apply as soon as the four-byte message header is complete.
+
+Build `Authentication` from explicit trust anchors, independent DNS/IP
+service references, certificate/path/identity limits, a Unix validation time
+in milliseconds, and `tls_client_verify.verify`. This verifier checks the path
+and SAN before releasing the leaf signing key. The engine verifies the
+RSA-PSS or P-256 ECDSA CertificateVerify and the server Finished before it
+delivers application bytes. Revocation follows the X.509 path policy.
+
+Drive the single cleanup-owned `Client` in its connection arena. Assign the
+successor from each consuming operation, for example
+`(set! client (tls.feed client input))`. The caller owns transport and deadlines.
+
+| Event from `poll` | Driver action |
+| --- | --- |
+| `NeedInput` | Pass transport bytes to `feed`. Advance the input cursor by `consumed-input` and retain the suffix. Each call accepts up to one record. |
+| `NeedOutput count readable` | Write from `pending` and pass the actual accepted count to `acknowledge`. When readable, server traffic can proceed while client output drains. |
+| `ApplicationAvailable count` | Borrow `application-data`, then call `consume!` after processing the fragment. |
+| `UpdateResponseDue` | Call `prepare-write` and drain the staged KeyUpdate. |
+| `PeerClosed` | Report end of input. The local write side may finish independently. |
+| `Failed reason` | Report the TLS or transport failure and retire the owner with `close`. An available fatal alert can be drained first. |
+
+After `authenticated?`, `write` queues one bounded application fragment and
+`consumed-input` reports accepted application bytes. Zero means retry after
+draining pending output. `negotiated-alpn` returns the selected protocol.
+Call `close-write` until `local-closed?` and then drain the close alert.
+`transport-status` accepts would-block, interruption, cancellation, timeout,
+I/O failure and EOF. Would-block and interruption preserve the cursors.
+EOF before peer close_notify reports truncation. Explicit cancellation and
+timeout terminate once. Release the owner on every exit.
 
 ### TLS 1.3 protected records
 

@@ -4746,6 +4746,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
         (NotObservable "rewrites branch conditions")]
       [(string.eq pass "thread_branch") (NotObservable "retargets jumps")]
       [(string.eq pass "cfg") (Effect)]
+      [(string.eq pass "cast_hoist") (Shared)]
       [(string.eq pass "bit_test") (NotObservable "rewrites bit tests")]
       [(string.eq pass "switch") (Shared)]
       [(string.eq pass "preheaders")
@@ -4773,6 +4774,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "bitfold")
         (NotObservable "rewrites bitwise trees, never an addr_of")]
       [(string.eq pass "dce") (Effect)]
+      [(string.eq pass "commute_order") (Shared)]
       [(string.eq pass "load_sink") (Shared)]
       [else (Missing)]))
 ```

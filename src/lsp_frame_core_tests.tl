@@ -26,6 +26,9 @@
 (cfg test (import lint_policy_core as lint_policy))
 (cfg test (import lint_policy_core_tests as policy_tests))
 (cfg test (import lint_result_core as lint_result))
+(cfg test (import lint_driver_core as lint_driver))
+(cfg test (import stdlib.fs))
+(cfg test (import stdlib.byte_buf))
 
 (cfg
   test
@@ -3540,6 +3543,97 @@
         (& (lsp.lsp-frame-memory-copy-stdout))
         "Suppress single-begin for this form")
       (io.panic "a forbid finding offered a lint-allow suppression"))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(cfg
+  test
+  (define (lsp-lint-test-unused-unsafe-open
+    [state : lvf.LspServerState]
+    [uri : (& str)]
+    [transport : arena.Arena]
+    [job : tc.TcJobState]) : lvf.LspServerState
+    (lsp-test-deliver
+      state
+      (lsp-test-document-event
+        "textDocument/didOpen"
+        uri
+        "(define (main) : i64\n  (unsafe 42))"
+        1)
+      transport
+      job)))
+
+;; A manifest `unused-unsafe` allow gates the collector as `typelisp lint`
+;; does: the classifier never runs and nothing is published. A loose file
+;; under the built-in warn level runs it and publishes the finding.
+(test
+  lsp-lint-unused-unsafe-allow-skips-classifier
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_lint_unused_unsafe_allow"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [_setup : unit
+      (begin
+        (match (fs.try-mkdir-if-missing (& root))
+          [(OkIoUnit) unit]
+          [(ErrIoUnit _) unit])
+        (io.write-file
+          "target/lsp_lint_unused_unsafe_allow/typelisp.pkg"
+          (byte_buf.str-as-bytes
+            "(package (name \"allow\") (version \"1\") (lint (rule unused-unsafe allow)))")))]
+    [root-uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path (& root)))]
+    [allowed-uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path
+          "target/lsp_lint_unused_unsafe_allow/main.tl"))]
+    [state : lvf.LspServerState
+      (lsp.lsp-server-state-initialize-workspaces
+        (lsp.lsp-server-state-new)
+        (lsp.lsp-json-obj
+          "params"
+          (lsp.lsp-json-obj
+            "workspaceFolders"
+            (lsp.lsp-json-array
+              (lsp.lsp-json-list-cons
+                (lsp.lsp-json-obj
+                  "uri"
+                  (JsonString root-uri)
+                  "name"
+                  (JsonString "allow"))
+                (json.list-empty)))))
+        (& (lsp.lsp-default-compiler-options)))]
+    (set!
+      state
+      (lsp-lint-test-unused-unsafe-open state (& allowed-uri) transport job))
+    (unless
+      (and
+        (= lint_driver.selfhost-lint-unused-unsafe-fallback-file-count 0)
+        (not
+          (string.contains
+            (& (lsp.lsp-frame-memory-copy-stdout))
+            "unused-unsafe")))
+      (io.panic "an allowed unused-unsafe rule ran its classifier or published"))
+    (set!
+      state
+      (lsp-lint-test-unused-unsafe-open
+        state
+        "file:///lsp-lint-unused-unsafe-warn.tl"
+        transport
+        job))
+    (unless
+      (and
+        (= lint_driver.selfhost-lint-unused-unsafe-fallback-file-count 1)
+        (string.contains
+          (& (lsp.lsp-frame-memory-copy-stdout))
+          "\"code\":\"unused-unsafe\""))
+      (io.panic "a warned unused-unsafe rule did not run or publish"))
     (lsp.lsp-server-state-destroy! state)
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)

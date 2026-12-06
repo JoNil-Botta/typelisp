@@ -2522,12 +2522,6 @@
       (arena.from-raw-handle ,session))
     ,@body))
 
-(define (lsp-lint-policy-enabled?
-  [policy : (& lint_policy.LintPolicyResolution)]
-  [rule : (& str)])
-  (:cold) : bool
-  (lint_policy.lint-policy-rule-enabled? policy rule))
-
 ;: Collect with the rules `policy` enables, then compose once under it.
 (define (lsp-lint-result
   [path : (& str)]
@@ -2542,22 +2536,12 @@
     [findings : lint.LintFindings
       (lsp-in-compiler-session
         session
-        (lint_driver_core.selfhost-lint-source-with-roots-and-all-options-with-cfg
+        (lint_driver_core.selfhost-lint-source-with-roots-and-cfg-and-policy
           path
           source
           stdlib-roots
           cfgs
-          (lsp-lint-policy-enabled? policy "deprecated-string-concat")
-          (lsp-lint-policy-enabled? policy "redundant-function-name")
-          (lsp-lint-policy-enabled? policy "redundant-begin")
-          false
-          (or
-            (lsp-lint-policy-enabled? policy "global-name-case")
-            (lsp-lint-policy-enabled? policy "function-name-case")
-            (lsp-lint-policy-enabled? policy "local-name-case")
-            (lsp-lint-policy-enabled? policy "type-name-case"))
-          (lsp-lint-policy-enabled? policy "noncanonical-boolean-expression")
-          (lsp-lint-policy-enabled? policy "identical-if-branches")))]
+          policy))]
     [indexed : cdiag.CompilerDiagnosticSource
       (cdiag.compiler-diagnostic-source-index (string.copy text))]
     (lint_result.lint-result-compose
@@ -8360,8 +8344,16 @@
   (Ok
     compiler_load.ResolvedCompilerConfig
     compiler_check_core.CompilerCheckSourceProject
-    lint_policy.LintPolicyResolution)
+    LspLintSource)
   (Err (Box cdiag.CompilerDiagnostic)))
+
+;: The manifest layers a document's lint policy is resolved from. Only the
+;: analysis paths resolve it; other messages discard it unresolved.
+(defstruct LspLintSource
+  (settings compiler_load.CompilerPkgSettings)
+  (package String)
+  (manifest String)
+  (source String))
 
 ;: Built-in rule levels; only reached when the compiler config is rejected
 ;: and the document is not linted.
@@ -8381,18 +8373,15 @@
 ;: document: the package manifest's lint layers, or built-in defaults for a
 ;: loose file. Editors have no CLI lint switches, so compatibility is default.
 (define (lsp-lint-policy
-  [settings : (& compiler_load.CompilerPkgSettings)]
+  [lint-source : LspLintSource]
   [compiler : compiler_load.ResolvedCompilerConfig]
-  [package : String]
-  [manifest : String]
-  [source : String]
   [options : (& cli_option.CliCompileOptions)]) : lint_config.ResolvedLintConfig
   (lint_config.resolve-lint-config
-    settings
+    (& lint-source.settings)
     compiler
-    package
-    manifest
-    source
+    lint-source.package
+    lint-source.manifest
+    lint-source.source
     (& options.paths.cwd)
     (& options.paths.debug-path-remap)
     true
@@ -8450,19 +8439,14 @@
           (match (compiler_load.compiler-resolved-target-cfg-conflict
             (& resolved.values))
             [(None)
-              (let
-                [lint : lint_config.ResolvedLintConfig
-                  (lsp-lint-policy
-                    (& (compiler_load.compiler-pkg-settings-empty))
-                    resolved
-                    "sources"
-                    ""
-                    (string.copy path)
-                    (& options))]
-                (Ok
-                  lint.compiler
-                  compiler_check_core.CompilerCheckSourceProject.File
-                  lint.policy))]
+              (Ok
+                resolved
+                compiler_check_core.CompilerCheckSourceProject.File
+                (LspLintSource
+                  (compiler_load.compiler-pkg-settings-empty)
+                  "sources"
+                  ""
+                  (string.copy path)))]
             [(OpposingAlias alias target required-target)
               (Err
                 (box
@@ -8499,14 +8483,6 @@
                             alias
                             target
                             required-target))))])]
-              [lint : lint_config.ResolvedLintConfig
-                (lsp-lint-policy
-                  (& manifest.settings)
-                  resolved
-                  (string.copy (& manifest.name))
-                  (string.copy (& manifest-path))
-                  ""
-                  (& options))]
               [manifests : (__tl_dyn-array
                 compiler_load.CompilerPackageManifestInput)
                 (compiler_load.compiler-package-acquire-local-manifests
@@ -8514,10 +8490,10 @@
                   (& manifest))]
               [check-config : compiler_check_core.CompilerCheckPackageConfig
                 (compiler_check_core.compiler-check-package-config
-                  (lsp-resolved-cfgs (& lint.compiler.values))
+                  (lsp-resolved-cfgs (& resolved.values))
                   (compiler_load.compiler-pkg-graph-cfgs
                     (target_cfg.clone-compiler-target-cfg
-                      (& lint.compiler.values.target))
+                      (& resolved.values.target))
                     (& options.cfgs)
                     options.debug)
                   options.stdlib-roots)]
@@ -8530,11 +8506,18 @@
                     directory
                     manifest.deps
                     (pkg_profile.clone-package-profile
-                      (& lint.compiler.values.profile))
+                      (& resolved.values.profile))
                     check-config
                     options.paths
                     manifests)]
-                (Ok lint.compiler project lint.policy)))])])))
+                (Ok
+                  resolved
+                  project
+                  (LspLintSource
+                    manifest.settings
+                    (string.copy (& manifest.name))
+                    manifest-path
+                    ""))))])])))
 
 (define (lsp-resolved-cfgs [values : (& compiler_load.ResolvedCompilerValues)]) : sym_i64_env.SymI64Env
   (compiler_load.compiler-pkg-graph-cfgs
@@ -13799,10 +13782,16 @@
           (lsp-lint-default-policy)]
         [config : compiler_load.ResolvedCompilerConfig
           (match resolved
-            [(Ok config selected selected-lint)
-              (set! project selected)
-              (set! lint-policy selected-lint)
-              config]
+            [(Ok config selected lint-source)
+              (let
+                [lint : lint_config.ResolvedLintConfig
+                  (lsp-lint-policy
+                    lint-source
+                    config
+                    (& state.workspace.options))]
+                (set! project selected)
+                (set! lint-policy lint.policy)
+                lint.compiler)]
             [(Err error)
               (set! config-error (Rejected error))
               (compiler_load.compiler-resolve-source-config
@@ -14029,14 +14018,17 @@
         (& draft.workspace)
         (& (array-ref draft.documents.slots index).path)
         stdlib-roots)
-        [(Ok config project lint-policy)
-          (lsp-refresh-document-analysis!
-            (&mut (array-ref draft.documents.slots index))
-            config.stdlib-bindings
-            (lsp-begin-semantic-check! (& config.values))
-            (& (LspConfigDiagnostic.None))
-            (& project)
-            (& lint-policy))]
+        [(Ok config project lint-source)
+          (let
+            [lint : lint_config.ResolvedLintConfig
+              (lsp-lint-policy lint-source config (& draft.workspace.options))]
+            (lsp-refresh-document-analysis!
+              (&mut (array-ref draft.documents.slots index))
+              lint.compiler.stdlib-bindings
+              (lsp-begin-semantic-check! (& lint.compiler.values))
+              (& (LspConfigDiagnostic.None))
+              (& project)
+              (& lint.policy)))]
         [(Err error)
           (lsp-refresh-document-analysis!
             (&mut (array-ref draft.documents.slots index))

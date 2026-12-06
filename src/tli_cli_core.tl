@@ -74,19 +74,45 @@
 (define (tli-sysroot-options-explicit? [options : (& cli.TliSysrootOptions)]) : bool
   (> (string.string-length (& options.explicit-root)) 0))
 
+;; Return true when `text` differs from `expected` once inline tests are
+;; blanked, matching the loader's embedded-stdlib equivalence.
+(define (tli-sysroot-text-overrides-expected?
+  [text : (& str)]
+  [expected : (& str)]) : bool
+  (not
+    (embedded.compiler-embedded-stdlib-source-matches-blanked? text expected)))
+
 ;; Return true when `full` cannot be read or differs from `expected` once
-;; inline tests are blanked, matching the loader's embedded-stdlib equivalence.
+;; inline tests are blanked.
 (define (tli-sysroot-file-overrides-expected?
   [full : (& str)]
   [expected : (& str)]) : bool
   (match (io.try-read-file full)
     [(OkIoBytes actual)
+      (tli-sysroot-text-overrides-expected?
+        (& (byte_buf.to-string actual))
+        expected)]
+    [(ErrIoBytes _) true]))
+
+;; Return true when `full` cannot be read or differs from the embedded module
+;; `suffix` once inline tests are blanked. A file that is byte for byte the
+;; source the module was built from, by the fingerprint its frame records,
+;; needs neither the module's decoded text nor a blanked comparison.
+(define (tli-sysroot-file-overrides-embedded?
+  [full : (& str)]
+  [suffix : (& str)]) : bool
+  (match (io.try-read-file full)
+    [(OkIoBytes actual)
       (let
-        [actual-text : String (byte_buf.to-string actual)]
-        (not
-          (embedded.compiler-embedded-stdlib-source-matches-blanked?
-            (& actual-text)
-            expected)))]
+        [text : String (byte_buf.to-string actual)]
+        (if (embedded.compiler-embedded-stdlib-source-matches-recorded?
+          (string.copy suffix)
+          (& text))
+          false
+          (match (embedded.compiler-embedded-stdlib-lookup (string.copy suffix))
+            [(CompilerEmbeddedStdlibSomeSource expected)
+              (tli-sysroot-text-overrides-expected? (& text) (& expected))]
+            [(CompilerEmbeddedStdlibNoSource) false])))]
     [(ErrIoBytes _) true]))
 
 ;; Check whether `dir`/`suffix` exists and differs from `expected` once inline
@@ -107,7 +133,8 @@
 ;; Check whether a single directory overrides any embedded stdlib source file
 ;; with contents that differ from it once inline tests are blanked. Probe the
 ;; canonical embedded suffix list in fixed order (never host directory order)
-;; and decode an embedded payload only when the candidate path exists on disk.
+;; and read a candidate only when it exists on disk and names an embedded
+;; module.
 (define (tli-sysroot-dir-overrides-stdlib? [dir : (& str)]) : bool
   (match (fs.try-file-kind dir)
     [(OkFsFileKind kind)
@@ -122,14 +149,12 @@
         (match (io.try-file-exists? (& full))
           [(OkIoBool exists?)
             (when
-              exists?
-              (match (embedded.compiler-embedded-stdlib-lookup
-                (string.copy (& suffix)))
-                [(CompilerEmbeddedStdlibSomeSource expected)
-                  (when
-                    (tli-sysroot-file-overrides-expected? (& full) (& expected))
-                    (return true))]
-                [(CompilerEmbeddedStdlibNoSource) unit]))]
+              (and
+                exists?
+                (embedded.compiler-embedded-stdlib-contains?
+                  (string.copy (& suffix)))
+                (tli-sysroot-file-overrides-embedded? (& full) (& suffix)))
+              (return true))]
           [(ErrIoBool _) (return true)])))
     false))
 

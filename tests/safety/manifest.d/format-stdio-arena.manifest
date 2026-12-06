@@ -1,0 +1,1 @@
+format_stdio_arena_store_reject|check-fail|tests/safety/format_stdio_arena_store_reject.tl|tests/safety/format_stdio_arena_store_reject.tl:13:9|cannot store region-tagged value into assignment

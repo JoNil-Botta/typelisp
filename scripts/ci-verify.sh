@@ -305,13 +305,15 @@ ci_verify_load_handoffs() {
 # (scripts/lib-ci-local.sh): a valid one restores this gate's outputs instead of
 # rebuilding them; otherwise the gate records them there once it passes.
 #
-# A hosted CI lane first looks once for its sibling lane's bootstrap set of
-# this run attempt (scripts/lib-ci-bootstrap-transport.sh). A present set must
-# match its producer's digest and be reproduced on this runner; a set that
-# fails either fails the gate. The set carries the stdlib sysroot the
-# producer's bootstrap built, so a consumer builds none. Without one, the lane bootstraps and packs its
-# own set for the sibling. The gate always leaves the transport receipt and
-# "ready" or "none", which the workflow's upload step waits for.
+# A hosted CI lane checks for its sibling lane's slim bootstrap set of this
+# run attempt (scripts/lib-ci-bootstrap-transport.sh), polling with a
+# deadlock-free total order when the sibling is in_progress. A present set
+# must match its producer's digest and be reproduced on this runner against
+# its sealed producer digests; a set that fails either fails the gate. The set
+# carries the stdlib sysroot the producer's bootstrap built, so a consumer
+# builds none. Without one, the lane bootstraps and packs its own set for the
+# sibling. The gate always leaves the transport receipt and "ready" or "none",
+# which the workflow's upload step waits for.
 gate_bootstrap_compiler() {
     rm -rf "$CI_BOOTSTRAP_TRANSPORT_DIR"
     mkdir -p "$CI_BOOTSTRAP_TRANSPORT_DIR" || return 1
@@ -333,7 +335,7 @@ gate_bootstrap_compiler_run() {
         ci_bootstrap_transport_fetch "$CI_BOOTSTRAP_TRANSPORT_DIR/import"; then
         _gbc_set=$(ci_bootstrap_transport_unpack "$ROOT" "$CI_BOOTSTRAP_TRANSPORT_DIR/import" \
             "$CI_BOOTSTRAP_TRANSPORT_DIR/unpacked") || return 1
-        ci_local_cache_restore "$CI_BOOTSTRAP_TRANSPORT_DIR/unpacked/set" "$ROOT" "$CI_LOCAL_BOOTSTRAP_WORKDIR" \
+        ci_bootstrap_transport_restore "$CI_BOOTSTRAP_TRANSPORT_DIR/unpacked/set" "$ROOT" "$CI_LOCAL_BOOTSTRAP_WORKDIR" \
             "$CI_VERIFY_STAGE1_PATH_FILE" "$CI_VERIFY_STAGE2_PATH_FILE" || return 1
         rm -rf "$CI_BOOTSTRAP_TRANSPORT_DIR/import" "$CI_BOOTSTRAP_TRANSPORT_DIR/unpacked"
         TYPELISP_BOOTSTRAP_PHASE=transported \

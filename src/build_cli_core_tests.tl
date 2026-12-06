@@ -73,7 +73,7 @@
         (build.build-package-output-dir-profile "root/app" "pkg" (Release))
         "root/app/target/release")
       (string.eq
-        (build.build-package-asm-path-profile-ref "root/app" "pkg" (Dev))
+        (build.build-package-asm-path-profile "root/app" "pkg" (Dev))
         "root/app/target/dev/pkg.s")
       (string.eq
         (build.build-package-bin-path-profile
@@ -94,7 +94,7 @@
         "root/app/target/dev/pkg.tlci")
       (string.eq
         (build.build-package-host-tlci-artifact-path
-          (build.build-package-artifact-paths-ref
+          (build.build-package-artifact-paths
             "root/app"
             "pkg"
             (CompilerPkgKindBin)
@@ -953,8 +953,8 @@
           (owned_view.compiler-owned-shared-view stage.obj)
           ".previous")]
       [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add-ref
-          (build.build-package-commit-plan-add-ref
+        (build.build-package-commit-plan-add
+          (build.build-package-commit-plan-add
             (build.build-package-commit-plan-new)
             (& final-a)
             (& stage.asm))
@@ -965,8 +965,8 @@
       (build-package-rollback-test-expect-ok
         (fs.try-mkdir (& final-b))
         "build package rollback test mkdir restore collision")
-      (build.build-package-commit-plan-set-had-old! (& plan) 0)
-      (build.build-package-commit-plan-set-had-old! (& plan) 1)
+      (build.build-package-commit-plan-set-had-old! (&mut plan) 0)
+      (build.build-package-commit-plan-set-had-old! (&mut plan) 1)
       (let
         [rollback : build.BuildPackageRollbackDisposition
           (build.build-package-commit-plan-rollback plan 0 2)]
@@ -1025,13 +1025,13 @@
           (owned_view.compiler-owned-shared-view stage.asm)
           ".previous")]
       [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add-ref
+        (build.build-package-commit-plan-add
           (build.build-package-commit-plan-new)
           (& final)
           (& stage.asm))]
       (build-package-rollback-test-write final "new")
       (build-package-rollback-test-write backup "old")
-      (build.build-package-commit-plan-set-had-old! (& plan) 0)
+      (build.build-package-commit-plan-set-had-old! (&mut plan) 0)
       (let
         [rollback : build.BuildPackageRollbackDisposition
           (build.build-package-commit-plan-rollback plan 1 1)]
@@ -1064,7 +1064,7 @@
       [final : String ""]
       [unused : String (build-package-rollback-test-path root "unused")]
       [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add-ref
+        (build.build-package-commit-plan-add
           (build.build-package-commit-plan-new)
           (& final)
           (& stage.asm))]
@@ -1096,7 +1096,7 @@
       [final : String (build-package-rollback-test-path root "final")]
       [unused : String (build-package-rollback-test-path root "unused")]
       [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add-ref
+        (build.build-package-commit-plan-add
           (build.build-package-commit-plan-new)
           (& final)
           (& stage.asm))]
@@ -1133,7 +1133,7 @@
           (owned_view.compiler-owned-shared-view stage.asm)
           ".previous")]
       [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add-ref
+        (build.build-package-commit-plan-add
           (build.build-package-commit-plan-new)
           (& final)
           (& stage.asm))]
@@ -1225,7 +1225,7 @@
               (build-package-rollback-test-write staged-path "replacement")
               (set!
                 plan
-                (build.build-package-commit-plan-add-ref
+                (build.build-package-commit-plan-add
                   plan
                   (& final-path)
                   (& staged-path)))))))
@@ -1289,8 +1289,8 @@
       [staged-pdb : String
         (build.build-package-staged-pdb-path (& stage.artifact))]
       [plan : build.BuildPackageCommitPlan
-        (build.build-package-commit-plan-add-ref
-          (build.build-package-commit-plan-add-ref
+        (build.build-package-commit-plan-add
+          (build.build-package-commit-plan-add
             (build.build-package-commit-plan-new)
             (& pdb)
             (& staged-pdb))

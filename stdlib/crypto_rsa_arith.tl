@@ -754,6 +754,98 @@
             (set! borrow (shr difference 63))))))
     (OkArith)))
 
+;: out = a + k for a public small k. Overflow fails before any write.
+(define (limbs-add-small!
+  [out : (&mut SecretLimbs)]
+  [a : (& SecretLimbs)]
+  [k : u64]) : ArithStatus
+  (try (require-width out.limbs a.limbs))
+  (try (require-distinct out a))
+  (let
+    [o
+      (try
+        (unsafe
+          (write-limbs (&mut out.value) out.limbs)))]
+    [x
+      (try
+        (unsafe
+          (read-limbs (& a.value) a.limbs)))]
+    [n : i64 a.limbs]
+    [small : (Array u32 2) (array (cast k : u32) (cast (shr k 32) : u32))]
+    [y : (MutPtr u32)
+      (unsafe
+        (ptr-cast (ptr-addr-of small) : (MutPtr u32)))]
+    [carry : u64 0]
+    (unsafe
+      (for [i (iterator.range 0 n)]
+        (set! carry (shr (+ (+ (ld x i) (ldz y i 2)) carry) 32))))
+    (try (require (bit-not (secret.mask-u64 carry))))
+    (set! carry 0)
+    (unsafe
+      (for [i (iterator.range 0 n)]
+        (let
+          [sum : u64 (+ (+ (ld x i) (ldz y i 2)) carry)]
+          (st! o i sum)
+          (set! carry (shr sum 32)))))
+    (OkArith)))
+
+;: out = |a - b| in fixed work: both differences are formed and the masked
+;: a < b comparison selects one. `out` has the wider operand's width.
+(define (limbs-abs-diff!
+  [out : (&mut SecretLimbs)]
+  [a : (& SecretLimbs)]
+  [b : (& SecretLimbs)]) : ArithStatus
+  (try (require-width (max a.limbs b.limbs) out.limbs))
+  (try (require-distinct out a))
+  (try (require-distinct out b))
+  (let
+    [o
+      (try
+        (unsafe
+          (write-limbs (&mut out.value) out.limbs)))]
+    [x
+      (try
+        (unsafe
+          (read-limbs (& a.value) a.limbs)))]
+    [y
+      (try
+        (unsafe
+          (read-limbs (& b.value) b.limbs)))]
+    [swap : u64
+      (unsafe
+        (less-mask x a.limbs y b.limbs))]
+    [borrow-ab : u64 0]
+    [borrow-ba : u64 0]
+    (unsafe
+      (for [i (iterator.range 0 out.limbs)]
+        (let
+          [xi : u64 (ldz x i a.limbs)]
+          [yi : u64 (ldz y i b.limbs)]
+          [ab : u64 (- (- xi yi) borrow-ab)]
+          [ba : u64 (- (- yi xi) borrow-ba)]
+          (st! o i (secret.select-u64 swap ba ab))
+          (set! borrow-ab (shr ab 63))
+          (set! borrow-ba (shr ba 63)))))
+    (OkArith)))
+
+;: Wipe and close a value in place while its owner stays borrowed, such as
+;: on a detected fault. Later kernel reads fail; the owner's cleanup is a
+;: no-op.
+(define (limbs-retire! [value : (&mut SecretLimbs)]) : unit
+  (unsafe
+    (secret.storage-close
+      (secret.SecretHandle
+        value.value.handle.storage
+        value.value.handle.generation))))
+
+;: Wipe and close a proven factor's context in place, as `limbs-retire!`.
+(define (prime-retire! [prime : (&mut PrimeFactor)]) : unit
+  (unsafe
+    (secret.storage-close
+      (secret.SecretHandle
+        prime.context.value.handle.storage
+        prime.context.value.handle.generation))))
+
 ;: A workspace for every kernel of one class.
 (define (workspace-new [class : RsaArithClass]) : WorkspaceResult
   (let
@@ -2306,3 +2398,72 @@
           (test.assert-true
             (workspace-wiped? (& ws))
             "workspace wiped after rejection"))))))
+
+(test
+  crypto-rsa-arith-add-abs-diff-retire
+  (let
+    [class : RsaArithClass (class-of 2048)]
+    (with
+      ([ws (workspace-of class) close-workspace]
+        [five (small-of class (FactorWidth) 5) close-limbs]
+        [nine (small-of class (FactorWidth) 9) close-limbs]
+        [four (small-of class (FactorWidth) 4) close-limbs]
+        [fourteen (small-of class (FactorWidth) 14) close-limbs]
+        [ones (ones-of class (FactorWidth)) close-limbs]
+        [ones-less-five (zero-of class (FactorWidth)) close-limbs]
+        [hundred (small-of class (ModulusWidth) 100) close-limbs]
+        [ninety-five (small-of class (ModulusWidth) 95) close-limbs]
+        [out (zero-of class (FactorWidth)) close-limbs]
+        [wide (zero-of class (ModulusWidth)) close-limbs]
+        [p (limbs-of class (FactorWidth) (& kat-crt-p)) close-limbs]
+        [q (limbs-of class (FactorWidth) (& kat-crt-q)) close-limbs])
+      (test.assert-true (ok? (limbs-add-small! (&mut out) (& five) 9)) "5+9")
+      (test.assert-true (same? (& out) (& fourteen)) "5+9 = 14")
+      (test.assert-i64-eq
+        (status-code (limbs-add-small! (&mut out) (& ones) 1))
+        7
+        "addition overflow")
+      (test.assert-true (same? (& out) (& fourteen)) "overflow wrote nothing")
+      (test.assert-true
+        (ok? (limbs-abs-diff! (&mut out) (& five) (& nine)))
+        "|5-9|")
+      (test.assert-true (same? (& out) (& four)) "|5-9| = 4")
+      (test.assert-true
+        (ok? (limbs-abs-diff! (&mut out) (& nine) (& five)))
+        "|9-5|")
+      (test.assert-true (same? (& out) (& four)) "|9-5| = 4")
+      (test.assert-true
+        (ok? (limbs-sub-small! (&mut ones-less-five) (& ones) 5))
+        "ones-5")
+      (test.assert-true
+        (ok? (limbs-abs-diff! (&mut out) (& five) (& ones)))
+        "|5-max|")
+      (test.assert-true (same? (& out) (& ones-less-five)) "|5-max| = max-5")
+      (test.assert-true
+        (ok? (limbs-abs-diff! (&mut wide) (& five) (& hundred)))
+        "mixed widths")
+      (test.assert-true (same? (& wide) (& ninety-five)) "|5-100| = 95")
+      (test.assert-i64-eq
+        (status-code (limbs-abs-diff! (&mut wide) (& five) (& nine)))
+        3
+        "output width")
+      (let
+        [prime : PrimeFactor (prime-of (&mut ws) (& p))]
+        [context : secret.SecretHandle prime.context.value.handle]
+        [value : secret.SecretHandle q.value.handle]
+        (prime-retire! (&mut prime))
+        (limbs-retire! (&mut q))
+        (test.assert-false
+          (unsafe
+            (secret.storage-live? context.storage context.generation))
+          "prime retired")
+        (test.assert-false
+          (unsafe
+            (secret.storage-live? value.storage value.generation))
+          "value retired")
+        (test.assert-false (same? (& q) (& q)) "retired value unreadable")
+        (test.assert-i64-eq
+          (status-code (fermat-invert! (&mut ws) (& prime) (&mut out) (& five)))
+          1
+          "retired prime unusable")
+        (close-prime prime)))))

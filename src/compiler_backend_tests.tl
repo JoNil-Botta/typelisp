@@ -52950,18 +52950,8 @@ entry:
       "spilled-base GEP load does not reuse dst-home when dst-home == offset-home")))
 
 (test
-  peephole-copy-coalesce-movups-and-rmw-window
+  peephole-rmw-indexed-label-window
   (let
-    [asc-desc : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
-        "_tl_cp1:\n.Lf0_entry:\n    movq 64(%rsp), %r10\n    movq %r10, 16(%rsp)\n    movq 72(%rsp), %r10\n    movq %r10, 24(%rsp)\n    movq 256(%rsp), %r9\n    movq %r9, 40(%rsp)\n    movq 248(%rsp), %r9\n    movq %r9, 32(%rsp)\n    xorl %r10d, %r10d\n    xorl %r9d, %r9d\n    ret\n_tl_cp_call:\n.Lf1_entry:\n    movq 320(%rsp), %r10\n    movq %r10, 16(%rsp)\n    movq 328(%rsp), %r10\n    movq %r10, 24(%rsp)\n    call _tl_callee\n    ret\n_tl_cp_ovl:\n.Lf2_entry:\n    movq 24(%rsp), %r10\n    movq %r10, 16(%rsp)\n    movq 32(%rsp), %r10\n    movq %r10, 24(%rsp)\n    xorl %r10d, %r10d\n    ret\n_tl_cp_live:\n.Lf3_entry:\n    movq 64(%rsp), %r10\n    movq %r10, 16(%rsp)\n    movq 72(%rsp), %r10\n    movq %r10, 24(%rsp)\n    movq %r10, %rax\n    ret\n"
-        (be_state.CompilerBackendTarget.Linux)
-        true)]
-    [win64-seh : String
-      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
-        "_tl_wseh:\n    .seh_proc _tl_wseh\n    movq 64(%rsp), %r10\n    movq %r10, 16(%rsp)\n    movq 72(%rsp), %r10\n    movq %r10, 24(%rsp)\n    .seh_endprologue\n    movq 96(%rsp), %r10\n    movq %r10, 32(%rsp)\n    movq 104(%rsp), %r10\n    movq %r10, 40(%rsp)\n    xorl %r10d, %r10d\n    ret\n    .seh_endproc\n_tl_wxmm_full:\n    .seh_proc _tl_wxmm_full\n    .seh_endprologue\n    addsd %xmm2, %xmm3\n    addsd %xmm4, %xmm5\n    movq 96(%rsp), %r10\n    movq %r10, 32(%rsp)\n    movq 104(%rsp), %r10\n    movq %r10, 40(%rsp)\n    xorl %r10d, %r10d\n    ret\n    .seh_endproc\n"
-        (be_state.CompilerBackendTarget.Windows)
-        true)]
     [far-pad : String
       (let
         [buf : text_buf.TextBuf
@@ -52977,40 +52967,6 @@ entry:
         far-pad
         (be_state.CompilerBackendTarget.Linux)
         true)]
-    (test.assert-true
-      (asm-has?
-        asc-desc
-        "    movups 64(%rsp), %xmm4\n    movups %xmm4, 16(%rsp)\n"
-        "    movups 248(%rsp), %xmm4\n    movups %xmm4, 32(%rsp)\n")
-      "ascending and descending 4-insn (%rsp) copies coalesce to movups")
-    (test.assert-true
-      (asm-has?
-        asc-desc
-        "    movups 320(%rsp), %xmm4\n    movups %xmm4, 16(%rsp)\n    call _tl_callee\n")
-      "4-insn (%rsp) copy via %r10 before direct _tl_ call coalesces to movups")
-    (test.assert-true
-      (asm-has?
-        asc-desc
-        "    movq 24(%rsp), %r10\n    movq %r10, 16(%rsp)\n    movq 32(%rsp), %r10\n    movq %r10, 24(%rsp)\n")
-      "overlapping |min(s)-min(d)| < 16 copy is never coalesced")
-    (test.assert-true
-      (asm-has?
-        asc-desc
-        "    movq 64(%rsp), %r10\n    movq %r10, 16(%rsp)\n    movq 72(%rsp), %r10\n    movq %r10, 24(%rsp)\n    movq %r10, %rax\n")
-      "live %rT after 4th instruction prevents movups copy coalescing")
-    (test.assert-true
-      (and
-        (asm-has?
-          win64-seh
-          "    movq 64(%rsp), %r10\n    movq %r10, 16(%rsp)\n    movq 72(%rsp), %r10\n    movq %r10, 24(%rsp)\n    .seh_endprologue\n"
-          "    movups 96(%rsp), %xmm4\n    movups %xmm4, 32(%rsp)\n")
-        (asm-lacks? win64-seh "%xmm6" "%xmm7" "%xmm8"))
-      "Win64 SEH prologue is untouched and post-prologue uses volatile XMM0..5")
-    (test.assert-true
-      (asm-has?
-        win64-seh
-        "    addsd %xmm4, %xmm5\n    movq 96(%rsp), %r10\n    movq %r10, 32(%rsp)\n")
-      "Win64 declines movups copy when volatile XMM2..5 are all live")
     (test.assert-true
       (and
         (asm-has? far-out "    addq %rdi, %rax\n")

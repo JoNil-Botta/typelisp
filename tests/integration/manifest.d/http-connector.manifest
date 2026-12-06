@@ -1,0 +1,4 @@
+# Plain HTTP TCP connector and exchange TCP stream seam over fake clock/adapter.
+http_connector|all|0,1,2|tests/integration/http_connector.tl|42|-|-|net_resolver.tl stdlib/net/http_connector.tl stdlib/net/http_exchange.tl|stage-stdlib
+# Hermetic Linux+Windows loopback TCP HTTP/1.1 connector and stream tests.
+http_connector_loopback|all|0,1,2|tests/integration/http_connector_loopback.tl|42|-|-|stdlib/net/http_connector.tl stdlib/net/http_exchange.tl|stage-stdlib

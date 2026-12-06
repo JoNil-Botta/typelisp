@@ -224,6 +224,17 @@
   (define crt-fault : bool
     false))
 
+;: Test hooks for signature schemes layered on this primitive: the
+;: deterministic stream (0 selects the OS), the failing fill (0 = none,
+;: counted from this call) and the CRT fault.
+(cfg
+  test
+  (define (set-test-hooks! [rng : u64] [fail-fill : i64] [fault : bool]) : unit
+    (set! test-rng rng)
+    (set! fill-count 0)
+    (set! test-fail-fill fail-fill)
+    (set! crt-fault fault)))
+
 ;: Map a kernel failure. Storage stays storage; a detected fault stays a
 ;: fault; every other kernel failure is an invalid key or invariant.
 (define (from-arith [error : arith.RsaArithError]) : RsaPrivateError

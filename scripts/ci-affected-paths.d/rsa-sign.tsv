@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/fixtures/rsa-secret/generate_sign_vectors.py	-	@corpus	Seeded generator of the RSASSA-PKCS1-v1_5 vectors embedded in crypto_rsa_sign's inline tests.

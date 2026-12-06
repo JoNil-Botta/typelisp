@@ -162,6 +162,7 @@ crypto_p256_secret.tl
 crypto_rsa_core.tl
 crypto_rsa_arith.tl
 crypto_rsa_private.tl
+crypto_rsa_sign.tl
 crypto_rsa_verify.tl
 crypto_random.tl
 crypto_secret.tl

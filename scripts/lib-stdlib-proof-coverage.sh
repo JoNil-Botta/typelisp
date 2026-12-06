@@ -3,36 +3,50 @@
 
 # Keep runs that can nearly fill a batch together. Related module names
 # often share an eager dependency closure, so mixing a long run with its
-# neighbors can add substantial observer work. Plan once from the sorted
-# census so both targets use the same explicit imports.
+# neighbors can add substantial observer work, while flushing short runs
+# around every long run or splitting off a single-file family tail spawns
+# redundant observer sessions. Plan once from the sorted census so both
+# targets use the same explicit imports.
 write_coverage_batches() {
     awk -v prefix="$2" '
         function stem(path) {
             sub(/(_.*|[.]tl)$/, "", path)
             return path
         }
-        function flush() {
-            if (count) close(output)
-            count = 0
-        }
-        function append(path) {
-            if (!count) output = sprintf("%s%03d", prefix, batch++)
-            print path > output
-            if (++count == batch_size) flush()
+        function write_batch(items, n,    out, i) {
+            out = sprintf("%s%03d", prefix, batch++)
+            for (i = 1; i <= n; i++) print items[i] > out
+            close(out)
         }
         { paths[NR] = $0 }
         END {
             batch_size = 6
+            misc_n = 0
             for (start = 1; start <= NR; start = end) {
                 family = stem(paths[start])
                 for (end = start + 1; end <= NR && stem(paths[end]) == family; end++) {}
 
-                separate = (end - start >= batch_size - 1)
-                if (separate) flush()
-                for (i = start; i < end; i++) append(paths[i])
-                if (separate) flush()
+                if (end - start >= batch_size - 1) {
+                    i = start
+                    while (i < end) {
+                        rem = end - i
+                        take = (rem == batch_size + 1) ? rem : (rem < batch_size ? rem : batch_size)
+                        n = 0
+                        for (j = i; j < i + take; j++) group[++n] = paths[j]
+                        write_batch(group, n)
+                        i += take
+                    }
+                } else {
+                    for (i = start; i < end; i++) {
+                        misc[++misc_n] = paths[i]
+                        if (misc_n == batch_size) {
+                            write_batch(misc, misc_n)
+                            misc_n = 0
+                        }
+                    }
+                }
             }
-            flush()
+            if (misc_n > 0) write_batch(misc, misc_n)
         }
     ' "$1"
 }

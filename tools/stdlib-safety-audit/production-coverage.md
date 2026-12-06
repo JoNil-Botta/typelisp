@@ -10,8 +10,11 @@ the v2 format consumed by the trusted-boundary report.
 The supplemental check builds one batch plan for both targets from the sorted
 recursive census. A path's stem ends at its first underscore or at the `.tl`
 suffix. An adjacent run of five or more paths with the same stem gets its own
-batches of up to six files. Shorter runs are packed together in census order
-between those runs. Grouping related modules lets them share their eager
+batches of six files, absorbing a single trailing remainder file into its last
+batch so a one-file family tail does not reload the family closure alone.
+Shorter runs are packed together in census order into shared batches of up to
+six files without flushing incomplete shared batches around separated runs.
+Grouping related modules lets them share their eager
 dependencies and stay within the observer's existing work cap. The observer
 uses the compiler's canonical path-to-module mapping, disables lazy imports,
 and checks each group with the compiler semantic observer. Both target

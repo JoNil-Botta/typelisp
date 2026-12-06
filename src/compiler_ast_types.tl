@@ -882,14 +882,23 @@
       (unsafe
         (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType))))]))
 
-(define (clone-ast-type [ty : (& ty AstType)]) : AstType
-  (match ty
+;; The plain-row arm of `clone-ast-type`: a row without a boxed payload is
+;; copied as it stands. Its single-block body is small enough to inline.
+(define (clone-ast-type-row [ty : (& ty AstType)]) : AstType
+  (unsafe
+    (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType)))))
+
+;; A macro rather than a function: almost every clone is of a row without a
+;; boxed payload, a plain 24 B copy, and the out-of-line function made each of
+;; them pay a call. The site now tests the tag inline; only the boxed variants
+;; reach `clone-ast-type-boxed`. TY, a type reference, is evaluated once for the
+;; test and once in the selected arm.
+(defmacro (clone-ast-type [ty : Expr]) : Expr
+  `(match ,ty
     [(or (AstType.Func _ _) (AstType.Tuple _) (AstType.EnumArgs _ _)
          (AstType.StructArgs _ _) (AstType.VarArgs _ _))
-      (clone-ast-type-boxed ty)]
-    [_
-      (unsafe
-        (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType))))]))
+      (clone-ast-type-boxed ,ty)]
+    [_ (clone-ast-type-row ,ty)]))
 
 (define (clone-ast-maybe-type [ty : (& AstMaybeType)]) : AstMaybeType
   (match ty
@@ -1900,17 +1909,29 @@
 
 ;; Raw expression-node read keyed by the pool's segment-bases pointer rather
 ;; than a pool value, mirroring `ast-type-segment-bases-get` on the type side.
-(define (ast-expr-segment-bases-get [segment-bases : i64] [id : i64]) : AstExpr
-  (let
-    [biased-base : i64
-      (unsafe
-        (ptr-read
-          (ptr-offset
-            (int->ptr segment-bases : (Ptr i64))
-            (shr id ast-expr-node-pool-segment-shift))))]
+;;
+;; A macro rather than a function: this is the frontend's hottest read (tens of
+;; millions per self-compile) and the optimizer leaves the hidden-sret function
+;; out of line at its hot sites, so each 40 B row paid a whole call boundary.
+;; Expanding at the site keeps the one spelling of the addressing here, and
+;; lets aggregate call lowering hand the stable row straight to a callee.
+;; Segments never relocate, so appending or rewriting other rows cannot
+;; invalidate the address; reset/generation handoff and rewriting this exact
+;; row still end a view's lifetime.
+(defmacro (ast-expr-segment-bases-get [segment-bases : Expr] [id : Expr]) : Expr
+  `(let
+    [node-segment-bases : i64 ,segment-bases]
+    [node-id : i64 ,id]
     (unsafe
       (ptr-read
-        (int->ptr (+ biased-base (* id (ast-expr-node-bytes))) : (Ptr AstExpr))))))
+        (int->ptr
+          (+
+            (ptr-read
+              (ptr-offset
+                (int->ptr node-segment-bases : (Ptr i64))
+                (shr node-id ast-expr-node-pool-segment-shift)))
+            (* node-id (ast-expr-node-bytes)))
+          : (Ptr AstExpr))))))
 
 ;; Raw type-node read keyed by the pool's segment-bases pointer rather than a
 ;; pool value. Identical addressing to `ty-node-get`.
@@ -2156,7 +2177,7 @@
     ;; The row view is consumed by this match before recursion. This walker
     ;; never installs, resets, grows, or rewrites an expression pool, so no
     ;; view survives a generation or exact-row mutation boundary.
-    (match (ast-expr-segment-bases-shared-view expr-segment-bases id)
+    (match (ast-expr-segment-bases-get expr-segment-bases id)
       [(or (Spanned inner _) (MacroExpansion inner _ _))
         (if (or (< inner 0) (>= inner count) (= inner id))
           -1
@@ -5117,30 +5138,6 @@
     (ast-pool-cell-data pools.expr-pool)
     (ast-pool-cell-data pools.type-pool)
     node))
-
-;; Immediate representation-level view of one row in the current pool
-;; generation. Segments never relocate, so appending or rewriting other rows
-;; cannot invalidate the address; reset/generation handoff and rewriting this
-;; exact row still end the view's lifetime. Keeping this as a macro lets
-;; aggregate call lowering hand the stable row directly to the callee instead
-;; of returning it through a second 32-byte value slot.
-(defmacro (ast-expr-segment-bases-shared-view
-  [segment-bases : Expr]
-  [id : Expr]) : Expr
-  `(let
-    [bases-address : i64 ,segment-bases]
-    [row-id : i64 ,id]
-    [biased-base : i64
-      (unsafe
-        (ptr-read
-          (ptr-offset
-            (int->ptr bases-address : (Ptr i64))
-            (shr row-id ast-expr-node-pool-segment-shift))))]
-    (unsafe
-      (ptr-read
-        (int->ptr
-          (+ biased-base (* row-id (ast-expr-node-bytes)))
-          : (Ptr AstExpr))))))
 
 ;; Segment-bases pointer of the context's live expr-pool cell. A grow appends to
 ;; this table in place and never moves it, and a push rewrites the cell without
@@ -12086,18 +12083,14 @@
               [owned-expr : AstExpr
                 (ast-compaction-remap-expr
                   remap
-                  (ast-expr-segment-bases-shared-view
-                    remap.source-expr-bases
-                    id))]
+                  (ast-expr-segment-bases-get remap.source-expr-bases id))]
               (ast-compaction-remap-dest-expr-set! remap id owned-expr)
               id)
             (let
               [new-expr : AstExpr
                 (ast-compaction-remap-expr
                   remap
-                  (ast-expr-segment-bases-shared-view
-                    remap.source-expr-bases
-                    id))]
+                  (ast-expr-segment-bases-get remap.source-expr-bases id))]
               [new-id : i64
                 (ast-compaction-remap-dest-expr-push remap new-expr)]
               (unsafe
@@ -12669,17 +12662,22 @@
 (define (ast-expr-unspan-with-segment-bases
   [segment-bases : i64]
   [expr : (& AstExpr)]) : AstExpr
+  ;; An unwrapped expression is copied once; only a wrapper starts the walk.
+  (match expr
+    [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+      (ast-expr-unspan-id-with-segment-bases segment-bases inner-id)]
+    [_ (owned_view.compiler-owned-reference-shared-view expr)]))
+
+(define (ast-expr-unspan-id-with-segment-bases [segment-bases : i64] [id : i64]) : AstExpr
   ;; The walk uses constant stack space and never changes the owning pool.
   ;; Consume each stable row before selecting the next, then copy out the leaf.
   (let
-    [current : AstExpr (owned_view.compiler-owned-reference-shared-view expr)]
+    [current : AstExpr (ast-expr-segment-bases-get segment-bases id)]
     (while true
       ;; Only Copy wrapper IDs survive reassignment of this shallow snapshot.
       (match (& current)
         [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
-          (set!
-            current
-            (ast-expr-segment-bases-shared-view segment-bases inner-id))]
+          (set! current (ast-expr-segment-bases-get segment-bases inner-id))]
         [_ (return current)]))
     current))
 

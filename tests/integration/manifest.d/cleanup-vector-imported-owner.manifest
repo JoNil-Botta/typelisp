@@ -1,0 +1,3 @@
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+# Cleanup-owning vector specializations of types declared outside the entry module call that module's cleanup (#7729).
+cleanup_vector_imported_owner|all|0,1,2|tests/integration/cleanup_vector_imported_owner/main.tl|42|-|-|owner_a.tl owner_b.tl owner_left.tl owner_right.tl stdlib/vector.tl|-

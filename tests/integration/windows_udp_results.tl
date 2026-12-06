@@ -47,8 +47,17 @@
       [(MetadataFailure 1 false) unit]
       [_ (test.assert-true false "short name after commit")])
     (match (udp.received 2 0 1 false name length family)
-      [(Failed _) unit]
-      [_ (test.assert-true false "impossible count")])
+      [(MetadataFailure 0 false) unit]
+      [_ (test.assert-true false "impossible connected receive count")])
+    (match (udp.received 1 10040 0 true name length family)
+      [(MetadataFailure 0 false) unit]
+      [_ (test.assert-true false "impossible receive-from count")])
+    (match (udp.received -2 10040 4 true name length family)
+      [(Failed e)
+        (test.assert-true
+          (= e.kind (net.AdapterCorrupt))
+          "negative receive count")]
+      [_ (test.assert-true false "negative receive count accepted")])
     (match (udp.received -1 10054 4 true name length family)
       [(Failed e) (test.assert-i64-eq e.code 10054 "asynchronous UDP reset")]
       [_ (test.assert-true false "reset has no committed count")])

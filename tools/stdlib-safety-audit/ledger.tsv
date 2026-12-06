@@ -363,6 +363,7 @@ coverage	function:main	unreviewed
 coverage	function:release-value	unreviewed
 coverage	function:stdlib.checked_size/add	unreviewed
 coverage	function:stdlib.checked_size/elements	unreviewed
+coverage	function:stdlib.checked_size/overflow	unreviewed
 coverage	function:stdlib.comptime/borrowed-owner-hook	unreviewed
 coverage	function:stdlib.comptime/box-element-type	unreviewed
 coverage	function:stdlib.comptime/comptime-error	unreviewed

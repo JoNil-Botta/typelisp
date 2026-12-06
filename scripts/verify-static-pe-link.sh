@@ -389,6 +389,7 @@ ASM
 clang --target=x86_64-pc-windows-msvc -c "$RUN/cv-unselected.s" -o "$RUN/cv-unselected.obj"
 write_coff_archive "$archive_prefix" cv-comdat.lib cv-member.obj cv-unselected.obj
 scripts/verify-pe-codeview-lines.sh "$TL" "$ROOT/$RUN"
+scripts/verify-pe-z7-debug.sh "$TL" "$ROOT/$RUN" "$archive_prefix"
 
 # Edges are visited in reverse relocation order. The load first selects a
 # common. The independent call then extracts its strong COMDAT replacement,

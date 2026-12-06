@@ -60492,6 +60492,8 @@
                 ctx
                 env
                 op
+                -1
+                -1
                 right
                 right-syntax
                 source
@@ -60559,6 +60561,8 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [op : ast.AstBinOp]
+  [left-root : i64]
+  [right-root : i64]
   [right : ast.AstExpr]
   [right-syntax : typed.TypedSyntax]
   [source : ownership.OwnershipSource]
@@ -60593,8 +60597,12 @@
         [(TcSelectedResult.Err message ready)
           (TcSelectedBinOpResult.Err message ready)]
         [(TcSelectedResult.Ok right-ty right-child ready)
-          (match (tc-binop-type
+          (match (tc-scoped-binop-type
+            ctx
+            env
             op
+            left-root
+            right-root
             (tc-global-shared-view left-ty)
             (tc-global-shared-view right-ty))
             [(ResultTcType.Err message)
@@ -60637,6 +60645,8 @@
       ctx
       env
       op
+      (tc-owner-equality-root ctx op (& left))
+      (tc-owner-equality-root ctx op (& right))
       right
       right-syntax
       (tc-global-shared-view source)
@@ -61130,6 +61140,8 @@
               false
               next)
               [(TcSelectedResult.Ok right-ty right-occurrence ready)
+                ;; Only arithmetic, shifts and boolean connectives select an
+                ;; operand type from their result. Equality uses the plain route.
                 (match (tc-binop-type
                   op
                   (tc-global-shared-view left-ty)
@@ -62597,6 +62609,193 @@
     (tc-type-eq (tc-global-shared-view left) (tc-global-shared-view right)))
     (Ok left)
     (tc-integer-binop-type left right)))
+
+;; Payload layouts retain the declaration's type syntax. Resolve its names
+;; in the enum's module, then check visibility in the caller's context.
+(define (tc-equality-payload-type
+  [ctx : TcContext]
+  [enum-id : i64]
+  [ty : ast.AstType]) : ast.AstType
+  (tc-resolve-type (tc-context-with-nominal-owner-module-id ctx enum-id) ty))
+
+;; Decide whether every leaf has built-in value equality and report the
+;; nominal whose representation needs authority in the caller.
+(define (tc-plain-equality?
+  [ctx : TcContext]
+  [ty : ast.AstType]
+  [hidden : (&mut i64)]) : bool
+  (let
+    [resolved (tc-type-strip-region (tc-resolve-type ctx ty))]
+    (match (& resolved)
+      [(or (I64) (U64) (I32) (U32) (I16) (U16) (I8) (U8) (F32) (F64) (Unit)
+           (Bool) (Char))
+        true]
+      [(Array elem _)
+        (tc-plain-equality? ctx (tc-context-type-get ctx elem) hidden)]
+      [(Tuple boxed)
+        (let
+          [types (& (deref boxed))]
+          (for [i (iterator.range 0 types.len)]
+            (unless
+              (tc-plain-equality?
+                ctx
+                (tc-context-type-get ctx (ast.ast-type-list-get types i -1))
+                hidden)
+              (return false)))
+          true)]
+      [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _))
+        (when
+          (tc-cleanup-owning-aggregate-type?
+            ctx
+            (ast.clone-ast-type (& resolved)))
+          (return false))
+        (when
+          (or
+            (>= (tc-opaque-foreign-type-name ctx (& resolved)) 0)
+            (tc-foreign-field-construction? ctx name))
+          (set! (deref hidden) name))
+        (match (tc-inline-aggregate-layout-for-id ctx name)
+          [(Ok (Struct _ _ fields))
+            (for [i
+              (iterator.range 0 (tc-inline-field-layout-list-count (& fields)))]
+              (match (tc-inline-field-layout-list-ref (& fields) i)
+                [(Field _ child _)
+                  (unless (tc-plain-equality? ctx child hidden) (return false))]))
+            true]
+          [(Ok (Enum _ _ variants))
+            (for [i
+              (iterator.range
+                0
+                (tc-inline-variant-layout-list-count (& variants)))]
+              (match (tc-inline-variant-layout-list-ref (& variants) i)
+                [(Variant _ _ _ payloads)
+                  (for [j
+                    (iterator.range
+                      0
+                      (tc-inline-payload-layout-list-count (& payloads)))]
+                    (match (tc-inline-payload-layout-list-ref (& payloads) j)
+                      [(Payload _ child _)
+                        (unless
+                          (tc-plain-equality?
+                            ctx
+                            (tc-equality-payload-type ctx name child)
+                            hidden)
+                          (return false))]))]))
+            true]
+          [(Err _) false])]
+      [_ false])))
+
+;; Save only the root name across inference of the two operands. A named
+;; dereference may have a Box, raw pointer or checked reference as its root.
+(define (tc-owner-equality-root
+  [ctx : TcContext]
+  [op : ast.AstBinOp]
+  [expr : (& ast.AstExpr)]) : i64
+  (match op
+    [(or (Eq) (Ne))
+      (match (ast.ast-expr-unspan-with-segment-bases
+        (tc-context-expr-bases ctx)
+        expr)
+        [(Var name) name]
+        [(or (BoxGet id) (BoxTake id))
+          (tc-expr-var-name-id
+            (tc-context-expr-bases ctx)
+            (tc-context-expr-get ctx id))]
+        [_ -1])]
+    [_ -1]))
+
+(define (tc-owner-equality-place?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]) : bool
+  (and
+    (>= name 0)
+    (tc-name-lexically-bound-id? env name)
+    (match (tc-lookup-visible-id ctx env name)
+      [(Ok ty)
+        (match (tc-type-strip-region (tc-resolve-type ctx ty))
+          [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _) (Ref _ _)
+               (MutRef _ _))
+            true]
+          [_ false])]
+      [_ false])))
+
+;; Check representation authority in the source provider, before lowering.
+(define (tc-scoped-binop-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [op : ast.AstBinOp]
+  [left-root : i64]
+  [right-root : i64]
+  [left : ast.AstType]
+  [right : ast.AstType]) : ResultTcType
+  (unless
+    (and
+      (match op
+        [(or (Eq) (Ne)) true]
+        [_ false])
+      (match (& left)
+        [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _) (Tuple _)
+             (Array _ _) (DynArray _) (Region _ _) (Invalidate _ _) (Var _)
+             (VarArgs _ _))
+          true]
+        [_ false]))
+    (return (tc-binop-type op left right)))
+  (let
+    [result (try (tc-binop-type op (ast.clone-ast-type (& left)) right))]
+    [resolved (tc-type-strip-region (tc-resolve-type ctx left))]
+    [hidden : i64 -1]
+    (match (& resolved)
+      [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _) (Array _ _)
+           (DynArray _) (Tuple _))
+        (cond
+          [(tc-cleanup-owning-aggregate-type?
+            ctx
+            (ast.clone-ast-type (& resolved)))
+            (when
+              (match (& resolved)
+                [(or (Struct name) (StructArgs name _) (Enum name)
+                     (EnumArgs name _))
+                  (<= (tc-inline-aggregate-size-cached ctx name 0) 0)]
+                [_ false])
+              (return
+                (Err
+                  (tc-kind-message
+                    (TypeMismatch)
+                    "typecheck: owner identity requires nonempty storage; use an explicit equality hook"))))
+            (if (and
+              (tc-owner-equality-place? ctx env left-root)
+              (tc-owner-equality-place? ctx env right-root))
+              (Ok result)
+              (Err
+                (tc-kind-message
+                  (TypeMismatch)
+                  "typecheck: owner identity requires named owner places or dereferences of named borrows; use an explicit equality hook")))]
+          [(let
+              [plain
+                (tc-plain-equality?
+                  ctx
+                  (ast.clone-ast-type (& resolved))
+                  (&mut hidden))]
+              (and plain (< hidden 0)))
+            (Ok result)]
+          [(>= hidden 0)
+            (Err
+              (tc-kind-message
+                (OpaqueRepresentation)
+                (str_cat.str-cat
+                  "typecheck: cannot compare the representation of "
+                  (tc-nominal-name-id-display hidden)
+                  " outside its module family; use an explicit equality hook")))]
+          [else
+            (Err
+              (tc-kind-message
+                (TypeMismatch)
+                (str_cat.str-cat
+                  "typecheck: no built-in value equality for "
+                  (tc-type-render resolved)
+                  "; use an explicit equality hook")))])]
+      [_ (Ok result)])))
 
 (define (tc-shift-binop-type [left : ast.AstType] [right : ast.AstType]) : ResultTcType
   (if (tc-integer-type? (tc-global-shared-view left))

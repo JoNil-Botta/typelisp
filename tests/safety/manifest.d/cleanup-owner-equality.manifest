@@ -1,0 +1,6 @@
+owner_equality_temporary|check-fail|tests/safety/owner_equality_temporary.tl|-|owner identity requires named owner places
+owner_equality_invalidation|check-fail|tests/safety/owner_equality_invalidation.tl|-|owner identity requires named owner places
+composite_owner_equality|check-fail|tests/safety/composite_owner_equality.tl|-|no built-in value equality
+unsupported_aggregate_equality|check-fail|tests/safety/unsupported_aggregate_equality.tl|-|no built-in value equality
+hidden_unsupported_equality|check-fail|tests/safety/hidden_unsupported_equality.tl|-|cannot compare the representation of field_opacity_model/Reading
+empty_owner_equality|check-fail|tests/safety/empty_owner_equality.tl|-|owner identity requires nonempty storage

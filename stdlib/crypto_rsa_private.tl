@@ -228,6 +228,12 @@
   (define crt-fault : bool
     false))
 
+;: Test override of the Miller-Rabin round count, or 0 for the policy.
+(cfg
+  test
+  (define test-prime-rounds : i64
+    0))
+
 ;: Test hooks for signature schemes layered on this primitive: the
 ;: deterministic stream (0 selects the OS), the failing fill (0 = none,
 ;: counted from this call) and the CRT fault.
@@ -238,6 +244,14 @@
     (set! fill-count 0)
     (set! test-fail-fill fail-fill)
     (set! crt-fault fault)))
+
+;: Test hook: run `rounds` Miller-Rabin rounds per factor (0 restores the
+;: policy) so inline tests can import 4096/8192-bit fixture keys whose
+;: factors are known prime.
+(cfg
+  test
+  (define (set-test-prime-rounds! [rounds : i64]) : unit
+    (set! test-prime-rounds rounds)))
 
 ;: Map a kernel failure. Storage stays storage; a detected fault stays a
 ;: fault; every other kernel failure is an invalid key or invariant.
@@ -589,6 +603,7 @@
 
 ;: Miller-Rabin rounds for a class: 64 up to 2048-bit factors, else 128.
 (define (prime-rounds [class : arith.RsaArithClass]) : i64
+  (cfg test (when (> test-prime-rounds 0) (return test-prime-rounds)) unit)
   (if (<= (/ (arith.class-bits class) 2) 2048)
     64
     128))

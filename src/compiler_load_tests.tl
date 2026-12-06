@@ -1538,6 +1538,14 @@
   (compiler-load-write-file-text
     "target/cl_cwd_iso/stdlib/cl_local_only.tl"
     "(module stdlib.cl_local_only)")
+  (load.compiler-load-test-mkdir "target/cl_cwd_iso/stdlib/proj")
+  (load.compiler-load-test-mkdir "target/cl_cwd_iso/stdlib/proj/stdlib")
+  (compiler-load-write-file-text
+    "target/cl_cwd_iso/stdlib/proj/stdlib/cl_local_only.tl"
+    "(module stdlib.cl_local_only)")
+  (compiler-load-write-file-text
+    "target/cl_cwd_iso/stdlib/cl_outer_only.tl"
+    "(module stdlib.cl_outer_only)")
   (let
     [roots : svec.Vec (compiler-load-string-vec-one "target/cl_cwd_iso_root")]
     (and
@@ -1555,14 +1563,33 @@
         (& roots))
         [(Ok path) (string.eq path "target/cl_cwd_iso/stdlib/cl_local_only.tl")]
         [_ false])
-      ;; A canonically spelled stdlib importer (the prelude) takes the root's
-      ;; copy over the cwd-relative `stdlib/` tree.
+      ;; The prelude has no local tree: the root's copy wins over the cwd's
+      ;; `stdlib/` tree.
       (match (load.compiler-load-resolve-module-import-with-roots
         "stdlib/core_macros.tl"
-        "stdlib/"
+        (load.compiler-load-prelude-import-root)
         "stdlib.option"
         (& roots))
         [(Ok path) (string.eq path "target/cl_cwd_iso_root/option.tl")]
+        [_ false])
+      ;; A project nested in a stdlib tree finds its own `stdlib/` first, and
+      ;; the enclosing tree only for what it lacks.
+      (match (load.compiler-load-resolve-module-import-with-roots
+        "target/cl_cwd_iso/stdlib/proj/main.tl"
+        "target/cl_cwd_iso/stdlib/proj/"
+        "stdlib.cl_local_only"
+        (& (svec.new)))
+        [(Ok path)
+          (string.eq
+            path
+            "target/cl_cwd_iso/stdlib/proj/stdlib/cl_local_only.tl")]
+        [_ false])
+      (match (load.compiler-load-resolve-module-import-with-roots
+        "target/cl_cwd_iso/stdlib/proj/main.tl"
+        "target/cl_cwd_iso/stdlib/proj/"
+        "stdlib.cl_outer_only"
+        (& (svec.new)))
+        [(Ok path) (string.eq path "target/cl_cwd_iso/stdlib/cl_outer_only.tl")]
         [_ false])
       ;; Inside a stdlib tree, siblings resolve from that tree.
       (match (load.compiler-load-resolve-module-import-with-roots

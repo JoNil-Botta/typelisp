@@ -1429,6 +1429,7 @@ coverage	macro:stdlib.math/math-bits-word	unreviewed
 coverage	macro:stdlib.math/mul-add	unreviewed
 coverage	macro:stdlib.math/pow	unreviewed
 coverage	macro:stdlib.math/sqrt	unreviewed
+coverage	macro:stdlib.serialize/encoder	unreviewed
 coverage	macro:stdlib.str_cat/str-cat	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat	unreviewed
 coverage	macro:stdlib.str_cat_runtime/str-cat-five	unreviewed

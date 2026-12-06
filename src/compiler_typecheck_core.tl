@@ -62533,6 +62533,14 @@
   [expected : ast.AstType]) : ResultTcType
   (tc-expr-with-expected-or-actual-core-id ctx env expr-id expected false))
 
+;; A dereference can expose an unsized place despite the ban on declaring
+;; standalone values of these types. The reference itself carries the view.
+(define (tc-equality-bare-referent? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Str) (Bytes) (Slice _)) true]
+    [(Region _ inner) (tc-equality-bare-referent? (& (ast.ty-node-get inner)))]
+    [_ false]))
+
 (define (tc-binop-type
   [op : ast.AstBinOp]
   [left : ast.AstType]
@@ -62543,9 +62551,16 @@
         (Ok (Bool))
         (Err "typecheck: boolean operator expects bool operands"))]
     [(or (Eq) (Ne))
-      (if (tc-type-eq left right)
-        (Ok (Bool))
-        (Err "typecheck: equality operands must match"))]
+      (cond
+        [(or
+            (tc-equality-bare-referent? (& left))
+            (tc-equality-bare-referent? (& right)))
+          (Err
+            (tc-kind-message
+              (TypeMismatch)
+              "typecheck: equality cannot compare bare str, bytes, or Slice operands"))]
+        [(tc-type-eq left right) (Ok (Bool))]
+        [else (Err "typecheck: equality operands must match")])]
     [(or (Lt) (Le) (Gt) (Ge)) (tc-compare-binop-type left right)]
     [(or (Add) (Sub) (Mul) (Div)) (tc-arithmetic-binop-type left right)]
     [(or (Shl) (Shr)) (tc-shift-binop-type left right)]

@@ -525,6 +525,7 @@ coverage	function:stdlib.fs_rooted/never-cancelled	unreviewed
 coverage	function:stdlib.fs_rooted/ok?	unreviewed
 coverage	function:stdlib.fs_rooted/publish-directory!	unreviewed
 coverage	function:stdlib.fs_rooted/quarantine-entry	unreviewed
+coverage	function:stdlib.fs_rooted/remove-entry-tree!	unreviewed
 coverage	function:stdlib.fs_rooted/remove-owned-tree!	unreviewed
 coverage	function:stdlib.fs_rooted/reopen-directory	unreviewed
 coverage	function:stdlib.fs_rooted/windows-mutation	unreviewed
@@ -588,6 +589,7 @@ coverage	function:stdlib.fs_rooted_windows/open-mutation-entry	unreviewed
 coverage	function:stdlib.fs_rooted_windows/open-owned-mutation	unreviewed
 coverage	function:stdlib.fs_rooted_windows/publish-owned-directory!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/relative-open-error	unreviewed
+coverage	function:stdlib.fs_rooted_windows/remove-entry-tree!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-open-entry!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-owned-tree!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/remove-tree-entry!	unreviewed

@@ -147,6 +147,7 @@
               (Err "malformed prune record"))))])))
 
 ;; Replace the record atomically so a reader sees the old or the new state.
+;; The temporary is flushed to storage before it replaces the record.
 (define (write-record!
   [root : (& str)]
   [token : (& str)]
@@ -156,13 +157,27 @@
     [path : String (record-file root token)]
     [temporary : String (str_cat.str-cat-scoped (string.copy (& path)) ".tmp")]
     [text : String (record-text state slot token)]
-    (match (io.try-write-file (& temporary) (byte_buf.str-as-bytes (& text)))
-      [(ErrIoUnit error)
-        (return
-          (str_cat.str-cat-scoped
-            "write prune record: "
-            (io.error-message error)))]
-      [(OkIoUnit) unit])
+    [handle : io.FileHandle
+      (match (io.file-open (& temporary) OpenWriteTruncate)
+        [(OkIoFile handle) handle]
+        [(ErrIoFile error)
+          (return
+            (str_cat.str-cat-scoped
+              "write prune record: "
+              (io.error-message error)))])]
+    [written : io.ResultIoUnit
+      (match (io.file-write handle (byte_buf.str-as-bytes (& text)))
+        [(OkIoUnit) (io.file-flush handle)]
+        [(ErrIoUnit error) (ErrIoUnit error)])]
+    [closed : io.ResultIoUnit (io.file-close handle)]
+    (for [result (array written closed)]
+      (match result
+        [(OkIoUnit) unit]
+        [(ErrIoUnit error)
+          (return
+            (str_cat.str-cat-scoped
+              "write prune record: "
+              (io.error-message error)))]))
     (match (fs.try-atomic-replace (& temporary) (& path))
       [(OkIoUnit) ""]
       [(ErrIoUnit error)
@@ -230,27 +245,10 @@
 
 (define (remove-generation! [git : (& rooted.Directory)] [name : (& str)]) : String
   (let
-    [dir : rooted.Directory (rooted.reopen-directory git name)]
-    [opened : rooted.Status (rooted.directory-status (& dir))]
-    (match opened.operation
-      [(Ok)
-        (let
-          [removed : rooted.Status
-            (rooted.remove-owned-tree! git name (&mut dir))]
-          [closed : rooted.Outcome (rooted.close-directory! (&mut dir))]
-          (rooted.drop-directory dir)
-          (cache_tx.join-errors
-            (& (status-error "purge pruned generation" removed))
-            (&
-              (status-error
-                "purge pruned generation"
-                (rooted.Status rooted.Ok closed)))))]
-      [(NotFound)
-        (rooted.drop-directory dir)
-        ""]
-      [_
-        (rooted.drop-directory dir)
-        (status-error "open pruned generation" opened)])))
+    [removed : rooted.Status (rooted.remove-entry-tree! git name)]
+    (match removed.operation
+      [(NotFound) ""]
+      [_ (status-error "purge pruned generation" removed)])))
 
 (define (line [kind : (& str)] [subject : (& str)] [detail : (& str)]) : String
   (str_cat.str-cat

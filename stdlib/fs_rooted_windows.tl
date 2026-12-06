@@ -1265,6 +1265,71 @@
                           (Status cleared.operation closed)))))))
               (remove-open-entry! (&mut entry)))))))))
 
+;: Remove the physical directory tree named `name` through one exclusive
+;: handle. A reparse point or file at `name` is rejected; below it, reparse
+;: points are leaves and are never followed.
+(cfg
+  windows
+  (define (remove-entry-tree!
+    [parent : (& Directory)]
+    [name : (& str)]
+    [depth : i64]) : Status
+    (match (wide-name name true 255)
+      [(Rejected reason) (Status reason Closed)]
+      [(Encoded units)
+        (with
+          ([entry
+              (unsafe
+                (open-mutation-entry
+                  parent
+                  (__tl_array-data units)
+                  (cast (* 2 (array-length units)) : u16)
+                  directory-tree-access))
+              drop-directory])
+          (let
+            [opened : Status (directory-status (& entry))]
+            (unless (ok-outcome? opened.operation) (return opened))
+            (unsafe
+              (let
+                [handle : i64 (deref entry.state).handle]
+                [info : AttributeTag
+                  (AttributeTag (cast 0 : u32) (cast 0 : u32))]
+                [budget : i64 262144]
+                (when
+                  (=
+                    (query-tag
+                      handle
+                      (cast 9 : i32)
+                      (ptr-cast (ptr-addr-of info) : (MutPtr u8))
+                      (cast 8 : u32))
+                    0)
+                  (let
+                    [result : Outcome
+                      (win32-outcome (io.io-win-get-last-error) IoFailure)]
+                    (return (Status result (close-directory! (&mut entry))))))
+                (unless
+                  (=
+                    (bit-and info.attributes (cast 0x410 : u32))
+                    (cast 0x10 : u32))
+                  (return
+                    (Status
+                      (if (=
+                        (bit-and info.attributes (cast 0x400 : u32))
+                        (cast 0 : u32))
+                        WrongKind
+                        UnsafeResolution)
+                      (close-directory! (&mut entry)))))
+                (let
+                  [cleared : Status
+                    (clear-owned-directory (& entry) depth (&mut budget))]
+                  (if (status-success? cleared)
+                    (remove-open-entry! (&mut entry))
+                    (let
+                      [closed : Outcome (close-directory! (&mut entry))]
+                      (if (ok-outcome? closed)
+                        cleared
+                        (Status cleared.operation closed)))))))))])))
+
 (cfg
   windows
   (unsafe

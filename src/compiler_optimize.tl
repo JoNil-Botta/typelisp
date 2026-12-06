@@ -113303,12 +113303,12 @@
     0
     (opt-inline-checked-min-site-depth)))
 
-;; Hot depth-0 small-leaf / tiny-helper admission for compact programs
-;; (icache-scale < 4). When a helper function is itself called inside hot
-;; loops (high composite frequency), small leaf callees and tiny acyclic
-;; helpers at depth 0 inside branches still retire a hot call boundary per
-;; invocation; admit them past the depth floor so the static cost model
-;; (score, live pressure, copy cap, and caller budgets) decides.
+;; Hot depth-0 non-trap-call leaf admission for compact programs
+;; (icache-scale < 4). When a caller is itself reached inside hot loops
+;; (high composite frequency), small leaf callees at depth 0 inside branches
+;; still retire a hot call boundary per invocation; admit them past the depth
+;; floor so the static cost model (score, live pressure, copy cap, and caller
+;; budgets) decides.
 (define (opt-inline-checked-hot-d0-admit?
   [site-depth : i64]
   [frequency : i64]
@@ -113316,28 +113316,11 @@
   (and
     (= site-depth 0)
     (< (opt-inline-static-icache-scale) 4)
+    (= summary.non-trap-call-count 0)
     (or
-      (and
-        summary.acyclic?
-        (= summary.non-trap-call-count 0)
-        (>= frequency 256)
-        (<= summary.instr-count 80))
-      (and
-        summary.acyclic?
-        (= summary.non-trap-call-count 0)
-        (>= frequency 1024)
-        (<= summary.instr-count 120))
-      (and
-        (= summary.non-trap-call-count 0)
-        (>= frequency 65536)
-        (<= summary.instr-count 80))
-      (and
-        summary.acyclic?
-        (<= summary.non-trap-call-count 1)
-        (or (not summary.has-tail-call?) summary.has-sret?)
-        (or
-          (and (>= frequency 4096) (<= summary.instr-count 32))
-          (and (>= frequency 32768) (<= summary.instr-count 44)))))))
+      (and summary.acyclic? (>= frequency 256) (<= summary.instr-count 80))
+      (and summary.acyclic? (>= frequency 1024) (<= summary.instr-count 128))
+      (and (>= frequency 65536) (<= summary.instr-count 80)))))
 
 ;; --- which depth-0 sites are entry-equivalent --------------------------------
 ;;
@@ -116012,6 +115995,8 @@
               (> cand.added-instrs 96)
               (> opt-inline-static-caller-sites 0)
               (<= opt-inline-static-caller-instrs 256)))]
+        ;; Extended 36-site cap for hot tiny pure leaves (strictly call-free,
+        ;; including no trap/abort calls, so bounds wrappers stay at 24).
         [max-sites : i64
           (if (and
             (< (opt-inline-static-icache-scale) 4)
@@ -117107,8 +117092,14 @@
                                   site-weight)]
                               [callee-leaf? : bool
                                 (= summary.non-trap-call-count 0)]
+                              [hot-d0-admit? : bool
+                                (opt-inline-checked-hot-d0-admit?
+                                  site-depth
+                                  frequency
+                                  (& summary))]
                               [raw-pos-class : i64
                                 (if (and
+                                  (not hot-d0-admit?)
                                   (= site-depth 0)
                                   callee-leaf?
                                   (< (opt-inline-static-icache-scale) 4)
@@ -117130,11 +117121,6 @@
                                   (not summary.acyclic?))
                                   (opt-inline-checked-pos-none)
                                   raw-pos-class)]
-                              [hot-d0-admit? : bool
-                                (opt-inline-checked-hot-d0-admit?
-                                  site-depth
-                                  frequency
-                                  (& summary))]
                               [eff-min-depth : i64
                                 (if hot-d0-admit?
                                   0

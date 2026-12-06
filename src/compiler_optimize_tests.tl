@@ -19785,9 +19785,7 @@
   [instrs : i64]
   [calls : i64]
   [non-trap-calls : i64]
-  [acyclic? : bool]
-  [has-tail-call? : bool]
-  [has-sret? : bool]) : opt.OptInlineCalleeSummary
+  [acyclic? : bool]) : opt.OptInlineCalleeSummary
   (opt.OptInlineCalleeSummary
     0
     name
@@ -19795,12 +19793,10 @@
     6
     instrs
     6
-    (if has-tail-call?
-      0
-      1)
+    1
     calls
     non-trap-calls
-    has-tail-call?
+    false
     false
     acyclic?
     (if acyclic?
@@ -19814,10 +19810,8 @@
       1)
     false
     false
-    has-sret?
-    (if has-sret?
-      4
-      0)
+    false
+    0
     false
     4
     0
@@ -19827,41 +19821,66 @@
     false
     false))
 
+(define (opt-inline-static-budget-cand
+  [callee : i64]
+  [idx : i64]
+  [label-base : i64]
+  [acyclic? : bool]
+  [depth : i64]
+  [freq : i64]
+  [penalty : i64]
+  [instrs : i64]
+  [blocks : i64]
+  [live : i64]
+  [has-alloc? : bool]) : opt.OptInlineStaticCandidate
+  (opt.OptInlineStaticCandidate
+    0
+    callee
+    idx
+    (+ label-base idx)
+    idx
+    false
+    acyclic?
+    depth
+    freq
+    (- 1000 idx)
+    500
+    0
+    penalty
+    instrs
+    blocks
+    4
+    live
+    0
+    (= depth 0)
+    false
+    has-alloc?))
+
 (test
   inline-hot-d0-admit-tiers
   (let
     [a : i64 (opt-inline-checked-seq-callee-a)]
     [s-trap-leaf80 : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 80 1 0 true false false)]
+      (opt-inline-hot-d0-test-summary a 80 1 0 true)]
     [s-leaf81 : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 81 0 0 true false false)]
-    [s-leaf120 : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 120 0 0 true false false)]
-    [s-leaf121 : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 121 0 0 true false false)]
+      (opt-inline-hot-d0-test-summary a 81 0 0 true)]
+    [s-leaf128 : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 128 0 0 true)]
+    [s-leaf129 : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 129 0 0 true)]
     [s-loop80 : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 80 0 0 false false false)]
+      (opt-inline-hot-d0-test-summary a 80 0 0 false)]
     [s-loop81 : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 81 0 0 false false false)]
-    [s-1call32 : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 32 1 1 true false false)]
-    [s-1call33 : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 33 1 1 true false false)]
-    [s-tail-nosret : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 10 1 1 true true false)]
-    [s-tail-sret44 : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 44 1 1 true true true)]
-    [s-tail-sret45 : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 45 1 1 true true true)]
-    [s-2call20 : opt.OptInlineCalleeSummary
-      (opt-inline-hot-d0-test-summary a 20 2 2 true false false)]
+      (opt-inline-hot-d0-test-summary a 81 0 0 false)]
+    [s-1call : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 16 1 1 true)]
     (opt.opt-inline-callee-summaries-reset!)
     (test.assert-true
       (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-trap-leaf80))
-      "acyclic trap-only leaf <=80 instrs admits at freq >=256")
+      "acyclic trap-only leaf <=80 instrs admits at freq 256")
     (test.assert-true
       (not (opt.opt-inline-checked-hot-d0-admit? 0 255 (& s-trap-leaf80)))
-      "acyclic leaf refuses below freq 256")
+      "acyclic leaf refuses at freq 255")
     (test.assert-true
       (not (opt.opt-inline-checked-hot-d0-admit? 1 256 (& s-trap-leaf80)))
       "hot-d0 gate only applies at site-depth 0")
@@ -19869,44 +19888,26 @@
       (not (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-leaf81)))
       "81-instr acyclic leaf refuses at freq 256")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-leaf120))
-      "acyclic leaf <=120 instrs admits at freq >=1024")
+      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-leaf128))
+      "acyclic leaf <=128 instrs admits at freq 1024")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-leaf121)))
-      "121-instr acyclic leaf refuses at freq 1024")
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-leaf128)))
+      "128-instr acyclic leaf refuses at freq 1023")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-leaf129)))
+      "129-instr acyclic leaf refuses at freq 1024")
     (test.assert-true
       (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-loop80))
-      "ultra-hot loop-bearing leaf <=80 instrs admits at freq >=65536")
+      "ultra-hot loop-bearing leaf <=80 instrs admits at freq 65536")
     (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 40960 (& s-loop80)))
-      "loop-bearing leaf refuses below freq 65536")
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 65535 (& s-loop80)))
+      "loop-bearing leaf refuses at freq 65535")
     (test.assert-true
       (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-loop81)))
-      "loop-bearing leaf >80 instrs refuses even at freq 65536")
+      "81-instr loop-bearing leaf refuses at freq 65536")
     (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 4096 (& s-1call32))
-      "tiny non-tail 1-call acyclic helper <=32 instrs admits at freq >=4096")
-    (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 4095 (& s-1call32)))
-      "tiny 1-call helper refuses below freq 4096")
-    (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 4096 (& s-1call33)))
-      "33-instr 1-call helper refuses at freq 4096")
-    (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-tail-nosret)))
-      "tail-call helper without sret is refused at hot-d0")
-    (test.assert-true
-      (opt.opt-inline-checked-hot-d0-admit? 0 32768 (& s-tail-sret44))
-      "sret tail-call helper <=44 instrs admits at freq >=32768")
-    (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 18432 (& s-tail-sret44)))
-      "44-instr 1-call helper refuses below freq 32768")
-    (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-tail-sret45)))
-      "45-instr 1-call helper refuses even at freq 65536")
-    (test.assert-true
-      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-2call20)))
-      "2-call helper is refused at hot-d0")))
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-1call)))
+      "non-trap call-carrying callee is refused at hot-d0")))
 
 (test
   inline-static-hot-loop-and-site-budgets
@@ -19925,126 +19926,21 @@
     (for [i (iterator.range 0 3)]
       (set!
         (array-ref dup0 i)
-        (opt.OptInlineStaticCandidate
-          0
-          a
-          i
-          (+ 100 i)
-          0
-          false
-          false
-          1
-          512
-          (- 900 i)
-          500
-          0
-          0
-          80
-          20
-          4
-          7
-          0
-          false
-          false
-          false))
+        (opt-inline-static-budget-cand a i 100 false 1 512 0 80 20 7 false))
       (set!
         (array-ref dup-pen i)
-        (opt.OptInlineStaticCandidate
-          0
-          a
-          i
-          (+ 200 i)
-          0
-          false
-          false
-          1
-          512
-          (- 900 i)
-          500
-          0
-          2
-          80
-          20
-          4
-          11
-          0
-          false
-          false
-          false)))
+        (opt-inline-static-budget-cand a i 200 false 1 512 2 80 20 11 false)))
     (for [i (iterator.range 0 2)]
       (set!
         (array-ref heavy-hot i)
-        (opt.OptInlineStaticCandidate
-          0
-          a
-          i
-          (+ 300 i)
-          0
-          false
-          false
-          1
-          512
-          (- 900 i)
-          500
-          0
-          12
-          231
-          34
-          4
-          21
-          0
-          false
-          false
-          true))
+        (opt-inline-static-budget-cand a i 300 false 1 512 12 231 34 21 true))
       (set!
         (array-ref heavy-warm i)
-        (opt.OptInlineStaticCandidate
-          0
-          a
-          i
-          (+ 400 i)
-          0
-          false
-          false
-          1
-          64
-          (- 900 i)
-          500
-          0
-          12
-          231
-          34
-          4
-          21
-          0
-          false
-          false
-          true)))
+        (opt-inline-static-budget-cand a i 400 false 1 64 12 231 34 21 true)))
     (for [i (iterator.range 0 30)]
       (set!
         (array-ref hot-leaves i)
-        (opt.OptInlineStaticCandidate
-          0
-          a
-          i
-          (+ 500 i)
-          i
-          false
-          true
-          0
-          4096
-          (- 1000 i)
-          1000
-          0
-          0
-          25
-          2
-          2
-          7
-          0
-          true
-          false
-          false)))
+        (opt-inline-static-budget-cand a i 500 true 0 4096 0 25 2 7 false)))
     (opt.opt-inline-callee-summaries-reset!)
     (test.assert-i64-eq
       (opt.opt-inline-static-max-caller-instrs true)
@@ -20090,27 +19986,22 @@
 (test
   inline-hot-d0-trap-leaf-and-tail-only-e2e
   (let
-    [sink : ir.CompilerIrFunction
-      (irt.func
-        "function @hot_d0_tail_sink(x=%0:i64, y=%1:i64) -> i64 vars 4 {
-         entry:
-           %2 = add %0, %1 : i64
-           %3 = call ext_hot_d0_sink(%2) : i64
-           return %3
-         }")]
     [tail-wrap : ir.CompilerIrFunction
       (irt.func
-        "function @hot_d0_tail_wrap(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+        "function @hot_d0_tail_wrap(a=%0:i64, b=%1:i64) -> i64 vars 8 {
          entry:
            %2 = add %0, 1 : i64
            %3 = gt %2, %1 : bool
            branch %3, t1, t2
          t1:
            %4 = add %2, %1 : i64
-           tailcall hot_d0_tail_sink(%4, %1) : i64
+           jump done
          t2:
            %5 = sub %1, %2 : i64
-           tailcall hot_d0_tail_sink(%5, %0) : i64
+           jump done
+         done:
+           %6 = phi [%4, t1], [%5, t2] : i64
+           tailcall ext_hot_d0_sink(%6, %0) : i64
          }")]
     [trap-leaf : ir.CompilerIrFunction
       (irt.func
@@ -20137,47 +20028,64 @@
          }")]
     [mid-helper : ir.CompilerIrFunction
       (irt.func
-        "function @hot_d0_mid(flag=%0:i64, a=%1:i64, b=%2:i64) -> i64 vars 8 {
+        "function @hot_d0_mid(flag=%0:i64, a=%1:i64, b=%2:i64) -> i64 vars 10 {
          entry:
            %3 = eq %0, 0 : bool
            branch %3, arm0, arm1
          arm0:
            %4 = add %1, %2 : i64
-           branch %4, arm0a, arm0b
+           %8 = gt %4, 0 : bool
+           branch %8, arm0a, arm0b
          arm0a:
            %5 = call hot_d0_trap_leaf(%1, %2) : i64
            return %5
          arm0b:
-           %6 = sub %1, %2 : i64
+           %6 = call ext_hot_d0_other(%1, %2) : i64
            return %6
          arm1:
-           %7 = call hot_d0_tail_wrap(%1, %2) : i64
+           %7 = call ext_hot_d0_other(%2, %1) : i64
            return %7
+         }")]
+    [other-user : ir.CompilerIrFunction
+      (irt.func
+        "function @hot_d0_other(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+         entry:
+           %2 = call hot_d0_trap_leaf(%0, %1) : i64
+           %3 = call hot_d0_tail_wrap(%2, %1) : i64
+           return %3
          }")]
     [driver : ir.CompilerIrFunction
       (irt.func
-        "function @hot_d0_driver(n=%0:i64, m=%1:i64) -> i64 vars 12 {
+        "function @hot_d0_driver(n=%0:i64, m=%1:i64, k=%2:i64) -> i64 vars 18 {
          entry:
-           %2 = mov 0 : i64
            %3 = mov 0 : i64
-           jump outer
-         outer:
-           %4 = phi [%2, entry], [%10, outer_latch] : i64
-           %5 = phi [%3, entry], [%9, outer_latch] : i64
+           jump l1
+         l1:
+           %4 = phi [%3, entry], [%14, l1_latch] : i64
+           %5 = phi [%3, entry], [%12, l1_latch] : i64
            %6 = lt %4, %0 : bool
-           branch %6, inner, done
-         inner:
-           %7 = phi [%2, outer], [%11, inner_latch] : i64
-           %8 = phi [%5, outer], [%9, inner_latch] : i64
-           %9 = call hot_d0_mid(%7, %8, %4) : i64
-           jump inner_latch
-         inner_latch:
-           %11 = add %7, 1 : i64
-           %12 = lt %11, %1 : bool
-           branch %12, inner, outer_latch
-         outer_latch:
-           %10 = add %4, 1 : i64
-           jump outer
+           branch %6, l2, done
+         l2:
+           %7 = phi [%3, l1], [%15, l2_latch] : i64
+           %8 = phi [%5, l1], [%12, l2_latch] : i64
+           jump l3
+         l3:
+           %9 = phi [%3, l2], [%16, l3_latch] : i64
+           %10 = phi [%8, l2], [%12, l3_latch] : i64
+           %11 = call hot_d0_mid(%9, %10, %4) : i64
+           %12 = call hot_d0_tail_wrap(%11, %7) : i64
+           jump l3_latch
+         l3_latch:
+           %16 = add %9, 1 : i64
+           %17 = lt %16, %2 : bool
+           branch %17, l3, l2_latch
+         l2_latch:
+           %15 = add %7, 1 : i64
+           %13 = lt %15, %1 : bool
+           branch %13, l2, l1_latch
+         l1_latch:
+           %14 = add %4, 1 : i64
+           jump l1
          done:
            return %5
          }")]
@@ -20186,16 +20094,16 @@
         (& driver)
         (&
           (ir.compiler-ir-function-seq-prepend
-            (& mid-helper)
+            (& other-user)
             (&
               (ir.compiler-ir-function-seq-prepend
-                (& trap-leaf)
+                (& mid-helper)
                 (&
                   (ir.compiler-ir-function-seq-prepend
-                    (& tail-wrap)
+                    (& trap-leaf)
                     (&
                       (ir.compiler-ir-function-seq-prepend
-                        (& sink)
+                        (& tail-wrap)
                         (& (ir.compiler-ir-function-seq-empty)))))))))))]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [_arm : unit (opt.opt-inline-checked-set-active! true)]
@@ -20208,14 +20116,14 @@
         "hot_d0_mid"
         "hot_d0_trap_leaf")
       0
-      "hot depth-0 trap-only leaf in nested branch is inlined")
+      "hot depth-0 multi-ref trap-only leaf in nested branch is inlined")
     (test.assert-i64-eq
       (opt-count-direct-call-name-function-seq
         out
         "hot_d0_driver"
         "hot_d0_tail_wrap")
       0
-      "small acyclic 1-call tail-only helper is inlined into hot caller")))
+      "multi-ref acyclic 1-call tail-only helper is inlined into hot loop")))
 
 ;; Order-independence unit test: runs the full static inliner on a multi-function
 ;; program containing multiple callers, shared call-carrying & leaf callees,

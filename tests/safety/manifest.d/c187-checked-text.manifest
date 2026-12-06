@@ -1,0 +1,6 @@
+# Checked text size arithmetic in string concatenation and TextBuf (#10615).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+text_size_limits_ok|run-exit|tests/safety/text_size_limits_ok.tl|0|-
+string_concat3_length_overflow_trap|run-trap|tests/safety/string_concat3_length_overflow_trap.tl|134|size: arithmetic overflow
+text_buf_append_length_overflow_trap|run-trap|tests/safety/text_buf_append_length_overflow_trap.tl|134|size: arithmetic overflow

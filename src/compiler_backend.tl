@@ -27285,7 +27285,7 @@
         (if (be_state.compiler-backend-state-function-sections?
           program-index.backend-state
           target)
-          (be_operand.compiler-backend-function-section target (& entry))
+          (be_operand.compiler-backend-shared-function-section target (& entry))
           "")
         (be_scalar.compiler-backend-emit-function-entry
           (be_state.compiler-backend-state-emission-target-policy

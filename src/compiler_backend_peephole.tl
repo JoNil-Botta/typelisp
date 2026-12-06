@@ -22983,6 +22983,7 @@
         (and
           (= (compiler-backend-tail-symbol-end data n e) (+ n 5))
           (not (compiler-backend-outline-contains? data (+ n 5) e "one_only"))
+          (not (compiler-backend-outline-contains? data (+ n 5) e "discard"))
           (not (compiler-backend-outline-contains? data (+ n 5) e "comdat")))))))
 
 ;; One instruction line of function `f` in block `blk`; returns true when it

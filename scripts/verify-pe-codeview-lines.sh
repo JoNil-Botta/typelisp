@@ -50,6 +50,34 @@ llvm_rows() {
     ' "$RUN/cv-llvm.txt"
 }
 
+# The rows of $1 (from llvm_rows) whose function the image kept: a primary
+# contribution of projection $2. The PE linker's section GC may drop only a
+# COMDAT function, so a missing function of object $3 outside a COMDAT fails.
+kept_rows() {
+    llvm-readobj --sections --symbols "$3" > "$RUN/cv-object.txt"
+    awk -F '\t' '
+        FNR == 1 { file++ }
+        file == 1 && $1 == "contribution" && $4 < 0 { kept[$14] = 1; next }
+        file == 2 {
+            split($0, f, " ")
+            if (f[1] == "Number:") number = f[2]
+            if ($0 ~ /IMAGE_SCN_LNK_COMDAT/) comdat[number] = 1
+            if (f[1] == "Name:") name = f[2]
+            if (f[1] == "Section:" && match($0, /\([0-9]+\)$/))
+                home[name] = substr($0, RSTART + 1, RLENGTH - 2)
+            next
+        }
+        file == 3 {
+            if ($2 in kept) { print; next }
+            if (!comdat[home[$2]]) {
+                print "dropped non-COMDAT function " $2 > "/dev/stderr"
+                bad = 1
+            }
+        }
+        END { exit bad }
+    ' "$2" "$RUN/cv-object.txt" "$1"
+}
+
 projected_rows() {
     awk -F '\t' '
     BEGIN { OFS = "\t" }
@@ -295,8 +323,9 @@ SRC
                 cmp projection "../probe-$opt.tsv"
             )
             check_image_map "probe-$opt.exe" "probe-$opt.tsv"
+            llvm_rows "probe-$opt.obj" primary > "probe-$opt.object"
             {
-                llvm_rows "probe-$opt.obj" primary
+                kept_rows "probe-$opt.object" "probe-$opt.tsv" "probe-$opt.obj"
                 llvm_rows "$lib" member
             } > "probe-$opt.expected"
             projected_rows "probe-$opt.tsv" > "probe-$opt.actual"

@@ -64,11 +64,11 @@ sh mkdir -p "{{dir}}/vendor/tdeps" && cp -R "{{dir}}/vendor/tdep-src" "{{dir}}/v
 step build-workers
 run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 stderr empty
-test -s "{{dir}}/vendor/kit/target/dev/libkit.a"
+test -s "{{dir}}/vendor/kit/target/dev/{{lib-prefix}}kit{{lib-suffix}}"
 step link-plan-excludes-test-only
 exec "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} > "{{dir}}/events"
 exit 0
-sh jq -e -s '[.[] | select(.kind == "link-plan") | .inputs[].value] as $v | ($v | length) == 2 and any($v[]; contains("libcore")) and all($v[]; (contains("libkit") or contains("ctx_missing")) | not)' "{{dir}}/events" >/dev/null
+sh jq -e -s --arg core "{{lib-prefix}}core{{lib-suffix}}" --arg kit "{{lib-prefix}}kit{{lib-suffix}}" '[.[] | select(.kind == "link-plan") | .inputs[].value] as $v | ($v | length) == 2 and any($v[]; contains($core)) and all($v[]; (contains($kit) or contains("ctx_missing")) | not)' "{{dir}}/events" >/dev/null
 step run-workers
 run run --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 exit 42
@@ -208,7 +208,7 @@ run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
 stderr empty
 stdout not-contains Built
 test -z "$(find "{{dir}}/target/dev" -newer "{{dir}}/stamp" -type f)"
-in file {{dir}}/target/dev/ctxtest.runtime-inputs
+in file {{dir}}/target/dev/ctxtest{{exe}}.runtime-inputs
 not-contains lib-kit
 if-host linux
 test -z "$(find "{{dir}}/vendor/lib-kit" -type f -anewer "{{dir}}/stamp")"

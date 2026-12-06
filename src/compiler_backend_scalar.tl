@@ -4045,8 +4045,9 @@
             (compiler-backend-backtrace-map-section
               target
               (&
-                (if (be_state.compiler-backend-state-library-object?
-                  program-index.backend-state)
+                (if (be_state.compiler-backend-state-function-sections?
+                  program-index.backend-state
+                  target)
                   (string.copy (& symbol))
                   ""))
               (be_state.compiler-backend-state-emission-target-policy

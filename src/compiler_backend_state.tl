@@ -1226,6 +1226,7 @@
   (debug-info bool)
   (archive-runtime bool)
   (library-object bool)
+  (function-sections bool)
   (test-harness-entry bool)
   (startup-init-symbols (__tl_dyn-array String))
   (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
@@ -1463,6 +1464,7 @@
         false
         false
         false
+        false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
@@ -1523,6 +1525,35 @@
 (define (compiler-backend-state-library-object? [state : CompilerBackendState]) : bool
   (unsafe
     (deref (compiler-backend-state-view state)).library-object))
+
+;; Whether each function gets its own section. A library object's members
+;; let the linker keep only what it reaches. A COFF object puts each function
+;; in a `one_only` COMDAT whose `.pdata`, abort rows, and backtrace rows are
+;; associative, so the PE linker's section GC drops unreached code.
+(define (compiler-backend-state-function-sections?
+  [state : CompilerBackendState]
+  [target : CompilerBackendTarget]) : bool
+  (unsafe
+    (or
+      (deref (compiler-backend-state-view state)).library-object
+      (and
+        (compiler-backend-target-coff? target)
+        (deref (compiler-backend-state-view state)).function-sections))))
+
+;; A regular COFF object numbers at most 32767 sections. Each function may
+;; need four (code, `.pdata`, abort rows, backtrace rows) and its closure
+;; adapter as many again; 1024 stay for the shared sections and runtime
+;; helper COMDATs. A program with more functions keeps one `.text`.
+(define compiler-backend-coff-function-section-limit : i64
+  (/ (- 32767 1024) 8))
+
+(define (compiler-backend-state-set-function-sections!
+  [state : CompilerBackendState]
+  [function-count : i64]) : unit
+  (unsafe
+    (set!
+      (deref (compiler-backend-state-ptr state)).function-sections
+      (<= function-count compiler-backend-coff-function-section-limit))))
 
 (define (compiler-backend-state-set-library-object!
   [state : CompilerBackendState]

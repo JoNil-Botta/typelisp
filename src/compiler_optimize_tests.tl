@@ -47933,6 +47933,31 @@ exit:
     [mixed-out : ir.CompilerIrFunction
       (opt.opt-cast-hoist-function mixed-use-func)]
     [mixed-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks mixed-out)]
+    ;; Non-SSA single-block loop where single-def root %1 is redefined between
+    ;; extracts (def-pos 2 >= first-use 0) must NOT be hoisted.
+    [non-ssa-redef-func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "cast_hoist_non_ssa_redef")
+        (irt.params "ptr=%0:u64, cond=%7:bool")
+        (U64)
+        8
+        (irt.blocks
+          "loop:
+             %2 = shr %1, 24 : u32
+             %3 = cast %2 : u32 to u64
+             %1 = load %0 : u32
+             %4 = bit_and %1, 255 : u32
+             %5 = cast %4 : u32 to u64
+             %6 = add %3, %5 : u64
+             branch %7, loop, exit
+           exit:
+             return %6")
+        Ordinary
+        false)]
+    [non-ssa-redef-out : ir.CompilerIrFunction
+      (opt.opt-cast-hoist-function non-ssa-redef-func)]
+    [non-ssa-redef-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks non-ssa-redef-out)]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& multi-out))))
       "cast_hoist multi-extract output verifies")
@@ -47962,7 +47987,11 @@ exit:
     (test.assert-i64-eq
       (opt-test-count-narrow-casts-in-blocks (& mixed-blocks))
       2
-      "cast_hoist refuses widening an extract with non-cast narrow uses")))
+      "cast_hoist refuses widening an extract with non-cast narrow uses")
+    (test.assert-i64-eq
+      (opt-test-count-narrow-casts-in-blocks (& non-ssa-redef-blocks))
+      2
+      "cast_hoist refuses hoisting when single-def root is redefined between extracts")))
 
 (test
   flag-exit-two-value-int-flag
@@ -48162,8 +48191,52 @@ exit:
 (test
   commute-order-live-lhs-dying-rhs
   (let
-    ;; Loop-invariant f64 LHS (%1) and dying loop-local RHS (%4) swap.
+    ;; Loop-invariant provably non-NaN f64 LHS (%6, from int->f64 cast) and
+    ;; dying loop-local RHS (%4) swap safely (at most one operand can be NaN).
     [fp-loop-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %6 = cast %1 : i64 to f64
+           jump body
+         body:
+           %3 = gep %0, 0 : f64
+           %4 = load %3 : f64
+           %5 = mul %6, %4 : f64
+           store_ptr %3, %5 : f64
+           branch %2, body, exit
+         exit:
+           return %6")]
+    [fp-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+    [fp-out : ir.CompilerIrBlockList
+      (opt.opt-commute-order-blocks
+        (& (irt.params "ptr=%0:u64, n=%1:i64, cond=%2:bool"))
+        7
+        (&mut fp-cache)
+        fp-loop-blocks)]
+    ;; Loop-invariant non-NaN f64 literal LHS (%6) also swaps with dying RHS.
+    [fp-lit-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %6 = mov float-bits:4611686018427387904 : f64
+           jump body
+         body:
+           %3 = gep %0, 0 : f64
+           %4 = load %3 : f64
+           %5 = mul %6, %4 : f64
+           store_ptr %3, %5 : f64
+           branch %2, body, exit
+         exit:
+           return %6")]
+    [fp-lit-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+    [fp-lit-out : ir.CompilerIrBlockList
+      (opt.opt-commute-order-blocks
+        (& (irt.params "ptr=%0:u64, cond=%2:bool"))
+        7
+        (&mut fp-lit-cache)
+        fp-lit-blocks)]
+    ;; Two arbitrary f64 values (param %1 and load %4) can both be NaN with
+    ;; distinct payloads -> must NOT swap (preserves LHS NaN payload).
+    [fp-arb-blocks : ir.CompilerIrBlockList
       (irt.blocks
         "entry:
            jump body
@@ -48175,13 +48248,13 @@ exit:
            branch %2, body, exit
          exit:
            return %1")]
-    [fp-cache : opt.OptUseCache (opt.opt-use-cache-new)]
-    [fp-out : ir.CompilerIrBlockList
+    [fp-arb-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+    [fp-arb-out : ir.CompilerIrBlockList
       (opt.opt-commute-order-blocks
         (& (irt.params "ptr=%0:u64, alpha=%1:f64, cond=%2:bool"))
         6
-        (&mut fp-cache)
-        fp-loop-blocks)]
+        (&mut fp-arb-cache)
+        fp-arb-blocks)]
     ;; Live-after integer LHS (%2) and dying RHS (%3) swap; Sub does not swap.
     [int-blocks : ir.CompilerIrBlockList
       (irt.blocks
@@ -48205,17 +48278,17 @@ exit:
         "entry:
            jump body
          body:
-           %3 = phi [%1, entry], [%4, body] : f64
-           %4 = add %3, %1 : f64
-           %5 = mul %1, %4 : f64
-           store_ptr %0, %5 : f64
+           %3 = phi [%1, entry], [%4, body] : i64
+           %4 = add %3, %1 : i64
+           %5 = mul %1, %4 : i64
+           store_ptr %0, %5 : i64
            branch %2, body, exit
          exit:
            return %3")]
     [backedge-cache : opt.OptUseCache (opt.opt-use-cache-new)]
     [backedge-out : ir.CompilerIrBlockList
       (opt.opt-commute-order-blocks
-        (& (irt.params "ptr=%0:u64, alpha=%1:f64, cond=%2:bool"))
+        (& (irt.params "ptr=%0:u64, alpha=%1:i64, cond=%2:bool"))
         6
         (&mut backedge-cache)
         backedge-blocks)]
@@ -48239,8 +48312,14 @@ exit:
         (&mut sibling-cache)
         sibling-blocks)]
     (test.assert-true
-      (opt-test-find-binop-operands (& fp-out) 5 4 1)
-      "commute_order swaps loop-invariant f64 LHS with dying RHS")
+      (opt-test-find-binop-operands (& fp-out) 5 4 6)
+      "commute_order swaps loop-invariant int->f64 cast LHS with dying RHS")
+    (test.assert-true
+      (opt-test-find-binop-operands (& fp-lit-out) 5 4 6)
+      "commute_order swaps loop-invariant non-NaN f64 literal LHS with dying RHS")
+    (test.assert-true
+      (opt-test-find-binop-operands (& fp-arb-out) 5 1 4)
+      "commute_order does not swap two arbitrary f64 operands (preserves NaN payload)")
     (test.assert-true
       (opt-test-find-binop-operands (& int-out) 4 3 2)
       "commute_order swaps live-after integer LHS with dying RHS")

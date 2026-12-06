@@ -618,7 +618,8 @@ if [ "$LINT_BASELINE_GENERATE" -eq 1 ]; then
     exit 0
 fi
 debt=$(cat "$LINT_CHUNK_DIR"/lint.*.stdout 2>/dev/null | grep -c '^matched-debt ' || true)
-echo "TypeLisp lint check passed for $count file(s); 0 new finding(s); $debt baselined finding(s)."
+skipped=$(cat "$LINT_CHUNK_DIR"/lint.*.stdout 2>/dev/null | grep -c '^semantic-skipped ' || true)
+echo "TypeLisp lint check passed for $count file(s); 0 new finding(s); $debt baselined finding(s); $skipped baseline-checked file(s) skipped semantic findings after a typecheck failure, as --check does."
 
 if [ "$TL_LINT_SCOPED" -eq 1 ] && [ "$src_concat_count" -eq 0 ]; then
     exit 0

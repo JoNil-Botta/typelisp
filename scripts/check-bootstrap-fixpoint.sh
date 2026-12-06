@@ -1125,37 +1125,115 @@ bootstrap_verify_stage3_route() {
     fi
 }
 
-# Reproduce the restored stage3 fixpoint on this runner: the transported stage2
-# (with the stage2 image it embeds) recompiles stage3.s, this runner's
-# toolchain assembles and links stage3, and the assembly, object, binary and
-# route receipt must equal the producer's bytes. Any difference fails; the
-# lane never falls back to trusting the transported compiler.
+# Reproduce the restored slim stage3 fixpoint on this runner: verify the
+# carried stage2 embedded stdlib image against its sealed producer digest,
+# recompile stage3.s with the transported stage2 (with the stage2 image it
+# embeds), assemble and link stage3 with this runner's toolchain, and require
+# the assembly, object, binary and route receipt to match the producer's sealed
+# digests byte for byte. Copy verified outputs into stage2.s, stage2's object
+# path and embedded-stdlib-tlci/stdlib.tlci so downstream gates and parity see
+# an identical workdir. Any difference fails; the lane never falls back to
+# trusting the transported compiler.
 bootstrap_transported_proof() {
     bootstrap_require_isolated_workdir || return $?
-    if [ -e "$STAGE4_ASM" ] || [ -L "$STAGE4_ASM" ] || ! cmp -s "$STAGE2_ASM" "$STAGE3_ASM"; then
-        echo "a transported bootstrap must be a stage3 fixpoint" >&2
+    _btp_sealed="$WORKDIR/transported-sealed-outputs.sha256"
+    if [ -e "$STAGE4_ASM" ] || [ -L "$STAGE4_ASM" ] || [ ! -f "$_btp_sealed" ] || [ ! -f "$WORKDIR/stage3-route" ]; then
+        echo "a transported bootstrap must carry sealed stage3 digests and route receipt" >&2
         return 1
     fi
+    _btp_conv="stage3$BIN_EXT"
+    _btp_obj_rel="stage3-object/compiler.$OBJ_EXT"
+    if [ "$HOST_OS" = windows ]; then
+        _btp_obj_rel="stage3.$OBJ_EXT"
+    fi
+    _btp_parsed=$(LC_ALL=C awk -v conv="bootstrap-fixpoint/$_btp_conv" \
+        -v obj="bootstrap-fixpoint/$_btp_obj_rel" '
+        BEGIN {
+            exp_path[1] = conv
+            exp_path[2] = obj
+            exp_path[3] = "bootstrap-fixpoint/stage3.s"
+            exp_path[4] = "embedded-stdlib-tlci/stdlib.tlci"
+        }
+        {
+            h = substr($0, 1, 64)
+            m = substr($0, 65, 2)
+            p = substr($0, 67)
+            if (NR > 4 || length(h) != 64 || h ~ /[^0-9a-f]/ || m != "  " || p != exp_path[NR]) {
+                bad = 1
+                exit 1
+            }
+            hashes[NR] = h
+        }
+        END {
+            if (bad || NR != 4) exit 1
+            printf "%s %s %s %s\n", hashes[1], hashes[2], hashes[3], hashes[4]
+        }
+    ' "$_btp_sealed") || {
+        echo "transported bootstrap sealed digests file is malformed" >&2
+        return 1
+    }
+    # shellcheck disable=SC2086
+    set -- $_btp_parsed
+    _btp_sealed_bin=$1 _btp_sealed_obj=$2 _btp_sealed_asm=$3 _btp_sealed_tlci=$4
+
+    _btp_s2_tlci="$WORKDIR/stage2-embedded-stdlib/stdlib.tlci"
+    if [ ! -f "$_btp_s2_tlci" ]; then
+        echo "transported bootstrap is missing stage2-embedded-stdlib/stdlib.tlci" >&2
+        return 1
+    fi
+    _btp_actual_tlci=$(sha256sum < "$_btp_s2_tlci" | cut -c 1-64)
+    if [ "$_btp_actual_tlci" != "$_btp_sealed_tlci" ]; then
+        echo "transported embedded-stdlib-tlci/stdlib.tlci differs from producer's sealed digest" >&2
+        return 1
+    fi
+    mkdir -p "$BOOTSTRAP_EMBEDDED_WORKDIR" || return 1
+    cp -p "$_btp_s2_tlci" "$BOOTSTRAP_EMBEDDED_IMAGE" || return 1
+
     _btp_dir="$WORKDIR/transported"
     rm -rf "$_btp_dir"
     mkdir -p "$_btp_dir"
-    mv "$STAGE3_ASM" "$_btp_dir/stage3.s" &&
-        mv "$STAGE3_BIN" "$_btp_dir/stage3$BIN_EXT" &&
-        mv "$STAGE3_OBJ" "$_btp_dir/stage3.$OBJ_EXT" &&
-        mv "$WORKDIR/stage3-route" "$_btp_dir/stage3-route" || return 1
+    mv "$WORKDIR/stage3-route" "$_btp_dir/stage3-route" || return 1
+    rm -f "$STAGE2_ASM" "$STAGE3_ASM" "$STAGE2_OBJ" "$STAGE3_OBJ" "$STAGE3_BIN"
+
     echo "[bootstrap] transported stage2 -> stage3.s on this runner"
     bootstrap_stage3_compile || return $?
     bootstrap_step stage3 link assemble_compiler_output_and_link "$STAGE2_BIN" "stage3" "$STAGE3_ASM" "$STAGE3_OBJ" "$STAGE3_BIN" || return $?
     bootstrap_stage3_record || return $?
-    for _btp_pair in "stage3.s:$STAGE3_ASM" "stage3.$OBJ_EXT:$STAGE3_OBJ" \
-        "stage3$BIN_EXT:$STAGE3_BIN" "stage3-route:$WORKDIR/stage3-route"; do
-        if ! cmp -s "$_btp_dir/${_btp_pair%%:*}" "${_btp_pair#*:}"; then
-            echo "transported ${_btp_pair%%:*} differs from this runner's rebuild (a determinism defect or runner toolchain skew)" >&2
-            return 1
-        fi
-    done
+
+    _btp_actual=$(sha256sum -- "$STAGE3_BIN" "$STAGE3_OBJ" "$STAGE3_ASM" | LC_ALL=C awk '
+        {
+            h = substr($0, 1, 64)
+            if (length(h) != 64 || h ~ /[^0-9a-f]/) { bad = 1; exit 1 }
+            out = (NR == 1 ? h : out " " h)
+        }
+        END { if (bad || NR != 3) exit 1; print out }
+    ') || return 1
+    # shellcheck disable=SC2086
+    set -- $_btp_actual
+    _btp_actual_bin=$1 _btp_actual_obj=$2 _btp_actual_asm=$3
+
+    if [ "$_btp_actual_asm" != "$_btp_sealed_asm" ]; then
+        echo "transported stage3.s differs from producer's sealed digest (a determinism defect or runner toolchain skew)" >&2
+        return 1
+    fi
+    if [ "$_btp_actual_obj" != "$_btp_sealed_obj" ]; then
+        echo "transported $_btp_obj_rel differs from producer's sealed digest (a determinism defect or runner toolchain skew)" >&2
+        return 1
+    fi
+    if [ "$_btp_actual_bin" != "$_btp_sealed_bin" ]; then
+        echo "transported $_btp_conv differs from producer's sealed digest (a determinism defect or runner toolchain skew)" >&2
+        return 1
+    fi
+    if ! cmp -s "$_btp_dir/stage3-route" "$WORKDIR/stage3-route"; then
+        echo "transported stage3-route differs from this runner's rebuild (a determinism defect or runner toolchain skew)" >&2
+        return 1
+    fi
+
+    cp -p "$STAGE3_ASM" "$STAGE2_ASM" || return 1
+    mkdir -p "$(dirname -- "$STAGE2_OBJ")" || return 1
+    cp -p "$STAGE3_OBJ" "$STAGE2_OBJ" || return 1
     bootstrap_step stage3 object-parity cmp "$STAGE2_OBJ" "$STAGE3_OBJ" || return $?
-    rm -rf "$_btp_dir"
+    rm -rf "$_btp_dir" "$_btp_sealed"
     echo "[bootstrap] transported stage3 fixpoint reproduced byte for byte on this runner"
 }
 

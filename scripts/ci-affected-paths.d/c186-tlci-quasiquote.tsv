@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/tlci/quasiquote/*	package-native-tlci-dependency-macros	@corpus	Quasiquote template fixtures and route verifier run by verify-package-native-tlci.sh.

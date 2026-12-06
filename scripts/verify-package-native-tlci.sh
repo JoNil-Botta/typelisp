@@ -10,7 +10,8 @@ set -eu
 # consumers must both preserve its direct-call gate and reject effect-erasing
 # function-value materialization. Another Decls macro splices the consumer's
 # `in-arena` body into its output, so a scoped form crosses the declaration-output
-# conversion on the native route too (#7918). The supplied compiler
+# conversion on the native route too (#7918). The Module and Decls templates
+# also carry a resource scope and an `in-arena` form themselves (#8547). The supplied compiler
 # must carry compile-profile and dependency-tlci-verification.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -146,6 +147,7 @@ write_unsafe_value_consumer() {
     cat > "$UNSAFE_CONSUMER/src/main.tl" <<'EOF'
 (module spmd_unsafe_consumer)
 
+(import stdlib.arena)
 (import fixture.src.lib as fixture)
 
 (fixture.package-decls)
@@ -163,6 +165,7 @@ write_unsafe_direct_consumer() {
     cat > "$UNSAFE_CONSUMER/src/main.tl" <<'EOF'
 (module spmd_unsafe_consumer)
 
+(import stdlib.arena)
 (import fixture.src.lib as fixture)
 
 (fixture.package-decls)
@@ -627,3 +630,82 @@ if grep -F 'dependency-tlci-verification|phase=prepared|' "$cache_fixture/change
 fi
 cmp "$cache_tlci" "$cache_fixture/before.tlci" >/dev/null ||
     fail "corruption changed the retained dependency image"
+
+# Quasiquote templates with scoped, resource, loop and SPMD forms: each case
+# must dispatch natively, exit 42 on both routes, and emit the same consumer
+# assembly as the forced-source route (#8547).
+echo "[package-native-tlci] quasiquote template parity"
+QUASIQUOTE="$WORKDIR/quasiquote"
+rm -rf "$QUASIQUOTE"
+mkdir -p "$QUASIQUOTE"
+cp -R "$ROOT/tests/tlci/quasiquote/producer" "$QUASIQUOTE/producer"
+cp -R "$ROOT/tests/tlci/quasiquote/consumer" "$QUASIQUOTE/consumer"
+if ! "$COMPILER" run "$ROOT/tests/tlci/quasiquote/verify.tl" \
+    --target "$NL_BOOTSTRAP_TARGET" \
+    --stdlib-root stdlib \
+    -- "$COMPILER" "$QUASIQUOTE" \
+    > "$QUASIQUOTE/verify.out" 2> "$QUASIQUOTE/verify.err"; then
+    cat "$QUASIQUOTE/verify.out" >&2
+    cat "$QUASIQUOTE/verify.err" >&2
+    fail "quasiquote template parity failed"
+fi
+
+# The two routes name the consumer's symbols differently (a package-qualified,
+# byte-escaped mangling on the forced-source route), number lifted functions
+# and function-local labels per job, spell the producer's abort-site path
+# differently (absolute against package-relative; the line and column rows
+# still compare), and the native route keeps an unreferenced consumer function
+# the source route drops. Compare every consumer and lifted function both
+# routes emit, after normalizing exactly those names; `main` must be among
+# them.
+compare_consumer_functions() {
+    awk '
+        function normalize(line,    out, token) {
+            gsub(/_tl___tl_package_quasiquote_5fconsumer_2fsrc_2fmain_2etl_3a_3a/, "C.", line)
+            gsub(/_tl_quasiquote_consumer_src_main_/, "C.", line)
+            gsub(/\.Lf[0-9]+_/, ".Lf_", line)
+            gsub(/_tl_f[0-9]+/, "_tl_f", line)
+            gsub(/\.L_tl_abort_path_[^,]*, "[^"]*"/, "PATH", line)
+            out = ""
+            while (match(line, /C\.[A-Za-z0-9_]+/)) {
+                token = substr(line, RSTART, RLENGTH)
+                gsub(/_2d|_2e|_2f|_5f/, "_", token)
+                out = out substr(line, 1, RSTART - 1) token
+                line = substr(line, RSTART + RLENGTH)
+            }
+            return out line
+        }
+        FNR == 1 { side = (side == "" ? "native" : "source") }
+        /^[^ \t.][^ ]*:$/ {
+            name = normalize(substr($0, 1, length($0) - 1))
+            keep = (name == "main" || name == "_tl_f" || index(name, "C.") == 1)
+            if (keep) seen[side, name] = 1
+            next
+        }
+        /^[^ \t]/ && !/^\.L/ { keep = 0 }
+        /^[ \t]*\.(globl|type|section)[ \t]/ { keep = 0 }
+        keep { body[side, name] = body[side, name] normalize($0) "\n" }
+        END {
+            if (!seen["native", "main"] || !seen["source", "main"]) {
+                print "main is missing"; exit 1
+            }
+            status = 0
+            for (key in seen) {
+                split(key, part, SUBSEP)
+                if (part[1] == "native" && seen["source", part[2]] &&
+                    body["native", part[2]] != body["source", part[2]]) {
+                    print part[2]; status = 1
+                }
+            }
+            exit status
+        }' "$1" "$2"
+}
+
+for native_asm in "$QUASIQUOTE"/*.native.s; do
+    case_name=$(basename "$native_asm" .native.s)
+    compare_consumer_functions "$native_asm" "$QUASIQUOTE/$case_name.source.s" \
+        > "$QUASIQUOTE/$case_name.diff" ||
+        fail "quasiquote $case_name consumer functions differ: $(cat "$QUASIQUOTE/$case_name.diff")"
+done
+[ "$(ls "$QUASIQUOTE"/*.native.s | wc -l)" -eq 21 ] ||
+    fail "quasiquote template parity did not save every case's assembly"

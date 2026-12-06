@@ -5368,7 +5368,7 @@
                     buf
                     (build-package-collect-dep-tli-fields!
                       (& dep-dir)
-                      (& dep-manifest.deps)
+                      (& (load.compiler-pkg-deps-normal (& dep-manifest.deps)))
                       profile
                       visited
                       buf))

@@ -192,6 +192,27 @@ run build --manifest-path "{{dir}}/vendor/lib/typelisp.pkg" --target {{host-targ
 stderr empty
 run inspect "{{dir}}/vendor/lib/target/dev/lib.tli"
 stdout not-contains libkit
+# Validating `lib` builds `libkit`. The consumer's production build neither
+# hashes nor reads anything of it (no freshness input, no catalog), so it
+# stays fresh. Reads are observed through access times on Linux.
+step consumer-fresh-after-library-validation
+sh rm -rf "{{dir}}/vendor/lib-kit/target"
+run build --manifest-path "{{dir}}/vendor/lib/typelisp.pkg" --target {{host-target}}
+stderr empty
+test -s "{{dir}}/vendor/lib-kit/target/dev/libkit.tli"
+if-host linux
+sh find "{{dir}}/vendor/lib-kit" -type f -exec touch -a -d @0 {} +
+end-if
+sh touch "{{dir}}/stamp"
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}}
+stderr empty
+stdout not-contains Built
+test -z "$(find "{{dir}}/target/dev" -newer "{{dir}}/stamp" -type f)"
+in file {{dir}}/target/dev/ctxtest.runtime-inputs
+not-contains lib-kit
+if-host linux
+test -z "$(find "{{dir}}/vendor/lib-kit" -type f -anewer "{{dir}}/stamp")"
+end-if
 step library-validation-no-workers
 sh rm -rf "{{dir}}/vendor/lib/target" "{{dir}}/vendor/lib-kit/target"
 exec env XDG_CONFIG_HOME="{{dir}}/prefs" APPDATA="{{dir}}/prefs" "{{compiler}}" test --manifest-path "{{dir}}/vendor/lib/typelisp.pkg" --target {{host-target}}

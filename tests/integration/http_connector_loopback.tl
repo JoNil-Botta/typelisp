@@ -536,6 +536,11 @@
       [(OkIoStringVector names) (fs.string-vector-len (& names))]
       [_ -1])))
 
+(cfg
+  windows
+  (define (open-fds) : i64
+    0))
+
 (define (run-client [v4-port : i64] [v6-port : i64] [udp-port : i64]) : i64
   (let
     [state (make-resolver udp-port)]
@@ -543,7 +548,8 @@
     [v4-host (str_cat.str-cat "127.0.0.1:" port-str)]
     [loop-host (str_cat.str-cat "loop.test:" port-str)]
     [expected-conns : i64 0]
-    [baseline-fds : i64 (cfg windows 0 (open-fds))]
+    [baseline-fds : i64 (open-fds)]
+    (expect (>= baseline-fds 0) "readable fd baseline")
     ;; 1. HTTPS fail-closed rejection (zero sockets opened).
     (let
       [https-url
@@ -1097,9 +1103,7 @@
       [(HttpExchangeTerminal (HttpBodyIoFailure)) unit]
       [_ (io.panic "out-of-range progress must fail")])
     ;; 12. Verify deterministic cleanup (Linux FD count returns to baseline).
-    (cfg
-      (not windows)
-      (expect (= (open-fds) baseline-fds) "no leaked file descriptors"))
+    (expect (= (open-fds) baseline-fds) "no leaked file descriptors")
     expected-conns))
 
 (define (main) : i64

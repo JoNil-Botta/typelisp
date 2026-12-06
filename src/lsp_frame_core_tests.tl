@@ -2003,7 +2003,7 @@
       (when
         (or
           (>= open n)
-          (not (= (string.string-ref text open) (string.string-ref "(" 0))))
+          (!= (string.string-ref text open) (string.string-ref "(" 0)))
         (return ""))
       (let
         [kw-start : i64 (source_text.source-text-skip-space text (+ open 1) n)]

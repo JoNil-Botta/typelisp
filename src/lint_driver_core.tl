@@ -1266,7 +1266,7 @@
         (or
           decl.was-unsafe
           (not (selfhost-lint-unsafe-surface-struct? decl.kind))
-          (not (= root-module 0))))
+          (!= root-module 0)))
         (lint_core.lint-unused-unsafe-classifier-add-exact-name!
           (string.copy (ci.intern-str decl.name))
           decl.was-unsafe)

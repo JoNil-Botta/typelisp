@@ -368,7 +368,7 @@
             group
             "custom lint group redefines built-in group: ")))
       (when
-        (and (>= first 0) (not (= first index)))
+        (and (>= first 0) (!= first index))
         (set! (array-ref valid first) false)
         (set! (array-ref valid index) false)
         (lint-policy-diagnostics-add!
@@ -776,7 +776,7 @@
           assignment.selected
           (if (>= prior-signature 0)
             (when
-              (not (= prior-signature signature))
+              (!= prior-signature signature)
               (lint-policy-diagnostics-add!
                 out
                 (lint-policy-diagnostic

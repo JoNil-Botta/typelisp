@@ -572,7 +572,7 @@
                     graph-cfgs
                     (& cli-options.stdlib-roots)
                     "typecheck-prefix-inline-check-package")]
-                (when (not (= status 0)) (return status))
+                (when (!= status 0) (return status))
                 ;; Inline preflight resets the loader pools and interned cfg ids.
                 (compiler_check_core.compiler-check-package-entry-file-with-roots-and-cfg
                   entry-path

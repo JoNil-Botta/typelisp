@@ -596,7 +596,7 @@
   [group : (& group str)]) : bool
   (let
     [mask : i64 (lint-built-in-group-mask group)]
-    (and (> mask 0) (not (= (bit-and rule.group-mask mask) 0)))))
+    (and (> mask 0) (!= (bit-and rule.group-mask mask) 0))))
 
 ;: Rule registry message lookup. Unknown ids return the empty string.
 (define (lint-rule-message [rule-id : String]) : String
@@ -2295,7 +2295,7 @@
     [(Ok toks)
       (let
         [count : i64 0]
-        (while (not (= (lint-token-tag-at (& toks) count) (token.tag-end)))
+        (while (!= (lint-token-tag-at (& toks) count) (token.tag-end))
           (+= count 1))
         (let
           [close-of : (__tl_dyn-array i64)
@@ -6671,7 +6671,7 @@
         (+= index 1))
       (when
         (and (< index n) (= (string.string-ref source index) ';'))
-        (while (and (< index n) (not (= (string.string-ref source index) '\n')))
+        (while (and (< index n) (!= (string.string-ref source index) '\n'))
           (+= index 1))
         (set! again true)))
     index))

@@ -27568,22 +27568,31 @@
              %7 = add %0, %1 : i64
              %8 = add %2, %3 : i64
              %9 = add %4, %5 : i64
-             %10 = add %6, %7 : i64
-             %11 = add %10, %8 : i64
-             %12 = add %11, %9 : i64
-             %13 = call ipa_never_scc_worker(%0, %1, %2, %3, %4, %5, %12) : never")
+             %10 = eq %6, 0 : i64
+             branch %10, arm_a, arm_b
+           arm_a:
+             %11 = add %6, %7 : i64
+             %12 = call ipa_never_scc_worker(%0, %1, %2, %3, %4, %5, %11) : never
+           arm_b:
+             %13 = add %8, %9 : i64
+             %14 = add %6, %13 : i64
+             %15 = call ipa_never_scc_worker(%0, %1, %2, %3, %4, %5, %14) : never")
         Ordinary
         false)]
     [fb : ir.CompilerIrFunctionBuilder
       (ir.compiler-ir-function-builder-with-capacity 1)]
-    (_ (ir.compiler-ir-function-builder-push! (&mut fb) worker))
+    [empty-globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    [empty-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    [_ : unit (ir.compiler-ir-function-builder-push! (&mut fb) worker)]
     [packed : ir.CompilerIrFunctionSeq
       (opt.opt-ipa-arg-pack-program
-        bases
         pools
+        bases
+        (& empty-globals)
+        (& empty-externs)
         (ir.compiler-ir-function-builder-to-seq fb)
-        (& (ir.compiler-ir-extern-seq-empty))
-        (& (ir.compiler-ir-global-seq-empty)))]
+        false
+        false)]
     [new-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
     (cond
       [(!= packed.len 2) 1]

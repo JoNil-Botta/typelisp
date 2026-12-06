@@ -2009,11 +2009,12 @@
         false
         (panic "tl: file-exists? failed\n")))))
 
-;: Return true when `raw` names an open stdlib file handle.
-(define (valid-handle? [raw : i64]) : bool
-  (io_core.io-file-valid-handle? raw))
+;: Return true when `token` names the live generation of an open stdlib file.
+(define (valid-handle? [token : i64]) : bool
+  (io_core.io-file-valid-handle? token))
 
-;: Return a raw stdlib file handle id or negative status for opening `path`.
+;: Return a generation-checked stdlib file handle token or negative status for
+;: opening `path`.
 (unsafe
   (define (file-open-status [path : String] [mode : i64]) : i64
     (let
@@ -2037,22 +2038,22 @@
             (begin
               (io_core.io-file-i64-set! (io_core.io-file-fds-ptr) handle fd)
               (io_core.io-file-i64-set! (io_core.io-file-modes-ptr) handle mode)
-              (io_core.io-file-set-state! handle io_core.io-file-open)
-              handle)))))))
+              (io_core.io-file-publish! handle))))))))
 
-;: Return the host status code for closing a raw stdlib file handle id.
+;: Return the host status code for closing the file a handle token names.
 (unsafe
-  (define (file-close-status [raw : i64]) : i64
+  (define (file-close-status [token : i64]) : i64
     (unsafe
-      (if (io_core.io-file-acquire! raw)
+      (if (io_core.io-file-acquire! token)
         (let
+          [raw : i64 (io_core.io-file-token-slot token)]
           [fd : i64 (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw)]
           [status : i64
             (if (< (stdlib.io.platform-close fd) 0)
               (stdlib.io.last-error-code)
               0)]
           (io_core.io-file-handle-clear! raw)
-          (io_core.io-file-set-state! raw io_core.io-file-free)
+          (io_core.io-file-release! raw)
           status)
         38))))
 
@@ -2087,10 +2088,11 @@
 
 ;: Report a host read status, leaving its snapshot available to raw callers.
 (unsafe
-  (define (file-read-chunk-status [raw : i64] [count : i64]) : i64
+  (define (file-read-chunk-status [token : i64] [count : i64]) : i64
     (unsafe
-      (if (io_core.io-file-acquire! raw)
+      (if (io_core.io-file-acquire! token)
         (let
+          [raw : i64 (io_core.io-file-token-slot token)]
           [status : i64 (file-read-chunk-locked-status raw count)]
           (io_core.io-file-set-state! raw io_core.io-file-open)
           status)
@@ -2098,10 +2100,11 @@
 
 ;: Write the entire view while this slot's descriptor is pinned.
 (unsafe
-  (define (file-write-status [raw : i64] [contents : (& contents bytes)]) : i64
+  (define (file-write-status [token : i64] [contents : (& contents bytes)]) : i64
     (unsafe
-      (when (not (io_core.io-file-acquire! raw)) (return 38))
+      (when (not (io_core.io-file-acquire! token)) (return 38))
       (let
+        [raw : i64 (io_core.io-file-token-slot token)]
         [status : i64
           (if (= (io_core.io-file-i64-ref (io_core.io-file-modes-ptr) raw) 0)
             38
@@ -2113,10 +2116,11 @@
 
 ;: Flush the pinned write-mode descriptor.
 (unsafe
-  (define (file-flush-status [raw : i64]) : i64
+  (define (file-flush-status [token : i64]) : i64
     (unsafe
-      (when (not (io_core.io-file-acquire! raw)) (return 38))
+      (when (not (io_core.io-file-acquire! token)) (return 38))
       (let
+        [raw : i64 (io_core.io-file-token-slot token)]
         [status : i64
           (cond
             [(= (io_core.io-file-i64-ref (io_core.io-file-modes-ptr) raw) 0) 38]
@@ -2131,10 +2135,11 @@
 
 ;: Raw callers must keep the cached read's source arena live.
 (unsafe
-  (define (file-read-chunk-bytes [raw : i64]) : byte_buf.ByteBuf
+  (define (file-read-chunk-bytes [token : i64]) : byte_buf.ByteBuf
     (unsafe
-      (when (not (io_core.io-file-acquire! raw)) (return (byte_buf.new)))
+      (when (not (io_core.io-file-acquire! token)) (return (byte_buf.new)))
       (let
+        [raw : i64 (io_core.io-file-token-slot token)]
         [bytes : byte_buf.ByteBuf
           (if (io_core.io-file-bool-ref (io_core.io-file-last-ready-ptr) raw)
             (io_core.io-file-byte-buf-ref (io_core.io-file-last-bytes-ptr) raw)
@@ -2144,10 +2149,11 @@
 
 ;: Return the sticky EOF bit cached for a raw stdlib handle id.
 (unsafe
-  (define (file-read-chunk-eof? [raw : i64]) : bool
+  (define (file-read-chunk-eof? [token : i64]) : bool
     (unsafe
-      (when (not (io_core.io-file-acquire! raw)) (return true))
+      (when (not (io_core.io-file-acquire! token)) (return true))
       (let
+        [raw : i64 (io_core.io-file-token-slot token)]
         [eof : bool (io_core.io-file-bool-ref (io_core.io-file-eofs-ptr) raw)]
         (io_core.io-file-set-state! raw io_core.io-file-open)
         eof))))
@@ -2583,10 +2589,10 @@
 (unsafe
   (define (file-seek [handle : FileHandle] [offset : i64]) : ResultIoUnit
     (let
-      [raw : i64 handle.id]
+      [raw : i64 (io_core.io-file-token-slot handle.id)]
       (unsafe
         (when
-          (not (io_core.io-file-acquire! raw))
+          (not (io_core.io-file-acquire! handle.id))
           (return (ErrIoUnit (IoUnsupported (file-handle-invalid-message)))))
         (let
           [fd : i64 (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) raw)]
@@ -2643,10 +2649,10 @@
   (if (< count 0)
     (ErrIoRead (IoInvalidPath (file-read-invalid-count-message)))
     (let
-      [raw : i64 handle.id]
+      [raw : i64 (io_core.io-file-token-slot handle.id)]
       (unsafe
         (when
-          (not (io_core.io-file-acquire! raw))
+          (not (io_core.io-file-acquire! handle.id))
           (return (ErrIoRead (IoUnsupported (file-read-unsupported-message)))))
         (let
           [status : i64 (file-read-chunk-locked-status raw count)]
@@ -3536,11 +3542,128 @@
 
 (cfg
   test
+  (define (handle-stale-file) : String
+    "target/io_file_handle_stale.txt"))
+
+;; Tests rebuild a handle from a retained raw token, as unsafe code could.
+(cfg
+  test
+  (define (io-handle-test-forge [token : i64]) : FileHandle
+    (FileHandle token)))
+
+;; Every operation through `stale` must fail as a closed handle while
+;; `current` is open, without touching `current`'s file.
+(cfg
+  test
+  (define (io-handle-test-assert-stale
+    [stale : i64]
+    [message : (& message str)]) : unit
+    (test.assert-false (valid-handle? stale) (string.copy message))
+    (io-handle-test-assert-read-unsupported
+      (file-read-chunk (io-handle-test-forge stale) 1)
+      (string.copy message))
+    (io-handle-test-assert-unit-unsupported
+      (io-handle-test-file-write (io-handle-test-forge stale) "stale")
+      "write"
+      (string.copy message))
+    (io-handle-test-assert-unit-unsupported
+      (file-flush (io-handle-test-forge stale))
+      "flush"
+      (string.copy message))
+    (io-handle-test-assert-close-unsupported
+      (file-close (io-handle-test-forge stale))
+      (string.copy message))))
+
+;; A retained token keeps failing after its slot is reused: 1,100 opens visit
+;; every slot, and no stale operation reaches the later file.
+(cfg
+  test
+  (define (exercise-stale-file-handle-token) : unit
+    (io-handle-test-assert-ok-unit
+      (io-handle-test-try-write-file (handle-stale-file) "")
+      "seed stale handle file: ")
+    (let
+      [first : FileHandle
+        (io-handle-test-expect-open-ok
+          (io-handle-test-file-open (handle-stale-file) OpenWriteAppend)
+          "open stale handle: ")]
+      [stale : i64 first.id]
+      [reused : i64 0]
+      [i : i64 0]
+      (io-handle-test-assert-ok-unit (file-close first) "close stale handle: ")
+      (while (< i 1100)
+        (let
+          [current : FileHandle
+            (io-handle-test-expect-open-ok
+              (io-handle-test-file-open (handle-stale-file) OpenWriteAppend)
+              "open reused handle: ")]
+          (when
+            (=
+              (io_core.io-file-token-slot current.id)
+              (io_core.io-file-token-slot stale))
+            (+= reused 1))
+          (io-handle-test-assert-stale stale "stale token fails as closed")
+          (io-handle-test-assert-ok-unit
+            (file-flush current)
+            "current handle survives stale operations: ")
+          (io-handle-test-assert-ok-unit
+            (file-close current)
+            "current handle closes once: "))
+        (+= i 1))
+      (test.assert-true (> reused 0) "a later open reused the stale slot")
+      (io-handle-test-assert-file-contents
+        (handle-stale-file)
+        ""
+        "stale writes never reached a later file"))))
+
+;; The last generation retires its slot instead of wrapping to a value a
+;; stale token could carry.
+(cfg
+  test
+  (unsafe
+    (define (exercise-file-handle-generation-retirement) : unit
+      (let
+        [handle : FileHandle
+          (io-handle-test-expect-open-ok
+            (io-handle-test-file-open (handle-stale-file) OpenRead)
+            "open retirement handle: ")]
+        [raw : i64 (io_core.io-file-token-slot handle.id)]
+        [last : i64
+          (+ (* io_core.io-file-max-generation io_core.io-file-handle-cap) raw)]
+        (unsafe
+          (io_core.io-file-i64-set!
+            (io_core.io-file-generations-ptr)
+            raw
+            io_core.io-file-max-generation))
+        (io-handle-test-assert-stale
+          handle.id
+          "superseded generation fails as closed")
+        (test.assert-true (valid-handle? last) "last generation is live")
+        (io-handle-test-assert-ok-unit
+          (file-close (io-handle-test-forge last))
+          "close last generation: ")
+        (test.assert-i64-eq
+          (unsafe
+            (atomic-load (ptr-offset (io_core.io-file-states-ptr) raw)))
+          io_core.io-file-retired
+          "closing the last generation retires its slot")
+        (io-handle-test-assert-stale last "retired generation fails as closed")
+        ;; Return the slot so later tests in this process keep full capacity.
+        (unsafe
+          (io_core.io-file-i64-set! (io_core.io-file-generations-ptr) raw 0))
+        (unsafe
+          (io_core.io-file-set-state! raw io_core.io-file-free))))))
+
+(cfg
+  test
   (test
     io-file-handle-api
     (begin
       (exercise-file-handles)
       (exercise-file-handle-reuse)
+      (exercise-stale-file-handle-token)
+      (unsafe
+        (exercise-file-handle-generation-retirement))
       (cfg
         windows
         (unsafe
@@ -3571,14 +3694,18 @@
               "open read-only fixture: ")]
           [native : i64
             (unsafe
-              (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) handle.id))]
+              (io_core.io-file-i64-ref
+                (io_core.io-file-fds-ptr)
+                (io_core.io-file-token-slot handle.id)))]
           [writer : FileHandle
             (io-handle-test-expect-open-ok
               (io-handle-test-file-open (handle-read-file) OpenWriteTruncate)
               "open write-only fixture: ")]
           [write-fd : i64
             (unsafe
-              (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) writer.id))]
+              (io_core.io-file-i64-ref
+                (io_core.io-file-fds-ptr)
+                (io_core.io-file-token-slot writer.id)))]
           [buffer : (__tl_dyn-array u8) (__tl_make-array u8 1)]
           [protect-from-close : i32 (cast 2 : i32)]
           ;; Bypass the v1 mode checks to test Win32 failures with valid handles.
@@ -3654,7 +3781,9 @@
               "failed close retired the slot")
             (test.assert-i64-eq
               (unsafe
-                (io_core.io-file-i64-ref (io_core.io-file-fds-ptr) handle.id))
+                (io_core.io-file-i64-ref
+                  (io_core.io-file-fds-ptr)
+                  (io_core.io-file-token-slot handle.id)))
               0
               "retired slot dropped the native handle"))
           (let

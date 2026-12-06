@@ -43,6 +43,10 @@
 (define io-file-states-addr : u64
   (cast 0 : u64))
 
+;: Integer address of the per-slot generation table, initialized lazily.
+(define io-file-generations-addr : u64
+  (cast 0 : u64))
+
 ;: Integer address of the file EOF state table, initialized lazily.
 (define io-file-eofs-addr : u64
   (cast 0 : u64))
@@ -75,6 +79,12 @@
   (define (io-file-states-ptr) : (MutPtr i64)
     (unsafe
       (int->ptr io-file-states-addr : (MutPtr i64)))))
+
+;: Return the raw per-slot generation table pointer.
+(unsafe
+  (define (io-file-generations-ptr) : (MutPtr i64)
+    (unsafe
+      (int->ptr io-file-generations-addr : (MutPtr i64)))))
 
 ;: Return the raw file EOF state table pointer.
 (unsafe
@@ -171,6 +181,57 @@
 (define io-file-busy : i64
   3)
 
+;: A slot whose last generation was issued is never reserved again.
+(define io-file-retired : i64
+  4)
+
+;: Largest generation a slot issues. A handle token packs its generation above
+;: the slot index, so every token stays positive and below `i64` overflow.
+(define io-file-max-generation : i64
+  9007199254740991)
+
+;: Slot index named by a handle token, or 0 for a non-positive token.
+(define (io-file-token-slot [token : i64]) : i64
+  (if (> token 0)
+    (% token io-file-handle-cap)
+    0))
+
+;: Generation named by a handle token, or 0 for a non-positive token.
+(define (io-file-token-generation [token : i64]) : i64
+  (if (> token 0)
+    (/ token io-file-handle-cap)
+    0))
+
+;: Publish a reserved slot as open under its next generation and return the
+;: handle token naming exactly that generation. Generations are nonzero and
+;: never wrap: release retires the slot after its last generation.
+(unsafe
+  (define (io-file-publish! [raw : i64]) : i64
+    (let
+      [generation : i64
+        (+
+          (unsafe
+            (io-file-i64-ref (io-file-generations-ptr) raw))
+          1)]
+      (unsafe
+        (io-file-i64-set! (io-file-generations-ptr) raw generation))
+      (unsafe
+        (io-file-set-state! raw io-file-open))
+      (+ (* generation io-file-handle-cap) raw))))
+
+;: Release a closed slot. A slot that issued its last generation is retired so
+;: no later handle can carry a generation a stale token already names.
+(unsafe
+  (define (io-file-release! [raw : i64]) : unit
+    (unsafe
+      (io-file-set-state!
+        raw
+        (if (>=
+          (io-file-i64-ref (io-file-generations-ptr) raw)
+          io-file-max-generation)
+          io-file-retired
+          io-file-free)))))
+
 ;: Caller owns this in-range slot. Publish its completed transition.
 (unsafe
   (define (io-file-set-state! [raw : i64] [state : i64]) : unit
@@ -243,6 +304,9 @@
       [states : (MutPtr i64)
         (unsafe
           (ptr-cast (io-runtime-alloc 8192) : (MutPtr i64)))]
+      [generations : (MutPtr i64)
+        (unsafe
+          (ptr-cast (io-runtime-alloc 8192) : (MutPtr i64)))]
       [eofs : (MutPtr bool)
         (unsafe
           (ptr-cast (io-runtime-alloc 1024) : (MutPtr bool)))]
@@ -273,6 +337,12 @@
             (unsafe
               (ptr-cast states : (MutPtr u8))))))
       (set!
+        io-file-generations-addr
+        (unsafe
+          (io-file-ptr-addr
+            (unsafe
+              (ptr-cast generations : (MutPtr u8))))))
+      (set!
         io-file-eofs-addr
         (unsafe
           (io-file-ptr-addr
@@ -298,6 +368,8 @@
         (unsafe
           (io-file-i64-set! (io-file-states-ptr) i 0))
         (unsafe
+          (io-file-i64-set! (io-file-generations-ptr) i 0))
+        (unsafe
           (io-file-bool-set! (io-file-eofs-ptr) i false))
         (unsafe
           (io-file-bool-set! (io-file-last-ready-ptr) i false))
@@ -305,32 +377,55 @@
       (unsafe
         (atomic-store! word 2)))))
 
-;: Claim a live slot for a single operation. Only contenders on that slot
-;: wait. Callers must finish all table access before releasing the slot.
+;: Claim the live slot a handle token names for a single operation. Only
+;: contenders on that slot wait. The claim succeeds only when the slot still
+;: holds the token's exact generation, so a stale token never reaches a later
+;: file in a reused slot. Callers must finish all table access before
+;: releasing the slot.
 (unsafe
-  (define (io-file-acquire! [raw : i64]) : bool
-    (when (or (<= raw 0) (>= raw io-file-handle-cap)) (return false))
+  (define (io-file-acquire! [token : i64]) : bool
+    (let
+      [raw : i64 (io-file-token-slot token)]
+      [generation : i64 (io-file-token-generation token)]
+      (when (or (<= raw 0) (<= generation 0)) (return false))
+      (unless (io-file-table-ready?) (return false))
+      (let
+        [word : (MutPtr i64)
+          (unsafe
+            (ptr-offset (io-file-states-ptr) raw))]
+        [state : i64
+          (unsafe
+            (atomic-cas! word io-file-open io-file-busy))]
+        (while (= state io-file-busy)
+          (set!
+            state
+            (unsafe
+              (atomic-cas! word io-file-open io-file-busy))))
+        (when (!= state io-file-open) (return false))
+        (when
+          (!=
+            (unsafe
+              (io-file-i64-ref (io-file-generations-ptr) raw))
+            generation)
+          (unsafe
+            (io-file-set-state! raw io-file-open))
+          (return false))
+        true))))
+
+;: Return a snapshot of whether `token` names an open slot's live generation.
+;: Access to slot data still requires acquire.
+(define (io-file-valid-handle? [token : i64]) : bool
+  (let
+    [raw : i64 (io-file-token-slot token)]
+    (when (<= raw 0) (return false))
     (unless (io-file-table-ready?) (return false))
     (let
-      [word : (MutPtr i64)
-        (unsafe
-          (ptr-offset (io-file-states-ptr) raw))]
       [state : i64
         (unsafe
-          (atomic-cas! word io-file-open io-file-busy))]
-      (while (= state io-file-busy)
-        (set!
-          state
+          (atomic-load (ptr-offset (io-file-states-ptr) raw)))]
+      (and
+        (or (= state io-file-open) (= state io-file-busy))
+        (=
           (unsafe
-            (atomic-cas! word io-file-open io-file-busy))))
-      (= state io-file-open))))
-
-;: Return a snapshot of slot occupancy. Access to slot data requires acquire.
-(define (io-file-valid-handle? [raw : i64]) : bool
-  (when (or (<= raw 0) (>= raw io-file-handle-cap)) (return false))
-  (unless (io-file-table-ready?) (return false))
-  (let
-    [state : i64
-      (unsafe
-        (atomic-load (ptr-offset (io-file-states-ptr) raw)))]
-    (or (= state io-file-open) (= state io-file-busy))))
+            (atomic-load (ptr-offset (io-file-generations-ptr) raw)))
+          (io-file-token-generation token))))))

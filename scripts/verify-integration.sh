@@ -413,7 +413,9 @@ awk -v host="$HOST_OS" -v work_root="target/integration-verify/$HOST_OS$INTEGRAT
 # Batch chunks compile in a pool with TYPELISP_INTEGRATION_WORKERS slots
 # (1-4; default 4). Each chunk has an enforced memory cap and timeout. Admit
 # chunk caps against a shared budget below the gate reservation. Windows COFF
-# chunks use the full 2560 MiB cap, so at most two can run at once.
+# chunks peak below 2000 MiB, so a 2304 MiB cap under a 7168 MiB budget lets
+# three chunks run concurrently while leaving headroom below the 7680 MiB gate
+# reservation.
 INTEGRATION_DEFAULT_WORKERS=4
 INTEGRATION_POOL_CHUNK_CAP_MIB=2560
 INTEGRATION_POOL_WORKERS=${TYPELISP_INTEGRATION_WORKERS:-$INTEGRATION_DEFAULT_WORKERS}
@@ -425,6 +427,10 @@ case "$INTEGRATION_POOL_WORKERS" in
         ;;
 esac
 INTEGRATION_POOL_BUDGET_MIB=5632
+if [ "$HOST_OS" = windows ]; then
+    INTEGRATION_POOL_CHUNK_CAP_MIB=2304
+    INTEGRATION_POOL_BUDGET_MIB=7168
+fi
 INTEGRATION_BATCH_CHUNK_MAX_WEIGHT=550000
 INTEGRATION_BATCH_CHUNK_PAIRED_WEIGHT=0
 if [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ] && [ "$HOST_OS" = linux ]; then
@@ -585,9 +591,11 @@ integration_batch_settle_chunk() {
         printf '%s\n' "$_chunk_label" > "${_batch_owned_artifact%/*}/batch-diagnostic-only" || return 1
         if [ -n "$_batch_artifact2" ]; then
             integration_remove_batch_artifact "$_batch_artifact2" || return 1
-            _batch_case_path=${_batch_src%/*}
-            _batch_case=${_batch_case_path##*/}
-            integration_remove_batch_artifact "$WORKDIR/$_batch_case/windows-coff.artifact" || return 1
+            if [ "$HOST_OS" = windows ]; then
+                _batch_case_path=${_batch_src%/*}
+                _batch_case=${_batch_case_path##*/}
+                integration_remove_batch_artifact "$WORKDIR/$_batch_case/windows-coff.artifact" || return 1
+            fi
         fi
     done < "$_chunk_list"
     [ -z "$_chunk_plan" ] || integration_remove_batch_artifact "$_chunk_plan" || return 1
@@ -2456,7 +2464,7 @@ integration_batch_queue() {
             if (host == "windows") {
                 entry = rel ".tl|" rel ".obj|" rel ".s" ((name in forced_set) ? "|force-assembly" : "")
             } else {
-                entry = rel ".tl|" rel ".s"
+                entry = rel
             }
             gcnt[grp]++
             gentry[grp, gcnt[grp]] = entry
@@ -2491,7 +2499,18 @@ integration_batch_queue() {
                         cf = 0
                         cw = 0
                     }
-                    print gentry[grp, k] > output
+                    if (host == "windows") {
+                        print gentry[grp, k] > output
+                    } else if (rw < 200000) {
+                        # Assemble normal Linux rows in-process inside compile --batch.
+                        # Heavyweight compiler smokes (rw >= 200000) stay 2-field src|s
+                        # because in-process ELF assembly runs inside the entry scratch
+                        # arena before release and would push their peak RSS past the
+                        # 1408 MiB single-chunk cap (~2018 MiB vs ~1182 MiB).
+                        print gentry[grp, k] ".tl|" gentry[grp, k] ".o|" gentry[grp, k] ".s" > output
+                    } else {
+                        print gentry[grp, k] ".tl|" gentry[grp, k] ".s" > output
+                    }
                     cf++
                     cw += rw
                 }
@@ -2791,7 +2810,7 @@ EOF
     if ! cmp -s "$_dir/levels.expected.queue" "$_dir/batch-pool.queue" ||
         [ -s "$_dir/batch-stage-stdlib-opt1.list" ] ||
         [ "$(cat "$_dir/batch-embedded-2.list")" != \
-            'target/integration-verify/linux/default_c/default_c.tl|target/integration-verify/linux/default_c/default_c.s' ]; then
+            'target/integration-verify/linux/default_c/default_c.tl|target/integration-verify/linux/default_c/default_c.o|target/integration-verify/linux/default_c/default_c.s' ]; then
         echo "FAIL: optimization-level batch partition lost its rows, order or chunk boundary" >&2
         exit 1
     fi
@@ -2964,9 +2983,10 @@ fi
 exit 0
 EOF
     chmod +x "$_fake_compiler"
-    printf 'a.tl|%s/a.s\n' "$_dir" > "$_dir/batch-embedded-1.list"
-    printf 'fail.tl|%s/fail.s\n' "$_dir" > "$_dir/batch-embedded-2.list"
+    printf 'a.tl|%s/a.o|%s/a.s\n' "$_dir" "$_dir" > "$_dir/batch-embedded-1.list"
+    printf 'fail.tl|%s/fail.o|%s/fail.s\n' "$_dir" "$_dir" > "$_dir/batch-embedded-2.list"
     printf 'c.tl|%s/c.s\n' "$_dir" > "$_dir/batch-stage-stdlib-1.list"
+    : > "$_dir/fail.o"
     : > "$_dir/fail.s"
     printf '%s\n' 'batch-embedded-1|64' 'batch-embedded-2|64' \
         'batch-stage-stdlib-1|64' > "$_dir/pool.queue"
@@ -2985,7 +3005,7 @@ EOF
             "$INTEGRATION_BATCH_FAILED_CHUNKS failed; expected 4 and 1" >&2
         exit 1
     fi
-    if [ -e "$_dir/fail.s" ]; then
+    if [ -e "$_dir/fail.o" ] || [ -e "$_dir/fail.s" ]; then
         echo "FAIL: a failed pooled chunk kept its candidate output" >&2
         exit 1
     fi
@@ -5194,7 +5214,17 @@ integration_batch_sentinel() {
         # standalone compile per group.
         _entry=$(integration_batch_sentinel_entry "$_list")
         _sent_src=${_entry%%|*}
-        _sent_asm=${_entry#*|}
+        _sent_rest=${_entry#*|}
+        case "$_sent_rest" in
+            *'|'*)
+                _sent_obj=${_sent_rest%%|*}
+                _sent_asm=${_sent_rest#*|}
+                ;;
+            *)
+                _sent_obj=
+                _sent_asm=$_sent_rest
+                ;;
+        esac
         [ -s "$_sent_asm" ] || continue
         _sent_ref="$WORKDIR/batch-$_group.sentinel.s"
         _sent_status_file="$WORKDIR/batch-$_group.sentinel.status"
@@ -5216,6 +5246,22 @@ integration_batch_sentinel() {
             echo "  batch:      $_sent_asm" >&2
             echo "  standalone: $_sent_ref" >&2
             exit 1
+        fi
+        if [ -n "$_sent_obj" ]; then
+            _sent_ref_obj="$WORKDIR/batch-$_group.sentinel.o"
+            if [ ! -s "$_sent_obj" ]; then
+                echo "FAIL: batched ELF object missing for $_sent_src: $_sent_obj" >&2
+                exit 1
+            fi
+            "$COMPILER" assemble "$_sent_ref" -o "$_sent_ref_obj" \
+                >> "$WORKDIR/batch-$_group.sentinel.stdout" \
+                2>> "$WORKDIR/batch-$_group.sentinel.stderr" || return 1
+            if ! cmp -s "$_sent_obj" "$_sent_ref_obj"; then
+                echo "FAIL: batched and standalone ELF objects differ for $_sent_src" >&2
+                echo "  batch:      $_sent_obj" >&2
+                echo "  standalone: $_sent_ref_obj" >&2
+                exit 1
+            fi
         fi
         echo "[integration] batch/standalone assembly identical for $_sent_src"
     done
@@ -5576,10 +5622,13 @@ integration_linux_case() {
         set +e
         # Stdlib comes from the embedded payload unless the case opted into
         # the on-disk layout (stage-stdlib), matching the staged copies.
+        _batch_produced_obj=0
         if [ -s "$asm" ]; then
             # Produced by the batch pre-pass. A failed chunk removes its
             # outputs, so reaching here with no assembly means compiling now.
+            # 3-field Linux batch rows also assemble the ELF object in-process.
             INTEGRATION_BATCHED_CASES=$((INTEGRATION_BATCHED_CASES + 1))
+            [ ! -s "$obj" ] || _batch_produced_obj=1
             : > "$build_stdout"
             : > "$build_stderr"
             true
@@ -5624,14 +5673,16 @@ integration_linux_case() {
             ran=$((ran + 1))
             return 0
         fi
-        if ! ci_timing_run "$name" assemble \
-            "$COMPILER" assemble "$asm" -o "$obj" >> "$build_stdout" 2>> "$build_stderr"; then
-            echo "FAIL: $name assemble failed" >&2
-            show_build_streams "$build_stdout" "$build_stderr"
-            printf 'failed\n' > "$case_dir/.build-status"
-            failed=$((failed + 1))
-            ran=$((ran + 1))
-            return 0
+        if [ "$_batch_produced_obj" -eq 0 ]; then
+            if ! ci_timing_run "$name" assemble \
+                "$COMPILER" assemble "$asm" -o "$obj" >> "$build_stdout" 2>> "$build_stderr"; then
+                echo "FAIL: $name assemble failed" >&2
+                show_build_streams "$build_stdout" "$build_stderr"
+                printf 'failed\n' > "$case_dir/.build-status"
+                failed=$((failed + 1))
+                ran=$((ran + 1))
+                return 0
+            fi
         fi
         entry=$(ci_timing_run "$name" entry-selection \
             linux_entry_symbol_for_asm "$asm") || exit $?

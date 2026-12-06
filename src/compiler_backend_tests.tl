@@ -16408,14 +16408,14 @@ f:
       (str_cat.str-cat
         ".section .text,\"xr\",one_only,a\n.globl a\na:\n"
         plain-body
-        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\",discard,__tl_xdata_1_4_1_0_4_66_0_0\n    .globl __tl_xdata_1_4_1_0_4_66_0_0\n    .p2align 2\n__tl_xdata_1_4_1_0_4_66_0_0:\n    .byte 1, 4, 1, 0\n    .byte 4, 66    # UWOP_ALLOC_SMALL 40\n    .byte 0, 0\n    .popsection\n"
-        "    .pushsection .pdata,\"dr\",associative,a\n    .rva a, .L_tl_seh_end_0, __tl_xdata_1_4_1_0_4_66_0_0\n    .popsection\n"
+        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\",discard,__tl_xdata_0104010004420000\n    .globl __tl_xdata_0104010004420000\n    .p2align 2\n__tl_xdata_0104010004420000:\n    .byte 1, 4, 1, 0\n    .byte 4, 66    # UWOP_ALLOC_SMALL 40\n    .byte 0, 0\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\",associative,a\n    .rva a, .L_tl_seh_end_0, __tl_xdata_0104010004420000\n    .popsection\n"
         ".section .text,\"xr\",one_only,b\n.globl b\nb:\n"
         plain-body
-        ".L_tl_seh_end_1:\n    .pushsection .pdata,\"dr\",associative,b\n    .rva b, .L_tl_seh_end_1, __tl_xdata_1_4_1_0_4_66_0_0\n    .popsection\n"
+        ".L_tl_seh_end_1:\n    .pushsection .pdata,\"dr\",associative,b\n    .rva b, .L_tl_seh_end_1, __tl_xdata_0104010004420000\n    .popsection\n"
         "    .text\nc:\n"
         plain-body
-        ".L_tl_seh_end_2:\n    .pushsection .pdata,\"dr\"\n    .rva c, .L_tl_seh_end_2, __tl_xdata_1_4_1_0_4_66_0_0\n    .popsection\n")
+        ".L_tl_seh_end_2:\n    .pushsection .pdata,\"dr\"\n    .rva c, .L_tl_seh_end_2, __tl_xdata_0104010004420000\n    .popsection\n")
       "COMDAT functions get associative .pdata rows and a record named by its bytes; plain .text keeps a plain row")
     (backend.compiler-backend-state-release-final-arenas! state)))
 

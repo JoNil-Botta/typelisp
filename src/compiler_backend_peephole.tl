@@ -12659,29 +12659,37 @@
             (set! (deref data).win64-xdata-count (+ id 1)))
           (tuple (compiler-backend-win64-xdata-label (& info) key) true))])))
 
-;; The label of an interned record: `__tl_xdata_` and its bytes for a record
-;; named by them (negative KEY), otherwise its local `.L_tl_xdata_` id.
+;; The label of an interned record: `__tl_xdata_` and its bytes as two lowercase
+;; hex digits each for a record named by them (negative KEY), otherwise its
+;; local `.L_tl_xdata_` id. Fixed-width digits keep distinct records apart.
 (define (compiler-backend-win64-xdata-label [info : (& str)] [key : i64]) : String
   (if (< key 0)
     (let
+      [digits : String "0123456789abcdef"]
       [n : i64 (string.string-length info)]
-      [label : String (string.copy "__tl_xdata")]
-      [start : i64 0]
-      (while (< start n)
+      [label : String (string.copy "__tl_xdata_")]
+      [value : i64 0]
+      [i : i64 0]
+      ;; INFO spells each byte in decimal, followed by ", " except the last.
+      (while (<= i n)
         (let
-          [comma : i64 (string.index-of-byte info start 44)]
-          [stop : i64
-            (if (< comma 0)
-              n
-              comma)]
-          (set!
-            label
-            (str_cat.str-cat
+          [c : char
+            (if (< i n)
+              (string.string-ref info i)
+              ',')]
+          (when
+            (and (>= c '0') (<= c '9'))
+            (set! value (+ (* value 10) (- (cast c : i64) 48))))
+          (when
+            (= c ',')
+            (set!
               label
-              "_"
-              (string.substring info start (- stop start))))
-          ;; Each byte is followed by ", " except the last.
-          (set! start (+ stop 2))))
+              (str_cat.str-cat
+                label
+                (string.substring (& digits) (/ value 16) 1)
+                (string.substring (& digits) (% value 16) 1)))
+            (set! value 0))
+          (+= i 1)))
       label)
     (str_cat.str-cat ".L_tl_xdata_" (string.int->string key))))
 

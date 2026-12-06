@@ -5619,6 +5619,18 @@
 (define (opt-aggregate-split-word-index [index : i64] [word : i64]) : i64
   (+ (* index (opt-aggregate-split-word-limit)) word))
 
+(define (opt-aggregate-split-lane-signed? [code : i64]) : bool
+  (or (= code 3) (= code 5) (= code 7)))
+
+(define (opt-aggregate-split-lane-mask [size : i64]) : i64
+  (cond [(= size 1) 255] [(= size 2) 65535] [else 4294967295]))
+
+(define (opt-aggregate-split-promote-packed!
+  [plan : (&mut plan OptSplitPlan)]
+  [slot : i64]) : unit
+  (set! (array-ref plan.word-ty slot) (ast.AstType.U64))
+  (set! (array-ref plan.word-set slot) 3))
+
 (define (opt-aggregate-split-bind-word!
   [plan : (&mut plan OptSplitPlan)]
   [index : i64]
@@ -5626,21 +5638,18 @@
   [ty : ast.AstType]) : unit
   (let
     [slot : i64 (opt-aggregate-split-word-index index word)]
+    [state : i64 (array-ref plan.word-set slot)]
     (cond
       [(not (opt-aggregate-split-word-type? ty))
         (opt-aggregate-split-refuse!
           (&mut plan.cand)
           index
           (opt-aggregate-split-reason-word-type))]
-      [(= (array-ref plan.word-set slot) 0)
+      [(= state 0)
         (set! (array-ref plan.word-ty slot) ty)
         (set! (array-ref plan.word-set slot) 1)]
-      [(= (array-ref plan.word-set slot) 1) unit]
-      [else
-        (opt-aggregate-split-refuse!
-          (&mut plan.cand)
-          index
-          (opt-aggregate-split-reason-word-type))])))
+      [(= state 1) unit]
+      [else (opt-aggregate-split-promote-packed! plan slot)])))
 
 ;; Whether a lane of `size` bytes at `byte` overlaps any lane of the word other
 ;; than one starting at `byte` itself.
@@ -5664,9 +5673,9 @@
         (+= at 1)))
     found))
 
-;; Bind the lane of type code `code` at `byte` of `word`. The first access to a
-;; lane decides its type; every later one must agree, and a word that already
-;; holds a whole-word access (or a lane this one overlaps) is refused.
+;; Bind the lane of type code `code` at `byte` of `word`. Disjoint integer/bool
+;; lanes keep per-lane vars (`word-set = 2`); mixing with a whole-word access or
+;; an overlapping lane promotes the word to a packed `u64` (`word-set = 3`).
 (define (opt-aggregate-split-bind-lane!
   [plan : (&mut plan OptSplitPlan)]
   [index : i64]
@@ -5675,14 +5684,12 @@
   [code : i64]) : unit
   (let
     [slot : i64 (opt-aggregate-split-word-index index word)]
+    [state : i64 (array-ref plan.word-set slot)]
     [lanes : i64 (array-ref plan.word-lanes slot)]
     [existing : i64 (opt-aggregate-split-lane-at lanes byte)]
     (cond
-      [(= (array-ref plan.word-set slot) 1)
-        (opt-aggregate-split-refuse!
-          (&mut plan.cand)
-          index
-          (opt-aggregate-split-reason-word-type))]
+      [(or (= state 1) (= state 3))
+        (opt-aggregate-split-promote-packed! plan slot)]
       [(= existing code) unit]
       [(or
           (> existing 0)
@@ -5690,10 +5697,7 @@
             lanes
             byte
             (opt-aggregate-split-lane-size code)))
-        (opt-aggregate-split-refuse!
-          (&mut plan.cand)
-          index
-          (opt-aggregate-split-reason-word-type))]
+        (opt-aggregate-split-promote-packed! plan slot)]
       [else
         (set!
           (array-ref plan.word-lanes slot)
@@ -6055,7 +6059,8 @@
             index
             (opt-aggregate-split-mark-touched)))))))
 
-;; A copy moves whole words, so no word it covers may hold lanes.
+;; A whole-word copy over a lane word promotes that word to a packed `u64`
+;; (`word-set = 3`) so the copy moves one 64-bit word and padding bytes stay 0.
 (define (opt-aggregate-split-check-copy-lanes!
   [plan : (&mut plan OptSplitPlan)]
   [index : i64]) : unit
@@ -6071,14 +6076,11 @@
       (while (and
         (< word copied)
         (not (opt-aggregate-split-refused? plan.cand index)))
-        (if (=
-          (array-ref plan.word-set (opt-aggregate-split-word-index index word))
-          2)
-          (opt-aggregate-split-refuse!
-            (&mut plan.cand)
-            index
-            (opt-aggregate-split-reason-copy-lanes))
-          unit)
+        (let
+          [slot : i64 (opt-aggregate-split-word-index index word)]
+          (if (= (array-ref plan.word-set slot) 2)
+            (opt-aggregate-split-promote-packed! plan slot)
+            unit))
         (set! word (+ word 1)))
       (opt-aggregate-split-check-copy-lanes! plan (+ index 1)))))
 
@@ -6521,6 +6523,247 @@
           (- offset (* word 8))))
       (opt-aggregate-split-word-var plan index word))))
 
+;; Extract a narrow integer/bool lane at `byte` from packed `u64` `word-var`,
+;; matching a typed memory load's 64-bit sign/zero-extended register value.
+(define (opt-aggregate-split-emit-packed-load!
+  [builder : (&mut builder ir.CompilerIrInstrBuilder)]
+  [cursor : (&mut cursor (__tl_dyn-array i64))]
+  [dst : i64]
+  [word-var : i64]
+  [byte : i64]
+  [code : i64]
+  [ty : (& ast.AstType)]) : unit
+  (let
+    [size : i64 (opt-aggregate-split-lane-size code)]
+    (if (opt-aggregate-split-lane-signed? code)
+      (let
+        [as-i64 : i64 (opt-aggregate-split-fresh-var! cursor)]
+        [top-shift : i64 (* (- 8 (+ byte size)) 8)]
+        [sar-shift : i64 (* (- 8 size) 8)]
+        [extended : i64 (opt-aggregate-split-fresh-var! cursor)]
+        (ir.compiler-ir-instr-builder-push!
+          builder
+          (ir.CompilerIrInstr.Cast as-i64 (Var word-var) (U64) (I64)))
+        (let
+          [shifted-up : i64
+            (if (> top-shift 0)
+              (let
+                [tmp : i64 (opt-aggregate-split-fresh-var! cursor)]
+                (ir.compiler-ir-instr-builder-push!
+                  builder
+                  (ir.CompilerIrInstr.BinOp
+                    tmp
+                    (ShlI64)
+                    (Var as-i64)
+                    (I64 top-shift)
+                    (I64)))
+                tmp)
+              as-i64)]
+          (ir.compiler-ir-instr-builder-push!
+            builder
+            (ir.CompilerIrInstr.BinOp
+              extended
+              (ShrI64)
+              (Var shifted-up)
+              (I64 sar-shift)
+              (I64)))
+          (ir.compiler-ir-instr-builder-push!
+            builder
+            (ir.CompilerIrInstr.Cast
+              dst
+              (Var extended)
+              (I64)
+              (ast.clone-ast-type ty)))))
+      (let
+        [shift : i64 (* byte 8)]
+        [shifted : i64
+          (if (> shift 0)
+            (let
+              [tmp : i64 (opt-aggregate-split-fresh-var! cursor)]
+              (ir.compiler-ir-instr-builder-push!
+                builder
+                (ir.CompilerIrInstr.BinOp
+                  tmp
+                  (ShrU64)
+                  (Var word-var)
+                  (I64 shift)
+                  (U64)))
+              tmp)
+            word-var)]
+        [masked : i64
+          (if (< (+ byte size) 8)
+            (let
+              [tmp : i64 (opt-aggregate-split-fresh-var! cursor)]
+              (ir.compiler-ir-instr-builder-push!
+                builder
+                (ir.CompilerIrInstr.BinOp
+                  tmp
+                  (BitAnd)
+                  (Var shifted)
+                  (I64 (opt-aggregate-split-lane-mask size))
+                  (U64)))
+              tmp)
+            shifted)]
+        (ir.compiler-ir-instr-builder-push!
+          builder
+          (ir.CompilerIrInstr.Cast
+            dst
+            (Var masked)
+            (U64)
+            (ast.clone-ast-type ty)))))))
+
+(define (opt-aggregate-split-lane-unsigned-type [code : i64]) : ast.AstType
+  (cond [(= code 3) (U8)] [(= code 5) (U16)] [else (U32)]))
+
+;; Clear the upper 32 bits of a `u64` via `u64 -> u32 -> u64` (`movl` on
+;; x86_64) instead of a 64-bit immediate `BitAnd 0xffffffff`.
+(define (opt-aggregate-split-emit-zero-high32!
+  [builder : (&mut builder ir.CompilerIrInstrBuilder)]
+  [cursor : (&mut cursor (__tl_dyn-array i64))]
+  [src-var : i64]) : i64
+  (let
+    [low : i64 (opt-aggregate-split-fresh-var! cursor)]
+    [out : i64 (opt-aggregate-split-fresh-var! cursor)]
+    (ir.compiler-ir-instr-builder-push!
+      builder
+      (ir.CompilerIrInstr.Cast low (Var src-var) (U64) (U32)))
+    (ir.compiler-ir-instr-builder-push!
+      builder
+      (ir.CompilerIrInstr.Cast out (Var low) (U32) (U64)))
+    out))
+
+(define (opt-aggregate-split-emit-clear-lane!
+  [builder : (&mut builder ir.CompilerIrInstrBuilder)]
+  [cursor : (&mut cursor (__tl_dyn-array i64))]
+  [word-var : i64]
+  [byte : i64]
+  [size : i64]
+  [clear-mask : i64]) : i64
+  (if (and (= byte 4) (= size 4))
+    (opt-aggregate-split-emit-zero-high32! builder cursor word-var)
+    (let
+      [cleared : i64 (opt-aggregate-split-fresh-var! cursor)]
+      (ir.compiler-ir-instr-builder-push!
+        builder
+        (ir.CompilerIrInstr.BinOp
+          cleared
+          (BitAnd)
+          (Var word-var)
+          (I64 clear-mask)
+          (U64)))
+      cleared)))
+
+;; Mask-insert a narrow integer/bool `value` at `byte` of packed `u64`
+;; `word-var`, preserving every other byte (including zero-initialized padding).
+(define (opt-aggregate-split-emit-packed-store!
+  [builder : (&mut builder ir.CompilerIrInstrBuilder)]
+  [cursor : (&mut cursor (__tl_dyn-array i64))]
+  [word-var : i64]
+  [value : (& ir.CompilerIrValue)]
+  [byte : i64]
+  [code : i64]
+  [ty : (& ast.AstType)]) : unit
+  (let
+    [size : i64 (opt-aggregate-split-lane-size code)]
+    [mask : i64 (opt-aggregate-split-lane-mask size)]
+    [shift : i64 (* byte 8)]
+    [clear-mask : i64 (bit-not (shl mask shift))]
+    (match value
+      [(or (I64 _) (Bool _) (Char _))
+        (let
+          [raw : i64
+            (match value
+              [(I64 n) (bit-and n mask)]
+              [(Bool b)
+                (if b
+                  1
+                  0)]
+              [(Char c) (bit-and (cast c : i64) 255)]
+              [_ 0])]
+          [bits : i64 (shl raw shift)]
+          [cleared : i64
+            (opt-aggregate-split-emit-clear-lane!
+              builder
+              cursor
+              word-var
+              byte
+              size
+              clear-mask)]
+          (if (= bits 0)
+            (ir.compiler-ir-instr-builder-push!
+              builder
+              (ir.CompilerIrInstr.Mov word-var (Var cleared) (U64)))
+            (ir.compiler-ir-instr-builder-push!
+              builder
+              (ir.CompilerIrInstr.BinOp
+                word-var
+                (BitOr)
+                (Var cleared)
+                (I64 bits)
+                (U64)))))]
+      [_
+        (let
+          [clean : i64
+            (if (and
+              (opt-aggregate-split-lane-signed? code)
+              (< (+ byte size) 8))
+              (let
+                [utmp : i64 (opt-aggregate-split-fresh-var! cursor)]
+                [wide : i64 (opt-aggregate-split-fresh-var! cursor)]
+                [uty : ast.AstType
+                  (opt-aggregate-split-lane-unsigned-type code)]
+                (ir.compiler-ir-instr-builder-push!
+                  builder
+                  (ir.CompilerIrInstr.Cast
+                    utmp
+                    (ir.compiler-ir-clone-value value)
+                    (ast.clone-ast-type ty)
+                    (ast.clone-ast-type (& uty))))
+                (ir.compiler-ir-instr-builder-push!
+                  builder
+                  (ir.CompilerIrInstr.Cast wide (Var utmp) uty (U64)))
+                wide)
+              (let
+                [wide : i64 (opt-aggregate-split-fresh-var! cursor)]
+                (ir.compiler-ir-instr-builder-push!
+                  builder
+                  (ir.CompilerIrInstr.Cast
+                    wide
+                    (ir.compiler-ir-clone-value value)
+                    (ast.clone-ast-type ty)
+                    (U64)))
+                wide))]
+          [shifted : i64
+            (if (> shift 0)
+              (let
+                [tmp : i64 (opt-aggregate-split-fresh-var! cursor)]
+                (ir.compiler-ir-instr-builder-push!
+                  builder
+                  (ir.CompilerIrInstr.BinOp
+                    tmp
+                    (ShlU64)
+                    (Var clean)
+                    (I64 shift)
+                    (U64)))
+                tmp)
+              clean)]
+          [cleared : i64
+            (opt-aggregate-split-emit-clear-lane!
+              builder
+              cursor
+              word-var
+              byte
+              size
+              clear-mask)]
+          (ir.compiler-ir-instr-builder-push!
+            builder
+            (ir.CompilerIrInstr.BinOp
+              word-var
+              (BitOr)
+              (Var cleared)
+              (Var shifted)
+              (U64))))])))
+
 (define (opt-aggregate-split-rewrite-instr!
   [type-segment-bases : i64]
   [plan : (& plan OptSplitPlan)]
@@ -6565,26 +6808,37 @@
                 (opt-aggregate-split-value-var-or (& src) 0))]
             [word : i64 (/ offset 8)]
             [slot : i64 (opt-aggregate-split-word-index index word)]
+            [state : i64 (array-ref plan.word-set slot)]
+            [code : i64 (opt-aggregate-split-lane-code (& ty))]
             [word-var : i64
               (opt-aggregate-split-access-word plan (& src) index)]
-            (ir.compiler-ir-instr-builder-push!
-              builder
-              (if (and
-                (= (array-ref plan.word-set slot) 1)
-                (not
-                  (opt-type-eq
-                    type-segment-bases
-                    (& (opt-aggregate-split-word-type plan index word))
-                    (& ty))))
-                (ir.CompilerIrInstr.Cast
-                  dst
-                  (Var word-var)
-                  (opt-aggregate-split-word-type plan index word)
-                  (ast.clone-ast-type ty))
-                (ir.CompilerIrInstr.Mov
-                  dst
-                  (Var word-var)
-                  (ast.clone-ast-type ty)))))))]
+            (if (and (= state 3) (> code 0))
+              (opt-aggregate-split-emit-packed-load!
+                builder
+                cursor
+                dst
+                word-var
+                (- offset (* word 8))
+                code
+                (& ty))
+              (ir.compiler-ir-instr-builder-push!
+                builder
+                (if (and
+                  (or (= state 1) (= state 3))
+                  (not
+                    (opt-type-eq
+                      type-segment-bases
+                      (& (opt-aggregate-split-word-type plan index word))
+                      (& ty))))
+                  (ir.CompilerIrInstr.Cast
+                    dst
+                    (Var word-var)
+                    (opt-aggregate-split-word-type plan index word)
+                    (ast.clone-ast-type ty))
+                  (ir.CompilerIrInstr.Mov
+                    dst
+                    (Var word-var)
+                    (ast.clone-ast-type ty))))))))]
     [(StorePtr place value ty)
       (let
         [index : i64 (opt-aggregate-split-accepted-value plan place)]
@@ -6597,26 +6851,37 @@
                 (opt-aggregate-split-value-var-or (& place) 0))]
             [word : i64 (/ offset 8)]
             [slot : i64 (opt-aggregate-split-word-index index word)]
+            [state : i64 (array-ref plan.word-set slot)]
+            [code : i64 (opt-aggregate-split-lane-code (& ty))]
             [word-var : i64
               (opt-aggregate-split-access-word plan (& place) index)]
-            (ir.compiler-ir-instr-builder-push!
-              builder
-              (if (and
-                (= (array-ref plan.word-set slot) 1)
-                (not
-                  (opt-type-eq
-                    type-segment-bases
-                    (& (opt-aggregate-split-word-type plan index word))
-                    (& ty))))
-                (ir.CompilerIrInstr.Cast
-                  word-var
-                  (ir.compiler-ir-clone-value value)
-                  (ast.clone-ast-type ty)
-                  (opt-aggregate-split-word-type plan index word))
-                (ir.CompilerIrInstr.Mov
-                  word-var
-                  (ir.compiler-ir-clone-value value)
-                  (ast.clone-ast-type ty)))))))]
+            (if (and (= state 3) (> code 0))
+              (opt-aggregate-split-emit-packed-store!
+                builder
+                cursor
+                word-var
+                (& value)
+                (- offset (* word 8))
+                code
+                (& ty))
+              (ir.compiler-ir-instr-builder-push!
+                builder
+                (if (and
+                  (or (= state 1) (= state 3))
+                  (not
+                    (opt-type-eq
+                      type-segment-bases
+                      (& (opt-aggregate-split-word-type plan index word))
+                      (& ty))))
+                  (ir.CompilerIrInstr.Cast
+                    word-var
+                    (ir.compiler-ir-clone-value value)
+                    (ast.clone-ast-type ty)
+                    (opt-aggregate-split-word-type plan index word))
+                  (ir.CompilerIrInstr.Mov
+                    word-var
+                    (ir.compiler-ir-clone-value value)
+                    (ast.clone-ast-type ty))))))))]
     [(CopyBytes dst src size)
       (let
         [dst-index : i64 (opt-aggregate-split-accepted-value plan dst)]
@@ -26819,14 +27084,16 @@
 
 ;; Loop-local branch conditions alone cannot pay for a hoist: the backend can
 ;; fuse a local comparison with its branch. Count those uses only outside this
-;; loop or in a nested loop, where a compare would otherwise repeat.
+;; loop or in a nested loop, where a compare would otherwise repeat. Also
+;; propagate hotness backward inside non-guaranteed body blocks so a gep/load
+;; chain feeding a hot latch phi or exit consumer stays hot while cold-arm-only
+;; stores, checks, and local branches stay out of `hot-uses`.
 (define (opt-licm-hot-use-vars
   [context : (& OptCfgContext)]
   [latch-id : i64]
   [loops : (& opt_natural_loop_vec.Vec)]
   [header : i64]
   [body : OptLabelSet]
-  [gate? : bool]
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [set : (__tl_dyn-array i64)]) : (__tl_dyn-array i64)
   (let
@@ -26845,15 +27112,38 @@
               label))
             (opt-count-instr-seq-uses! (&mut set) instrs)
             (when
-              (or
-                (not gate?)
-                (opt-licm-block-guaranteed? context latch-id label))
+              (opt-licm-block-guaranteed? context latch-id label)
               (for [i (iterator.range 0 instrs.len)]
                 (let
                   [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
                   (match instr
                     [(Branch _ _ _) unit]
                     [_ (opt-count-instr-uses! (&mut ids) (&mut set) instr)])))))]))
+    (for [_round (iterator.range 0 4)]
+      (let
+        [bi : i64 (- (array-length seq) 1)]
+        (while (>= bi 0)
+          (match (& (array-ref seq bi))
+            [(Block label instrs)
+              (when
+                (and
+                  (opt-label-contains body label)
+                  (not
+                    (opt-licm-label-in-loops?
+                      (opt_natural_loop_vec.view (& nested))
+                      label))
+                  (not (opt-licm-block-guaranteed? context latch-id label)))
+                (let
+                  [i : i64 (- instrs.len 1)]
+                  (while (>= i 0)
+                    (let
+                      [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+                      [dst : i64 (ir.compiler-ir-instr-dst instr)]
+                      (when
+                        (and (>= dst 0) (opt-used-array-contains (& set) dst))
+                        (opt-add-instr-uses! (&mut set) instr)))
+                    (set! i (- i 1)))))])
+          (set! bi (- bi 1)))))
     set))
 
 ;; --- element-load dereferenceability (#7992) ---------------------------------
@@ -28617,17 +28907,20 @@
               (opt-licm-mode-vector? cfg.licm-mode)
               (opt-used-array-contains hoisted var))]
           [_ true]))]
-    ;; Register-group extraction is a pure projection. Native Slice data and
-    ;; length words otherwise stay inside scalar SPMD loops, which prevents
-    ;; loop BCE from recognizing the invariant length and leaves a bounds
-    ;; check on every logical lane. Hoist the projection whenever its packed
-    ;; source is invariant; unlike a memory Load this needs no alias proof.
-    [(Word _ src _ _)
-      (opt-licm-global-value-invariant?
-        (& cfg.loop.globals)
-        (& cfg.loop.loop-defs)
-        hoisted
-        (& src))]
+    ;; Register-group extraction is a pure projection. Preserve early-mode
+    ;; hoisting so GVN deduplicates slice words and BCE sees invariant lengths;
+    ;; gate late-mode projections on hot-uses so cold arms do not pin extra
+    ;; registers across the loop.
+    [(Word dst src _ _)
+      (and
+        (or
+          (not (opt-licm-mode-late? cfg.licm-mode))
+          (opt-used-array-contains (& cfg.loop.hot-uses) dst))
+        (opt-licm-global-value-invariant?
+          (& cfg.loop.globals)
+          (& cfg.loop.loop-defs)
+          hoisted
+          (& src)))]
     [(BinOp dst op lhs rhs _)
       (and
         (opt-used-array-contains (& cfg.loop.hot-uses) dst)
@@ -28675,6 +28968,28 @@
           (& payload.rhs)))]
     [(Gep dst base offset ty)
       (and
+        (or
+          (opt-used-array-contains (& cfg.loop.hot-uses) dst)
+          ;; Constant-offset `GlobalAddr` addresses in a global-clean loop are
+          ;; the inline-global lowering of slice/string header fields (analogous
+          ;; to early-mode `Word`), even when a return-shaped side exit disables
+          ;; IAG-2 `header-hoist?`.
+          (and
+            cfg.loop.globals.clean?
+            (match (& base)
+              [(GlobalAddr _)
+                (match (& offset)
+                  [(I64 _) true]
+                  [_ false])]
+              [_ false]))
+          (opt-licm-header-slot-gep?
+            cfg.type-segment-bases
+            (& cfg.analysis.types)
+            (& cfg.loop.globals)
+            (& cfg.analysis.provenance.ptrs)
+            (& base)
+            (& offset)
+            (& ty)))
         (opt-gvn-stable-var? (& cfg.analysis.sources) dst)
         ;; Keep an address calculation out of a call-spanning live range,
         ;; except for the fixed-word class whose in-place read is not one
@@ -30843,7 +31158,6 @@
             all-loops
             (opt-natural-loop-header loop)
             (opt-natural-loop-body loop)
-            (= preheader context.entry-label)
             blocks
             (opt-used-array-new (+ (array-ref frame-cell 0) 1)))]
         [side-exit-kind : i64
@@ -62615,6 +62929,16 @@
       [_ unit]))
   false)
 
+(define (opt-unroll-body-has-bounds-check?
+  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
+  [index : i64]
+  [last : i64]) : bool
+  (for [index (iterator.range index last)]
+    (match (& (array-ref slots index))
+      [(BoundsCheck _ _ _) (return true)]
+      [_ unit]))
+  false)
+
 ;; Why the load-and-store class gets K=2 rather than the K above. The refusal
 ;; recorded on opt-unroll-body-instr-ok? is not about unrolling stores as such;
 ;; it is about the SIXTEEN-copy clone of a body that keeps a container pointer
@@ -62700,6 +63024,9 @@
          (Mov _ _ elem-ty))
       (or
         (opt-affine-64bit-type? elem-ty)
+        (match elem-ty
+          [(F64) true]
+          [_ false])
         (opt-unroll-word-merge-address-alias? instr))]
     [_ false]))
 
@@ -65071,12 +65398,40 @@
                 (Some best-bound)
                 (None)))))))))
 
+(define (opt-unroll-effective-copies
+  [context : (& OptCfgContext)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [block : (& ir.CompilerIrBlock)]
+  [shape : (& OptUnrollShape)]) : i64
+  (match block
+    [(Block _ instrs)
+      (let
+        [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
+        [base : i64
+          (opt-unroll-body-copies (& instrs.slots) shape.phi-count last)]
+        (if (and
+          (> base (opt-unroll-cascade-copies))
+          (opt-unroll-body-has-bounds-check?
+            (& instrs.slots)
+            shape.phi-count
+            last))
+          (let
+            [loops : opt_natural_loop_vec.Vec
+              (opt-cfg-natural-loops-with-context blocks context)]
+            (if (opt-bce-mb-preheader-outside-loops?
+              (opt_natural_loop_vec.view (& loops))
+              shape.pred-label)
+              base
+              (opt-unroll-cascade-copies)))
+          base))]))
+
 (define (opt-unroll-apply
   [type-segment-bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
   [block : (& ir.CompilerIrBlock)]
   [shape : OptUnrollShape]
+  [planned-copy-count : i64]
   [frame : i64]) : OptUnrollResult
   (match block
     [(Block label instrs)
@@ -65159,10 +65514,8 @@
         [other-count : i64 (opt-unroll-phi-list-count others)]
         [ku-ids : (__tl_dyn-array i64)
           (opt-unroll-alloc-ku-ids other-count (&mut cell))]
-        ;; One answer sizes the clone and the guard: the shape scan admitted
-        ;; this body only because the same call returned at least two.
-        [planned-copy-count : i64
-          (opt-unroll-body-copies (& instrs.slots) phi-count last)]
+        ;; `planned-copy-count` comes from `opt-unroll-effective-copies` so
+        ;; admission, trace `k=`, clone count and guard offset stay unified.
         [sums : OptUnrollSumChains
           (opt-unroll-sum-chains
             (& instrs)
@@ -69687,7 +70040,7 @@
 ;; to the next pipeline iteration or stranded at the iteration cap, while
 ;; bounding code growth and the extra verify/context-rebuild cost.
 (define (opt-loop-apply-budget) : i64
-  4)
+  8)
 
 ;; One scan applies at most one unroll; the driver repeats the scan while the
 ;; invocation's budget (opt-loop-apply-budget) lasts, and the pipeline fixpoint
@@ -69696,6 +70049,7 @@
 ;; guarded x16 rewrite (no guard, no remainder loop).
 (define (opt-unroll-blocks-scan
   [type-segment-bases : i64]
+  [context : (& OptCfgContext)]
   [params : (& ir.CompilerIrParamSeq)]
   [blocks : (& ir.CompilerIrBlockList)]
   [entry-label : i64]
@@ -69720,23 +70074,32 @@
               (opt-unroll-trace-begin!)
               (match (opt-unroll-block-shape blocks entry-label (& block))
                 [(Some shape)
-                  (cond
-                    [(opt-loop-block-tainted? (& block))
-                      (opt-unroll-trace-note! (opt-unroll-reason-addr-taken))]
-                    [(opt-unroll-short-remainder? blocks (& block) (& shape))
-                      (opt-unroll-trace-note!
-                        (opt-unroll-reason-short-remainder))]
-                    [else
-                      (opt-unroll-trace-note! (opt-unroll-reason-ok))
-                      (opt-unroll-trace-loop! (& block) true)
-                      (return
-                        (opt-unroll-apply
-                          type-segment-bases
-                          params
-                          blocks
-                          (& block)
-                          shape
-                          frame))])]
+                  (let
+                    [copies : i64
+                      (opt-unroll-effective-copies
+                        context
+                        blocks
+                        (& block)
+                        (& shape))]
+                    (opt-unroll-trace-k! copies)
+                    (cond
+                      [(opt-loop-block-tainted? (& block))
+                        (opt-unroll-trace-note! (opt-unroll-reason-addr-taken))]
+                      [(opt-unroll-short-remainder? blocks (& block) (& shape))
+                        (opt-unroll-trace-note!
+                          (opt-unroll-reason-short-remainder))]
+                      [else
+                        (opt-unroll-trace-note! (opt-unroll-reason-ok))
+                        (opt-unroll-trace-loop! (& block) true)
+                        (return
+                          (opt-unroll-apply
+                            type-segment-bases
+                            params
+                            blocks
+                            (& block)
+                            shape
+                            copies
+                            frame))]))]
                 [(No) unit])
               (opt-unroll-trace-loop! (& block) false)])))])
   (Result (owned_view.compiler-owned-reference-shared-view blocks) frame false))
@@ -69933,6 +70296,7 @@
         (opt-unroll-trace-function! name)
         (match (opt-unroll-blocks-scan
           type-segment-bases
+          (& context)
           (& params)
           blocks
           (opt-cfg-entry-label blocks)
@@ -75565,10 +75929,10 @@
 ;; same gate with the tighter constant a nest gets, so a big nest is refused
 ;; on SIZE, never on shape.
 (define (opt-bce-mb-nest-instr-max) : i64
-  64)
+  96)
 
 (define (opt-bce-mb-nest-block-max) : i64
-  64)
+  96)
 
 ;; A REGION is a nest whose preheader lies outside every loop of the function:
 ;; its guard runs once per CALL, not once per enclosing iteration, so the

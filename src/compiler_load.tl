@@ -5463,6 +5463,28 @@
             [(CompilerLoadSomePath embedded-path) (Ok embedded-path)]
             [(CompilerLoadNoPath) (Ok module-path)])]))))
 
+;; Probe a resolver candidate without aborting: a failed host probe (such as
+;; an overlong path or a permission error) is neither a hit nor an absence.
+(define (compiler-load-probe-candidate [path : String]) : CompilerLoadRootPath
+  (match (io.try-file-exists? (& path))
+    [(OkIoBool false) (RootAbsent)]
+    [(OkIoBool true) (RootFound path)]
+    [(ErrIoBool _) (RootProbeFailed path)]))
+
+;; Settle a local candidate probe, or resolve MODULE-PATH under the stdlib
+;; roots with FALLBACK when the candidate is absent.
+(define (compiler-load-resolve-candidate-or-root
+  [candidate : CompilerLoadRootPath]
+  [module-path : (& str)]
+  [stdlib-roots : (& svec.Vec)]
+  [fallback : String]) : ResultPkgResolve
+  (match candidate
+    [(RootFound path) (Ok path)]
+    [(RootProbeFailed path)
+      (ManifestError (compiler-load-source-read-diagnostic (& path)))]
+    [(RootAbsent)
+      (compiler-load-resolve-root-module-path module-path stdlib-roots fallback)]))
+
 (define (compiler-load-resolve-root-module-path
   [module-path : (& str)]
   [stdlib-roots : (& svec.Vec)]
@@ -5492,24 +5514,27 @@
             (string.copy import-root)
             (string.copy module-path)))]
       (if (compiler-load-nested-import-root? import-root)
-        (if (io.file-exists? (string.copy root-primary))
-          (Ok root-primary)
-          (let
-            [importer-dir : String (compiler-load-dirname importer-path)]
-            [importer-primary : String
-              (compiler-load-normalize-path
-                (compiler-load-join-root-path
-                  (string.copy importer-dir)
-                  (string.copy module-path)))]
-            (if (and
-              (not (string.eq importer-dir import-root))
-              (compiler-load-nested-import-root? importer-dir)
-              (io.file-exists? (string.copy importer-primary)))
-              (Ok importer-primary)
-              (compiler-load-resolve-root-module-path
+        (match (compiler-load-probe-candidate (string.copy root-primary))
+          [(RootAbsent)
+            (let
+              [importer-dir : String (compiler-load-dirname importer-path)]
+              [importer-primary : String
+                (compiler-load-normalize-path
+                  (compiler-load-join-root-path
+                    (string.copy importer-dir)
+                    (string.copy module-path)))]
+              (compiler-load-resolve-candidate-or-root
+                (if (and
+                  (not (string.eq importer-dir import-root))
+                  (compiler-load-nested-import-root? importer-dir))
+                  (compiler-load-probe-candidate importer-primary)
+                  (RootAbsent))
                 (& module-path)
                 stdlib-roots
-                root-primary))))
+                root-primary))]
+          [(RootFound path) (Ok path)]
+          [(RootProbeFailed path)
+            (ManifestError (compiler-load-source-read-diagnostic (& path)))])
         (compiler-load-resolve-root-module-path
           (& module-path)
           stdlib-roots
@@ -5591,6 +5616,25 @@
                             dep-path)
                           (compiler-load-dotted-module-path-uncached (& rest))))))])])]))))
 
+;; A package-local module: the importer's directory first (when nested), then
+;; the manifest directory, then the stdlib roots.
+(define (compiler-load-resolve-package-local-module-path
+  [importer-dir : (& str)]
+  [primary : String]
+  [fallback : String]
+  [module-path : (& str)]
+  [stdlib-roots : (& svec.Vec)]) : ResultPkgResolve
+  (compiler-load-resolve-candidate-or-root
+    (match (if (compiler-load-nested-import-root? importer-dir)
+      (compiler-load-probe-candidate primary)
+      (RootAbsent))
+      [(RootAbsent) (compiler-load-probe-candidate (string.copy fallback))]
+      [(RootFound path) (RootFound path)]
+      [(RootProbeFailed path) (RootProbeFailed path)])
+    module-path
+    stdlib-roots
+    fallback))
+
 (define (compiler-load-resolve-package-module-import
   [module-name : String]
   [expected-module : ast.AstMaybeModuleName]
@@ -5627,29 +5671,20 @@
         (if (= (string.string-length rest) 0)
           ;; A bare single-segment import names a local module first; the
           ;; package alias only disambiguates nested paths.
-          (if (and
-            (compiler-load-nested-import-root? importer-dir)
-            (io.file-exists? (string.copy primary)))
-            (Ok primary)
-            (if (io.file-exists? (string.copy fallback))
-              (Ok fallback)
-              (compiler-load-resolve-root-module-path
-                (& module-path)
-                stdlib-roots
-                fallback)))
+          (compiler-load-resolve-package-local-module-path
+            (& importer-dir)
+            primary
+            fallback
+            (& module-path)
+            stdlib-roots)
           (match (compiler-load-pkg-dep-lookup deps (string.copy first))
             [(CompilerLoadNoPath)
-              (cond
-                [(and
-                    (compiler-load-nested-import-root? importer-dir)
-                    (io.file-exists? (string.copy primary)))
-                  (Ok primary)]
-                [(io.file-exists? (string.copy fallback)) (Ok fallback)]
-                [else
-                  (compiler-load-resolve-root-module-path
-                    (& (string.copy module-path))
-                    stdlib-roots
-                    fallback)])]
+              (compiler-load-resolve-package-local-module-path
+                (& importer-dir)
+                primary
+                fallback
+                (& module-path)
+                stdlib-roots)]
             [(CompilerLoadSomePath dep-path)
               (if (compiler-load-github-dependency-path?
                 (& (string.copy dep-path)))

@@ -1,0 +1,71 @@
+# Loader candidate probes: a failed host probe is a recoverable import
+# diagnostic, not an abort (#8479).
+do none
+opt -
+target linux-x86_64
+case overlong-import-path-is-diagnosed
+hosts linux
+file verify-overlong-import.sh
+set -eu
+compiler=$1
+dir=$2
+mkdir -p "$dir/src"
+# One 20,480-byte component, then a total path past PATH_MAX.
+name=probe
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do name=$name$name; done
+deep=d
+for _ in 1 2 3 4 5 6 7 8 9 10 11; do deep=$deep.$deep; done
+ulimit -c 0
+for module in "$name" "$deep"; do
+    printf '(import %s)\n(define (main) : i64 0)\n' "$module" > "$dir/src/main.tl"
+    status=0
+    "$compiler" check "$dir/src/main.tl" > "$dir/out.txt" 2> "$dir/err.txt" || status=$?
+    if [ "$status" -ne 1 ] || grep -Fq "file-exists? failed" "$dir/err.txt" ||
+       ! grep -Fq "compiler-load: cannot read import" "$dir/err.txt"; then
+        echo "expected a recoverable import diagnostic, got exit $status" >&2
+        head -c 400 "$dir/err.txt" >&2
+        exit 1
+    fi
+done
+end-file
+exec sh "{{dir}}/verify-overlong-import.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stderr empty
+
+case denied-import-directory-is-diagnosed
+hosts linux
+file src/main.tl
+(import nested.dep)
+(define (main) : i64 0)
+end-file
+file src/nested/dep.tl
+(module nested.dep)
+(define v : i64 1)
+end-file
+file verify-denied-import.sh
+set -eu
+compiler=$1
+dir=$2
+parent="$dir/src/nested"
+mode=$(stat -c '%a' "$parent")
+trap 'chmod "$mode" "$parent"' EXIT
+ulimit -c 0
+"$compiler" check "$dir/src/main.tl" > /dev/null
+chmod a-x "$parent"
+# Privileged runners can traverse a directory despite its search bits.
+if ( : < "$parent/dep.tl" ) 2>/dev/null; then
+    echo "Skipping denied import check because this process can traverse $parent"
+    exit 0
+fi
+status=0
+"$compiler" check "$dir/src/main.tl" > "$dir/out.txt" 2> "$dir/err.txt" || status=$?
+if [ "$status" -ne 1 ] || grep -Fq "file-exists? failed" "$dir/err.txt" ||
+   ! grep -Fq "compiler-load: cannot read import" "$dir/err.txt"; then
+    echo "expected a recoverable import diagnostic, got exit $status" >&2
+    cat "$dir/err.txt" >&2
+    exit 1
+fi
+end-file
+exec sh "{{dir}}/verify-denied-import.sh" "{{compiler}}" "{{dir}}"
+exit 0
+stderr empty

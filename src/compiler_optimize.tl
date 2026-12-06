@@ -17614,13 +17614,17 @@
 ;; This folds latch-local copies such as `%next = mov %step` directly into a
 ;; loop-header phi without relying on whole-function register pressure for the
 ;; allocator to coalesce them.
+(defstruct OptPhiUseInfo
+  (uses (__tl_dyn-array i64))
+  (defs (__tl_dyn-array bool)))
+
 (define (opt-global-copy-subst-instr
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [facts : (& OptGlobalFactTable)]
   [pack-facts : (& pack-facts OptGlobalFactTable)]
   [doms : (& OptDomInfo)]
   [uses : (& uses (__tl_dyn-array i64))]
-  [phi-uses : (& phi-uses (__tl_dyn-array i64))]
+  [phi-uses : (& phi-uses OptPhiUseInfo)]
   [block-id : i64]
   [pos : i64]
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
@@ -17699,11 +17703,12 @@
         [(Word _ (Var group) _ _) (opt-global-copy-has-row? pack-facts group)]
         [_ false]))))
 
-(define (opt-collect-blocks-phi-uses-array
+(define (opt-collect-blocks-phi-use-info
   [vars : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : (__tl_dyn-array i64)
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : OptPhiUseInfo
   (let
     [items : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [defs : (__tl_dyn-array bool) (__tl_make-array bool vars)]
     (match blocks
       [(Array seq)
         (for [bi (iterator.range 0 seq.len)]
@@ -17712,7 +17717,10 @@
               (for [ii
                 (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
                 (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                  [(Phi _ inputs _)
+                  [(Phi dst inputs _)
+                    (when
+                      (and (>= dst 0) (< dst vars))
+                      (set! (array-ref defs dst) true))
                     (for [k (iterator.range 0 inputs.len)]
                       (let
                         [input (ir.compiler-ir-phi-input-seq-borrow inputs k)]
@@ -17725,7 +17733,7 @@
                                 (+ (array-ref items v) 1)))]
                           [_ unit])))]
                   [_ unit]))]))])
-    items))
+    (OptPhiUseInfo items defs)))
 
 ;; A fresh sequence preserves the input for an unchanged opt2 round.
 (define (opt-global-copy-instr-seq
@@ -17733,7 +17741,7 @@
   [pack-facts : (& OptGlobalFactTable)]
   [doms : (& OptDomInfo)]
   [uses : (& uses (__tl_dyn-array i64))]
-  [phi-uses : (& phi-uses (__tl_dyn-array i64))]
+  [phi-uses : (& phi-uses OptPhiUseInfo)]
   [block-id : i64]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
@@ -17770,8 +17778,8 @@
   [uses : (& uses (__tl_dyn-array i64))]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (let
-    [phi-uses : (__tl_dyn-array i64)
-      (opt-collect-blocks-phi-uses-array (array-length uses) blocks)]
+    [phi-uses : OptPhiUseInfo
+      (opt-collect-blocks-phi-use-info (array-length uses) blocks)]
     (opt-blocks-map-seq-at
       blocks
       opt-global-copy-instr-seq
@@ -22065,7 +22073,7 @@
     (& copy-facts OptGlobalFactTable)
     (& doms OptDomInfo)
     (& uses (__tl_dyn-array i64))
-    (& phi-uses (__tl_dyn-array i64))))
+    (& phi-uses OptPhiUseInfo)))
 
 (define (opt-rewrite-phi-inputs
   [rewrite
@@ -22108,14 +22116,15 @@
                 [(Var var)
                   ;; Propagate a copy into phi inputs when every use of the copy
                   ;; is a phi input (zero non-phi uses), keeping live-range
-                  ;; splits that still have non-phi readers.
+                  ;; splits that still have non-phi readers or preserve a
+                  ;; phi-defined anti-dependence split (`prev = cur; cur += k`).
                   (if (and
                     (>= var 0)
                     (< var (array-length uses))
-                    (< var (array-length phi-uses))
+                    (< var (array-length phi-uses.uses))
                     (let
                       [total : i64 (array-ref uses var)]
-                      (and (> total 0) (= total (array-ref phi-uses var)))))
+                      (and (> total 0) (= total (array-ref phi-uses.uses var)))))
                     (let
                       [resolved : ir.CompilerIrValue
                         (opt-global-copy-resolve
@@ -22133,7 +22142,12 @@
                               (and
                                 (>= src 0)
                                 (< src (array-length uses))
-                                (> (array-ref uses src) 2))]
+                                (or
+                                  (> (array-ref uses src) 2)
+                                  (and
+                                    (> (array-ref uses src) 1)
+                                    (< src (array-length phi-uses.defs))
+                                    (array-ref phi-uses.defs src))))]
                             [_ false])))
                         input.value
                         resolved))
@@ -90208,18 +90222,20 @@
         false
         (match (& (array-ref offsets v))
           [(I64 c1)
-            (match (opt-gep-const-bytes
-              type-segment-bases
-              c1
-              (& (array-ref tys v)))
-              [(No) false]
-              [(Some b1)
-                (match (opt-gep-const-bytes type-segment-bases n outer-ty)
-                  [(No) false]
-                  [(Some b2)
-                    (match (opt-bce-version-k-add b1 b2)
-                      [(No) false]
-                      [(Some _) true])])])]
+            (if (= c1 0)
+              false
+              (match (opt-gep-const-bytes
+                type-segment-bases
+                c1
+                (& (array-ref tys v)))
+                [(No) false]
+                [(Some b1)
+                  (match (opt-gep-const-bytes type-segment-bases n outer-ty)
+                    [(No) false]
+                    [(Some b2)
+                      (match (opt-bce-version-k-add b1 b2)
+                        [(No) false]
+                        [(Some _) true])])]))]
           [_ false])))))
 
 (define (opt-gep-split-memuses-blocks!
@@ -90423,28 +90439,30 @@
                       is-addrof))))
               (match (& (array-ref offsets cur))
                 [(I64 c)
-                  (match (opt-gep-const-bytes
-                    type-segment-bases
-                    c
-                    (& (array-ref tys cur)))
-                    [(Some step-bytes)
-                      (match (opt-bce-version-k-add acc-bytes step-bytes)
-                        [(Some next-bytes)
-                          (set! acc-bytes next-bytes)
-                          (set!
-                            root
-                            (ir.compiler-ir-clone-value
-                              (& (array-ref bases cur))))
-                          (+= steps 1)
-                          (match (& root)
-                            [(Var next-v)
-                              (when
-                                (!= next-v cur)
-                                (set! cur next-v)
-                                (set! keep-walking? true))]
-                            [_ unit])]
-                        [(No) unit])]
-                    [(No) unit])]
+                  (when
+                    (or (and (= steps 0) (= add-n 0)) (!= c 0))
+                    (match (opt-gep-const-bytes
+                      type-segment-bases
+                      c
+                      (& (array-ref tys cur)))
+                      [(Some step-bytes)
+                        (match (opt-bce-version-k-add acc-bytes step-bytes)
+                          [(Some next-bytes)
+                            (set! acc-bytes next-bytes)
+                            (set!
+                              root
+                              (ir.compiler-ir-clone-value
+                                (& (array-ref bases cur))))
+                            (+= steps 1)
+                            (match (& root)
+                              [(Var next-v)
+                                (when
+                                  (!= next-v cur)
+                                  (set! cur next-v)
+                                  (set! keep-walking? true))]
+                              [_ unit])]
+                          [(No) unit])]
+                      [(No) unit]))]
                 [_ unit])))
           (let
             [outer-scale : i64
@@ -91266,6 +91284,7 @@
     [def-block-id : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [is-nan-lit : (__tl_dyn-array bool) (__tl_make-array bool frame)]
     [seen : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [block-uses : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [changed? : bool false]
     (opt-commute-order-collect-defs!
       params
@@ -91290,6 +91309,13 @@
                       [block-changed? : bool false]
                       [out-instrs : (__tl_dyn-array ir.CompilerIrInstr)
                         (__tl_make-array ir.CompilerIrInstr icount)]
+                      (for [ii (iterator.range 0 icount)]
+                        (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                          [(Phi _ _ _) unit]
+                          [_
+                            (opt-add-instr-uses!
+                              (&mut block-uses)
+                              (ir.compiler-ir-instr-seq-borrow instrs ii))]))
                       (for [ii (iterator.range 0 icount)]
                         (match (ir.compiler-ir-instr-seq-borrow instrs ii)
                           [(Phi _ _ _)
@@ -91323,7 +91349,13 @@
                                       (or
                                         (<
                                           (array-ref seen l)
-                                          (array-ref uses l))
+                                          (array-ref block-uses l))
+                                        (and
+                                          (= (array-ref defs l) 1)
+                                          (= (array-ref def-block-id l) bi)
+                                          (<
+                                            (array-ref seen l)
+                                            (array-ref uses l)))
                                         (and
                                           (!= (array-ref def-block-id l) bi)
                                           (opt-commute-order-loop-invariant?
@@ -91353,6 +91385,9 @@
                           [_
                             (opt-remove-instr-uses!
                               (&mut seen)
+                              (ir.compiler-ir-instr-seq-borrow instrs ii))
+                            (opt-remove-instr-uses!
+                              (&mut block-uses)
                               (ir.compiler-ir-instr-seq-borrow instrs ii))]))
                       (set!
                         (array-ref out-blocks bi)

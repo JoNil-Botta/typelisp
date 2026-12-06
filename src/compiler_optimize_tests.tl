@@ -48182,6 +48182,29 @@ exit:
                %4 = phi [%3, left], [%2, right] : i64
                return %4")))]
     [split-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks split-fn)]
+    ;; %5 = mov %3 copies a phi %3 that also feeds %6 = add %3, 2 -> keeps %5.
+    [phi-antidep-fn : ir.CompilerIrFunction
+      (opt-global-value-number-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-gvn-function
+          "copy_edge_phi_antidep"
+          (irt.params "n=%0:i64")
+          (I64)
+          (irt.blocks
+            "entry:
+               jump body
+             body:
+               %2 = phi [0, entry], [%5, body] : i64
+               %3 = phi [2, entry], [%6, body] : i64
+               %5 = mov %3 : i64
+               %6 = add %3, 2 : i64
+               %7 = lt %6, %0 : i64
+               branch %7, body, exit
+             exit:
+               %8 = phi [%5, body] : i64
+               return %8")))]
+    [phi-antidep-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks phi-antidep-fn)]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& phi-only-fn))))
       "CopyEdge multi-phi-use output verifies")
@@ -48204,7 +48227,14 @@ exit:
       [inp0 (ir.compiler-ir-phi-input-seq-ref (& split-inputs) 0)]
       (test.assert-true
         (opt.opt-value-eq (& inp0.value) (& (Var 3)))
-        "CopyEdge keeps live-range split %3 when non-phi pack reader survives"))))
+        "CopyEdge keeps live-range split %3 when non-phi pack reader survives"))
+    (let
+      [antidep-inputs : ir.CompilerIrPhiInputSeq
+        (opt-flag-exit-test-phi-inputs (& phi-antidep-blocks) "body" 2)]
+      [inp1 (ir.compiler-ir-phi-input-seq-ref (& antidep-inputs) 1)]
+      (test.assert-true
+        (opt.opt-value-eq (& inp1.value) (& (Var 5)))
+        "CopyEdge keeps phi-defined anti-dependence split %5"))))
 
 (test
   commute-order-live-lhs-dying-rhs
@@ -48266,6 +48296,25 @@ exit:
         6
         (&mut backedge-cache)
         backedge-blocks)]
+    ;; Non-local LHS (%3) used only in a sibling branch is dead in `work` -> must NOT swap.
+    [sibling-blocks : ir.CompilerIrBlockList
+      (irt.blocks
+        "entry:
+           %3 = add %0, 1 : i64
+           branch %2, exit, work
+         work:
+           %4 = add %1, 2 : i64
+           %5 = bit_xor %3, %4 : i64
+           return %5
+         exit:
+           return %3")]
+    [sibling-cache : opt.OptUseCache (opt.opt-use-cache-new)]
+    [sibling-out : ir.CompilerIrBlockList
+      (opt.opt-commute-order-blocks
+        (& (irt.params "a=%0:i64, b=%1:i64, cond=%2:bool"))
+        6
+        (&mut sibling-cache)
+        sibling-blocks)]
     (test.assert-true
       (opt-test-find-binop-operands (& fp-out) 5 4 1)
       "commute_order swaps loop-invariant f64 LHS with dying RHS")
@@ -48277,7 +48326,10 @@ exit:
       "commute_order never swaps non-commutative Sub")
     (test.assert-true
       (opt-test-find-binop-operands (& backedge-out) 5 1 4)
-      "commute_order does not swap when RHS is live-out to a backedge phi")))
+      "commute_order does not swap when RHS is live-out to a backedge phi")
+    (test.assert-true
+      (opt-test-find-binop-operands (& sibling-out) 5 3 4)
+      "commute_order does not treat a sibling-branch use of non-local LHS as live-after")))
 
 (test
   gep-split-chained-const-offset
@@ -48341,6 +48393,26 @@ exit:
             Ordinary
             false)))]
     [ovf-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks ovf-fn)]
+    ;; Zero-offset word-0 Gep (inline Vec.slots sentinel for len_eq/bce) must NOT fold.
+    [zero-base-fn : ir.CompilerIrFunction
+      (opt.opt-gep-split-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (&
+          (Function
+            (opt-test-symbol "gep_chain_zero_base")
+            (irt.params "vec=%0:u64")
+            (I64)
+            6
+            (irt.blocks
+              "entry:
+                 %3 = gep %0, 0 : u8
+                 %4 = gep %3, 1 : i64
+                 %5 = load %4 : i64
+                 return %5")
+            Ordinary
+            false)))]
+    [zero-base-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks zero-base-fn)]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& chain-fn))))
       "chained constant-offset Gep output verifies")
@@ -48358,7 +48430,13 @@ exit:
       "overflowing chained Gep verifies")
     (test.assert-true
       (opt-test-find-gep-shape (& ovf-blocks) 4 3 16)
-      "gep_split refuses to fold overflowing constant Gep offsets")))
+      "gep_split refuses to fold overflowing constant Gep offsets")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& zero-base-fn))))
+      "zero-offset base Gep output verifies")
+    (test.assert-true
+      (opt-test-find-gep-shape (& zero-base-blocks) 4 3 1)
+      "gep_split preserves zero-offset word-0 Gep base for len_eq")))
 
 ;; --- multi-block versioning pipeline self-test --------------------------------------
 ;; Full-pipeline integration: a lowered while loop whose body splits into a

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Exercise the external package link with independent PE/PDB readers.
 set -eu
+. "$(dirname -- "$0")/lib-pe-debug-directory.sh"
 
 compiler=$1
 work=$2
@@ -31,9 +32,9 @@ check_symbols() {
     linked_pdb="$(dirname "$exe")/$locator"
     llvm-pdbutil dump --summary -l "$linked_pdb" > "$work/pdb.raw"
     sed 's/\r$//' "$work/pdb.raw" > "$work/pdb"
-    pe_guid=$(awk '/PDBGUID:/ {print $2}' "$work/pe")
+    pe_guid=$(pe_debug_guid "$work/pe") || fail "$exe has no RSDS GUID"
     pe_age=$(awk '/PDBAge:/ {print $2}' "$work/pe")
-    info_guid=$(awk '/^  GUID:/ {print $2}' "$work/pdb")
+    info_guid=$(awk '/^  GUID:/ {print toupper($2)}' "$work/pdb")
     info_age=$(awk '/^  Age:/ {print $2}' "$work/pdb")
     [ -n "$pe_guid" ] && [ "$pe_guid" = "$info_guid" ] || fail "PE GUID '$pe_guid', PDB GUID '$info_guid'"
     [ -n "$pe_age" ] && [ "$pe_age" = "$info_age" ] || fail "PE age '$pe_age', PDB age '$info_age'"

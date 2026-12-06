@@ -37,7 +37,9 @@
 ;#
 ;# `sign-encoded-representative!` is the only private operation. It accepts
 ;# an already EMSA-encoded, exact modulus-width representative 0 <= m < n
-;# from a strict signature scheme and is not raw RSA or decryption. It draws
+;# from a strict signature scheme and is not raw RSA or decryption. The
+;# import caches the full-modulus Montgomery context (R^2, R, n0) so signing
+;# never rebuilds it. It draws
 ;# xP then xQ of class/2 + 256 bits each (two fills, no retry), maps them to
 ;# rP = 2 + (xP mod (p-2)) and rQ = 2 + (xQ mod (q-2)), blinds m mod p by
 ;# rP^e, exponentiates by dP, unblinds with the Fermat inverse rP^(p-2) (the
@@ -91,6 +93,7 @@
 (defstruct RsaCrtKey
   (:cleanup close-crt-key)
   (public core.RsaPublicKey (:opaque))
+  (modulus arith.KeyModulus (:owned) (:opaque))
   (parts CrtParts (:owned) (:opaque))
   (p arith.PrimeFactor (:owned) (:opaque))
   (q arith.PrimeFactor (:owned) (:opaque))
@@ -706,15 +709,23 @@
                       (close-parts parts)
                       (ErrRsaCrtKey error)]
                     [(OkCheck)
-                      (OkRsaCrtKey
-                        (RsaCrtKey
-                          public
-                          parts
-                          (unsafe
-                            (arith.promote-proven-prime p-candidate))
-                          (unsafe
-                            (arith.promote-proven-prime q-candidate))
-                          true))])])]))])))
+                      (match (arith.key-modulus-new (&mut parts.ws) (& public))
+                        [(ErrKeyModulus error)
+                          (arith.close-candidate q-candidate)
+                          (arith.close-candidate p-candidate)
+                          (close-parts parts)
+                          (ErrRsaCrtKey (from-arith error))]
+                        [(OkKeyModulus modulus)
+                          (OkRsaCrtKey
+                            (RsaCrtKey
+                              public
+                              modulus
+                              parts
+                              (unsafe
+                                (arith.promote-proven-prime p-candidate))
+                              (unsafe
+                                (arith.promote-proven-prime q-candidate))
+                              true))])])])]))])))
 
 ;: Validate OpenSSH-order two-prime components and build a CRT key. Takes
 ;: ownership of `d`, `iqmp`, `p` and `q` and wipes them on every path; the
@@ -925,14 +936,14 @@
         (checked
           (arith.crt-recombine!
             (&mut key.parts.ws)
-            (& key.public)
+            (& key.modulus)
             (&mut s)
             (& key.parts.q)
             (& h)
             (& s2))))
       (match (arith.release-verified
         (&mut key.parts.ws)
-        (& key.public)
+        (& key.modulus)
         (& s)
         (& m))
         [(OkRelease released) (OkReleaseCheck released)]

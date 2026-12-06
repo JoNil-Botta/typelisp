@@ -77,6 +77,15 @@
   (value secret.SecretBytes (:owned) (:opaque))
   (limbs i64 (:opaque)))
 
+;: The full-modulus Montgomery context of one checked public key (padded n,
+;: R^2 and R mod n for the class radix, n0) with its public exponent and
+;: octet width. Built once per key so signing never rebuilds R^2.
+(defstruct KeyModulus
+  (:cleanup close-key-modulus)
+  (context ModulusContext (:owned) (:opaque))
+  (exponent u64 (:opaque))
+  (octets i64 (:opaque)))
+
 ;: An odd candidate above two. It proves nothing about primality.
 (defstruct CandidateModulus
   (:cleanup close-candidate)
@@ -120,6 +129,13 @@
   (:must-use)
   (OkCandidate CandidateModulus (:owned))
   (ErrCandidate RsaArithError))
+
+;: A new key modulus context.
+(defenum KeyModulusResult
+  (:cleanup close-key-modulus-result)
+  (:must-use)
+  (OkKeyModulus KeyModulus (:owned))
+  (ErrKeyModulus RsaArithError))
 
 ;: A completed kernel. Failure leaves no partial result in the output.
 (defenum ArithStatus
@@ -865,12 +881,15 @@
             (write-limbs (&mut ws.value) (* slot-count slot))))]
       (OkFrame (Frame w w w w (cast 0 : u64) 0 slot)))))
 
-;: Workspace and modulus pointers of one factor context.
+;: Workspace and modulus pointers of a context of `expected` limbs.
 (unsafe
-  (define (context-frame [ws : (&mut Workspace)] [ctx : (& ModulusContext)]) : FrameResult
+  (define (frame-of
+    [ws : (&mut Workspace)]
+    [ctx : (& ModulusContext)]
+    [expected : i64]) : FrameResult
     (when
-      (!= ws.factor-limbs ctx.limbs)
-      (return (ErrFrame (ArithWidthMismatch ws.factor-limbs ctx.limbs))))
+      (!= expected ctx.limbs)
+      (return (ErrFrame (ArithWidthMismatch expected ctx.limbs))))
     (let
       [base : Frame
         (try
@@ -892,40 +911,17 @@
             n
             base.slot))))))
 
-;: Workspace frame over the public modulus of a checked key, with R^2 and R
-;: recomputed for the class radix R = 2^(32n): the core's R^2 uses the
-;: modulus's own limb count, which is smaller when n is shorter than its
-;: class. The caller wipes the workspace on every exit.
+;: Workspace and modulus pointers of one factor context.
 (unsafe
-  (define (key-frame [ws : (&mut Workspace)] [key : (& core.RsaPublicKey)]) : FrameResult
-    (unless
-      (core.public-key-state-valid? key)
-      (return (ErrFrame (ArithBadClass 0))))
-    (let
-      [n : i64 (/ (core.modulus-class-bits key) 32)]
-      (when
-        (!= n (* 2 ws.factor-limbs))
-        (return (ErrFrame (ArithWidthMismatch (* 2 ws.factor-limbs) n))))
-      (let
-        [base : Frame
-          (try
-            (unsafe
-              (workspace-frame ws)))]
-        [f : Frame
-          (unsafe
-            (Frame
-              base.w
-              (slot base slot-n)
-              (slot base slot-rr)
-              (slot base slot-one)
-              key.n0-inverse
-              n
-              base.slot))]
-        (unsafe
-          (for [i (iterator.range 0 n)]
-            (st! f.m i (array-ref key.modulus.limbs i)))
-          (montgomery-setup! f))
-        (OkFrame f)))))
+  (define (context-frame [ws : (&mut Workspace)] [ctx : (& ModulusContext)]) : FrameResult
+    (unsafe
+      (frame-of ws ctx ws.factor-limbs))))
+
+;: Workspace and modulus pointers of a key's full-modulus context.
+(unsafe
+  (define (key-frame [ws : (&mut Workspace)] [modulus : (& KeyModulus)]) : FrameResult
+    (unsafe
+      (frame-of ws (& modulus.context) (* 2 ws.factor-limbs)))))
 
 ;: out = 2^(64n) mod m, then R mod m; m is odd and above two.
 (unsafe
@@ -969,6 +965,69 @@
         (montgomery-setup! f)
         (finish! f))
       (OkArith))))
+
+;: Fill a fresh full-width context from a checked key's public modulus. R^2
+;: and R are computed for the class radix R = 2^(32n): the core's R^2 uses
+;: the modulus's own limb count, which is smaller when n is shorter than its
+;: class.
+(unsafe
+  (define (fill-key-context!
+    [ws : (&mut Workspace)]
+    [ctx : (&mut ModulusContext)]
+    [key : (& core.RsaPublicKey)]) : ArithStatus
+    (let
+      [base : Frame
+        (try
+          (unsafe
+            (workspace-frame ws)))]
+      [n : i64 ctx.limbs]
+      [c
+        (try
+          (unsafe
+            (write-limbs (&mut ctx.value) (+ (* 3 n) 1))))]
+      [f : Frame
+        (unsafe
+          (Frame
+            base.w
+            c
+            (ptr-offset c n)
+            (ptr-offset c (* 2 n))
+            key.n0-inverse
+            n
+            base.slot))]
+      (unsafe
+        (for [i (iterator.range 0 n)]
+          (st! c i (array-ref key.modulus.limbs i)))
+        (st! c (* 3 n) f.n0)
+        (montgomery-setup! f)
+        (finish! f))
+      (OkArith))))
+
+;: Build the full-modulus context of a checked key whose class matches the
+;: workspace. Public work; done once per imported key.
+(define (key-modulus-new [ws : (&mut Workspace)] [key : (& core.RsaPublicKey)]) : KeyModulusResult
+  (unless
+    (core.public-key-state-valid? key)
+    (return (ErrKeyModulus (ArithBadClass 0))))
+  (let
+    [n : i64 (/ (core.modulus-class-bits key) 32)]
+    (when
+      (!= n (* 2 ws.factor-limbs))
+      (return (ErrKeyModulus (ArithWidthMismatch (* 2 ws.factor-limbs) n))))
+    (let
+      [context : ModulusContext
+        (ModulusContext (try (zeroed-storage (* 4 (+ (* 3 n) 1)))) n)]
+      (match (unsafe
+        (fill-key-context! ws (&mut context) key))
+        [(ErrArith error)
+          (close-context context)
+          (ErrKeyModulus error)]
+        [(OkArith)
+          (OkKeyModulus
+            (KeyModulus
+              context
+              (core.public-exponent key)
+              (core.modulus-octet-width key)))]))))
 
 ;: Admit an odd candidate above two into a cleanup-owned context. The check
 ;: is a masked scan; only its public accept/reject outcome is declassified.
@@ -1416,7 +1475,7 @@
 ;: Failure zeroes `out`.
 (define (crt-recombine!
   [ws : (&mut Workspace)]
-  [key : (& core.RsaPublicKey)]
+  [modulus : (& KeyModulus)]
   [out : (&mut SecretLimbs)]
   [q : (& SecretLimbs)]
   [h : (& SecretLimbs)]
@@ -1450,7 +1509,7 @@
       [f : Frame
         (try
           (unsafe
-            (key-frame ws key)))]
+            (key-frame ws modulus)))]
       [n : i64 f.n]
       (unsafe
         (set-small! o n 0)
@@ -1482,13 +1541,13 @@
             (require valid)))))))
 
 ;: Fault-check an unreleased CRT candidate s against representative m with
-;: the key's public (n, e): s^e mod n is computed by fixed-shape Montgomery
+;: the key's cached public (n, e) context: s^e mod n is computed by fixed-shape Montgomery
 ;: arithmetic over all 32 public exponent bits and compared with m in fixed
 ;: work, together with s < n and m < n. Only a passing s is released, as
 ;: exactly the modulus octet width.
 (define (release-verified
   [ws : (&mut Workspace)]
-  [key : (& core.RsaPublicKey)]
+  [modulus : (& KeyModulus)]
   [s : (& SecretLimbs)]
   [m : (& SecretLimbs)]) : ReleaseResult
   (let
@@ -1507,13 +1566,13 @@
       [f : Frame
         (try
           (unsafe
-            (key-frame ws key)))]
+            (key-frame ws modulus)))]
       [pass : u64
         (unsafe
           (let
             [e : (MutPtr u32) (slot f slot-aux)]
             [result : (MutPtr u32) (slot f slot-base)]
-            (set-small! e 1 (core.public-exponent key))
+            (set-small! e 1 modulus.exponent)
             (exp-into! result x e 1 f)
             (bit-and
               (bit-and (less-mask x n f.m n) (less-mask y n f.m n))
@@ -1527,7 +1586,7 @@
         (finish! f))
       (unless (set? pass) (return (ErrRelease (ArithFault))))
       (let
-        [width : i64 (core.modulus-octet-width key)]
+        [width : i64 modulus.octets]
         [encoded : buf.ByteBuf (buf.with-capacity width)]
         (for [i (iterator.range 0 width)]
           (let
@@ -1668,6 +1727,13 @@
     (match (candidate-new ws p)
       [(OkCandidate candidate) candidate]
       [(ErrCandidate _) (io.panic "candidate")])))
+
+(cfg
+  test
+  (define (key-modulus-of [ws : (&mut Workspace)] [key : (& core.RsaPublicKey)]) : KeyModulus
+    (match (key-modulus-new ws key)
+      [(OkKeyModulus modulus) modulus]
+      [(ErrKeyModulus _) (io.panic "key modulus")])))
 
 (cfg
   test
@@ -2247,7 +2313,7 @@
   test
   (define (release-count
     [ws : (&mut Workspace)]
-    [key : (& core.RsaPublicKey)]
+    [key : (& KeyModulus)]
     [s : (& SecretLimbs)]
     [m : (& SecretLimbs)]
     [expected : (& buf.ByteBuf)]) : i64
@@ -2302,7 +2368,9 @@
         [residue (zero-of class (FactorWidth)) close-limbs]
         [product (zero-of class (ModulusWidth)) close-limbs]
         [s (zero-of class (ModulusWidth)) close-limbs]
-        [bad (zero-of class (ModulusWidth)) close-limbs])
+        [bad (zero-of class (ModulusWidth)) close-limbs]
+        [modulus (key-modulus-of (&mut ws) (& key)) close-key-modulus])
+      (test.assert-true (workspace-wiped? (& ws)) "workspace wiped after setup")
       (test.assert-true
         (ok? (limbs-mul! (&mut product) (& p) (& q)))
         "p*q status")
@@ -2358,7 +2426,8 @@
                 (& q-inverse)))
             "h status")
           (test.assert-true
-            (ok? (crt-recombine! (&mut ws) (& key) (&mut s) (& q) (& h) (& s2)))
+            (ok?
+              (crt-recombine! (&mut ws) (& modulus) (&mut s) (& q) (& h) (& s2)))
             "recombine status")
           (test.assert-true (same? (& s) (& expected)) "CRT signature")
           (test.assert-true
@@ -2366,7 +2435,7 @@
             "workspace wiped after recombine")
           (let
             [pass-work : i64
-              (release-count (&mut ws) (& key) (& s) (& m) (& s-bytes))]
+              (release-count (&mut ws) (& modulus) (& s) (& m) (& s-bytes))]
             (test.assert-true
               (workspace-wiped? (& ws))
               "workspace wiped after release")
@@ -2374,20 +2443,20 @@
               (ok? (limbs-sub-small! (&mut bad) (& s) 1))
               "flip s")
             (test.assert-i64-eq
-              (release-count (&mut ws) (& key) (& bad) (& m) (& none))
+              (release-count (&mut ws) (& modulus) (& bad) (& m) (& none))
               pass-work
               "fault work")
             (test.assert-true
               (workspace-wiped? (& ws))
               "workspace wiped after fault")
             (test.assert-i64-eq
-              (release-count (&mut ws) (& key) (& n) (& m) (& none))
+              (release-count (&mut ws) (& modulus) (& n) (& m) (& none))
               pass-work
               "out-of-range work"))
           (test.assert-true (ok? (limbs-sub-small! (&mut h) (& p) 1)) "h = p-1")
           (test.assert-i64-eq
             (status-code
-              (crt-recombine! (&mut ws) (& key) (&mut s) (& q) (& h) (& q)))
+              (crt-recombine! (&mut ws) (& modulus) (&mut s) (& q) (& h) (& q)))
             7
             "q*(p-1)+q = n is rejected")
           (with
@@ -2493,12 +2562,13 @@
     (with
       ([ws (workspace-of class) close-workspace]
         [one (raw-limbs class (ModulusWidth) (& one-bytes)) close-limbs]
-        [top (raw-limbs class (ModulusWidth) (& top-bytes)) close-limbs])
+        [top (raw-limbs class (ModulusWidth) (& top-bytes)) close-limbs]
+        [modulus (key-modulus-of (&mut ws) (& key)) close-key-modulus])
       (let
         [work : i64
-          (release-count (&mut ws) (& key) (& one) (& one) (& one-bytes))]
+          (release-count (&mut ws) (& modulus) (& one) (& one) (& one-bytes))]
         (test.assert-i64-eq
-          (release-count (&mut ws) (& key) (& top) (& top) (& top-bytes))
+          (release-count (&mut ws) (& modulus) (& top) (& top) (& top-bytes))
           work
           "n-1 release work")
         (test.assert-true (workspace-wiped? (& ws)) "workspace wiped")))))

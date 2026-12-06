@@ -52,7 +52,7 @@ stdlib.format/debug-registration-call!	4	fixed	expr	tests/integration/format_deb
 stdlib.format/debug-builder-render!	5	variadic	expr	tests/integration/format_debug_builders.tl	ok	default	assembly
 stdlib.format/format-stream-plan!	5	fixed	expr	tests/integration/format_stdio_live_writer.tl	ok	default	assembly
 stdlib.format/format-stream-piece-at-resolved!	16	fixed	expr	tests/integration/format_public_writer_calls.tl	ok	default	assembly
-stdlib.format/format-write-literal-pieces	6	fixed	expr	tests/integration/format_public_writer_calls.tl	ok	default	assembly
+stdlib.format/format-write-literal-pieces	6	fixed	expr	tests/integration/format_stdio_scoped_dispatch.tl	ok	default	assembly
 stdlib.format/format-value-for-writer	16	fixed	expr	tests/integration/format_stdio_scoped_dispatch.tl	ok	default	assembly
 stdlib.format/format-stream-owner-for-writer!	4	fixed	expr	tests/integration/format_stdio_scoped_dispatch.tl	ok	default	assembly
 stdlib.format/format-stream-default-for-writer!	16	fixed	expr	tests/integration/format_stdio_scoped_dispatch.tl	ok	default	assembly

@@ -4,7 +4,7 @@ stdlib.io/array-const-ptr	1	fixed	expr	tests/integration/tlci_native_index_folds
 stdlib.io/print-default-to-fd	4	fixed	expr	tests/integration/format_stdio_empty_newline.tl	ok	default	assembly
 stdlib.io/print-positional-to-fd	4	fixed	expr	tests/integration/format_stdio_empty_newline.tl	ok	default	assembly
 stdlib.io/print-to-fd	5	variadic	expr	tests/integration/format_public_writer_calls.tl	ok	default	assembly
-stdlib.io/println-to-fd	3	variadic	expr	tests/integration/format_stdio_empty_newline.tl	ok	default	assembly
+stdlib.io/println-to-fd	3	variadic	expr	tests/integration/format_public_writer_calls.tl	ok	default	assembly
 stdlib.io/print	2	variadic	expr	tests/integration/format_stdio_family.tl	ok	default	assembly
 stdlib.io/println	1	variadic	expr	tests/integration/tlci_native_format_scanner.tl	ok	default	assembly
 stdlib.io/eprint	2	variadic	expr	tests/integration/format_stdio_family.tl	ok	default	assembly

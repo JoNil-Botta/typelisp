@@ -287,10 +287,16 @@ there can serve as the manifest entry or as imported sources. The compiler
 checks the path and blob of every source or include it loads from the fetched
 checkout, including transitive imports. Only exact tracked file names qualify.
 A nested `target/` elsewhere receives no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is
-fetched and verified. On Windows the final paths for the verified checkout and
-its proof files must fit the host file APIs before the cache entry is published. If
-the remote is unavailable, verification failure stops the build and reports
-the corruption.
+fetched and verified. If the remote is unavailable, verification failure stops
+the build and reports the corruption.
+
+On Windows the cache, its proof files and the dependency build outputs use
+extended-length paths, so they are not limited to `MAX_PATH`. Git for Windows
+cannot check out into a staging directory whose full path is 247 or more UTF-16
+units. A stage is the cache directory plus at most 27 units, so a build that needs
+a checkout rejects a cache directory longer than 219 units before it creates any
+cache directory or runs Git. With the default cache location that admits project
+directories of up to 185 units. A deeper project can set a shorter `cache-dir`.
 
 ### Inspecting the package cache
 

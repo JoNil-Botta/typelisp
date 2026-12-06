@@ -27,6 +27,7 @@
   (blobs blob_map.Map))
 
 (import (vector.vector PackageSourceIndex core) as source_indexes)
+(import (vector.vector String) as leases)
 
 (defstruct PackageSourceInputs
   (indexes source_indexes.Vec))
@@ -97,7 +98,22 @@
 (define (package-cache-lease-path [entry : (& str)]) : String
   (str_cat.str-cat-scoped (string.copy entry) ".lease"))
 
+;; Entries this process holds pinned. Each entry is pinned at most once, so a
+;; repeated hit takes no second lease handle.
+(define package-cache-pinned-entries : leases.Vec
+  (leases.new))
+
+(define (package-cache-entry-pinned? [entry : (& str)]) : bool
+  (leases.contains? (& package-cache-pinned-entries) entry))
+
+;; Record a lease this process now holds shared for the rest of its life.
+(define (package-cache-entry-pinned! [entry : (& str)]) : unit
+  (unless
+    (package-cache-entry-pinned? entry)
+    (leases.push-ref! (&mut package-cache-pinned-entries) (string.copy entry))))
+
 (define (package-cache-pin-entry! [entry : (& str)]) : String
+  (when (package-cache-entry-pinned? entry) (return ""))
   (let
     [path : String (package-cache-lease-path entry)]
     [problem : String (package-cache-guard-path-error (& path))]
@@ -106,7 +122,9 @@
       (return (str_cat.str-cat-scoped "pin cache entry: " problem)))
     (match (fs.file-lock-acquire-shared (& path))
       ;; Dropping the handle keeps the lease until the process exits.
-      [(OkFsFileLock _) ""]
+      [(OkFsFileLock _)
+        (package-cache-entry-pinned! entry)
+        ""]
       [(ErrFsFileLock error)
         (str_cat.str-cat-scoped "pin cache entry: " (io.error-message error))])))
 

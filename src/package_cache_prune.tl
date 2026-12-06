@@ -207,15 +207,17 @@
 (define (status-error [action : (& str)] [status : rooted.Status]) : String
   (cache_tx.status-error action status))
 
-;; Claim `<root>/prune/<pid>-<n>` by exclusive creation.
-(define (claim-token [journal : (& rooted.Directory)]) : String
-  (for [attempt (iterator.range 1 65)]
+;; Claim `<root>/prune/<pid>-<n>` by exclusive creation. `next` carries `n`
+;; across one run, so a run may claim any number of tokens.
+(define (claim-token [journal : (& rooted.Directory)] [next : (&mut i64)]) : String
+  (while true
     (let
       [token : String
         (str_cat.str-cat-scoped
           (string.int->string (fs.process-id))
           "-"
-          (string.int->string attempt))]
+          (string.int->string (deref next)))]
+      [_ (set! (deref next) (+ (deref next) 1))]
       [dir : rooted.Directory
         (rooted.create-directory journal (& token) rooted.never-cancelled)]
       [status : rooted.Status (rooted.directory-status (& dir))]
@@ -280,7 +282,13 @@
         [presence : Presence
           (directory-presence (& (fs.path-join git-path (& name))))]
         (cond
-          [(string.eq (& record.state) "quarantined") ""]
+          [(string.eq (& record.state) "quarantined")
+            (match presence
+              [(Present) ""]
+              ;; A restore moved the generation back to its slot and stopped
+              ;; before it forgot the record; the live slot owns it now.
+              [(Absent) (forget-record! root token)]
+              [(Unknown message) message])]
           [(string.eq (& record.state) "intent")
             (match presence
               [(Present)
@@ -380,13 +388,14 @@
   [journal : (& rooted.Directory)]
   [slot : (& str)]
   [referenced : (& names.Vec)]
+  [next : (&mut i64)]
   [fault : (-> Step bool)]) : Outcome
   (when (names.contains? referenced slot) (return (Skipped "referenced")))
   (match (directory-presence (& (fs.path-join git-path slot)))
     [(Present) unit]
     [_ (return (Skipped "changed"))])
   (let
-    [token : String (claim-token journal)]
+    [token : String (claim-token journal next)]
     (when (string.eq (& token) "") (return (Failed "cannot claim prune token")))
     (let
       [intent : String (write-record! root (& token) "intent" slot)]
@@ -421,6 +430,7 @@
   [journal : (& rooted.Directory)]
   [slot : (& str)]
   [referenced : (& names.Vec)]
+  [next : (&mut i64)]
   [fault : (-> Step bool)]) : Outcome
   (let
     [entry : String (fs.path-join git-path slot)]
@@ -453,7 +463,15 @@
           [(LockedFsFileTryLock held)
             (let
               [result : Outcome
-                (prune-leased! root git-path git journal slot referenced fault)]
+                (prune-leased!
+                  root
+                  git-path
+                  git
+                  journal
+                  slot
+                  referenced
+                  next
+                  fault)]
               [released : String (release-lock held "unlease cache entry: ")]
               (if (string.eq (& released) "")
                 result
@@ -478,12 +496,21 @@
   (let
     [report : Report (Report "" true)]
     [found : names.Vec (candidates git-path referenced)]
+    [next : i64 1]
     (for [slot (names.view (& found))]
       (set!
         report
         (join
           report
-          (match (prune-slot! root git-path git journal slot referenced fault)
+          (match (prune-slot!
+            root
+            git-path
+            git
+            journal
+            slot
+            referenced
+            (&mut next)
+            fault)
             [(Pruned token) (Report (line "pruned" slot (& token)) true)]
             [(Skipped reason) (Report (line "skipped" slot (& reason)) true)]
             [(Failed reason) (Report (line "error" slot (& reason)) false)]))))

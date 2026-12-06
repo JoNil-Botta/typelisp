@@ -447,7 +447,8 @@
 
 ;; Caller holds the slot lock. Pin first: a prune that already moved the
 ;; entry leaves a clean miss. Only a complete hit keeps its pin for the rest
-;; of the process, so a transient look never blocks a repair.
+;; of the process, so a transient look never blocks a repair. An entry this
+;; process already pinned reuses that lease.
 (define (lookup-held
   [destination : (& rooted.Directory)]
   [component : (& str)]
@@ -455,6 +456,9 @@
   [key : (& identity cache.PackageCacheKey)]
   [validate
     : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : cache.PackageCacheEntryState
+  (when
+    (cache.package-cache-entry-pinned? path)
+    (return (observe destination component path key validate)))
   (let
     [lease-path : String (cache.package-cache-lease-path path)]
     [problem : String (cache.package-cache-guard-path-error (& lease-path))]
@@ -479,7 +483,10 @@
           [(CompleteHit _) true]
           [_ false])]
       (if hit
-        state
+        (let
+          ;; Dropping the handle keeps the lease until the process exits.
+          [_ (cache.package-cache-entry-pinned! path)]
+          state)
         (match (fs.file-lock-release lease)
           [(OkIoUnit) state]
           [(ErrIoUnit error)

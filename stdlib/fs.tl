@@ -2872,6 +2872,7 @@
 (define (file-lock-try-acquire [path : (& path str)]) : ResultFsFileTryLock
   (file-lock-try-acquire-mode path 1))
 
+;: Lock `path` in a `file-lock-open-mode` mode; only mode 1 can report busy.
 (define (file-lock-try-acquire-mode [path : (& path str)] [mode : i64]) : ResultFsFileTryLock
   (if (io.empty-path? path)
     (ErrFsFileTryLock (io.invalid-path-error path))

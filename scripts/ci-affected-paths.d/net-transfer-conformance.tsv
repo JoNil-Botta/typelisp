@@ -1,0 +1,3 @@
+path	required	advisory	reason
+stdlib/tests/net_api.tl	stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Fake socket assertions run through the pinned corpus and stdlib fixture verifiers.
+stdlib/tests/net_conformance.tl	stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier,no-libc-dependency-guard	@stdlib	Shared public assertions run through the fake fixture, pinned Linux injection, and Windows injected PE.

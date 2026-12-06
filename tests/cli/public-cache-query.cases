@@ -556,10 +556,11 @@ file outside
 outside the cache
 end-file
 # probe hold|parent LEASE READY RELEASE, probe wait READY RELEASE,
-# probe exclusive LEASE READY RELEASE ENTRY.
+# probe exclusive LEASE READY RELEASE ENTRY, probe remove PARENT NAME.
 file probe.tl
 (import stdlib.byte_buf)
 (import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.io)
 (import stdlib.process)
 (import stdlib.str_cat_runtime as str_cat)
@@ -579,6 +580,15 @@ file probe.tl
         (ready! (& (io.arg 2)))
         (await (& (io.arg 3)))
         0]
+      [(string.eq (& mode) "remove")
+        (with
+          ([root (rooted.open-root (& (io.arg 2)) rooted.never-cancelled) rooted.drop-directory])
+          (let
+            [status : rooted.Status (rooted.remove-entry-tree! (& root) (& (io.arg 3)))]
+            (match status.operation
+              [(Ok) 0]
+              [(or (UnsafeResolution) (WrongKind)) 10]
+              [_ 11])))]
       [(string.eq (& mode) "exclusive")
         (match (fs.file-lock-try-acquire (& (io.arg 2)))
           [(LockedFsFileTryLock _)
@@ -717,8 +727,23 @@ sh jq -es 'any(.[]; .kind == "git-cache" and .outcome == "miss") and any(.[]; .k
 test -f "{{entry}}/typelisp-cache-entry.txt"
 test -d "{{entry}}.moved"
 
+step corrupt-winner-in-use-is-not-moved
+sh printf 'typelisp-package-cache-v1\nurl=%s\ncommit=stale\n' https://github.com/a/b.git > "{{entry}}/typelisp-cache-entry.txt"
+sh "{{dir}}/bin/probe{{exe}}" hold "{{lease}}" "$(cc_native_path "{{dir}}/corrupt-held")" "$(cc_native_path "{{dir}}/corrupt-held.go")" > "{{dir}}/corrupt-hold.out" 2> "{{dir}}/corrupt-hold.err" & CCV_holder=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/corrupt-held" ready "{{holder}}" hold
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
+exit 1
+stderr contains cache entry is corrupt and in use by another process
+sh grep -Fx commit=stale "{{entry}}/typelisp-cache-entry.txt"
+test ! -e "{{entry}}.corrupt.1"
+sh : > "{{dir}}/corrupt-held.go" && wait "{{holder}}"
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
+stdout contains prune_root
+test -d "{{entry}}.corrupt.1"
+sh ! grep -Fx commit=stale "{{entry}}/typelisp-cache-entry.txt"
+
 step purge-owns-only-the-generation
-sh rm -rf "{{entry}}.moved"; cp "{{dir}}/unreferenced.lock" "{{dir}}/p/typelisp.lock"
+sh rm -rf "{{entry}}.moved" "{{entry}}.corrupt.1"; cp "{{dir}}/unreferenced.lock" "{{dir}}/p/typelisp.lock"
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply > "{{dir}}/second.prune"
 stderr empty
 sh CCV_token=$(ls "{{croot}}/prune")
@@ -733,3 +758,17 @@ test -f "{{dir}}/outside"
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache status
 stderr empty
 stdout not-contains invalid cache slot name
+
+step remove-entry-tree-rejects-links
+sh mkdir -p "{{dir}}/rm/tree/sub" && printf 'x\n' > "{{dir}}/rm/tree/sub/file"
+sh mkdir -p "{{dir}}/outside-dir" && printf 'keep\n' > "{{dir}}/outside-dir/sentinel"
+sh if [ "{{host-target}}" = linux-x86_64 ]; then ln -s "{{dir}}/outside-dir" "{{dir}}/rm/link" && ln -s "{{dir}}/outside" "{{dir}}/rm/tree/escape"; else cmd //c mklink /J "$(cc_native_path "{{dir}}/rm/link")" "$(cc_native_path "{{dir}}/outside-dir")" >/dev/null && cmd //c mklink /J "$(cc_native_path "{{dir}}/rm/tree/escape")" "$(cc_native_path "{{dir}}/outside-dir")" >/dev/null; fi
+exec "{{dir}}/bin/probe{{exe}}" remove "{{native-dir}}/rm" link
+exit 10
+test -f "{{dir}}/outside-dir/sentinel"
+sh test -L "{{dir}}/rm/link" || test -e "{{dir}}/rm/link"
+exec "{{dir}}/bin/probe{{exe}}" remove "{{native-dir}}/rm" tree
+exit 0
+test ! -e "{{dir}}/rm/tree"
+test -f "{{dir}}/outside-dir/sentinel"
+test -f "{{dir}}/outside"

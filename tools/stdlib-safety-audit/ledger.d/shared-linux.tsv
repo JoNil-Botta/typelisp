@@ -176,6 +176,7 @@ blocked-call-closure	function:stdlib.fs_rooted/linux-component-outcome	unknown
 blocked-call-closure	function:stdlib.fs_rooted/open-root	unknown
 blocked-call-closure	function:stdlib.fs_rooted/publish-directory!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/quarantine-entry	unknown
+blocked-call-closure	function:stdlib.fs_rooted/remove-entry-tree!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/remove-owned-tree!	unknown
 blocked-call-closure	function:stdlib.fs_rooted/reopen-directory	unknown
 blocked-call-closure	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	unknown
@@ -1730,6 +1731,10 @@ call	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted_linu
 call	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted_linux/linux-rooted-result-ok?
 call	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted/linux-outcome
 call	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted_linux/linux-rooted-rename-no-replace
+call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/directory-status
+call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/ok?
+call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/remove-owned-tree!
+call	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/reopen-directory
 call	function:stdlib.fs_rooted/remove-owned-tree!	function:stdlib.fs_rooted/linux-outcome
 call	function:stdlib.fs_rooted/remove-owned-tree!	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree
 call	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/linux-component-outcome
@@ -6344,15 +6349,15 @@ decl	function:stdlib.fs/windows-nt-create-ok?	function	stdlib/fs.tl	598	3	ordina
 decl	function:stdlib.fs/windows-nt-create-reparse-point?	function	stdlib/fs.tl	618	3	ordinary	-	-	-
 decl	function:stdlib.fs/windows-nt-create-result-normalize	function	stdlib/fs.tl	564	3	ordinary	-	-	-
 decl	function:stdlib.fs/windows?	function	stdlib/fs.tl	2290	3	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	419	5	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	426	5	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-directory!	function	stdlib/fs_rooted.tl	438	5	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/close-file!	function	stdlib/fs_rooted.tl	445	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-directory	function	stdlib/fs_rooted.tl	224	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-file	function	stdlib/fs_rooted.tl	278	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/create-population-directory	function	stdlib/fs_rooted.tl	244	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/directory-control	function	stdlib/fs_rooted.tl	310	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/directory-status	function	stdlib/fs_rooted.tl	162	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/file-status	function	stdlib/fs_rooted.tl	174	5	ordinary	-	-	-
-decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	443	5	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/finish!	function	stdlib/fs_rooted.tl	462	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/finished?	function	stdlib/fs_rooted.tl	92	3	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/linux-component-outcome	function	stdlib/fs_rooted.tl	201	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/linux-outcome	function	stdlib/fs_rooted.tl	102	5	ordinary	-	-	-
@@ -6361,6 +6366,7 @@ decl	function:stdlib.fs_rooted/ok?	function	stdlib/fs_rooted.tl	86	3	ordinary	-	
 decl	function:stdlib.fs_rooted/open-root	function	stdlib/fs_rooted.tl	188	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/publish-directory!	function	stdlib/fs_rooted.tl	349	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/quarantine-entry	function	stdlib/fs_rooted.tl	384	5	ordinary	-	-	-
+decl	function:stdlib.fs_rooted/remove-entry-tree!	function	stdlib/fs_rooted.tl	425	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/remove-owned-tree!	function	stdlib/fs_rooted.tl	405	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted/reopen-directory	function	stdlib/fs_rooted.tl	292	5	ordinary	-	-	-
 decl	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function	stdlib/fs_rooted_linux.tl	2115	5	unsafe	-	-	-
@@ -10795,6 +10801,7 @@ operation	function:stdlib.fs_rooted/open-root	surface:=
 operation	function:stdlib.fs_rooted/open-root	surface:>
 operation	function:stdlib.fs_rooted/open-root	surface:if
 operation	function:stdlib.fs_rooted/publish-directory!	surface:if
+operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:if
 operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:+
 operation	function:stdlib.fs_rooted/reopen-directory	surface:if
 operation	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	surface:<
@@ -23942,6 +23949,47 @@ reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:string-leng
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:syscall
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:unsafe
 reaches-operation	function:stdlib.fs_rooted/quarantine-entry	surface:while
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:!=
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:*
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:+
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:-
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:<
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:<=
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:=
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:>
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:>=
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_array-data
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_array-push!
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_array-set!
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_box-take
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_make-array
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_string_length
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_string_ref
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:array-length
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:array-ref
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:begin
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:bit-and
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:bit-or
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:cast
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:if
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:not
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr->int
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-addr-of
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-cast
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-null?
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-offset
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-read
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:ptr-write!
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:return
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:shl
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:shr
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:string-data
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:string-from-bytes
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:string-length
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:string-ref
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:syscall
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:unsafe
+reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:while
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:!=
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:+
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:-
@@ -49022,6 +49070,7 @@ scc	function:stdlib.fs_rooted/ok?	function:stdlib.fs_rooted/ok?
 scc	function:stdlib.fs_rooted/open-root	function:stdlib.fs_rooted/open-root
 scc	function:stdlib.fs_rooted/publish-directory!	function:stdlib.fs_rooted/publish-directory!
 scc	function:stdlib.fs_rooted/quarantine-entry	function:stdlib.fs_rooted/quarantine-entry
+scc	function:stdlib.fs_rooted/remove-entry-tree!	function:stdlib.fs_rooted/remove-entry-tree!
 scc	function:stdlib.fs_rooted/remove-owned-tree!	function:stdlib.fs_rooted/remove-owned-tree!
 scc	function:stdlib.fs_rooted/reopen-directory	function:stdlib.fs_rooted/reopen-directory
 scc	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory
@@ -52338,6 +52387,7 @@ unsafe-declaration-path	function:stdlib.fs_rooted/linux-component-outcome	presen
 unsafe-declaration-path	function:stdlib.fs_rooted/open-root	present
 unsafe-declaration-path	function:stdlib.fs_rooted/publish-directory!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/quarantine-entry	present
+unsafe-declaration-path	function:stdlib.fs_rooted/remove-entry-tree!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/remove-owned-tree!	present
 unsafe-declaration-path	function:stdlib.fs_rooted/reopen-directory	present
 unsafe-declaration-path	function:stdlib.fs_rooted_linux/linux-rooted-acquire-directory	present

@@ -5,6 +5,64 @@
 ;# A successful result owns one stream and reports the concrete peer endpoint.
 ;# On failure the attempt count and first failure per family cover only destination
 ;# connections. Time spent in DNS, including retries, counts toward the deadline.
+;#
+;# This example gives the native resolver an explicit hosts snapshot and listens
+;# on a host-assigned loopback port. The target selects the adapter and resolver.
+;#
+;# ```typelisp run
+;# ;; doctest-exit: 0
+;# (import stdlib.byte_buf)
+;# (import stdlib.net)
+;# (import stdlib.net.connect)
+;# (import stdlib.net.ip)
+;# (import stdlib.net.resolver)
+;# (import stdlib.net.resolver_config as config)
+;# (import stdlib.net.resolver_policy as policy)
+;# (cfg linux (import stdlib.net.resolver_linux as native))
+;# (cfg windows (import stdlib.net.resolver_windows as native))
+;# (cfg linux (import stdlib.net_linux as sockets))
+;# (cfg windows (import stdlib.net_windows as sockets))
+;#
+;# (define (dial-loopback [port : u16]) : i64
+;#   (let
+;#     [servers : (Array config.Nameserver 0) (make-array config.Nameserver 0)]
+;#     [suffixes : (Array String 0) (make-array String 0)]
+;#     [hosts (byte_buf.str-as-bytes "127.0.0.1 demo.test\n::1 demo.test\n")]
+;#     [now (sockets.now-ms 0)]
+;#     (when (< now 0) (return 1))
+;#     (let [deadline (+ now 10000)]
+;#       (match (native.open (config.from-explicit (& servers) (& suffixes) hosts 1000))
+;#         [(Opened state)
+;#           (match (native.resolve! (&mut state) "demo.test"
+;#                    (resolver.Request (V6ThenV4) deadline 0) net.never-canceled)
+;#             [(Resolved answers)
+;#               (unless (and (= answers.len 2)
+;#                            (ip.ip-eq? (policy.address-ref (& answers) 0)
+;#                                       (& (ip.V6 (ip.ipv6 0 0 0 0 0 0 0 1)))))
+;#                 (return 2))]
+;#             [(ResolveFailed _) (return 2)])
+;#           (match (native.resolve-and-connect! (&mut state) "demo.test" port
+;#                    (connect.Request (OnlyV4) deadline 1024 1) net.never-canceled)
+;#             [(Connected stream peer)
+;#               (with ([client stream net.cleanup-tcp-stream])
+;#                 (if (and (= (net.address-family peer) 4)
+;#                          (= (net.socket-addr-port peer) (cast port : i64)))
+;#                   0 3))]
+;#             [(Stopped _ _) 3])]
+;#         [(OpenFailed _) 4]))))
+;#
+;# (define (main) : i64
+;#   (match (net.socket-addr-v4 (ip.ipv4 127 0 0 1) 0)
+;#     [(Address loopback)
+;#       (match (net.tcp-listener-bind (sockets.adapter) loopback (net.default-limits))
+;#         [(ListenerOk bound)
+;#           (with ([listener bound net.cleanup-tcp-listener])
+;#             (match (net.tcp-listener-local-address! (&mut listener))
+;#               [(Address local) (dial-loopback (cast (net.socket-addr-port local) : u16))]
+;#               [(AddressError _) 5]))]
+;#         [(ListenerError _) 6])]
+;#     [(AddressError _) 7]))
+;# ```
 (import stdlib.arena)
 (import stdlib.iterator)
 (import stdlib.net)

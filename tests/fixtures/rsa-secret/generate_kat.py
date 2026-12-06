@@ -120,3 +120,18 @@ factor_vectors("f1024", 2048, 1024, True)
 factor_vectors("f1536", 3072, 1530, False)
 factor_vectors("f2048", 4096, 2048, False)
 crt_vectors()
+
+
+def modulus_vectors(tag, bits):
+    """A full-width odd public modulus with s and m = s^e mod n for the
+    release fault check; no factorization is needed."""
+    octets = bits // 8
+    n = RNG.getrandbits(bits) | (1 << (bits - 1)) | 1
+    s = RNG.randrange(n)
+    for name, value in (("n", n), ("s", s), ("m", pow(s, 65537, n))):
+        emit("%s-%s" % (tag, name), value, octets)
+
+
+# Appended after the original vectors so their seeded stream is unchanged.
+factor_vectors("f4096", 8192, 4096, False)
+modulus_vectors("m8192", 8192)

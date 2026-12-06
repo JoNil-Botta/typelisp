@@ -35,10 +35,11 @@
 ;# failures collapse to `RsaPrivateInvalidKey`, `RsaPrivateRandom` or
 ;# `RsaPrivateStorage` and carry no component value, width or stage.
 ;#
-;# `sign-encoded-representative!` is the only private operation. It accepts
-;# an already EMSA-encoded, exact modulus-width representative 0 <= m < n
-;# from a strict signature scheme and is not raw RSA or decryption. The
-;# import caches the full-modulus Montgomery context (R^2, R, n0) so signing
+;# `sign-encoded-representative!` is the only private operation, an
+;# `unsafe` contract boundary: the caller asserts that it passes an already
+;# EMSA-encoded, exact modulus-width representative 0 <= m < n of its own
+;# strict signature scheme; it is never raw RSA or decryption. The import
+;# also caches the full-modulus Montgomery context (R^2, R, n0) so signing
 ;# never rebuilds it. It draws
 ;# xP then xQ of class/2 + 256 bits each (two fills, no retry), maps them to
 ;# rP = 2 + (xP mod (p-2)) and rQ = 2 + (xQ mod (q-2)), blinds m mod p by
@@ -949,29 +950,33 @@
         [(OkRelease released) (OkReleaseCheck released)]
         [(ErrRelease error) (ErrReleaseCheck (from-arith error))]))))
 
-;: Internal RSASP1 for strict signature schemes only (PKCS#1 v1.5 signing).
-;: `encoded` must already be the EMSA-encoded representative, exactly the
-;: modulus octet width and below n; this is never raw RSA, decryption or a
+;: Unsafe contract boundary, like `arith.promote-proven-prime`: this is
+;: RSASP1, m^d mod n on whatever representative it is handed, so the caller
+;: asserts that `encoded` is the complete output of a strict signature
+;: encoding (EMSA-PKCS1-v1_5 here) of its own message, exactly the modulus
+;: octet width and below n. It must never receive attacker-chosen or
+;: ciphertext representatives: it is not raw RSA, decryption or a
 ;: chosen-padding operation. Blinding is fixed-work and internal. Only a
 ;: representative that passed s^e mod n = m is released. A fault poisons
 ;: the key (`RsaPrivateFault`); later calls return `RsaPrivateUnusable`.
 ;: Width/range and entropy failures leave the key live.
-(define (sign-encoded-representative!
-  [key : (&mut RsaCrtKey)]
-  [encoded : (& bytes)]) : RsaRepresentativeResult
-  (unless key.live (return (ErrRepresentative (RsaPrivateUnusable))))
-  (let
-    [result : RsaRepresentativeResult
-      (match (sign-core key encoded)
-        [(OkReleaseCheck released) (OkRepresentative released)]
-        [(ErrReleaseCheck error)
-          (match error
-            [(or (RsaPrivateInvalidKey) (RsaPrivateFault))
-              (poison! key)
-              (ErrRepresentative (RsaPrivateFault))]
-            [_ (ErrRepresentative error)])])]
-    (scrub.tree!)
-    result))
+(unsafe
+  (define (sign-encoded-representative!
+    [key : (&mut RsaCrtKey)]
+    [encoded : (& bytes)]) : RsaRepresentativeResult
+    (unless key.live (return (ErrRepresentative (RsaPrivateUnusable))))
+    (let
+      [result : RsaRepresentativeResult
+        (match (sign-core key encoded)
+          [(OkReleaseCheck released) (OkRepresentative released)]
+          [(ErrReleaseCheck error)
+            (match error
+              [(or (RsaPrivateInvalidKey) (RsaPrivateFault))
+                (poison! key)
+                (ErrRepresentative (RsaPrivateFault))]
+              [_ (ErrRepresentative error)])])]
+      (scrub.tree!)
+      result)))
 
 (cfg test (import stdlib.io))
 
@@ -1076,7 +1081,8 @@
     [key : (&mut RsaCrtKey)]
     [m : (& buf.ByteBuf)]
     [expected : (& buf.ByteBuf)]) : i64
-    (match (sign-encoded-representative! key (buf.as-bytes m))
+    (match (unsafe
+      (sign-encoded-representative! key (buf.as-bytes m)))
       [(OkRepresentative released)
         (test.assert-i64-eq
           (buf.length (& released))

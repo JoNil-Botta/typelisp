@@ -216,10 +216,13 @@
       [(OkEncoded owned)
         (let
           [encoded owned]
-          [result : RsaSignResult
-            (match (private.sign-encoded-representative!
-              key
-              (buf.as-bytes (& encoded)))
+          [result
+            : RsaSignResult
+            ; Contract: `encoded` is this call's own EMSA-PKCS1-v1_5 block.
+            (match (unsafe
+              (private.sign-encoded-representative!
+                key
+                (buf.as-bytes (& encoded))))
               [(OkRepresentative signature) (RsaSigned signature)]
               [(ErrRepresentative error) (RsaSignErr (from-private error))])]
           (random.wipe! (buf.as-mut-bytes (&mut encoded)))

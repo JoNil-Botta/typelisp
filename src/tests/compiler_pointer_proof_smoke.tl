@@ -585,7 +585,7 @@
     (driver.compiler-driver-state-install-pools! state)
     (driver.compiler-driver-state-install-interns! state)
     (driver.compiler-driver-state-reset-file-state!
-      (owned_view.compiler-owned-shared-view state))
+      (& (owned_view.compiler-owned-shared-view state)))
     (fs.try-mkdir-if-missing "target")
     (fs.try-mkdir-if-missing "target/exp")
     (fs.try-mkdir-if-missing "target/exp/compiler-pointer-proof")
@@ -629,8 +629,8 @@
       (io.panic
         "pointer-proof smoke: retired source pools invalidated semantic facts"))
     (driver.compiler-driver-state-release-lower-arenas!
-      (owned_view.compiler-owned-shared-view state))
-    (driver.compiler-driver-state-release-file-state! state)
+      (& (owned_view.compiler-owned-shared-view state)))
+    (driver.compiler-driver-state-release-file-state! (& state))
     (ast.ast-node-pool-reader-clear!)
     (unless
       (proof-smoke-has-conversion? input)

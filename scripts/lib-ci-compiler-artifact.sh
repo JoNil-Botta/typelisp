@@ -164,12 +164,36 @@ cica_json() {
 cica_lane_valid() {
     case "$1" in "$CICA_HOST"-[1-9]) return 0 ;; *) return 1 ;; esac
 }
+# Shared POSIX/mawk path and sha256sum line validators for batched awk passes.
+CICA_AWK_REL_OK='
+function cica_rel_ok(p) {
+    if (p == "" || p ~ /[\001-\037\177]/ || substr(p, 1, 1) == "/" || index(p, "\\") > 0 || index(p, ":") > 0) return 0
+    if (p == "." || p == ".." || substr(p, 1, 2) == "./" || substr(p, 1, 3) == "../") return 0
+    if (index(p, "/./") > 0 || index(p, "/../") > 0 || p ~ /\/\.\.?$/ || index(p, "//") > 0) return 0
+    return 1
+}
+function cica_parse_hash(line,    h, m) {
+    h = substr(line, 1, 64)
+    m = substr(line, 65, 2)
+    if (length(h) != 64 || h ~ /[^0-9a-f]/ || (m != "  " && m != " *")) return 0
+    parsed_hash = h
+    parsed_path = substr(line, 67)
+    return 1
+}
+'
 cica_context() (
-    _commit=$(git -C "$CICA_ROOT" rev-parse HEAD)
-    _tree=$(git -C "$CICA_ROOT" rev-parse 'HEAD^{tree}')
-    if [ "$1" = local ]; then
+    _cc_scope=$1 _cc_lane=${2:-} _cc_attempt=${3:-}
+    _revs=$(git -C "$CICA_ROOT" rev-parse HEAD 'HEAD^{tree}')
+    IFS='
+'
+    # shellcheck disable=SC2086
+    set -- $_revs
+    unset IFS
+    [ "$#" -eq 2 ] || cica_fail 'unable to resolve HEAD and tree'
+    _commit=$1 _tree=$2
+    if [ "$_cc_scope" = local ]; then
         [ "${GITHUB_ACTIONS:-}" != true ] || cica_fail 'local mode forbidden in CI'
-        _lane=${2:-${TYPELISP_CI_LANE:-local}}
+        _lane=${_cc_lane:-${TYPELISP_CI_LANE:-local}}
         [ "$_lane" = local ] || cica_lane_valid "$_lane" || cica_fail 'invalid local lane'
         cica_jq -nS --arg c "$_commit" --arg t "$_tree" --arg h "$CICA_HOST" --arg l "$_lane" \
           '{scope:"local",repository:"local",run_id:"local",attempt:0,commit:$c,tree:$t,head:$c,workflow_ref:"local",workflow_sha:$c,host:$h,lane:$l,job:"local"}'
@@ -178,80 +202,131 @@ cica_context() (
     [ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || cica_fail 'required PR workflow context missing'
     [ "${GITHUB_SHA:-}" = "$_commit" ] || cica_fail 'checkout differs from trusted event'
     git -C "$CICA_ROOT" diff --quiet HEAD || cica_fail 'dirty tracked checkout'
-    cica_jq -en --arg n "${GITHUB_RUN_ID:-}" --arg a "${GITHUB_RUN_ATTEMPT:-}" --arg s "${GITHUB_WORKFLOW_SHA:-}" \
-      '$n|test("^[0-9]+$")' >/dev/null
-    cica_jq -en --arg a "$GITHUB_RUN_ATTEMPT" --arg s "$GITHUB_WORKFLOW_SHA" \
-      '($a|test("^[1-9][0-9]*$")) and ($s|test("^[0-9a-f]{40}$"))' >/dev/null || cica_fail 'run attempt/workflow SHA missing'
+    case "${GITHUB_RUN_ID:-}" in '' | *[!0-9]*) cica_fail 'run id missing' ;; esac
+    case "${GITHUB_RUN_ATTEMPT:-}" in '' | 0* | *[!0-9]*) cica_fail 'run attempt/workflow SHA missing' ;; esac
+    ci_compiler_artifact_is_identity "${GITHUB_WORKFLOW_SHA:-}" || cica_fail 'run attempt/workflow SHA missing'
     case "$GITHUB_WORKFLOW_REF" in "$GITHUB_REPOSITORY"/.github/workflows/ci.yml@*) ;; *) cica_fail 'wrong workflow' ;; esac
-    cica_jq -e --arg r "$GITHUB_REPOSITORY" '.repository.full_name==$r and (.pull_request.head.sha|test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH" >/dev/null || cica_fail 'event repository/head mismatch'
-    _lane=${2:-${TYPELISP_CI_LANE:-}}
+    _lane=${_cc_lane:-${TYPELISP_CI_LANE:-}}
     cica_lane_valid "$_lane" || cica_fail 'missing or wrong-host CI lane'
-    _attempt=${3:-$GITHUB_RUN_ATTEMPT}
+    _attempt=${_cc_attempt:-$GITHUB_RUN_ATTEMPT}
     case "$_attempt" in '' | 0* | *[!0-9]*) cica_fail 'invalid lane attempt' ;; esac
     [ "$_attempt" -le "$GITHUB_RUN_ATTEMPT" ] || cica_fail 'lane attempt is later than this run attempt'
-    cica_jq -nS --arg c "$_commit" --arg t "$_tree" --arg h "$CICA_HOST" --arg r "$GITHUB_REPOSITORY" \
+    cica_jq -eS --arg c "$_commit" --arg t "$_tree" --arg h "$CICA_HOST" --arg r "$GITHUB_REPOSITORY" \
       --arg id "$GITHUB_RUN_ID" --argjson a "$_attempt" --arg w "$GITHUB_WORKFLOW_REF" --arg s "$GITHUB_WORKFLOW_SHA" \
-      --arg head "$(cica_jq -r .pull_request.head.sha "$GITHUB_EVENT_PATH")" --arg l "$_lane" \
-      '{scope:"github",repository:$r,run_id:$id,attempt:$a,commit:$c,tree:$t,head:$head,workflow_ref:$w,workflow_sha:$s,host:$h,lane:$l,job:("CI lane "+$l)}'
+      --arg l "$_lane" '
+      if .repository.full_name==$r and (.pull_request.head.sha|type=="string" and test("^[0-9a-f]{40}$")) then
+        {scope:"github",repository:$r,run_id:$id,attempt:$a,commit:$c,tree:$t,head:.pull_request.head.sha,workflow_ref:$w,workflow_sha:$s,host:$h,lane:$l,job:("CI lane "+$l)}
+      else error("event repository/head mismatch") end' "$GITHUB_EVENT_PATH" || cica_fail 'event repository/head mismatch'
 )
 cica_state() {
     cica_file "$CICA_ROOT" "${CICA_WORK#"$CICA_ROOT"/}/draft/context.json" regular >/dev/null
-    cica_json "$CICA_WORK/draft/context.json"
-    _scope=$(cica_jq -r .scope "$CICA_WORK/draft/context.json")
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        _scope=github
+    elif grep -qF '"scope": "local"' "$CICA_WORK/draft/context.json"; then
+        _scope=local
+    else
+        _scope=github
+    fi
     cica_context "$_scope" > "$CICA_SCRATCH/context.json"
     cmp -s "$CICA_SCRATCH/context.json" "$CICA_WORK/draft/context.json" || cica_fail 'producer context changed'
 }
 cica_sources() (
-    # Preserve #6883's raw-byte manifest framing. Batch hashing avoids one
-    # Git Bash process per source on Windows. Only tracked source inputs enter
-    # the closure; generated inputs are bound separately after bootstrap.
+    # Preserve #6883's raw-byte manifest framing. Batch hashing and single-pass
+    # awk/find validation avoid per-file MSYS2 stat/fork overhead on Windows.
+    # Only tracked source inputs enter the closure; generated inputs are bound
+    # separately after bootstrap.
     cd "$CICA_ROOT"
     git ls-files -z -- src stdlib tests > "$CICA_SCRATCH/source-paths.z"
     git -c core.quotePath=false ls-files --stage -- src stdlib tests > "$CICA_SCRATCH/source-modes"
     awk '$1!="100644" && $1!="100755" {exit 1}' "$CICA_SCRATCH/source-modes" || cica_fail 'special tracked source input'
     xargs -0 sha256sum -- < "$CICA_SCRATCH/source-paths.z" > "$CICA_SCRATCH/source-hashes"
     [ -s "$CICA_SCRATCH/source-hashes" ] || cica_fail 'empty source closure'
-    while IFS= read -r _line; do
-        cica_hash_line "$_line"
-        cica_file "$CICA_ROOT" "$CICA_PARSED_PATH" regular >/dev/null || exit 1
-        printf '%s  {root}/%s\n' "$CICA_PARSED_HASH" "$CICA_PARSED_PATH"
-    done < "$CICA_SCRATCH/source-hashes" > "$CICA_SCRATCH/source-manifest"
+    : > "$CICA_SCRATCH/source-manifest"
+    : > "$CICA_SCRATCH/source-tops"
+    LC_ALL=C awk -v out_manifest="$CICA_SCRATCH/source-manifest" -v out_tops="$CICA_SCRATCH/source-tops" "$CICA_AWK_REL_OK"'
+        {
+            if (!cica_parse_hash($0) || !cica_rel_ok(parsed_path)) { bad = 1; exit 1 }
+            printf "%s  {root}/%s\n", parsed_hash, parsed_path > out_manifest
+            split(parsed_path, parts, "/")
+            top[parts[1]] = 1
+        }
+        END {
+            if (bad || NR == 0) exit 1
+            for (t in top) print "./" t > out_tops
+        }
+    ' "$CICA_SCRATCH/source-hashes" || cica_fail 'unsafe source digest or path'
+    tr '\n' '\0' < "$CICA_SCRATCH/source-tops" | xargs -0 sh -c 'exec find "$@" ! -type d ! -type f -print' _ \
+        > "$CICA_SCRATCH/source-special" || cica_fail 'source tree enumeration failed'
+    if [ -s "$CICA_SCRATCH/source-special" ]; then
+        LC_ALL=C awk '
+            NR == FNR { sub(/^\.\//, ""); bad[$0] = 1; next }
+            {
+                p = substr($0, 67)
+                if (p in bad) exit 1
+                n = split(p, parts, "/")
+                cur = ""
+                for (i = 1; i < n; i++) {
+                    cur = (i == 1 ? parts[i] : cur "/" parts[i])
+                    if (cur in bad) exit 1
+                }
+            }
+        ' "$CICA_SCRATCH/source-special" "$CICA_SCRATCH/source-hashes" || cica_fail 'symlink or special tracked source path'
+    fi
     LC_ALL=C sort -k2 "$CICA_SCRATCH/source-manifest"
 )
 cica_hash_map() (
     cd "$CICA_ROOT"
-    while IFS= read -r _hm_path; do
-        cica_file "$CICA_ROOT" "$_hm_path" regular >/dev/null || exit 1
-        printf '%s\0' "$_hm_path"
-    done > "$CICA_SCRATCH/hash-map-paths.z"
-    [ -s "$CICA_SCRATCH/hash-map-paths.z" ] || cica_fail 'empty hash inventory'
-    xargs -0 sha256sum -- < "$CICA_SCRATCH/hash-map-paths.z" > "$CICA_SCRATCH/hash-map-raw" || cica_fail 'inventory hashing failed'
-    while IFS= read -r _hm_line; do
-        cica_hash_line "$_hm_line"
-        cica_rel "$CICA_PARSED_PATH" || cica_fail 'unsafe inventory path'
-        printf '%s\t%s\n' "$CICA_PARSED_PATH" "$CICA_PARSED_HASH"
-    done < "$CICA_SCRATCH/hash-map-raw" > "$CICA_SCRATCH/hash-map-entries"
+    : > "$CICA_SCRATCH/hash-map-paths"
+    : > "$CICA_SCRATCH/hash-map-leaves"
+    : > "$CICA_SCRATCH/hash-map-dirs"
+    LC_ALL=C awk -v out_paths="$CICA_SCRATCH/hash-map-paths" \
+        -v out_leaves="$CICA_SCRATCH/hash-map-leaves" \
+        -v out_dirs="$CICA_SCRATCH/hash-map-dirs" "$CICA_AWK_REL_OK"'
+        {
+            if (!cica_rel_ok($0)) { bad = 1; exit 1 }
+            print $0 > out_paths
+            print "./" $0 > out_leaves
+            n = split($0, parts, "/")
+            cur = ""
+            for (i = 1; i < n; i++) {
+                cur = (i == 1 ? parts[i] : cur "/" parts[i])
+                if (!seen_dir[cur]++) print "./" cur > out_dirs
+            }
+        }
+        END { if (bad || NR == 0) exit 1 }
+    ' || cica_fail 'unsafe or empty hash inventory'
+    if [ -s "$CICA_SCRATCH/hash-map-dirs" ]; then
+        tr '\n' '\0' < "$CICA_SCRATCH/hash-map-dirs" | xargs -0 sh -c 'exec find "$@" -prune ! -type d -print' _ \
+            > "$CICA_SCRATCH/hash-map-bad-dirs" || cica_fail 'missing inventory directory'
+        [ ! -s "$CICA_SCRATCH/hash-map-bad-dirs" ] || cica_fail 'symlink inventory directory'
+    fi
+    tr '\n' '\0' < "$CICA_SCRATCH/hash-map-leaves" | xargs -0 sh -c 'exec find "$@" -prune ! -type f -print' _ \
+        > "$CICA_SCRATCH/hash-map-bad-files" || cica_fail 'missing inventory file'
+    [ ! -s "$CICA_SCRATCH/hash-map-bad-files" ] || cica_fail 'non-regular inventory file'
+    tr '\n' '\0' < "$CICA_SCRATCH/hash-map-paths" | xargs -0 sha256sum -- \
+        > "$CICA_SCRATCH/hash-map-raw" || cica_fail 'inventory hashing failed'
+    LC_ALL=C awk "$CICA_AWK_REL_OK"'
+        {
+            if (!cica_parse_hash($0) || !cica_rel_ok(parsed_path)) { bad = 1; exit 1 }
+            printf "%s\t%s\n", parsed_path, parsed_hash
+        }
+        END { if (bad || NR == 0) exit 1 }
+    ' "$CICA_SCRATCH/hash-map-raw" > "$CICA_SCRATCH/hash-map-entries" || cica_fail 'unsafe inventory digest'
     cica_jq -RsS 'split("\n")[:-1]|map(split("\t")|{key:.[0],value:.[1]})|from_entries' "$CICA_SCRATCH/hash-map-entries"
 )
 cica_inventory() {
     _ci_gates=$(ci_gates_list_dir "$CICA_ROOT/scripts/ci-gates.d") || return 1
     _ci_manifests=$(manifest_list_dir "$CICA_ROOT/tests/integration/manifest.d") || return 1
-    {
-        while IFS= read -r _ci_path; do
-            printf '%s\n' "${_ci_path#"$CICA_ROOT"/}"
-        done <<EOF
+    LC_ALL=C awk -v pfx="$CICA_ROOT/" '
+        BEGIN { n = length(pfx) }
+        substr($0, 1, n) == pfx { print substr($0, n + 1); next }
+        { print }
+    ' <<EOF | cica_hash_map
 $_ci_gates
-EOF
-        cat <<'PATHS'
 scripts/ci-compiler-artifacts.tsv
 scripts/expand-integration-manifest.awk
-PATHS
-        while IFS= read -r _ci_path; do
-            printf '%s\n' "${_ci_path#"$CICA_ROOT"/}"
-        done <<EOF
 $_ci_manifests
 EOF
-    } | cica_hash_map
 }
 cica_recipes() {
     cica_hash_map <<'PATHS'
@@ -305,24 +380,28 @@ cica_roles() {
 cica_files() (
     _fi_base=$1
     cd "$_fi_base"
-    find . -type l -print > "$CICA_SCRATCH/symlinks" || cica_fail 'symlink enumeration failed'
-    [ ! -s "$CICA_SCRATCH/symlinks" ] || cica_fail 'symlink in envelope'
-    find . ! -type d ! -type f -print > "$CICA_SCRATCH/special" || cica_fail 'special-file enumeration failed'
-    [ ! -s "$CICA_SCRATCH/special" ] || cica_fail 'special file in envelope'
-    find . -type f -print0 > "$CICA_SCRATCH/files.z" || cica_fail 'file enumeration failed'
+    : > "$CICA_SCRATCH/special"
+    : > "$CICA_SCRATCH/files.z"
+    find . \( ! -type d ! -type f -fprint "$CICA_SCRATCH/special" \) -o \( -type f -fprint0 "$CICA_SCRATCH/files.z" \) \
+        || cica_fail 'file enumeration failed'
+    [ ! -s "$CICA_SCRATCH/special" ] || cica_fail 'symlink or special file in envelope'
     if [ -s "$CICA_SCRATCH/files.z" ]; then
         xargs -0 sha256sum -- < "$CICA_SCRATCH/files.z" > "$CICA_SCRATCH/file-hashes" || cica_fail 'file hashing failed'
-    else : > "$CICA_SCRATCH/file-hashes"; fi
-    _fi_count=0
-    while IFS= read -r _fi_line; do
-        _fi_count=$((_fi_count+1))
-        [ "$_fi_count" -le 10000 ] || cica_fail 'too many envelope files'
-        cica_hash_line "$_fi_line"
-        case "$CICA_PARSED_PATH" in ./*) _fi_rel=${CICA_PARSED_PATH#./} ;; *) cica_fail 'nonrelative file enumeration' ;; esac
-        cica_file "$_fi_base" "$_fi_rel" regular >/dev/null || exit 1
-        [ "$_fi_rel" != bundle.json ] || continue
-        printf '%s\t%s\n' "$CICA_PARSED_HASH" "$_fi_rel"
-    done < "$CICA_SCRATCH/file-hashes" > "$CICA_SCRATCH/file-entries"
+    else
+        : > "$CICA_SCRATCH/file-hashes"
+    fi
+    LC_ALL=C awk "$CICA_AWK_REL_OK"'
+        {
+            if (NR > 10000) { bad = 1; exit 1 }
+            if (!cica_parse_hash($0)) { bad = 1; exit 1 }
+            if (substr(parsed_path, 1, 2) != "./") { bad = 1; exit 1 }
+            rel = substr(parsed_path, 3)
+            if (!cica_rel_ok(rel)) { bad = 1; exit 1 }
+            if (rel == "bundle.json") next
+            printf "%s\t%s\n", parsed_hash, rel
+        }
+        END { if (bad) exit 1 }
+    ' "$CICA_SCRATCH/file-hashes" > "$CICA_SCRATCH/file-entries" || cica_fail 'unsafe envelope file entry'
     # GNU wc can stat the same NUL-delimited inventory in one process. No
     # per-file shell, hash, size or jq process is needed on Windows.
     wc -c --files0-from="$CICA_SCRATCH/files.z" > "$CICA_SCRATCH/file-sizes" || cica_fail 'file sizing failed'
@@ -333,16 +412,15 @@ cica_files() (
       if all(.[]; .bytes|type=="number" and .>=0) then . else error("file size missing") end'
 )
 
-cica_copy() (
-    _src=$1 _dest=$2
-    case "$_src" in "$CICA_ROOT"/*) cica_file "$CICA_ROOT" "${_src#"$CICA_ROOT"/}" regular >/dev/null ;; *) cica_fail 'external payload path' ;; esac
-    [ ! -e "$_dest" ] && [ ! -L "$_dest" ] || cica_fail 'snapshot destination exists'
-    _before=$(cica_sha "$_src")
-    [ -s "$_src" ] || cica_fail 'empty snapshot input'
-    mkdir -p "$(dirname -- "$_dest")"
-    cp -p "$_src" "$_dest"
-    [ "$_before" = "$(cica_sha "$_dest")" ] && [ "$_before" = "$(cica_sha "$_src")" ] || cica_fail 'input changed during copy'
-)
+cica_copy() {
+    _cc_src=$1 _cc_dest=$2
+    case "$_cc_src" in "$CICA_ROOT"/*) cica_file "$CICA_ROOT" "${_cc_src#"$CICA_ROOT"/}" regular >/dev/null ;; *) cica_fail 'external payload path' ;; esac
+    [ ! -e "$_cc_dest" ] && [ ! -L "$_cc_dest" ] || cica_fail 'snapshot destination exists'
+    [ -s "$_cc_src" ] || cica_fail 'empty snapshot input'
+    mkdir -p "${_cc_dest%/*}"
+    cp -p "$_cc_src" "$_cc_dest"
+    cmp -s "$_cc_src" "$_cc_dest" || cica_fail 'input changed during copy'
+}
 cica_identity() (
     _id=$("$1" --producer-identity | tr -d '\r\n')
     ci_compiler_artifact_is_identity "$_id" || cica_fail 'malformed producer identity'
@@ -357,19 +435,51 @@ cica_environment() {
       map(select(.key|test("^TYPELISP_|^(CC|CFLAGS|LDFLAGS|LANG|LC_ALL)$"))) |
       map(.value|= (split($r)|join("{root}"))) | from_entries' | ci_compiler_artifact_sha256_stdin
 }
-cica_binary() (
-    _magic=$(od -An -tx1 -N4 "$1" | tr -d ' \r\n')
+cica_binary() {
     if [ "$CICA_HOST" = linux ]; then
-        [ "$_magic" = 7f454c46 ] && [ "$(od -An -tx1 -j4 -N1 "$1" | tr -d ' \r\n')" = 02 ] && \
-          [ "$(od -An -tx1 -j18 -N2 "$1" | tr -d ' \r\n')" = 3e00 ] || cica_fail 'wrong ELF target'
+        od -An -tx1 -v -N20 "$1" | awk '
+            { for (i = 1; i <= NF; i++) b[n++] = tolower($i) }
+            END {
+                if (n >= 20 && b[0] == "7f" && b[1] == "45" && b[2] == "4c" && b[3] == "46" &&
+                    b[4] == "02" && b[18] == "3e" && b[19] == "00") exit 0
+                exit 1
+            }
+        ' || cica_fail 'wrong ELF target'
     else
-        case "$_magic" in 4d5a*) ;; *) cica_fail 'wrong PE target' ;; esac
-        _offset=$(od -An -tu4 -j60 -N4 "$1" | tr -d ' \r\n')
-        case "$_offset" in '' | *[!0-9]*) cica_fail 'missing PE offset' ;; esac
-        [ "$_offset" -ge 64 ] && [ "$_offset" -le "$(wc -c < "$1")" ] || cica_fail 'invalid PE offset'
-        [ "$(od -An -tx1 -j"$_offset" -N6 "$1" | tr -d ' \r\n')" = 504500006486 ] || cica_fail 'wrong PE architecture'
+        _cb_need=$(od -An -tx1 -v -N512 "$1" | awk '
+            BEGIN {
+                for (i = 0; i < 10; i++) hex[i ""] = i
+                hex["a"] = 10; hex["b"] = 11; hex["c"] = 12; hex["d"] = 13; hex["e"] = 14; hex["f"] = 15
+            }
+            function byte(s) { return hex[substr(s, 1, 1)] * 16 + hex[substr(s, 2, 1)] }
+            { for (i = 1; i <= NF; i++) b[n++] = tolower($i) }
+            END {
+                if (n < 64 || b[0] != "4d" || b[1] != "5a") { print "bad-pe"; exit 0 }
+                off = byte(b[60]) + byte(b[61]) * 256 + byte(b[62]) * 65536 + byte(b[63]) * 16777216
+                if (off < 64) { print "bad-off"; exit 0 }
+                if (off + 6 <= n) {
+                    if (b[off] == "50" && b[off+1] == "45" && b[off+2] == "00" &&
+                        b[off+3] == "00" && b[off+4] == "64" && b[off+5] == "86") { print "ok"; exit 0 }
+                    print "bad-arch"; exit 0
+                }
+                if (n < 512) { print "bad-off"; exit 0 }
+                print "seek:" off
+            }
+        ')
+        case "$_cb_need" in
+            ok) ;;
+            bad-pe) cica_fail 'wrong PE target' ;;
+            bad-off) cica_fail 'invalid PE offset' ;;
+            bad-arch) cica_fail 'wrong PE architecture' ;;
+            seek:*)
+                _cb_off=${_cb_need#seek:}
+                [ "$_cb_off" -le "$(wc -c < "$1")" ] || cica_fail 'invalid PE offset'
+                [ "$(od -An -tx1 -v -j"$_cb_off" -N6 "$1" | tr -d ' \r\n')" = 504500006486 ] || cica_fail 'wrong PE architecture'
+                ;;
+            *) cica_fail 'wrong PE target' ;;
+        esac
     fi
-)
+}
 cica_record() {
     _label=$1; shift
     cica_state
@@ -534,9 +644,10 @@ cica_publish() {
         _reference=$1 _producer=$2 _rec=$_draft/records/reference.json
         cica_json "$_rec"
         [ "$_reference" = "$CICA_ROOT/target/build-invariance/compare/opt2-built/selfhost_main_opt1.s" ] || cica_fail 'unexpected reference path'
-        [ "$(cica_identity "$_producer")" = "$_tree" ] && [ "$(cica_sha "$_producer")" = "$(cica_jq -r .producer_sha256 "$_rec")" ] || cica_fail 'reference producer changed'
+        _prod_sha=$(cica_sha "$_producer")
+        [ "$(cica_identity "$_producer")" = "$_tree" ] && [ "$_prod_sha" = "$(cica_jq -r .producer_sha256 "$_rec")" ] || cica_fail 'reference producer changed'
         _boot=$_draft/roles/bootstrap-converged/manifest.json
-        [ "$(cica_sha "$_producer")" = "$(cica_jq -r '.files["payload/compiler"].sha256' "$_boot")" ] || cica_fail 'reference producer role changed'
+        [ "$_prod_sha" = "$(cica_jq -r '.files["payload/compiler"].sha256' "$_boot")" ] || cica_fail 'reference producer role changed'
         cmp -s "$_reference" "$CICA_ROOT/target/build-invariance/compare/opt1-built/selfhost_main_opt1.s" || cica_fail 'reference comparison missing'
         cica_copy "$_reference" "$_dir/payload/reference.s"
         cica_copy "$CICA_ROOT/target/build-invariance/corpus.txt" "$_dir/inventory/corpus.txt"

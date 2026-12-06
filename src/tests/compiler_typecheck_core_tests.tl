@@ -1397,6 +1397,51 @@
       [(Err message) (io.panic message)]
       [_ (io.panic "identity call must retain the active result region")])))
 
+;; #10788: a plain Copy result has no allocation in the active arena at any
+;; size, so a three-word constructor or argument-free call takes no tag.
+(test
+  plain-copy-results-take-no-active-region
+  (let
+    [pools (ast.ast-node-pool-context-capture-active)]
+    [ctx
+      (tc-checked-nominal-test-context
+        pools
+        (tc_core.tc-job-state-new)
+        "(defstruct Triple (a i64) (b i64) (c i64))\n(define (make) : Triple (Triple 1 2 3))")]
+    [top-env
+      (match (tc_core.tc-build-top-env ctx (tc_core.tc-context-program ctx))
+        [(Ok env) env]
+        [(Err message) (io.panic message)])]
+    [env (tc_core.tc-push-region-id top-env (ci.intern "phase"))]
+    [constructor
+      (match (parser.parse-ast-expr-with-pools
+        (parser.compiler-parse-dispatch-env)
+        pools
+        (macro-output-source-sexpr "(Triple 1 2 3)"))
+        [(Ok value) value]
+        [(Err _) (io.panic "triple constructor must parse")])]
+    [call
+      (match (parser.parse-ast-expr-with-pools
+        (parser.compiler-parse-dispatch-env)
+        pools
+        (macro-output-source-sexpr "(make)"))
+        [(Ok value) value]
+        [(Err _) (io.panic "make call must parse")])]
+    (match (tc_core.tc-expr-id ctx env constructor)
+      [(Ok ty)
+        (unless
+          (tc_core.tc-name-id-list-empty?
+            (tc_core.tc-type-collect-regions (& ty)))
+          (io.panic "plain triple constructor must not carry the active region"))]
+      [(Err message) (io.panic message)])
+    (match (tc_core.tc-expr-id ctx env call)
+      [(Ok ty)
+        (unless
+          (tc_core.tc-name-id-list-empty?
+            (tc_core.tc-type-collect-regions (& ty)))
+          (io.panic "plain triple call result must not carry the active region"))]
+      [(Err message) (io.panic message)])))
+
 (test
   raw-field-store-retargets-unspanned-variant
   (let
@@ -5472,9 +5517,9 @@
       (match (tc_core.tc-arena-phase-token-owner-active deep phase-id)
         [(Some owner) (= owner arena-id)]
         [_ false])
-      (tc_core.tc-string-list-contains
+      (tc_core.tc-name-id-list-contains
         (tc_core.tc-active-cleanup-owners deep)
-        "resource")
+        resource-id)
       (tc_core.tc-lifetime-visible-id? deep arena-id)
       (tc_core.tc-lifetime-visible-id? deep resource-id)
       (tc_core.tc-lifetime-outlives-binding-id? deep arena-id resource-id)
@@ -9088,8 +9133,8 @@
         (tc-bind-cleanup-owner (tc_core.tc-empty-env) owner-id)
         owner-id
         (String))]
-    [owners : tc_core.TcStringList
-      (tc_core.tc-string-list-add Nil (ci.intern-str owner-id))]
+    [owners : tc_core.TcNameIdList
+      (tc_core.tc-name-id-list-add tc_core.TcNameIdList.Nil owner-id)]
     [_install-decoy : unit
       (unsafe
         (ast.ast-node-pool-context-install! pools-b))]

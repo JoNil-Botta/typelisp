@@ -141,9 +141,22 @@
   (+= startups 1)
   0)
 
+(defenum SelectProvider
+  (ScriptedSelect)
+  (NativeSelect ws.WinsockTable))
+
+(define select-provider : SelectProvider
+  (ScriptedSelect))
+
 (define (cleanup)
   (:export-symbol "udp_test_cleanup") : i32
   (+= cleanups 1)
+  (match select-provider
+    [(NativeSelect original)
+      (return
+        (unsafe
+          (original.cleanup)))]
+    [_ unit])
   (set! error-code 10093)
   0)
 
@@ -192,6 +205,125 @@
     [(DatagramOnly) false]
     [_ true]))
 
+(define udp-family : i64
+  0)
+(define udp-peer : net.NetPeer
+  (net.NoPeer))
+(define udp-queued : i32
+  -1)
+(define udp-width : i32
+  0)
+(define udp-flags : i32
+  0)
+(define udp-result : i32
+  0)
+(define udp-error : i32
+  0)
+(define udp-name-size : i32
+  0)
+(define udp-name-damage : i64
+  0)
+(define udp-canceled? : bool
+  false)
+
+(define (ipv4-script?) : bool
+  (or (= udp-family 4) (= fault recycle-socket)))
+
+(define (script-peer [port : i64]) : net.SocketAddr
+  (if (= udp-family 4)
+    (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) port))
+    (net.V6 (net.SocketAddrV6 (ip.ipv6 0 0 0 0 0 0 0 1) port 0))))
+
+(define (same-endpoint? [a : net.SocketAddr] [b : net.SocketAddr]) : bool
+  (and
+    (= (net.socket-addr-port a) (net.socket-addr-port b))
+    (= (net.socket-addr-scope-id a) (net.socket-addr-scope-id b))
+    (ip.ip-eq? (& (net.socket-addr-ip a)) (& (net.socket-addr-ip b)))))
+
+(define (expect-name-scratch
+  [name : (MutPtr ws.WinsockSockAddr)]
+  [size : (MutPtr i32)]) : unit
+  (test.assert-true
+    (=
+      (unsafe
+        (ptr-read size))
+      28)
+    "fresh full sockaddr length")
+  (let
+    [bytes
+      (unsafe
+        (ptr-cast name : (Ptr u8)))]
+    (for [i (iterator.range 0 28)]
+      (test.assert-true
+        (=
+          (unsafe
+            (ptr-read (ptr-offset bytes i)))
+          0)
+        "zeroed sockaddr scratch"))))
+
+(define (decode-script-destination [p : (Ptr ws.WinsockSockAddr)] [size : i32]) : net.SocketAddr
+  (test.assert-true
+    (= size (core.name-size udp-family))
+    "outgoing sockaddr length")
+  (let
+    [name (core.blank-name)]
+    [src
+      (unsafe
+        (ptr-cast p : (Ptr u8)))]
+    [dst
+      (unsafe
+        (ptr-cast (ptr-addr-of name) : (MutPtr u8)))]
+    (for [i (iterator.range 0 (cast size : i64))]
+      (unsafe
+        (ptr-write! (ptr-offset dst i) (ptr-read (ptr-offset src i)))))
+    (match (core.decode name size udp-family)
+      [(Address endpoint) endpoint]
+      [_ (io.panic "invalid outgoing sockaddr")])))
+
+(define (script-send [s : u64] [data : (Ptr u8)] [n : i32] [flags : i32]) : i32
+  (test.assert-true
+    (and (= s last-socket) (not (ptr-null? data)) (= n udp-width) (= flags 0))
+    "scripted UDP send ABI")
+  (+= data-calls 1)
+  (set! error-code udp-error)
+  udp-result)
+
+(define (script-receive [s : u64] [data : (MutPtr u8)] [n : i32] [flags : i32]) : i32
+  (test.assert-true
+    (and
+      (= s last-socket)
+      (not (ptr-null? data))
+      (= n udp-width)
+      (= flags udp-flags))
+    "scripted UDP receive ABI")
+  (+= data-calls 1)
+  (when
+    (!= udp-error 0)
+    (set! error-code udp-error)
+    (when
+      (and (> udp-result n) (> n 0))
+      (unsafe
+        (ptr-write! data 213)))
+    (return udp-result))
+  (when (= udp-queued -1) (set! error-code 10035) (return -1))
+  (let
+    [count
+      (if (< n udp-queued)
+        n
+        udp-queued)]
+    [truncated? (< n udp-queued)]
+    (when (= flags 0) (set! udp-queued -1))
+    (when
+      (> count 0)
+      (unsafe
+        (ptr-write! (ptr-offset data (- (cast count : i64) 1)) 213)))
+    (set! udp-canceled? true)
+    (if truncated?
+      (begin
+        (set! error-code 10040)
+        -1)
+      count)))
+
 (define (socket
   [af : i32]
   [kind : i32]
@@ -206,7 +338,7 @@
       (ptr-null? info)
       (=
         af
-        (if (= fault recycle-socket)
+        (if (ipv4-script?)
           2
           23))
       (=
@@ -275,6 +407,31 @@
       -1)
     0))
 
+(define udp-option-size : i32
+  4)
+(define udp-option-value : i32
+  0)
+(define udp-pending : i32
+  0)
+
+(define (expect-udp-option [s : u64] [level : i32] [key : i32] [size : i32]) : unit
+  (test.assert-true
+    (and
+      (= s last-socket)
+      (= size 4)
+      (or
+        (and
+          (= key 4)
+          (=
+            level
+            (if (= udp-family 4)
+              0
+              41)))
+        (and
+          (= level 65535)
+          (or (= key 4103) (and (= key 32) (= udp-family 4))))))
+    "four-byte UDP option at family-appropriate level"))
+
 (define (set-option
   [s : u64]
   [level : i32]
@@ -282,6 +439,14 @@
   [data : (Ptr u8)]
   [length : i32])
   (:export-symbol "udp_test_set") : i32
+  (when
+    (and (!= udp-family 0) (= stage 4))
+    (expect-udp-option s level name length)
+    (set!
+      udp-option-value
+      (unsafe
+        (ptr-read (ptr-cast data : (Ptr i32)))))
+    (return 0))
   (test.assert-true
     (and
       (= stage 2)
@@ -304,18 +469,18 @@
       (= s last-socket)
       (=
         stage
-        (if (= fault recycle-socket)
+        (if (ipv4-script?)
           2
           3))
       (=
         size
-        (if (= fault recycle-socket)
+        (if (ipv4-script?)
           16
           28))
       (=
         (unsafe
           (deref name).family)
-        (if (= fault recycle-socket)
+        (if (ipv4-script?)
           2
           23)))
     "bind family and order")
@@ -328,8 +493,14 @@
 
 (define (close-socket [s : u64])
   (:export-symbol "udp_test_close") : i32
-  (test.assert-true (> startups cleanups) "close while leased")
   (+= closes 1)
+  (match select-provider
+    [(NativeSelect original)
+      (return
+        (unsafe
+          (original.close s)))]
+    [_ unit])
+  (test.assert-true (> startups cleanups) "close while leased")
   (when
     (= fault invalid-kernel-handle)
     (test.assert-true
@@ -369,6 +540,18 @@
     "fresh peer preflight")
   (+= peer-calls 1)
   (when
+    (!= udp-family 0)
+    (expect-name-scratch name size)
+    (match udp-peer
+      [(Peer endpoint)
+        (unsafe
+          (ptr-write!
+            (ptr-cast name : (MutPtr core.Name))
+            (core.encode endpoint))
+          (ptr-write! size (core.name-size udp-family)))
+        (return 0)]
+      [_ unit]))
+  (when
     (= fault malformed-peer)
     (unsafe
       (ptr-write! size -1))
@@ -384,6 +567,12 @@
   [to : (Ptr ws.WinsockSockAddr)]
   [size : i32])
   (:export-symbol "udp_test_send") : i32
+  (when
+    (!= udp-family 0)
+    (test.assert-true
+      (same-endpoint? (decode-script-destination to size) (script-peer 40000))
+      "sendto endpoint")
+    (return (script-send s data n flags)))
   (test.assert-true
     (and
       (= s last-socket)
@@ -413,6 +602,24 @@
   [data : (MutPtr u8)]
   [size : (MutPtr i32)])
   (:export-symbol "udp_test_get") : i32
+  (when
+    (!= udp-family 0)
+    (expect-udp-option
+      s
+      level
+      name
+      (unsafe
+        (ptr-read size)))
+    (+= option-calls 1)
+    (unsafe
+      (ptr-write! size udp-option-size)
+      (ptr-write!
+        (ptr-cast data : (MutPtr i32))
+        (if (= name 4103)
+          udp-pending
+          udp-option-value)))
+    (when (= name 4103) (set! udp-pending 0))
+    (return 0))
   (test.assert-true
     (and
       (= s last-socket)
@@ -462,6 +669,19 @@
   [from : (MutPtr ws.WinsockSockAddr)]
   [size : (MutPtr i32)])
   (:export-symbol "udp_test_receive") : i32
+  (when
+    (!= udp-family 0)
+    (expect-name-scratch from size)
+    (let
+      [name (core.encode (script-peer 40000))]
+      (cond
+        [(= udp-name-damage 1) (set! name.family 0)]
+        [(= udp-name-damage 2) (set! (array-ref name.body 0) 1)]
+        [else unit])
+      (unsafe
+        (ptr-write! (ptr-cast from : (MutPtr core.Name)) name)
+        (ptr-write! size udp-name-size)))
+    (return (script-receive s data n flags)))
   (test.assert-true
     (and
       (= s last-socket)
@@ -506,6 +726,16 @@
         (ptr-write! data 213))
       1]))
 
+(extern (signal-event [handle : u64]) : i32 (:symbol "SetEvent"))
+(extern (wait-event [handle : u64] [timeout : u32]) : u32 (:symbol "WaitForSingleObject"))
+
+(define entered : u64
+  0)
+(define resume : u64
+  0)
+(define native-revoke? : bool
+  false)
+
 (define (select-read
   [nfds : i32]
   [read-set : (MutPtr ws.WinsockFdSet)]
@@ -513,6 +743,51 @@
   [except-set : (MutPtr ws.WinsockFdSet)]
   [timeout : (Ptr ws.WinsockTimeval)])
   (:export-symbol "udp_test_select") : i32
+  (match select-provider
+    [(NativeSelect original)
+      (+= waits 1)
+      (test.assert-true
+        (and
+          (= nfds 0)
+          (not (ptr-null? read-set))
+          (ptr-null? write-set)
+          (ptr-null? except-set)
+          (=
+            (unsafe
+              (deref read-set).count)
+            1)
+          (=
+            (unsafe
+              (deref timeout).seconds)
+            0)
+          (=
+            (unsafe
+              (deref timeout).microseconds)
+            100000))
+        "one native read slice capped at 100 ms")
+      (test.assert-true
+        (!= (signal-event entered) 0)
+        "entered select with live lease")
+      (when
+        native-revoke?
+        (test.assert-true
+          (= (wait-event resume 10000) 0)
+          "resume native select after revocation"))
+      (let
+        [rc
+          (unsafe
+            (original.select nfds read-set write-set except-set timeout))]
+        (test.assert-i64-eq
+          (cast rc : i64)
+          0
+          "native select timed out on live socket")
+        (unless
+          native-revoke?
+          (test.assert-true
+            (= (wait-event resume 10000) 0)
+            "cancel before returning from readiness"))
+        (return rc))]
+    [_ unit])
   (when
     (match script
       [(or (AcceptRace) (ReadRace)) true]
@@ -692,13 +967,123 @@
     [(Complete) unit]
     [_ (io.panic "close live owner")]))
 
-(extern (signal-event [handle : u64]) : i32 (:symbol "SetEvent"))
-(extern (wait-event [handle : u64] [timeout : u32]) : u32 (:symbol "WaitForSingleObject"))
+(define (native-bind-address) : net.SocketAddr
+  (net.V6 (net.SocketAddrV6 (ip.ipv6 0 0 0 0 0 0 0 1) 0 0)))
 
-(define entered : u64
-  0)
-(define resume : u64
-  0)
+(define (native-canceled?) : bool
+  (= (wait-event resume 0) 0))
+
+(define (cancel-worker [_arg : i64]) : i64
+  (match (net.udp-bind (udp.adapter) (native-bind-address) (net.default-limits))
+    [(UdpError _) (io.panic "bind native cancel socket")]
+    [(UdpOk socket)
+      (with
+        ([owner socket net.cleanup-udp-socket])
+        (let
+          [out (buf.new)]
+          [reply
+            (net.udp-receive-from!
+              (&mut owner)
+              (buf.as-mut-bytes (&mut out))
+              0
+              0
+              (net.NetLimits (net.NoDeadline) native-canceled? 16))]
+          (match reply.status
+            [(Err e)
+              (match e.kind
+                [(Canceled) 42]
+                [_ (io.panic "native wait cancellation kind")])]
+            [_ (io.panic "native wait was not canceled")])))]))
+
+(define (native-owner-dispatch [operation : net.NetOperation] [token : i64]) : net.NetReply
+  (let
+    [adapter (udp.adapter)]
+    [req (net.request operation (net.Datagram) token)]
+    (set! req.address (native-bind-address))
+    (set! req.value 100)
+    (set! req.limits (net.default-limits))
+    (adapter.dispatch adapter.context req (buf.new))))
+
+(define (wait-worker [token : i64]) : i64
+  (let
+    [reply (native-owner-dispatch (net.WaitRead) token)]
+    (test.assert-i64-eq reply.calls 1 "one native select on revoked token")
+    (match reply.step
+      [(Blocked) 42]
+      [_ (io.panic "native wait did not return timeout")])))
+
+(define (assert-native-revoked [token : i64]) : unit
+  (let
+    [reply (native-owner-dispatch (net.LocalAddress) token)]
+    (test.assert-i64-eq reply.calls 0 "revoked token does not dispatch")
+    (match reply.step
+      [(Failed e)
+        (match e.kind
+          [(Closed) unit]
+          [_ (io.panic "revoked token error")])]
+      [_ (io.panic "revoked token still live")])))
+
+;: The events keep the readiness claim live across the controller's action.
+;: Cancellation races the native select. Revocation precedes native select so
+;: its timeout proves closesocket was deferred. The cancellation worker owns
+;: its public UdpSocket; only the private dispatch test shares a token.
+(define (native-wait-case [close? : bool]) : unit
+  (set! native-revoke? close?)
+  (set! entered (event (ptr-null : (Ptr u8)) 1 0 (ptr-null : (Ptr u16))))
+  (set! resume (event (ptr-null : (Ptr u8)) 1 0 (ptr-null : (Ptr u16))))
+  (let
+    [token
+      (if close?
+        (match (native-owner-dispatch (net.Create) -1).step
+          [(Created value) value]
+          [_ (io.panic "create native wait token")])
+        -1)]
+    [worker-entry
+      (if close?
+        wait-worker
+        cancel-worker)]
+    [before-waits waits]
+    [before-closes closes]
+    [before-cleanups cleanups]
+    (match (unsafe
+      (thread.spawn worker-entry token))
+      [(ThreadSpawnErr _) (io.panic "spawn native waiter")]
+      [(ThreadSpawnOk worker)
+        (test.assert-i64-eq
+          (cast (wait-event entered 10000) : i64)
+          0
+          "wait entered")
+        (when
+          close?
+          (let
+            [reply (native-owner-dispatch (net.Close) token)]
+            (match reply.step
+              [(Complete) unit]
+              [_ (io.panic "revoke waiting token")])
+            (test.assert-i64-eq reply.calls 0 "active wait owns cleanup")
+            (assert-native-revoked token)))
+        (test.assert-i64-eq closes before-closes "native close deferred")
+        (test.assert-i64-eq cleanups before-cleanups "Winsock cleanup deferred")
+        (test.assert-true (!= (signal-event resume) 0) "release native waiter")
+        (match (unsafe
+          (thread.wait-for (& worker) 10000))
+          [(ThreadWaitReady) unit]
+          [_ (io.panic "native waiter exceeded bound")])
+        (match (unsafe
+          (thread.join worker))
+          [(ThreadJoinOk result)
+            (test.assert-i64-eq result 42 "native waiter completed")]
+          [_ (io.panic "join native waiter")])])
+    (when close? (assert-native-revoked token))
+    (test.assert-i64-eq waits (+ before-waits 1) "one native readiness slice")
+    (test.assert-i64-eq closes (+ before-closes 1) "one native socket close")
+    (test.assert-i64-eq
+      cleanups
+      (+ before-cleanups 1)
+      "one native Winsock cleanup"))
+  (test.assert-true (!= (close-event entered) 0) "close entered event")
+  (test.assert-true (!= (close-event resume) 0) "close resume event"))
+
 (define probes : i64
   0)
 
@@ -1328,6 +1713,20 @@
 
 (define (connect-once [s : u64] [name : (Ptr ws.WinsockSockAddr)] [size : i32])
   (:export-symbol "tcp_test_connect") : i32
+  (when
+    (!= udp-family 0)
+    (test.assert-true
+      (and (= s last-socket) (= stage 4))
+      "UDP connect after bind")
+    (let
+      [endpoint (decode-script-destination name size)]
+      (match udp-peer
+        [(Peer current)
+          (unless (same-endpoint? current endpoint) (set! udp-queued -1))]
+        [_ unit])
+      (set! udp-peer (net.Peer endpoint)))
+    (+= connects 1)
+    (return 0))
   (test.assert-true
     (and
       (= stage 3)
@@ -1402,8 +1801,9 @@
 (define read-attempts : i64
   0)
 
-(define (stream-read [_s : u64] [p : (MutPtr u8)] [size : i32] [flags : i32])
+(define (stream-read [s : u64] [p : (MutPtr u8)] [size : i32] [flags : i32])
   (:export-symbol "tcp_test_read") : i32
+  (when (!= udp-family 0) (return (script-receive s p size flags)))
   (+= data-calls 1)
   (test.assert-true (and (> size 0) (or (= flags 0) (= flags 2))) "recv ABI")
   (+= read-attempts 1)
@@ -1438,8 +1838,9 @@
             51)))
       1]))
 
-(define (stream-write [_s : u64] [p : (Ptr u8)] [size : i32] [flags : i32])
+(define (stream-write [s : u64] [p : (Ptr u8)] [size : i32] [flags : i32])
   (:export-symbol "tcp_test_write") : i32
+  (when (!= udp-family 0) (return (script-send s p size flags)))
   (+= data-calls 1)
   (test.assert-true (and (> size 0) (= flags 0) (not (ptr-null? p))) "send ABI")
   (match script
@@ -1456,6 +1857,525 @@
     "shutdown only the remaining half")
   (+= shutdowns 1)
   0)
+
+(define (expect-no-peer [peer : net.NetPeer]) : unit
+  (match peer
+    [(NoPeer) unit]
+    [_ (io.panic "unexpected UDP peer metadata")]))
+
+(define (expect-udp-error
+  [result : net.NetIoResult]
+  [kind : net.NetErrorKind]
+  [code : i64]) : unit
+  (match result.status
+    [(Err e)
+      (test.assert-true (= e.kind kind) "UDP error kind")
+      (test.assert-i64-eq e.code code "UDP raw error code")
+      (when
+        (> code 0)
+        (test.assert-true (= e.domain (net.WindowsWsa)) "UDP raw error domain"))]
+    [_ (io.panic "expected UDP error")])
+  (expect-no-peer result.peer))
+
+(define (try-udp
+  [s : (&mut net.UdpSocket)]
+  [data : (&mut buf.ByteBuf)]
+  [op : net.NetOperation]
+  [start : i64]
+  [count : i64]) : net.NetIoResult
+  (match op
+    [(Send) (net.udp-try-send! s (buf.as-bytes (& (deref data))) start count)]
+    [(SendTo)
+      (net.udp-try-send-to!
+        s
+        (buf.as-bytes (& (deref data)))
+        start
+        count
+        (script-peer 40000))]
+    [(Receive) (net.udp-try-receive! s (buf.as-mut-bytes data) start count)]
+    [(PeekDatagram) (net.udp-try-peek! s (buf.as-mut-bytes data) start count)]
+    [(ReceiveFrom)
+      (net.udp-try-receive-from! s (buf.as-mut-bytes data) start count)]
+    [(PeekFrom) (net.udp-try-peek-from! s (buf.as-mut-bytes data) start count)]
+    [_ (io.panic "unexpected UDP operation")]))
+
+(define (one-udp-attempt
+  [s : (&mut net.UdpSocket)]
+  [data : (&mut buf.ByteBuf)]
+  [op : net.NetOperation]
+  [count : i64]
+  [transfers : i64]) : net.NetIoResult
+  (let
+    [before-peers peer-calls]
+    [before-data data-calls]
+    [before-waits waits]
+    [result (try-udp s data op 0 count)]
+    (test.assert-i64-eq peer-calls (+ before-peers 1) "fresh preflight per try")
+    (test.assert-i64-eq
+      data-calls
+      (+ before-data transfers)
+      "one data call per eligible try")
+    (test.assert-i64-eq waits before-waits "try never polls")
+    result))
+
+(define (udp-packet-result
+  [result : net.NetIoResult]
+  [count : i64]
+  [truncated? : bool]
+  [peer : net.NetPeer]) : unit
+  (test.assert-true (net.status-ok? result.status) "UDP packet succeeds")
+  (test.assert-true
+    (and
+      (= result.count count)
+      (= result.truncated? truncated?)
+      (not result.eof?))
+    "UDP packet count and truncation")
+  (match peer
+    [(Peer expected)
+      (match result.peer
+        [(Peer actual)
+          (test.assert-true
+            (same-endpoint? actual expected)
+            "complete packet source")]
+        [_ (io.panic "missing UDP packet peer")])]
+    [(NoPeer) (expect-no-peer result.peer)]))
+
+(define (udp-opposites
+  [s : (&mut net.UdpSocket)]
+  [data : (&mut buf.ByteBuf)]
+  [connected? : bool]) : unit
+  (let
+    [ops
+      (if connected?
+        (array (net.SendTo) (net.ReceiveFrom) (net.PeekFrom))
+        (array (net.Send) (net.Receive) (net.PeekDatagram)))]
+    (for [i (iterator.range 0 3)]
+      (expect-udp-error
+        (one-udp-attempt s data (array-ref ops i) 1 0)
+        (if connected?
+          (net.AlreadyConnected)
+          (net.NotConnected))
+        (if connected?
+          0
+          10057)))))
+
+(define (udp-io-matrix
+  [s : (&mut net.UdpSocket)]
+  [data : (&mut buf.ByteBuf)]
+  [connected? : bool]) : unit
+  (let
+    [send-op
+      (if connected?
+        (net.Send)
+        (net.SendTo))]
+    [peek-op
+      (if connected?
+        (net.PeekDatagram)
+        (net.PeekFrom))]
+    [read-op
+      (if connected?
+        (net.Receive)
+        (net.ReceiveFrom))]
+    [peer
+      (if connected?
+        (net.NoPeer)
+        (net.Peer (script-peer 40000)))]
+    [sizes
+      (array
+        (ann 0 : i64)
+        (ann 1 : i64)
+        (- net.datagram-max 1)
+        net.datagram-max)]
+    (udp-opposites s data connected?)
+    (for [i (iterator.range 0 4)]
+      (let
+        [n (array-ref sizes i)]
+        (set! udp-width (cast n : i32))
+        (set! udp-result udp-width)
+        (udp-packet-result
+          (one-udp-attempt s data send-op n 1)
+          n
+          false
+          (net.NoPeer))
+        (set! udp-queued udp-width)
+        (set! udp-flags 2)
+        (udp-packet-result (one-udp-attempt s data peek-op n 1) n false peer)
+        (udp-packet-result (one-udp-attempt s data peek-op n 1) n false peer)
+        (set! udp-flags 0)
+        (udp-packet-result (one-udp-attempt s data read-op n 1) n false peer)
+        (when
+          (> n 0)
+          (test.assert-i64-eq
+            (cast (buf.ref (& (deref data)) (- n 1)) : i64)
+            213
+            "copied prefix"))
+        (expect-udp-error
+          (one-udp-attempt s data read-op n 1)
+          (net.WouldBlock)
+          10035)
+        (when
+          (< n net.datagram-max)
+          (set! udp-queued (+ udp-width 1))
+          (set! udp-flags 2)
+          (udp-packet-result (one-udp-attempt s data peek-op n 1) n true peer)
+          (set! udp-flags 0)
+          (udp-packet-result (one-udp-attempt s data read-op n 1) n true peer)
+          (expect-udp-error
+            (one-udp-attempt s data read-op n 1)
+            (net.WouldBlock)
+            10035))))
+    (let
+      [before-peers peer-calls]
+      [before-data data-calls]
+      [ops (array send-op peek-op read-op)]
+      (for [i (iterator.range 0 3)]
+        (let
+          [op (array-ref ops i)]
+          (expect-udp-error
+            (try-udp s data op 0 (+ net.datagram-max 1))
+            (net.InvalidRange)
+            0)
+          (expect-udp-error (try-udp s data op -1 1) (net.InvalidRange) 0)
+          (expect-udp-error
+            (try-udp s data op 1 9223372036854775807)
+            (net.InvalidRange)
+            0)))
+      (test.assert-i64-eq
+        peer-calls
+        before-peers
+        "invalid ranges skip peer lookup")
+      (test.assert-i64-eq
+        data-calls
+        before-data
+        "invalid ranges skip data call"))
+    (set! udp-width 2)
+    (for [n (iterator.range 0 2)]
+      (let
+        [before-data data-calls]
+        [before-peers peer-calls]
+        [before-waits waits]
+        (set! udp-result (cast n : i32))
+        (let
+          [result
+            (if connected?
+              (net.udp-send!
+                s
+                (buf.as-bytes (& (deref data)))
+                0
+                2
+                (net.default-limits))
+              (net.udp-send-to!
+                s
+                (buf.as-bytes (& (deref data)))
+                0
+                2
+                (script-peer 40000)
+                (net.default-limits)))]
+          (expect-udp-error result (net.PartialDatagram) 0)
+          (test.assert-i64-eq result.count n "short count preserved"))
+        (test.assert-i64-eq
+          data-calls
+          (+ before-data 1)
+          "partial send is never retried")
+        (test.assert-i64-eq
+          peer-calls
+          (+ before-peers 1)
+          "partial send has one preflight")
+        (test.assert-i64-eq waits before-waits "partial send never waits")))
+    (set! udp-result 3)
+    (expect-udp-error
+      (one-udp-attempt s data send-op 2 1)
+      (net.AdapterCorrupt)
+      0)
+    (set! udp-width 1)
+    (set! udp-result 2)
+    (set! udp-error 10040)
+    (set! (array-ref (deref data).slots 0) 17)
+    (let
+      [before-data data-calls]
+      [before-peers peer-calls]
+      [before-waits waits]
+      [result
+        (if connected?
+          (net.udp-receive! s (buf.as-mut-bytes data) 0 1 (net.default-limits))
+          (net.udp-receive-from!
+            s
+            (buf.as-mut-bytes data)
+            0
+            1
+            (net.default-limits)))]
+      (expect-udp-error result (net.CommittedMetadata) 0)
+      (test.assert-true
+        (and (= result.count 0) (not result.truncated?) (not result.eof?))
+        "impossible receive count trusts no bytes")
+      (test.assert-i64-eq
+        (cast (buf.ref (& (deref data)) 0) : i64)
+        17
+        "impossible receive count leaves output untouched")
+      (test.assert-i64-eq data-calls (+ before-data 1) "no receive retry")
+      (test.assert-i64-eq peer-calls (+ before-peers 1) "one receive preflight")
+      (test.assert-i64-eq waits before-waits "no receive wait"))
+    (set! udp-error 10054)
+    (set! udp-result -1)
+    (let
+      [result (one-udp-attempt s data read-op 1 1)]
+      (expect-udp-error result (net.ConnectionReset) 10054)
+      (test.assert-true
+        (and (= result.count 0) (not result.truncated?))
+        "reset commits no bytes"))
+    (set! udp-error 0)))
+
+(defstruct UdpErrorCase
+  (code i32)
+  (kind net.NetErrorKind))
+
+(define (udp-host-errors [s : (&mut net.UdpSocket)] [data : (&mut buf.ByteBuf)]) : unit
+  (let
+    [cases
+      (array
+        (UdpErrorCase 10004 (net.Interrupted))
+        (UdpErrorCase 10013 (net.PermissionDenied))
+        (UdpErrorCase 10024 (net.ResourceExhausted))
+        (UdpErrorCase 10035 (net.WouldBlock))
+        (UdpErrorCase 10040 (net.MessageTooLarge))
+        (UdpErrorCase 10047 (net.UnsupportedAddressFamily))
+        (UdpErrorCase 10048 (net.AddressInUse))
+        (UdpErrorCase 10049 (net.AddressNotAvailable))
+        (UdpErrorCase 10051 (net.NetworkUnreachable))
+        (UdpErrorCase 10054 (net.ConnectionReset))
+        (UdpErrorCase 10056 (net.AlreadyConnected))
+        (UdpErrorCase 10057 (net.NotConnected))
+        (UdpErrorCase 10060 (net.TimedOut))
+        (UdpErrorCase 10061 (net.ConnectionRefused))
+        (UdpErrorCase 10065 (net.NetworkUnreachable))
+        (UdpErrorCase 10091 (net.Unavailable)))]
+    [before error-reads]
+    (set! udp-width 1)
+    (set! udp-result -1)
+    (for [i (iterator.range 0 (length cases))]
+      (let
+        [case (array-ref cases i)]
+        (set! udp-error case.code)
+        (expect-udp-error
+          (one-udp-attempt s data (net.SendTo) 1 1)
+          case.kind
+          (cast case.code : i64))))
+    (test.assert-i64-eq
+      (- error-reads before)
+      (* 2 (length cases))
+      "one error read per preflight and send"))
+  (set! udp-error 0))
+
+(define (udp-invalid-destination
+  [s : (&mut net.UdpSocket)]
+  [data : (& buf.ByteBuf)]) : unit
+  (let
+    [before-peers peer-calls]
+    [before-data data-calls]
+    [wrong-family
+      (if (= udp-family 6)
+        (net.empty-address)
+        (address))]
+    [bad-scope
+      (net.V6 (net.SocketAddrV6 (ip.ipv6 0 0 0 0 0 0 0 1) 40000 4294967296))]
+    (expect-udp-error
+      (net.udp-try-send-to! s (buf.as-bytes data) 0 1 wrong-family)
+      (net.UnsupportedAddressFamily)
+      0)
+    (expect-udp-error
+      (net.udp-try-send-to! s (buf.as-bytes data) 0 1 bad-scope)
+      (net.InvalidEndpoint)
+      0)
+    (test.assert-i64-eq
+      peer-calls
+      before-peers
+      "invalid endpoint skips preflight")
+    (test.assert-i64-eq data-calls before-data "invalid endpoint skips sendto")))
+
+(define (udp-invalid-source
+  [s : (&mut net.UdpSocket)]
+  [data : (&mut buf.ByteBuf)]
+  [size : i32]
+  [damage : i64]
+  [truncated? : bool]) : unit
+  (set! udp-name-size size)
+  (set! udp-name-damage damage)
+  (set! udp-width 1)
+  (set!
+    udp-queued
+    (if truncated?
+      2
+      1))
+  (set! udp-flags 2)
+  (set! (array-ref (deref data).slots 0) 0)
+  (let
+    [peek (one-udp-attempt s data (net.PeekFrom) 1 1)]
+    (expect-udp-error peek (net.CommittedMetadata) 0)
+    (test.assert-true
+      (and (= peek.count 1) (= peek.truncated? truncated?))
+      "committed peek prefix")
+    (test.assert-i64-eq
+      (cast (buf.ref (& (deref data)) 0) : i64)
+      213
+      "payload prefix survives metadata failure"))
+  (set! udp-flags 0)
+  (set! (array-ref (deref data).slots 0) 0)
+  (let
+    [receive (one-udp-attempt s data (net.ReceiveFrom) 1 1)]
+    (expect-udp-error receive (net.CommittedMetadata) 0)
+    (test.assert-true
+      (and (= receive.count 1) (= receive.truncated? truncated?))
+      "committed receive prefix"))
+  (test.assert-i64-eq
+    (cast (buf.ref (& (deref data)) 0) : i64)
+    213
+    "committed receive copies payload")
+  (expect-udp-error
+    (one-udp-attempt s data (net.ReceiveFrom) 1 1)
+    (net.WouldBlock)
+    10035)
+  (set! udp-name-damage 0)
+  (set! udp-name-size (core.name-size udp-family)))
+
+(define (expect-invalid-option [result : net.NetOptionResult]) : unit
+  (match result
+    [(OptionError e)
+      (test.assert-true (= e.kind (net.AdapterCorrupt)) "invalid option result")]
+    [_ (io.panic "malformed option accepted")]))
+
+(define (expect-option [result : net.NetOptionResult] [expected : i64]) : unit
+  (match result
+    [(Option value) (test.assert-i64-eq value expected "UDP option result")]
+    [_ (io.panic "UDP option failed")]))
+
+(define (udp-options [s : (&mut net.UdpSocket)] [copy : (&mut net.UdpSocket)]) : unit
+  (expect-option (net.udp-set-option! s (net.UnicastHopLimit) 255) 255)
+  (test.assert-i64-eq (cast udp-option-value : i64) 255 "hop setter DWORD")
+  (expect-option (net.udp-get-option! copy (net.UnicastHopLimit)) 255)
+  (set! udp-option-value 0)
+  (expect-invalid-option (net.udp-get-option! s (net.UnicastHopLimit)))
+  (set! udp-option-value 256)
+  (expect-invalid-option (net.udp-get-option! s (net.UnicastHopLimit)))
+  (set! udp-option-value 42)
+  (set! udp-option-size 3)
+  (expect-invalid-option (net.udp-get-option! s (net.UnicastHopLimit)))
+  (set! udp-option-size 4)
+  (when
+    (= udp-family 4)
+    (expect-option (net.udp-set-option! s (net.Broadcast) 1) 1)
+    (test.assert-i64-eq (cast udp-option-value : i64) 1 "broadcast setter BOOL")
+    (set! udp-option-value -7)
+    (expect-option (net.udp-get-option! copy (net.Broadcast)) 1)
+    (set! udp-option-size 1)
+    (expect-invalid-option (net.udp-get-option! s (net.Broadcast))))
+  (set! udp-option-size 5)
+  (set! udp-pending 10054)
+  (let
+    [before option-calls]
+    (match (net.udp-take-error! copy)
+      [(QueryError e)
+        (test.assert-true (= e.kind (net.AdapterCorrupt)) "malformed SO_ERROR")]
+      [_ (io.panic "malformed SO_ERROR accepted")])
+    (test.assert-i64-eq
+      option-calls
+      (+ before 1)
+      "malformed query consumed once"))
+  (set! udp-option-size 4)
+  (match (net.udp-take-error! s)
+    [(NoError) unit]
+    [_ (io.panic "malformed query failed to clear shared error")]))
+
+(define (transfer-canceled?) : bool
+  udp-canceled?)
+
+(define (expect-udp-peer [s : (&mut net.UdpSocket)] [expected : net.SocketAddr]) : unit
+  (match (net.udp-peer-address! s)
+    [(Address actual)
+      (test.assert-true (same-endpoint? actual expected) "shared UDP peer")]
+    [_ (io.panic "missing UDP peer")]))
+
+(define (udp-transfer-matrix [family : i64]) : unit
+  (set! udp-family family)
+  (set! udp-peer (net.NoPeer))
+  (set! udp-name-size (core.name-size family))
+  (set! fault 0)
+  (match (net.udp-bind (script-adapter) (script-peer 0) (net.default-limits))
+    [(UdpError _) (io.panic "script UDP bind")]
+    [(UdpOk socket)
+      (with
+        ([s socket net.cleanup-udp-socket])
+        (let
+          [n (+ net.datagram-max 1)]
+          [data (buf.ByteBuf (__tl_make-array u8 n) n)]
+          (udp-io-matrix (&mut s) (&mut data) false)
+          (udp-host-errors (&mut s) (&mut data))
+          (udp-invalid-destination (&mut s) (& data))
+          (udp-invalid-source (&mut s) (&mut data) 15 0 false)
+          (udp-invalid-source (&mut s) (&mut data) 29 0 true)
+          (when
+            (= family 6)
+            (udp-invalid-source (&mut s) (&mut data) 28 2 false))
+          (set! udp-width 1)
+          (set! udp-queued 1)
+          (set! udp-canceled? false)
+          (let
+            [before-data data-calls]
+            [before-peers peer-calls]
+            [before-waits waits]
+            (udp-packet-result
+              (net.udp-receive-from!
+                (&mut s)
+                (buf.as-mut-bytes (&mut data))
+                0
+                1
+                (net.NetLimits (net.NoDeadline) transfer-canceled? 10))
+              1
+              false
+              (net.Peer (script-peer 40000)))
+            (test.assert-true udp-canceled? "cancel became true inside receive")
+            (test.assert-i64-eq
+              data-calls
+              (+ before-data 1)
+              "committed receive is terminal")
+            (test.assert-i64-eq
+              peer-calls
+              (+ before-peers 1)
+              "committed receive does not preflight again")
+            (test.assert-i64-eq
+              waits
+              before-waits
+              "committed receive does not wait"))
+          (match (net.udp-duplicate! (&mut s))
+            [(UdpError _) (io.panic "duplicate UDP matrix socket")]
+            [(UdpOk duplicate)
+              (with
+                ([copy duplicate net.cleanup-udp-socket])
+                (let
+                  [first (script-peer 40000)]
+                  [second (script-peer 40001)]
+                  [before connects]
+                  (test.assert-true
+                    (net.status-ok?
+                      (net.udp-connect! (&mut s) first (net.default-limits)))
+                    "UDP connect")
+                  (expect-udp-peer (&mut copy) first)
+                  (set! udp-queued 1)
+                  (test.assert-true
+                    (net.status-ok?
+                      (net.udp-connect! (&mut copy) second (net.default-limits)))
+                    "UDP reconnect")
+                  (expect-udp-peer (&mut s) second)
+                  (test.assert-i64-eq
+                    connects
+                    (+ before 2)
+                    "one host connect per peer")
+                  (expect-udp-error
+                    (one-udp-attempt (&mut s) (&mut data) (net.Receive) 1 1)
+                    (net.WouldBlock)
+                    10035)
+                  (udp-io-matrix (&mut copy) (&mut data) true)
+                  (udp-options (&mut s) (&mut copy))))])))])
+  (set! udp-family 0))
 
 (define (script-limits) : net.NetLimits
   (net.NetLimits (net.Deadline 120) cancel-probe 32))
@@ -1767,6 +2687,32 @@
   (test.assert-i64-eq creates closes "balanced TCP descriptors")
   (set! script (DatagramOnly)))
 
+(define (native-wait-table [table : ws.WinsockTable] [image : u64]) : ws.WinsockTable
+  (set!
+    table.cleanup
+    (c-fn-check (ws.winsock-lookup-cleanup image (ffi.cstr "udp_test_cleanup"))))
+  (set!
+    table.close
+    (c-fn-check (ws.winsock-lookup-close image (ffi.cstr "udp_test_close"))))
+  (set!
+    table.select
+    (c-fn-check (ws.winsock-lookup-select image (ffi.cstr "udp_test_select"))))
+  table)
+
+(define (run-native-waits
+  [table : ws.WinsockTable]
+  [original : ws.WinsockTable]) : unit
+  (set! select-provider (NativeSelect original))
+  (unsafe
+    (ws.winsock-write-published-table! table))
+  (native-wait-case false)
+  (native-wait-case true)
+  (set! select-provider (ScriptedSelect))
+  (set! waits 0)
+  (set! closes 0)
+  (set! cleanups 0)
+  unit)
+
 (define (main) : i64
   (cfg
     windows
@@ -1809,19 +2755,14 @@
           [(WinsockTableOk original)
             (let
               [image : u64 (image-module (ptr-null : (Ptr u16)))]
-              [table : ws.WinsockTable original]
+              [table : ws.WinsockTable (native-wait-table original image)]
+              (run-native-waits table original)
               (set!
                 table.startup
                 (c-fn-check
                   (ws.winsock-lookup-startup
                     image
                     (ffi.cstr "udp_test_startup"))))
-              (set!
-                table.cleanup
-                (c-fn-check
-                  (ws.winsock-lookup-cleanup
-                    image
-                    (ffi.cstr "udp_test_cleanup"))))
               (set!
                 table.socket
                 (c-fn-check
@@ -1838,10 +2779,6 @@
                 table.bind
                 (c-fn-check
                   (ws.winsock-lookup-bind image (ffi.cstr "udp_test_bind"))))
-              (set!
-                table.close
-                (c-fn-check
-                  (ws.winsock-lookup-close image (ffi.cstr "udp_test_close"))))
               (set!
                 table.peer-name
                 (c-fn-check
@@ -1866,10 +2803,6 @@
                   (ws.winsock-lookup-duplicate-socket
                     image
                     (ffi.cstr "udp_test_duplicate"))))
-              (set!
-                table.select
-                (c-fn-check
-                  (ws.winsock-lookup-select image (ffi.cstr "udp_test_select"))))
               (set!
                 table.last-error
                 (c-fn-check
@@ -1910,6 +2843,8 @@
                     (ffi.cstr "tcp_test_shutdown"))))
               (unsafe
                 (ws.winsock-write-published-table! table))
+              (udp-transfer-matrix 4)
+              (udp-transfer-matrix 6)
               (tcp-cases)
               (resolver-connect-ownership)
               (unsafe

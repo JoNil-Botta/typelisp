@@ -316,6 +316,19 @@
   (DebugLowerHex)
   (DebugUpperHex))
 
+;: Debug integer modes named for generated code in modules that do not import
+;: stdlib.format; qualified variant names resolve only through an import.
+(define debug-mode-decimal : DebugIntegerMode
+  (DebugDecimal))
+
+;: Lower-hexadecimal Debug integer mode for generated code.
+(define debug-mode-lower-hex : DebugIntegerMode
+  (DebugLowerHex))
+
+;: Upper-hexadecimal Debug integer mode for generated code.
+(define debug-mode-upper-hex : DebugIntegerMode
+  (DebugUpperHex))
+
 ;: Immutable options shared by primitive and custom Debug.
 ;:
 ;: `format-options.alternate` is the pretty/alternate intent. Keeping the
@@ -457,6 +470,17 @@
   [formatter : (&mut formatter Formatter)]
   [text : String]) : unit
   (formatter-write-raw! formatter text))
+
+;: Write borrowed text through the Formatter's current destination. The adapter
+;: owns its String, so the text is copied outside any active arena first.
+(define (formatter-write-text!
+  [formatter : (&mut sink Formatter)]
+  [text : (& piece str)]) : unit
+  (when
+    (if (= formatter.status 0)
+      (> (string.string-length text) 0)
+      false)
+    (formatter-write-raw! formatter (string.copy text))))
 
 ;: Check and reborrow a caller's exclusive Formatter reference.
 (define (formatter-borrow [formatter : (&mut Formatter)]) : (&mut Formatter)
@@ -2133,12 +2157,11 @@
       (unless context.width-present (set! options.width 18)))
     (format-apply-options (format-pointer-core address) true options)))
 
-;: Render one value at the current Debug depth through the shared Formatter.
-(defmacro (debug-render-resolved!
+;: Render one primitive Debug leaf as a String with the context layout.
+(defmacro (debug-leaf-render
   [T : type]
   [value : comptime.Expr]
-  [formatter : comptime.Expr]
-  [context : comptime.Expr]) : unit
+  [context : comptime.Expr]) : String
   (let
     [kind : String (type-kind T)]
     [options : comptime.Expr `(stdlib.format.debug-options ,context)]
@@ -2153,6 +2176,66 @@
         ["u32" true]
         ["u64" true]
         [_ false])]
+    [common : comptime.Expr `(stdlib.format.debug-layout ,context)]
+    [rendered : comptime.Expr
+      (if integer?
+        (let
+          [name : String (comptime.syntax-name-fresh "__tl_debug_integer")]
+          [v : comptime.Expr (comptime.expr-var name)]
+          [signed? : bool
+            (match kind
+              ["i8" true]
+              ["i16" true]
+              ["i32" true]
+              ["i64" true]
+              [_ false])]
+          [bits : comptime.Expr
+            (match kind
+              ["i8" `(cast (cast ,v : u8) : u64)]
+              ["i16" `(cast (cast ,v : u16) : u64)]
+              ["i32" `(cast (cast ,v : u32) : u64)]
+              [_ `(cast ,v : u64)])]
+          (comptime.expr-let-scope
+            name
+            value
+            `(stdlib.format.debug-integer
+              (cast ,v : i64)
+              ,bits
+              ,(comptime.expr-bool signed?)
+              ,options)))
+        (match kind
+          ["bool"
+            `(stdlib.format.format-apply-options
+              (if ,value
+                "true"
+                "false")
+              false
+              ,common)]
+          ["unit"
+            `(begin
+              ,value
+              (stdlib.format.format-apply-options "()" false ,common))]
+          ["char" `(stdlib.format.format-debug-char-core ,value)]
+          ["string" `(stdlib.format.format-debug-string-core (& ,value))]
+          ["f32" `(stdlib.format.debug-float32 ,value ,common)]
+          ["f64" `(stdlib.format.debug-float64 ,value ,common)]
+          ["ptr" `(stdlib.format.debug-pointer (ptr->int ,value) ,context)]
+          ["mut-ptr" `(stdlib.format.debug-pointer (ptr->int ,value) ,context)]
+          [_
+            (comptime.comptime-error
+              (comptime.string-append
+                "format: Debug is not implemented for type "
+                (type-key T)))]))]
+    rendered))
+
+;: Render one value at the current Debug depth through the shared Formatter.
+(defmacro (debug-render-resolved!
+  [T : type]
+  [value : comptime.Expr]
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]) : unit
+  (let
+    [kind : String (type-kind T)]
     [reference? : bool
       (match kind
         ["ref" true]
@@ -2244,73 +2327,12 @@
                     ,value
                     ,formatter
                     ,context)
-                  (let
-                    [common : comptime.Expr
-                      `(stdlib.format.debug-layout ,context)]
-                    [rendered : comptime.Expr
-                      (if integer?
-                        (let
-                          [name : String
-                            (comptime.syntax-name-fresh "__tl_debug_integer")]
-                          [v : comptime.Expr (comptime.expr-var name)]
-                          [signed? : bool
-                            (match kind
-                              ["i8" true]
-                              ["i16" true]
-                              ["i32" true]
-                              ["i64" true]
-                              [_ false])]
-                          [bits : comptime.Expr
-                            (match kind
-                              ["i8" `(cast (cast ,v : u8) : u64)]
-                              ["i16" `(cast (cast ,v : u16) : u64)]
-                              ["i32" `(cast (cast ,v : u32) : u64)]
-                              [_ `(cast ,v : u64)])]
-                          (comptime.expr-let-scope
-                            name
-                            value
-                            `(stdlib.format.debug-integer
-                              (cast ,v : i64)
-                              ,bits
-                              ,(comptime.expr-bool signed?)
-                              ,options)))
-                        (match kind
-                          ["bool"
-                            `(stdlib.format.format-apply-options
-                              (if ,value
-                                "true"
-                                "false")
-                              false
-                              ,common)]
-                          ["unit"
-                            `(begin
-                              ,value
-                              (stdlib.format.format-apply-options
-                                "()"
-                                false
-                                ,common))]
-                          ["char"
-                            `(stdlib.format.format-debug-char-core ,value)]
-                          ["string"
-                            `(stdlib.format.format-debug-string-core (& ,value))]
-                          ["f32" `(stdlib.format.debug-float32 ,value ,common)]
-                          ["f64" `(stdlib.format.debug-float64 ,value ,common)]
-                          ["ptr"
-                            `(stdlib.format.debug-pointer
-                              (ptr->int ,value)
-                              ,context)]
-                          ["mut-ptr"
-                            `(stdlib.format.debug-pointer
-                              (ptr->int ,value)
-                              ,context)]
-                          [_
-                            (comptime.comptime-error
-                              (comptime.string-append
-                                "format: Debug is not implemented for type "
-                                (type-key T)))]))]
-                    `(stdlib.format.formatter-write-string!
-                      ,formatter
-                      ,rendered)))))))))))
+                  `(stdlib.format.formatter-write-string!
+                    ,formatter
+                    (stdlib.format.debug-leaf-render
+                      ,(comptime.type-expr T)
+                      ,value
+                      ,context)))))))))))
 
 ;: Whether this Formatter can accept another write.
 (define (debug-formatter-ready? [formatter : (& Formatter)]) : bool
@@ -2893,9 +2915,9 @@
       (let
         [mode : comptime.Expr
           (match (comptime.expr-string-value selector-expr)
-            ["x?" `stdlib.format.DebugLowerHex]
-            ["X?" `stdlib.format.DebugUpperHex]
-            [_ `stdlib.format.DebugDecimal])]
+            ["x?" `stdlib.format.debug-mode-lower-hex]
+            ["X?" `stdlib.format.debug-mode-upper-hex]
+            [_ `stdlib.format.debug-mode-decimal])]
         [context : comptime.Expr
           `(stdlib.format.DebugContext
             (stdlib.format.DebugOptions
@@ -2921,19 +2943,83 @@
             0
             (!= ,width-kind-expr 0))]
         [type-literal : comptime.Expr (comptime.type-expr T)]
-        (if (= (comptime.expr-list-length items) 0)
-          `(stdlib.format.format-materialize-at!
-            stdlib.format.format-debug-at!
-            ,type-literal
-            ,value
-            ,context
-            ,transported-expr)
-          `(stdlib.format.format-debug-at!
-            ,type-literal
-            ,(comptime.expr-list-nth items 0)
-            ,value
-            ,context
-            ,transported-expr)))]
+        [writer : comptime.Expr
+          (if (= (comptime.expr-list-length items) 2)
+            (comptime.expr-list-nth items 1)
+            (comptime.expr-int 0))]
+        [kind : String (type-kind T)]
+        [reference? : bool
+          (if (string.eq kind "ref")
+            true
+            (string.eq kind "mut-ref"))]
+        [leaf-type : comptime.Expr
+          (if reference?
+            (comptime.reference-element-type T)
+            T)]
+        [leaf-kind : String (type-kind leaf-type)]
+        ;; Primitive leaves never reach an owner hook, so a scoped piece
+        ;; writer receives their render directly. Keep this kind list in step
+        ;; with format-writer-hook-probe.
+        [leaf? : bool
+          (match writer
+            [(comptime.Expr.Int _) false]
+            [_
+              (match leaf-kind
+                ["i8" true]
+                ["i16" true]
+                ["i32" true]
+                ["i64" true]
+                ["u8" true]
+                ["u16" true]
+                ["u32" true]
+                ["u64" true]
+                ["f32" true]
+                ["f64" true]
+                ["bool" true]
+                ["char" true]
+                ["unit" true]
+                ["string" true]
+                ["str" true]
+                [_ false])])]
+        (if leaf?
+          (let
+            [name : String (comptime.syntax-name-fresh "__tl_debug_leaf")]
+            [leaf-value : comptime.Expr
+              (if (if reference?
+                (if (string.eq leaf-kind "str")
+                  false
+                  true)
+                false)
+                `(deref ,value)
+                value)]
+            [rendered : comptime.Expr
+              (if (string.eq leaf-kind "str")
+                `(stdlib.format.format-debug-string-core ,leaf-value)
+                `(stdlib.format.debug-leaf-render
+                  ,(comptime.type-expr leaf-type)
+                  ,leaf-value
+                  ,context))]
+            (comptime.expr-let-scope
+              name
+              rendered
+              `(begin
+                (,writer
+                  ,(comptime.expr-list-nth items 0)
+                  (& ,(comptime.expr-var name)))
+                "")))
+          (if (= (comptime.expr-list-length items) 0)
+            `(stdlib.format.format-materialize-at!
+              stdlib.format.format-debug-at!
+              ,type-literal
+              ,value
+              ,context
+              ,transported-expr)
+            `(stdlib.format.format-debug-at!
+              ,type-literal
+              ,(comptime.expr-list-nth items 0)
+              ,value
+              ,context
+              ,transported-expr))))]
     [_
       (comptime.comptime-error "format: internal terminal prefix is malformed")]))
 
@@ -3946,6 +4032,27 @@
             ["struct" true]
             ["enum" true]
             [_ false])]
+        ;; A u8 witness marks a primitive Debug leaf; keep this kind list in
+        ;; step with format-debug-root-resolved!.
+        [leaf? : bool
+          (match value-kind
+            ["i8" true]
+            ["i16" true]
+            ["i32" true]
+            ["i64" true]
+            ["u8" true]
+            ["u16" true]
+            ["u32" true]
+            ["u64" true]
+            ["f32" true]
+            ["f64" true]
+            ["bool" true]
+            ["char" true]
+            ["unit" true]
+            ["string" true]
+            ["str" true]
+            [_ false])]
+        [witness : comptime.Expr (comptime.expr-int 0)]
         [may-change? : bool false]
         (if owner?
           (let
@@ -3976,9 +4083,13 @@
                   false)
                 false))
             unit))
+        (if leaf?
+          (set! witness `(cast 0 : u8))
+          unit)
         (if may-change?
-          (comptime.expr-bool true)
-          (comptime.expr-int 0))))))
+          (set! witness (comptime.expr-bool true))
+          unit)
+        witness))))
 
 ;: Split a writer pair into its Formatter and piece writer, probe each bound
 ;: operand for a live-Formatter hook, and emit the plan with `format-stream-plan!`.
@@ -4032,6 +4143,13 @@
             [selector : String
               (comptime.expr-string-value (comptime.expr-list-nth fields 10))]
             [default? : bool (string.eq selector "")]
+            [debug? : bool
+              (match selector
+                ["?" true]
+                ["x?" true]
+                ["X?" true]
+                [_ false])]
+            [probe-kind : String ""]
             (while (if default?
               (< slot 10)
               false)
@@ -4049,36 +4167,39 @@
                     [_ (set! default? false)]))
                 unit)
               (set! slot (+ slot 1)))
-            (if (match selector
-              ["?" true]
-              ["x?" true]
-              ["X?" true]
-              [_ false])
+            (if (if debug?
+              true
+              default?)
+              (let
+                [name : String
+                  (match (comptime.expr-list-nth fields 0)
+                    [(comptime.Expr.Var found) found]
+                    [_
+                      (comptime.comptime-error
+                        "format: expected bound stream operand")])]
+                [slot : i64 0]
+                (while (< slot (comptime.expr-list-length names))
+                  (match (comptime.expr-list-nth names slot)
+                    [(comptime.Expr.Var found)
+                      (if (string.eq name found)
+                        (begin
+                          (set!
+                            probe-kind
+                            (type-kind (tuple-element-type types (+ slot 1))))
+                          (set! slot (comptime.expr-list-length names)))
+                        unit)]
+                    [_ unit])
+                  (set! slot (+ slot 1))))
+              unit)
+            ;; Only Debug of a primitive leaf or Display without a hook keeps
+            ;; the borrowed piece writer.
+            (if (if debug?
+              (if (string.eq probe-kind "u8")
+                false
+                true)
+              (string.eq probe-kind "bool"))
               (set! borrow-until (+ index 1))
-              (if default?
-                (let
-                  [name : String
-                    (match (comptime.expr-list-nth fields 0)
-                      [(comptime.Expr.Var found) found]
-                      [_
-                        (comptime.comptime-error
-                          "format: expected bound stream operand")])]
-                  [slot : i64 0]
-                  (while (< slot (comptime.expr-list-length names))
-                    (match (comptime.expr-list-nth names slot)
-                      [(comptime.Expr.Var found)
-                        (if (string.eq name found)
-                          (begin
-                            (if (string.eq
-                              (type-kind (tuple-element-type types (+ slot 1)))
-                              "bool")
-                              (set! borrow-until (+ index 1))
-                              unit)
-                            (set! slot (comptime.expr-list-length names)))
-                          unit)]
-                      [_ unit])
-                    (set! slot (+ slot 1))))
-                unit)))))
+              unit))))
       (set! index (+ index 1)))
     (let
       [write-items : comptime.ExprList (comptime.expr-list-empty)]
@@ -4089,10 +4210,15 @@
           [_ true])]
       (while (>= write-index 0)
         (let
+          ;; After a possible hook, pieces go through the Formatter's current
+          ;; destination. A scoped plan still lends them, since its renders
+          ;; are arena-owned and cannot move into the adapter.
           [writer : comptime.Expr
             (if (< write-index borrow-until)
               write-piece
-              (comptime.expr-int 0))]
+              (match write-piece
+                [(comptime.Expr.Int _) write-piece]
+                [_ `stdlib.format.formatter-write-text!]))]
           [piece : comptime.Expr (comptime.expr-list-nth pieces write-index)]
           [write-item : comptime.Expr
             (if (comptime.expr-string? piece)

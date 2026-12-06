@@ -480,6 +480,7 @@ coverage	function:stdlib.format/debug-tuple-state	unreviewed
 coverage	function:stdlib.format/format-borrowed-display-length	unreviewed
 coverage	function:stdlib.format/formatter-cell	unreviewed
 coverage	function:stdlib.format/formatter-unreachable-write-raw	unreviewed
+coverage	function:stdlib.format/formatter-write-text!	unreviewed
 coverage	function:stdlib.format/formatter-writer	unreviewed
 coverage	function:stdlib.fs/file-kind-directory?	unreviewed
 coverage	function:stdlib.fs/file-kind-other?	unreviewed
@@ -1411,6 +1412,7 @@ coverage	macro:stdlib.clone/deep	unreviewed
 coverage	macro:stdlib.clone/gen-clone	unreviewed
 coverage	macro:stdlib.clone/gen-clone-named	unreviewed
 coverage	macro:stdlib.clone/nominal-hook-name	unreviewed
+coverage	macro:stdlib.format/debug-leaf-render	unreviewed
 coverage	macro:stdlib.format/format-dispatch-with-piece-writer	unreviewed
 coverage	macro:stdlib.format/format-prepare-stream-plan!	unreviewed
 coverage	macro:stdlib.format/format-stream-default-for-writer!	unreviewed
@@ -1596,6 +1598,9 @@ coverage	struct:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMembe
 coverage	value:stdlib.env/env-linux-control-environ-slot	unreviewed
 coverage	value:stdlib.env/env-linux-control-gate-slot	unreviewed
 coverage	value:stdlib.env/env-linux-control-lock-slot	unreviewed
+coverage	value:stdlib.format/debug-mode-decimal	unreviewed
+coverage	value:stdlib.format/debug-mode-lower-hex	unreviewed
+coverage	value:stdlib.format/debug-mode-upper-hex	unreviewed
 coverage	value:stdlib.format/ftoa-cap	unreviewed
 coverage	value:stdlib.format/ftoa-fixed-cap	unreviewed
 coverage	value:stdlib.format/ftoa-fixed-decimal-cap	unreviewed

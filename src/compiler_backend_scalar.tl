@@ -1704,15 +1704,25 @@
                         (compiler-backend-shrinkwrap-incoming-return-ready?
                           selected
                           maybe))
-                        (compiler-backend-emit-return
-                          type-segment-bases
-                          source-function
-                          blocks
-                          maybe
-                          selected
-                          vars
-                          ret-ty
-                          program-index)
+                        (let
+                          [seq : be_state.CompilerBackendAsmBuf
+                            (be_state.compiler-backend-asm-buf-with-capacity
+                              be_state.compiler-backend-asm-seq-capacity)]
+                          (match (compiler-backend-emit-return-into
+                            (&mut seq)
+                            type-segment-bases
+                            source-function
+                            blocks
+                            maybe
+                            selected
+                            vars
+                            ret-ty
+                            program-index)
+                            [(Ok _)
+                              (Ok
+                                (be_state.compiler-backend-asm-buf-finish
+                                  (& seq)))]
+                            [(Err message) (Err message)]))
                         (Err
                           (box
                             (compiler_diagnostic.compiler-diagnostic-at-start
@@ -2726,9 +2736,15 @@
         restore-asm)
       "")))
 
-(define (compiler-backend-emergency-wrap
-  [head : String]
-  [backend-state : be_state.CompilerBackendState]) : String
+(defstruct CompilerBackendEmergencyBracket
+  (save String)
+  (restore String))
+
+;; The save/restore that bracket `head`, the instruction text just emitted,
+;; when an emergency spill is pending; both empty otherwise.
+(define (compiler-backend-emergency-bracket
+  [head : (& head str)]
+  [backend-state : be_state.CompilerBackendState]) : CompilerBackendEmergencyBracket
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
@@ -2773,13 +2789,41 @@
           function-state
           be_state.compiler-backend-scratch-bool-emergency-restore-suppressed
           false)
-        (str_cat.str-cat save-asm head restore-asm))
+        (CompilerBackendEmergencyBracket save-asm restore-asm))
       (begin
         (be_state.compiler-backend-function-scratch-set-bool!
           function-state
           be_state.compiler-backend-scratch-bool-emergency-restore-suppressed
           false)
-        head))))
+        (CompilerBackendEmergencyBracket "" "")))))
+
+(define (compiler-backend-emergency-wrap
+  [head : String]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (let
+    [bracket : CompilerBackendEmergencyBracket
+      (compiler-backend-emergency-bracket (& head) backend-state)]
+    (if (and
+      (= (string.string-length (& bracket.save)) 0)
+      (= (string.string-length (& bracket.restore)) 0))
+      head
+      (str_cat.str-cat bracket.save head bracket.restore))))
+
+;; The same bracket for the instruction text already in the body at
+;; [mark, len): the scan reads those bytes, the save goes in front of them and
+;; the restore after, so the bytes equal the String wrap's.
+(define (compiler-backend-emergency-wrap-range!
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
+  [mark : i64]
+  [backend-state : be_state.CompilerBackendState]) : unit
+  (let
+    [bracket : CompilerBackendEmergencyBracket
+      (let
+        [head : String
+          (be_state.compiler-backend-asm-buf-tail-view (& out) mark)]
+        (compiler-backend-emergency-bracket (& head) backend-state))]
+    (be_state.compiler-backend-asm-buf-insert-at! out mark bracket.save)
+    (be_state.compiler-backend-asm-append out bracket.restore)))
 
 (define (compiler-backend-emergency-append
   [out : (&mut out be_state.CompilerBackendAsmBuf)]
@@ -3165,25 +3209,29 @@
 
 ;; `mov{l,q} %src, %dst` as a machine record when both are general-purpose
 ;; registers; otherwise the text of the other register class's move.
-(define (compiler-backend-machine-move-line
+(define (compiler-backend-machine-move-into!
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [width : mx.MachineWidth]
   [src : String]
-  [dst : String]) : String
+  [dst : String]) : unit
   (let
     [src-id : i64 (be_operand.compiler-backend-machine-register src)]
     [dst-id : i64 (be_operand.compiler-backend-machine-register dst)]
     (if (and
       (mx.compiler-machine-x64-gpr? src-id)
       (mx.compiler-machine-x64-gpr? dst-id))
-      (compiler-backend-machine-line
+      (be_operand.compiler-backend-asm-append-machine!
+        out
         (mx.MachineInstr.MovRR width dst-id src-id))
-      (match width
-        [(W64) (asm2 "    movq " src dst)]
-        [(W32)
-          (asm2
-            "    movl "
-            (& (compiler-backend-register-part src 4))
-            (& (compiler-backend-register-part dst 4)))]))))
+      (be_state.compiler-backend-asm-append
+        out
+        (match width
+          [(W64) (asm2 "    movq " src dst)]
+          [(W32)
+            (asm2
+              "    movl "
+              (& (compiler-backend-register-part src 4))
+              (& (compiler-backend-register-part dst 4)))])))))
 
 ;; A reference to the CALLEE-SAVE slot region. The FPO push prologue absorbs
 ;; every such line (the rebase deletes the mov save/restore pairs and rewrites
@@ -4467,34 +4515,6 @@
           "%r11d")
         "\n    pushq %r11\n"))))
 
-(define (compiler-backend-rewrite-panic-call
-  [asm : String]
-  [call-target : String]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (if (not
-    (be_state.compiler-backend-function-state-bool?
-      (be_state.compiler-backend-state-function-state backend-state)
-      be_state.compiler-backend-function-bool-abort-site-active))
-    asm
-    (let
-      [arg0 : String (compiler-backend-abort-arg-reg backend-state 0)]
-      [arg1 : String (compiler-backend-abort-arg-reg backend-state 1)]
-      [label : String
-        (compiler-backend-abort-site-next-label backend-state "panic")]
-      [needle : String (str_cat.str-cat "    call " call-target "\n")]
-      [replacement : String
-        (str_cat.str-cat
-          "    movq "
-          arg0
-          ", "
-          arg1
-          "\n    call .L_tl_abort_tl_panic_at\n"
-          (compiler-backend-abort-site-return-label
-            backend-state
-            label
-            "tl_panic_at"))]
-      (string.replace asm needle replacement))))
-
 (define (compiler-backend-float-value-register
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -4646,13 +4666,14 @@
       (be_state.compiler-backend-string-shared-view reg))
     (be_state.compiler-backend-asm-buf-finish (& line))))
 
-(define (compiler-backend-emit-load-typed-var-to-reg
+(define (compiler-backend-emit-load-typed-var-to-reg-into
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [id : i64]
   [ty : (& compiler_ast_types.AstType)]
   [reg : String]
-  [backend-state : be_state.CompilerBackendState]) : String
+  [backend-state : be_state.CompilerBackendState]) : unit
   (let
     [forward-src : i64
       (be_operand.compiler-backend-forwarded-addr-of-src backend-state id)]
@@ -4660,14 +4681,16 @@
     ;; allocator home uninitialized. Typed copies must therefore rematerialize
     ;; the source slot address just like the ordinary scalar loader does.
     (if (>= forward-src 0)
-      (asm2
-        "    leaq "
-        (&
-          (be_operand.compiler-backend-addr-of-source-slot
-            assignments
-            forward-src
-            backend-state))
-        reg)
+      (be_state.compiler-backend-asm-append
+        out
+        (asm2
+          "    leaq "
+          (&
+            (be_operand.compiler-backend-addr-of-source-slot
+              assignments
+              forward-src
+              backend-state))
+          reg))
       (match (be_operand.compiler-backend-emit-assignment-lookup
         backend-state
         assignments
@@ -4677,40 +4700,51 @@
             ;; A whole register-group is loaded word-wise by the group
             ;; ABI paths; reaching the generic scalar load means word0's home.
             [(or (Register home) (RegisterPair home _))
-              (compiler-backend-emit-load-register-to-reg
+              (compiler-backend-emit-load-register-to-reg-into
+                out
                 type-segment-bases
                 (compiler_abi.compiler-abi-register-spelling home)
                 ty
                 reg)]
             [(or (Spill offset) (SpillPair offset _))
-              (compiler-backend-emit-load-memory-to-reg
-                type-segment-bases
-                (be_operand.compiler-backend-frame-offset-with-backend-state
-                  backend-state
-                  offset)
-                ty
-                reg)]
+              (be_state.compiler-backend-asm-append
+                out
+                (compiler-backend-emit-load-memory-to-reg
+                  type-segment-bases
+                  (be_operand.compiler-backend-frame-offset-with-backend-state
+                    backend-state
+                    offset)
+                  ty
+                  reg))]
             ;; Rematerialise the value into `reg` (constants/addresses are i64-class,
             ;; so the immediate/leaq materialisation is width-correct for any use).
             [(RematLoad name)
-              (be_operand.compiler-backend-remat-load-asm
-                backend-state
-                name
-                reg)]
+              (be_state.compiler-backend-asm-append
+                out
+                (be_operand.compiler-backend-remat-load-asm
+                  backend-state
+                  name
+                  reg))]
             [(Remat value)
-              (be_operand.compiler-backend-load-value-asm
+              ;; A remat value is a constant or an address: it loads or emits
+              ;; nothing, never an error.
+              (match (be_operand.compiler-backend-emit-load-value-into
+                out
                 (compiler_regalloc.compiler-reg-assignment-table-empty)
-                value
+                (& value)
                 reg
-                backend-state)])]
+                backend-state)
+                [_ unit])])]
         [(No)
-          (compiler-backend-emit-load-memory-to-reg
-            type-segment-bases
-            (be_operand.compiler-backend-slot-with-backend-state
-              backend-state
-              id)
-            ty
-            reg)]))))
+          (be_state.compiler-backend-asm-append
+            out
+            (compiler-backend-emit-load-memory-to-reg
+              type-segment-bases
+              (be_operand.compiler-backend-slot-with-backend-state
+                backend-state
+                id)
+              ty
+              reg))]))))
 
 (define (compiler-backend-address-base-register-ok?
   [home : (& home str)]
@@ -4879,36 +4913,39 @@
                 (compiler-backend-register-part reg 4)))))]
       [else ""])))
 
-(define (compiler-backend-emit-load-register-to-reg
+(define (compiler-backend-emit-load-register-to-reg-into
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [type-segment-bases : i64]
   [src-reg : String]
   [ty : (& compiler_ast_types.AstType)]
-  [dst-reg : String]) : String
+  [dst-reg : String]) : unit
   (let
     [size : i64 (be_operand.compiler-backend-type-size type-segment-bases ty)]
     (cond
       [(= size 8)
-        (if (string.eq src-reg dst-reg)
-          ""
-          (compiler-backend-machine-move-line (W64) src-reg dst-reg))]
+        (unless
+          (string.eq src-reg dst-reg)
+          (compiler-backend-machine-move-into! out (W64) src-reg dst-reg))]
       [(and
           (= size 4)
           (not (be_facts.compiler-backend-type-signed? type-segment-bases ty)))
-        (compiler-backend-machine-move-line (W32) src-reg dst-reg)]
+        (compiler-backend-machine-move-into! out (W32) src-reg dst-reg)]
       ;; Bool producers keep the upper bits clear, so a self-register zero extension is redundant.
       [(and
           (string.eq src-reg dst-reg)
           (match ty
             [(Bool) true]
             [_ false]))
-        ""]
-      [(not (or (= size 1) (= size 2) (= size 4))) ""]
+        unit]
+      [(not (or (= size 1) (= size 2) (= size 4))) unit]
       [else
-        (compiler-backend-emit-load-memory-to-reg
-          type-segment-bases
-          (compiler-backend-register-part src-reg size)
-          ty
-          dst-reg)])))
+        (be_state.compiler-backend-asm-append
+          out
+          (compiler-backend-emit-load-memory-to-reg
+            type-segment-bases
+            (compiler-backend-register-part src-reg size)
+            ty
+            dst-reg))])))
 
 (define (compiler-backend-emit-store-reg-to-memory
   [type-segment-bases : i64]
@@ -5727,7 +5764,8 @@
 
 ;; Load a group value's two words into `reg0`/`reg1` (for return -> rax:rdx
 ;; or an argument register pair). The value must be a group var.
-(define (compiler-backend-emit-group-load
+(define (compiler-backend-emit-group-load-into
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : compiler_ir_types.CompilerIrValue]
@@ -5744,21 +5782,20 @@
           (match (be_facts.compiler-backend-const-pack-word backend-state v 1)
             [(Some w1)
               (let
-                [a0
+                [_
                   (try
-                    (be_operand.compiler-backend-emit-load-value
+                    (be_operand.compiler-backend-emit-load-value-into
+                      out
                       assignments
                       (& w0)
                       (string.copy reg0)
                       backend-state))]
-                [a1
-                  (try
-                    (be_operand.compiler-backend-emit-load-value
-                      assignments
-                      (& w1)
-                      (string.copy reg1)
-                      backend-state))]
-                (Ok (str_cat.str-cat a0 a1)))]
+                (be_operand.compiler-backend-emit-load-value-into
+                  out
+                  assignments
+                  (& w1)
+                  (string.copy reg1)
+                  backend-state))]
             [(No) (backend-err "backend: const-pack missing word 1")])]
         [(No)
           (let
@@ -5790,7 +5827,8 @@
                 program-index
                 ty
                 1)]
-            (Ok
+            (be_state.compiler-backend-asm-append
+              out
               (cond
                 [(and
                     (not sse0?)
@@ -5806,7 +5844,8 @@
                 [else
                   (str_cat.str-cat
                     (compiler-backend-emit-group-word-move word0 reg0 sse0?)
-                    (compiler-backend-emit-group-word-move word1 reg1 sse1?))])))])]
+                    (compiler-backend-emit-group-word-move word1 reg1 sse1?))]))
+            (Ok ""))])]
     [_ (backend-err "backend: register-group load requires var operand")]))
 
 ;; Store a group's two words FROM `reg0`/`reg1` into the group var's home
@@ -6485,7 +6524,8 @@
         exclude-n
         backend-state))))
 
-(define (compiler-backend-load-typed-operand
+(define (compiler-backend-load-typed-operand-into
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : (& compiler_ir_types.CompilerIrValue)]
@@ -6497,7 +6537,8 @@
   (if float?
     (match value
       [(Global name)
-        (Ok
+        (be_state.compiler-backend-asm-append
+          out
           (str_cat.str-cat
             (str_cat.str-cat
               "    "
@@ -6508,37 +6549,43 @@
                 name)
               "(%rip), ")
             reg
-            "\n"))]
+            "\n"))
+        (Ok "")]
       [_
-        (be_operand.compiler-backend-emit-load-float-value
-          assignments
-          value
-          ty
-          reg
-          backend-state)])
+        (be_state.compiler-backend-asm-append
+          out
+          (try
+            (be_operand.compiler-backend-emit-load-float-value
+              assignments
+              value
+              ty
+              reg
+              backend-state)))
+        (Ok "")])
     (match value
       [(Var id)
-        (Ok
-          (compiler-backend-emit-load-typed-var-to-reg
-            type-segment-bases
-            assignments
-            id
-            ty
-            reg
-            backend-state))]
+        (compiler-backend-emit-load-typed-var-to-reg-into
+          out
+          type-segment-bases
+          assignments
+          id
+          ty
+          reg
+          backend-state)
+        (Ok "")]
       [(Global name)
-        (if (be_state.compiler-backend-inline-aggregate-global?
-          program-index.backend-state
-          name)
-          (Ok
+        (be_state.compiler-backend-asm-append
+          out
+          (if (be_state.compiler-backend-inline-aggregate-global?
+            program-index.backend-state
+            name)
             (asm2-rip
               "    leaq "
               (&
                 (be_operand.compiler-backend-global-symbol-index
                   program-index
                   name))
-              reg))
-          (Ok
+              reg)
             (compiler-backend-emit-load-memory-to-reg
               type-segment-bases
               (str_cat.str-cat
@@ -6547,24 +6594,29 @@
                   name)
                 "(%rip)")
               ty
-              reg)))]
+              reg)))
+        (Ok "")]
       [(GlobalAddr name)
-        (Ok
+        (be_state.compiler-backend-asm-append
+          out
           (asm2-rip
             "    leaq "
             (&
               (be_operand.compiler-backend-function-or-global-addr-symbol
                 program-index
                 name))
-            reg))]
+            reg))
+        (Ok "")]
       [_
-        (be_operand.compiler-backend-emit-load-value
+        (be_operand.compiler-backend-emit-load-value-into
+          out
           assignments
           value
           reg
           backend-state)])))
 
-(define (compiler-backend-emit-load-typed-value
+(define (compiler-backend-emit-load-typed-value-into
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : compiler_ir_types.CompilerIrValue]
@@ -6573,7 +6625,8 @@
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [float? : bool (be_operand.compiler-backend-float-type? ty)]
-    (compiler-backend-load-typed-operand
+    (compiler-backend-load-typed-operand-into
+      out
       type-segment-bases
       assignments
       value
@@ -6592,15 +6645,23 @@
   [ty : (& compiler_ast_types.AstType)]
   [reg : (& str)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
-  (compiler-backend-load-typed-operand
-    type-segment-bases
-    assignments
-    value
-    ty
-    (be_operand.compiler-backend-float-type? ty)
-    (be_state.compiler-backend-string-shared-view reg)
-    program-index
-    program-index.backend-state))
+  (let
+    [line : be_state.CompilerBackendAsmBuf
+      (be_state.compiler-backend-asm-buf-with-capacity
+        be_state.compiler-backend-asm-line-capacity)]
+    [_
+      (try
+        (compiler-backend-load-typed-operand-into
+          (&mut line)
+          type-segment-bases
+          assignments
+          value
+          ty
+          (be_operand.compiler-backend-float-type? ty)
+          (be_state.compiler-backend-string-shared-view reg)
+          program-index
+          program-index.backend-state))]
+    (Ok (be_state.compiler-backend-asm-buf-finish (& line)))))
 
 (define (compiler-backend-binop-bit-or-shift?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]) : bool
@@ -19897,14 +19958,19 @@
                   ;; into the destination register home. This preserves the
                   ;; typed sign/zero-extension load while skipping the
                   ;; %rax store round-trip.
-                  (Ok
-                    (compiler-backend-emit-load-typed-var-to-reg
+                  (let
+                    [line : be_state.CompilerBackendAsmBuf
+                      (be_state.compiler-backend-asm-buf-with-capacity
+                        be_state.compiler-backend-asm-line-capacity)]
+                    (compiler-backend-emit-load-typed-var-to-reg-into
+                      (&mut line)
                       type-segment-bases
                       assignments
                       src-id
                       from-ty
                       dst-home
-                      backend-state))]
+                      backend-state)
+                    (Ok (be_state.compiler-backend-asm-buf-finish (& line))))]
                 [_
                   (Ok
                     (try
@@ -20595,7 +20661,8 @@
                       ", %zmm16\n"))))])]
         [(Err message) (backend-err message)]))))
 
-(define (compiler-backend-emit-return-with-return-count
+(define (compiler-backend-emit-return-with-return-count-into
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [type-segment-bases : i64]
   [source-function : i64]
   [return-count : i64]
@@ -20606,19 +20673,20 @@
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (match value
     [(No)
-      (Ok
-        (str_cat.str-cat
-          (if (=
-            (compiler_ir_types.compiler-ir-symbol-id source-function)
-            cbi.compiler-builtin-id-fix-main)
-            "    xorl %eax, %eax\n"
-            "")
-          (compiler-backend-return-tail-for-return-count
-            program-index.backend-state
-            source-function
-            assignments
-            vars
-            return-count)))]
+      (be_state.compiler-backend-asm-append2
+        out
+        (if (=
+          (compiler_ir_types.compiler-ir-symbol-id source-function)
+          cbi.compiler-builtin-id-fix-main)
+          "    xorl %eax, %eax\n"
+          "")
+        (compiler-backend-return-tail-for-return-count
+          program-index.backend-state
+          source-function
+          assignments
+          vars
+          return-count))
+      (Ok "")]
     [(Some v)
       ;; A register-group return goes in %rax:%rdx (word0:word1).
       (if (or
@@ -20637,23 +20705,25 @@
                 v
                 assignments
                 ret-ty))]
-          (Ok
-            (str_cat.str-cat
-              load
-              (compiler-backend-return-tail-for-return-count
-                program-index.backend-state
-                source-function
-                assignments
-                vars
-                return-count))))
+          (be_state.compiler-backend-asm-append2
+            out
+            load
+            (compiler-backend-return-tail-for-return-count
+              program-index.backend-state
+              source-function
+              assignments
+              vars
+              return-count))
+          (Ok ""))
         (if (be_facts.compiler-backend-group-type?
           type-segment-bases
           program-index
           ret-ty)
           (let
-            [load
+            [_
               (try
-                (compiler-backend-emit-group-load
+                (compiler-backend-emit-group-load-into
+                  out
                   type-segment-bases
                   assignments
                   v
@@ -20671,36 +20741,38 @@
                   ret-ty
                   program-index
                   program-index.backend-state))]
-            (Ok
-              (str_cat.str-cat
-                load
-                (compiler-backend-return-tail-for-return-count
-                  program-index.backend-state
-                  source-function
-                  assignments
-                  vars
-                  return-count))))
+            (be_state.compiler-backend-asm-append
+              out
+              (compiler-backend-return-tail-for-return-count
+                program-index.backend-state
+                source-function
+                assignments
+                vars
+                return-count))
+            (Ok ""))
           (let
-            [load
+            [_
               (try
-                (compiler-backend-emit-load-typed-value
+                (compiler-backend-emit-load-typed-value-into
+                  out
                   type-segment-bases
                   assignments
                   v
                   ret-ty
                   program-index
                   program-index.backend-state))]
-            (Ok
-              (str_cat.str-cat
-                load
-                (compiler-backend-return-tail-for-return-count
-                  program-index.backend-state
-                  source-function
-                  assignments
-                  vars
-                  return-count))))))]))
+            (be_state.compiler-backend-asm-append
+              out
+              (compiler-backend-return-tail-for-return-count
+                program-index.backend-state
+                source-function
+                assignments
+                vars
+                return-count))
+            (Ok ""))))]))
 
-(define (compiler-backend-emit-return
+(define (compiler-backend-emit-return-into
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [type-segment-bases : i64]
   [source-function : i64]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
@@ -20709,7 +20781,8 @@
   [vars : i64]
   [ret-ty : (& compiler_ast_types.AstType)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
-  (compiler-backend-emit-return-with-return-count
+  (compiler-backend-emit-return-with-return-count-into
+    out
     type-segment-bases
     source-function
     (compiler-backend-shared-return-count

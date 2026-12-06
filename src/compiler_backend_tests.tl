@@ -47,6 +47,7 @@
 (import stdlib.text_buf)
 (import stdlib.text_buf_borrowed)
 (import stdlib.hashmap)
+(import compiler_machine_x64 as mx)
 (import (hashmap.hashmap i64 i64) as backend_i64_i64_map)
 (import stdlib.arena)
 (import stdlib.comptime)
@@ -11813,28 +11814,28 @@ high:
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     (be_state.backend-and4
       (string.eq
-        (be_scalar.compiler-backend-emit-load-register-to-reg
+        (compiler-backend-load-register-to-reg-text
           bases
           "%rax"
           (& (Bool))
           "%rax")
         "")
       (string.eq
-        (be_scalar.compiler-backend-emit-load-register-to-reg
+        (compiler-backend-load-register-to-reg-text
           bases
           "%rdi"
           (& (Bool))
           "%rax")
         "    movzbl %dil, %eax\n")
       (string.eq
-        (be_scalar.compiler-backend-emit-load-register-to-reg
+        (compiler-backend-load-register-to-reg-text
           bases
           "%rax"
           (& (U8))
           "%rax")
         "    movzbl %al, %eax\n")
       (string.eq
-        (be_scalar.compiler-backend-emit-load-register-to-reg
+        (compiler-backend-load-register-to-reg-text
           bases
           "%rax"
           (& (I8))
@@ -43931,14 +43932,32 @@ b_keep:
       backend-state)
     ""))
 
+;; The register-to-register load's text, as appended to a buffer.
+(define (compiler-backend-load-register-to-reg-text
+  [type-segment-bases : i64]
+  [src-reg : String]
+  [ty : (& ast.AstType)]
+  [dst-reg : String]) : String
+  (let
+    [line : be_state.CompilerBackendAsmBuf
+      (be_state.compiler-backend-asm-buf-with-capacity
+        be_state.compiler-backend-asm-line-capacity)]
+    (be_scalar.compiler-backend-emit-load-register-to-reg-into
+      (&mut line)
+      type-segment-bases
+      src-reg
+      ty
+      dst-reg)
+    (be_state.compiler-backend-asm-buf-finish (& line))))
+
 (define (compiler-backend-emit-load-register
   [type-segment-bases : i64]
   [reg : String]
   [ty : ast.AstType]) : String
-  (be_scalar.compiler-backend-emit-load-register-to-reg
+  (compiler-backend-load-register-to-reg-text
     type-segment-bases
     reg
-    ty
+    (& ty)
     "%rax"))
 
 (define (compiler-backend-global-type-table-ok?) : bool
@@ -53248,3 +53267,205 @@ entry:
         (asm-has? far-out "    addq %rdi, %rax\n")
         (asm-lacks? far-out "    movq %rdi, %r9\n"))
       "indexed/lifted rmw label lookup resolves target > 64 lines away")))
+
+;; The published word for the body line at `offset`, or -1.
+(define (pilot-word-at [pilot : i64] [body : (& body str)] [offset : i64]) : i64
+  (be_state.compiler-backend-pilot-lookup
+    pilot
+    (+
+      (cast
+        (unsafe
+          (ptr->int (string-data body)))
+        : i64)
+      offset)))
+
+;; Publish `out` as a finished function body and hand back its text.
+(define (pilot-publish-body
+  [pilot : i64]
+  [out : (& out be_state.CompilerBackendAsmBuf)]) : String
+  (let
+    [body : String (be_state.compiler-backend-asm-buf-finish out)]
+    (be_state.compiler-backend-pilot-anchor! pilot (& body))
+    (be_state.compiler-backend-pilot-seal! pilot (& body))
+    (be_state.compiler-backend-pilot-publish! pilot (& body))
+    body))
+
+;; The line rendered from the word found at `offset` is the body's own line.
+(define (pilot-renders-line?
+  [pilot : i64]
+  [body : (& body str)]
+  [offset : i64]
+  [line : (& line str)]) : bool
+  (let
+    [word : i64 (pilot-word-at pilot body offset)]
+    (and
+      (>= word 0)
+      (let
+        [rendered : String
+          (mx.compiler-machine-x64-asm-line
+            (mx.compiler-machine-x64-unpack (bit-and word 281474976710655)))]
+        [spelled : String
+          (string.substring body offset (string.string-length line))]
+        (and (string.eq (& rendered) line) (string.eq (& spelled) line))))))
+
+(define (pilot-buf [pilot : i64]) : be_state.CompilerBackendAsmBuf
+  (let
+    [out : be_state.CompilerBackendAsmBuf
+      (be_state.compiler-backend-asm-buf-with-capacity 64)]
+    (be_state.compiler-backend-pilot-begin! pilot)
+    (set! out.pilot pilot)
+    out))
+
+;; Text spliced in front of a typed move (the vzeroupper and emergency splices)
+;; moves its record with it: the word is found at the line's new place and
+;; renders that line, and nothing is found at the old place.
+(test
+  backend-pilot-record-follows-spliced-text
+  (let
+    [pilot : i64 (be_state.compiler-backend-pilot-sidecar-new)]
+    [out : be_state.CompilerBackendAsmBuf (pilot-buf pilot)]
+    [move : mx.MachineInstr (mx.MachineInstr.MovRR (W64) 0 1)]
+    [line : String (mx.compiler-machine-x64-asm-line move)]
+    (be_state.compiler-backend-asm-append (&mut out) "    nop\n")
+    (be_operand.compiler-backend-asm-append-machine! (&mut out) move)
+    (be_state.compiler-backend-asm-buf-insert-at!
+      (&mut out)
+      0
+      "    vzeroupper\n")
+    (let
+      [body : String (pilot-publish-body pilot (& out))]
+      (test.assert-true
+        (pilot-renders-line? pilot (& body) 23 (& line))
+        "the record moved with its line")
+      (test.assert-i64-eq
+        (pilot-word-at pilot (& body) 8)
+        -1
+        "nothing at the line's old place"))))
+
+;; A rewrite that removes a typed line (the panic-call splice) drops the
+;; function's records: no word is published, so the text is what renders.
+(test
+  backend-pilot-cut-record-falls-back-to-text
+  (let
+    [pilot : i64 (be_state.compiler-backend-pilot-sidecar-new)]
+    [out : be_state.CompilerBackendAsmBuf (pilot-buf pilot)]
+    [move : mx.MachineInstr (mx.MachineInstr.MovRI (W32) 2 7)]
+    [line : String (mx.compiler-machine-x64-asm-line move)]
+    (be_state.compiler-backend-asm-append (&mut out) "    nop\n")
+    (be_operand.compiler-backend-asm-append-machine! (&mut out) move)
+    (be_state.compiler-backend-asm-buf-remove-range!
+      (&mut out)
+      8
+      (string.string-length (& line)))
+    (be_state.compiler-backend-asm-append (&mut out) "    ret\n")
+    (let
+      [body : String (pilot-publish-body pilot (& out))]
+      (test.assert-true
+        (string.eq (& body) "    nop\n    ret\n")
+        "the line is gone")
+      (test.assert-i64-eq
+        (pilot-word-at pilot (& body) 8)
+        -1
+        "no record survives the cut"))))
+
+;; Adopting one rsp-rebase candidate renumbers the records, so every other
+;; candidate is retired: a later transfer from one of them drops the records
+;; instead of mapping them onto the wrong lines.
+(test
+  backend-pilot-adopt-retires-other-candidates
+  (let
+    [pilot : i64 (be_state.compiler-backend-pilot-sidecar-new)]
+    [anchor : String "    movq %rcx, %rax\n    movq %rdx, %rbx\n"]
+    [kept-second : String "    movq %rdx, %rbx\n"]
+    [kept-both : String "    movq %rcx, %rax\n    movq %rdx, %rbx\n    nop\n"]
+    (be_state.compiler-backend-pilot-begin! pilot)
+    (be_state.compiler-backend-pilot-note! pilot 0 19 11)
+    (be_state.compiler-backend-pilot-note! pilot 20 19 22)
+    (be_state.compiler-backend-pilot-anchor! pilot (& anchor))
+    (let
+      [slot-a : i64
+        (be_state.compiler-backend-pilot-cand-open! pilot (& anchor))]
+      [slot-b : i64
+        (be_state.compiler-backend-pilot-cand-open! pilot (& anchor))]
+      (be_state.compiler-backend-pilot-cand-set! pilot slot-a 0 -1)
+      (be_state.compiler-backend-pilot-cand-set! pilot slot-a 1 0)
+      (be_state.compiler-backend-pilot-cand-close!
+        pilot
+        slot-a
+        2
+        (& kept-second))
+      (be_state.compiler-backend-pilot-cand-set! pilot slot-b 0 0)
+      (be_state.compiler-backend-pilot-cand-set! pilot slot-b 1 20)
+      (be_state.compiler-backend-pilot-cand-close! pilot slot-b 2 (& kept-both))
+      (be_state.compiler-backend-pilot-transfer!
+        pilot
+        (& kept-second)
+        0
+        (& kept-second))
+      (test.assert-i64-eq
+        (be_state.compiler-backend-pilot-offset-at pilot 0)
+        0
+        "the adopted candidate's kept line keeps its record")
+      (test.assert-i64-eq
+        (be_state.compiler-backend-pilot-offset-at pilot 1)
+        -1
+        "its dropped line lost its record")
+      (be_state.compiler-backend-pilot-transfer!
+        pilot
+        (& kept-both)
+        0
+        (& kept-both))
+      (test.assert-i64-eq
+        (be_state.compiler-backend-pilot-offset-at pilot 0)
+        -1
+        "a retired candidate is never adopted"))))
+
+(define (pilot-emergency-state) : be_state.CompilerBackendState
+  (let
+    [backend-state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-set-current-mode!
+      (be_state.compiler-backend-state-function-state backend-state)
+      (Avx2))
+    (set-scratch-emergency-slot-offset!
+      (be_state.compiler-backend-state-function-state backend-state)
+      -512)
+    (be_operand.compiler-backend-emergency-add!
+      (be_state.compiler-backend-state-function-state backend-state)
+      "%xmm2")
+    backend-state))
+
+;; The emergency bracket of text already in the body is byte-for-byte the
+;; String wrap, and the bracketed typed move keeps its record.
+(test
+  backend-pilot-emergency-range-matches-string-wrap
+  (let
+    [pilot : i64 (be_state.compiler-backend-pilot-sidecar-new)]
+    [out : be_state.CompilerBackendAsmBuf (pilot-buf pilot)]
+    [move : mx.MachineInstr (mx.MachineInstr.MovRR (W64) 3 0)]
+    [line : String (mx.compiler-machine-x64-asm-line move)]
+    [wrapped : String
+      (be_scalar.compiler-backend-emergency-wrap
+        (string.copy (& line))
+        (pilot-emergency-state))]
+    (be_operand.compiler-backend-asm-append-machine! (&mut out) move)
+    (be_scalar.compiler-backend-emergency-wrap-range!
+      (&mut out)
+      0
+      (pilot-emergency-state))
+    (let
+      [body : String (pilot-publish-body pilot (& out))]
+      (test.assert-true
+        (string.eq (& body) (& wrapped))
+        "range bracket equals the String wrap")
+      (test.assert-true
+        (> (string.string-length (& wrapped)) (string.string-length (& line)))
+        "an emergency save/restore was emitted")
+      (test.assert-true
+        (pilot-renders-line?
+          pilot
+          (& body)
+          (backend.compiler-backend-string-find-from (& body) (& line) 0)
+          (& line))
+        "the bracketed move keeps its record"))))

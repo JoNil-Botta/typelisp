@@ -188,3 +188,27 @@
     (compiler_abi.compiler-abi-gp-register-id-from-spelling "%xmm0")
     compiler_abi.compiler-reg-id-invalid
     "xmm is not general-purpose"))
+
+;; A record packed for a compact sidecar unpacks to the same instruction, so
+;; the line a holder renders from the word is the line its producer spelled.
+(define (mx-pack-round-trips! [instr : mx.MachineInstr]) : unit
+  (let
+    [word : i64 (mx.compiler-machine-x64-pack instr)]
+    (test.assert-true (>= word 0) "packed word is non-negative")
+    (test.assert-true (< word 1099511627776) "packed word leaves bits 40+ free")
+    (test.assert-owned-string-eq
+      (mx.compiler-machine-x64-asm-line (mx.compiler-machine-x64-unpack word))
+      (mx.compiler-machine-x64-asm-line instr)
+      "packed record round-trips")))
+
+(test
+  machine-x64-pack-round-trips
+  (for [dst (iterator.range 0 16)]
+    (for [src (iterator.range 0 16)]
+      (mx-pack-round-trips! (mx.MachineInstr.MovRR (W64) dst src))
+      (mx-pack-round-trips! (mx.MachineInstr.MovRR (W32) dst src)))
+    (mx-pack-round-trips! (mx.MachineInstr.MovRI (W32) dst 0))
+    (mx-pack-round-trips! (mx.MachineInstr.MovRI (W32) dst 4294967295))
+    (mx-pack-round-trips! (mx.MachineInstr.MovRI (W64) dst (- 0 2147483648)))
+    (mx-pack-round-trips! (mx.MachineInstr.MovRI (W64) dst 2147483647))
+    (mx-pack-round-trips! (mx.MachineInstr.MovRI (W64) dst -1))))

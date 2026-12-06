@@ -9183,19 +9183,29 @@
                             ;; Same word1-drop hazard as the plain trivial
                             ;; phi return edge: emit-return needs the real
                             ;; program-index to spot register-group returns.
-                            (be_scalar.compiler-backend-emit-return-with-return-count
-                              type-segment-bases
-                              source-function
-                              return-count
-                              (Some
-                                (if forward-move?
-                                  (owned_view.compiler-owned-reference-shared-view
-                                    moved-src)
-                                  incoming))
-                              assignments
-                              vars
-                              ret-ty
-                              program-index)
+                            (let
+                              [seq : be_state.CompilerBackendAsmBuf
+                                (be_state.compiler-backend-asm-buf-with-capacity
+                                  be_state.compiler-backend-asm-seq-capacity)]
+                              [_
+                                (try
+                                  (be_scalar.compiler-backend-emit-return-with-return-count-into
+                                    (&mut seq)
+                                    type-segment-bases
+                                    source-function
+                                    return-count
+                                    (Some
+                                      (if forward-move?
+                                        (owned_view.compiler-owned-reference-shared-view
+                                          moved-src)
+                                        incoming))
+                                    assignments
+                                    vars
+                                    ret-ty
+                                    program-index))]
+                              (Ok
+                                (be_state.compiler-backend-asm-buf-finish
+                                  (& seq))))
                             (Ok ""))]
                         [(No) (Ok "")])]
                     [(Err message) (be_scalar.backend-err message)])]
@@ -10231,7 +10241,8 @@
       [_ ""])
     ""))
 
-(define (compiler-backend-emit-direct-call-with-arg-assignments
+(define (compiler-backend-emit-direct-call-with-arg-assignments-into
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [function : String]
@@ -10277,94 +10288,97 @@
           call-symbol))]
     (cond
       [(and
-          (> fast-alloc-size 0)
-          ;; An extern alias with a pointer result uses the same register ABI.
-          ;; Its resolved symbol and the runtime plan below must still prove
-          ;; that this is our allocator, including its shared-arena slow path.
-          (or
-            (cbi.compiler-builtin-backend-tl-alloc-id? name)
-            (match (& ty)
-              [(MutPtr _) true]
-              [_ false]))
-          (be_operand.compiler-backend-plan-provides-id?
-            plan
-            cbi.compiler-builtin-id-tl-alloc)
-          (or
-            (string.eq call-symbol "tl_alloc")
-            (and
-              (= name cbi.compiler-builtin-id-tl-alloc-global)
-              (string.eq call-symbol "tl_alloc_global")
-              (not (or library-object? size-optimized?)))))
-        (Ok
-          (str_cat.str-cat
-            (if (and
-              (not library-object?)
-              (or
-                (= name cbi.compiler-builtin-id-tl-alloc-global)
-                (and
-                  (not size-optimized?)
-                  (compiler-backend-inline-fast-alloc?
-                    fast-alloc-size
-                    (be_state.compiler-backend-state-function-state
-                      backend-state)
-                    current-label))))
-              (compiler-backend-emit-inline-fast-alloc
-                target
-                function
-                current-label
-                current-site
-                dst
-                fast-alloc-size
-                (be_operand.compiler-backend-plan-provides-id?
-                  plan
-                  cbi.compiler-builtin-id-tl-profile-alloc-total)
-                (= name cbi.compiler-builtin-id-tl-alloc-global)
-                backend-state)
-              (be_scalar.asm1
-                "    call "
-                (&
-                  (runtime_common.compiler-backend-runtime-fast-alloc-label
-                    fast-alloc-size
-                    library-object?))))
-            (be_operand.compiler-backend-emit-store-typed-var
-              assignments
-              dst
-              "%rax"
-              ty
-              backend-state)))]
-      [(or
+        (> fast-alloc-size 0)
+        ;; An extern alias with a pointer result uses the same register ABI.
+        ;; Its resolved symbol and the runtime plan below must still prove
+        ;; that this is our allocator, including its shared-arena slow path.
+        (or
+          (cbi.compiler-builtin-backend-tl-alloc-id? name)
+          (match (& ty)
+            [(MutPtr _) true]
+            [_ false]))
+        (be_operand.compiler-backend-plan-provides-id?
+          plan
+          cbi.compiler-builtin-id-tl-alloc)
+        (or
+          (string.eq call-symbol "tl_alloc")
           (and
-            (compiler-backend-tls-current-arena-call-id? name)
-            (not
-              (be_operand.compiler-backend-index-function-defines?
-                program-index
-                name)))
-          (be_facts.compiler-backend-inline-memory-call-name?
-            inline-memory-name))
-        (compiler-backend-emit-inline-call
-          type-segment-bases
-          target
-          convention
-          assignments
-          arg-assignments
-          dst
-          name
+            (= name cbi.compiler-builtin-id-tl-alloc-global)
+            (string.eq call-symbol "tl_alloc_global")
+            (not (or library-object? size-optimized?)))))
+        (be_state.compiler-backend-asm-append2
+          out
           (if (and
-            (compiler-backend-tls-current-arena-call-id? name)
-            (not
-              (be_operand.compiler-backend-index-function-defines?
-                program-index
-                name)))
-            ""
-            inline-memory-name)
-          args
-          ty
-          types
-          global-types
-          program-index
-          vars
-          instr-diag
-          backend-state)]
+            (not library-object?)
+            (or
+              (= name cbi.compiler-builtin-id-tl-alloc-global)
+              (and
+                (not size-optimized?)
+                (compiler-backend-inline-fast-alloc?
+                  fast-alloc-size
+                  (be_state.compiler-backend-state-function-state backend-state)
+                  current-label))))
+            (compiler-backend-emit-inline-fast-alloc
+              target
+              function
+              current-label
+              current-site
+              dst
+              fast-alloc-size
+              (be_operand.compiler-backend-plan-provides-id?
+                plan
+                cbi.compiler-builtin-id-tl-profile-alloc-total)
+              (= name cbi.compiler-builtin-id-tl-alloc-global)
+              backend-state)
+            (be_scalar.asm1
+              "    call "
+              (&
+                (runtime_common.compiler-backend-runtime-fast-alloc-label
+                  fast-alloc-size
+                  library-object?))))
+          (be_operand.compiler-backend-emit-store-typed-var
+            assignments
+            dst
+            "%rax"
+            ty
+            backend-state))
+        (Ok "")]
+      [(or
+        (and
+          (compiler-backend-tls-current-arena-call-id? name)
+          (not
+            (be_operand.compiler-backend-index-function-defines?
+              program-index
+              name)))
+        (be_facts.compiler-backend-inline-memory-call-name? inline-memory-name))
+        (be_state.compiler-backend-asm-append
+          out
+          (try
+            (compiler-backend-emit-inline-call
+              type-segment-bases
+              target
+              convention
+              assignments
+              arg-assignments
+              dst
+              name
+              (if (and
+                (compiler-backend-tls-current-arena-call-id? name)
+                (not
+                  (be_operand.compiler-backend-index-function-defines?
+                    program-index
+                    name)))
+                ""
+                inline-memory-name)
+              args
+              ty
+              types
+              global-types
+              program-index
+              vars
+              instr-diag
+              backend-state)))
+        (Ok "")]
       [else
         (let
           [extern-call-info : i64
@@ -10429,18 +10443,15 @@
           ;; delegates to the byte-identical naive path (so conflict-free calls -- the
           ;; overwhelming common case -- are unchanged). Mirrors the tail-call path.
           ;; The whole call sequence (space sub, marshalled args, varargs
-          ;; prologue, the call, space add, result store) goes into one
-          ;; sequence buffer. `emit-call-space-sub` is a pure formatter, so
+          ;; prologue, the call, space add, result store) goes straight into
+          ;; the caller's buffer. `emit-call-space-sub` is a pure formatter, so
           ;; appending it before the argument emitters run leaves both the
           ;; emitted bytes and the emitters' order untouched.
-          [seq : be_state.CompilerBackendAsmBuf
-            (be_state.compiler-backend-asm-buf-with-capacity
-              be_state.compiler-backend-asm-seq-capacity)]
           (be_state.compiler-backend-asm-append
-            (&mut seq)
+            out
             (be_operand.compiler-backend-emit-call-space-sub call-space))
           (match (compiler-backend-emit-call-args-with-override-into
-            (&mut seq)
+            out
             type-segment-bases
             effective-arg-override
             target
@@ -10465,7 +10476,7 @@
               ;; (scavenging) emitters in the same relative order they had
               ;; against the argument emitters.
               (be_state.compiler-backend-asm-append
-                (&mut seq)
+                out
                 (compiler-backend-varargs-pre-call
                   type-segment-bases
                   target
@@ -10473,17 +10484,17 @@
                   param-types))
               (if (= (string.string-length (& zero-fill)) 0)
                 (be_state.compiler-backend-asm-append4
-                  (&mut seq)
+                  out
                   "    call "
                   call-symbol
                   "\n"
                   (be_operand.compiler-backend-emit-call-space-add call-space))
                 (be_state.compiler-backend-asm-append2
-                  (&mut seq)
+                  out
                   zero-fill
                   (be_operand.compiler-backend-emit-call-space-add call-space)))
               (match (compiler-backend-emit-call-result-store-normalize-into
-                (&mut seq)
+                out
                 type-segment-bases
                 assignments
                 dst
@@ -10492,7 +10503,7 @@
                 program-index
                 c-return?
                 backend-state)
-                [(Ok _) (Ok (be_state.compiler-backend-asm-buf-finish (& seq)))]
+                [(Ok _) (Ok "")]
                 [(Err message)
                   (be_state.compiler-backend-instr-error-from
                     instr-diag

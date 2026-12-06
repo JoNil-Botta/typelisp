@@ -145,6 +145,44 @@
         (string.int->string imm)
         (compiler-machine-x64-register-name width dst))]))
 
+;; A checked record packed into one word, for compact record sidecars that may
+;; not hold a heap value: bit 0 the form (0 MovRR, 1 MovRI), bit 1 the width
+;; (0 W32, 1 W64), bits 2-5 the destination, then bits 6-9 the MovRR source or
+;; bits 6-38 the MovRI immediate biased by 2^31 (every encodable immediate,
+;; -2^31 <= imm < 2^32, packs non-negative). Bits 40 and up are zero, so a
+;; holder may keep its own fields there; `-unpack` ignores them.
+(define compiler-machine-x64-pack-imm-bias : i64
+  2147483648)
+
+(define (compiler-machine-x64-pack [instr : MachineInstr]) : i64
+  (match (compiler-machine-x64-checked instr)
+    [(MovRR width dst src)
+      (bit-or
+        (match width
+          [(W32) 0]
+          [(W64) 2])
+        (bit-or (shl dst 2) (shl src 6)))]
+    [(MovRI width dst imm)
+      (bit-or
+        (match width
+          [(W32) 1]
+          [(W64) 3])
+        (bit-or (shl dst 2) (shl (+ imm compiler-machine-x64-pack-imm-bias) 6)))]))
+
+(define (compiler-machine-x64-unpack [word : i64]) : MachineInstr
+  (let
+    [width : MachineWidth
+      (if (= (bit-and word 2) 0)
+        (W32)
+        (W64))]
+    [dst : i64 (bit-and (shr word 2) 15)]
+    (if (= (bit-and word 1) 0)
+      (MovRR width dst (bit-and (shr word 6) 15))
+      (MovRI
+        width
+        dst
+        (- (bit-and (shr word 6) 8589934591) compiler-machine-x64-pack-imm-bias)))))
+
 ;; The instruction's line of TypeLisp assembly, with its indent and newline.
 (define (compiler-machine-x64-asm-line [instr : MachineInstr]) : String
   (let

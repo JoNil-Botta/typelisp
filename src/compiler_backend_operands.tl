@@ -1555,16 +1555,24 @@
   [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [instr : mx.MachineInstr]) : unit
   (let
-    [parts : mx.MachineAsmParts
-      (mx.compiler-machine-x64-asm-parts
-        (mx.compiler-machine-x64-checked instr))]
+    [checked : mx.MachineInstr (mx.compiler-machine-x64-checked instr)]
+    [parts : mx.MachineAsmParts (mx.compiler-machine-x64-asm-parts checked)]
+    [start : i64 out.len]
     (be_state.compiler-backend-asm-append5
       out
       parts.head
       parts.source
       ", "
       parts.destination
-      "\n")))
+      "\n")
+    ;; The function body keeps the record beside its line (#5865/#7055).
+    (unless
+      (= out.pilot 0)
+      (be_state.compiler-backend-pilot-note!
+        out.pilot
+        start
+        (- (- out.len start) 1)
+        (mx.compiler-machine-x64-pack checked)))))
 
 (define (compiler-backend-machine-register [spelling : (& str)]) : i64
   (compiler_abi.compiler-abi-register-id-from-spelling spelling))

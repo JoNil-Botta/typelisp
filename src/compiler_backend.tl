@@ -2271,15 +2271,62 @@
 ;; 128 bits `vzeroupper` keeps; a varying SPMD argument is stored to the frame.
 ;; A noreturn abort needs none, and a site without a `call` (an inline memory
 ;; helper, a tail `jmp` that leads its epilogue with its own) is unchanged.
-(define (compiler-backend-vzeroupper-before-call
-  [backend-state : be_state.CompilerBackendState]
-  [result : be_state.ResultCompilerBackend]) : be_state.ResultCompilerBackend
-  (match result
-    [(Ok asm)
-      (if (be_state.compiler-backend-function-state-bool?
-        (be_state.compiler-backend-state-function-state backend-state)
-        be_state.compiler-backend-function-bool-vzeroupper-calls)
+(define (compiler-backend-rewrite-panic-call-into!
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
+  [mark : i64]
+  [call-target : String]
+  [backend-state : be_state.CompilerBackendState]) : unit
+  (when
+    (be_state.compiler-backend-function-state-bool?
+      (be_state.compiler-backend-state-function-state backend-state)
+      be_state.compiler-backend-function-bool-abort-site-active)
+    (let
+      [arg0 : String (be_scalar.compiler-backend-abort-arg-reg backend-state 0)]
+      [arg1 : String (be_scalar.compiler-backend-abort-arg-reg backend-state 1)]
+      [label : String
+        (be_scalar.compiler-backend-abort-site-next-label backend-state "panic")]
+      [needle : String (str_cat.str-cat "    call " call-target "\n")]
+      [replacement : String
+        (str_cat.str-cat
+          "    movq "
+          arg0
+          ", "
+          arg1
+          "\n    call .L_tl_abort_tl_panic_at\n"
+          (be_scalar.compiler-backend-abort-site-return-label
+            backend-state
+            label
+            "tl_panic_at"))]
+      ;; The first occurrence, as `string.replace` rewrote the call's text.
+      [at : i64
         (let
+          [text : String
+            (be_state.compiler-backend-asm-buf-tail-view (& out) mark)]
+          (compiler-backend-string-find-from (& text) (& needle) 0))]
+      (when
+        (>= at 0)
+        (be_state.compiler-backend-asm-buf-remove-range!
+          out
+          (+ mark at)
+          (string.string-length (& needle)))
+        (be_state.compiler-backend-asm-buf-insert-at!
+          out
+          (+ mark at)
+          replacement)))))
+
+(define (compiler-backend-vzeroupper-before-call-into!
+  [backend-state : be_state.CompilerBackendState]
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
+  [mark : i64]) : unit
+  (when
+    (be_state.compiler-backend-function-state-bool?
+      (be_state.compiler-backend-state-function-state backend-state)
+      be_state.compiler-backend-function-bool-vzeroupper-calls)
+    (let
+      [at : i64
+        (let
+          [asm : String
+            (be_state.compiler-backend-asm-buf-tail-view (& out) mark)]
           [data : (Ptr u8)
             (unsafe
               (string-data asm))]
@@ -2313,37 +2360,87 @@
                         end)))
                     (set! at pos)
                     (set! from end))))))
-          (if (< at 0)
-            (Ok asm)
-            (Ok
-              (str_cat.str-cat
-                (string.substring asm 0 at)
-                "    vzeroupper\n"
-                (string.substring asm at (- n at))))))
-        (Ok asm))]
-    [(Err message) (Err message)]))
+          at)]
+      (when
+        (>= at 0)
+        (be_state.compiler-backend-asm-buf-insert-at!
+          out
+          (+ mark at)
+          "    vzeroupper\n")))))
 
-(define (compiler-backend-emit-instr
+;; The forwarding path's call text gets the same `vzeroupper`.
+(define (compiler-backend-vzeroupper-before-call
+  [backend-state : be_state.CompilerBackendState]
+  [result : be_state.ResultCompilerBackend]) : be_state.ResultCompilerBackend
+  (let
+    [asm (try result)]
+    (if (be_state.compiler-backend-function-state-bool?
+      (be_state.compiler-backend-state-function-state backend-state)
+      be_state.compiler-backend-function-bool-vzeroupper-calls)
+      (let
+        [seq : be_state.CompilerBackendAsmBuf
+          (be_state.compiler-backend-asm-buf-with-capacity
+            (+ (string.string-length (& asm)) 16))]
+        (be_state.compiler-backend-asm-append (&mut seq) asm)
+        (compiler-backend-vzeroupper-before-call-into!
+          backend-state
+          (&mut seq)
+          0)
+        (Ok (be_state.compiler-backend-asm-buf-finish (& seq))))
+      (Ok asm))))
+
+;; Append one instruction's text to `out`, the function body (#5865).
+(define (compiler-backend-emit-instr-into
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
-  (cond
-    [(match (& instr)
-        [(BinOp _ op _ _ _) (compiler_ir_types.compiler-ir-binop-shift? (& op))]
-        [_ false])
-      (compiler-backend-emit-instr-with-shift-bound ctx fallthrough instr)]
-    [(match (& instr)
+  (let
+    [mark : i64 out.len]
+    [backend-state : be_state.CompilerBackendState ctx.backend-state]
+    [call? : bool
+      (match (& instr)
         [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
              (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
              (SpmdCall _) (TailCall _ _ _) (TailCallIndirect _ _ _))
           true]
-        [_ false])
-      (compiler-backend-vzeroupper-before-call
-        ctx.backend-state
-        (compiler-backend-emit-instr-with-bound ctx fallthrough instr))]
-    [else (compiler-backend-emit-instr-with-bound ctx fallthrough instr)]))
+        [_ false])]
+    ;; An emitter that has moved to the body appends there and hands back "";
+    ;; the others' text follows it.
+    [head : String
+      (try
+        (if (match (& instr)
+          [(BinOp _ op _ _ _)
+            (compiler_ir_types.compiler-ir-binop-shift? (& op))]
+          [_ false])
+          (compiler-backend-emit-instr-with-shift-bound
+            out
+            ctx
+            fallthrough
+            instr)
+          (compiler-backend-emit-instr-with-bound out ctx fallthrough instr)))]
+    (be_state.compiler-backend-asm-append out head)
+    (when
+      call?
+      (compiler-backend-vzeroupper-before-call-into! backend-state out mark))
+    (Ok "")))
+
+;; One instruction's text, for the fused and forwarding paths that still
+;; inspect it as a String.
+(define (compiler-backend-emit-instr
+  [ctx : be_state.CompilerBackendEmissionContext]
+  [fallthrough : be_state.CompilerBackendMaybeLabel]
+  [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
+  (let
+    [seq : be_state.CompilerBackendAsmBuf
+      (be_state.compiler-backend-asm-buf-with-capacity
+        be_state.compiler-backend-asm-seq-capacity)]
+    [_
+      (try (compiler-backend-emit-instr-into (&mut seq) ctx fallthrough instr))]
+    (Ok (be_state.compiler-backend-asm-buf-finish (& seq)))))
 
 (define (compiler-backend-emit-instr-with-shift-bound
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
@@ -2361,7 +2458,7 @@
               function-state
               (& instr)))]
         [result : be_state.ResultCompilerBackend
-          (compiler-backend-emit-instr-with-bound ctx fallthrough instr)]
+          (compiler-backend-emit-instr-with-bound out ctx fallthrough instr)]
         (compiler-backend-set-shift-count-bound! function-state saved)
         result)]))
 
@@ -2390,6 +2487,7 @@
     [(No) (owned_view.compiler-owned-reference-shared-view fallback)]))
 
 (define (compiler-backend-emit-instr-with-bound
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
@@ -2869,9 +2967,11 @@
                   (& source-instr))
                 (be_scalar.compiler-backend-abort-site-active?
                   ctx.backend-state)))]
-          [asm
+          [mark : i64 out.len]
+          [_
             (try
-              (be_calls.compiler-backend-emit-direct-call-with-arg-assignments
+              (be_calls.compiler-backend-emit-direct-call-with-arg-assignments-into
+                out
                 ctx.type-segment-bases
                 ctx.target-policy.target
                 ctx.function
@@ -2892,16 +2992,17 @@
                 ctx.vars
                 (compiler-backend-emission-instr-diagnostic ctx source-instr)
                 ctx.backend-state))]
-          (Ok
-            (if located-panic?
-              (be_scalar.compiler-backend-rewrite-panic-call
-                asm
-                (be_operand.compiler-backend-call-symbol-index
-                  name
-                  ctx.plan
-                  ctx.program-index)
-                ctx.backend-state)
-              asm)))]
+          (when
+            located-panic?
+            (compiler-backend-rewrite-panic-call-into!
+              out
+              mark
+              (be_operand.compiler-backend-call-symbol-index
+                name
+                ctx.plan
+                ctx.program-index)
+              ctx.backend-state))
+          (Ok ""))]
       [(CallIndirect (box (fields dst [func callee] args ty)))
         (compiler-backend-emit-indirect-call
           ctx.type-segment-bases
@@ -3128,13 +3229,15 @@
             "")
           (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(TotalEnumBranch cond true-label false-label)
-        (compiler-backend-emit-instr
+        (compiler-backend-emit-instr-into
+          out
           ctx
           fallthrough
           (compiler_ir_types.CompilerIrInstr.Branch cond true-label false-label))]
       [(Return value)
         (compiler-backend-with-instr-diagnostic
-          (be_scalar.compiler-backend-emit-return
+          (be_scalar.compiler-backend-emit-return-into
+            out
             ctx.type-segment-bases
             ctx.source-function
             ctx.blocks
@@ -3927,27 +4030,35 @@
                   ctx.function-state
                   be_state.compiler-backend-function-i64-rax-forward-pending-var
                   rax-forward-pending)
-                (be_calls.compiler-backend-emit-direct-call-with-arg-assignments
-                  ctx.type-segment-bases
-                  ctx.target-policy.target
-                  ctx.function
-                  ctx.current-label
-                  (be_state.compiler-backend-function-state-emit-current-site
-                    ctx.function-state)
-                  dst
-                  name
-                  args
-                  ty
-                  ctx.assignments
-                  ctx.assignments
-                  ctx.types
-                  ctx.global-types
-                  ctx.plan
-                  ctx.externs
-                  ctx.program-index
-                  ctx.vars
-                  instr-diag
-                  ctx.backend-state))]
+                (let
+                  [seq : be_state.CompilerBackendAsmBuf
+                    (be_state.compiler-backend-asm-buf-with-capacity
+                      be_state.compiler-backend-asm-seq-capacity)]
+                  (match (be_calls.compiler-backend-emit-direct-call-with-arg-assignments-into
+                    (&mut seq)
+                    ctx.type-segment-bases
+                    ctx.target-policy.target
+                    ctx.function
+                    ctx.current-label
+                    (be_state.compiler-backend-function-state-emit-current-site
+                      ctx.function-state)
+                    dst
+                    name
+                    args
+                    ty
+                    ctx.assignments
+                    ctx.assignments
+                    ctx.types
+                    ctx.global-types
+                    ctx.plan
+                    ctx.externs
+                    ctx.program-index
+                    ctx.vars
+                    instr-diag
+                    ctx.backend-state)
+                    [(Ok _)
+                      (Ok (be_state.compiler-backend-asm-buf-finish (& seq)))]
+                    [(Err message) (Err message)])))]
             (be_state.compiler-backend-function-state-set-i64!
               ctx.function-state
               be_state.compiler-backend-function-i64-rax-forward-pending-var
@@ -4030,15 +4141,30 @@
   ;; plainly and keep the emergency save/restore pending until the
   ;; executable head goes in (mirrors compiler-backend-append-located-instr
   ;; for the buffer spine).
+  (compiler-backend-emit-instrs-append-location ctx (& instr) out)
   (match ctx
-    [(fields backend-state function-state)
-      (let
-        [location : String
-          (be_scalar.compiler-backend-debug-instr-location ctx instr)]
-        (if (> (string.string-length location) 0)
-          (be_state.compiler-backend-asm-append out location)
-          unit))
-      (be_scalar.compiler-backend-emergency-append out head backend-state)
+    [(fields backend-state)
+      (be_scalar.compiler-backend-emergency-append out head backend-state)])
+  (compiler-backend-emit-instrs-continue-after ctx instr index))
+
+(define (compiler-backend-emit-instrs-append-location
+  [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
+  [instr : (& compiler_ir_types.CompilerIrInstr)]
+  [out : (&mut out be_state.CompilerBackendAsmBuf)]) : unit
+  (let
+    [location : String
+      (be_scalar.compiler-backend-debug-instr-location ctx instr)]
+    (if (> (string.string-length location) 0)
+      (be_state.compiler-backend-asm-append out location)
+      unit)))
+
+;; A call hands %rax to the next instruction; anything else continues normally.
+(define (compiler-backend-emit-instrs-continue-after
+  [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
+  [instr : compiler_ir_types.CompilerIrInstr]
+  [index : i64]) : be_state.ResultCompilerBackend
+  (match ctx
+    [(fields function-state)
       (match instr
         [(or (Call dst _ _ ty) (CallIndirect (box (fields dst ty)))
              (CallIndirectC (box (fields dst ty))))
@@ -4051,6 +4177,8 @@
             function-state
             index)])]))
 
+;; The instruction goes straight into the body: its location first, then its
+;; text, which the pending emergency save/restore brackets in place.
 (define (compiler-backend-emit-instrs-normal
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
@@ -4058,16 +4186,23 @@
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
+  (compiler-backend-emit-instrs-append-location (& ctx) (& instr) out)
   (let
-    [head
+    [mark : i64 out.len]
+    [_
       (try
-        (compiler-backend-emit-instr
+        (compiler-backend-emit-instr-into
+          out
           (be_state.compiler-backend-global-shared-view ctx)
           (if (< index instrs.len)
             (No)
             fallthrough)
           (be_state.compiler-backend-global-shared-view instr)))]
-    (compiler-backend-emit-instrs-after-emitted ctx instr index head out)))
+    (be_scalar.compiler-backend-emergency-wrap-range!
+      out
+      mark
+      ctx.backend-state)
+    (compiler-backend-emit-instrs-continue-after (& ctx) instr index)))
 
 (define (compiler-backend-emit-fused-result-rest
   [function-state : be_state.CompilerBackendFunctionState]
@@ -11520,26 +11655,31 @@
               [(Some value)
                 (when
                   (be_operand.compiler-backend-branch-uses-var? value dst)
-                  (match (be_scalar.compiler-backend-emit-return
-                    ctx.type-segment-bases
-                    ctx.source-function
-                    ctx.blocks
-                    (Some src)
-                    ctx.assignments
-                    ctx.vars
-                    ctx.ret-ty
-                    ctx.program-index)
-                    [(Ok asm)
-                      (be_scalar.compiler-backend-emergency-append
-                        out
-                        asm
-                        ctx.backend-state)
-                      (return (Ok ""))]
-                    [(Err message)
-                      (return
-                        (be_state.compiler-backend-instr-error-from
-                          (compiler-backend-emission-instr-diagnostic ctx instr)
-                          message))]))]
+                  (let
+                    [mark : i64 out.len]
+                    (match (be_scalar.compiler-backend-emit-return-into
+                      out
+                      ctx.type-segment-bases
+                      ctx.source-function
+                      ctx.blocks
+                      (Some src)
+                      ctx.assignments
+                      ctx.vars
+                      ctx.ret-ty
+                      ctx.program-index)
+                      [(Ok _)
+                        (be_scalar.compiler-backend-emergency-wrap-range!
+                          out
+                          mark
+                          ctx.backend-state)
+                        (return (Ok ""))]
+                      [(Err message)
+                        (return
+                          (be_state.compiler-backend-instr-error-from
+                            (compiler-backend-emission-instr-diagnostic
+                              ctx
+                              instr)
+                            message))])))]
               [(No) unit]))]
         [_ unit])))
   (compiler-backend-emit-instrs-normal ctx fallthrough instr instrs index out))
@@ -12221,13 +12361,19 @@
               assignments
               mask-var)
             "")
-            (be_scalar.compiler-backend-emit-load-typed-var-to-reg
-              ctx.type-segment-bases
-              assignments
-              mask-var
-              ty
-              mask-reg
-              backend-state)
+            (let
+              [line : be_state.CompilerBackendAsmBuf
+                (be_state.compiler-backend-asm-buf-with-capacity
+                  be_state.compiler-backend-asm-line-capacity)]
+              (be_scalar.compiler-backend-emit-load-typed-var-to-reg-into
+                (&mut line)
+                ctx.type-segment-bases
+                assignments
+                mask-var
+                ty
+                mask-reg
+                backend-state)
+              (be_state.compiler-backend-asm-buf-finish (& line)))
             "")]
         [_ ""])]))
 
@@ -14151,6 +14297,10 @@
     ;; `compiler-backend-emit-function` seeds `frame-may-escape` from the
     ;; pre-coloring blocks so dead stack-slot var-id reuse cannot cause false
     ;; frame-escape aliasing at -O0; leave any seeded value intact here.
+    [pilot : i64
+      (be_state.compiler-backend-stream-pilot
+        (be_state.compiler-backend-state-stream-state
+          program-index.backend-state))]
     [out : be_state.CompilerBackendAsmBuf
       (be_state.compiler-backend-asm-buf-with-capacity
         (+
@@ -14158,6 +14308,10 @@
           (*
             (compiler-backend-blocks-instr-count blocks)
             be_state.compiler-backend-asm-bytes-per-instr)))]
+    [_pilot : unit
+      (begin
+        (be_state.compiler-backend-pilot-begin! pilot)
+        (set! out.pilot pilot))]
     [_
       (try
         (match blocks
@@ -14189,7 +14343,9 @@
                   program-index.backend-state))
               seq
               (&mut out))]))]
-    (Ok (be_state.compiler-backend-asm-buf-finish (& out)))))
+    [body : String (be_state.compiler-backend-asm-buf-finish (& out))]
+    (be_state.compiler-backend-pilot-anchor! pilot (& body))
+    (Ok body)))
 
 ;; Move INCOMING parameters into their local frame slots. Register
 ;; params come from rdi/rsi/.. (or xmm0..) per the calling convention; params
@@ -18346,7 +18502,9 @@
                         (compiler-backend-sweep-line-flag?
                           flags
                           be_peephole.compiler-backend-sweep-line-flag-win64-rbp-set))]
-                    [epilogue-raw : i64 line.epilogue]
+                    [epilogue-raw : i64
+                      (be_peephole.compiler-backend-peephole-record-epilogue
+                        line)]
                     [win64-epilogue-c : i64
                       (if (or (not win64) (= epilogue-raw none))
                         none
@@ -26017,6 +26175,27 @@
                         (if shrinkwrap-active?
                           shrinkwrap-bare-tail
                           ""))]
+                    ;; The body's typed records follow it behind the
+                    ;; prologue and epilogue (#5865/#7055); a spliced or
+                    ;; replaced body drops them to text.
+                    [_pilot-prologue : unit
+                      (let
+                        [pilot : i64
+                          (be_state.compiler-backend-stream-pilot
+                            (be_state.compiler-backend-state-stream-state
+                              program-index.backend-state))]
+                        (unless
+                          wrap-active?
+                          (be_state.compiler-backend-pilot-transfer!
+                            pilot
+                            (& guarded-body)
+                            (string.string-length saving-prologue-body)
+                            (& framed-body)))
+                        (be_state.compiler-backend-pilot-transfer!
+                          pilot
+                          (& framed-body)
+                          0
+                          (& post-prologue)))]
                     ;; The alignment duty is a property of the FINAL text,
                     ;; not of the IR: the prologue splice above adds the
                     ;; callee-save saves, the argv capture and (for `main`)
@@ -26750,82 +26929,96 @@
                                   rebase-ok
                                   wrap-active?
                                   use-anchor?)
-                                (Ok
-                                  (str_cat.str-cat
-                                    (be_scalar.compiler-backend-function-symbol-map-comment
-                                      program-index
-                                      name)
-                                    (if (be_state.compiler-backend-state-function-sections?
-                                      program-index.backend-state
-                                      target)
-                                      (be_operand.compiler-backend-function-section
-                                        target
-                                        (& symbol))
-                                      "")
-                                    (if (be_state.compiler-backend-state-loop-align-enabled?
-                                      program-index.backend-state)
-                                      (runtime_prune.function-entry-align)
-                                      "")
-                                    ".globl "
-                                    symbol
-                                    "\n"
-                                    (be_scalar.compiler-backend-debug-location-directive
-                                      target
-                                      program-index
-                                      name
-                                      (& debug-position))
-                                    dwarf-function
-                                    ;; Immediately before the entry label:
-                                    ;; the shrinkwrap and ordinary prologues
-                                    ;; both open with `symbol:`.
-                                    (be_operand.compiler-backend-emit-function-type-directive
-                                      target
-                                      symbol)
-                                    (if wrap-active?
-                                      (str_cat.str-cat symbol ":\n" "")
-                                      selected-prologue)
-                                    ""
-                                    ""
-                                    ;; The text is final here (prologue
-                                    ;; spliced, rsp rebased, FPO decided);
-                                    ;; the fallthrough-`jmp` deletion runs
-                                    ;; later, folded into the streaming
-                                    ;; records parse, over the same bytes.
-                                    described-body
-                                    (compiler-backend-debug-function-end-label
-                                      target
-                                      program-index
-                                      name)
-                                    (be_scalar.compiler-backend-backtrace-function-end-label
-                                      program-index
-                                      name)
-                                    (if (and
-                                      (be_state.compiler-backend-state-debug-info?
+                                (let
+                                  [function-head : String
+                                    (str_cat.str-cat
+                                      (be_scalar.compiler-backend-function-symbol-map-comment
+                                        program-index
+                                        name)
+                                      (if (be_state.compiler-backend-state-function-sections?
+                                        program-index.backend-state
+                                        target)
+                                        (be_operand.compiler-backend-function-section
+                                          target
+                                          (& symbol))
+                                        "")
+                                      (if (be_state.compiler-backend-state-loop-align-enabled?
                                         program-index.backend-state)
-                                      target-policy.linux)
-                                      "    .cfi_endproc\n"
-                                      "")
-                                    (compiler-backend-emit-windows-seh-endproc
-                                      target)
-                                    ;; Closes the function at its last
-                                    ;; emitted byte, before the next
-                                    ;; function's `.globl`/`.type`.
-                                    (be_operand.compiler-backend-emit-function-size-directive
-                                      target
-                                      symbol)
-                                    c-entry
-                                    "\n"
-                                    (be_scalar.compiler-backend-debug-cv-line-table
-                                      target
-                                      program-index
-                                      name
-                                      (& symbol))
-                                    (be_scalar.compiler-backend-backtrace-function-entry
-                                      target
-                                      program-index
-                                      spans
-                                      name
-                                      symbol)))))])
+                                        (runtime_prune.function-entry-align)
+                                        "")
+                                      ".globl "
+                                      symbol
+                                      "\n"
+                                      (be_scalar.compiler-backend-debug-location-directive
+                                        target
+                                        program-index
+                                        name
+                                        (& debug-position))
+                                      dwarf-function
+                                      ;; Immediately before the entry label:
+                                      ;; the shrinkwrap and ordinary prologues
+                                      ;; both open with `symbol:`.
+                                      (be_operand.compiler-backend-emit-function-type-directive
+                                        target
+                                        symbol)
+                                      (if wrap-active?
+                                        (str_cat.str-cat symbol ":\n" "")
+                                        selected-prologue)
+                                      ""
+                                      "")]
+                                  [function-text : String
+                                    (str_cat.str-cat
+                                      function-head
+                                      ;; The text is final here (prologue
+                                      ;; spliced, rsp rebased, FPO decided);
+                                      ;; the fallthrough-`jmp` deletion runs
+                                      ;; later, folded into the streaming
+                                      ;; records parse, over the same bytes.
+                                      described-body
+                                      (compiler-backend-debug-function-end-label
+                                        target
+                                        program-index
+                                        name)
+                                      (be_scalar.compiler-backend-backtrace-function-end-label
+                                        program-index
+                                        name)
+                                      (if (and
+                                        (be_state.compiler-backend-state-debug-info?
+                                          program-index.backend-state)
+                                        target-policy.linux)
+                                        "    .cfi_endproc\n"
+                                        "")
+                                      (compiler-backend-emit-windows-seh-endproc
+                                        target)
+                                      ;; Closes the function at its last
+                                      ;; emitted byte, before the next
+                                      ;; function's `.globl`/`.type`.
+                                      (be_operand.compiler-backend-emit-function-size-directive
+                                        target
+                                        symbol)
+                                      c-entry
+                                      "\n"
+                                      (be_scalar.compiler-backend-debug-cv-line-table
+                                        target
+                                        program-index
+                                        name
+                                        (& symbol))
+                                      (be_scalar.compiler-backend-backtrace-function-entry
+                                        target
+                                        program-index
+                                        spans
+                                        name
+                                        symbol))]
+                                  ;; The records ride from the body into the
+                                  ;; accepted text (#5865/#7055).
+                                  (be_state.compiler-backend-pilot-transfer!
+                                    (be_state.compiler-backend-stream-pilot
+                                      (be_state.compiler-backend-state-stream-state
+                                        program-index.backend-state))
+                                    (& described-body)
+                                    (string.string-length function-head)
+                                    (& function-text))
+                                  (Ok function-text))))])
                         (compiler-backend-emit-function
                           type-segment-bases
                           target
@@ -26913,6 +27106,21 @@
     (be_state.compiler-backend-state-retire-function-state! ,state)
     wrapped))
 
+;; The function's accepted text, its typed records sealed to it while it still
+;; lives in the per-function scratch (#5865/#7055): a text that is not their
+;; anchor, or a failed emission, keeps none.
+(define (compiler-backend-pilot-sealed
+  [backend-state : be_state.CompilerBackendState]
+  [result : be_state.ResultCompilerBackend]) : be_state.ResultCompilerBackend
+  (let
+    [pilot : i64
+      (be_state.compiler-backend-stream-pilot
+        (be_state.compiler-backend-state-stream-state backend-state))]
+    (match (& result)
+      [(Ok text) (be_state.compiler-backend-pilot-seal! pilot text)]
+      [(Err _) (be_state.compiler-backend-pilot-drop! pilot)])
+    result))
+
 (define (compiler-backend-emit-function-scratch
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -26937,27 +27145,29 @@
           (arena.from-raw-handle scratch))
         (compiler-backend-with-function-state
           backend-state
-          (unsafe
-            ;; unsafe: the early-exit label globals are reset for each function
-            (compiler-backend-emit-function
-              type-segment-bases
-              target
-              mode
-              func
-              all-functions
-              globals
-              global-types
-              externs
-              plan
-              program-index
-              spans
-              span-index
-              emit-entry
-              crt-entry
-              true
-              true
-              (compiler_ir_types.compiler-ir-label-none)
-              (__tl_make-array i64 0)))))]
+          (compiler-backend-pilot-sealed
+            backend-state
+            (unsafe
+              ;; unsafe: the early-exit label globals are reset for each function
+              (compiler-backend-emit-function
+                type-segment-bases
+                target
+                mode
+                func
+                all-functions
+                globals
+                global-types
+                externs
+                plan
+                program-index
+                spans
+                span-index
+                emit-entry
+                crt-entry
+                true
+                true
+                (compiler_ir_types.compiler-ir-label-none)
+                (__tl_make-array i64 0))))))]
     result))
 
 ;; Keep the direct path available for A/B experiments by raising
@@ -26995,25 +27205,27 @@
       (if (compiler-backend-emit-function-direct? (& func))
         (compiler-backend-with-function-state
           backend-state
-          (compiler-backend-emit-function
-            type-segment-bases
-            target
-            mode
-            func
-            all-functions
-            globals
-            global-types
-            externs
-            plan
-            program-index
-            spans
-            span-index
-            emit-entry
-            crt-entry
-            true
-            true
-            (compiler_ir_types.compiler-ir-label-none)
-            (__tl_make-array i64 0)))
+          (compiler-backend-pilot-sealed
+            backend-state
+            (compiler-backend-emit-function
+              type-segment-bases
+              target
+              mode
+              func
+              all-functions
+              globals
+              global-types
+              externs
+              plan
+              program-index
+              spans
+              span-index
+              emit-entry
+              crt-entry
+              true
+              true
+              (compiler_ir_types.compiler-ir-label-none)
+              (__tl_make-array i64 0))))
         (compiler-backend-emit-function-scratch
           type-segment-bases
           target
@@ -27036,7 +27248,11 @@
     (compiler-backend-clear-function-emit-state! backend-state)
     (if optional-runtime
       (match result
-        [(Ok body) (Ok (runtime_prune.optional-fragment body))]
+        [(Ok body)
+          (be_state.compiler-backend-pilot-drop!
+            (be_state.compiler-backend-stream-pilot
+              (be_state.compiler-backend-state-stream-state backend-state)))
+          (Ok (runtime_prune.optional-fragment body))]
         [(Err message) (Err message)])
       result)))
 
@@ -28782,6 +28998,7 @@ tl_shared_object_init:
         data.assembly-raw-ready
         (unsafe
           (arena.rewind data.assembly-raw-mark))
+        (be_state.compiler-backend-pilot-group-reset! data.pilot)
         (compiler-backend-clear-function-emit-state! backend-state)
         (set! data.assembly-raw-ready true)
         (be_state.compiler-backend-stream-state-data-set! stream data)))))
@@ -28830,6 +29047,9 @@ tl_shared_object_init:
           (set! current.assembly-out flushed.out)
           (set! current.assembly-sweep-cursor flushed.sweep-cursor)
           (set! current.assembly-batch-count 0)
+          ;; The batch's texts go with the raw rewind: so do their typed
+          ;; record addresses.
+          (be_state.compiler-backend-pilot-group-reset! current.pilot)
           (unsafe
             (arena.set! current.assembly-raw-arena))
           (unsafe
@@ -28857,6 +29077,8 @@ tl_shared_object_init:
       (be_state.compiler-backend-stream-state-data stream)]
     (when
       data.assembly-active
+      ;; A function's sealed typed records now index the text the batch holds.
+      (be_state.compiler-backend-pilot-publish! data.pilot (& raw-asm))
       (set! data.assembly-batch (text_buf.append data.assembly-batch raw-asm))
       (+= data.assembly-batch-count 1)
       (be_state.compiler-backend-stream-state-data-set!
@@ -28950,7 +29172,8 @@ tl_shared_object_init:
       (set! (deref data).assembly-sweep-cursor 0)
       (set! (deref data).assembly-batch (text_buf.empty))
       (set! (deref data).assembly-batch-count 0)
-      (set! (deref data).assembly-raw-ready false))))
+      (set! (deref data).assembly-raw-ready false)
+      (be_state.compiler-backend-pilot-group-reset! (deref data).pilot))))
 
 (define (compiler-backend-peephole-asm-buffer-with-state
   [backend-state : be_state.CompilerBackendState]

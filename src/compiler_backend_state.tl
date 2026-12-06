@@ -411,7 +411,9 @@
 ;;  * `meta`   kind / sweep flags / newline / owned / `.globl` / access width /
 ;;             memory-reference count -- see the accessors beside the builder.
 ;;  * `cand`     raw `movq SRC, N(%rsp)` offset, or the no-candidate sentinel.
-;;  * `epilogue` raw `leaq N(%rsp), %rsp` offset, or the no-candidate sentinel.
+;;  * `epilogue` raw `leaq N(%rsp), %rsp` offset, or the no-candidate sentinel;
+;;             on a typed line (the typed bit in `meta`) instead its packed
+;;             MovRR/MovRI record (#5865/#7055), from which the line renders.
 ;;  * `value`  the tracked rsp `$imm` when the line is a tracked rsp write, else
 ;;             the first `(%rsp)` displacement. The two are mutually exclusive:
 ;;             a tracked write has `$` immediately after its mnemonic, so it has
@@ -572,7 +574,9 @@
   (sweep-scratch-cand-off (__tl_dyn-array i64))
   (sweep-scratch-reads-lo (__tl_dyn-array i64))
   (sweep-scratch-reads-hi (__tl_dyn-array i64))
-  (sweep-scratch-leaqs (__tl_dyn-array i64)))
+  (sweep-scratch-leaqs (__tl_dyn-array i64))
+  ;; The typed machine-record sidecar (CompilerBackendPilotSidecar address).
+  (pilot i64))
 
 (defstruct CompilerBackendStreamState
   (address i64))
@@ -622,10 +626,15 @@
 ;; not from `make-array`: an assembly buffer is fully overwritten by the
 ;; appends, so the element zero-fill `make-array` emits would be pure waste,
 ;; and the raw allocation lets `finish` publish the live prefix with no copy.
+;;
+;; `pilot` is the address of the emission's CompilerBackendPilotSidecar when
+;; this buffer is the function body being emitted, else 0: a typed machine
+;; record appended here is retained, one appended to any other buffer is text.
 (defstruct CompilerBackendAsmBuf
   (data (MutPtr u8))
   (cap i64)
-  (len i64))
+  (len i64)
+  (pilot i64))
 
 (define (compiler-backend-asm-buf-with-capacity [capacity : i64]) : CompilerBackendAsmBuf
   (let
@@ -637,7 +646,418 @@
       (unsafe
         (compiler-backend-asm-buf-alloc cap))
       cap
+      0
       0)))
+
+;; ---- typed machine-record retention pilot (#5865/#7055) -------------------
+;; The checked MovRR/MovRI records the body emitter builds are kept, from
+;; creation to the group's final render, beside the text that spells them. The
+;; text pipeline between them rewrites Strings, so each record is located by
+;; its line's byte offset in one named text, the anchor, and every step that
+;; derives a new text either carries the offsets to it or the function's
+;; records are dropped and its lines stay plain text. No step recovers a
+;; record from its spelling.
+;;
+;;  * Function part: `offsets`/`words` of the function being emitted, in
+;;    emission order. An offset holds the line start in the low 32 bits and
+;;    the line length (without its newline) above; a word is the packed
+;;    record (`compiler-machine-x64-pack`). `len` < 0 means dropped.
+;;  * rsp-rebase candidates: each rebase of the anchor text writes the line's
+;;    offset in its output (-1 when it rewrote or dropped the line) into one
+;;    slot, keyed by the output text; the accepted output adopts its slot.
+;;  * Group part: every accepted function of the current stream batch, as
+;;    absolute line addresses in the published function texts, indexed by an
+;;    open-addressing table of entry index + 1. Cleared at every batch flush,
+;;    before the batch's texts are released.
+;;
+;; All arrays are allocated once with the stream state and never grow: a
+;; function or batch with more records than its bound keeps them as text.
+(defstruct CompilerBackendPilotSidecar
+  (offsets (__tl_dyn-array i64))
+  (words (__tl_dyn-array i64))
+  (len i64)
+  (anchor-data i64)
+  (anchor-len i64)
+  (sealed bool)
+  (cand-offsets (__tl_dyn-array i64))
+  (cand-data (__tl_dyn-array i64))
+  (cand-len (__tl_dyn-array i64))
+  (cand-next i64)
+  (group-addrs (__tl_dyn-array i64))
+  (group-words (__tl_dyn-array i64))
+  (group-len i64)
+  (group-hash (__tl_dyn-array i64)))
+
+(define compiler-backend-pilot-function-cap : i64
+  8192)
+(define compiler-backend-pilot-cand-slots : i64
+  4)
+(define compiler-backend-pilot-group-cap : i64
+  32768)
+
+;; Twice the group bound, a power of two.
+(define compiler-backend-pilot-hash-mask : i64
+  65535)
+
+(define (compiler-backend-pilot-sidecar-new) : i64
+  (let
+    [cell : (__tl_dyn-array CompilerBackendPilotSidecar)
+      (__tl_make-array
+        (CompilerBackendPilotSidecar
+          (__tl_make-array i64 compiler-backend-pilot-function-cap)
+          (__tl_make-array i64 compiler-backend-pilot-function-cap)
+          -1
+          0
+          0
+          false
+          (__tl_make-array
+            i64
+            (*
+              compiler-backend-pilot-cand-slots
+              compiler-backend-pilot-function-cap))
+          (__tl_make-array i64 compiler-backend-pilot-cand-slots)
+          (__tl_make-array i64 compiler-backend-pilot-cand-slots)
+          0
+          (__tl_make-array i64 compiler-backend-pilot-group-cap)
+          (__tl_make-array i64 compiler-backend-pilot-group-cap)
+          0
+          (__tl_make-array i64 (+ compiler-backend-pilot-hash-mask 1))))]
+    (cast
+      (unsafe
+        (ptr->int
+          (ptr-cast (__tl_array-data cell) : (Ptr CompilerBackendPilotSidecar))))
+      : i64)))
+
+(define (compiler-backend-pilot-ptr [pilot : i64]) : (MutPtr
+    CompilerBackendPilotSidecar)
+  (unsafe
+    (int->ptr (cast pilot : u64) : (MutPtr CompilerBackendPilotSidecar))))
+
+(define (compiler-backend-pilot-text-is?
+  [data : i64]
+  [len : i64]
+  [text : (& text str)]) : bool
+  (and
+    (= len (string.string-length text))
+    (=
+      data
+      (cast
+        (unsafe
+          (ptr->int (string-data text)))
+        : i64))))
+
+;; A new body emission: forget the previous attempt's records and candidates.
+(define (compiler-backend-pilot-begin! [pilot : i64]) : unit
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      (set! (deref sc).len 0)
+      (set! (deref sc).anchor-data 0)
+      (set! (deref sc).anchor-len -1)
+      (set! (deref sc).sealed false)
+      (for [slot (iterator.range 0 compiler-backend-pilot-cand-slots)]
+        (set! (array-ref (deref sc).cand-len slot) -1)))))
+
+(define (compiler-backend-pilot-drop! [pilot : i64]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-pilot-ptr pilot)).len -1)))
+
+;; `n` bytes went in at `at`: every line recorded at or after it moved.
+;; Records are in offset order, so the walk stops at the first earlier one.
+(define (compiler-backend-pilot-shift! [pilot : i64] [at : i64] [n : i64]) : unit
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      [k : i64 (- (deref sc).len 1)]
+      (while (and
+        (>= k 0)
+        (>= (bit-and (array-ref (deref sc).offsets k) 4294967295) at))
+        (set!
+          (array-ref (deref sc).offsets k)
+          (+ (array-ref (deref sc).offsets k) n))
+        (-= k 1)))))
+
+;; Bytes [at, at + n) left the body: later lines move back; a line inside the
+;; range is gone, so the records are dropped.
+(define (compiler-backend-pilot-cut! [pilot : i64] [at : i64] [n : i64]) : unit
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      [k : i64 (- (deref sc).len 1)]
+      (while (and
+        (>= k 0)
+        (>= (bit-and (array-ref (deref sc).offsets k) 4294967295) (+ at n)))
+        (set!
+          (array-ref (deref sc).offsets k)
+          (- (array-ref (deref sc).offsets k) n))
+        (-= k 1))
+      (when
+        (and
+          (>= k 0)
+          (>= (bit-and (array-ref (deref sc).offsets k) 4294967295) at))
+        (set! (deref sc).len -1)))))
+
+;; The body buffer appended `word`'s line of `length` bytes at `offset`.
+(define (compiler-backend-pilot-note!
+  [pilot : i64]
+  [offset : i64]
+  [length : i64]
+  [word : i64]) : unit
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      [k : i64 (deref sc).len]
+      (cond
+        [(< k 0) unit]
+        [(>= k compiler-backend-pilot-function-cap) (set! (deref sc).len -1)]
+        [else
+          (set!
+            (array-ref (deref sc).offsets k)
+            (bit-or offset (shl length 32)))
+          (set! (array-ref (deref sc).words k) word)
+          (set! (deref sc).len (+ k 1))]))))
+
+;; The finished body text the recorded offsets index.
+(define (compiler-backend-pilot-anchor! [pilot : i64] [text : (& text str)]) : unit
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      (set! (deref sc).anchor-data (cast (ptr->int (string-data text)) : i64))
+      (set! (deref sc).anchor-len (string.string-length text)))))
+
+;; Adopt rsp-rebase candidate `slot` as the anchor: its kept lines move to
+;; their output offsets, its rewritten or dropped lines lose their records.
+;; Every candidate is retired: their offsets index the records as numbered
+;; before this compaction, so none of them may be adopted after it.
+(define (compiler-backend-pilot-adopt!
+  [sc : (MutPtr CompilerBackendPilotSidecar)]
+  [slot : i64]) : unit
+  (unsafe
+    (let
+      [n : i64 (deref sc).len]
+      [base : i64 (* slot compiler-backend-pilot-function-cap)]
+      [w : i64 0]
+      (for [k (iterator.range 0 n)]
+        (let
+          [moved : i64 (array-ref (deref sc).cand-offsets (+ base k))]
+          (when
+            (>= moved 0)
+            (set!
+              (array-ref (deref sc).offsets w)
+              (bit-or moved (shl (shr (array-ref (deref sc).offsets k) 32) 32)))
+            (set! (array-ref (deref sc).words w) (array-ref (deref sc).words k))
+            (+= w 1))))
+      (set! (deref sc).len w)
+      (set! (deref sc).anchor-data (array-ref (deref sc).cand-data slot))
+      (set! (deref sc).anchor-len (array-ref (deref sc).cand-len slot))
+      (for [other (iterator.range 0 compiler-backend-pilot-cand-slots)]
+        (set! (array-ref (deref sc).cand-len other) -1)))))
+
+;; `to` is `from` preceded by `shift` bytes (and possibly followed by more):
+;; carry the records from `from`, the anchor or an rsp-rebase output of it, to
+;; `to`. Any other `from` means a step rewrote the anchor text, so the
+;; function's records are dropped and its lines stay plain text.
+(define (compiler-backend-pilot-transfer!
+  [pilot : i64]
+  [from : (& from str)]
+  [shift : i64]
+  [to : (& to str)]) : unit
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      (when
+        (>= (deref sc).len 0)
+        (unless
+          (compiler-backend-pilot-text-is?
+            (deref sc).anchor-data
+            (deref sc).anchor-len
+            from)
+          (let
+            [found : i64 -1]
+            (for [slot (iterator.range 0 compiler-backend-pilot-cand-slots)]
+              (when
+                (and
+                  (< found 0)
+                  (compiler-backend-pilot-text-is?
+                    (array-ref (deref sc).cand-data slot)
+                    (array-ref (deref sc).cand-len slot)
+                    from))
+                (set! found slot)))
+            (if (< found 0)
+              (set! (deref sc).len -1)
+              (compiler-backend-pilot-adopt! sc found))))
+        (when
+          (>= (deref sc).len 0)
+          (unless
+            (= shift 0)
+            (for [k (iterator.range 0 (deref sc).len)]
+              (set!
+                (array-ref (deref sc).offsets k)
+                (+ (array-ref (deref sc).offsets k) shift))))
+          (compiler-backend-pilot-anchor! pilot to))))))
+
+;; rsp-rebase over `text`: the candidate slot its kept-line offsets go to, or
+;; -1 when `text` is not the anchor (nothing to carry).
+(define (compiler-backend-pilot-cand-open! [pilot : i64] [text : (& text str)]) : i64
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      (if (or
+        (<= (deref sc).len 0)
+        (not
+          (compiler-backend-pilot-text-is?
+            (deref sc).anchor-data
+            (deref sc).anchor-len
+            text)))
+        -1
+        (let
+          [slot : i64 (deref sc).cand-next]
+          (set!
+            (deref sc).cand-next
+            (bit-and (+ slot 1) (- compiler-backend-pilot-cand-slots 1)))
+          (set! (array-ref (deref sc).cand-len slot) -1)
+          slot)))))
+
+;; The line start of record `k` in the anchor, or -1 past the last record.
+(define (compiler-backend-pilot-offset-at [pilot : i64] [k : i64]) : i64
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      (if (< k (deref sc).len)
+        (bit-and (array-ref (deref sc).offsets k) 4294967295)
+        -1))))
+
+(define (compiler-backend-pilot-cand-set!
+  [pilot : i64]
+  [slot : i64]
+  [k : i64]
+  [offset : i64]) : unit
+  (unsafe
+    (set!
+      (array-ref
+        (deref (compiler-backend-pilot-ptr pilot)).cand-offsets
+        (+ (* slot compiler-backend-pilot-function-cap) k))
+      offset)))
+
+;; The rebase accepted `out` as its result; records it never reached keep -1.
+(define (compiler-backend-pilot-cand-close!
+  [pilot : i64]
+  [slot : i64]
+  [reached : i64]
+  [out : (& out str)]) : unit
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      (for [k (iterator.range reached (deref sc).len)]
+        (compiler-backend-pilot-cand-set! pilot slot k -1))
+      (set!
+        (array-ref (deref sc).cand-data slot)
+        (cast (ptr->int (string-data out)) : i64))
+      (set! (array-ref (deref sc).cand-len slot) (string.string-length out)))))
+
+;; The function's accepted text is `text`: keep the records only if it is the
+;; anchor.
+(define (compiler-backend-pilot-seal! [pilot : i64] [text : (& text str)]) : unit
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      (if (and
+        (>= (deref sc).len 0)
+        (compiler-backend-pilot-text-is?
+          (deref sc).anchor-data
+          (deref sc).anchor-len
+          text))
+        (set! (deref sc).sealed true)
+        (set! (deref sc).len -1)))))
+
+(define (compiler-backend-pilot-hash [addr : i64]) : i64
+  (bit-and
+    (shr (* addr -7046029254386353131) 24)
+    compiler-backend-pilot-hash-mask))
+
+;; `text` is the sealed function text as the stream batch holds it (the escape
+;; copied the bytes, so only the base address moved): publish its records by
+;; line address. The function part is spent either way.
+(define (compiler-backend-pilot-publish! [pilot : i64] [text : (& text str)]) : unit
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      [n : i64 (deref sc).len]
+      [base : i64 (cast (ptr->int (string-data text)) : i64)]
+      (when
+        (and
+          (deref sc).sealed
+          (> n 0)
+          (= (deref sc).anchor-len (string.string-length text))
+          (<= (+ (deref sc).group-len n) compiler-backend-pilot-group-cap))
+        (for [k (iterator.range 0 n)]
+          (let
+            [entry : i64 (deref sc).group-len]
+            [packed : i64 (array-ref (deref sc).offsets k)]
+            [addr : i64 (+ base (bit-and packed 4294967295))]
+            [h : i64 (compiler-backend-pilot-hash addr)]
+            (set! (array-ref (deref sc).group-addrs entry) addr)
+            (set!
+              (array-ref (deref sc).group-words entry)
+              (bit-or (array-ref (deref sc).words k) (shl (shr packed 32) 48)))
+            (while (> (array-ref (deref sc).group-hash h) 0)
+              (set! h (bit-and (+ h 1) compiler-backend-pilot-hash-mask)))
+            (set! (array-ref (deref sc).group-hash h) (+ entry 1))
+            (set! (deref sc).group-len (+ entry 1)))))
+      (set! (deref sc).len -1)
+      (set! (deref sc).sealed false))))
+
+;; The published word of the line starting at `addr`, its length in bits
+;; 48 and up, or -1.
+(define (compiler-backend-pilot-lookup [pilot : i64] [addr : i64]) : i64
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      [h : i64 (compiler-backend-pilot-hash addr)]
+      [found : i64 -1]
+      [probing : bool true]
+      (while probing
+        (let
+          [entry : i64 (array-ref (deref sc).group-hash h)]
+          (cond
+            [(= entry 0) (set! probing false)]
+            [(= (array-ref (deref sc).group-addrs (- entry 1)) addr)
+              (set! found (array-ref (deref sc).group-words (- entry 1)))
+              (set! probing false)]
+            [else (set! h (bit-and (+ h 1) compiler-backend-pilot-hash-mask))])))
+      found)))
+
+(define (compiler-backend-pilot-group-len [pilot : i64]) : i64
+  (unsafe
+    (deref (compiler-backend-pilot-ptr pilot)).group-len))
+
+;; The batch's texts are about to be released: forget their addresses.
+(define (compiler-backend-pilot-group-reset! [pilot : i64]) : unit
+  (unsafe
+    (let
+      [sc : (MutPtr CompilerBackendPilotSidecar)
+        (compiler-backend-pilot-ptr pilot)]
+      (for [entry (iterator.range 0 (deref sc).group-len)]
+        (let
+          [h : i64
+            (compiler-backend-pilot-hash
+              (array-ref (deref sc).group-addrs entry))]
+          (while (> (array-ref (deref sc).group-hash h) 0)
+            (set! (array-ref (deref sc).group-hash h) 0)
+            (set! h (bit-and (+ h 1) compiler-backend-pilot-hash-mask)))))
+      (set! (deref sc).group-len 0))))
 
 ;; Bytes of assembly text budgeted per IR instruction when sizing a function
 ;; body buffer. Chosen so the overwhelming majority of functions never grow
@@ -917,7 +1337,40 @@
             (-= i 1))
           unit)
         (compiler-backend-asm-buf-put! buf at part n)
-        (set! buf.len (+ len n))))))
+        (set! buf.len (+ len n))
+        (when (> buf.pilot 0) (compiler-backend-pilot-shift! buf.pilot at n))))))
+
+;; Drop bytes [at, at + n). A record inside the range would lose its line, so
+;; the function's records are dropped and its text stays authoritative.
+(define (compiler-backend-asm-buf-remove-range!
+  [buf : (&mut buf CompilerBackendAsmBuf)]
+  [at : i64]
+  [n : i64]) : unit
+  (when
+    (> n 0)
+    (let
+      [len : i64 buf.len]
+      [dst : (MutPtr u8) buf.data]
+      [src : (Ptr u8)
+        (unsafe
+          (ptr-cast buf.data : (Ptr u8)))]
+      (for [i (iterator.range (+ at n) len)]
+        (unsafe
+          (ptr-write! (ptr-offset dst (- i n)) (ptr-read (ptr-offset src i)))))
+      (set! buf.len (- len n))
+      (when (> buf.pilot 0) (compiler-backend-pilot-cut! buf.pilot at n)))))
+
+;; The bytes from `from` to the end, aliasing the buffer: valid only until the
+;; buffer next changes.
+(define (compiler-backend-asm-buf-tail-view
+  [buf : (& buf CompilerBackendAsmBuf)]
+  [from : i64]) : String
+  (let
+    [n : i64 (- buf.len from)]
+    (if (<= n 0)
+      ""
+      (unsafe
+        (string-from-bytes (ptr-offset (ptr-cast buf.data : (Ptr u8)) from) n)))))
 
 ;; Hand the live prefix out as a String aliasing this buffer's storage. The
 ;; buffer is dead after this call.
@@ -1888,6 +2341,10 @@
   (unsafe
     (int->ptr (cast state.address : u64) : (Ptr CompilerBackendStreamStateData))))
 
+(define (compiler-backend-stream-pilot [state : CompilerBackendStreamState]) : i64
+  (unsafe
+    (deref (compiler-backend-stream-state-view state)).pilot))
+
 (define (compiler-backend-stream-state-data
   [state : CompilerBackendStreamState]) : CompilerBackendStreamStateData
   (unsafe
@@ -1971,7 +2428,8 @@
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
           (__tl_make-array i64 0)
-          (__tl_make-array i64 0)))]
+          (__tl_make-array i64 0)
+          (compiler-backend-pilot-sidecar-new)))]
     (CompilerBackendStreamState
       (cast
         (unsafe

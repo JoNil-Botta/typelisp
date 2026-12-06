@@ -1,5 +1,7 @@
 ;; compiler_backend_peephole.tl - Post-emission peephole passes over x86_64 text lines.
 (import compiler_backend_operands as be_operand)
+(import compiler_machine_x64 as mx)
+(import stdlib.io)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
 (import stdlib.comptime)
@@ -1584,6 +1586,18 @@
         0)]
     ;; The squeezed band is [band-lo, band-lo + squeeze); empty without one.
     [band-lo : i64 (- (* -8 slot-vars) squeeze)]
+    ;; The typed records of `text` (#5865/#7055): a line this rebase keeps
+    ;; byte for byte keeps its record at its output offset; one it rewrites
+    ;; or drops loses it.
+    [pilot : i64
+      (be_state.compiler-backend-stream-pilot
+        (be_state.compiler-backend-state-stream-state backend-state))]
+    [pilot-slot : i64 (be_state.compiler-backend-pilot-cand-open! pilot text)]
+    [pilot-k : i64 0]
+    [pilot-next : i64
+      (if (< pilot-slot 0)
+        -1
+        (be_state.compiler-backend-pilot-offset-at pilot 0))]
     (while (and ok (< i n))
       (let
         ;; The line ends at its newline, or at the text end.
@@ -2173,6 +2187,19 @@
                                   (set! valid false))))
                             unit)
                           (when leave? (set! valid false)))))))))))
+        ;; A kept line's bytes are all still pending from `run`.
+        (while (and (>= pilot-next 0) (<= pilot-next i))
+          (be_state.compiler-backend-pilot-cand-set!
+            pilot
+            pilot-slot
+            pilot-k
+            (if (and (= pilot-next i) (<= run i))
+              (+ out.len (- i run))
+              -1))
+          (+= pilot-k 1)
+          (set!
+            pilot-next
+            (be_state.compiler-backend-pilot-offset-at pilot pilot-k)))
         (set!
           i
           (if (< end n)
@@ -2195,7 +2222,17 @@
         (CompilerBackendRspRebaseAnchoredResult
           (begin
             (compiler-backend-rsp-rebase-copy-run! (&mut out) data run n)
-            (be_state.compiler-backend-asm-buf-finish (& out)))
+            (let
+              [rebased : String
+                (be_state.compiler-backend-asm-buf-finish (& out))]
+              (when
+                (>= pilot-slot 0)
+                (be_state.compiler-backend-pilot-cand-close!
+                  pilot
+                  pilot-slot
+                  pilot-k
+                  (& rebased)))
+              rebased))
           true
           csr-mask
           (CompilerBackendRbpAnchorPlan
@@ -4989,6 +5026,80 @@
 (define compiler-backend-peephole-record-sweep-inert-bit : i64
   67108864)
 
+;; Typed machine record (#5865/#7055): the line is a MovRR/MovRI the body
+;; emitter built, still byte for byte the line it spelled, and `epilogue`
+;; holds its packed record instead of an epilogue candidate. Only a borrowed
+;; record can be typed: every rewrite of a record owns its new text, which
+;; takes the record away (`-record-typed?`). No such line is a `leaq
+;; N(%rsp), %rsp`, so no epilogue candidate is lost; attaching one to a record
+;; that has a candidate is an internal error.
+(define compiler-backend-peephole-record-typed-bit : i64
+  134217728)
+
+(define (compiler-backend-peephole-record-typed?
+  [rec : (& rec be_state.CompilerBackendPeepholeLineRecord)]) : bool
+  (=
+    (bit-and
+      rec.meta
+      (bit-or
+        compiler-backend-peephole-record-typed-bit
+        compiler-backend-peephole-record-owned-bit))
+    compiler-backend-peephole-record-typed-bit))
+
+;; The raw `leaq N(%rsp), %rsp` epilogue offset, or the no-candidate sentinel.
+(define (compiler-backend-peephole-record-epilogue
+  [rec : (& rec be_state.CompilerBackendPeepholeLineRecord)]) : i64
+  (if (has-bits? rec.meta compiler-backend-peephole-record-typed-bit)
+    compiler-backend-sweep-no-candidate
+    rec.epilogue))
+
+;; Bits 0-47 of a published word are the packed record, bits 48 and up the
+;; line length it spells.
+(define compiler-backend-peephole-pilot-word-mask : i64
+  281474976710655)
+
+;; The typed record's line, without its newline, as a String.
+(define (compiler-backend-peephole-pilot-text
+  [rec : (& rec be_state.CompilerBackendPeepholeLineRecord)]) : String
+  (let
+    [len : i64
+      (-
+        (compiler-backend-peephole-record-end rec)
+        (compiler-backend-peephole-record-start rec))]
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 len)]
+    [dst : (MutPtr u8)
+      (unsafe
+        (__tl_array-data out))]
+    (compiler-backend-peephole-pilot-write! rec dst 0)
+    (unsafe
+      (string-from-bytes (ptr-cast dst : (Ptr u8)) len))))
+
+;; `text` written at `pos` of `dst`; the next free position is returned.
+(define (compiler-backend-peephole-pilot-put!
+  [dst : (MutPtr u8)]
+  [pos : i64]
+  [text : (& text str)]) : i64
+  (let
+    [len : i64 (string.string-length text)]
+    (unsafe
+      (text_buf_borrowed.copy-byte-range-into (string-data text) 0 len dst pos))
+    (+ pos len)))
+
+;; The typed record's line, without its newline, written at `pos` of `dst`;
+;; the next free position is returned. This is the line's only render.
+(define (compiler-backend-peephole-pilot-write!
+  [rec : (& rec be_state.CompilerBackendPeepholeLineRecord)]
+  [dst : (MutPtr u8)]
+  [pos : i64]) : i64
+  (let
+    [parts : mx.MachineAsmParts
+      (mx.compiler-machine-x64-asm-parts
+        (mx.compiler-machine-x64-unpack rec.epilogue))]
+    [at : i64 (compiler-backend-peephole-pilot-put! dst pos (& parts.head))]
+    [at2 : i64 (compiler-backend-peephole-pilot-put! dst at (& parts.source))]
+    [at3 : i64 (compiler-backend-peephole-pilot-put! dst at2 ", ")]
+    (compiler-backend-peephole-pilot-put! dst at3 (& parts.destination))))
+
 (define (compiler-backend-peephole-record-start
   [rec : (& rec be_state.CompilerBackendPeepholeLineRecord)]) : i64
   (bit-and rec.span compiler-backend-peephole-record-span-mask))
@@ -5553,7 +5664,10 @@
   (sweep-global-labels (__tl_dyn-array i64))
   (sweep-global-label-cands (__tl_dyn-array i64))
   (sweep-global-label-len i64)
-  (sweep-cand-total i64))
+  (sweep-cand-total i64)
+  ;; The stream's typed-record sidecar while its batch has published records,
+  ;; else 0.
+  (pilot i64))
 
 (define (compiler-backend-peephole-records-publish!
   [walk : CompilerBackendPeepholeWalkState]) : unit
@@ -6048,6 +6162,47 @@
     (set! (array-ref ,b-arr len) ,vb)
     (set! ,len-place (+ len 1))))
 
+;; The record just written at `index` for `line`: when the line is the
+;; untouched text of a published typed record (#5865/#7055), the record
+;; carries it. Found by the line's address, never by its spelling.
+(define (compiler-backend-peephole-pilot-attach!
+  [walk : (& walk CompilerBackendPeepholeWalkState)]
+  [line : (& line be_state.CompilerBackendPeepholeLine)]
+  [index : i64]) : unit
+  (unless
+    (or (= walk.pilot 0) (compiler-backend-peephole-desc-owned? line))
+    (let
+      [start : i64 (compiler-backend-peephole-desc-start line)]
+      [word : i64
+        (be_state.compiler-backend-pilot-lookup
+          walk.pilot
+          (+
+            (cast
+              (unsafe
+                (ptr->int line.data))
+              : i64)
+            start))]
+      (when
+        (and
+          (>= word 0)
+          (= (shr word 48) (- (compiler-backend-peephole-desc-end line) start)))
+        (unsafe
+          (let
+            [rec : (MutPtr be_state.CompilerBackendPeepholeLineRecord)
+              (ptr-offset (__tl_array-data walk.lines) index)]
+            (unless
+              (= (deref rec).epilogue compiler-backend-sweep-no-candidate)
+              (io.panic
+                "backend: typed machine record on an epilogue candidate"))
+            (set!
+              (deref rec).meta
+              (bit-or
+                (deref rec).meta
+                compiler-backend-peephole-record-typed-bit))
+            (set!
+              (deref rec).epilogue
+              (bit-and word compiler-backend-peephole-pilot-word-mask))))))))
+
 (define (compiler-backend-peephole-records-push!
   [walk : (&mut walk CompilerBackendPeepholeWalkState)]
   [line : (& line be_state.CompilerBackendPeepholeLine)]) : unit
@@ -6140,6 +6295,13 @@
           (compiler-backend-cold-note-edge! walk index))))
     (unsafe
       (ptr-write! (ptr-offset (__tl_array-data walk.live) index) 1))
+    (let
+      [ms : i64 (compiler-backend-peephole-desc-mnemonic-start line)]
+      (when
+        (and
+          (< ms (compiler-backend-peephole-desc-end line))
+          (asm-byte-is? line.data ms 109))
+        (compiler-backend-peephole-pilot-attach! walk line index)))
     (set! walk.flags-reg flags-next)
     (set! walk.len (+ index 1))))
 
@@ -6369,6 +6531,7 @@
           (and (>= src-reg 0) (>= dst-reg 0))
           src-reg
           dst-reg)
+        (compiler-backend-peephole-pilot-attach! walk line walk.len)
         (set! walk.flags-reg (- 0 1))
         (set! walk.len (+ walk.len 1))))))
 
@@ -7320,9 +7483,31 @@
             (if (and newline? (not owned?))
               (+ end 1)
               end)]
-          (if (and run-active (= addr run-addr) (= start run-end))
-            (set! run-end hi)
-            (begin
+          (cond
+            ;; A typed machine record renders from the record (#7055).
+            [(compiler-backend-peephole-record-typed? rec)
+              (when
+                run-active
+                (unsafe
+                  (text_buf_borrowed.copy-byte-range-into
+                    run-data
+                    run-start
+                    (- run-end run-start)
+                    dst
+                    out-pos))
+                (+= out-pos (- run-end run-start))
+                (set! run-active false))
+              (set!
+                out-pos
+                (compiler-backend-peephole-pilot-write! rec dst out-pos))
+              (when
+                newline?
+                (unsafe
+                  (ptr-write! (ptr-offset dst out-pos) (cast 10 : u8)))
+                (+= out-pos 1))]
+            [(and run-active (= addr run-addr) (= start run-end))
+              (set! run-end hi)]
+            [else
               (when
                 run-active
                 (unsafe
@@ -7337,7 +7522,7 @@
               (set! run-data data)
               (set! run-addr addr)
               (set! run-start start)
-              (set! run-end hi)))
+              (set! run-end hi)])
           (when
             (and newline? owned?)
             (unsafe
@@ -7504,10 +7689,14 @@
                                     text
                                     span
                                     (bit-or
-                                      rec.meta
+                                      (bit-and
+                                        rec.meta
+                                        (bit-not
+                                          compiler-backend-peephole-record-typed-bit))
                                       compiler-backend-peephole-record-owned-bit)
                                     rec.cand
-                                    rec.epilogue
+                                    (compiler-backend-peephole-record-epilogue
+                                      rec)
                                     rec.value
                                     0))))))))
                     (when mention? (return unit)))
@@ -21396,7 +21585,12 @@
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         0
-        0)]
+        0
+        (let
+          [pilot : i64 (be_state.compiler-backend-stream-pilot stream)]
+          (if (> (be_state.compiler-backend-pilot-group-len pilot) 0)
+            pilot
+            0)))]
     [_walk-open : unit
       (compiler-backend-peephole-records-publish!
         (be_state.compiler-backend-global-shared-view walk))]
@@ -21763,17 +21957,24 @@
             (be_state.compiler-backend-global-array-element-shared-view recs i)]
           (set!
             buf
-            (if (compiler-backend-peephole-record-owned? rec)
-              (compiler-backend-peephole-append-line
-                buf
-                (be_state.compiler-backend-global-shared-view rec.src)
-                (compiler-backend-peephole-record-newline? rec))
-              (compiler-backend-peephole-append-line-range
-                buf
-                asm
-                (compiler-backend-peephole-record-start rec)
-                (compiler-backend-peephole-record-end rec)
-                (compiler-backend-peephole-record-newline? rec)))))))
+            (cond
+              [(compiler-backend-peephole-record-typed? (& rec))
+                (compiler-backend-peephole-append-line
+                  buf
+                  (compiler-backend-peephole-pilot-text (& rec))
+                  (compiler-backend-peephole-record-newline? rec))]
+              [(compiler-backend-peephole-record-owned? rec)
+                (compiler-backend-peephole-append-line
+                  buf
+                  (be_state.compiler-backend-global-shared-view rec.src)
+                  (compiler-backend-peephole-record-newline? rec))]
+              [else
+                (compiler-backend-peephole-append-line-range
+                  buf
+                  asm
+                  (compiler-backend-peephole-record-start rec)
+                  (compiler-backend-peephole-record-end rec)
+                  (compiler-backend-peephole-record-newline? rec))])))))
     buf))
 
 ;; One event per candidate move, plus each ordinary entry. Only one candidate

@@ -3,6 +3,10 @@
 
 region_plain_copy_borrow_escape_reject|check-fail|tests/safety/region_plain_copy_borrow_escape_reject.tl|tests/safety/region_plain_copy_borrow_escape_reject.tl:16:9|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'scratch'
 region_plain_copy_borrow_escape_reject_windows|check-fail-windows|tests/safety/region_plain_copy_borrow_escape_reject.tl|-|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'scratch'
+region_plain_copy_call_escape_reject_windows|check-fail-windows|tests/safety/region_plain_copy_call_escape_reject.tl|-|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'r'
+region_plain_copy_call_escape_reject|check-fail|tests/safety/region_plain_copy_call_escape_reject.tl|tests/safety/region_plain_copy_call_escape_reject.tl:21:9|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'r'
+region_plain_copy_call_pass_reject_windows|check-fail-windows|tests/safety/region_plain_copy_call_pass_reject.tl|-|error[E0205]: typecheck: cannot pass region-tagged value to function parameter
+region_plain_copy_call_pass_reject|check-fail|tests/safety/region_plain_copy_call_pass_reject.tl|tests/safety/region_plain_copy_call_pass_reject.tl:24:12|error[E0205]: typecheck: cannot pass region-tagged value to function parameter
 region_plain_copy_explicit_region_reject|check-fail|tests/safety/region_plain_copy_explicit_region_reject.tl|tests/safety/region_plain_copy_explicit_region_reject.tl:15:22|error[E0205]: typecheck: cannot pass region-tagged value to function parameter
 region_plain_copy_explicit_region_reject_windows|check-fail-windows|tests/safety/region_plain_copy_explicit_region_reject.tl|-|error[E0205]: typecheck: cannot pass region-tagged value to function parameter
 region_plain_copy_func_field_reject|check-fail|tests/safety/region_plain_copy_func_field_reject.tl|tests/safety/region_plain_copy_func_field_reject.tl:19:28|error[E0205]: typecheck: cannot pass region-tagged value to function parameter

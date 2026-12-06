@@ -1984,9 +1984,11 @@ can be created inside a region scope:
 - `(__tl_dyn-array T)` - private runtime-sized dynamic buffer storage
 - Enum and struct values returned from functions inside the region, unless
   their type has only scalar leaves (see below)
-- Tuple values
+- Tuple values, except a call result whose type has only scalar leaves (see
+  below)
 - Fixed-size arrays whose element type is region-taggable: the array holds its
-  elements inline, so it carries their allocations
+  elements inline, so it carries their allocations; a call result whose type
+  has only scalar leaves is the exception below
 - Function values: a capturing closure's environment is allocated in the active
   region, so a lambda that captures, a function value read out of a tagged
   aggregate, and a function-typed call result inside the region carry its tag
@@ -10060,7 +10062,8 @@ Allocation sites inside a `with-arena` scope target the active region:
   owns none; section 3.9).
 - The body result must be region-free: scalars, aggregates allocated
   *before* the `with-arena`, or Copy aggregates with only scalar leaves
-  constructed or returned by calls inside it (section 3.9).
+  constructed or returned by calls inside it whose operands carry no region tag
+  (section 3.9).
 
 The arena-model terminology calls the default allocation target the
 program-lifetime arena and calls each nested `with-arena` body a scoped

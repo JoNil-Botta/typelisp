@@ -4581,7 +4581,7 @@ Example:
   are identical, preserving both contents and modification time. A changed
   lock is written to an exclusively created, process-unique sibling, flushed,
   reparsed, and atomically substituted with `rename(2)` on Linux or
-  `MoveFileExA(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` on Windows;
+  `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` on Windows;
   there is no delete-then-rename fallback. Writers serialize through a stable
   crash-released advisory guard under `target/typelisp/locks`, recheck the exact
   destination bytes after acquiring it, reuse an equivalent winner, and reject

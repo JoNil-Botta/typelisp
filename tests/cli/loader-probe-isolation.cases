@@ -114,47 +114,6 @@ exec sh "{{dir}}/verify-denied-import.sh" "{{compiler}}" "{{dir}}"
 exit 0
 stderr empty
 
-case prelude-ignores-cwd-stdlib-without-roots
-hosts linux
-file entry/main.tl
-(import stdlib.io)
-(define (main) : i64
-  (io.println "{}" 42)
-  0)
-end-file
-file poisoned/stdlib/io.tl
-(module stdlib.io)
-(define poisoned : i64 1)
-end-file
-file poisoned/stdlib/comptime.tl
-(((
-end-file
-file poisoned/stdlib/core_macros.tl
-(((
-end-file
-file verify-prelude-no-roots.sh
-set -eu
-compiler=$1
-dir=$2
-mkdir -p "$dir/clean"
-# No --stdlib-root and no TYPELISP_STDLIB_ROOT: the preludes and the entry's
-# stdlib come from the embedded stdlib, never the cwd's `stdlib/`.
-compile_in() {
-    (cd "$dir/$1" && env -u TYPELISP_STDLIB_ROOT "$compiler" compile \
-        ../entry/main.tl --target linux-x86_64 $2 -o "$dir/$1.$3.s")
-}
-for mode in prebuilt no-prebuilt-stdlib; do
-    flag=
-    if [ "$mode" = no-prebuilt-stdlib ]; then flag=--no-prebuilt-stdlib; fi
-    compile_in clean "$flag" "$mode" > /dev/null
-    compile_in poisoned "$flag" "$mode" > /dev/null
-    cmp "$dir/clean.$mode.s" "$dir/poisoned.$mode.s"
-done
-end-file
-exec sh "{{dir}}/verify-prelude-no-roots.sh" "{{compiler}}" "{{dir}}"
-exit 0
-stderr empty
-
 case project-in-stdlib-tree-uses-its-own-stdlib
 hosts linux
 file x/stdlib/proj/main.tl

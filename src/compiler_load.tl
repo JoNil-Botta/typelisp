@@ -5471,9 +5471,9 @@
 ;; Find a stdlib MODULE-PATH (`stdlib/<suffix>`) on disk for an importer whose
 ;; import root is LOCAL-ROOT: the project-local `<local-root>/stdlib/` first,
 ;; then the innermost stdlib tree enclosing LOCAL-ROOT, then the configured
-;; and environment roots. RootAbsent means the embedded stdlib (when it has
-;; SUFFIX) or nothing; the cwd's `stdlib/` is a last resort only for a module
-;; the embedded stdlib lacks, so it can never shadow one.
+;; and environment roots. RootAbsent means the embedded stdlib (when it has SUFFIX)
+;; or nothing; the cwd's `stdlib/` is a last resort only for a module the
+;; embedded stdlib lacks, so it can never shadow one.
 (define (compiler-load-find-stdlib-source
   [local-root : (& str)]
   [module-path : (& str)]
@@ -5496,8 +5496,8 @@
       (and
         (not prelude?)
         (or (string.eq first module-path) (string.eq second module-path)))]
-    [local : CompilerLoadRootPath
-      (if prelude?
+    [found : CompilerLoadRootPath
+      (match (if prelude?
         (RootAbsent)
         (match (compiler-load-probe-candidate (string.copy first))
           [(RootAbsent)
@@ -5505,18 +5505,17 @@
               (RootAbsent)
               (compiler-load-probe-candidate second))]
           [(RootFound path) (RootFound path)]
-          [(RootProbeFailed path) (RootProbeFailed path)]))]
-    (match local
+          [(RootProbeFailed path) (RootProbeFailed path)]))
+        [(RootAbsent) (compiler-load-resolve-stdlib-root suffix stdlib-roots)]
+        [(RootFound path) (RootFound path)]
+        [(RootProbeFailed path) (RootProbeFailed path)])]
+    (match found
       [(RootAbsent)
-        (match (compiler-load-resolve-stdlib-root suffix stdlib-roots)
-          [(RootAbsent)
-            (if (or
-              cwd-probed?
-              (compiler-load-embedded-stdlib-contains? (string.copy suffix)))
-              (RootAbsent)
-              (compiler-load-probe-candidate (string.copy module-path)))]
-          [(RootFound path) (RootFound path)]
-          [(RootProbeFailed path) (RootProbeFailed path)])]
+        (if (or
+          cwd-probed?
+          (compiler-load-embedded-stdlib-contains? (string.copy suffix)))
+          (RootAbsent)
+          (compiler-load-probe-candidate (string.copy module-path)))]
       [(RootFound path) (RootFound path)]
       [(RootProbeFailed path) (RootProbeFailed path)])))
 

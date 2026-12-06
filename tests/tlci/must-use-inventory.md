@@ -60,27 +60,29 @@ additional live carriers. `ResultPackageSurfacePayloads` was removed in
 `334d8625f`. The five original embedded Huffman and encoder Result carriers
 were retired with the codec changes starting at `a39db1f08`.
 
-## Scope and verification
+## Surface and embedded codec (#7460)
 
-Nine original #7460 declarations remain in other owners' files.
+Mark 18 more declarations. This completes #7460: all 40 original
+declarations are marked, removed, or replaced by a marked carrier.
 
-| Owner | Declarations |
-| --- | --- |
-| `compiler_surface_ast` | `ResultSurfaceAstHydration` |
-| `compiler_surface_facts` | `ResultSurfaceTypecheckFacts`, `ResultSurfaceTypecheckFactsBuilder` |
-| `compiler_surface_hydrate` | `ResultCompilerSurfaceKey`, `ResultCompilerSurfaceHydration` |
-| `compiler_surface_identity` | `ResultSurfaceIdentityPayload`, `ResultSurfaceIdentityHydration` |
-| `tools/embedded-stdlib-tlci/prelude_surface_producer.tl` | `ResultPreludeSurface`, `ResultPreludeSurfaceFacts` |
+| Module | Count | Declarations | Rationale |
+| --- | ---: | --- | --- |
+| `compiler_surface_ast` | 3 | `ResultSurfaceAstBytes`, `ResultSelectedSurfaceAstBytes`, `ResultSurfaceAstHydration` | Preserve encoding, limit and hydration errors. |
+| `compiler_surface_facts` | 3 | `ResultSurfaceTypecheckFactBytes`, `ResultSurfaceTypecheckFacts`, `ResultSurfaceTypecheckFactsBuilder` | Preserve fact encoding, decoding and build errors. |
+| `compiler_surface_hydrate` | 2 | `ResultCompilerSurfaceKey`, `ResultCompilerSurfaceHydration` | `Missing` and `KeyMismatch` are handled outcomes, not permission to discard the value. |
+| `compiler_surface_identity` | 3 | `ResultSurfaceIdentityBytes`, `ResultSurfaceIdentityPayload`, `ResultSurfaceIdentityHydration` | Preserve identity encoding and mismatch errors. |
+| `compiler_embedded_stdlib_tlci_codec` | 1 | `ResultCompilerEmbeddedStdlibTlciCodecModel` | Preserve malformed model errors. |
+| `compiler_embedded_stdlib_tlci_frames` | 3 | `ResultCompilerEmbeddedStdlibTlciFrames`, `ResultCompilerEmbeddedStdlibTlciFramesImages`, `ResultCompilerEmbeddedStdlibTlciFramesGroup` | Preserve truncation and corruption errors. |
+| `compiler_embedded_stdlib_tlci_frames_encoder` | 1 | `ResultCompilerEmbeddedStdlibTlciFramesBuild` | Preserve encoder errors. |
+| `tools/embedded-stdlib-tlci/prelude_surface_producer.tl` | 2 | `ResultPreludeSurface`, `ResultPreludeSurfaceFacts` | Preserve producer errors. |
 
-The replacement embedded codec has five live candidates outside this rollout:
-`ResultCompilerEmbeddedStdlibTlciCodecModel`,
-`ResultCompilerEmbeddedStdlibTlciFrames`,
-`ResultCompilerEmbeddedStdlibTlciFramesImages`,
-`ResultCompilerEmbeddedStdlibTlciFramesGroup` and
-`ResultCompilerEmbeddedStdlibTlciFramesBuild`. The remaining #7460 work
-includes those candidates, the nine declarations above and marker parity
-for their generated and native paths. Generated Result declaration templates
-belong to #7361.
+The four byte-codec carriers are handwritten declarations, so they are marked
+here. Generated Result declaration templates belong to #7361.
+
+Exclude `ResultCompilerSurfaceHydrateTestPayloads` in
+`src/compiler_surface_tests.tl` because only tests use it.
+
+## Verification
 
 The `compiler-ctfe-must-use-lint` inline test checks a discarded result, an
 explicit acknowledgement and the excluded pattern observation through the

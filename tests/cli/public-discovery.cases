@@ -196,7 +196,7 @@ exit nonzero
 stderr not-contains Did you mean
 run cache statsu
 exit nonzero
-stderr contains expected 'location', 'status' or 'verify'
+stderr contains expected 'location', 'status', 'verify', 'prune', 'restore' or 'purge'
 stderr contains Did you mean 'status'?
 run help borrowing
 stderr contains SPEC.md

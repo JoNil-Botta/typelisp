@@ -377,6 +377,10 @@
   [key : (& identity cache.PackageCacheKey)]
   [validate
     : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : cache.PackageCacheEntryState
+  ;; Pin first: a prune that already moved the entry leaves a clean miss.
+  (let
+    [pinned : String (cache.package-cache-pin-entry! path)]
+    (unless (string.eq (& pinned) "") (return (Unavailable pinned))))
   (with
     ([observed
         (rooted.reopen-directory destination component)
@@ -417,15 +421,6 @@
         [(NotFound) (Miss (string.copy path))]
         [_ (Unavailable (status-error "open cache winner" status))]))))
 
-(define (guard-path-error [path : (& str)]) : String
-  (match (fs.try-file-kind-no-follow path)
-    [(OkFsFileKind kind)
-      (if (fs.file-kind-regular? kind)
-        ""
-        "cache slot guard must be a physical file")]
-    [(ErrFsFileKind (IoNotFound _)) ""]
-    [(ErrFsFileKind error) (io.error-message error)]))
-
 (define (slot-component? [component : (& str)]) : bool
   (let
     [length : i64 (string.string-length component)]
@@ -461,7 +456,7 @@
   (let
     [entry : String (fs.path-join destination-path component)]
     [guard : String (str_cat.str-cat-scoped (string.copy (& entry)) ".lock")]
-    [guard-error : String (guard-path-error (& guard))]
+    [guard-error : String (cache.package-cache-guard-path-error (& guard))]
     (when (cancel LockSlot) (return (Err (cancel-message LockSlot))))
     (unless
       (string.eq (& guard-error) "")
@@ -476,15 +471,13 @@
                 (str_cat.str-cat-scoped
                   "lock cache entry: "
                   (io.error-message error))))])]
+      ;; Pin before the slot lock is released so prune cannot move the
+      ;; published or reused winner from under this process.
+      [pinned : String (cache.package-cache-pin-entry! (& entry))]
       [result : ResultPublication
-        (match (try-publish!
-          stage
-          staging
-          destination
-          component
-          key
-          cancel
-          admit)
+        (match (if (string.eq (& pinned) "")
+          (try-publish! stage staging destination component key cancel admit)
+          (Done (Err pinned)))
           [(Done result) result]
           [(Occupied)
             (resolve-winner!

@@ -80,10 +80,45 @@
         (&mut inputs.indexes)
         (PackageSourceIndex canonical-root (string.copy digest) blobs)))))
 
+(define (package-cache-guard-path-error [path : (& str)]) : String
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind kind)
+      (if (fs.file-kind-regular? kind)
+        ""
+        "cache slot guard must be a physical file")]
+    [(ErrFsFileKind (IoNotFound _)) ""]
+    [(ErrFsFileKind error) (io.error-message error)]))
+
+;; A cooperative entry-use lease. Readers hold `<entry>.lease` shared for
+;; the rest of the process, so the compiler, TLCI and native-input reads stay
+;; covered. On Linux, spawned children inherit it and keep it after the
+;; reader exits. Prune takes it exclusively without waiting. Lease files are
+;; coordination paths and are never deleted.
+(define (package-cache-lease-path [entry : (& str)]) : String
+  (str_cat.str-cat-scoped (string.copy entry) ".lease"))
+
+(define (package-cache-pin-entry! [entry : (& str)]) : String
+  (let
+    [path : String (package-cache-lease-path entry)]
+    [problem : String (package-cache-guard-path-error (& path))]
+    (unless
+      (string.eq (& problem) "")
+      (return (str_cat.str-cat-scoped "pin cache entry: " problem)))
+    (match (fs.file-lock-acquire-shared (& path))
+      ;; Dropping the handle keeps the lease until the process exits.
+      [(OkFsFileLock _) ""]
+      [(ErrFsFileLock error)
+        (str_cat.str-cat-scoped "pin cache entry: " (io.error-message error))])))
+
 (define (package-source-inputs-restore!
   [inputs : (&mut PackageSourceInputs)]
   [root : (& str)]
   [digest : (& str)]) : ResultPackageCacheProof
+  ;; A worker pins its own lease before it reads, so the entry stays put even
+  ;; if its parent exits. A pruned entry fails the proof read below.
+  (let
+    [pinned : String (package-cache-pin-entry! root)]
+    (unless (string.eq (& pinned) "") (return (Err pinned))))
   (let
     [encoded
       (match (package-cache-read-proof-file
@@ -456,24 +491,24 @@
               (MetadataComplete)
               (InvalidMetadata))]))]))
 
-;; The slot name is opaque. Recover its commit only when regular metadata
+;; The slot name is opaque. Recover its key only when regular metadata
 ;; identifies the same slot and satisfies the current metadata schema.
-(define (package-cache-observed-orphan-commit
-  [entry : (& str)]
-  [slot : (& str)])
-  (:cold) : String
+(define (package-cache-observed-key [entry : (& str)] [slot : (& str)])
+  (:cold) : ResultPackageCacheKey
   (let
     [text
       (match (package-cache-read-proof-file
         entry
         (& inventory.package-cache-metadata-name))
         [(Ok value) value]
-        [(Err _) (return "")])]
+        [(Err failure) (return (Err failure.reason))])]
     [url-start (string.string-length "typelisp-package-cache-v2\nurl=")]
     [url-end (string.index-of-byte (& text) url-start (cast '\n' : u8))]
     [commit-start (+ url-end (string.string-length "\ncommit="))]
     [commit-end (string.index-of-byte (& text) commit-start (cast '\n' : u8))]
-    (unless (and (> url-end url-start) (> commit-end commit-start)) (return ""))
+    (unless
+      (and (> url-end url-start) (> commit-end commit-start))
+      (return (Err "cache metadata does not identify the entry")))
     (let
       [key
         (PackageCacheKey
@@ -483,8 +518,16 @@
         (package-cache-canonical-commit? (& key.commit))
         (not (string.eq (package-cache-metadata-digest (& text) (& key)) ""))
         (string.eq (package-cache-entry-component (& key)) slot))
-        (string.copy (& key.commit))
-        ""))))
+        (Ok key)
+        (Err "cache metadata does not match the entry slot")))))
+
+(define (package-cache-observed-orphan-commit
+  [entry : (& str)]
+  [slot : (& str)])
+  (:cold) : String
+  (match (package-cache-observed-key entry slot)
+    [(Ok key) key.commit]
+    [(Err _) ""]))
 
 (define (package-cache-entry-state
   [entry-path : (& entry_path str)]

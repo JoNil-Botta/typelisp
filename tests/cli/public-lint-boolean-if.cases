@@ -35,12 +35,12 @@ file pkg/typelisp.pkg
     (rule identical-if-branches allow)))
 end-file
 file pkg/src/main.tl
-(define (same [c : bool] [x : i64]) : i64
+(define (same [x : i64]) : i64
   (if (not (= x 0))
     (+ x 1)
     (+ x 1)))
 
-(define (main) : i64 (same true 1))
+(define (main) : i64 (same 1))
 end-file
 step lint-boolean-if-default
 run lint "{{dir}}/lint_boolean_if.tl" --format flat

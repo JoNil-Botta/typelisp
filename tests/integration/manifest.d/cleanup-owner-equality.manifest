@@ -1,0 +1,2 @@
+# Format: id|host|opt-levels|source|exit|stdout|stderr|source-imports|stdin
+cleanup_owner_equality|all|0,1,2|tests/integration/cleanup_owner_equality.tl|42|-|-|cleanup_equality_model.tl|-

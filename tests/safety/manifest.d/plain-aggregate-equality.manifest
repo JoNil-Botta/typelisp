@@ -1,0 +1,2 @@
+plain_equality_hidden_field|check-fail|tests/safety/plain_equality_hidden_field.tl|-|cannot compare the representation of field_opacity_model/Reading
+plain_equality_opaque_type|check-fail|tests/safety/plain_equality_opaque_type.tl|-|cannot dereference by value the opaque type opaque_dep/State outside its module family

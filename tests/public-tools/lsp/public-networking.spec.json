@@ -1,0 +1,10 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_checks": [
+    {"raw_contains": "textDocument/publishDiagnostics", "raw_contains": "\"${{TMP_URI}}/networking.tl\",\"diagnostics\":[]"},
+    {"jsonpath_id": 2, "raw_contains": "tcp-listener-bind : (->", "raw_contains": "Create, v6-only setup, bind and listen with fixed backlog 128."},
+    {"jsonpath_id": 3, "raw_contains": "resolve-and-connect! : (->", "raw_contains": "Resolve and connect on the same native clock and descriptor table."},
+    {"jsonpath_id": 4, "jsonpath_result": null}
+  ]
+}

@@ -133,6 +133,14 @@ Source excerpts and secondary labels cannot authorize a generic header.
 This ratchet covers observed rejections. An unexercised raise site that
 forwards an untagged message still needs producer-side classification.
 
+`scripts/check-generic-diagnostic-code-sites.sh` covers the construction
+sites. It lists each compiler definition that can construct E0100 or E0200:
+a call of `compiler-diagnostic-code-parse` or `compiler-diagnostic-code-typecheck`,
+an unclassified kind, or the literal code or kind tag. Test modules are
+excluded. The check fails when a site is missing from
+`scripts/generic-diagnostic-code-sites.tsv`, when an entry no longer matches
+a site, or when an entry's reason does not name its owning issue.
+
 ## Macro expansion and compile-time evaluation
 
 Every `ctfe-diagnostic-at-expr` call supplies a `CompilerMacroKind` at its

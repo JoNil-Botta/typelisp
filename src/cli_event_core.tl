@@ -418,9 +418,13 @@
     (json-quote (&mut out) kind)
     out))
 
-(define (finish-record! [out : EventRecord]) : unit
+;; The complete NDJSON line for `out`, without writing it.
+(define (record-text [out : EventRecord]) : String
   (append (&mut out) "}\n")
-  (relay! (& (buf.byte-buf-builder-finish-string (& out.bytes)))))
+  (buf.byte-buf-builder-finish-string (& out.bytes)))
+
+(define (finish-record! [out : EventRecord]) : unit
+  (relay! (& (record-text out))))
 
 (define (field [out : (&mut EventRecord)] [key : (& str)]) : unit
   (append out ",")

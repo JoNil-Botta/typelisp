@@ -14,6 +14,7 @@
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.arena)
+(import stdlib.json)
 
 (define (compiler-diagnostic-string-eq? [left : String] [right : String]) : bool
   (let
@@ -927,6 +928,115 @@
             (cdiag.compiler-advisory-sink-snapshot sink-b)]
           (= (cdiag.compiler-advisory-list-count (& still-b)) 1))))))
 
+;; Two in-memory sources for the event round trip: `main.tl` and `dep.tl`.
+(define (compiler-diagnostic-event-source [path : (& str)]) : cdiag.CompilerDiagnosticSource
+  (cond
+    [(string.eq path "main.tl")
+      (cdiag.compiler-diagnostic-source-index "(define x 1)\n(f \"é\" x)\n")]
+    [(string.eq path "dep.tl")
+      (cdiag.compiler-diagnostic-source-index "(defmacro (m) x)\n")]
+    [else (cdiag.compiler-diagnostic-source-unavailable)]))
+
+;; A diagnostic with every structured field: code and category, help, two
+;; notes, a labelled secondary in another file, a macro invocation frame, and
+;; one fix whose edits name the primary file implicitly and `dep.tl`
+;; explicitly.
+(define (compiler-diagnostic-event-fixture) : cdiag.CompilerDiagnostic
+  (let
+    [edits : (__tl_dyn-array cdiag.CompilerDiagnosticTextEdit)
+      (__tl_make-array cdiag.CompilerDiagnosticTextEdit 2)]
+    [_main-edit : unit
+      (set!
+        (array-ref edits 0)
+        (cdiag.compiler-diagnostic-text-edit-new
+          (cdiag.CompilerDiagnosticSpan "" 2 9 2 10)
+          "y"))]
+    [_dep-edit : unit
+      (set!
+        (array-ref edits 1)
+        (cdiag.compiler-diagnostic-text-edit-new
+          (cdiag.CompilerDiagnosticSpan "dep.tl" 1 15 1 16)
+          "\"q\""))]
+    [base : cdiag.CompilerDiagnostic
+      (cdiag.compiler-diagnostic-with-category
+        (&
+          (cdiag.compiler-diagnostic-with-code
+            (&
+              (cdiag.compiler-diagnostic-with-primary-span
+                (& (cdiag.compiler-diagnostic-simple "main.tl" 2 9 "bad \"x\""))
+                (cdiag.CompilerDiagnosticSpan "main.tl" 2 9 2 10)))
+            "E0206"))
+        "typecheck")]
+    [labelled : cdiag.CompilerDiagnostic
+      (cdiag.compiler-diagnostic-with-secondary
+        (& (cdiag.compiler-diagnostic-with-help (& base) "use y"))
+        (cdiag.CompilerDiagnosticSpan "dep.tl" 1 1 1 17)
+        (CompilerDiagnosticSomeString "defined here"))]
+    [framed : cdiag.CompilerDiagnostic
+      (cdiag.compiler-diagnostic-with-macro-secondary-if-new
+        labelled
+        (& (cdiag.CompilerDiagnosticSpan "main.tl" 1 1 1 13))
+        (& (CompilerDiagnosticSomeString "in expansion of `m`"))
+        "m")]
+    (cdiag.compiler-diagnostic-with-fix
+      (cdiag.compiler-diagnostic-with-note
+        (cdiag.compiler-diagnostic-with-note framed "first")
+        "second")
+      (&
+        (cdiag.compiler-diagnostic-fix-new
+          "rename"
+          CompilerDiagnosticMachineApplicable
+          (cdiag.CompilerDiagnosticTextEditSeq edits 2))))))
+
+;; Edits that overlap once the pathless one takes the diagnostic's path make
+;; the fix invalid, so the diagnostic keeps no fix.
+(define (compiler-diagnostic-overlapping-fix-rejected?) : bool
+  (let
+    [edits : (__tl_dyn-array cdiag.CompilerDiagnosticTextEdit)
+      (__tl_make-array cdiag.CompilerDiagnosticTextEdit 2)]
+    [_implicit : unit
+      (set!
+        (array-ref edits 0)
+        (cdiag.compiler-diagnostic-text-edit-new
+          (cdiag.CompilerDiagnosticSpan "" 2 9 2 11)
+          "y"))]
+    [_explicit : unit
+      (set!
+        (array-ref edits 1)
+        (cdiag.compiler-diagnostic-text-edit-new
+          (cdiag.CompilerDiagnosticSpan "main.tl" 2 10 2 12)
+          "z"))]
+    [diag : cdiag.CompilerDiagnostic
+      (cdiag.compiler-diagnostic-with-fix
+        (cdiag.compiler-diagnostic-simple "main.tl" 2 9 "bad")
+        (&
+          (cdiag.compiler-diagnostic-fix-new
+            "rename"
+            CompilerDiagnosticMachineApplicable
+            (cdiag.CompilerDiagnosticTextEditSeq edits 2))))]
+    (= (cdiag.compiler-diagnostic-fixes diag).len 0)))
+
+(define (compiler-diagnostic-event-text-fixture) : String
+  (cdiag.compiler-diagnostic-event-text
+    (& (compiler-diagnostic-event-fixture))
+    "typecheck"
+    compiler-diagnostic-event-source))
+
+;; The `diagnostic` event is valid JSON and keeps every field of the fixture,
+;; with each span in its own file and inherited edit paths made explicit.
+(define (compiler-diagnostic-event-round-trip-ok?) : bool
+  (let
+    [text : String (compiler-diagnostic-event-text-fixture)]
+    (and
+      (compiler-diagnostic-overlapping-fix-rejected?)
+      (match (json.parse
+        (& (string.substring (& text) 0 (- (string.string-length text) 1))))
+        [(OkJson _) true]
+        [(ErrJson _) false])
+      (string.eq
+        text
+        "{\"schema_version\":1,\"kind\":\"diagnostic\",\"severity\":\"error\",\"message\":\"bad \\\"x\\\"\",\"position_encoding\":\"utf-8\",\"phase\":\"typecheck\",\"code\":\"E0206\",\"category\":\"typecheck\",\"help\":\"use y\",\"primary\":{\"path\":\"main.tl\",\"start\":{\"line\":2,\"column\":9,\"byte_offset\":21},\"end\":{\"line\":2,\"column\":10,\"byte_offset\":22}},\"secondary\":[{\"span\":{\"path\":\"main.tl\",\"start\":{\"line\":1,\"column\":1,\"byte_offset\":0},\"end\":{\"line\":1,\"column\":13,\"byte_offset\":12}},\"label\":\"in expansion of `m`\",\"macro_name\":\"m\"},{\"span\":{\"path\":\"dep.tl\",\"start\":{\"line\":1,\"column\":1,\"byte_offset\":0},\"end\":{\"line\":1,\"column\":17,\"byte_offset\":16}},\"label\":\"defined here\",\"macro_name\":null}],\"notes\":[\"second\",\"first\"],\"fixes\":[{\"title\":\"rename\",\"applicability\":\"machine-applicable\",\"edits\":[{\"span\":{\"path\":\"main.tl\",\"start\":{\"line\":2,\"column\":9,\"byte_offset\":21},\"end\":{\"line\":2,\"column\":10,\"byte_offset\":22}},\"replacement\":\"y\"},{\"span\":{\"path\":\"dep.tl\",\"start\":{\"line\":1,\"column\":15,\"byte_offset\":14},\"end\":{\"line\":1,\"column\":16,\"byte_offset\":15}},\"replacement\":\"\\\"q\\\"\"}]}]}\n"))))
+
 (define (compiler-diagnostic-self-test) : i64
   (begin
     (unless (compiler-diagnostic-render-ok?) (return 1))
@@ -957,6 +1067,7 @@
     (unless (compiler-diagnostic-parse-kind-rows-ok?) (return 6))
     (unless (compiler-diagnostic-parse-kind-transport-ok?) (return 6))
     (unless (compiler-diagnostic-source-error-codes-ok?) (return 6))
+    (unless (compiler-diagnostic-event-round-trip-ok?) (return 7))
     42))
 
 (define (compiler-advisory-sink-generation [sink : cdiag.CompilerAdvisorySink]) : i64

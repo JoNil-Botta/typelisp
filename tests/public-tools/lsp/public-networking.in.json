@@ -1,0 +1,8 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/networking.tl","languageId":"typelisp","version":1,"text":"(import stdlib.net)\n(import stdlib.net.connect)\n(cfg linux (import stdlib.net.resolver_linux as native))\n(cfg windows (import stdlib.net.resolver_windows as native))\n\n(define (listen [adapter : net.NetAdapter] [endpoint : net.SocketAddr]) : net.TcpListenerResult\n  (net.tcp-listener-bind adapter endpoint (net.default-limits)))\n\n(define (dial [state : (&mut native.Resolver)] [host : (& str)] [port : u16] [request : connect.Request]) : connect.Result\n  (native.resolve-and-connect! state host port request net.never-canceled))\n"}}},
+  {"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"${{TMP_URI}}/networking.tl"},"position":{"line":6,"character":13}}},
+  {"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":"${{TMP_URI}}/networking.tl"},"position":{"line":9,"character":20}}},
+  {"jsonrpc":"2.0","id":4,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit"}
+]

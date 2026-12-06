@@ -1,0 +1,5 @@
+path	required	advisory	reason
+tests/integration/net_linux_core.tl	stage2-native-integration-corpus-opt-levels	@corpus	Scripted Linux poll and slot close interleavings.
+tests/no-libc/linux_socket_core.tl	no-libc-dependency-guard	@corpus	Static Linux socket core executable and native descriptor smoke.
+tests/safety/net_linux_adapter_escape_reject.tl	stage2-safety-corpus	@corpus	The adapter and its slot storage share an arena lifetime.
+tests/safety/net_linux_slot_copy_reject.tl	stage2-safety-corpus	@corpus	The slot table's owned storage cannot be moved twice.

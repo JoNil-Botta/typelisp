@@ -48,56 +48,61 @@
 (import stdlib.local_ipc)
 (import stdlib.local_ipc_slots as slots)
 (import stdlib.time)
+(import stdlib.net_linux_sys)
+(import stdlib.net_linux_sys.host-errno)
+
+;; lint-allow: unused-import -- preserves the IPC-qualified Linux pollfd layout.
+(import stdlib.net_linux_sys.LinuxPollFd)
+(import stdlib.net_linux_sys.LinuxSockLen)
 
 ;: Linux x86-64 syscall numbers.
 (define syscall-read : i64
-  0)
+  (net_linux_sys.syscall-number (net_linux_sys.Read)))
 
 ;: See `syscall-read`.
 (define syscall-close : i64
-  3)
+  (net_linux_sys.syscall-number (net_linux_sys.Close)))
 
 ;: See `syscall-read`.
 (define syscall-poll : i64
-  7)
+  (net_linux_sys.syscall-number (net_linux_sys.Poll)))
 
 ;: See `syscall-read`.
 (define syscall-socket : i64
-  41)
+  (net_linux_sys.syscall-number (net_linux_sys.Socket)))
 
 ;: See `syscall-read`.
 (define syscall-connect : i64
-  42)
+  (net_linux_sys.syscall-number (net_linux_sys.Connect)))
 
 ;: See `syscall-read`.
 (define syscall-sendto : i64
-  44)
+  (net_linux_sys.syscall-number (net_linux_sys.SendTo)))
 
 ;: See `syscall-read`.
 (define syscall-getsockopt : i64
-  55)
+  (net_linux_sys.syscall-number (net_linux_sys.GetSockOpt)))
 
 ;: See `syscall-read`.
 (define syscall-newfstatat : i64
-  262)
+  (net_linux_sys.syscall-number (net_linux_sys.NewFstatAt)))
 
 ;: `AF_UNIX`.
 (define af-unix : i64
-  1)
+  net_linux_sys.af-unix)
 
 ;: `SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC`: the only socket type this
 ;: adapter creates, atomically nonblocking and close-on-exec.
 (define socket-type : i64
-  526337)
+  (bit-or net_linux_sys.sock-stream net_linux_sys.socket-flags))
 
 ;: `struct sockaddr_un`: 110 bytes, `sun_family` at 0, `sun_path[108]` at 2.
-;: The adapter's zeroed storage is 112 bytes, 8-aligned.
 (define sockaddr-path-offset : i64
   2)
 
 ;: `SOL_SOCKET`.
 (define sol-socket : i64
-  1)
+  net_linux_sys.sol-socket)
 
 ;: `SO_PEERCRED`.
 (define so-peercred : i64
@@ -138,27 +143,27 @@
 
 ;: `MSG_NOSIGNAL`.
 (define msg-nosignal : i64
-  16384)
+  net_linux_sys.msg-nosignal)
 
 ;: `poll` event bits.
 (define pollin : i64
-  1)
+  net_linux_sys.pollin)
 
 ;: See `pollin`.
 (define pollout : i64
-  4)
+  net_linux_sys.pollout)
 
 ;: See `pollin`.
 (define pollerr : i64
-  8)
+  net_linux_sys.pollerr)
 
 ;: See `pollin`.
 (define pollhup : i64
-  16)
+  net_linux_sys.pollhup)
 
 ;: See `pollin`.
 (define pollnval : i64
-  32)
+  net_linux_sys.pollnval)
 
 ;: Linux errno values this adapter distinguishes.
 (define eperm : i64
@@ -170,11 +175,11 @@
 
 ;: See `eperm`.
 (define eintr : i64
-  4)
+  net_linux_sys.eintr)
 
 ;: See `eperm`.
 (define ebadf : i64
-  9)
+  net_linux_sys.ebadf)
 
 ;: See `eperm`. Also `EWOULDBLOCK`.
 (define eagain : i64
@@ -258,22 +263,15 @@
 
 ;: See `eperm`.
 (define ealready : i64
-  114)
+  net_linux_sys.ealready)
 
 ;: See `eperm`.
 (define einprogress : i64
-  115)
+  net_linux_sys.einprogress)
 
 ;: Largest descriptor a kernel returns; anything larger is adapter corruption.
 (define fd-max : i64
-  2147483647)
-
-;: Linux `struct pollfd`: 8 bytes, 4-aligned.
-(defstruct LinuxPollFd
-  (:repr c)
-  (fd i32)
-  (events i16)
-  (revents i16))
+  net_linux_sys.fd-max)
 
 ;: Linux `struct ucred`: 12 bytes, 4-aligned.
 (defstruct LinuxUcred
@@ -281,11 +279,6 @@
   (pid i32)
   (uid u32)
   (gid u32))
-
-;: A `socklen_t` value-result argument.
-(defstruct LinuxSockLen
-  (:repr c)
-  (value u32))
 
 ;: The caller's requirements on the socket's pathname metadata, checked before
 ;: every attempt. `owner-id` and `group-id` are the required `st_uid` and
@@ -349,12 +342,6 @@
       (Ok)
       (Err (local_ipc.make-error (PolicyRejected) rejection)))))
 
-;: The errno of a raw syscall result, or 0 when it is not in -4095..-1.
-(define (host-errno [result : i64]) : i64
-  (if (and (< result 0) (>= result -4095))
-    (- 0 result)
-    0))
-
 ;: An adapter-corruption error.
 (define (corrupt) : local_ipc.LocalIpcError
   (local_ipc.make-error (AdapterCorrupt) 0))
@@ -395,46 +382,24 @@
       [else (HostFailure)])
     code))
 
-;: One raw syscall. Other targets report ENOSYS. Under `typelisp test` it
-;: passes through the injection hooks at the end of this module.
+;: Only this unsafe capability may pass native scratch addresses to the test script.
 (unsafe
-  (define (host
-    [number : i64]
-    [a : i64]
-    [b : i64]
-    [c : i64]
-    [d : i64]
-    [e : i64]
-    [f : i64]) : i64
-    (cfg
-      test
-      (unsafe
-        (test-host number a b c d e f))
-      (unsafe
-        (host-raw number a b c d e f)))))
-
-;: The syscall itself.
-(unsafe
-  (define (host-raw
-    ;; lint-allow: unused-variable -- Linux-only syscall parameter
-    [number : i64]
-    ;; lint-allow: unused-variable -- Linux-only syscall parameter
-    [a : i64]
-    ;; lint-allow: unused-variable -- Linux-only syscall parameter
-    [b : i64]
-    ;; lint-allow: unused-variable -- Linux-only syscall parameter
-    [c : i64]
-    ;; lint-allow: unused-variable -- Linux-only syscall parameter
-    [d : i64]
-    ;; lint-allow: unused-variable -- Linux-only syscall parameter
-    [e : i64]
-    ;; lint-allow: unused-variable -- Linux-only syscall parameter
-    [f : i64]) : i64
-    (cfg
-      windows
-      (- 0 enosys)
-      (unsafe
-        (syscall number a b c d e f)))))
+  (define (ipc-host) : net_linux_sys.Host
+    (net_linux_sys.Host
+      (cfg
+        test
+        (net_linux_sys.Injected
+          (lambda ([n : i64]
+            [a : i64]
+            [b : i64]
+            [c : i64]
+            [d : i64]
+            [e : i64]
+            [f : i64]) : i64
+            (unsafe
+              (test-host n a b c d e f))))
+        (net_linux_sys.Kernel))
+      linux-now-ms)))
 
 ;: A pointer as a syscall argument.
 (unsafe
@@ -457,28 +422,21 @@
 
 ;: Payload word of a slot's descriptor.
 (define word-fd : i64
-  0)
+  net_linux_sys.word-fd)
 
 ;: Release a slot whose close claim this party won: close its descriptor
 ;: unless it was lost, then free the slot.
 (unsafe
   (define (slot-close! [slot : i64]) : local_ipc.LocalIpcStatus
     (let
-      [fd : i64
-        (unsafe
-          (slots.slot-get (& descriptor-table) slot word-fd))]
       [lost : bool
         (=
           (unsafe
             (slots.slot-poison (& descriptor-table) slot))
           slots.poison-lost)]
-      [result : i64
-        (if lost
-          0
-          (unsafe
-            (host syscall-close fd 0 0 0 0 0)))]
-      (unsafe
-        (slots.slot-free! (& descriptor-table) slot))
+      [result
+        (unsafe
+          (net_linux_sys.close-slot! (ipc-host) (& descriptor-table) slot))]
       (cond
         [lost (Err (corrupt))]
         ;; Linux releases the descriptor even when close reports EINTR, so it
@@ -489,7 +447,7 @@
 
 ;: Lease the descriptor a token names, shared with other leases. A result of
 ;: at least 0 is the descriptor, open until `lease-release!` of its slot;
-;: otherwise it is `slots.lease-stale` or `slots.lease-poisoned` and no lease
+;: otherwise a negative slot status is returned and no lease
 ;: is held.
 (unsafe
   (define (lease-acquire [token : i64]) : i64
@@ -539,12 +497,12 @@
 (unsafe
   (define (close-construction [fd : i64]) : unit
     (unsafe
-      (host syscall-close fd 0 0 0 0 0))
+      (net_linux_sys.close-fd (ipc-host) fd))
     unit))
 
 ;: Copy the validated name into zeroed `sockaddr_un` storage.
 ;:
-;: Caller contract: `address` points at 112 writable zeroed bytes and `name`
+;: Caller contract: `address` points at 110 writable zeroed bytes and `name`
 ;: holds at most `local_ipc.unix-path-max` bytes, so the NUL after it stays.
 (unsafe
   (define (address-fill! [address : (MutPtr u8)] [name : (& name bytes)]) : unit
@@ -569,8 +527,9 @@
     (let
       [result : i64
         (unsafe
-          (host
-            syscall-newfstatat
+          (net_linux_sys.host
+            (ipc-host)
+            (net_linux_sys.NewFstatAt)
             at-fdcwd
             (ptr-arg (ptr-offset address sockaddr-path-offset))
             (ptr-arg status)
@@ -598,8 +557,8 @@
     (let
       [fd : i64
         (unsafe
-          (host syscall-socket af-unix socket-type 0 0 0 0))]
-      (if (or (< fd 0) (> fd fd-max))
+          (net_linux_sys.create-fd (ipc-host) af-unix net_linux_sys.sock-stream))]
+      (if (not (net_linux_sys.valid-fd? fd))
         (begin
           (unsafe
             (slots.slot-unreserve! (& descriptor-table) slot))
@@ -610,7 +569,15 @@
         (let
           [result : i64
             (unsafe
-              (host syscall-connect fd (ptr-arg address) (+ length 3) 0 0 0))]
+              (net_linux_sys.host
+                (ipc-host)
+                (net_linux_sys.Connect)
+                fd
+                (ptr-arg address)
+                (+ length 3)
+                0
+                0
+                0))]
           (if (= result 0)
             (let
               [_stored : unit
@@ -627,8 +594,10 @@
                 (Connected token)))
             (let
               [code : i64 (host-errno result)]
-              (unsafe
-                (close-construction fd))
+              (unless
+                (= code ebadf)
+                (unsafe
+                  (close-construction fd)))
               (unsafe
                 (slots.slot-unreserve! (& descriptor-table) slot))
               (cond
@@ -645,7 +614,7 @@
 ;: written, so this is sound for every argument.
 (define (attempt [policy : LocalIpcLinuxPathPolicy] [name : (& name bytes)]) : local_ipc.LocalIpcConnectStep
   (let
-    [address-storage : (Array u64 14) (make-array u64 14)]
+    [address-storage (net_linux_sys.UnixAddress 0 (make-array u8 108))]
     [status-storage : (Array u64 18) (make-array u64 18)]
     [address : (MutPtr u8)
       (unsafe
@@ -718,6 +687,8 @@
     (cond
       [(= fd slots.lease-stale) (PeerFailed (local_ipc.make-error (Closed) 0))]
       [(= fd slots.lease-poisoned) (PeerFailed (corrupt))]
+      [(= fd slots.lease-busy)
+        (PeerFailed (local_ipc.make-error (ResourceExhausted) 0))]
       [else
         (let
           [credentials : LinuxUcred
@@ -732,8 +703,9 @@
               (ptr-cast (ptr-addr-of length) : (MutPtr u8)))]
           [result : i64
             (unsafe
-              (host
-                syscall-getsockopt
+              (net_linux_sys.host
+                (ipc-host)
+                (net_linux_sys.GetSockOpt)
                 fd
                 sol-socket
                 so-peercred
@@ -746,6 +718,13 @@
           [seen-length : LinuxSockLen
             (unsafe
               (ptr-read (ptr-cast length-ptr : (Ptr LinuxSockLen))))]
+          (when
+            (= (host-errno result) ebadf)
+            (unsafe
+              (slots.slot-poison!
+                (& descriptor-table)
+                (slots.token-slot handle)
+                slots.poison-lost)))
           (unsafe
             (lease-release! (slots.token-slot handle)))
           (peer-step
@@ -799,6 +778,8 @@
           [(= fd slots.lease-stale)
             (IoFailed (local_ipc.make-error (Closed) 0))]
           [(= fd slots.lease-poisoned) (IoFailed (corrupt))]
+          [(= fd slots.lease-busy)
+            (IoFailed (local_ipc.make-error (ResourceExhausted) 0))]
           [else
             (let
               [data : i64
@@ -807,9 +788,25 @@
               [result : i64
                 (if writing
                   (unsafe
-                    (host syscall-sendto fd data requested msg-nosignal 0 0))
+                    (net_linux_sys.host
+                      (ipc-host)
+                      (net_linux_sys.SendTo)
+                      fd
+                      data
+                      requested
+                      msg-nosignal
+                      0
+                      0))
                   (unsafe
-                    (host syscall-read fd data requested 0 0 0)))]
+                    (net_linux_sys.host
+                      (ipc-host)
+                      (net_linux_sys.Read)
+                      fd
+                      data
+                      requested
+                      0
+                      0
+                      0)))]
               [outcome : LinuxIoOutcome
                 (transfer-outcome result requested writing)]
               (unsafe
@@ -877,30 +874,24 @@
   [seen-fd : i64]
   [seen-events : i64]
   [revents : i64]) : LinuxWaitOutcome
-  (let
-    [known : i64 (bit-or events (bit-or pollerr (bit-or pollhup pollnval)))]
-    [broken : LinuxWaitOutcome
-      (LinuxWaitOutcome (WaitFailed (corrupt)) slots.poison-corrupt)]
-    (cond
-      [(or (not (= seen-fd fd)) (not (= seen-events events))) broken]
-      [(= result 0)
-        (if (= revents 0)
-          (LinuxWaitOutcome (NotReady) slots.poison-none)
-          broken)]
-      [(= result 1)
-        (cond
-          [(or (= revents 0) (not (= (bit-and revents (- 65535 known)) 0)))
-            broken]
-          [(not (= (bit-and revents pollnval) 0))
-            (LinuxWaitOutcome (WaitFailed (corrupt)) slots.poison-lost)]
-          [else (LinuxWaitOutcome (Ready) slots.poison-none)])]
-      [(= (host-errno result) eintr)
-        (LinuxWaitOutcome (WaitInterrupted) slots.poison-none)]
-      [(= (host-errno result) 0) broken]
-      [else
-        (LinuxWaitOutcome
-          (WaitFailed (connection-error (host-errno result)))
-          slots.poison-none)])))
+  (ipc-wait-outcome
+    (net_linux_sys.poll-result result fd events seen-fd seen-events revents)))
+
+;: Retain IPC poison and errno policy for a classified poll.
+(define (ipc-wait-outcome [outcome : net_linux_sys.PollResult]) : LinuxWaitOutcome
+  (match outcome
+    [(Idle) (LinuxWaitOutcome (NotReady) slots.poison-none)]
+    [(Wake) (LinuxWaitOutcome (Ready) slots.poison-none)]
+    [(Lost) (LinuxWaitOutcome (WaitFailed (corrupt)) slots.poison-lost)]
+    [(Malformed) (LinuxWaitOutcome (WaitFailed (corrupt)) slots.poison-corrupt)]
+    [(PollError code)
+      (LinuxWaitOutcome
+        (if (= code eintr)
+          (WaitInterrupted)
+          (WaitFailed (connection-error code)))
+        (if (= code ebadf)
+          slots.poison-lost
+          slots.poison-none))]))
 
 ;: Adapter `wait-ready`: one `poll` of the leased descriptor for at most one
 ;: bounded slice. Readable includes hang-up, so the next read returns queued
@@ -924,38 +915,22 @@
         [(= fd slots.lease-stale)
           (WaitFailed (local_ipc.make-error (Closed) 0))]
         [(= fd slots.lease-poisoned) (WaitFailed (corrupt))]
+        [(= fd slots.lease-busy)
+          (WaitFailed (local_ipc.make-error (ResourceExhausted) 0))]
         [else
           (let
             [events : i64
               (if (= interest local_ipc.interest-read)
                 pollin
                 pollout)]
-            [request : LinuxPollFd
-              (LinuxPollFd (cast fd : i32) (cast events : i16) (cast 0 : i16))]
-            [request-ptr : (MutPtr u8)
-              (unsafe
-                (ptr-cast (ptr-addr-of request) : (MutPtr u8)))]
-            [result : i64
-              (unsafe
-                (host
-                  syscall-poll
-                  (ptr-arg request-ptr)
-                  1
-                  (bounded-slice slice-ms)
-                  0
-                  0
-                  0))]
-            [seen : LinuxPollFd
-              (unsafe
-                (ptr-read (ptr-cast request-ptr : (Ptr LinuxPollFd))))]
-            [outcome : LinuxWaitOutcome
-              (wait-outcome
-                result
-                fd
-                events
-                (cast seen.fd : i64)
-                (bit-and (cast seen.events : i64) 65535)
-                (bit-and (cast seen.revents : i64) 65535))]
+            [outcome
+              (ipc-wait-outcome
+                (unsafe
+                  (net_linux_sys.poll-slice
+                    (ipc-host)
+                    fd
+                    events
+                    (bounded-slice slice-ms))))]
             (unsafe
               (slots.slot-poison!
                 (& descriptor-table)
@@ -968,13 +943,14 @@
 ;: Adapter `delay`: `poll` with no descriptors for one bounded slice. It
 ;: returns 0 or EINTR; anything else is corruption.
 (define (linux-delay [_context : i64] [ms : i64]) : local_ipc.LocalIpcStatus
-  (let
-    [result : i64
-      (unsafe
-        (host syscall-poll 0 0 (bounded-slice ms) 0 0 0))]
-    (if (or (= result 0) (= (host-errno result) eintr))
-      (Ok)
-      (Err (corrupt)))))
+  (match (unsafe
+    (net_linux_sys.poll-slice (ipc-host) -1 0 (bounded-slice ms)))
+    [(Idle) (Ok)]
+    [(PollError code)
+      (if (= code eintr)
+        (Ok)
+        (Err (corrupt)))]
+    [_ (Err (corrupt))]))
 
 ;: Adapter `close`.
 (define (linux-close [_context : i64] [handle : i64]) : local_ipc.LocalIpcStatus
@@ -1202,7 +1178,7 @@
             (set! row (+ row 1))))
         (if (< scripted 0)
           (unsafe
-            (host-raw number a b c d e f))
+            (net_linux_sys.host-raw number a b c d e f))
           (begin
             (unsafe
               (test-write-outputs! number a c d e scripted))

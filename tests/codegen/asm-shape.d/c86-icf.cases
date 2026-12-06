@@ -25,6 +25,6 @@ target linux-x86_64 windows-x86_64
 opt 2
 assemble
 after ^_tl_c86_icf_scale_3:$
-next-line ^[[:space:]]+[a-z]
+next-line ^([[:space:]]+[a-z]|[.]Lf[0-9]+_)
 after ^_tl_c86_icf_scale_5:$
-next-line ^[[:space:]]+[a-z]
+next-line ^([[:space:]]+[a-z]|[.]Lf[0-9]+_)

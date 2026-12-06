@@ -23,7 +23,6 @@
 (import compiler_semantic_lint_facts as semantic)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
-(import compiler_cfg_core as cfg_core)
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_load)
 (import compiler_diagnostic as cdiag)
@@ -718,8 +717,8 @@
 (define (selfhost-lint-program-with-selected-items
   [path : (& path str)]
   [stdlib-roots : (& lint_svec.Vec)]
-  [program : ast.AstProgram]) : ast.AstProgram
-  (match (& program)
+  [program : (& ast.AstProgram)]) : ast.AstProgram
+  (match program
     [(Program decls)
       (let
         [importer-path : String (string.copy path)]
@@ -736,9 +735,7 @@
               stdlib-roots
               (ast.ast-decl-list-ref decls index)
               (&mut rewritten))))
-        (if rewritten
-          (ast.ast-program out)
-          program))]))
+        (ast.ast-program out))]))
 
 (define (selfhost-lint-inactive-child
   [form : reader.SpannedSexpr]
@@ -864,7 +861,7 @@
 (define (selfhost-lint-program-findings-with-policy
   [path : (& path str)]
   [source : String]
-  [parsed : ast.AstProgram]
+  [parsed : (& ast.AstProgram)]
   [stdlib-roots : (& lint_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]
   [policy : (& lint_policy.LintPolicyResolution)]) : lint_core.LintFindings
@@ -1027,6 +1024,8 @@
   0)
 (define selfhost-lint-unsafe-surface-parse-count : i64
   0)
+(define selfhost-lint-file-surface-parse : bool
+  false)
 (define selfhost-lint-unsafe-surface-hit-count : i64
   0)
 (define selfhost-lint-unused-unsafe-fallback-file-count : i64
@@ -1191,17 +1190,16 @@
         (Hit valid names)]
       [(Miss)
         (+= selfhost-lint-unsafe-surface-parse-count 1)
-        ;; Explicit file/package linting installs a growable pool context that
-        ;; can safely own a second parse. Pure source helpers use the legacy
-        ;; active pool, so leave their imports Unknown and use typed fallback.
+        ;; A linted file owns the session pools until its reset, so an
+        ;; import's surface parse may share them. Pure source helpers leave
+        ;; their imports Unknown and use the check.
         (if (and
-          (ast.ast-node-pool-compat-context-active?)
+          selfhost-lint-file-surface-parse
           (io.file-exists? (string.copy (& normalized))))
-          (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
+          (match (parser.parse-ast-source-diagnostic-with-cfg
             (string.copy (& normalized))
             (& (cli_option.cli-tool-read-source (& normalized)))
-            cfgs
-            (ast.ast-node-pool-compat-context-current))
+            cfgs)
             [(Ok program)
               (match (compiler_load.compiler-load-surface-summary-build
                 (& normalized)
@@ -1331,7 +1329,7 @@
 
 (define (selfhost-lint-unsafe-surface-prepare!
   [path : (& str)]
-  [program : ast.AstProgram]
+  [program : (& ast.AstProgram)]
   [stdlib-roots : (& lint_svec.Vec)]
   [cfgs : sym_i64_env.SymI64Env]) : unit
   (selfhost-lint-unsafe-surface-cache-ensure!)
@@ -1340,7 +1338,7 @@
     (& path)
     0
     ""
-    (& program)
+    program
     0
     false)
     [(Err _) unit]
@@ -1526,25 +1524,29 @@
       options.debug)
     (lint_svec.clone-vec (& options.stdlib-roots))))
 
-(define (selfhost-lint-check-source
+;; The one check of a linted source. A `Parsed` entry is lint's own
+;; pre-expansion parse, already in the session pools.
+(define (selfhost-lint-check-entry
   [path : (& str)]
-  [source : String]
+  [entry : compiler_check_core.CompilerCheckEntry]
   [stdlib-roots : (& lint_svec.Vec)]
   [context : (& SelfhostLintCheckContext)]
   [cfgs : sym_i64_env.SymI64Env]
   [job-state : tc.TcJobState]) : compiler_check_core.ResultCompilerCheck
   (match context
     [(FileContext)
-      (compiler_check_core.compiler-check-source-with-roots-and-cfg-and-job-state
+      (compiler_check_core.compiler-check-source-prepared
         (string.copy path)
-        source
+        entry
         (lint_svec.clone-vec stdlib-roots)
         cfgs
-        job-state)]
+        job-state
+        cdiag.compiler-error-budget-default
+        compiler_check_core.CompilerCheckPreparation.Unchanged)]
     [(PackageContext manifest-dir deps graph-options)
       (compiler_check_core.compiler-check-package-source-prepared
         (string.copy path)
-        source
+        entry
         (lint_svec.clone-vec stdlib-roots)
         (string.copy manifest-dir)
         (compiler_load.clone-compiler-pkg-deps deps)
@@ -1553,6 +1555,166 @@
         job-state
         cdiag.compiler-error-budget-default
         compiler_check_core.CompilerCheckPreparation.Unchanged)]))
+
+;; Source-text typed findings: one check that parses `source` itself.
+(define (selfhost-lint-typed-findings
+  [path : String]
+  [source : String]
+  [stdlib-roots : lint_svec.Vec]
+  [context : (& SelfhostLintCheckContext)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [track-unsafe? : bool]
+  [track-must-use? : bool]) : lint_core.LintFindings
+  (selfhost-lint-typed-findings-for-baseline
+    (& path)
+    (& source)
+    (compiler_check_core.CompilerCheckEntry.Text (string.copy (& source)))
+    (& stdlib-roots)
+    context
+    cfgs
+    track-unsafe?
+    track-must-use?
+    0
+    (lint_manual_result.manual-result-scan-disabled)
+    (lint_match_coverage.coverage-scan-disabled)))
+
+;; Run the source's one check and copy its findings out before the checked
+;; job retires. Must-use facts reach `selfhost-lint-collect-must-use!` while
+;; they are live; the unused-unsafe blocks are read before retirement. For a
+;; `Parsed` entry of an observed check, `cfgs` carries lint's parse state.
+(define (selfhost-lint-typed-findings-for-baseline
+  [path : (& str)]
+  [source : (& str)]
+  [entry : compiler_check_core.CompilerCheckEntry]
+  [stdlib-roots : (& lint_svec.Vec)]
+  [context : (& SelfhostLintCheckContext)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [track-unsafe? : bool]
+  [track-must-use? : bool]
+  [baseline-file : i64]
+  [propagation : lint_manual_result.ManualResultScan]
+  [coverage : lint_match_coverage.CoverageScan]) : lint_core.LintFindings
+  (let
+    [job-state : tc.TcJobState (tc.tc-job-state-new)]
+    [propagation-ranges : (__tl_dyn-array i64)
+      (lint_manual_result.manual-result-ranges (& propagation))]
+    [coverage-positions : (__tl_dyn-array i64)
+      (lint_match_coverage.coverage-positions (& coverage))]
+    [unused-unsafe : tc.TcUnusedUnsafeState
+      (tc.tc-job-state-unused-unsafe job-state)]
+    (set! selfhost-lint-typed-error "")
+    (when
+      track-unsafe?
+      (tc.tc-unused-unsafe-tracking-reset! unused-unsafe (string.copy path)))
+    (let
+      [batch : (__tl_dyn-array SelfhostLintMustUseBatch)
+        (__tl_make-array
+          (SelfhostLintMustUseBatch
+            (arena.current)
+            (string.copy path)
+            (lint_core.lint-findings-empty)
+            baseline-file
+            propagation
+            coverage))]
+      [checked : compiler_check_core.ResultCompilerCheck
+        (if track-must-use?
+          (let
+            [preparation : compiler_check_core.CompilerCheckPreparation
+              (if (parser.compiler-cfg-enabled? cfgs (ci.intern "test"))
+                (compiler_check_core.CompilerCheckPreparation.Prepare
+                  tltest.tltest-prepare-check-program)
+                compiler_check_core.CompilerCheckPreparation.Unchanged)]
+            [owner : arena.Arena (arena.make)]
+            [result : compiler_check_core.ResultCompilerCheck
+              (semantic.compiler-check-semantic-request
+                (semantic.CompilerSemanticCheckRequest
+                  (match context
+                    [(FileContext)
+                      (compiler_check_core.CompilerSemanticCheckInput.PreparedSource
+                        (string.copy path)
+                        entry
+                        preparation)]
+                    [(PackageContext manifest-dir deps graph-options)
+                      (compiler_check_core.CompilerSemanticCheckInput.PreparedPackageSource
+                        (string.copy path)
+                        entry
+                        (string.copy manifest-dir)
+                        (compiler_load.clone-compiler-pkg-deps deps)
+                        (selfhost-lint-package-check-graph cfgs graph-options)
+                        preparation)])
+                  (lint_svec.clone-vec stdlib-roots)
+                  cfgs
+                  job-state
+                  (unsafe
+                    (arena.from-raw-handle (arena.raw-handle owner)))
+                  (baseline.generated? baseline-file)
+                  (= baseline-file 0)
+                  propagation-ranges
+                  coverage-positions
+                  (unsafe
+                    (cast (ptr->int (__tl_array-data batch)) : i64))
+                  selfhost-lint-collect-must-use!))]
+            (arena.destroy-safe! owner)
+            result)
+          (selfhost-lint-check-entry
+            path
+            entry
+            stdlib-roots
+            context
+            cfgs
+            job-state))]
+      [must-use : lint_core.LintFindings
+        (selfhost-lint-filter-derived-origins
+          (string.copy path)
+          (string.copy source)
+          (replace!
+            (array-ref batch 0)
+            (SelfhostLintMustUseBatch
+              (arena.current)
+              ""
+              (lint_core.lint-findings-empty)
+              0
+              (lint_manual_result.manual-result-scan-disabled)
+              (lint_match_coverage.coverage-scan-disabled))).findings)]
+      [findings : lint_core.LintFindings
+        (match checked
+          [(Ok _ _)
+            (let
+              [unused-findings : lint_core.LintFindings
+                (selfhost-lint-unused-unsafe-findings-from
+                  unused-unsafe
+                  path
+                  0
+                  (lint_core.lint-findings-empty))]
+              [findings : lint_core.LintFindings
+                (selfhost-lint-filter-derived-origins
+                  path
+                  (string.copy source)
+                  unused-findings)]
+              (selfhost-lint-findings-append findings must-use))]
+          [(Err diag _)
+            (let
+              [tli-error : String
+                (selfhost-lint-extra-tli-error (& (deref diag)))]
+              (set!
+                selfhost-lint-typed-error
+                (if (and
+                  (string.eq (& tli-error) "")
+                  (or track-unsafe? (!= baseline-file 0)))
+                  (let
+                    [first (cdiag.compiler-diagnostic-list-first (deref diag))]
+                    (cdiag.compiler-diagnostic-render-tool-source (& first)))
+                  tli-error))
+              (when
+                (and
+                  (events.machine?)
+                  (not (string.eq selfhost-lint-typed-error "")))
+                (compiler_driver_core.compiler-driver-emit-diagnostics!
+                  (& (deref diag))))
+              must-use)])]
+      (tc.tc-unused-unsafe-tracking-clear! unused-unsafe)
+      (tc.tc-job-state-retire-owned-storage! job-state)
+      findings)))
 
 (define (selfhost-lint-extra-tli-error
   [diagnostics : (& cdiag.CompilerDiagnosticList)]) : String
@@ -1574,188 +1736,6 @@
             (string.is-string-prefix-at message "extra tli: " 0))
           (return (cdiag.compiler-diagnostic-render-tool-source (& diag)))))))
   "")
-
-(define (selfhost-lint-typed-findings
-  [path : String]
-  [source : String]
-  [stdlib-roots : lint_svec.Vec]
-  [context : (& SelfhostLintCheckContext)]
-  [cfgs : sym_i64_env.SymI64Env]
-  [track-unsafe? : bool]
-  [track-must-use? : bool]) : lint_core.LintFindings
-  (selfhost-lint-typed-findings-for-baseline
-    path
-    source
-    stdlib-roots
-    context
-    cfgs
-    track-unsafe?
-    track-must-use?
-    0
-    (lint_manual_result.manual-result-scan-disabled)
-    (lint_match_coverage.coverage-scan-disabled)))
-
-(define (selfhost-lint-typed-findings-for-baseline
-  [path : (& str)]
-  [source : String]
-  [stdlib-roots : (& lint_svec.Vec)]
-  [context : (& SelfhostLintCheckContext)]
-  [cfgs : sym_i64_env.SymI64Env]
-  [track-unsafe? : bool]
-  [track-must-use? : bool]
-  [baseline-file : i64]
-  [propagation : lint_manual_result.ManualResultScan]
-  [coverage : lint_match_coverage.CoverageScan]) : lint_core.LintFindings
-  (let
-    [job-state : tc.TcJobState (tc.tc-job-state-new)]
-    [propagation-ranges : (__tl_dyn-array i64)
-      (lint_manual_result.manual-result-ranges (& propagation))]
-    [coverage-positions : (__tl_dyn-array i64)
-      (lint_match_coverage.coverage-positions (& coverage))]
-    [unused-unsafe : tc.TcUnusedUnsafeState
-      (tc.tc-job-state-unused-unsafe job-state)]
-    (set! selfhost-lint-typed-error "")
-    (when
-      track-unsafe?
-      (tc.tc-unused-unsafe-tracking-reset! unused-unsafe (string.copy (& path))))
-    (let
-      [lint-pool-active? : bool (ast.ast-node-pool-compat-context-active?)]
-      [lint-pools : ast.AstNodePoolContext
-        (ast.ast-node-pool-compat-context-current)]
-      [batch : (__tl_dyn-array SelfhostLintMustUseBatch)
-        (__tl_make-array
-          (SelfhostLintMustUseBatch
-            (arena.current)
-            (string.copy (& path))
-            (lint_core.lint-findings-empty)
-            baseline-file
-            propagation
-            coverage))]
-      (when lint-pool-active? (ast.ast-node-pool-compat-context-clear!))
-      (let
-        [checked : compiler_check_core.ResultCompilerCheck
-          (if track-must-use?
-            (let
-              [preparation : compiler_check_core.CompilerCheckPreparation
-                (if (parser.compiler-cfg-enabled? cfgs (ci.intern "test"))
-                  (compiler_check_core.CompilerCheckPreparation.Prepare
-                    tltest.tltest-prepare-check-program)
-                  compiler_check_core.CompilerCheckPreparation.Unchanged)]
-              [owner : arena.Arena (arena.make)]
-              [result : compiler_check_core.ResultCompilerCheck
-                (semantic.compiler-check-semantic-request
-                  (semantic.CompilerSemanticCheckRequest
-                    (match context
-                      [(FileContext)
-                        (compiler_check_core.CompilerSemanticCheckInput.PreparedSource
-                          (string.copy (& path))
-                          (string.copy (& source))
-                          preparation)]
-                      [(PackageContext manifest-dir deps graph-options)
-                        (compiler_check_core.CompilerSemanticCheckInput.PreparedPackageSource
-                          (string.copy (& path))
-                          (string.copy (& source))
-                          (string.copy manifest-dir)
-                          (compiler_load.clone-compiler-pkg-deps deps)
-                          (selfhost-lint-package-check-graph cfgs graph-options)
-                          preparation)])
-                    (lint_svec.clone-vec stdlib-roots)
-                    cfgs
-                    job-state
-                    (unsafe
-                      (arena.from-raw-handle (arena.raw-handle owner)))
-                    (baseline.generated? baseline-file)
-                    (= baseline-file 0)
-                    propagation-ranges
-                    coverage-positions
-                    (unsafe
-                      (cast (ptr->int (__tl_array-data batch)) : i64))
-                    selfhost-lint-collect-must-use!))]
-              (arena.destroy-safe! owner)
-              result)
-            (selfhost-lint-check-source
-              (string.copy (& path))
-              (string.copy (& source))
-              stdlib-roots
-              context
-              cfgs
-              job-state))]
-        [must-use : lint_core.LintFindings
-          (selfhost-lint-filter-derived-origins
-            (string.copy (& path))
-            (string.copy (& source))
-            (replace!
-              (array-ref batch 0)
-              (SelfhostLintMustUseBatch
-                (arena.current)
-                ""
-                (lint_core.lint-findings-empty)
-                0
-                (lint_manual_result.manual-result-scan-disabled)
-                (lint_match_coverage.coverage-scan-disabled))).findings)]
-        [findings : lint_core.LintFindings
-          (match checked
-            [(Ok _ _)
-              (let
-                [unused-findings : lint_core.LintFindings
-                  (selfhost-lint-unused-unsafe-findings-from
-                    unused-unsafe
-                    path
-                    0
-                    (lint_core.lint-findings-empty))]
-                [findings : lint_core.LintFindings
-                  (selfhost-lint-filter-derived-origins
-                    path
-                    source
-                    unused-findings)]
-                (selfhost-lint-findings-append findings must-use))]
-            [(Err diag _)
-              (let
-                [tli-error : String
-                  (selfhost-lint-extra-tli-error (& (deref diag)))]
-                (set!
-                  selfhost-lint-typed-error
-                  (if (and
-                    (string.eq (& tli-error) "")
-                    (or track-unsafe? (!= baseline-file 0)))
-                    (let
-                      [first
-                        (cdiag.compiler-diagnostic-list-first (deref diag))]
-                      (cdiag.compiler-diagnostic-render-tool-source (& first)))
-                    tli-error))
-                (when
-                  (and
-                    (events.machine?)
-                    (not (string.eq selfhost-lint-typed-error "")))
-                  (compiler_driver_core.compiler-driver-emit-diagnostics!
-                    (& (deref diag))))
-                must-use)])]
-        (tc.tc-unused-unsafe-tracking-clear! unused-unsafe)
-        (tc.tc-job-state-retire-owned-storage! job-state)
-        (when
-          lint-pool-active?
-          (unsafe
-            (ast.ast-node-pool-compat-context-use! lint-pools)))
-        findings))))
-
-(define (selfhost-lint-source-unused-unsafe-findings
-  [path : (& str)]
-  [source : String]
-  [program : ast.AstProgram]
-  [stdlib-roots : (& lint_svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]) : lint_core.LintFindings
-  (if (lint_core.lint-program-has-unused-unsafe-candidate? program)
-    (begin
-      (+= selfhost-lint-unused-unsafe-fallback-file-count 1)
-      (selfhost-lint-typed-findings
-        (string.copy path)
-        source
-        (lint_svec.clone-vec stdlib-roots)
-        (& (FileContext))
-        cfgs
-        true
-        false))
-    (lint_core.lint-findings-empty)))
 
 (define (selfhost-lint-findings-without-unused-unsafe-from
   [items : lint_core.LintFindings]
@@ -1782,58 +1762,40 @@
     0
     (lint_core.lint-findings-empty)))
 
-;; Typing decides an unsafe block the classifier cannot; a file with `test`
-;; declarations is typed as its tests are built, with `test` enabled.
-(define (selfhost-lint-typed-cfgs
-  [cfgs : sym_i64_env.SymI64Env]
-  [program : (& program ast.AstProgram)]) : sym_i64_env.SymI64Env
+;; A file with `test` declarations is typed as its tests are built, with
+;; `test` enabled.
+(define (selfhost-lint-program-has-tests?
+  [program : (& program ast.AstProgram)]) : bool
   (match program
     [(Program decls-box)
       (let
         [decls : (& program ast.AstDeclList) (& (deref decls-box))]
-        [tests : bool false]
         (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
           (match (ast.ast-decl-list-ref-borrowed decls index)
-            [(Test _ _ _ _)
-              (set! tests true)
-              (break)]
+            [(Test _ _ _ _) (return true)]
             [_ unit]))
-        (if tests
-          (parser.compiler-cfg-enable cfgs "test")
-          cfgs))]))
+        false)]))
 
-(define (selfhost-lint-program-and-typed-findings
-  [path : String]
-  [source : String]
-  [program : ast.AstProgram]
-  [stdlib-roots : lint_svec.Vec]
-  [context : (& SelfhostLintCheckContext)]
-  [cfgs : sym_i64_env.SymI64Env]
-  [deprecated-string-concat : bool]
-  [redundant-function-name : bool]
-  [redundant-begin : bool]
-  [prefer-dotted-field : bool]
-  [name-case : bool]
-  [noncanonical-boolean-expression : bool]
-  [identical-if-branches : bool]) : lint_core.LintFindings
-  (selfhost-lint-program-and-typed-findings-for-baseline
-    path
-    source
-    program
-    stdlib-roots
-    context
-    cfgs
-    (&
-      (selfhost-lint-compatibility-policy
-        deprecated-string-concat
-        redundant-function-name
-        redundant-begin
-        prefer-dotted-field
-        name-case
-        noncanonical-boolean-expression
-        identical-if-branches))
-    0))
+;; The checked semantic collectors observe the check; their parse must carry
+;; the observed request's parse state.
+(define (selfhost-lint-observed?
+  [policy : (& lint_policy.LintPolicyResolution)]) : bool
+  (or
+    (lint_policy.lint-policy-rule-enabled? policy "unused-must-use-value")
+    (lint_policy.lint-policy-rule-enabled? policy "manual-result-propagation")
+    (lint_policy.lint-policy-rule-enabled? policy "covered-match-arm")))
 
+;; Sources whose one check reparsed the text (`test` cfg selection can change
+;; a parse made with the lint cfgs); every other check reuses lint's parse.
+(define selfhost-lint-check-reparse-count : i64
+  0)
+(define selfhost-lint-parse-count : i64
+  0)
+(define selfhost-lint-check-count : i64
+  0)
+
+;; Syntax findings come from lint's one pre-expansion parse; the checked
+;; findings from the one check that then loads that same parse.
 (define (selfhost-lint-program-and-typed-findings-for-baseline
   [path : (& str)]
   [source : String]
@@ -1841,25 +1803,23 @@
   [stdlib-roots : (& lint_svec.Vec)]
   [context : (& SelfhostLintCheckContext)]
   [cfgs : sym_i64_env.SymI64Env]
+  [parse-state : (& parser.CompilerParseState)]
   [policy : (& lint_policy.LintPolicyResolution)]
   [baseline-file : i64]) : lint_core.LintFindings
   (set! selfhost-lint-typed-error "")
   (if (lint_policy.lint-policy-rule-enabled? policy "unused-unsafe")
-    (selfhost-lint-unsafe-surface-prepare!
-      path
-      (owned_view.compiler-owned-shared-view program)
-      stdlib-roots
-      cfgs)
+    (selfhost-lint-unsafe-surface-prepare! path (& program) stdlib-roots cfgs)
     (lint_core.lint-unused-unsafe-classifier-reset!))
   (let
+    [tests? : bool (selfhost-lint-program-has-tests? (& program))]
     [typed-cfgs : sym_i64_env.SymI64Env
-      (selfhost-lint-typed-cfgs
-        (sym_i64_env.sym-i64-shared-view (& cfgs))
-        (& program))]
+      (if tests?
+        (parser.compiler-cfg-enable cfgs "test")
+        cfgs)]
     [manual-result-propagation? : bool
       (lint_policy.lint-policy-rule-enabled? policy "manual-result-propagation")]
-    ;; Collected from this lint parse before its pools are cleared for the
-    ;; one checked typecheck; empty and allocation-free when the rule is off.
+    ;; Collected from this lint parse before the check mutates it; empty and
+    ;; allocation-free when the rule is off.
     [propagation : lint_manual_result.ManualResultScan
       (if manual-result-propagation?
         (lint_manual_result.manual-result-scan-program (& program))
@@ -1874,8 +1834,8 @@
     [ordinary : lint_core.LintFindings
       (selfhost-lint-program-findings-with-policy
         path
-        (owned_view.compiler-owned-shared-view source)
-        program
+        (string.copy (& source))
+        (& program)
         stdlib-roots
         cfgs
         policy)]
@@ -1884,41 +1844,32 @@
     [required-count : i64
       (lint_core.lint-unused-unsafe-classifier-required-count)]
     [unused-count : i64 (lint_core.lint-unused-unsafe-classifier-unused-count)]
-    [must-use? : bool
-      (lint_policy.lint-policy-rule-enabled? policy "unused-must-use-value")]
+    [observed? : bool (selfhost-lint-observed? policy)]
     [typed
       : lint_core.LintFindings
       ;; Validate every baseline input before publication, including policies
       ;; which disable both semantic collectors.
-      (if (or
-        must-use?
-        manual-result-propagation?
-        covered-match-arm?
-        (> unknown-count 0)
-        (!= baseline-file 0))
+      (if (or observed? (> unknown-count 0) (!= baseline-file 0))
         (let
-          [cfg-snapshot : cfg_core.CompilerCfgSnapshot
-            (cfg_core.compiler-cfg-snapshot-from-env typed-cfgs)]
-          [verified-stdlib-roots : lint_svec.Vec
-            (compiler_load.compiler-load-session-stdlib-roots-snapshot)]
-          ;; Phase-1 parsing and `selfhost-lint-unsafe-surface-prepare!` intern
-          ;; symbols that vary with cross-file cache hits/misses. Reset the
-          ;; interner to the session floor before typed checking so each file
-          ;; checks against a clean, order-independent intern table while
-          ;; keeping batch caches warm and preserving stdlib roots verified for
-          ;; this file during import resolution.
-          (compiler_check_core.compiler-check-reset-interns!)
-          (cbi.compiler-builtin-initialize-for-parse!)
-          (compiler_load.compiler-load-session-restore-stdlib-roots!
-            (& verified-stdlib-roots))
+          ;; Enabling `test` can change what a source with cfg forms parses
+          ;; to, so that check parses the text with its own cfgs.
+          [reparse? : bool (and tests? (string.contains (& source) "cfg"))]
+          (+= selfhost-lint-check-count 1)
+          (when reparse? (+= selfhost-lint-check-reparse-count 1))
           (selfhost-lint-typed-findings-for-baseline
             path
-            source
+            (& source)
+            (if reparse?
+              (compiler_check_core.CompilerCheckEntry.Text
+                (string.copy (& source)))
+              (compiler_check_core.CompilerCheckEntry.Parsed program))
             stdlib-roots
             context
-            (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
+            (if (and observed? (not reparse?))
+              (parser.compiler-parse-state-cfgs parse-state typed-cfgs)
+              typed-cfgs)
             (> unknown-count 0)
-            (or must-use? manual-result-propagation? covered-match-arm?)
+            observed?
             baseline-file
             propagation
             coverage))
@@ -1935,6 +1886,56 @@
       unit)
     (lint_core.lint-unused-unsafe-classifier-disable!)
     (selfhost-lint-findings-append base typed)))
+
+(defenum SelfhostLintSourceFindings
+  (Ok lint_core.LintFindings)
+  (Err (Box cdiag.CompilerDiagnostic)))
+
+;; Parse `source` once into the reset session pools, with the parse state an
+;; observed check reuses, and lint it. Only owned findings leave: the caller
+;; retires the pools, interns and caches after rendering.
+(define (selfhost-lint-source-findings
+  [path : (& str)]
+  [source : String]
+  [stdlib-roots : (& lint_svec.Vec)]
+  [context : (& SelfhostLintCheckContext)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [policy : (& lint_policy.LintPolicyResolution)]
+  [baseline-file : i64]) : SelfhostLintSourceFindings
+  (let
+    [parse-state : parser.CompilerParseState (parser.compiler-parse-state-new)]
+    [surface-parse : bool selfhost-lint-file-surface-parse]
+    (parser.compiler-parse-state-set-binding-origins!
+      (&mut parse-state)
+      (!= baseline-file 0))
+    (compiler_check_core.compiler-check-reset-pools!)
+    (+= selfhost-lint-parse-count 1)
+    (set! selfhost-lint-file-surface-parse true)
+    (let
+      [result : SelfhostLintSourceFindings
+        (match (parser.parse-ast-source-diagnostic-with-cfg
+          (string.copy path)
+          (& source)
+          (if (selfhost-lint-observed? policy)
+            (parser.compiler-parse-state-cfgs (& parse-state) cfgs)
+            cfgs))
+          [(Ok program)
+            (Ok
+              (selfhost-lint-program-and-typed-findings-for-baseline
+                path
+                source
+                program
+                stdlib-roots
+                context
+                cfgs
+                (& parse-state)
+                policy
+                baseline-file))]
+          [(Err diag) (Err diag)])]
+      (parser.compiler-parse-origin-reset!
+        (parser.compiler-parse-array-data-addr parse-state.semantic-origins))
+      (set! selfhost-lint-file-surface-parse surface-parse)
+      result)))
 
 (define (selfhost-lint-source-with-roots-and-all-options-with-cfg
   [path : (& str)]
@@ -1954,6 +1955,8 @@
   (set! selfhost-lint-typed-error "")
   (selfhost-lint-unsafe-surface-cache-reset!)
   (lint_core.lint-unused-unsafe-classifier-reset!)
+  ;; The parse lands in the reset session pools that its check then loads.
+  (compiler_check_core.compiler-check-reset-pools!)
   (let
     [findings : lint_core.LintFindings
       (match (parser.parse-ast-source-diagnostic-with-cfg
@@ -1965,8 +1968,8 @@
             [ordinary : lint_core.LintFindings
               (selfhost-lint-program-findings-with-policy
                 path
-                (owned_view.compiler-owned-shared-view source)
-                (owned_view.compiler-owned-shared-view program)
+                (string.copy (& source))
+                (& program)
                 stdlib-roots
                 cfgs
                 (&
@@ -1978,14 +1981,25 @@
                     name-case
                     noncanonical-boolean-expression
                     identical-if-branches)))]
-            (selfhost-lint-findings-append
-              ordinary
-              (selfhost-lint-source-unused-unsafe-findings
-                path
-                source
-                program
-                stdlib-roots
-                cfgs)))]
+            (if (lint_core.lint-program-has-unused-unsafe-candidate?
+              (ast.clone-ast-program (& program)))
+              (begin
+                (+= selfhost-lint-unused-unsafe-fallback-file-count 1)
+                (selfhost-lint-findings-append
+                  ordinary
+                  (selfhost-lint-typed-findings-for-baseline
+                    path
+                    (& source)
+                    (compiler_check_core.CompilerCheckEntry.Parsed program)
+                    stdlib-roots
+                    (& (FileContext))
+                    cfgs
+                    true
+                    false
+                    0
+                    (lint_manual_result.manual-result-scan-disabled)
+                    (lint_match_coverage.coverage-scan-disabled))))
+              ordinary))]
         [(Err _) (lint_core.lint-findings-empty)])]
     ;; Preserve diagnostic counters, but leave no cache pointer into the
     ;; caller's request arena after returning its findings.
@@ -3980,49 +3994,33 @@
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
     ;; Keep each input file's parse/typecheck work in a destroyable arena so a
-    ;; long lint batch does not retain earlier files until process exit.
+    ;; long lint batch does not retain earlier files until process exit; the
+    ;; session pools are reset before the next file parses.
     [home : arena.Arena (arena.current)]
-    [pool-arena : i64 (arena.tl_arena_make)]
-    [pools : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities-in-arena
-        selfhost-lint-expr-pool-initial-capacity
-        selfhost-lint-type-pool-initial-capacity
-        pool-arena)]
-    [_install-pools : unit
-      (unsafe
-        (ast.ast-node-pool-compat-context-use! pools))]
-    [status : i64
-      (with-scratch
-        (let
-          [file-status : i64
-            (unsafe
-              ;; unsafe: global lint findings are reset before this arena ends
-              (selfhost-lint-file input-path stdlib-roots enforcing invocation))]
-          ;; Without an explicit batch reset, the unsafe-surface cache was
-          ;; ensured into this file scratch. Release it before with-scratch
-          ;; reclaims the arena, and rebuild global state in the enclosing
-          ;; owner while the old scratch-backed nodes are still mapped.
-          (if (arena.eq?
-            (unsafe
-              (arena.from-raw-handle selfhost-lint-unsafe-surface-cache-arena))
-            (arena.current))
-            (unsafe
-              ;; unsafe: releases the global lint cache; it keeps no allocation of this arena
-              (selfhost-lint-unsafe-surface-cache-release!))
-            unit)
-          (in-arena
-            home
-            (unsafe
-              ;; unsafe: resets the global lint caches; they keep no allocation of this arena
-              (selfhost-lint-reset-file-state!)))
-          file-status))]
-    (ast.ast-node-pool-context-reset-to! pools 0 0)
-    (ast.ast-node-pool-compat-context-clear!)
-    (ast.ast-node-pool-context-destroy-storage! pools)
-    (unsafe
-      (arena.set! home)
-      (arena.tl_arena_destroy (ast.ast-node-pool-context-base-arena pools)))
-    status))
+    (with-scratch
+      (let
+        [file-status : i64
+          (unsafe
+            ;; unsafe: global lint findings are reset before this arena ends
+            (selfhost-lint-file input-path stdlib-roots enforcing invocation))]
+        ;; Without an explicit batch reset, the unsafe-surface cache was
+        ;; ensured into this file scratch. Release it before with-scratch
+        ;; reclaims the arena, and rebuild global state in the enclosing
+        ;; owner while the old scratch-backed nodes are still mapped.
+        (if (arena.eq?
+          (unsafe
+            (arena.from-raw-handle selfhost-lint-unsafe-surface-cache-arena))
+          (arena.current))
+          (unsafe
+            ;; unsafe: releases the global lint cache; it keeps no allocation of this arena
+            (selfhost-lint-unsafe-surface-cache-release!))
+          unit)
+        (in-arena
+          home
+          (unsafe
+            ;; unsafe: resets the global lint caches; they keep no allocation of this arena
+            (selfhost-lint-reset-file-state!)))
+        file-status))))
 
 (define (selfhost-lint-run-file-with-package-dead-in-scratch
   [input-path : (& str)]
@@ -4033,49 +4031,32 @@
   [invocation : (& SelfhostLintInvocation)]) : i64
   (let
     [home : arena.Arena (arena.current)]
-    [pool-arena : i64 (arena.tl_arena_make)]
-    [pools : ast.AstNodePoolContext
-      (ast.ast-node-pool-context-new-with-capacities-in-arena
-        selfhost-lint-expr-pool-initial-capacity
-        selfhost-lint-type-pool-initial-capacity
-        pool-arena)]
-    [_install-pools : unit
-      (unsafe
-        (ast.ast-node-pool-compat-context-use! pools))]
-    [status : i64
-      (with-scratch
-        (let
-          [file-status : i64
-            (unsafe
-              ;; unsafe: global lint findings are reset before this arena ends
-              (selfhost-lint-file-with-package-dead
-                input-path
-                stdlib-roots
-                context
-                enforcing
-                dead-decls
-                invocation))]
-          (if (arena.eq?
-            (unsafe
-              (arena.from-raw-handle selfhost-lint-unsafe-surface-cache-arena))
-            (arena.current))
-            (unsafe
-              ;; unsafe: releases the global lint cache; it keeps no allocation of this arena
-              (selfhost-lint-unsafe-surface-cache-release!))
-            unit)
-          (in-arena
-            home
-            (unsafe
-              ;; unsafe: resets the global lint caches; they keep no allocation of this arena
-              (selfhost-lint-reset-file-state!)))
-          file-status))]
-    (ast.ast-node-pool-context-reset-to! pools 0 0)
-    (ast.ast-node-pool-compat-context-clear!)
-    (ast.ast-node-pool-context-destroy-storage! pools)
-    (unsafe
-      (arena.set! home)
-      (arena.tl_arena_destroy (ast.ast-node-pool-context-base-arena pools)))
-    status))
+    (with-scratch
+      (let
+        [file-status : i64
+          (unsafe
+            ;; unsafe: global lint findings are reset before this arena ends
+            (selfhost-lint-file-with-package-dead
+              input-path
+              stdlib-roots
+              context
+              enforcing
+              dead-decls
+              invocation))]
+        (if (arena.eq?
+          (unsafe
+            (arena.from-raw-handle selfhost-lint-unsafe-surface-cache-arena))
+          (arena.current))
+          (unsafe
+            ;; unsafe: releases the global lint cache; it keeps no allocation of this arena
+            (selfhost-lint-unsafe-surface-cache-release!))
+          unit)
+        (in-arena
+          home
+          (unsafe
+            ;; unsafe: resets the global lint caches; they keep no allocation of this arena
+            (selfhost-lint-reset-file-state!)))
+        file-status))))
 
 (define (selfhost-lint-file
   [input-path : (& str)]
@@ -4088,40 +4069,23 @@
         [(Ok contents) contents]
         [(Err diag)
           (return (selfhost-lint-report-source-error (& (deref diag))))])]
-    ;; Parse directly INTO the installed compat-context pools rather than the
-    ;; plain `parse-ast-source-diagnostic`, whose capture-active/install! dance
-    ;; is a no-op under an explicit compat context: when the parse grows
-    ;; (reallocates) its captured pool the fresh backing array is dropped, so the
-    ;; AST lint walk later reads stale/undersized slots via ast-node-get and
-    ;; mis-reports live params/imports as unused on large sources. Threading
-    ;; the live context keeps ast-node-get pointed at the grown pool.
-    (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
-      (string.copy input-path)
-      (& source)
+    [files
+      (baseline.file-storage invocation.baseline (& input-path) (& source))]
+    [file
+      (if (= invocation.baseline 0)
+        0
+        (unsafe
+          (cast (ptr->int (__tl_array-data files)) : i64)))]
+    (match (selfhost-lint-source-findings
+      input-path
+      (string.copy (& source))
+      stdlib-roots
+      (& (FileContext))
       (selfhost-lint-language-cfgs invocation)
-      (ast.ast-node-pool-compat-context-current))
-      [(Ok program)
+      (& invocation.policy)
+      file)
+      [(Ok findings)
         (let
-          [files
-            (baseline.file-storage
-              invocation.baseline
-              (& input-path)
-              (& source))]
-          [file
-            (if (= invocation.baseline 0)
-              0
-              (unsafe
-                (cast (ptr->int (__tl_array-data files)) : i64)))]
-          [findings : lint_core.LintFindings
-            (selfhost-lint-program-and-typed-findings-for-baseline
-              input-path
-              (owned_view.compiler-owned-shared-view source)
-              program
-              stdlib-roots
-              (& (FileContext))
-              (selfhost-lint-language-cfgs invocation)
-              (& invocation.policy)
-              file)]
           [indexed : cdiag.CompilerDiagnosticSource
             (cdiag.compiler-diagnostic-source-index source)]
           [result : lint_result.LintResult
@@ -4176,40 +4140,23 @@
         [(Ok contents) contents]
         [(Err diag)
           (return (selfhost-lint-report-source-error (& (deref diag))))])]
-    ;; Parse directly INTO the installed compat-context pools rather than the
-    ;; plain `parse-ast-source-diagnostic`, whose capture-active/install! dance
-    ;; is a no-op under an explicit compat context: when the parse grows
-    ;; (reallocates) its captured pool the fresh backing array is dropped, so the
-    ;; AST lint walk later reads stale/undersized slots via ast-node-get and
-    ;; mis-reports live params/imports as unused on large sources. Threading
-    ;; the live context keeps ast-node-get pointed at the grown pool.
-    (match (parser.parse-ast-source-diagnostic-with-cfg-and-pools
-      (string.copy input-path)
-      (& source)
+    [files
+      (baseline.file-storage invocation.baseline (& input-path) (& source))]
+    [file
+      (if (= invocation.baseline 0)
+        0
+        (unsafe
+          (cast (ptr->int (__tl_array-data files)) : i64)))]
+    (match (selfhost-lint-source-findings
+      input-path
+      (string.copy (& source))
+      stdlib-roots
+      context
       (selfhost-lint-language-cfgs invocation)
-      (ast.ast-node-pool-compat-context-current))
-      [(Ok program)
+      (& invocation.policy)
+      file)
+      [(Ok findings)
         (let
-          [files
-            (baseline.file-storage
-              invocation.baseline
-              (& input-path)
-              (& source))]
-          [file
-            (if (= invocation.baseline 0)
-              0
-              (unsafe
-                (cast (ptr->int (__tl_array-data files)) : i64)))]
-          [findings : lint_core.LintFindings
-            (selfhost-lint-program-and-typed-findings-for-baseline
-              input-path
-              (owned_view.compiler-owned-shared-view source)
-              program
-              stdlib-roots
-              context
-              (selfhost-lint-language-cfgs invocation)
-              (& invocation.policy)
-              file)]
           [indexed : cdiag.CompilerDiagnosticSource
             (cdiag.compiler-diagnostic-source-index source)]
           [result : lint_result.LintResult

@@ -20172,6 +20172,12 @@
   (let
     [index : i64 0]
     [param-count : i64 (ast.ast-type-list-len params)]
+    ;; A plain call result took no allocation tag (`tc-tag-result-region`), so
+    ;; it carries its arguments' arena regions instead, as a constructor does.
+    [join-operands? : bool
+      (and
+        (not constructor?)
+        (tc-plain-result-under-region? ctx env (& (deref constructed))))]
     (while (and (< index args.len) (< index param-count))
       (let
         [arg-id : i64 (ast.ast-expr-list-get args index 0)]
@@ -20391,6 +20397,9 @@
                 [(Err message)
                   (return (TcSelectedCallArgsResult.Err message sink))]
                 [_ unit])
+              (tc-type-join-regions-into! env constructed (& got)))
+            (when
+              join-operands?
               (tc-type-join-regions-into! env constructed (& got)))
             (when
               (and
@@ -21407,7 +21416,7 @@
             env
             (tc-global-shared-view params)
             (ast.clone-ast-type (& ret)))
-          (tc-tag-active-region env (ast.clone-ast-type (& ret))))]
+          (tc-tag-result-region ctx env (ast.clone-ast-type (& ret))))]
       [capture? : bool
         (match (& sink)
           [(TcSelectedSink.Query) false]
@@ -45003,23 +45012,29 @@
       (tc-name-id-list-head lifetimes)
       (tc-tag-reference-lifetimes (tc-name-id-list-rest lifetimes) ty))))
 
-;; A direct constructor needs no backing storage for a register-resident,
-;; plain Copy value. Keep declared lifetimes and check each actual field below.
-(define (tc-tag-constructor-region
+;; An aggregate whose type has only scalar leaves (`tc-clone-out-copy-value?`)
+;; allocates nothing in the active region: its storage is in the caller's frame
+;; at any size. Such a constructor or call result takes no allocation tag; it
+;; carries only its operands' regions, which the caller joins argument by
+;; argument (`tc-infer-selected-call-args`), and any region declared in TY.
+(define (tc-plain-result-under-region?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]) : bool
+  (match (tc-active-region env)
+    [(No) false]
+    [(Some _)
+      (and
+        (tc-region-taggable-type? (ast.clone-ast-type ty))
+        (tc-clone-out-copy-value? ctx (ast.clone-ast-type ty)))]))
+
+(define (tc-tag-result-region
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ty : ast.AstType]) : ast.AstType
-  (match (tc-active-region env)
-    [(No) ty]
-    [(Some region)
-      (match (& ty)
-        [(or (Struct name) (Enum name))
-          (if (and
-            (tc-name-register-resident-id? ctx name)
-            (tc-clone-out-copy-value? ctx (ast.clone-ast-type (& ty))))
-            ty
-            (tc-tag-region region ty))]
-        [_ (tc-tag-region region ty)])]))
+  (if (tc-plain-result-under-region? ctx env (& ty))
+    ty
+    (tc-tag-active-region env ty)))
 
 ;; The reserved `program` lifetime confines no value (it outlives every
 ;; region), so a field's `program` reference tags nothing. Nor does a lifetime
@@ -45041,7 +45056,7 @@
           lifetimes
           (tc-type-list-collect-unbound-regions-at (& params) Nil Nil 0)
           true))]
-    (tc-tag-constructor-region
+    (tc-tag-result-region
       ctx
       env
       (tc-tag-reference-lifetimes
@@ -58335,25 +58350,6 @@
       (tc-name-id-list-head regions)
       (tc-tag-regions (tc-name-id-list-rest regions) ty))))
 
-(define (tc-tag-type-list-regions
-  [regions : TcNameIdList]
-  [types : ast.AstTypeList]) : ast.AstTypeList
-  (tc-tag-type-list-regions-at regions (& types) 0))
-
-(define (tc-tag-type-list-regions-at
-  [regions : TcNameIdList]
-  [types : (& types ast.AstTypeList)]
-  [index : i64]) : ast.AstTypeList
-  (if (>= index (ast.ast-type-list-len types))
-    (ast.ast-type-list-new)
-    (ast.ast-type-cons
-      (&
-        (tc-tag-regions
-          regions
-          (ast.ty-node-get
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))))
-      (& (tc-tag-type-list-regions-at regions types (+ index 1))))))
-
 (define (tc-project-type-list-from-region-container
   [container-ty : ast.AstType]
   [types : ast.AstTypeList]) : ast.AstTypeList
@@ -62666,6 +62662,14 @@
   [expected : ast.AstType]) : ResultTcType
   (tc-expr-with-expected-or-actual-core-id ctx env expr-id expected false))
 
+;; A dereference can expose an unsized place despite the ban on declaring
+;; standalone values of these types. The reference itself carries the view.
+(define (tc-equality-bare-referent? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Str) (Bytes) (Slice _)) true]
+    [(Region _ inner) (tc-equality-bare-referent? (& (ast.ty-node-get inner)))]
+    [_ false]))
+
 (define (tc-binop-type
   [op : ast.AstBinOp]
   [left : ast.AstType]
@@ -62676,9 +62680,16 @@
         (Ok (Bool))
         (Err "typecheck: boolean operator expects bool operands"))]
     [(or (Eq) (Ne))
-      (if (tc-type-eq left right)
-        (Ok (Bool))
-        (Err "typecheck: equality operands must match"))]
+      (cond
+        [(or
+            (tc-equality-bare-referent? (& left))
+            (tc-equality-bare-referent? (& right)))
+          (Err
+            (tc-kind-message
+              (TypeMismatch)
+              "typecheck: equality cannot compare bare str, bytes, or Slice operands"))]
+        [(tc-type-eq left right) (Ok (Bool))]
+        [else (Err "typecheck: equality operands must match")])]
     [(or (Lt) (Le) (Gt) (Ge)) (tc-compare-binop-type left right)]
     [(or (Add) (Sub) (Mul) (Div)) (tc-arithmetic-binop-type left right)]
     [(or (Shl) (Shr)) (tc-shift-binop-type left right)]
@@ -64251,7 +64262,7 @@
                   (let
                     [ty (tc-nullary-variant-at-expected ctx env expected ret)]
                     (if constructor?
-                      (tc-tag-constructor-region ctx env ty)
+                      (tc-tag-result-region ctx env ty)
                       (tc-tag-active-region env ty))))
                 (Err
                   (tc-call-arity-count-message
@@ -87835,10 +87846,41 @@
   (BorrowedSub i64)
   (BorrowedElement i64))
 
+(define (tc-pattern-projected-type
+  [env : TcTypeEnv]
+  [mode : TcPatternListMode]
+  [regions : TcNameIdList]
+  [ty : ast.AstType]) : ast.AstType
+  (when (tc-name-id-list-empty? regions) (return ty))
+  ;; Explicitly borrowed patterns construct their own binder reference.
+  (match mode
+    [(or (BorrowedSub _) (BorrowedElement _)) (return ty)]
+    [_ unit])
+  ;; A stored exclusive reference lends through the view of its container.
+  ;; Reborrow only its outer reference. The referent stays invariant.
+  (match (& ty)
+    [(ast.AstType.MutRef _ inner)
+      (let
+        [remaining : TcNameIdList regions]
+        (while (not (tc-name-id-list-empty? remaining))
+          (let
+            [region : i64 (tc-name-id-list-head remaining)]
+            (unless
+              (tc-selected-arena-region? env region)
+              (return (ast.AstType.MutRef region inner)))
+            (set! remaining (tc-name-id-list-rest remaining))))
+        ty)]
+    ;; Tuple, array and struct projections already carry the container tag.
+    [_
+      (match mode
+        [(Sub) (tc-tag-regions regions ty)]
+        [_ ty])]))
+
 (define (tc-bind-pattern-list-element
   [ctx : TcContext]
   [env : TcTypeEnv]
   [mode : TcPatternListMode]
+  [regions : TcNameIdList]
   [pattern : ast.AstPattern]
   [ty : ast.AstType]) : ResultTcEnv
   (match mode
@@ -87850,9 +87892,9 @@
               ctx
               (tc-global-shared-view pattern)
               (tc-global-shared-view ty)))]
-        (tc-bind-sub-pattern ctx env pattern ty))]
-    [(Element) (tc-bind-tuple-sub-pattern ctx env pattern ty)]
-    [(StructField) (tc-bind-struct-field-pattern ctx env pattern ty)]
+        (tc-bind-sub-pattern ctx env regions pattern ty))]
+    [(Element) (tc-bind-tuple-sub-pattern ctx env regions pattern ty)]
+    [(StructField) (tc-bind-struct-field-pattern ctx env regions pattern ty)]
     [(BorrowedSub lifetime)
       (let
         [_
@@ -87869,9 +87911,10 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [mode : TcPatternListMode]
+  [regions : TcNameIdList]
   [patterns : ast.AstPatternList]
   [types : ast.AstTypeList]) : ResultTcEnv
-  (tc-bind-pattern-list-at ctx env mode (& patterns) (& types) 0))
+  (tc-bind-pattern-list-at ctx env mode regions (& patterns) (& types) 0))
 
 (define (tc-pattern-arity-message [expected : i64] [found : i64]) : String
   (str_cat.str-cat
@@ -87885,6 +87928,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [mode : TcPatternListMode]
+  [regions : TcNameIdList]
   [patterns : (& patterns ast.AstPatternList)]
   [types : (& types ast.AstTypeList)]
   [index : i64]) : ResultTcEnv
@@ -87907,8 +87951,22 @@
           (ast.ty-node-get
             (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
         [next-env : TcTypeEnv
-          (try (tc-bind-pattern-list-element ctx env mode pattern ty))]
-        (tc-bind-pattern-list-at ctx next-env mode patterns types (+ index 1))))))
+          (try
+            (tc-bind-pattern-list-element
+              ctx
+              env
+              mode
+              regions
+              pattern
+              (tc-pattern-projected-type env mode regions ty)))]
+        (tc-bind-pattern-list-at
+          ctx
+          next-env
+          mode
+          regions
+          patterns
+          types
+          (+ index 1))))))
 
 ;; Where an or-pattern sits: an arm's whole pattern, checked against the
 ;; scrutinee like any arm pattern, or an enum payload position, owned or
@@ -87917,7 +87975,7 @@
 ;; those positions reject it.
 (defenum TcOrPatternSite
   (Arm)
-  (Payload TcPatternListMode))
+  (Payload TcPatternListMode TcNameIdList))
 
 (define (tc-or-pattern-position-message) : String
   (tc-kind-message
@@ -87932,8 +87990,8 @@
   [pattern : ast.AstPattern]) : ResultTcEnv
   (match site
     [(TcOrPatternSite.Arm) (tc-bind-match-pattern ctx env ty pattern)]
-    [(TcOrPatternSite.Payload mode)
-      (tc-bind-pattern-list-element ctx env mode pattern ty)]))
+    [(TcOrPatternSite.Payload mode regions)
+      (tc-bind-pattern-list-element ctx env mode regions pattern ty)]))
 
 (define (tc-or-alternative-bound-names
   [ctx : TcContext]
@@ -87942,7 +88000,7 @@
   [pattern : ast.AstPattern]) : TcNameIdList
   (match site
     [(TcOrPatternSite.Arm) (tc-borrow-check-pattern-bound-names ctx ty pattern)]
-    [(TcOrPatternSite.Payload _)
+    [(TcOrPatternSite.Payload _ _)
       (tc-pattern-add-bound-name-ids pattern TcNameIdList.Nil)]))
 
 ;; Whether `pattern` matches every value at its site, leaving nothing for a
@@ -87960,7 +88018,7 @@
         ctx
         (tc-match-coverage-type ctx ty)
         pattern)]
-    [(TcOrPatternSite.Payload _) (tc-sub-pattern-irrefutable? ctx pattern ty)]))
+    [(TcOrPatternSite.Payload _ _) (tc-sub-pattern-irrefutable? ctx pattern ty)]))
 
 (define (tc-or-binding-types [env : TcTypeEnv] [names : TcNameIdList]) : (__tl_dyn-array
     ast.AstType)
@@ -88283,9 +88341,15 @@
   [mode : TcPatternListMode]
   [ty : ast.AstType]
   [entries : ast.AstPatternList]) : ResultTcEnv
-  (match (tc-fields-pattern-resolve ctx ty entries)
+  (match (tc-fields-pattern-resolve ctx (ast.clone-ast-type (& ty)) entries)
     [(ResultTcFieldsPattern.Ok positional field-types)
-      (tc-bind-pattern-list ctx env mode positional field-types)]
+      (tc-bind-pattern-list
+        ctx
+        env
+        mode
+        (tc-type-outer-regions ty)
+        positional
+        field-types)]
     [(ResultTcFieldsPattern.Err message) (ResultTcEnv.Err message)]))
 
 (define (tc-fields-pattern-irrefutable?
@@ -88336,6 +88400,7 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [mode : TcPatternListMode]
+  [regions : TcNameIdList]
   [patterns : (& patterns ast.AstPatternList)]
   [elem-ty : ast.AstType]
   [count : i64]
@@ -88353,6 +88418,7 @@
               ctx
               env
               mode
+              regions
               (ast.ast-pattern-list-get
                 patterns
                 index
@@ -88362,6 +88428,7 @@
           ctx
           next-env
           mode
+          regions
           patterns
           elem-ty
           count
@@ -88371,11 +88438,27 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [mode : TcPatternListMode]
+  [inherited-regions : TcNameIdList]
   [array-ty : ast.AstType]
   [patterns : ast.AstPatternList]) : ResultTcEnv
-  (match (tc-array-pattern-info ctx array-ty)
+  (match (tc-array-pattern-info ctx (ast.clone-ast-type (& array-ty)))
     [(Ok elem-ty count)
-      (tc-bind-array-pattern-list-at ctx env mode (& patterns) elem-ty count 0)]
+      ;; Fixed arrays of references carry no allocation tag. Their elements
+      ;; still borrow through the access path of the enclosing pattern.
+      (let
+        [regions
+          (tc-name-id-list-add-all
+            inherited-regions
+            (tc-type-outer-regions array-ty))]
+        (tc-bind-array-pattern-list-at
+          ctx
+          env
+          mode
+          regions
+          (& patterns)
+          (tc-pattern-projected-type env mode regions elem-ty)
+          count
+          0))]
     [(Err message) (Err message)]))
 
 (define (tc-bind-tuple-pattern
@@ -88386,8 +88469,15 @@
   [patterns : ast.AstPatternList]) : ResultTcEnv
   (let
     [elem-types : ast.AstTypeList
-      (try (tc-tuple-pattern-element-types ctx tuple-ty))]
-    (tc-bind-pattern-list ctx env mode patterns elem-types)))
+      (try
+        (tc-tuple-pattern-element-types ctx (ast.clone-ast-type (& tuple-ty))))]
+    (tc-bind-pattern-list
+      ctx
+      env
+      mode
+      (tc-type-outer-regions tuple-ty)
+      patterns
+      elem-types)))
 
 ;; The borrowed scrutinee a `(slice ...)` pattern matches (SPEC 5.13): the
 ;; borrow's lifetime and mutability, the element type, and the static length
@@ -88461,7 +88551,7 @@
   [pattern : ast.AstPattern]
   [elem-ty : ast.AstType]) : ResultTcEnv
   (if (tc-type-copyable? ctx (tc-global-shared-view elem-ty))
-    (tc-bind-sub-pattern ctx env pattern elem-ty)
+    (tc-bind-sub-pattern ctx env Nil pattern elem-ty)
     (if mutable
       (match pattern
         [(Wildcard) (Ok env)]
@@ -88613,10 +88703,12 @@
 (define (tc-bind-tuple-sub-pattern
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [regions : TcNameIdList]
   [pattern : ast.AstPattern]
   [elem-ty : ast.AstType]) : ResultTcEnv
   (match (tc-global-shared-view pattern)
-    [(or (Var _ _) (Binding _)) (tc-bind-sub-pattern ctx env pattern elem-ty)]
+    [(or (Var _ _) (Binding _))
+      (tc-bind-sub-pattern ctx env regions pattern elem-ty)]
     [(Wildcard) (Ok env)]
     [(Tuple patterns-box)
       (tc-bind-tuple-pattern
@@ -88630,16 +88722,17 @@
         ctx
         env
         Element
+        regions
         elem-ty
         (ast.ast-pattern-list-box-shared-view patterns-box))]
     [(Variant name _)
       (match (tc-type-strip-region
         (tc-resolve-type ctx (tc-global-shared-view elem-ty)))
         [(or (Struct _) (StructArgs _ _))
-          (tc-bind-sub-pattern ctx env pattern elem-ty)]
+          (tc-bind-sub-pattern ctx env regions pattern elem-ty)]
         [(Box _)
           (if (tc-box-pattern-name? name)
-            (tc-bind-sub-pattern ctx env pattern elem-ty)
+            (tc-bind-sub-pattern ctx env regions pattern elem-ty)
             (Err
               (tc-kind-message
                 (Pattern)
@@ -88739,8 +88832,9 @@
               ctx
               env
               Sub
+              payload-regions
               args
-              (tc-tag-type-list-regions payload-regions payload-fields)))
+              payload-fields))
           (Err
             (str_cat.str-cat
               "typecheck: variant "
@@ -88818,11 +88912,14 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [args : ast.AstPatternList]
-  [inner-ty : ast.AstType]) : ResultTcEnv
+  [regions : TcNameIdList]
+  [inner-id : i64]) : ResultTcEnv
   (let
     [args-ref : (& args ast.AstPatternList) (& args)]
     (if (= args-ref.len 1)
       (let
+        [inner-ty : ast.AstType
+          (tc-pattern-projected-type env Sub regions (ast.ty-node-get inner-id))]
         [inner : ast.AstPattern
           (ast.ast-pattern-list-get args-ref 0 (ast.ast-pattern-fallback))]
         (match (tc-global-shared-view inner)
@@ -88841,7 +88938,7 @@
               ctx
               (tc-global-shared-view inner)
               (tc-global-shared-view inner-ty))
-              (tc-bind-sub-pattern ctx env inner inner-ty)
+              (tc-bind-sub-pattern ctx env regions inner inner-ty)
               (ResultTcEnv.Err
                 (tc-kind-message
                   (cdiag.CompilerTypecheckKind.Pattern)
@@ -89002,14 +89099,21 @@
                   (tc-struct-pattern-field-types-for-scrut
                     ctx
                     struct-name-id
-                    scrut-ty
+                    (ast.clone-ast-type (& scrut-ty))
                     fields))]
-              (tc-bind-pattern-list ctx env StructField args field-types))]))
+              (tc-bind-pattern-list
+                ctx
+                env
+                StructField
+                (tc-type-outer-regions scrut-ty)
+                args
+                field-types))]))
       (Err (tc-struct-pattern-head-message pattern-name struct-name)))))
 
 (define (tc-bind-struct-field-pattern
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [regions : TcNameIdList]
   [pattern : ast.AstPattern]
   [field-ty : ast.AstType]) : ResultTcEnv
   (let
@@ -89029,6 +89133,7 @@
           ctx
           env
           Element
+          regions
           ty
           (ast.ast-pattern-list-box-shared-view patterns-box))]
       [(Variant name args-box)
@@ -89068,6 +89173,7 @@
 (define (tc-bind-sub-pattern
   [ctx : TcContext]
   [env : TcTypeEnv]
+  [regions : TcNameIdList]
   [pattern : ast.AstPattern]
   [field-ty : ast.AstType]) : ResultTcEnv
   (let
@@ -89101,6 +89207,7 @@
           ctx
           env
           Element
+          regions
           ty
           (ast.ast-pattern-list-box-shared-view patterns-box))]
       [(Slice items-box has-rest)
@@ -89146,7 +89253,12 @@
                 args)]
             [(Box inner-ty)
               (if (tc-box-pattern-name? name)
-                (tc-bind-box-pattern ctx env args (ast.ty-node-get inner-ty))
+                (tc-bind-box-pattern
+                  ctx
+                  env
+                  args
+                  (tc-type-outer-regions ty)
+                  inner-ty)
                 (Err
                   (tc-kind-message
                     (Pattern)
@@ -89165,7 +89277,7 @@
         (tc-bind-or-pattern
           ctx
           env
-          (TcOrPatternSite.Payload TcPatternListMode.Sub)
+          (TcOrPatternSite.Payload TcPatternListMode.Sub regions)
           ty
           (ast.ast-pattern-list-box-shared-view alternatives-box))]
       [(ast.AstPattern.Fields entries-box)
@@ -89243,6 +89355,7 @@
                 ctx
                 env
                 (BorrowedElement lifetime)
+                Nil
                 args
                 field-types))]))
       (Err (tc-struct-pattern-head-message pattern-name struct-name)))))
@@ -89270,6 +89383,7 @@
         ctx
         env
         (TcPatternListMode.BorrowedElement lifetime)
+        Nil
         elem-ty
         (ast.ast-pattern-list-box-shared-view patterns-box))]
     [(ast.AstPattern.Variant name args-box)
@@ -89357,6 +89471,7 @@
               ctx
               env
               (BorrowedSub lifetime)
+              Nil
               args
               payload-fields))
           (Err
@@ -89395,6 +89510,7 @@
           ctx
           env
           (TcPatternListMode.BorrowedElement lifetime)
+          Nil
           ty
           (ast.ast-pattern-list-box-shared-view patterns-box))]
       [(ast.AstPattern.Slice items-box has-rest)
@@ -89463,7 +89579,7 @@
         (tc-bind-or-pattern
           ctx
           env
-          (TcOrPatternSite.Payload (TcPatternListMode.BorrowedSub lifetime))
+          (TcOrPatternSite.Payload (TcPatternListMode.BorrowedSub lifetime) Nil)
           ty
           (ast.ast-pattern-list-box-shared-view alternatives-box))]
       [(ast.AstPattern.Fields entries-box)
@@ -89644,6 +89760,7 @@
                   ctx
                   env
                   (BorrowedElement lifetime)
+                  Nil
                   referent-ty
                   (ast.ast-pattern-list-box-shared-view patterns-box))]
               [(Slice items-box has-rest)
@@ -89785,6 +89902,7 @@
             ctx
             env
             Element
+            Nil
             scrut-ty
             (ast.ast-pattern-list-box-shared-view patterns-box))]
         [_
@@ -89807,7 +89925,12 @@
             [args : ast.AstPatternList
               (ast.ast-pattern-list-box-shared-view args-box)]
             (if (tc-box-pattern-name? name)
-              (tc-bind-box-pattern ctx env args (ast.ty-node-get inner-ty))
+              (tc-bind-box-pattern
+                ctx
+                env
+                args
+                (tc-type-outer-regions scrut-ty)
+                inner-ty)
               (Err
                 "typecheck: Box match only supports (box ...), binding, or wildcard patterns")))]
         [_ (Err "typecheck: unsupported Box match pattern")])]
@@ -91348,7 +91471,7 @@
   (let
     [payloads : ast.AstTypeList
       (try (tc-expr-variant-payload-types ctx variant-id))]
-    (tc-bind-pattern-list ctx env Sub args payloads)))
+    (tc-bind-pattern-list ctx env Sub Nil args payloads)))
 
 (define (tc-bind-expr-match-pattern
   [ctx : TcContext]
@@ -91380,6 +91503,7 @@
           ctx
           env
           Sub
+          Nil
           (ast.ast-pattern-list-box-shared-view args-box)
           (tc-type-list2 (Expr) (Expr)))
         (Err

@@ -1336,11 +1336,12 @@
                         (& options))]
                     [link-inputs : build_run.SourceToolLinkInputs
                       (build.build-package-manifest-link-inputs
-                        manifest.link
-                        directory
-                        (build.build-package-link-owner
-                          (config-redact (& manifest.name) false)
-                          (config-redact (& path) false))
+                        (& manifest.link)
+                        (& directory)
+                        (&
+                          (build.build-package-link-owner
+                            (& (config-redact (& manifest.name) false))
+                            (& (config-redact (& path) false))))
                         (build_run.source-tool-backend-target
                           (target_cfg.clone-compiler-target-cfg
                             (& resolved.values.target))))]

@@ -110,18 +110,18 @@
             (build.build-package-commit-plan-add
               (build.build-package-commit-plan-add
                 (build.build-package-commit-plan-new)
-                (fs.path-join root "archive_cancel.s")
-                (string.copy (& stage.asm)))
-              (fs.path-join root "archive_cancel.tli")
-              (string.copy (& stage.tli)))
-            (fs.path-join root "archive_cancel.lib")
-            (string.copy (& stage.artifact)))
+                (& (fs.path-join root "archive_cancel.s"))
+                (& stage.asm))
+              (& (fs.path-join root "archive_cancel.tli"))
+              (& stage.tli))
+            (& (fs.path-join root "archive_cancel.lib"))
+            (& stage.artifact))
           (& (fs.path-join root "archive_cancel.tlci"))
           (& stage.tlci)
           false
           false)
-        (fs.path-join root "archive_cancel.lib.runtime-inputs")
-        (string.copy (& stage.fingerprint)))]
+        (& (fs.path-join root "archive_cancel.lib.runtime-inputs"))
+        (& stage.fingerprint))]
     [rollback? (string.eq mode "rollback")]
     (set!
       ready-event

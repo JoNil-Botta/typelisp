@@ -1068,7 +1068,7 @@
       unit)
     (driver.compiler-driver-state-install-pools! state)
     (driver.compiler-driver-state-install-interns! state)
-    (driver.compiler-driver-state-reset-file-state-ref! state)
+    (driver.compiler-driver-state-reset-file-state! state)
     unit))
 
 (define (compiler-driver-reader-context-smoke-ok? [level : i64]) : bool
@@ -1291,7 +1291,7 @@
     [macro-state : tc.TcMacroState (tc.tc-job-state-macro-state job-state)]
     (driver.compiler-driver-state-install-pools! state)
     (driver.compiler-driver-state-install-interns! state)
-    (driver.compiler-driver-state-reset-file-state-ref! (& state))
+    (driver.compiler-driver-state-reset-file-state! (& state))
     (let
       [intern-state : ci.InternCompatState
         (driver.compiler-driver-state-owned-interns state)]
@@ -1356,7 +1356,7 @@
     [decls-b : ast.AstDeclList (ast.ast-decl-list-new)]
     (driver.compiler-driver-state-install-pools! state-a)
     (driver.compiler-driver-state-install-interns! state-a)
-    (driver.compiler-driver-state-reset-file-state-ref! (& state-a))
+    (driver.compiler-driver-state-reset-file-state! (& state-a))
     (tc.tc-lazy-import-stub-record-for-job! job-a 11 12 13 true)
     (tc.tc-lazy-import-summary-macro-force-record-for-state! macro-a)
     (ast.ast-decl-list-push (&mut decls-a) (Module 11))
@@ -1364,7 +1364,7 @@
     (tc.tc-module-decl-index-ensure! macro-a (& decls-a))
     (driver.compiler-driver-state-install-pools! state-b)
     (driver.compiler-driver-state-install-interns! state-b)
-    (driver.compiler-driver-state-reset-file-state-ref! (& state-b))
+    (driver.compiler-driver-state-reset-file-state! (& state-b))
     (tc.tc-lazy-import-stub-record-for-job! job-b 11 12 14 false)
     (tc.tc-lazy-import-summary-macro-force-record-for-state! macro-b)
     (ast.ast-decl-list-push (&mut decls-b) (Module 11))
@@ -1652,8 +1652,8 @@
         (in-arena
           (unsafe
             (arena.from-raw-handle b-scratch))
-          (driver.compiler-driver-state-release-lower-arenas-ref! (& state-a))
-          (driver.compiler-driver-state-release-lower-arenas-ref! (& state-a))
+          (driver.compiler-driver-state-release-lower-arenas! (& state-a))
+          (driver.compiler-driver-state-release-lower-arenas! (& state-a))
           (and
             (= (arena.tl_arena_current) b-scratch)
             (= (lower.compiler-lower-arena-state-scratch-arena lower-a) 0)
@@ -1689,7 +1689,7 @@
               (unsafe
                 (ptr-read (int->ptr reused-word : (Ptr i64))))
               121))]
-        (driver.compiler-driver-state-release-lower-arenas-ref! (& state-b))
+        (driver.compiler-driver-state-release-lower-arenas! (& state-b))
         (let
           [reused? : bool
             (and
@@ -1701,9 +1701,9 @@
                 121)
               (= (lower.compiler-lower-arena-state-scratch-arena lower-b) 0)
               (= (lower.compiler-lower-arena-state-ir-arena lower-b) 0))]
-          (driver.compiler-driver-state-release-lower-arenas-ref! (& state-a))
-          (driver.compiler-driver-state-release-lower-arenas-ref! (& state-b))
-          (driver.compiler-driver-state-release-file-state-ref! (& fresh))
+          (driver.compiler-driver-state-release-lower-arenas! (& state-a))
+          (driver.compiler-driver-state-release-lower-arenas! (& state-b))
+          (driver.compiler-driver-state-release-file-state! (& fresh))
           (compiler_load.compiler-load-session-state-restore! restore-load)
           (and
             grown?

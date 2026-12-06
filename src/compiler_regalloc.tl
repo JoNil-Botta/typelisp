@@ -9247,6 +9247,377 @@
       (set! root (array-ref parents root)))
     root))
 
+;; Per-class call-crossing coalescing guard state. Empty arrays mean the guard
+;; is inactive. Built after an initial unguarded allocation only when a
+;; non-call-spanning GP variable inside a call-free loop actually spilled
+;; because it was coalesced into a call-spanning class:
+;; - `spans-call`: 1 iff any member of the class spans a clobber point.
+;; - `call-free-loop`: 1 iff any member is used/defined inside a call-free loop.
+;; - `poisoned`: 1 iff any member belonged to a Pass-1 spilled call-poisoned class.
+(defstruct CompilerRegCoalesceCrossingGuard
+  (spans-call (__tl_dyn-array i64))
+  (call-free-loop (__tl_dyn-array i64))
+  (poisoned (__tl_dyn-array i64)))
+
+(define (compiler-reg-coalesce-crossing-guard-empty) : CompilerRegCoalesceCrossingGuard
+  (CompilerRegCoalesceCrossingGuard
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)
+    (__tl_make-array i64 0)))
+
+(define (compiler-reg-coalesce-crossing-var-spilled?
+  [assignments : CompilerRegAssignmentTable]
+  [var : i64]) : bool
+  (match (compiler-reg-assignment-lookup assignments var)
+    [(No) false]
+    [(Some location)
+      (match location
+        [(Spill _) true]
+        [_ false])]))
+
+(define (compiler-reg-coalesce-crossing-mark-set!
+  [flags : (&mut flags (__tl_dyn-array i64))]
+  [vars : (& vars live.CompilerLiveI64Set)]) : unit
+  (let
+    [words : i64 (live.compiler-live-set-word-count vars)]
+    [limit : i64 (array-length flags)]
+    (for [word-index (iterator.range 0 words)]
+      (let
+        [bits : i64 (live.compiler-live-set-word-at-bounded vars word-index)]
+        [base : i64 (* word-index (live.compiler-live-set-word-bits))]
+        (while (not (= bits 0))
+          (let
+            [var : i64 (+ base (compiler-reg-low-bit-index32-nonzero bits))]
+            (when (and (>= var 0) (< var limit)) (set! (array-ref flags var) 1))
+            (set! bits (bit-and bits (- bits 1)))))))))
+
+(define (compiler-reg-coalesce-crossing-mark-instr!
+  [flags : (&mut flags (__tl_dyn-array i64))]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (let
+    [limit : i64 (array-length flags)]
+    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+    [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
+    (if (< id-count 0)
+      (begin
+        (compiler-reg-coalesce-crossing-mark-set!
+          flags
+          (& (live.compiler-live-instr-uses instr)))
+        (compiler-reg-coalesce-crossing-mark-set!
+          flags
+          (& (live.compiler-live-instr-defs instr))))
+      (begin
+        (for [index (iterator.range 0 id-count)]
+          (let
+            [var : i64 (array-ref ids index)]
+            (when (and (>= var 0) (< var limit)) (set! (array-ref flags var) 1))))
+        (let
+          [def-var : i64 (ir.compiler-ir-instr-dst instr)]
+          (when
+            (and (>= def-var 0) (< def-var limit))
+            (set! (array-ref flags def-var) 1)))))))
+
+(define (compiler-reg-coalesce-crossing-guard-build-from-spills
+  [func : (& ir.CompilerIrFunction)]
+  [alloc-index : (& alloc-index CompilerRegIntervalIndex)]
+  [type-info : CompilerRegVarTypes]
+  [clobber-points : (& clobber-points live.CompilerLiveI64Set)]
+  [blocked : (& blocked live.CompilerLiveI64Set)]
+  [vector-and-mask-vars : (& vector-and-mask-vars live.CompilerLiveI64Set)]
+  [group-vars : (& group-vars live.CompilerLiveI64Set)]
+  [coalesce-parents : (& coalesce-parents (__tl_dyn-array i64))]
+  [assignments : CompilerRegAssignmentTable]
+  [n : i64]) : CompilerRegCoalesceCrossingGuard
+  (when
+    (or (<= n 0) (= (live.compiler-live-set-word-count clobber-points) 0))
+    (return (compiler-reg-coalesce-crossing-guard-empty)))
+  (match func
+    [(Function _ params _ _ blocks _ _)
+      (let
+        [param-set : live.CompilerLiveI64Set
+          (compiler-reg-ineligible-params
+            (& params)
+            (& (live.compiler-live-set-empty)))]
+        [spans-call : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [root-spans-call : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [gp-scalar : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+        [starts (& alloc-index.starts)]
+        [limit : i64
+          (if (< n (array-length starts))
+            n
+            (array-length starts))]
+        [parent-len : i64 (array-length coalesce-parents)]
+        [any-candidate? : bool false]
+        (for [var (iterator.range 0 limit)]
+          (when
+            (and
+              (= (compiler-reg-register-class type-info var) 0)
+              (not (live.compiler-live-set-contains? blocked var))
+              (not (live.compiler-live-set-contains? vector-and-mask-vars var))
+              (not (live.compiler-live-set-contains? group-vars var)))
+            (set! (array-ref gp-scalar var) 1)
+            (let
+              [crosses? : bool
+                (if (live.compiler-live-set-contains? (& param-set) var)
+                  (compiler-reg-param-pin-spans-clobber?
+                    alloc-index
+                    clobber-points
+                    var)
+                  (compiler-reg-greedy-var-spans-clobber?
+                    alloc-index
+                    clobber-points
+                    var))]
+              (when
+                crosses?
+                (set! (array-ref spans-call var) 1)
+                (let
+                  [root : i64
+                    (if (< var parent-len)
+                      (array-ref coalesce-parents var)
+                      var)]
+                  (when
+                    (and (>= root 0) (< root n))
+                    (set! (array-ref root-spans-call root) 1)))))))
+        (for [var (iterator.range 0 limit)]
+          (when
+            (and
+              (= (array-ref gp-scalar var) 1)
+              (= (array-ref spans-call var) 0)
+              (compiler-reg-coalesce-crossing-var-spilled? assignments var))
+            (let
+              [root : i64
+                (if (< var parent-len)
+                  (array-ref coalesce-parents var)
+                  var)]
+              (when
+                (and
+                  (>= root 0)
+                  (< root n)
+                  (= (array-ref root-spans-call root) 1))
+                (set! any-candidate? true)))))
+        (when
+          (not any-candidate?)
+          (return (compiler-reg-coalesce-crossing-guard-empty)))
+        (let
+          [seq : ir.CompilerIrBlockSeq
+            (live.compiler-live-ir-block-list-to-seq (& blocks))]
+          [block-count : i64 (ir.compiler-ir-block-seq-count seq)]
+          (when
+            (< block-count 1)
+            (return (compiler-reg-coalesce-crossing-guard-empty)))
+          (let
+            [nest : CompilerRegLoopNest
+              (compiler-reg-loop-nest-build-seq (& seq))]
+            (when
+              (= nest.header-count 0)
+              (return (compiler-reg-coalesce-crossing-guard-empty)))
+            (let
+              [depths : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
+              [_depths : unit
+                (compiler-reg-loop-nest-depths! (& nest) (&mut depths))]
+              [best : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
+              [best-depth : (__tl_dyn-array i64)
+                (__tl_make-array i64 block-count)]
+              [stamp-gen : i64
+                (compiler-reg-call-hole-innermost-headers!
+                  (& nest)
+                  (& depths)
+                  (&mut best)
+                  best-depth
+                  nest.header-count)]
+              [block-has-call : (__tl_dyn-array i64)
+                (__tl_make-array i64 block-count)]
+              [label-map : reg_i64_i64_map.Map
+                (reg_i64_i64_map.with-capacity
+                  (compiler-reg-bits-map-capacity block-count))]
+              [point : i64 0]
+              (for [b (iterator.range 0 block-count)]
+                (match (ir.compiler-ir-block-seq-borrow seq b)
+                  [(Block label instrs)
+                    (let
+                      [end-point : i64 (+ point (* 2 instrs.len))]
+                      (reg_i64_i64_map.insert-ref! (&mut label-map) label b)
+                      (when
+                        (and
+                          (> end-point point)
+                          (compiler-reg-call-set-in-range?
+                            clobber-points
+                            (- point 1)
+                            end-point))
+                        (set! (array-ref block-has-call b) 1))
+                      (set! point end-point))]))
+              (let
+                [header-has-call : (__tl_dyn-array i64)
+                  (__tl_make-array i64 block-count)]
+                [block-call-free : (__tl_dyn-array bool)
+                  (__tl_make-array bool block-count)]
+                [any-call-free? : bool false]
+                (for [hi (iterator.range 0 nest.header-count)]
+                  (let
+                    [header : i64 (array-ref nest.headers hi)]
+                    [total : i64
+                      (compiler-reg-loop-nest-header-members!
+                        (& nest)
+                        header
+                        (+ stamp-gen (+ hi 1)))]
+                    [has-call? : bool (= (array-ref block-has-call header) 1)]
+                    (for [mi (iterator.range 0 total)]
+                      (when
+                        (=
+                          (array-ref block-has-call (array-ref nest.members mi))
+                          1)
+                        (set! has-call? true)))
+                    (when has-call? (set! (array-ref header-has-call header) 1))))
+                (for [b (iterator.range 0 block-count)]
+                  (let
+                    [h : i64 (array-ref best b)]
+                    (when
+                      (and (>= h 0) (= (array-ref header-has-call h) 0))
+                      (set! (array-ref block-call-free b) true)
+                      (set! any-call-free? true))))
+                (when
+                  (not any-call-free?)
+                  (return (compiler-reg-coalesce-crossing-guard-empty)))
+                (let
+                  [call-free-loop : (__tl_dyn-array i64)
+                    (__tl_make-array i64 n)]
+                  [poisoned-root : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+                  [poisoned : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+                  [any-poisoned? : bool false]
+                  (for [b (iterator.range 0 block-count)]
+                    (let
+                      [in-free? : bool (array-ref block-call-free b)]
+                      (match (ir.compiler-ir-block-seq-borrow seq b)
+                        [(Block _ instrs)
+                          (for [i (iterator.range 0 instrs.len)]
+                            (let
+                              [instr (& (array-ref instrs.slots i))]
+                              (match instr
+                                [(Phi dst inputs _)
+                                  (when
+                                    (and in-free? (>= dst 0) (< dst n))
+                                    (set! (array-ref call-free-loop dst) 1))
+                                  (for [k (iterator.range 0 inputs.len)]
+                                    (let
+                                      [inp : ir.CompilerIrPhiInput
+                                        (ir.compiler-ir-phi-input-seq-ref
+                                          (& inputs)
+                                          k)]
+                                      (match inp.value
+                                        [(Var v)
+                                          (when
+                                            (and (>= v 0) (< v n))
+                                            (let
+                                              [pred : i64
+                                                (reg_i64_i64_map.get-value-or
+                                                  (& label-map)
+                                                  inp.label
+                                                  -1)]
+                                              (when
+                                                (and
+                                                  (>= pred 0)
+                                                  (array-ref
+                                                    block-call-free
+                                                    pred))
+                                                (set!
+                                                  (array-ref call-free-loop v)
+                                                  1))))]
+                                        [_ unit])))]
+                                [_
+                                  (when
+                                    in-free?
+                                    (compiler-reg-coalesce-crossing-mark-instr!
+                                      (&mut call-free-loop)
+                                      instr))])))])))
+                  (for [var (iterator.range 0 limit)]
+                    (when
+                      (and
+                        (= (array-ref gp-scalar var) 1)
+                        (= (array-ref spans-call var) 0)
+                        (= (array-ref call-free-loop var) 1)
+                        (compiler-reg-coalesce-crossing-var-spilled?
+                          assignments
+                          var))
+                      (let
+                        [root : i64
+                          (if (< var parent-len)
+                            (array-ref coalesce-parents var)
+                            var)]
+                        (when
+                          (and
+                            (>= root 0)
+                            (< root n)
+                            (= (array-ref root-spans-call root) 1))
+                          (set! (array-ref poisoned-root root) 1)
+                          (set! any-poisoned? true)))))
+                  (when
+                    (not any-poisoned?)
+                    (return (compiler-reg-coalesce-crossing-guard-empty)))
+                  (for [var (iterator.range 0 limit)]
+                    (let
+                      [root : i64
+                        (if (< var parent-len)
+                          (array-ref coalesce-parents var)
+                          var)]
+                      (when
+                        (and
+                          (>= root 0)
+                          (< root n)
+                          (= (array-ref poisoned-root root) 1))
+                        (set! (array-ref poisoned var) 1))))
+                  (CompilerRegCoalesceCrossingGuard
+                    spans-call
+                    call-free-loop
+                    poisoned)))))))]))
+
+(define (compiler-reg-coalesce-crossing-compatible?
+  [guard : (& guard CompilerRegCoalesceCrossingGuard)]
+  [left-root : i64]
+  [right-root : i64]) : bool
+  (let
+    [spans (& guard.spans-call)]
+    (if (or
+      (= (array-length spans) 0)
+      (>= left-root (array-length spans))
+      (>= right-root (array-length spans)))
+      true
+      (let
+        [left-cross : i64 (array-ref spans left-root)]
+        [right-cross : i64 (array-ref spans right-root)]
+        (if (= left-cross right-cross)
+          true
+          (let
+            [cross-root : i64
+              (if (= left-cross 1)
+                left-root
+                right-root)]
+            [free-root : i64
+              (if (= left-cross 1)
+                right-root
+                left-root)]
+            (not
+              (and
+                (= (array-ref guard.call-free-loop free-root) 1)
+                (= (array-ref guard.poisoned cross-root) 1)))))))))
+
+(define (compiler-reg-coalesce-crossing-guard-merge!
+  [guard : (&mut guard CompilerRegCoalesceCrossingGuard)]
+  [winner : i64]
+  [loser : i64]) : unit
+  (when
+    (and
+      (< winner (array-length guard.spans-call))
+      (< loser (array-length guard.spans-call)))
+    (when
+      (= (array-ref guard.spans-call loser) 1)
+      (set! (array-ref guard.spans-call winner) 1))
+    (when
+      (= (array-ref guard.call-free-loop loser) 1)
+      (set! (array-ref guard.call-free-loop winner) 1))
+    (when
+      (= (array-ref guard.poisoned loser) 1)
+      (set! (array-ref guard.poisoned winner) 1))))
+
 ;; Precompute register classes and segment hulls for the endpoint test and
 ;; bounded joins between small classes.
 ;; `kinds[v]` folds the group and type conjuncts: -1 for a register-group member,
@@ -9908,6 +10279,7 @@
   [geometry : (&mut CompilerRegCoalesceGeometry)]
   [intervals : (& intervals CompilerRegIntervalIndex)]
   [facts : (& facts CompilerRegCoalesceFacts)]
+  [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]
   [left : i64]
   [right : i64]
   [strict : bool]
@@ -9930,6 +10302,14 @@
           right-root
           left-root)]
       (cond
+        [(and
+            (not (compiler-reg-same-value-class? sv-parents left right))
+            (not
+              (compiler-reg-coalesce-crossing-compatible?
+                crossing-guard
+                left-root
+                right-root)))
+          false]
         [(not
             (compiler-reg-coalesce-vars-compatible?
               intervals
@@ -9983,6 +10363,10 @@
               tail
               root-start
               root-end
+              winner
+              loser)
+            (compiler-reg-coalesce-crossing-guard-merge!
+              crossing-guard
               winner
               loser)
             true)]
@@ -10044,6 +10428,7 @@
   [geometry : (&mut CompilerRegCoalesceGeometry)]
   [intervals : (& intervals CompilerRegIntervalIndex)]
   [facts : (& facts CompilerRegCoalesceFacts)]
+  [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]
   [changed : bool]
   [sv-parents : (__tl_dyn-array i64)]) : bool
   (let
@@ -10073,6 +10458,7 @@
                   geometry
                   intervals
                   facts
+                  crossing-guard
                   item.src
                   item.dst
                   item.strict
@@ -10093,6 +10479,7 @@
   [geometry : (&mut CompilerRegCoalesceGeometry)]
   [intervals : (& intervals CompilerRegIntervalIndex)]
   [facts : (& facts CompilerRegCoalesceFacts)]
+  [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]
   [sv-parents : (& (__tl_dyn-array i64))]) : unit
   (compiler-reg-coalesce-map-merge-moves!
     parents
@@ -10105,6 +10492,7 @@
     geometry
     intervals
     facts
+    crossing-guard
     false
     (owned_view.compiler-owned-reference-shared-view sv-parents))
   unit)
@@ -10115,7 +10503,8 @@
   [types : CompilerRegVarTypes]
   [group-vars : (& group-vars live.CompilerLiveI64Set)]
   [vars : i64]
-  [sv-parents : (& (__tl_dyn-array i64))]) : CompilerRegCoalesceMap
+  [sv-parents : (& (__tl_dyn-array i64))]
+  [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]) : CompilerRegCoalesceMap
   (if (compiler-reg-move-list-empty? moves)
     (CompilerRegCoalesceMap (__tl_make-array i64 0))
     (let
@@ -10152,6 +10541,7 @@
         (&mut geometry)
         intervals
         (& facts)
+        crossing-guard
         sv-parents)
       (for [var (iterator.range 0 n)]
         (compiler-reg-sv-find (&mut parents) var))
@@ -15495,12 +15885,17 @@
 ;; crossing already costs a store plus a reload at the halved in-loop weight,
 ;; which no pair priced at the entry weight can pay for.
 ;;
-;; Both exclusions of the depth-0 rule carry over unchanged. A block holding a
-;; call to the function being allocated is never discounted (PRED_RECURSIVE_CALL:
-;; the arm's frequency IS the entry frequency), and a block whose BYPASS RUNS A
-;; LOOP THE ARM SKIPS is not a detour but the fast arm of a versioned region --
-;; the same test as the depth-0 rule, evaluated inside the arm's own loop, so
-;; "a loop" there means one nested strictly deeper than the arm's.
+;; The versioned-region exclusion of the depth-0 rule carries over unchanged: a
+;; block whose BYPASS RUNS A LOOP THE ARM SKIPS is not a detour but the fast arm
+;; of a versioned region -- the same test as the depth-0 rule, evaluated inside
+;; the arm's own loop, so "a loop" there means one nested strictly deeper than
+;; the arm's. Unlike depth-0 (where a self-call runs on every non-base
+;; activation and would trade entry CSR push/pop for per-call saves), an in-loop
+;; bypassed conditional self-call arm (such as tree descent inside a node scan
+;; loop) is eligible for the W/2 discount: `cold` stays false so CSR splitting
+;; remains refused, while already-spilled loop residents can take caller-saved
+;; registers across the hot loop body and rely on `plan-cost < base-cost`,
+;; `drop-unimproved!`, and edge-precise call-hole flow.
 ;; `compiler-reg-call-hole-loop-arm-weight-ok?` pins the discount, the
 ;; every-path in-loop call block that keeps its full weight, the csr/memory
 ;; split and the versioned region.
@@ -15639,7 +16034,6 @@
 ;; generations continuing above the ones it issued.
 (define (compiler-reg-call-hole-loop-arm-weights!
   [type-segment-bases : i64]
-  [self-name : i64]
   [seq : (& seq ir.CompilerIrBlockSeq)]
   [nest : CompilerRegLoopNest]
   [depths : (& (__tl_dyn-array i64))]
@@ -15671,11 +16065,7 @@
           (not (= header index))
           (compiler-reg-call-hole-block-has-clobber?
             type-segment-bases
-            (ir.compiler-ir-block-seq-borrow seq index))
-          (not
-            (compiler-reg-call-hole-block-self-call?
-              self-name
-              (ir.compiler-ir-block-seq-borrow seq index))))
+            (ir.compiler-ir-block-seq-borrow seq index)))
           (begin
             (+= stamp-generation 1)
             (compiler-reg-loop-nest-header-members!
@@ -15784,7 +16174,6 @@
         (if (> nest.header-count 0)
           (compiler-reg-call-hole-loop-arm-weights!
             type-segment-bases
-            self-name
             seq
             nest
             (& depths)
@@ -20487,6 +20876,458 @@
       (+= margin (array-ref weights (array-ref pk.loop-header k))))
     (and (< (+ cost margin) base-cost) (<= (* 16 cost) (* 15 base-cost)))))
 
+;; GP register bit for loop-park register-usage tracking.
+(define (compiler-reg-loop-park-reg-bit [reg : i64]) : i64
+  (if (and (>= reg 0) (< reg 32))
+    (shl 1 reg)
+    0))
+
+(define (compiler-reg-loop-park-caller-saved-mask
+  [target-abi : cabi.CompilerRegTargetAbi]) : i64
+  (let
+    [pool : CompilerRegIdSeq
+      (compiler-reg-greedy-integer-pool-for-abi target-abi)]
+    [count : i64 (compiler-reg-greedy-caller-saved-count-for-abi target-abi)]
+    [mask : i64 0]
+    (for [i (iterator.range 0 count)]
+      (set!
+        mask
+        (bit-or
+          mask
+          (compiler-reg-loop-park-reg-bit (compiler-reg-id-seq-ref pool i)))))
+    mask))
+
+(define (compiler-reg-loop-park-var-reg-mask
+  [assignments : CompilerRegAssignmentTable]
+  [var : i64]) : i64
+  (match (compiler-reg-assignment-lookup assignments var)
+    [(No) 0]
+    [(Some location)
+      (match location
+        [(Register reg) (compiler-reg-loop-park-reg-bit reg)]
+        [(RegisterPair left right)
+          (bit-or
+            (compiler-reg-loop-park-reg-bit left)
+            (compiler-reg-loop-park-reg-bit right))]
+        [_ 0])]))
+
+(define (compiler-reg-loop-park-set-reg-mask
+  [assignments : CompilerRegAssignmentTable]
+  [vars : (& vars live.CompilerLiveI64Set)]
+  [vars-limit : i64]) : i64
+  (let
+    [words : i64 (live.compiler-live-set-word-count vars)]
+    [mask : i64 0]
+    (for [word-index (iterator.range 0 words)]
+      (let
+        [bits : i64 (live.compiler-live-set-word-at-bounded vars word-index)]
+        [base : i64 (* word-index (live.compiler-live-set-word-bits))]
+        (while (not (= bits 0))
+          (let
+            [var : i64 (+ base (compiler-reg-low-bit-index32-nonzero bits))]
+            (when
+              (and (>= var 0) (< var vars-limit))
+              (set!
+                mask
+                (bit-or
+                  mask
+                  (compiler-reg-loop-park-var-reg-mask assignments var))))
+            (set! bits (bit-and bits (- bits 1)))))))
+    mask))
+
+(define (compiler-reg-loop-park-instr-used-regs
+  [type-segment-bases : i64]
+  [caller-saved-mask : i64]
+  [assignments : CompilerRegAssignmentTable]
+  [vars-limit : i64]
+  [instr : (& ir.CompilerIrInstr)]) : i64
+  (let
+    [mask : i64 0]
+    [ids : (__tl_dyn-array i64) (live.compiler-live-instr-ids)]
+    [id-count : i64 (live.compiler-live-instr-use-ids! instr)]
+    (if (< id-count 0)
+      (begin
+        (set!
+          mask
+          (bit-or
+            mask
+            (compiler-reg-loop-park-set-reg-mask
+              assignments
+              (& (live.compiler-live-instr-uses instr))
+              vars-limit)))
+        (set!
+          mask
+          (bit-or
+            mask
+            (compiler-reg-loop-park-set-reg-mask
+              assignments
+              (& (live.compiler-live-instr-defs instr))
+              vars-limit))))
+      (begin
+        (for [index (iterator.range 0 id-count)]
+          (let
+            [var : i64 (array-ref ids index)]
+            (when
+              (and (>= var 0) (< var vars-limit))
+              (set!
+                mask
+                (bit-or
+                  mask
+                  (compiler-reg-loop-park-var-reg-mask assignments var))))))
+        (let
+          [def-var : i64 (ir.compiler-ir-instr-dst instr)]
+          (when
+            (and (>= def-var 0) (< def-var vars-limit))
+            (set!
+              mask
+              (bit-or
+                mask
+                (compiler-reg-loop-park-var-reg-mask assignments def-var)))))))
+    (when
+      (compiler-reg-clobber-instr-kind? type-segment-bases instr 0)
+      (set! mask (bit-or mask caller-saved-mask)))
+    (when
+      (compiler-reg-clobber-instr-kind? type-segment-bases instr 1)
+      (set!
+        mask
+        (bit-or
+          mask
+          (bit-or
+            (shl 1 cabi.compiler-reg-id-rax)
+            (shl 1 cabi.compiler-reg-id-rdx)))))
+    (when
+      (compiler-reg-clobber-instr-kind? type-segment-bases instr 2)
+      (set! mask (bit-or mask (shl 1 cabi.compiler-reg-id-rcx))))
+    mask))
+
+;; GP register bitmask used inside loop `header` (and defined in `pre` at or
+;; after `min-store-at`) under `assignments`, plus any fixed/caller-saved
+;; clobbers executed in the loop body.
+(define (compiler-reg-loop-park-loop-used-regs
+  [type-segment-bases : i64]
+  [caller-saved-mask : i64]
+  [seq : (& seq ir.CompilerIrBlockSeq)]
+  [nest : (& nest CompilerRegLoopNest)]
+  [assignments : CompilerRegAssignmentTable]
+  [vars-limit : i64]
+  [header : i64]
+  [pre : i64]
+  [min-store-at : i64]
+  [generation : i64]) : i64
+  (let
+    [total : i64
+      (compiler-reg-loop-nest-header-members! nest header generation)]
+    [members : (__tl_dyn-array i64) nest.members]
+    [mask : i64 0]
+    (for [index (iterator.range (- 0 1) total)]
+      (let
+        [b : i64
+          (if (< index 0)
+            header
+            (array-ref members index))]
+        [instrs : ir.CompilerIrInstrSeq
+          (compiler-reg-loop-park-block-instrs seq b)]
+        [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
+        (for [i (iterator.range 0 instrs.len)]
+          (set!
+            mask
+            (bit-or
+              mask
+              (compiler-reg-loop-park-instr-used-regs
+                type-segment-bases
+                caller-saved-mask
+                assignments
+                vars-limit
+                (& (array-ref slots i))))))))
+    (when
+      (and (>= pre 0) (>= min-store-at 0))
+      (let
+        [instrs : ir.CompilerIrInstrSeq
+          (compiler-reg-loop-park-block-instrs seq pre)]
+        [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
+        (for [i (iterator.range min-store-at instrs.len)]
+          (let
+            [def-var : i64 (ir.compiler-ir-instr-dst (& (array-ref slots i)))]
+            (when
+              (and (>= def-var 0) (< def-var vars-limit))
+              (set!
+                mask
+                (bit-or
+                  mask
+                  (compiler-reg-loop-park-var-reg-mask assignments def-var))))))))
+    mask))
+
+(define (compiler-reg-loop-park-remap-mask
+  [mask : i64]
+  [slot-map : (& slot-map (__tl_dyn-array i64))]
+  [old-count : i64]) : i64
+  (if (= mask 0)
+    0
+    (let
+      [out : i64 0]
+      (for [slot (iterator.range 0 old-count)]
+        (let
+          [mapped : i64 (array-ref slot-map slot)]
+          (when
+            (and (>= mapped 0) (not (= (bit-and (shr mask slot) 1) 0)))
+            (set! out (bit-or out (shl 1 mapped))))))
+      out)))
+
+;; Prune any P3c parked carrier whose freed register (in either the base plan or
+;; the replan) was never used by the replanned loop body or preheader defs.
+;; Compacts `pk` in place and returns the number of kept slots.
+(define (compiler-reg-loop-park-prune-unused!
+  [type-segment-bases : i64]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [seq : (& seq ir.CompilerIrBlockSeq)]
+  [nest : (& nest CompilerRegLoopNest)]
+  [base-assignments : CompilerRegAssignmentTable]
+  [park-assignments : CompilerRegAssignmentTable]
+  [vars-limit : i64]
+  [pk : (&mut pk CompilerRegLoopParkPlan)]
+  [gen-base : i64]) : i64
+  (let
+    [parked : i64 (compiler-reg-loop-park-parked-count pk)]
+    [loops : i64 (compiler-reg-loop-park-loop-count pk)]
+    (when (or (<= parked 0) (<= loops 0)) (return parked))
+    (let
+      [loop-pre : (__tl_dyn-array i64) (__tl_make-array i64 loops)]
+      [loop-min-at : (__tl_dyn-array i64) (__tl_make-array i64 loops)]
+      [loop-used : (__tl_dyn-array i64) (__tl_make-array i64 loops)]
+      [caller-saved-mask : i64
+        (compiler-reg-loop-park-caller-saved-mask target-abi)]
+      (compiler-reg-fill-i64-array (&mut loop-pre) (- 0 1))
+      (compiler-reg-fill-i64-array (&mut loop-min-at) (- 0 1))
+      (for [slot (iterator.range 0 parked)]
+        (let
+          [k : i64 (array-ref pk.park-loop slot)]
+          [at : i64 (array-ref pk.park-store-at slot)]
+          (when
+            (and (>= k 0) (< k loops))
+            (set! (array-ref loop-pre k) (array-ref pk.park-pre slot))
+            (when
+              (or
+                (< (array-ref loop-min-at k) 0)
+                (< at (array-ref loop-min-at k)))
+              (set! (array-ref loop-min-at k) at)))))
+      (for [k (iterator.range 0 loops)]
+        (set!
+          (array-ref loop-used k)
+          (compiler-reg-loop-park-loop-used-regs
+            type-segment-bases
+            caller-saved-mask
+            seq
+            nest
+            park-assignments
+            vars-limit
+            (array-ref pk.loop-header k)
+            (array-ref loop-pre k)
+            (array-ref loop-min-at k)
+            (+ gen-base (+ k 1)))))
+      (let
+        [slot-map : (__tl_dyn-array i64) (__tl_make-array i64 parked)]
+        [kept : i64 0]
+        (compiler-reg-fill-i64-array (&mut slot-map) (- 0 1))
+        (for [slot (iterator.range 0 parked)]
+          (let
+            [var : i64 (array-ref pk.park-var slot)]
+            [k : i64 (array-ref pk.park-loop slot)]
+            [freed : i64
+              (bit-or
+                (compiler-reg-loop-park-var-reg-mask park-assignments var)
+                (compiler-reg-loop-park-var-reg-mask base-assignments var))]
+            (when
+              (and
+                (>= k 0)
+                (< k loops)
+                (not (= (bit-and freed (array-ref loop-used k)) 0)))
+              (set! (array-ref slot-map slot) kept)
+              (+= kept 1))))
+        (when (= kept parked) (return parked))
+        (for [slot (iterator.range 0 parked)]
+          (let
+            [mapped : i64 (array-ref slot-map slot)]
+            (when
+              (>= mapped 0)
+              (set! (array-ref pk.park-var mapped) (array-ref pk.park-var slot))
+              (set! (array-ref pk.park-carrier mapped) (+ vars-limit mapped))
+              (set!
+                (array-ref pk.park-loop mapped)
+                (array-ref pk.park-loop slot))
+              (set! (array-ref pk.park-pre mapped) (array-ref pk.park-pre slot))
+              (set!
+                (array-ref pk.park-store-at mapped)
+                (array-ref pk.park-store-at slot)))))
+        (for [b (iterator.range 0 (array-length pk.pre-mask))]
+          (set!
+            (array-ref pk.pre-mask b)
+            (compiler-reg-loop-park-remap-mask
+              (array-ref pk.pre-mask b)
+              (& slot-map)
+              parked))
+          (set!
+            (array-ref pk.direct-mask b)
+            (compiler-reg-loop-park-remap-mask
+              (array-ref pk.direct-mask b)
+              (& slot-map)
+              parked)))
+        (let
+          [old-sites : i64 (compiler-reg-loop-park-site-count pk)]
+          [kept-sites : i64 0]
+          (for [row (iterator.range 0 old-sites)]
+            (let
+              [new-mask : i64
+                (compiler-reg-loop-park-remap-mask
+                  (array-ref pk.site-mask row)
+                  (& slot-map)
+                  parked)]
+              (when
+                (not (= new-mask 0))
+                (set!
+                  (array-ref pk.site-from kept-sites)
+                  (array-ref pk.site-from row))
+                (set!
+                  (array-ref pk.site-to kept-sites)
+                  (array-ref pk.site-to row))
+                (set!
+                  (array-ref pk.site-kind kept-sites)
+                  (array-ref pk.site-kind row))
+                (set! (array-ref pk.site-mask kept-sites) new-mask)
+                (set!
+                  (array-ref pk.site-label kept-sites)
+                  (array-ref pk.site-label row))
+                (set!
+                  (array-ref pk.site-weight kept-sites)
+                  (array-ref pk.site-weight row))
+                (+= kept-sites 1))))
+          (set! (array-ref pk.counts 0) kept)
+          (set! (array-ref pk.counts 1) kept-sites))
+        kept))))
+
+;; Re-rewrite, replan, and re-verify `park-cost` after pruning unused P3c
+;; parked carriers. Falls back to the unpruned split if replanning regresses.
+(define (compiler-reg-loop-park-prune-and-verify
+  [type-segment-bases : i64]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [type-info : CompilerRegVarTypes]
+  [vars : i64]
+  [threshold : i64]
+  [cold-split : bool]
+  [base-cost : i64]
+  [ctx : CompilerRegLoopParkContext]
+  [pk : (&mut pk CompilerRegLoopParkPlan)]
+  [none : CompilerRegCallHoleSplit]
+  [best-split : CompilerRegCallHoleSplit]
+  [best-cost : i64]
+  [gen-base : i64]
+  [pass : i64]) : CompilerRegCallHoleSplit
+  (if (>= pass 2)
+    best-split
+    (let
+      [prev-parked : i64 (compiler-reg-loop-park-parked-count pk)]
+      [park-assignments : CompilerRegAssignmentTable
+        (match (& best-split)
+          [(Split _ _ plan _ _) (compiler-reg-plan-assignments (& plan))])]
+      [kept : i64
+        (compiler-reg-loop-park-prune-unused!
+          type-segment-bases
+          target-abi
+          (& ctx.seq)
+          (& ctx.nest)
+          ctx.assignments
+          park-assignments
+          vars
+          pk
+          gen-base)]
+      (cond
+        [(= kept prev-parked) best-split]
+        [(= kept 0) none]
+        [else
+          (match (& best-split)
+            [(Split best-func _ _ _ _)
+              (match (& best-func)
+                [(Function name params ret-ty _ _ function-abi cold?)
+                  (let
+                    [pruned-blocks : ir.CompilerIrBlockList
+                      (compiler-reg-loop-park-rewrite-blocks
+                        pk
+                        (& ctx.seq)
+                        type-info
+                        0)]
+                    [pruned-vars : i64 (+ vars kept)]
+                    [pruned-func : ir.CompilerIrFunction
+                      (Function
+                        name
+                        (ir.clone-compiler-ir-param-seq (& params))
+                        (ast.clone-ast-type (& ret-ty))
+                        pruned-vars
+                        pruned-blocks
+                        (ir.clone-compiler-ir-function-abi (& function-abi))
+                        cold?)]
+                    [pruned-types : CompilerRegVarTypes
+                      (compiler-reg-function-var-types-with-representations-and-metrics
+                        (& pruned-func)
+                        (& (compiler-reg-var-types-representations type-info))
+                        (compiler-reg-var-types-metrics type-info))]
+                    [pruned-plan : CompilerRegPlan
+                      (compiler-reg-plan-function-scalar-forced-spill-with-types
+                        type-segment-bases
+                        target-abi
+                        (& pruned-func)
+                        threshold
+                        (- 0 1)
+                        cold-split
+                        pruned-types
+                        (compiler-reg-assignment-table-empty))]
+                    [pruned-cost : i64
+                      (match (& pruned-func)
+                        [(Function _ pparams _ _ pblocks _ _)
+                          (compiler-reg-call-hole-plan-cost
+                            type-segment-bases
+                            target-abi
+                            (& pparams)
+                            (&
+                              (compiler-reg-var-types-representations type-info))
+                            (&
+                              (live.compiler-live-ir-block-list-to-seq
+                                (& pblocks)))
+                            (&
+                              (compiler-reg-loop-park-block-weights
+                                (&
+                                  (compiler-reg-function-loop-depths
+                                    (& pblocks)))))
+                            pruned-vars
+                            (& pruned-plan))])]
+                    (if (and
+                      (< pruned-cost base-cost)
+                      (<= pruned-cost best-cost))
+                      (let
+                        [next-gen : i64
+                          (+
+                            gen-base
+                            (+ (compiler-reg-loop-park-loop-count pk) 1))]
+                        (compiler-reg-loop-park-prune-and-verify
+                          type-segment-bases
+                          target-abi
+                          type-info
+                          vars
+                          threshold
+                          cold-split
+                          base-cost
+                          ctx
+                          pk
+                          none
+                          (Split
+                            pruned-func
+                            pruned-vars
+                            pruned-plan
+                            pruned-types
+                            threshold)
+                          pruned-cost
+                          next-gen
+                          (+ pass 1)))
+                      best-split))])])]))))
+
 ;; The parts of the round that do not change between retries.
 (defstruct CompilerRegLoopParkRound
   (type-segment-bases i64)
@@ -20604,7 +21445,33 @@
                     (+ park-cost copy-cost)
                     rd.base-cost)
                   (< park-cost rd.base-cost))
-                  (Split park-func park-vars park-plan park-types rd.threshold)
+                  (let
+                    [accepted : CompilerRegCallHoleSplit
+                      (Split
+                        park-func
+                        park-vars
+                        park-plan
+                        park-types
+                        rd.threshold)]
+                    (if ctx.split
+                      accepted
+                      (compiler-reg-loop-park-prune-and-verify
+                        rd.type-segment-bases
+                        rd.target-abi
+                        rd.type-info
+                        rd.vars
+                        rd.threshold
+                        rd.cold-split
+                        rd.base-cost
+                        ctx
+                        (&mut pk)
+                        none
+                        accepted
+                        park-cost
+                        (+
+                          (* 2 rd.headers)
+                          (+ 1 (* (+ round 1) (+ order-count 1))))
+                        0)))
                   ;; The set did not pay for itself. Drop the loops whose
                   ;; previously spilled residents the replan left in memory --
                   ;; those are the parks with nothing to show for the boundary
@@ -29547,6 +30414,46 @@
   [forced-spill-from : i64]
   [split-from : i64]) : CompilerRegPlan
   (let
+    [empty-guard : CompilerRegCoalesceCrossingGuard
+      (compiler-reg-coalesce-crossing-guard-empty)]
+    (compiler-reg-plan-from-with-guard
+      type-segment-bases
+      func
+      liveness-handle
+      type-info
+      intervals
+      interval-index
+      assignment-table
+      ineligible
+      blocked
+      allow-call-save-split
+      mask-vars-use-vector-registers
+      target-abi
+      ignore-single-cold-call?
+      forced-spill-from
+      split-from
+      (&mut empty-guard)
+      true)))
+
+(define (compiler-reg-plan-from-with-guard
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]
+  [liveness-handle : (& CompilerRegLivenessHandle)]
+  [type-info : CompilerRegVarTypes]
+  [intervals : CompilerRegIntervalSeq]
+  [interval-index : (& CompilerRegIntervalIndex)]
+  [assignment-table : CompilerRegAssignmentTable]
+  [ineligible : live.CompilerLiveI64Set]
+  [blocked : (& live.CompilerLiveI64Set)]
+  [allow-call-save-split : bool]
+  [mask-vars-use-vector-registers : bool]
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [ignore-single-cold-call? : bool]
+  [forced-spill-from : i64]
+  [split-from : i64]
+  [crossing-guard : (&mut crossing-guard CompilerRegCoalesceCrossingGuard)]
+  [allow-crossing-retry? : bool]) : CompilerRegPlan
+  (let
     ;; RG-1: one reason slot per var of THIS function. A no-op (and no
     ;; allocation) whenever the tracer is off.
     [_trace-reset : unit
@@ -29726,6 +30633,18 @@
           (> (compiler-reg-ep-alloc-mode) 1))
         (owned_view.compiler-owned-reference-shared-view interval-index))]
     [has-float-var? : bool (compiler-reg-var-types-has-float? type-info)]
+    [integer-registers : CompilerRegIdSeq
+      (compiler-reg-callee-saved-integer-registers-for-abi target-abi)]
+    [saved-assignment-table : CompilerRegAssignmentTable
+      (if (and
+        allow-crossing-retry?
+        (not moves-empty?)
+        (> (live.compiler-live-set-word-count (& clobber-points)) 0))
+        (compiler-reg-assignment-table-copy-with-capacity
+          assignment-table
+          (array-length
+            (compiler-reg-assignment-table-present assignment-table)))
+        (compiler-reg-assignment-table-empty))]
     [coalesce : CompilerRegCoalesceMap
       (compiler-reg-coalesce-map-build
         moves
@@ -29733,7 +30652,8 @@
         type-info
         (& non-coalesce-vars)
         (array-length coalesce-index.starts)
-        (& sv-parents))]
+        (& sv-parents)
+        crossing-guard)]
     [eff-index : CompilerRegIntervalIndex
       (compiler-reg-merged-root-index coalesce (& alloc-index))]
     [eff-blocked : live.CompilerLiveI64Set
@@ -29834,8 +30754,6 @@
       (compiler-reg-early-scratch-intervals
         allocation-intervals
         early-scratch-base)]
-    [integer-registers : CompilerRegIdSeq
-      (compiler-reg-callee-saved-integer-registers-for-abi target-abi)]
     [base-eviction-ref-counts : (__tl_dyn-array i64)
       (let
         [weights : (__tl_dyn-array i64)
@@ -30127,24 +31045,129 @@
           (& call-save-split)
           (& coalesce.parents)
           (& moves)))]
-    [_trace-homes : unit
+    [retry-guard : CompilerRegCoalesceCrossingGuard
       (if (and
-        compiler-reg-debug-trace-homes
-        (not compiler-reg-trace-suppressed?))
-        (compiler-reg-trace-plan-homes!
+        allow-crossing-retry?
+        (not moves-empty?)
+        (> (live.compiler-live-set-word-count (& call-points)) 0)
+        (compiler-reg-assignment-table-has-spill? final-assignments))
+        (compiler-reg-coalesce-crossing-guard-build-from-spills
           func
-          pair-assignments
-          (& eff-index)
-          (& base-eviction-ref-counts)
-          (& coalesce.parents)
-          ineligible
-          blocked
+          (& alloc-index)
+          type-info
           (& call-points)
-          (& call-save-split)
-          forced-spill-from
-          split-from)
-        unit)]
-    (Plan pair-assignments ineligible intervals type-info call-save-split)))
+          blocked
+          (& vector-and-mask-vars)
+          (& group-vars)
+          (& coalesce.parents)
+          final-assignments
+          (array-length coalesce-index.starts))
+        (compiler-reg-coalesce-crossing-guard-empty))]
+    (if (> (array-length retry-guard.spans-call) 0)
+      (let
+        [retry-ineligible : live.CompilerLiveI64Set
+          (live.clone-compiler-live-i64-set (& ineligible))]
+        [retry-intervals : CompilerRegIntervalSeq
+          (compiler-reg-interval-arrays-to-seq
+            interval-index.starts
+            interval-index.ends
+            (- (array-length interval-index.starts) 1)
+            (& (compiler-reg-interval-seq-empty)))]
+        [base-plan : CompilerRegPlan
+          (Plan pair-assignments ineligible intervals type-info call-save-split)]
+        [prev-suppressed? : bool compiler-reg-trace-suppressed?]
+        [_suppress : unit (compiler-reg-trace-set-suppressed! true)]
+        [retry-plan : CompilerRegPlan
+          (compiler-reg-plan-from-with-guard
+            type-segment-bases
+            func
+            liveness-handle
+            type-info
+            retry-intervals
+            interval-index
+            saved-assignment-table
+            retry-ineligible
+            blocked
+            allow-call-save-split
+            mask-vars-use-vector-registers
+            target-abi
+            ignore-single-cold-call?
+            forced-spill-from
+            split-from
+            (&mut retry-guard)
+            false)]
+        [_restore-trace : unit
+          (compiler-reg-trace-set-suppressed! prev-suppressed?)]
+        [better? : bool
+          (match func
+            [(Function _ params _ fn-vars blocks _ _)
+              (let
+                [seq : ir.CompilerIrBlockSeq
+                  (live.compiler-live-ir-block-list-to-seq (& blocks))]
+                [weights : (__tl_dyn-array i64)
+                  (compiler-reg-loop-park-block-weights
+                    (& (compiler-reg-function-loop-depths (& blocks))))]
+                [base-cost : i64
+                  (compiler-reg-call-hole-plan-cost
+                    type-segment-bases
+                    target-abi
+                    (& params)
+                    (& (compiler-reg-var-types-representations type-info))
+                    (& seq)
+                    (& weights)
+                    fn-vars
+                    (& base-plan))]
+                [retry-cost : i64
+                  (compiler-reg-call-hole-plan-cost
+                    type-segment-bases
+                    target-abi
+                    (& params)
+                    (& (compiler-reg-var-types-representations type-info))
+                    (& seq)
+                    (& weights)
+                    fn-vars
+                    (& retry-plan))]
+                (< retry-cost base-cost))])]
+        (if better?
+          retry-plan
+          (begin
+            (when
+              (and
+                compiler-reg-debug-trace-homes
+                (not compiler-reg-trace-suppressed?))
+              (match (& base-plan)
+                [(Plan base-assign base-inelig _ _ base-split)
+                  (compiler-reg-trace-plan-homes!
+                    func
+                    base-assign
+                    (& eff-index)
+                    (& base-eviction-ref-counts)
+                    (& coalesce.parents)
+                    (& base-inelig)
+                    blocked
+                    (& call-points)
+                    (& base-split)
+                    forced-spill-from
+                    split-from)]))
+            base-plan)))
+      (begin
+        (when
+          (and
+            compiler-reg-debug-trace-homes
+            (not compiler-reg-trace-suppressed?))
+          (compiler-reg-trace-plan-homes!
+            func
+            pair-assignments
+            (& eff-index)
+            (& base-eviction-ref-counts)
+            (& coalesce.parents)
+            (& ineligible)
+            blocked
+            (& call-points)
+            (& call-save-split)
+            forced-spill-from
+            split-from))
+        (Plan pair-assignments ineligible intervals type-info call-save-split)))))
 
 ;; Unified SIMD/AVX register plan: uses EP liveness, full ABI GP pool,
 ;; coalescing, loop-depth spill weights, and scalar/handle parameter allocation

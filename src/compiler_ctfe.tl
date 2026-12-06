@@ -2900,41 +2900,28 @@
         (Enum alias module name canonical-id cleanup variants markers)
         alias-id)]))
 
-(define (ctfe-reflect-cleanup-function
-  [module : (& str)]
-  [module-id : i64]
-  [name-id : i64]) : CtfeReflectCleanup
+(define (ctfe-reflect-cleanup-function [module : (& str)] [name-id : i64]) : CtfeReflectCleanup
   (Fn
     (ctfe-symbol-module-key
       (string.copy module)
       (ci.intern-syntax-name-text-or name-id "<structural-name>"))
-    (if (= (string.string-length module) 0)
-      name-id
-      (ctfe-qualified-name-key-id module-id name-id))))
+    name-id))
 
 (define (ctfe-reflect-struct-cleanup
   [module : (& str)]
-  [module-id : i64]
   [cleanup : ast.AstStructCleanup]) : CtfeReflectCleanup
   (match cleanup
     [(No) No]
     [(Fn name)
-      (ctfe-reflect-cleanup-function
-        module
-        module-id
-        (ci.intern-syntax-id-value name))]))
+      (ctfe-reflect-cleanup-function module (ci.intern-syntax-id-value name))]))
 
 (define (ctfe-reflect-enum-cleanup
   [module : (& str)]
-  [module-id : i64]
   [cleanup : ast.AstEnumCleanup]) : CtfeReflectCleanup
   (match cleanup
     [(No) No]
     [(Fn name)
-      (ctfe-reflect-cleanup-function
-        module
-        module-id
-        (ci.intern-syntax-id-value name))]))
+      (ctfe-reflect-cleanup-function module (ci.intern-syntax-id-value name))]))
 
 (define (ctfe-reflect-info-add-names
   [infos : CtfeReflectInfoList]
@@ -2982,7 +2969,7 @@
         (string.copy module)
         (string.copy name-str)
         key-id
-        (ctfe-reflect-struct-cleanup (& (string.copy module)) module-id cleanup)
+        (ctfe-reflect-struct-cleanup (& (string.copy module)) cleanup)
         (ctfe-reflect-field-list-from-fields fields)
         markers)]
     [with-aligns : CtfeReflectInfoList
@@ -3027,7 +3014,7 @@
         (string.copy module)
         (string.copy name-str)
         key-id
-        (ctfe-reflect-enum-cleanup (& (string.copy module)) module-id cleanup)
+        (ctfe-reflect-enum-cleanup (& (string.copy module)) cleanup)
         (ctfe-reflect-variant-list-from-variants variants)
         markers)]
     (ctfe-reflect-info-add-names infos (& info) key-id name-str name module)))
@@ -4291,19 +4278,26 @@
           [(Enum _ _ _ canonical-id _ _ _) (Some (Enum canonical-id))]))]
     [(LookupMissing) (No)]))
 
+;; The type beneath its region tags. A value made in an arena scope is typed
+;; `(in r T)`; reflection and layout queries describe `T` itself.
+(define (ctfe-type-beneath-regions
+  [pools : ast.AstNodePoolContext]
+  [ty : (& ast.AstType)]) : ast.AstType
+  (match ty
+    [(Region _ inner)
+      (ctfe-type-beneath-regions
+        pools
+        (& (ast.ast-node-pool-context-type-get pools inner)))]
+    [_ (ast.clone-ast-type ty)]))
+
 (define (ctfe-reflect-info-for-type-with-pools
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [ty : (& ast.AstType)]) : CtfeMaybeReflectInfo
-  (match ty
+  (match (ctfe-type-beneath-regions pools ty)
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _)
          (Var name) (VarArgs name _))
       (ctfe-reflect-info-lookup-name-id infos name)]
-    [(Region _ inner)
-      (ctfe-reflect-info-for-type-with-pools
-        pools
-        infos
-        (& (ast.ast-node-pool-context-type-get pools inner)))]
     [_ (None)]))
 
 ;; Decimal byte length followed by an underscore and exactly that many bytes.
@@ -5327,15 +5321,10 @@
   [pools : ast.AstNodePoolContext]
   [layouts : (& CtfeLayoutInfoList)]
   [ty : (& ast.AstType)]) : CtfeMaybeLayoutInfo
-  (match ty
+  (match (ctfe-type-beneath-regions pools ty)
     [(or (Struct name) (StructArgs name _) (Enum name) (EnumArgs name _)
          (Var name))
       (ctfe-layout-info-lookup-name-id layouts name)]
-    [(Region _ inner)
-      (ctfe-layout-info-for-type-with-pools
-        pools
-        layouts
-        (& (ast.ast-node-pool-context-type-get pools inner)))]
     [_ (None)]))
 
 ;; Evaluate `(offset-of (type Struct) field)` to the field byte offset.
@@ -5547,7 +5536,14 @@
                   (Name
                     cleanup-name
                     (ctfe-reflected-root-reference-id session cleanup-name-id))
-                  (String cleanup-name cleanup-name-id)))]
+                  (Name
+                    cleanup-name
+                    (cis.intern-macro-global-identity-raw
+                      (cis.intern-structural-session-macro-global-identity
+                        session
+                        cis.InternMacroGlobalRole.Context
+                        (ctfe-reflect-info-nominal-module-id info)
+                        cleanup-name-id)))))]
             [(No) (ctfe-reflection-requires name "cleanup-owning type")])]
         [(string.eq name "type-nominal-module")
           (Ok
@@ -5642,6 +5638,27 @@
       (Ok
         (ctfe-generated-string-value
           (ctfe-type-key-with-reflections-and-pools session pools infos ty)))]
+    [else
+      (ctfe-type-reflection-beneath-regions
+        name
+        pools
+        infos
+        session
+        (& (ctfe-type-beneath-regions pools ty))
+        index
+        second-index)]))
+
+;; The structural and nominal queries describe the type beneath its region
+;; tags, as struct field reflection always has.
+(define (ctfe-type-reflection-beneath-regions
+  [name : String]
+  [pools : ast.AstNodePoolContext]
+  [infos : (& CtfeReflectInfoList)]
+  [session : cis.InternStructuralSessionHandle]
+  [ty : (& ast.AstType)]
+  [index : i64]
+  [second-index : i64]) : CtfeBuilt
+  (cond
     [(or
         (string.eq name "tuple-element-count")
         (string.eq name "tuple-element-type"))

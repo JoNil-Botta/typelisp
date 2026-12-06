@@ -1010,10 +1010,8 @@
     [manifest-inputs : build_run_core.SourceToolLinkInputs
       (build_cli_core.build-package-manifest-link-inputs
         (& manifest.link)
-        (compiler_load.compiler-load-dirname (string.copy (& path)))
-        (build_cli_core.build-package-link-owner
-          (string.copy (& manifest.name))
-          (string.copy (& path)))
+        (& (compiler_load.compiler-load-dirname (string.copy (& path))))
+        (& (build_cli_core.build-package-link-owner (& manifest.name) (& path)))
         target)]
     [declared-deps : compiler_load.CompilerPkgDeps
       (compiler_load.clone-compiler-pkg-deps (& manifest.deps))]

@@ -789,6 +789,38 @@
   (unsafe
     (write-string-fd-status 2 (& data))))
 
+;: Consume a borrowed piece synchronously and preserve the first write error.
+;: The immediate plan uses this sink only before a renderer can mutate the
+;: Formatter. The caller supplies the descriptor independently of its context.
+(define (format-stdio-write-piece!
+  [fd : i64]
+  [formatter : (&mut format.Formatter)]
+  [text : (& str)]) : unit
+  (when
+    (if (= formatter.status 0)
+      (> (string-length text) 0)
+      false)
+    (set!
+      formatter.status
+      (unsafe
+        (write-string-fd-status
+          (if (= fd 2)
+            2
+            1)
+          text)))))
+
+;: Write one borrowed format piece to stdout through the Formatter status.
+(define (format-stdout-write-piece!
+  [formatter : (&mut sink format.Formatter)]
+  [text : (& piece str)]) : unit
+  (format-stdio-write-piece! 1 formatter text))
+
+;: Write one borrowed format piece to stderr through the Formatter status.
+(define (format-stderr-write-piece!
+  [formatter : (&mut sink format.Formatter)]
+  [text : (& piece str)]) : unit
+  (format-stdio-write-piece! 2 formatter text))
+
 ;: Write one formatted piece, treating the optional LF as a second piece.
 (define (write-print-piece [fd : i64] [newline? : bool] [text : (& text str)]) : unit
   (let
@@ -913,19 +945,40 @@
   [write-raw : comptime.Expr]
   [template : comptime.Expr]
   [args : comptime.Expr ...]) : unit
+  `(stdlib.io.print-to-fd-resolved ,fd ,newline ,write-raw 0 0 ,template ,@args))
+
+;: Print like `print-to-fd` with an explicit piece writer and allocation witness.
+;: When the witness is active-arena text, pieces stream through `write-piece`;
+;: otherwise zero selects the owned path.
+(defmacro (print-to-fd-resolved
+  [fd : comptime.Expr]
+  [newline : comptime.Expr]
+  [write-raw : comptime.Expr]
+  [write-piece : comptime.Expr]
+  [allocation : comptime.Expr]
+  [template : comptime.Expr]
+  [args : comptime.Expr ...]) : unit
   (let
+    [count : i64 (comptime.expr-list-length args)]
+    ;; The allocation expression is inspected at compile time. Its result has
+    ;; the same active-arena brand as freshly rendered numbers and copied text.
+    [rendered-type : comptime.Expr (comptime.expr-type allocation)]
+    [writer : comptime.Expr
+      (if (string.eq (type-kind rendered-type) "region")
+        write-piece
+        (comptime.expr-int 0))]
     [fallback : comptime.Expr
-      `(match (stdlib.format.format-write-callback-dispatch
+      `(match (stdlib.format.format-dispatch-with-piece-writer
         ,template
         (__tl_format_arguments ,@args)
         0
         ,write-raw
         (if ,newline
           1
-          0))
+          0)
+        ,writer)
         [(stdlib.format.FormatOk) unit]
         [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)])]
-    [count : i64 (comptime.expr-list-length args)]
     (if (comptime.expr-string? template)
       (let
         [text : String (comptime.expr-string-value template)]
@@ -949,19 +1002,23 @@
 
 ;: Format a literal template directly to stdout without a combined String.
 (defmacro (print [template : comptime.Expr] [args : comptime.Expr ...]) : unit
-  `(stdlib.io.print-to-fd
+  `(stdlib.io.print-to-fd-resolved
     1
     false
     stdlib.io.format-stdout-write-raw
+    stdlib.io.format-stdout-write-piece!
+    (stdlib.string.int->string 0)
     ,template
     ,@args))
 
 ;: Format a literal template directly to stderr without a combined String.
 (defmacro (eprint [template : comptime.Expr] [args : comptime.Expr ...]) : unit
-  `(stdlib.io.print-to-fd
+  `(stdlib.io.print-to-fd-resolved
     2
     false
     stdlib.io.format-stderr-write-raw
+    stdlib.io.format-stderr-write-piece!
+    (stdlib.string.int->string 0)
     ,template
     ,@args))
 
@@ -970,10 +1027,25 @@
   [fd : comptime.Expr]
   [write-raw : comptime.Expr]
   [operands : comptime.Expr ...]) : unit
+  `(stdlib.io.println-to-fd-resolved ,fd ,write-raw 0 0 ,@operands))
+
+;: Print like `println-to-fd` with an explicit piece writer and allocation witness.
+(defmacro (println-to-fd-resolved
+  [fd : comptime.Expr]
+  [write-raw : comptime.Expr]
+  [write-piece : comptime.Expr]
+  [allocation : comptime.Expr]
+  [operands : comptime.Expr ...]) : unit
   (let
     [count : i64 (comptime.expr-list-length operands)]
     (if (= count 0)
-      `(stdlib.io.print-to-fd ,fd true ,write-raw "")
+      `(stdlib.io.print-to-fd-resolved
+        ,fd
+        true
+        ,write-raw
+        ,write-piece
+        ,allocation
+        "")
       (let
         [template : comptime.Expr (comptime.expr-list-nth operands 0)]
         [index : i64 count]
@@ -985,21 +1057,38 @@
             (comptime.expr-list-cons
               (comptime.expr-list-nth operands index)
               args)))
-        `(stdlib.io.print-to-fd ,fd true ,write-raw ,template ,@args)))))
+        `(stdlib.io.print-to-fd-resolved
+          ,fd
+          true
+          ,write-raw
+          ,write-piece
+          ,allocation
+          ,template
+          ,@args)))))
 
 ;: Format a literal template directly to stdout and append exactly one newline.
 ;:
 ;: The operands are an optional literal template followed by its values. With
 ;: no operands, `(println)` writes exactly one LF byte through the same sink.
 (defmacro (println [operands : comptime.Expr ...]) : unit
-  `(stdlib.io.println-to-fd 1 stdlib.io.format-stdout-write-raw ,@operands))
+  `(stdlib.io.println-to-fd-resolved
+    1
+    stdlib.io.format-stdout-write-raw
+    stdlib.io.format-stdout-write-piece!
+    (stdlib.string.int->string 0)
+    ,@operands))
 
 ;: Format a literal template directly to stderr and append exactly one newline.
 ;:
 ;: The operands are an optional literal template followed by its values. With
 ;: no operands, `(eprintln)` writes exactly one LF byte through the same sink.
 (defmacro (eprintln [operands : comptime.Expr ...]) : unit
-  `(stdlib.io.println-to-fd 2 stdlib.io.format-stderr-write-raw ,@operands))
+  `(stdlib.io.println-to-fd-resolved
+    2
+    stdlib.io.format-stderr-write-raw
+    stdlib.io.format-stderr-write-piece!
+    (stdlib.string.int->string 0)
+    ,@operands))
 
 ;: Migration alias for `print`; it does not materialize a combined String.
 (defmacro (print-format [template : comptime.Expr] [args : comptime.Expr ...]) : unit

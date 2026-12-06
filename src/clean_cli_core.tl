@@ -375,8 +375,8 @@
           (string.copy (& name))
           dry-run
           (build_cli_core.build-package-asm-path-profile
-            (string.copy (& manifest-dir))
-            (string.copy (& name))
+            (& manifest-dir)
+            (& name)
             profile))))
     (set!
       status
@@ -387,8 +387,8 @@
           (string.copy (& name))
           dry-run
           (build_cli_core.build-package-obj-path-profile
-            (string.copy (& manifest-dir))
-            (string.copy (& name))
+            (& manifest-dir)
+            (& name)
             profile
             (Linux)))))
     (set!
@@ -400,8 +400,8 @@
           (string.copy (& name))
           dry-run
           (build_cli_core.build-package-obj-path-profile
-            (string.copy (& manifest-dir))
-            (string.copy (& name))
+            (& manifest-dir)
+            (& name)
             profile
             (Windows)))))
     (set!
@@ -481,8 +481,8 @@
           (string.copy (& name))
           dry-run
           (build_cli_core.build-package-tli-path-profile
-            (string.copy (& manifest-dir))
-            (string.copy (& name))
+            (& manifest-dir)
+            (& name)
             profile))))
     (set!
       status

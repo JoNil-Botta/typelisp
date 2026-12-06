@@ -269,8 +269,8 @@
     [manifest-dir : String (load.compiler-load-dirname normalized-path)]
     [artifacts : build_cli_core.BuildPackageArtifactPaths
       (build_cli_core.build-package-artifact-paths
-        manifest-dir
-        (string.copy (& manifest.name))
+        (& manifest-dir)
+        (& manifest.name)
         (load.clone-compiler-pkg-kind (& manifest.kind))
         profile
         target)]

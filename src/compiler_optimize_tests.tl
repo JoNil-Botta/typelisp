@@ -10568,6 +10568,984 @@
         (return 23)))
     42))
 
+;; --- c179: phi_pre, typed-struct-field non-overlay alias, and load sink -----
+(define (opt-c179-count-loads [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [count : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                  [(Load _ _ _) (+= count 1)]
+                  [_ unit]))]))])
+    count))
+
+(define (opt-c179-count-muls [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [count : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                  [(BinOp _ (Mul) _ _ _) (+= count 1)]
+                  [_ unit]))]))])
+    count))
+
+(define (opt-c179-count-block-phis
+  [blocks : (& ir.CompilerIrBlockList)]
+  [label-name : String]) : i64
+  (let
+    [want : i64 (ir.compiler-ir-label label-name)]
+    [count : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block lbl instrs)
+              (when
+                (= lbl want)
+                (for [ii (iterator.range 0 instrs.len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                    [(Phi _ _ _) (+= count 1)]
+                    [_ unit])))]))])
+    count))
+
+(define (opt-c179-count-block-loads
+  [blocks : (& ir.CompilerIrBlockList)]
+  [label-name : String]) : i64
+  (let
+    [want : i64 (ir.compiler-ir-label label-name)]
+    [count : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block lbl instrs)
+              (when
+                (= lbl want)
+                (for [ii (iterator.range 0 instrs.len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                    [(Load _ _ _) (+= count 1)]
+                    [_ unit])))]))])
+    count))
+
+(define (opt-c179-run-phi-pre
+  [params-text : String]
+  [frame : i64]
+  [blocks-text : String]) : ir.CompilerIrBlockList
+  (let
+    [blocks : ir.CompilerIrBlockList (irt.blocks blocks-text)]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "c179_phi_pre")
+        (irt.params params-text)
+        (I64)
+        frame
+        blocks
+        Ordinary
+        false)]
+    [ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed
+        (& (opt.opt-function-blocks (& func))))]
+    [verified? : bool
+      (opt.opt-verify-ok?
+        (& (opt.opt-verify-function-with-context (& func) (& ctx))))]
+    [_v : unit (test.assert-true verified? "phi_pre fixture must verify")]
+    [_at : unit
+      (opt.opt-function-addr-taken-install!
+        frame
+        (& (opt.opt-function-blocks (& func))))]
+    (match (opt.opt-phi-pre-function-with-context-result
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& ctx)
+      verified?
+      (& func))
+      [(Result out-fn _)
+        (let
+          [out-blocks : ir.CompilerIrBlockList
+            (ir.clone-compiler-ir-block-list
+              (& (opt.opt-function-blocks (& out-fn))))]
+          [out-ctx : opt.OptCfgContext
+            (opt.opt-cfg-context-build-borrowed (& out-blocks))]
+          (test.assert-true
+            (opt.opt-verify-ok?
+              (& (opt.opt-verify-function-with-context (& out-fn) (& out-ctx))))
+            "phi_pre output must verify")
+          out-blocks)])))
+
+(define (opt-c179-run-gvn
+  [params : ir.CompilerIrParamSeq]
+  [frame : i64]
+  [blocks-text : String]) : ir.CompilerIrBlockList
+  (let
+    [blocks : ir.CompilerIrBlockList (irt.blocks blocks-text)]
+    [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& blocks))]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "c179_gvn")
+        params
+        (I64)
+        frame
+        blocks
+        Ordinary
+        false)]
+    [verified? : bool
+      (opt.opt-verify-ok?
+        (& (opt.opt-verify-function-with-context (& func) (& ctx))))]
+    [profile : profile_state.CompilerProfileMetrics
+      (profile_state.compiler-profile-state-metrics
+        (profile_state.compiler-profile-state-new))]
+    [call-memory : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
+    [cells : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
+    [_v : unit (test.assert-true verified? "gvn fixture must verify")]
+    (match func
+      [(Function _ p _ _ b _ _)
+        (opt.opt-function-addr-taken-install! frame (& b))
+        (match (opt.opt-dom-load-cse-blocks
+          profile
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& ctx)
+          (& p)
+          (& call-memory)
+          (& cells)
+          verified?
+          frame
+          b)
+          [(Result out _ _) out])])))
+
+(define (opt-c179-install-struct-masks!) : unit
+  (let
+    [index : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    (ir.compiler-ir-representation-index-set-stable-mask!
+      (&mut index)
+      (ast.ast-nominal-name-id-key (ci.intern "C179Counts"))
+      3)
+    (ir.compiler-ir-representation-index-set-stable-mask!
+      (&mut index)
+      (ast.ast-nominal-name-id-key (ci.intern "C179Small"))
+      1)
+    (ir.compiler-ir-representation-index-set-stable-mask!
+      (&mut index)
+      (ast.ast-nominal-name-id-key (ci.intern "C179HalfStable"))
+      1)
+    (ir.compiler-ir-representation-index-set-stable-mask!
+      (&mut index)
+      (ast.ast-nominal-name-id-key (ci.intern "C179TagEnum"))
+      1)
+    (opt.opt-licm-deref-program-facts!
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& globals)
+      index)))
+
+(test
+  c179-phi-pre-stride-add-join-loop
+  ;; 1c + 1a + 1b: sift-down diamond with right evaluated before left, empty
+  ;; forwarding block `fwd`, missing edge `only_left`, and loop header `hdr`
+  ;; whose back-edge carries the companion pointer phi from `join`.
+  (let
+    [out : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, n=%1:i64, start=%2:i64, key=%3:i64"
+        40
+        "entry:
+           %4 = mul %2, 56 : i64
+           %5 = gep %0, %4 : u8
+           jump hdr
+         hdr:
+           %6 = phi [%2, entry], [%16, swap] : i64
+           %7 = shl %6, 1 : i64
+           %8 = add %7, 1 : i64
+           %9 = ge %8, %1 : i64
+           branch %9, done, cmp_bounds
+         cmp_bounds:
+           %10 = add %8, 1 : i64
+           %11 = lt %10, %1 : i64
+           branch %11, both, only_left
+         both:
+           %12 = mul %10, 56 : i64
+           %13 = gep %0, %12 : u8
+           %14 = mul %8, 56 : i64
+           %15 = gep %0, %14 : u8
+           %20 = load %13 : i64
+           %21 = load %15 : i64
+           %22 = lt %20, %21 : i64
+           branch %22, right_win, left_win
+         right_win:
+           jump join
+         left_win:
+           jump fwd
+         only_left:
+           jump fwd
+         fwd:
+           jump join
+         join:
+           %16 = phi [%8, fwd], [%10, right_win] : i64
+           %17 = mul %16, 56 : i64
+           %18 = gep %0, %17 : u8
+           %19 = load %18 : i64
+           %23 = lt %19, %3 : i64
+           branch %23, swap, done
+         swap:
+           %24 = mul %6, 56 : i64
+           %25 = gep %0, %24 : u8
+           copy_bytes %25, %18, 56
+           jump hdr
+         done:
+           return %6")]
+    ;; Forwarding block `fwd` gets companion ptr+load sub-phis, `join` gets
+    ;; companion ptr+load phis (3 total), `hdr` gets pure-address `cur_ptr` phi
+    ;; (2 total), and `join` no longer executes a load.
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& out) "fwd")
+      2
+      "phi_pre forwarding block gets ptr+load sub-phis")
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& out) "join")
+      3
+      "phi_pre join gets companion ptr+load phis")
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& out) "hdr")
+      2
+      "phi_pre loop header gets pure-address loop phi")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& out) "join")
+      0
+      "phi_pre eliminates join reload")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& out) "only_left")
+      1
+      "phi_pre materializes load on missing edge")))
+
+(test
+  c179-phi-pre-soundness-guards
+  ;; Guard 1: NEVER speculate a Load past an uncovered BoundsCheck.
+  (let
+    [uncovered-bc : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, len=%1:i64, a=%2:i64, b=%3:i64, c=%4:bool"
+        20
+        "entry:
+           branch %4, left, right
+         left:
+           %5 = mul %2, 56 : i64
+           %6 = gep %0, %5 : u8
+           %7 = load %6 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %8 = phi [%2, left], [%3, right] : i64
+           bounds_check %8, %1 message \"bc_ok\"
+           %9 = mul %8, 56 : i64
+           %10 = gep %0, %9 : u8
+           %11 = load %10 : i64
+           return %11")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& uncovered-bc) "right")
+      0
+      "phi_pre must not speculate load past uncovered bounds_check")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& uncovered-bc) "join")
+      1
+      "phi_pre keeps load in join when bounds_check is uncovered"))
+  ;; Guard 2: store barrier on covered predecessor blocks Load PRE.
+  (let
+    [store-clobber : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, dst=%1:(MutPtr u8), a=%2:i64, b=%3:i64, c=%4:bool"
+        20
+        "entry:
+           branch %4, left, right
+         left:
+           %5 = mul %2, 56 : i64
+           %6 = gep %0, %5 : u8
+           %7 = load %6 : i64
+           store_ptr %1, %7 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %8 = phi [%2, left], [%3, right] : i64
+           %9 = mul %8, 56 : i64
+           %10 = gep %0, %9 : u8
+           %11 = load %10 : i64
+           return %11")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& store-clobber) "join")
+      1
+      "phi_pre must not reuse load clobbered by intervening store"))
+  ;; Guard 3: >1 missing edge refuses rewrite.
+  (let
+    [two-missing : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, d=%3:i64, tag=%4:i64"
+        20
+        "entry:
+           switch %4 base 0 [0:e0, 1:e1] default e2
+         e0:
+           %5 = mul %1, 56 : i64
+           %6 = gep %0, %5 : u8
+           %7 = load %6 : i64
+           jump join
+         e1:
+           jump join
+         e2:
+           jump join
+         join:
+           %8 = phi [%1, e0], [%2, e1], [%3, e2] : i64
+           %9 = mul %8, 56 : i64
+           %10 = gep %0, %9 : u8
+           %11 = load %10 : i64
+           return %11")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& two-missing) "join")
+      1
+      "phi_pre refuses when more than one incoming edge is missing"))
+  ;; Guard 4: >8 active live GP values at join refuses rewrite.
+  (let
+    [high-pressure : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, p3=%3:i64, p4=%4:i64, p5=%5:i64, p6=%6:i64, p7=%7:i64, p8=%8:i64, p9=%9:i64, c=%10:bool"
+        30
+        "entry:
+           branch %10, left, right
+         left:
+           %11 = mul %1, 56 : i64
+           %12 = gep %0, %11 : u8
+           %13 = load %12 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %14 = phi [%1, left], [%2, right] : i64
+           %15 = mul %14, 56 : i64
+           %16 = gep %0, %15 : u8
+           %17 = load %16 : i64
+           %18 = add %17, %3 : i64
+           %19 = add %18, %4 : i64
+           %20 = add %19, %5 : i64
+           %21 = add %20, %6 : i64
+           %22 = add %21, %7 : i64
+           %23 = add %22, %8 : i64
+           %24 = add %23, %9 : i64
+           return %24")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& high-pressure) "join")
+      1
+      "phi_pre refuses when active live GP pressure exceeds 8")))
+
+(test
+  c179-phi-pre-fallthrough-and-fault-addr-guards
+  ;; Regression 1: empty fallthrough missing predecessor (no explicit terminator)
+  ;; materializes directly into the fallthrough block and verifies cleanly.
+  (let
+    [empty-ft : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
+        20
+        "entry:
+           branch %3, left, right
+         left:
+           %4 = mul %1, 56 : i64
+           %5 = gep %0, %4 : u8
+           %6 = load %5 : i64
+           jump join
+         right:
+         join:
+           %7 = phi [%1, left], [%2, right] : i64
+           %8 = mul %7, 56 : i64
+           %9 = gep %0, %8 : u8
+           %10 = load %9 : i64
+           return %10")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& empty-ft) "right")
+      1
+      "phi_pre materializes load into empty fallthrough predecessor")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& empty-ft) "join")
+      0
+      "phi_pre eliminates join load after empty fallthrough predecessor")
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& empty-ft) "join")
+      3
+      "phi_pre adds companion ptr+load phis after empty fallthrough"))
+  ;; Regression 2: non-empty fallthrough missing predecessor appends
+  ;; materialization after its existing instructions and verifies cleanly.
+  (let
+    [nonempty-ft : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
+        20
+        "entry:
+           branch %3, left, right
+         left:
+           %4 = mul %1, 56 : i64
+           %5 = gep %0, %4 : u8
+           %6 = load %5 : i64
+           jump join
+         right:
+           %11 = add %2, 1 : i64
+         join:
+           %7 = phi [%1, left], [%11, right] : i64
+           %8 = mul %7, 56 : i64
+           %9 = gep %0, %8 : u8
+           %10 = load %9 : i64
+           return %10")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& nonempty-ft) "right")
+      1
+      "phi_pre appends load to non-empty fallthrough predecessor")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& nonempty-ft) "join")
+      0
+      "phi_pre eliminates join load after non-empty fallthrough predecessor")
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& nonempty-ft) "join")
+      3
+      "phi_pre adds companion ptr+load phis after non-empty fallthrough"))
+  ;; Regression 3: faulting VectorBinOp before Load in join blocks Load PRE.
+  (let
+    [vdiv-guard : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool, va=%4:(Array i64 4), vb=%5:(Array i64 4)"
+        20
+        "entry:
+           branch %3, left, right
+         left:
+           %6 = mul %1, 56 : i64
+           %7 = gep %0, %6 : u8
+           %8 = load %7 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %9 = phi [%1, left], [%2, right] : i64
+           %10 = vector_div %4, %5 lanes 4 : i64
+           %11 = mul %9, 56 : i64
+           %12 = gep %0, %11 : u8
+           %13 = load %12 : i64
+           return %13")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& vdiv-guard) "right")
+      0
+      "phi_pre must not hoist load past faulting VectorBinOp")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& vdiv-guard) "join")
+      1
+      "phi_pre keeps load in join behind faulting VectorBinOp"))
+  ;; Regression 4: address-taken bc-len blocks BoundsCheck + Load hoisting.
+  (let
+    [addr-bc-len : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, len=%1:i64, a=%2:i64, b=%3:i64, c=%4:bool"
+        20
+        "entry:
+           %12 = addr_of %1
+           branch %4, left, right
+         left:
+           bounds_check %2, %1 message \"bc_ok\"
+           %5 = mul %2, 56 : i64
+           %6 = gep %0, %5 : u8
+           %7 = load %6 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %8 = phi [%2, left], [%3, right] : i64
+           bounds_check %8, %1 message \"bc_ok\"
+           %9 = mul %8, 56 : i64
+           %10 = gep %0, %9 : u8
+           %11 = load %10 : i64
+           return %11")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& addr-bc-len) "right")
+      0
+      "phi_pre must not hoist bounds_check/load when bc-len is address-taken")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& addr-bc-len) "join")
+      1
+      "phi_pre keeps join load when bc-len is address-taken"))
+  ;; Regression 5: address-taken phi input value blocks rewrite.
+  (let
+    [addr-inp : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
+        20
+        "entry:
+           %11 = addr_of %1
+           branch %3, left, right
+         left:
+           %4 = mul %1, 56 : i64
+           %5 = gep %0, %4 : u8
+           %6 = load %5 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %7 = phi [%1, left], [%2, right] : i64
+           %8 = mul %7, 56 : i64
+           %9 = gep %0, %8 : u8
+           %10 = load %9 : i64
+           return %10")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& addr-inp) "join")
+      1
+      "phi_pre refuses rewrite when phi input value is address-taken")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& addr-inp) "join")
+      1
+      "phi_pre keeps join load when phi input value is address-taken"))
+  ;; Regression 6: address-taken mul-var blocks rewrite.
+  (let
+    [addr-mul : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
+        20
+        "entry:
+           branch %3, left, right
+         left:
+           %4 = mul %1, 56 : i64
+           %5 = gep %0, %4 : u8
+           %6 = load %5 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %7 = phi [%1, left], [%2, right] : i64
+           %8 = mul %7, 56 : i64
+           %11 = addr_of %8
+           %9 = gep %0, %8 : u8
+           %10 = load %9 : i64
+           return %10")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& addr-mul) "join")
+      1
+      "phi_pre refuses rewrite when mul-var is address-taken")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& addr-mul) "join")
+      1
+      "phi_pre keeps join load when mul-var is address-taken")))
+
+(test
+  c179-load-cse-typed-struct-non-overlay
+  (opt-c179-install-struct-masks!)
+  ;; Positive 1: i32 Slice store inside a loop (with hoisted `word s, 0` and
+  ;; hoisted `gep c, 8`) preserves 8B `i64` field at stable slot of `&mut Struct`.
+  (let
+    [pos-loop : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179Counts), n=%2:i64")
+        24
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = gep %1, 8 : u8
+           jump loop
+         loop:
+           %5 = phi [0, entry], [%11, loop] : i64
+           %6 = load %4 : i64
+           %7 = gep %3, %5 : i32
+           store_ptr %7, %6 : i32
+           %8 = load %4 : i64
+           %9 = add %6, %8 : i64
+           %11 = add %5, 1 : i64
+           %12 = lt %11, %2 : i64
+           branch %12, loop, exit
+         exit:
+           return %9")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& pos-loop))
+      1
+      "i32 Slice store preserves stable i64 struct field across loop hoisted ptrs"))
+  ;; Positive 2: u16 Slice store preserves f64 struct field at offset 0.
+  (let
+    [pos-u16 : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice u16)), c=%1:(&mut b C179Counts), idx=%2:i64")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = load %1 : f64
+           %5 = gep %3, %2 : u16
+           store_ptr %5, 7 : u16
+           %6 = load %1 : f64
+           %7 = add %4, %6 : f64
+           %8 = bitcast %7 : f64 to i64
+           return %8")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& pos-u16))
+      1
+      "u16 Slice store preserves stable f64 struct field"))
+  ;; Negative 1: u8 Slice store MUST NOT preserve struct field (byte aliasing).
+  (let
+    [neg-u8 : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice u8)), c=%1:(&mut b C179Counts), idx=%2:i64")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = gep %1, 8 : u8
+           %5 = load %4 : i64
+           %6 = gep %3, %2 : u8
+           store_ptr %6, 1 : u8
+           %7 = load %4 : i64
+           %8 = add %5, %7 : i64
+           return %8")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-u8))
+      2
+      "u8 Slice store must invalidate struct i64 field"))
+  ;; Negative 2: aggregate-element Slice (`Slice C179Small`) MUST NOT apply.
+  (let
+    [neg-agg-slice : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice C179Small)), c=%1:(&mut b C179Counts), idx=%2:i64")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = gep %1, 8 : u8
+           %5 = load %4 : i64
+           %6 = gep %3, %2 : i32
+           store_ptr %6, 1 : i32
+           %7 = load %4 : i64
+           %8 = add %5, %7 : i64
+           return %8")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-agg-slice))
+      2
+      "Slice of aggregate element must not trigger scalar-subword non-overlay"))
+  ;; Negative 3: unstable struct slot (mask bit 1 clear) MUST NOT apply.
+  (let
+    [neg-unstable : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179HalfStable), idx=%2:i64")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = gep %1, 8 : u8
+           %5 = load %4 : i64
+           %6 = gep %3, %2 : i32
+           store_ptr %6, 1 : i32
+           %7 = load %4 : i64
+           %8 = add %5, %7 : i64
+           return %8")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-unstable))
+      2
+      "unstable struct word must not survive subword element store"))
+  ;; Negative 4: explicit Enum reference MUST NOT apply even at word 0.
+  (let
+    [pb : ir.CompilerIrParamBuilder
+      (ir.compiler-ir-param-builder-with-capacity 3)]
+    [p0-seq : ir.CompilerIrParamSeq
+      (irt.params "s=%0:(&mut a (Slice i32)), idx=%2:i64")]
+    [enum-ref : ast.AstType
+      (ast.ast-ty-mut-ref 0 (& (ast.AstType.Enum (ci.intern "C179TagEnum"))))]
+    [_p0 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.compiler-ir-param-seq-ref (& p0-seq) 0))]
+    [_p1 : unit
+      (ir.compiler-ir-param-builder-push! (&mut pb) (Param "e" enum-ref 1))]
+    [_p2 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.compiler-ir-param-seq-ref (& p0-seq) 1))]
+    [neg-enum : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (ir.compiler-ir-param-builder-to-seq pb)
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = load %1 : i64
+           %5 = gep %3, %2 : i32
+           store_ptr %5, 1 : i32
+           %6 = load %1 : i64
+           %7 = add %4, %6 : i64
+           return %7")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-enum))
+      2
+      "Enum reference must never trigger struct non-overlay rule"))
+  ;; Negative 5: raw MutPtr base MUST NOT apply.
+  (let
+    [neg-raw-ptr : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params "s=%0:(&mut a (Slice i32)), p=%1:(MutPtr u8), idx=%2:i64")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = load %1 : i64
+           %5 = gep %3, %2 : i32
+           store_ptr %5, 1 : i32
+           %6 = load %1 : i64
+           %7 = add %4, %6 : i64
+           return %7")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-raw-ptr))
+      2
+      "raw MutPtr must never trigger struct non-overlay rule"))
+  ;; Negative 6: ALIAS-3 — two `Slice i32` params may alias each other.
+  (let
+    [neg-alias3 : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "a=%0:(&mut r (Slice i32)), b=%1:(&mut s (Slice i32)), i=%2:i64, j=%3:i64")
+        16
+        "entry:
+           %4 = word %0, 0 : u64
+           %5 = word %1, 0 : u64
+           %6 = gep %5, %3 : i32
+           %7 = load %6 : i32
+           %8 = gep %4, %2 : i32
+           store_ptr %8, 1 : i32
+           %9 = gep %5, %3 : i32
+           %10 = load %9 : i32
+           %11 = add %7, %10 : i32
+           %12 = cast %11 : i32 to i64
+           return %12")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-alias3))
+      2
+      "ALIAS-3: two Slice i32 params must still invalidate each other"))
+  ;; Negative 7: CopyBytes into Slice i32 MUST invalidate struct field.
+  (let
+    [neg-copy : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179Counts), src=%2:(MutPtr u8)")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = gep %1, 8 : u8
+           %5 = load %4 : i64
+           copy_bytes %3, %2, 8
+           %6 = load %4 : i64
+           %7 = add %5, %6 : i64
+           return %7")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-copy))
+      2
+      "CopyBytes into Slice i32 must invalidate struct i64 field")))
+
+(test
+  c179-successor-sink-load
+  ;; Positive: load at base+0 sinks past disjoint store at base+8 and
+  ;; bounds_check into single-pred default arm of a switch inside a loop.
+  (let
+    [pos : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_pos"
+        (irt.blocks
+          "entry:
+             jump hdr
+           hdr:
+             %2 = phi [0, entry], [%9, merge] : i64
+             %3 = load %0 : i64
+             %4 = gep %0, 8 : u8
+             store_ptr %4, %2 : i64
+             bounds_check %2, %1 message \"bc_ok\"
+             switch %2 base 0 [0:fast] default cold
+           fast:
+             jump merge
+           cold:
+             %5 = add %3, 1 : i64
+             jump merge
+           merge:
+             %9 = add %2, 1 : i64
+             %10 = lt %9, %1 : i64
+             branch %10, hdr, exit
+           exit:
+             return %9"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view pos)
+        3
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "cold")
+      "load at base+0 sinks past disjoint store at base+8 and bounds_check"))
+  ;; Negative 1: overlapping store at base+0 blocks sinking.
+  (let
+    [neg-overlap : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_overlap"
+        (irt.blocks
+          "entry:
+             %2 = load %0 : i64
+             store_ptr %0, %1 : i64
+             %3 = eq %1, 0 : i64
+             branch %3, fast, cold
+           fast:
+             return 0
+           cold:
+             return %2"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-overlap)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "overlapping same-base store blocks load sink"))
+  ;; Negative 2: store through different base blocks sinking.
+  (let
+    [neg-other-base : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_other_base"
+        (irt.blocks
+          "entry:
+             %2 = load %0 : i64
+             store_ptr %1, 9 : i64
+             %3 = eq %1, 0 : i64
+             branch %3, fast, cold
+           fast:
+             return 0
+           cold:
+             return %2"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-other-base)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "different-base store blocks load sink"))
+  ;; Negative 3: call barrier blocks sinking.
+  (let
+    [neg-call : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_call"
+        (irt.blocks
+          "entry:
+             %2 = load %0 : i64
+             %3 = call helper(%1) : i64
+             %4 = eq %3, 0 : i64
+             branch %4, fast, cold
+           fast:
+             return 0
+           cold:
+             return %2"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-call)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "call barrier blocks load sink"))
+  ;; Negative 4: never sink load into a deeper loop body.
+  (let
+    [neg-deeper : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_deeper"
+        (irt.blocks
+          "entry:
+             %2 = load %0 : i64
+             %3 = gt %1, 0 : i64
+             branch %3, pre, exit
+           pre:
+             jump loop
+           loop:
+             %4 = phi [0, pre], [%6, loop] : i64
+             %5 = add %4, %2 : i64
+             %6 = add %4, 1 : i64
+             %7 = lt %6, %1 : i64
+             branch %7, loop, exit
+           exit:
+             return 0"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-deeper)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "pre")
+      "load may sink to same-depth preheader but never into deeper loop"))
+  ;; Negative 5: addr-taken store pointer mutated through addr_of blocks load sink.
+  (let
+    [neg-addr-taken-sptr : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_addr_taken_sptr"
+        (irt.blocks
+          "entry:
+             %2 = gep %0, 8 : u8
+             %3 = addr_of %2
+             store_ptr %3, %0 : u64
+             %4 = load %0 : i64
+             store_ptr %2, 99 : i64
+             %5 = eq %1, 0 : i64
+             branch %5, fast, cold
+           fast:
+             return 0
+           cold:
+             return %4"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-addr-taken-sptr)
+        4
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "addr-taken store pointer must block disjoint-offset load sink"))
+  ;; Negative 6: addr-taken intermediate base in load pointer chain blocks sink.
+  (let
+    [neg-addr-taken-mid : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_addr_taken_mid"
+        (irt.blocks
+          "entry:
+             %2 = gep %0, 8 : u8
+             %3 = addr_of %2
+             store_ptr %3, %0 : u64
+             %4 = gep %2, 0 : u8
+             %5 = load %4 : i64
+             store_ptr %0, 99 : i64
+             %6 = eq %1, 0 : i64
+             branch %6, fast, cold
+           fast:
+             return 0
+           cold:
+             return %5"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-addr-taken-mid)
+        5
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "addr-taken intermediate gep base must block disjoint-offset load sink"))
+  ;; Negative 7: redefined base between gep and load blocks disjoint-offset sink.
+  (let
+    [neg-redef-base : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_redef_base"
+        (irt.blocks
+          "entry:
+             %2 = mov %0 : i64
+             %0 = mov %1 : i64
+             %3 = load %2 : i64
+             %4 = gep %0, 8 : u8
+             store_ptr %4, 99 : i64
+             %5 = eq %1, 0 : i64
+             branch %5, fast, cold
+           fast:
+             return 0
+           cold:
+             return %3"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-redef-base)
+        3
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "redefined base between alias and load must block load sink")))
+
 ;; Returns the lhs var id of the `BinOp` whose destination is `dst`, or -1 if it
 ;; is absent or its lhs is not a var. Used to inspect copy-propagation rewrites.
 (define (opt-copy-binop-lhs-var-instr-seq-from
@@ -27107,6 +28085,619 @@
     (unsafe
       (ast.ast-node-pool-context-install! saved))))
 
+(define (compiler-optimize-tailrec-phi-return-self-test) : i64
+  (let
+    [name : i64 (opt-test-symbol "phi_rec")]
+    [func : ir.CompilerIrFunction
+      (Function
+        name
+        (irt.params "k=%0:i64, n=%1:i64, acc=%2:i64")
+        (I64)
+        8
+        (irt.blocks
+          "entry:
+             %3 = eq %1, 0 : i64
+             branch %3, base, rec
+           base:
+             jump merge
+           rec:
+             %4 = sub %1, 1 : i64
+             %5 = add %2, %0 : i64
+             %6 = call phi_rec(%0, %4, %5) : i64
+             jump merge
+           merge:
+             %7 = phi [%2, base], [%6, rec] : i64
+             return %7")
+        Ordinary
+        false)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [rewritten : ir.CompilerIrFunction (opt.opt-tailrec-function bases func)]
+    [ssa-fn : ir.CompilerIrFunction
+      (opt.opt-ssa-construct-function bases (& rewritten))]
+    [rblocks : ir.CompilerIrBlockList (opt.opt-function-blocks ssa-fn)]
+    (cond
+      [(not
+          (=
+            (opt-count-tail-call-blocks
+              (ir.compiler-ir-block-list-view rblocks))
+            0))
+        1]
+      [(not
+          (opt-rotate-ssa-test-single-jump-to?
+            rblocks
+            (ir.compiler-ir-label "entry__ssa_entry")
+            (ir.compiler-ir-label "entry")))
+        2]
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& ssa-fn))))) 3]
+      [else 42])))
+
+(define (compiler-optimize-ipa-arg-pack-self-test) : i64
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [rec-name : i64 (opt-test-symbol "pack_rec_worker")]
+    [rec-fn : ir.CompilerIrFunction
+      (Function
+        rec-name
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, n=%6:i64, acc=%7:i64")
+        (I64)
+        20
+        (irt.blocks
+          "entry:
+             %8 = eq %6, 0 : i64
+             branch %8, done, step
+           done:
+             return %7
+           step:
+             %9 = add %0, %1 : i64
+             %10 = add %2, %3 : i64
+             %11 = add %4, %5 : i64
+             %12 = add %7, %9 : i64
+             %13 = add %12, %10 : i64
+             %14 = add %13, %11 : i64
+             %15 = sub %6, 1 : i64
+             %16 = call pack_rec_worker(%0, %1, %2, %3, %4, %5, %15, %14) : i64
+             %17 = sub %6, 2 : i64
+             %18 = call pack_rec_worker(%0, %1, %2, %3, %4, %5, %17, %16) : i64
+             %19 = add %16, %18 : i64
+             return %19")
+        Ordinary
+        false)]
+    [fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 1)]
+    [_push : unit (ir.compiler-ir-function-builder-push! (&mut fb) rec-fn)]
+    [fns : ir.CompilerIrFunctionSeq (ir.compiler-ir-function-builder-to-seq fb)]
+    [empty-globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    [empty-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    [packed : ir.CompilerIrFunctionSeq
+      (opt.opt-ipa-arg-pack-program
+        pools
+        bases
+        (& empty-globals)
+        (& empty-externs)
+        fns
+        false
+        false)]
+    [new-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    (cond
+      [(!= packed.len 2) 1]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                new-bases
+                (ir.compiler-ir-function-seq-borrow (& packed) 0)))))
+        2]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                new-bases
+                (ir.compiler-ir-function-seq-borrow (& packed) 1)))))
+        3]
+      [else 42])))
+
+(define (opt-ipa-test-worker-fn [name : i64]) : ir.CompilerIrFunction
+  (Function
+    name
+    (irt.params
+      "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, n=%6:i64, acc=%7:i64")
+    (I64)
+    16
+    (irt.blocks
+      "entry:
+         %8 = add %0, %1 : i64
+         %9 = add %2, %3 : i64
+         %10 = add %4, %5 : i64
+         %11 = add %8, %9 : i64
+         %12 = add %11, %10 : i64
+         %13 = add %12, %6 : i64
+         %14 = add %13, %7 : i64
+         return %14")
+    Ordinary
+    false))
+
+(define (opt-ipa-test-run-pair
+  [pools : ast.AstNodePoolContext]
+  [bases : i64]
+  [f0 : ir.CompilerIrFunction]
+  [f1 : ir.CompilerIrFunction]) : ir.CompilerIrFunctionSeq
+  (let
+    [fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 2)]
+    [empty-globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    [empty-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    (ir.compiler-ir-function-builder-push! (&mut fb) f0)
+    (ir.compiler-ir-function-builder-push! (&mut fb) f1)
+    (opt.opt-ipa-arg-pack-program
+      pools
+      bases
+      (& empty-globals)
+      (& empty-externs)
+      (ir.compiler-ir-function-builder-to-seq fb)
+      false
+      false)))
+
+(define (opt-ipa-test-fn-has-alloc? [func : (& ir.CompilerIrFunction)]) : bool
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(Array seq)
+          (for [b (iterator.range 0 seq.len)]
+            (match (ir.compiler-ir-block-seq-borrow seq b)
+              [(Block _ instrs)
+                (for [i (iterator.range 0 instrs.len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                    [(Alloc _ _) (return true)]
+                    [_ unit]))]))
+          false])]))
+
+;; Regression #1a: Switch default arm entering loop header must be counted as an
+;; outside predecessor (so `pre` is not mistaken for a unique preheader).
+(define (compiler-optimize-ipa-switch-default-loop-entry-test) : i64
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [w-name : i64 (opt-test-symbol "ipa_sw_worker")]
+    [c-name : i64 (opt-test-symbol "ipa_sw_caller")]
+    [caller-fn : ir.CompilerIrFunction
+      (Function
+        c-name
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, n=%6:i64, acc=%7:i64")
+        (I64)
+        20
+        (irt.blocks
+          "entry:
+             jump setup
+           setup:
+             %8 = add %0, 1 : i64
+             %9 = add %1, 1 : i64
+             %10 = add %2, 1 : i64
+             %11 = add %3, 1 : i64
+             %12 = add %4, 1 : i64
+             %13 = add %5, 1 : i64
+             switch %6 base 0 [0:pre] default hdr
+           pre:
+             jump hdr
+           hdr:
+             %14 = call ipa_sw_worker(%8, %9, %10, %11, %12, %13, %6, %7) : i64
+             %15 = eq %14, 0 : i64
+             branch %15, exit, hdr
+           exit:
+             return %14")
+        Ordinary
+        false)]
+    [packed : ir.CompilerIrFunctionSeq
+      (opt-ipa-test-run-pair
+        pools
+        bases
+        caller-fn
+        (opt-ipa-test-worker-fn w-name))]
+    (if (= packed.len 2)
+      42
+      1)))
+
+;; Regression #1b: opt-tailrec-promote-phi-returns must count Switch default
+;; edges so a merge block reached from a Switch default arm is not deleted.
+(define (compiler-optimize-tailrec-switch-default-merge-test) : i64
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [fname : i64 (opt-test-symbol "tailrec_sw_default_merge")]
+    [orig : ir.CompilerIrFunction
+      (Function
+        fname
+        (irt.params "k=%0:i64, n=%1:i64")
+        (I64)
+        8
+        (irt.blocks
+          "entry:
+             %2 = mov 7 : i64
+             switch %0 base 0 [0:rec_arm] default merge
+           rec_arm:
+             %3 = sub %1, 1 : i64
+             %4 = call tailrec_sw_default_merge(%0, %3) : i64
+             %2 = mov %4 : i64
+             jump merge
+           merge:
+             return %2")
+        Ordinary
+        false)]
+    [rewritten : ir.CompilerIrFunction (opt.opt-tailrec-function bases orig)]
+    [ssa : ir.CompilerIrFunction
+      (opt.opt-ssa-construct-function bases (& rewritten))]
+    [merge-lbl : i64 (ir.compiler-ir-label (& "merge"))]
+    [has-merge? : bool false]
+    (match (& ssa)
+      [(Function _ _ _ _ blocks _ _)
+        (match blocks
+          [(Array seq)
+            (for [b (iterator.range 0 seq.len)]
+              (match (ir.compiler-ir-block-seq-borrow seq b)
+                [(Block lbl _) (when (= lbl merge-lbl) (set! has-merge? true))]))])])
+    (cond
+      [(not has-merge?) 1]
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& ssa))))) 2]
+      [else 42])))
+
+;; Regression #1c: Fallthrough preheader (no terminator) must be recognized as
+;; a CFG edge AND receive StorePtrs AFTER its last non-terminator instruction;
+;; a second fallthrough+jump entry must refuse hoisting.
+(define (compiler-optimize-ipa-fallthrough-preheader-test) : i64
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [w1 : i64 (opt-test-symbol "ipa_ft_worker1")]
+    [c1 : i64 (opt-test-symbol "ipa_ft_caller1")]
+    [caller1 : ir.CompilerIrFunction
+      (Function
+        c1
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, n=%6:i64, acc=%7:i64")
+        (I64)
+        20
+        (irt.blocks
+          "entry:
+             jump pre
+           pre:
+             %8 = add %0, 1 : i64
+             %9 = add %1, 1 : i64
+             %10 = add %2, 1 : i64
+             %11 = add %3, 1 : i64
+             %12 = add %4, 1 : i64
+             %13 = add %5, 1 : i64
+           hdr:
+             %14 = call ipa_ft_worker1(%8, %9, %10, %11, %12, %13, %6, %7) : i64
+             %15 = eq %14, 0 : i64
+             branch %15, exit, hdr
+           exit:
+             return %14")
+        Ordinary
+        false)]
+    [packed1 : ir.CompilerIrFunctionSeq
+      (opt-ipa-test-run-pair pools bases caller1 (opt-ipa-test-worker-fn w1))]
+    [bases1 : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [w2 : i64 (opt-test-symbol "ipa_ft_worker2")]
+    [c2 : i64 (opt-test-symbol "ipa_ft_caller2")]
+    [caller2 : ir.CompilerIrFunction
+      (Function
+        c2
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, n=%6:i64, acc=%7:i64")
+        (I64)
+        20
+        (irt.blocks
+          "entry:
+             %16 = eq %6, 0 : i64
+             branch %16, setup, alt
+           setup:
+             %8 = add %0, 1 : i64
+             %9 = add %1, 1 : i64
+             %10 = add %2, 1 : i64
+             %11 = add %3, 1 : i64
+             %12 = add %4, 1 : i64
+             %13 = add %5, 1 : i64
+             jump pre
+           alt:
+             jump hdr
+           pre:
+             %17 = add %0, 2 : i64
+           hdr:
+             %14 = call ipa_ft_worker2(%8, %9, %10, %11, %12, %13, %6, %7) : i64
+             %15 = eq %14, 0 : i64
+             branch %15, exit, hdr
+           exit:
+             return %14")
+        Ordinary
+        false)]
+    [packed2 : ir.CompilerIrFunctionSeq
+      (opt-ipa-test-run-pair pools bases1 caller2 (opt-ipa-test-worker-fn w2))]
+    [bases2 : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    (cond
+      [(!= packed1.len 3) 1]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                bases2
+                (ir.compiler-ir-function-seq-borrow (& packed1) 0)))))
+        2]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                bases2
+                (ir.compiler-ir-function-seq-borrow (& packed1) 2)))))
+        3]
+      [(!= packed2.len 2) 4]
+      [else 42])))
+
+;; Regression #2: Non-SSA callee with multi-def `Word` dst must NOT apply
+;; `global-subst`; it must fall back to an in-place `Mov` so the other def survives.
+(define (compiler-optimize-ipa-word-multidef-non-ssa-test) : i64
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [fat-ty : ast.AstType
+      (ast.ast-ty-ref-with-pools pools 0 (& (ast.AstType.Bytes)))]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [fname : i64 (opt-test-symbol "ipa_word_multidef_rec")]
+    [pb : ir.CompilerIrParamBuilder
+      (ir.compiler-ir-param-builder-with-capacity 7)]
+    [_p0 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "buf" fat-ty 0))]
+    [_p1 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "a1" (I64) 1))]
+    [_p2 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "a2" (I64) 2))]
+    [_p3 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "a3" (I64) 3))]
+    [_p4 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "a4" (I64) 4))]
+    [_p5 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "a5" (I64) 5))]
+    [_p6 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "n" (I64) 6))]
+    [rec-fn : ir.CompilerIrFunction
+      (Function
+        fname
+        (ir.compiler-ir-param-builder-to-seq pb)
+        (I64)
+        20
+        (irt.blocks
+          "entry:
+             %7 = eq %6, 0 : i64
+             branch %7, done, step
+           done:
+             return %1
+           step:
+             %8 = eq %6, 1 : i64
+             branch %8, arm_a, arm_b
+           arm_a:
+             %10 = word %0, 1 : i64
+             jump merge
+           arm_b:
+             %10 = mov 99 : i64
+             jump merge
+           merge:
+             %11 = add %2, %3 : i64
+             %12 = add %4, %5 : i64
+             %13 = add %11, %12 : i64
+             %14 = sub %6, 1 : i64
+             %15 = call ipa_word_multidef_rec(%0, %1, %2, %3, %4, %5, %14) : i64
+             %16 = sub %10, 1 : i64
+             %17 = call ipa_word_multidef_rec(%0, %1, %2, %3, %4, %5, %16) : i64
+             %18 = add %15, %17 : i64
+             %19 = add %18, %13 : i64
+             return %19")
+        Ordinary
+        false)]
+    [fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 1)]
+    [_push : unit (ir.compiler-ir-function-builder-push! (&mut fb) rec-fn)]
+    [empty-globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    [empty-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    [packed : ir.CompilerIrFunctionSeq
+      (opt.opt-ipa-arg-pack-program
+        pools
+        bases
+        (& empty-globals)
+        (& empty-externs)
+        (ir.compiler-ir-function-builder-to-seq fb)
+        false
+        false)]
+    (when (!= packed.len 2) (return 1))
+    ;; Verify arm_a emitted a Mov to the same join var as arm_b's `mov 99`.
+    (let
+      [arm-a-lbl : i64 (ir.compiler-ir-label (& "arm_a"))]
+      [arm-b-lbl : i64 (ir.compiler-ir-label (& "arm_b"))]
+      [arm-a-dst : i64 -1]
+      [arm-b-dst : i64 -2]
+      (match (ir.compiler-ir-function-seq-borrow (& packed) 1)
+        [(Function _ _ _ _ blocks _ _)
+          (match blocks
+            [(Array seq)
+              (for [b (iterator.range 0 seq.len)]
+                (match (ir.compiler-ir-block-seq-borrow seq b)
+                  [(Block lbl instrs)
+                    (when
+                      (= lbl arm-a-lbl)
+                      (for [i (iterator.range 0 instrs.len)]
+                        (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                          [(Mov dst (Var _) _) (set! arm-a-dst dst)]
+                          [_ unit])))
+                    (when
+                      (= lbl arm-b-lbl)
+                      (for [i (iterator.range 0 instrs.len)]
+                        (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                          [(Mov dst (I64 99) _) (set! arm-b-dst dst)]
+                          [_ unit])))]))])])
+      (let
+        [new-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+        [ssa-clone : ir.CompilerIrFunction
+          (opt.opt-ssa-construct-function
+            new-bases
+            (ir.compiler-ir-function-seq-borrow (& packed) 1))]
+        (cond
+          [(or (< arm-a-dst 0) (!= arm-a-dst arm-b-dst)) 2]
+          [(not
+              (opt.opt-verify-ok? (& (opt.opt-verify-function (& ssa-clone)))))
+            3]
+          [else 42])))))
+
+;; Regression #3: Caller whose entry block 0 is a loop header (has incoming
+;; preds) must NOT have `Alloc`+`AddrOf` prepended into block 0.
+(define (compiler-optimize-ipa-entry-loop-header-caller-test) : i64
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [w-name : i64 (opt-test-symbol "ipa_hdr0_scc_worker")]
+    [c-name : i64 (opt-test-symbol "ipa_hdr0_caller")]
+    [scc-worker : ir.CompilerIrFunction
+      (Function
+        w-name
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, n=%6:i64, acc=%7:i64")
+        (I64)
+        20
+        (irt.blocks
+          "entry:
+             %8 = eq %6, 0 : i64
+             branch %8, done, step
+           done:
+             return %7
+           step:
+             %9 = add %0, %1 : i64
+             %10 = add %2, %3 : i64
+             %11 = add %4, %5 : i64
+             %12 = add %7, %9 : i64
+             %13 = add %12, %10 : i64
+             %14 = add %13, %11 : i64
+             %15 = sub %6, 1 : i64
+             %16 = call ipa_hdr0_scc_worker(%0, %1, %2, %3, %4, %5, %15, %14) : i64
+             %17 = sub %6, 2 : i64
+             %18 = call ipa_hdr0_scc_worker(%0, %1, %2, %3, %4, %5, %17, %16) : i64
+             %19 = add %16, %18 : i64
+             return %19")
+        Ordinary
+        false)]
+    [caller-fn : ir.CompilerIrFunction
+      (Function
+        c-name
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, n=%6:i64, acc=%7:i64")
+        (I64)
+        12
+        (irt.blocks
+          "entry:
+             %8 = call ipa_hdr0_scc_worker(%0, %1, %2, %3, %4, %5, %6, %7) : i64
+             %9 = eq %8, 0 : i64
+             branch %9, done, entry
+           done:
+             return %8")
+        Ordinary
+        false)]
+    [packed : ir.CompilerIrFunctionSeq
+      (opt-ipa-test-run-pair pools bases caller-fn scc-worker)]
+    [new-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    (cond
+      [(!= packed.len 3) 1]
+      [(opt-ipa-test-fn-has-alloc?
+          (ir.compiler-ir-function-seq-borrow (& packed) 0))
+        2]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                new-bases
+                (ir.compiler-ir-function-seq-borrow (& packed) 0)))))
+        3]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                new-bases
+                (ir.compiler-ir-function-seq-borrow (& packed) 2)))))
+        4]
+      [else 42])))
+
+;; Regression #4: SCC-packed function returning Never must NOT emit a trailing
+;; Return after the Never-typed clone Call in its wrapper entry block.
+(define (compiler-optimize-ipa-never-return-scc-wrapper-test) : i64
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [w-name : i64 (opt-test-symbol "ipa_never_scc_worker")]
+    [worker : ir.CompilerIrFunction
+      (Function
+        w-name
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, n=%6:i64")
+        (Never)
+        16
+        (irt.blocks
+          "entry:
+             %7 = add %0, %1 : i64
+             %8 = add %2, %3 : i64
+             %9 = add %4, %5 : i64
+             %10 = eq %6, 0 : i64
+             branch %10, arm_a, arm_b
+           arm_a:
+             %11 = add %6, %7 : i64
+             %12 = call ipa_never_scc_worker(%0, %1, %2, %3, %4, %5, %11) : never
+           arm_b:
+             %13 = add %8, %9 : i64
+             %14 = add %6, %13 : i64
+             %15 = call ipa_never_scc_worker(%0, %1, %2, %3, %4, %5, %14) : never")
+        Ordinary
+        false)]
+    [fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 1)]
+    [empty-globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    [empty-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    [_ : unit (ir.compiler-ir-function-builder-push! (&mut fb) worker)]
+    [packed : ir.CompilerIrFunctionSeq
+      (opt.opt-ipa-arg-pack-program
+        pools
+        bases
+        (& empty-globals)
+        (& empty-externs)
+        (ir.compiler-ir-function-builder-to-seq fb)
+        false
+        false)]
+    [new-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    (cond
+      [(!= packed.len 2) 1]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                new-bases
+                (ir.compiler-ir-function-seq-borrow (& packed) 0)))))
+        2]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                new-bases
+                (ir.compiler-ir-function-seq-borrow (& packed) 1)))))
+        3]
+      [else 42])))
+
 (define (compiler-optimize-tailrec-self-test) : i64
   (let
     [rewritten : ir.CompilerIrFunction
@@ -27156,6 +28747,14 @@
             collision-out))
         10]
       [(not (= (compiler-optimize-tailrec-frame-self-test) 42)) 11]
+      [(not (= (compiler-optimize-tailrec-phi-return-self-test) 42)) 12]
+      [(not (= (compiler-optimize-ipa-arg-pack-self-test) 42)) 13]
+      [(not (= (compiler-optimize-ipa-switch-default-loop-entry-test) 42)) 14]
+      [(not (= (compiler-optimize-tailrec-switch-default-merge-test) 42)) 15]
+      [(not (= (compiler-optimize-ipa-fallthrough-preheader-test) 42)) 16]
+      [(not (= (compiler-optimize-ipa-word-multidef-non-ssa-test) 42)) 17]
+      [(not (= (compiler-optimize-ipa-entry-loop-header-caller-test) 42)) 18]
+      [(not (= (compiler-optimize-ipa-never-return-scc-wrapper-test) 42)) 19]
       [else 42])))
 
 (define (opt-count-phi-instr-seq-from
@@ -59017,13 +60616,13 @@ done:
         (& profile-state)
         (opt.opt-load-kinds-empty-with-cap (& profile-state) 1)
         1
-        (OptLoadLocElement true))]
+        (OptLoadLocElement true false))]
     [kinds2 : opt.OptLoadPtrKinds
       (opt.opt-load-kinds-bind
         (& profile-state)
         kinds1
         2
-        (OptLoadLocElement true))]
+        (OptLoadLocElement true false))]
     [field-ok : opt.OptLoadLocKind
       (opt.opt-load-loc-field-checked
         (& profile-state)
@@ -59068,7 +60667,7 @@ done:
             [_ false])]
         [(No) false])
       (match (opt.opt-load-kinds-lookup (& kinds2) 1)
-        [(OptLoadLocElement true) true]
+        [(OptLoadLocElement true false) true]
         [_ false])
       (match (opt.opt-load-kinds-lookup (& kinds2) 2)
         [(OptLoadLocUnknown) true]

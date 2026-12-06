@@ -1230,16 +1230,27 @@
     (let
       [reader : tls.TlsHandshakeReader (tls.handshake-reader-new small)]
       [header : byte_buf.ByteBuf (hex-bytes "0b0000")]
-      [length : byte_buf.ByteBuf (hex-bytes "65")]
+      [suffix : byte_buf.ByteBuf
+        (hex-bytes (string-append-hex "65" (filled-hex 101 1)))]
       (expect-check-ok
         (tls.handshake-reader-feed! (&mut reader) (view (& header)))
         "a partial header feeds")
-      (expect-check-error
-        (tls.handshake-reader-feed! (&mut reader) (view (& length)))
-        tls.error-message-too-large
-        1
-        tls.alert-decode-error
-        "a split header is checked once complete"))
+      (let
+        [capacity (byte_buf.capacity (& reader.pending))]
+        (expect-check-error
+          (tls.handshake-reader-feed! (&mut reader) (view (& suffix)))
+          tls.error-message-too-large
+          1
+          tls.alert-decode-error
+          "a split header is checked once complete")
+        (test.assert-i64-eq
+          (byte_buf.len (& reader.pending))
+          3
+          "oversized body was never copied")
+        (test.assert-i64-eq
+          (byte_buf.capacity (& reader.pending))
+          capacity
+          "rejected frame did not grow the buffer")))
     (let
       [reader : tls.TlsHandshakeReader (tls.handshake-reader-new small)]
       [input : byte_buf.ByteBuf

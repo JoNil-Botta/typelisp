@@ -440,9 +440,12 @@
     [limits (net.NetLimits (net.Deadline deadline) stop-server? 2048)]
     [api (sockets.adapter)]
     [bind (loopback 0)]
-    (for [_i (iterator.range 0 8)]
+    (for [_i (iterator.range 0 64)]
       (match (net.tcp-listener-bind api bind limits)
-        [(ListenerError _) (return 1)]
+        [(ListenerError e)
+          (unless
+            (or (= e.kind (AddressInUse)) (= e.kind (PermissionDenied)))
+            (return 1))]
         [(ListenerOk listener)
           (with
             ([tcp listener net.cleanup-tcp-listener])
@@ -453,7 +456,12 @@
                   [port (net.socket-addr-port endpoint)]
                   (when (<= port 0) (return 3))
                   (match (net.udp-bind api endpoint limits)
-                    [(UdpError e) (unless (= e.kind (AddressInUse)) (return 4))]
+                    [(UdpError e)
+                      (unless
+                        (or
+                          (= e.kind (AddressInUse))
+                          (= e.kind (PermissionDenied)))
+                        (return 4))]
                     [(UdpOk socket)
                       (with
                         ([udp socket net.cleanup-udp-socket])
@@ -469,7 +477,12 @@
     [code (bind-and-serve deadline)]
     (when
       (= (atomic.atomic-i64-load (& control) 0) 0)
-      (atomic.atomic-i64-store! (& control) 0 -1))
+      (atomic.atomic-i64-store!
+        (& control)
+        0
+        (if (> code 0)
+          (- 0 code)
+          -1)))
     code))
 
 (define (snapshot [port : i64]) : config.ResolverConfigResult
@@ -769,15 +782,17 @@
       [_ 23])))
 
 (define (await-port [deadline : i64]) : i64
-  (for [_i (iterator.range 0 5000)]
+  (while true
     (let
       [port (atomic.atomic-i64-load (& control) 0)]
+      (when (!= port 0) (return port)))
+    (let
       [now (sockets.now-ms 0)]
-      (when (!= port 0) (return port))
-      (when (or (< now 0) (>= now deadline)) (return -1))
-      (match (time.sleep-ms 1)
-        [(time.OkTimeUnit) unit]
-        [(time.ErrTimeUnit _) (return -1)])))
+      (when (< now 0) (return -101))
+      (when (>= now deadline) (return -100)))
+    (match (time.sleep-ms 1)
+      [(time.OkTimeUnit) unit]
+      [(time.ErrTimeUnit _) (return -102)]))
   -1)
 
 ; The PE audit exercises the normal loopback path. Keep both system factory
@@ -833,7 +848,10 @@
           [result
             (if (> port 0)
               (client port deadline)
-              32)]
+              (cond
+                [(>= port -99) (+ 60 (- 0 port))]
+                [(= port -100) 32]
+                [else 34]))]
           (atomic.atomic-i64-store! (& control) 1 1)
           (let
             [peer

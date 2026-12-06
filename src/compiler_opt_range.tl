@@ -34,6 +34,8 @@
   1)
 (define opt-range-kind-bottom : i64
   2)
+(define opt-range-max-loop-blocks : i64
+  256)
 
 (defstruct OptRangeVal
   (lo i64)
@@ -106,7 +108,10 @@
   (out-changed (__tl_dyn-array bool))
   (any-changed bool)
   ;; The next free var id: action 14 adds one var per rewritten shift.
-  (next-var i64))
+  (next-var i64)
+  ;; Reusable per-function visited marks for `opt-range-collect-loop-blocks`.
+  (loop-seen (__tl_dyn-array i64))
+  (loop-epoch i64))
 
 (define (opt-range-i64-arr [n : i64]) : (__tl_dyn-array i64)
   (__tl_make-array i64 n))
@@ -211,6 +216,15 @@
     [(<= bits 0) (cast 0 : u64)]
     [(>= bits 64) opt-range-u64-all-ones]
     [else (- (shl (cast 1 : u64) bits) (cast 1 : u64))]))
+
+;; Low bit mask preserved by adding `step > 0`: for `step` divisible by `2^k`,
+;; returns `(1 << k) - 1`, else 0.
+(define (opt-range-step-low-mask [step : i64]) : u64
+  (if (<= step 0)
+    (cast 0 : u64)
+    (let
+      [su : u64 (cast step : u64)]
+      (- (bit-and su (- (cast 0 : u64) su)) (cast 1 : u64)))))
 
 ;; --- Range constructors & cross-tightening -----------------------------------
 (define (opt-range-top) : OptRangeVal
@@ -622,19 +636,26 @@
   (if (or (= a.kind opt-range-kind-bottom) (= b.kind opt-range-kind-bottom))
     (opt-range-bottom)
     (let
-      ;; Trailing zeros: if low k bits are known 0 in both, they remain 0 in sum.
-      [low-z : u64
-        (let
-          [both-unk : u64 (bit-or (bit-not a.kz) (bit-not b.kz))]
-          (if (= both-unk (cast 0 : u64))
-            opt-range-u64-all-ones
-            (- (bit-and both-unk (- (cast 0 : u64) both-unk)) (cast 1 : u64))))]
+      ;; Wrapping-safe known-bits addition: every concrete sum bit i is known
+      ;; iff neither operand is unknown at bit i and min/max carry-ins agree.
+      [a-min : u64 a.ko]
+      [a-max : u64 (bit-not a.kz)]
+      [b-min : u64 b.ko]
+      [b-max : u64 (bit-not b.kz)]
+      [sum-min : u64 (+ a-min b-min)]
+      [sum-max : u64 (+ a-max b-max)]
+      [a-unk : u64 (bit-not (bit-or a.kz a.ko))]
+      [b-unk : u64 (bit-not (bit-or b.kz b.ko))]
+      [known : u64
+        (bit-not (bit-or (bit-or a-unk b-unk) (bit-xor sum-min sum-max)))]
+      [res-kz : u64 (bit-and known (bit-not sum-min))]
+      [res-ko : u64 (bit-and known sum-min)]
       (match (opt-range-safe-add a.lo b.lo)
         [(Some lo)
           (match (opt-range-safe-add a.hi b.hi)
-            [(Some hi) (opt-range-tighten lo hi low-z (cast 0 : u64))]
-            [(None) (opt-range-bits low-z (cast 0 : u64))])]
-        [(None) (opt-range-bits low-z (cast 0 : u64))]))))
+            [(Some hi) (opt-range-tighten lo hi res-kz res-ko)]
+            [(None) (opt-range-bits res-kz res-ko)])]
+        [(None) (opt-range-bits res-kz res-ko)]))))
 
 (define (opt-range-eval-sub [a : (& OptRangeVal)] [b : (& OptRangeVal)]) : OptRangeVal
   (if (or (= a.kind opt-range-kind-bottom) (= b.kind opt-range-kind-bottom))
@@ -1318,7 +1339,9 @@
           [tr : OptRangeVal (opt-range-range-for-type (& ty))]
           (match (& op)
             [(or (Add) (Sub) (Mul))
-              (if (opt-range-type-is-i64? (& ty))
+              (if (or
+                (opt-range-type-is-i64? (& ty))
+                (opt-range-type-is-u64? (& ty)))
                 (match (& op)
                   [(Add) (opt-range-eval-add (& a) (& b))]
                   [(Sub) (opt-range-eval-sub (& a) (& b))]
@@ -2391,9 +2414,10 @@
       (opt-range-top)
       (opt-range-meet (& acc) (& type-r)))))
 
-;; Collect natural loop blocks for header `hid` (bounded at 64 blocks) in RPO order.
+;; Collect natural loop blocks for header `hid` (bounded at
+;; `opt-range-max-loop-blocks`) in RPO order.
 (define (opt-range-collect-loop-blocks
-  [block-count : i64]
+  [st : (&mut OptRangeState)]
   [reachable : (& (__tl_dyn-array bool))]
   [rpo-num : (& (__tl_dyn-array i64))]
   [tin : (& (__tl_dyn-array i64))]
@@ -2402,12 +2426,16 @@
   [pred-edges : (& (__tl_dyn-array i64))]
   [hid : i64]
   [out-ids : (&mut (__tl_dyn-array i64))]) : i64
+  (when
+    (< (array-length st.loop-seen) st.block-count)
+    (set! st.loop-seen (opt-range-i64-arr st.block-count)))
+  (+= st.loop-epoch 1)
   (let
-    [in-loop : (__tl_dyn-array bool) (opt-range-bool-arr block-count)]
-    [work : (__tl_dyn-array i64) (opt-range-i64-arr 65)]
-    [wlen : i64 0]
+    [epoch : i64 st.loop-epoch]
+    [cnt : i64 1]
     [overflow? : bool false]
-    (set! (array-ref in-loop hid) true)
+    (set! (array-ref st.loop-seen hid) epoch)
+    (set! (array-ref out-ids 0) hid)
     (let
       [ps : i64 (array-ref pred-off hid)]
       [pe : i64 (array-ref pred-off (+ hid 1))]
@@ -2418,18 +2446,18 @@
             (and
               (array-ref reachable pid)
               (opt-range-dominates? tin tout hid pid)
-              (not (array-ref in-loop pid)))
-            (set! (array-ref in-loop pid) true)
-            (if (< wlen 64)
+              (!= (array-ref st.loop-seen pid) epoch))
+            (set! (array-ref st.loop-seen pid) epoch)
+            (if (< cnt opt-range-max-loop-blocks)
               (begin
-                (set! (array-ref work wlen) pid)
-                (+= wlen 1))
+                (set! (array-ref out-ids cnt) pid)
+                (+= cnt 1))
               (set! overflow? true))))))
     (let
-      [wi : i64 0]
-      (while (and (< wi wlen) (not overflow?))
+      [wi : i64 1]
+      (while (and (< wi cnt) (not overflow?))
         (let
-          [cur : i64 (array-ref work wi)]
+          [cur : i64 (array-ref out-ids wi)]
           [ps : i64 (array-ref pred-off cur)]
           [pe : i64 (array-ref pred-off (+ cur 1))]
           (for [e (iterator.range ps pe)]
@@ -2439,35 +2467,33 @@
                 (and
                   (array-ref reachable pid)
                   (opt-range-dominates? tin tout hid pid)
-                  (not (array-ref in-loop pid)))
-                (set! (array-ref in-loop pid) true)
-                (if (< wlen 64)
+                  (!= (array-ref st.loop-seen pid) epoch))
+                (set! (array-ref st.loop-seen pid) epoch)
+                (if (< cnt opt-range-max-loop-blocks)
                   (begin
-                    (set! (array-ref work wlen) pid)
-                    (+= wlen 1))
+                    (set! (array-ref out-ids cnt) pid)
+                    (+= cnt 1))
                   (set! overflow? true))))))
         (+= wi 1)))
     (if overflow?
       0
-      (let
-        [cnt : i64 0]
-        (set! (array-ref out-ids 0) hid)
-        (set! cnt 1)
-        (for [i (iterator.range 0 wlen)]
-          (set! (array-ref out-ids cnt) (array-ref work i))
-          (+= cnt 1))
-        ;; Insertion sort by rpo-num so body blocks are simulated in RPO order.
-        (for [i (iterator.range 1 cnt)]
-          (let
-            [key : i64 (array-ref out-ids i)]
-            [kr : i64 (array-ref rpo-num key)]
-            [j : i64 (- i 1)]
-            (while (and
-              (>= j 0)
-              (> (array-ref rpo-num (array-ref out-ids j)) kr))
-              (set! (array-ref out-ids (+ j 1)) (array-ref out-ids j))
-              (-= j 1))
-            (set! (array-ref out-ids (+ j 1)) key)))
+      (begin
+        ;; Shell sort by rpo-num so body blocks are simulated in RPO order.
+        (let
+          [gap : i64 (/ cnt 2)]
+          (while (> gap 0)
+            (for [i (iterator.range gap cnt)]
+              (let
+                [key : i64 (array-ref out-ids i)]
+                [kr : i64 (array-ref rpo-num key)]
+                [j : i64 (- i gap)]
+                (while (and
+                  (>= j 0)
+                  (> (array-ref rpo-num (array-ref out-ids j)) kr))
+                  (set! (array-ref out-ids (+ j gap)) (array-ref out-ids j))
+                  (-= j gap))
+                (set! (array-ref out-ids (+ j gap)) key)))
+            (set! gap (/ gap 2))))
         cnt))))
 
 ;; Simulate instructions of loop blocks in RPO order (read-only: no IR rewrites).
@@ -2696,6 +2722,8 @@
     (if (or
       (!= back-cnt 1)
       (< back-var 0)
+      (!= (array-ref st.def-kind phi-dst) 5)
+      (!= (array-ref st.var-width phi-dst) 64)
       (!= (array-ref st.def-kind back-var) 2))
       0
       (let
@@ -2800,6 +2828,60 @@
     (opt-range-trail-rollback! st mark)
     (set! st.rel-len rmark)))
 
+;; Build the tightened candidate for a wrapping-safe positive stepped linear IV
+;; `iv = phi [ev], [iv + step]` bounded by `guard-hi`: align `hi` down to the
+;; exact stride-aligned ceiling `c + step * ((guard-hi - c) / step)` when `ev`
+;; is a constant `c <= guard-hi`, and preserve low bits divisible by `2^k | step`.
+(define (opt-range-stepped-iv-cand
+  [ev : (& OptRangeVal)]
+  [step : i64]
+  [guard-hi : i64]) : OptRangeVal
+  (let
+    [low-mask : u64 (opt-range-step-low-mask step)]
+    [kz-low : u64 (bit-and ev.kz low-mask)]
+    [ko-low : u64 (bit-and ev.ko low-mask)]
+    [hi : i64
+      (if (and (opt-range-is-const? ev) (>= guard-hi ev.lo))
+        (+ ev.lo (* step (/ (- guard-hi ev.lo) step)))
+        (opt-range-max-i64 ev.hi guard-hi))]
+    (opt-range-tighten ev.lo hi kz-low ko-low)))
+
+;; Sound congruence tightening of a simulated backedge value `bv` for a
+;; wrapping-safe positive stepped linear IV `iv = phi [c], [iv + step]` during
+;; Phase 3 post-fixpoint verification: because every concrete value of `iv + step`
+;; satisfies `x >= c + step`, `x <= cand.hi + step <= I64_MAX`, and `x == c (mod step)`,
+;; any concrete backedge value in `bv` also lies below `c + step * ((bv.hi - c) / step)`
+;; and preserves `c`'s low bits for any `2^k | step`.
+(define (opt-range-stepped-iv-back-tighten
+  [ev : (& OptRangeVal)]
+  [cand : (& OptRangeVal)]
+  [bv : (& OptRangeVal)]
+  [step : i64]) : OptRangeVal
+  (if (and
+    (> step 0)
+    (opt-range-is-const? ev)
+    (>= ev.lo 0)
+    (= cand.kind opt-range-kind-known)
+    (= cand.lo ev.lo)
+    (>= cand.hi ev.lo)
+    (<= cand.hi (- opt-range-i64-max step))
+    (opt-range-subset? ev cand)
+    (= bv.kind opt-range-kind-known))
+    (if (< bv.hi ev.lo)
+      (opt-range-bottom)
+      (if (>= bv.lo ev.lo)
+        (let
+          [c : i64 ev.lo]
+          [low-mask : u64 (opt-range-step-low-mask step)]
+          [aligned-hi : i64 (+ c (* step (/ (- bv.hi c) step)))]
+          (opt-range-tighten
+            bv.lo
+            aligned-hi
+            (bit-or bv.kz (bit-and ev.kz low-mask))
+            (bit-or bv.ko (bit-and ev.ko low-mask))))
+        (opt-range-val-copy bv)))
+    (opt-range-val-copy bv)))
+
 (define (opt-range-solve-loop-header!
   [st : (&mut OptRangeState)]
   [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
@@ -2829,10 +2911,11 @@
         (when
           (> phi-cnt 0)
           (let
-            [loop-ids : (__tl_dyn-array i64) (opt-range-i64-arr 65)]
+            [loop-ids : (__tl_dyn-array i64)
+              (opt-range-i64-arr opt-range-max-loop-blocks)]
             [loop-cnt : i64
               (opt-range-collect-loop-blocks
-                st.block-count
+                st
                 reachable
                 rpo-num
                 tin
@@ -2999,25 +3082,35 @@
                             [(and
                                 (> step 0)
                                 (= back-edge-cnt 1)
+                                (= ev.kind opt-range-kind-known)
                                 (>= ev.lo 0)
+                                (<= ev.hi (- opt-range-i64-max step))
                                 (< guard-hi opt-range-i64-max)
                                 (<= guard-hi (- opt-range-i64-max step)))
-                              (opt-range-interval
-                                ev.lo
-                                (opt-range-max-i64 ev.hi guard-hi))]
+                              (opt-range-stepped-iv-cand (& ev) step guard-hi)]
                             [(and
                                 (= step 0)
                                 (= bv2.kind opt-range-kind-known)
                                 (or (> bv2.lo tr.lo) (< bv2.hi tr.hi)))
                               (opt-range-join (& s1) (& bv2))]
                             [else
-                              (opt-range-interval
-                                (if (< bv2.lo s1.lo)
-                                  (opt-range-max-i64 tr.lo opt-range-i64-min)
-                                  s1.lo)
-                                (if (> bv2.hi s1.hi)
-                                  (opt-range-min-i64 tr.hi opt-range-i64-max)
-                                  s1.hi))])]
+                              (let
+                                [low-mask : u64
+                                  (if (and
+                                    (> step 0)
+                                    (= back-edge-cnt 1)
+                                    (= ev.kind opt-range-kind-known))
+                                    (opt-range-step-low-mask step)
+                                    (cast 0 : u64))]
+                                (opt-range-tighten
+                                  (if (< bv2.lo s1.lo)
+                                    (opt-range-max-i64 tr.lo opt-range-i64-min)
+                                    s1.lo)
+                                  (if (> bv2.hi s1.hi)
+                                    (opt-range-min-i64 tr.hi opt-range-i64-max)
+                                    s1.hi)
+                                  (bit-and ev.kz low-mask)
+                                  (bit-and ev.ko low-mask)))])]
                         (set! (array-ref cand-vals pi) cand)))))
                 ;; Coupled linear-IV refinement (sound when back-edge-cnt == 1).
                 (when
@@ -3054,15 +3147,24 @@
                               (> sq 0)
                               (= eq.kind opt-range-kind-known)
                               (>= eq.lo 0)
-                              (= cq.hi opt-range-i64-max))
+                              (> cq.hi (- opt-range-i64-max sq)))
                             (match (opt-range-safe-mul best-k sq)
                               [(Some delta)
                                 (match (opt-range-safe-add eq.hi delta)
                                   [(Some qhi)
-                                    (set!
-                                      (array-ref cand-vals qi)
-                                      (opt-range-interval eq.lo qhi))
-                                    (set! (array-ref coupled qi) true)]
+                                    (when
+                                      (< qhi cq.hi)
+                                      (let
+                                        [qmask : u64
+                                          (opt-range-step-low-mask sq)]
+                                        (set!
+                                          (array-ref cand-vals qi)
+                                          (opt-range-tighten
+                                            eq.lo
+                                            qhi
+                                            (bit-and eq.kz qmask)
+                                            (bit-and eq.ko qmask))))
+                                      (set! (array-ref coupled qi) true))]
                                   [(None) unit])]
                               [(None) unit])))))))
                 ;; Phase 3: sound post-fixpoint verification pass.
@@ -3092,10 +3194,20 @@
                       (when
                         (and
                           (not (array-ref coupled pi))
-                          (not
-                            (opt-range-subset?
-                              (& (array-ref back-vals pi))
-                              (& (array-ref cand-vals pi)))))
+                          (let
+                            [bv-chk : OptRangeVal
+                              (if (= back-edge-cnt 1)
+                                (opt-range-stepped-iv-back-tighten
+                                  (& (array-ref entry-vals pi))
+                                  (& (array-ref cand-vals pi))
+                                  (& (array-ref back-vals pi))
+                                  (array-ref iv-steps pi))
+                                (opt-range-val-copy
+                                  (& (array-ref back-vals pi))))]
+                            (not
+                              (opt-range-subset?
+                                (& bv-chk)
+                                (& (array-ref cand-vals pi))))))
                         (set! all-ok? false)
                         (set!
                           (array-ref cand-vals pi)
@@ -3994,7 +4106,9 @@
                   out-blocks
                   out-changed
                   false
-                  frame)]
+                  frame
+                  (opt-range-i64-arr 0)
+                  0)]
               (opt-range-prescan! (&mut st) params block-dense reachable)
               (opt-range-build-dom-children!
                 (&mut st)

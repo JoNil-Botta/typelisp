@@ -739,7 +739,7 @@
           (if (= inline-test-status 0)
             (begin
               (compiler_driver_core.compiler-driver-state-reset-file-state!
-                (owned_view.compiler-owned-shared-view state))
+                (& (owned_view.compiler-owned-shared-view state)))
               (lower.compiler-lower-state-debug-verify-set!
                 (compiler_driver_core.compiler-driver-state-owned-lower-state
                   (& state))
@@ -1006,7 +1006,7 @@
             (startup_profile.compiler-startup-profile-mark-preflight-end!)
             unit)
           (compiler_driver_core.compiler-driver-state-reset-file-state!
-            (owned_view.compiler-owned-shared-view state))
+            (& (owned_view.compiler-owned-shared-view state)))
           (lower.compiler-lower-state-debug-verify-set!
             (compiler_driver_core.compiler-driver-state-owned-lower-state
               (& state))
@@ -1679,7 +1679,7 @@
             (owned_view.compiler-owned-shared-view state)
             ordinal)
           (compiler_driver_core.compiler-driver-state-release-file-state!
-            (owned_view.compiler-owned-shared-view state)))
+            (& (owned_view.compiler-owned-shared-view state))))
         (allocation_profile.compiler-allocation-profile-control!
           2
           "batch-post-release"
@@ -1943,7 +1943,7 @@
             (owned_view.compiler-owned-shared-view state)
             ordinal)
           (compiler_driver_core.compiler-driver-state-release-file-state!
-            (owned_view.compiler-owned-shared-view state)))
+            (& (owned_view.compiler-owned-shared-view state))))
         (allocation_profile.compiler-allocation-profile-control!
           2
           "batch-post-release"

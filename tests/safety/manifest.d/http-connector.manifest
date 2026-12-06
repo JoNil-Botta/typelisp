@@ -1,0 +1,5 @@
+http_connector_stream_reuse_reject|check-fail|tests/safety/http_connector_stream_reuse_reject.tl|-|error[E0208]: typecheck: use of moved value `stream`
+http_connector_stream_forge_reject|check-fail|tests/safety/http_connector_stream_forge_reject.tl|-|error[E0221]: typecheck: cannot construct stdlib.net.http_connector/HttpConnectedStream with an opaque field outside its module family
+http_connector_identity_forge_reject|check-fail|tests/safety/http_connector_identity_forge_reject.tl|-|error[E0221]: typecheck: cannot construct stdlib.net.http_connector/HttpTransportIdentity with an opaque field outside its module family
+http_connector_tcp_stream_reuse_reject|check-fail|tests/safety/http_connector_tcp_stream_reuse_reject.tl|-|error[E0208]: typecheck: use of moved value `stream`
+http_connector_idle_probe_reuse_reject|check-fail|tests/safety/http_connector_idle_probe_reuse_reject.tl|-|error[E0208]: typecheck: use of moved value `connection`

@@ -3216,7 +3216,7 @@
   [float-idx : i64]
   [position : i64]
   [stack-idx : i64]
-  [func-diag : compiler_diagnostic.CompilerDiagnostic]
+  [func-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
@@ -3576,7 +3576,11 @@
                   vars
                   backend-state))]
             [(Err message)
-              (be_state.compiler-backend-instr-error func-diag message)])]))))
+              (Err
+                (box
+                  (compiler_diagnostic.compiler-diagnostic-with-message
+                    func-diag
+                    message)))])]))))
 
 ;; --- Any-arity GP argument marshalling (stack-first) -----------------------
 ;; A call whose arguments are ALL single-GP-register class can still overflow
@@ -5121,7 +5125,7 @@
   [float-idx : i64]
   [position : i64]
   [stack-idx : i64]
-  [func-diag : compiler_diagnostic.CompilerDiagnostic]
+  [func-diag : (& compiler_diagnostic.CompilerDiagnostic)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
@@ -5307,8 +5311,6 @@
   [vars : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [func-diag : compiler_diagnostic.CompilerDiagnostic
-      (owned_view.compiler-owned-reference-shared-view func-diag)]
     [seq : be_state.CompilerBackendAsmBuf
       (be_state.compiler-backend-asm-buf-with-capacity
         be_state.compiler-backend-asm-seq-capacity)]
@@ -5380,7 +5382,7 @@
           float-idx
           position
           stack-idx
-          (owned_view.compiler-owned-reference-shared-view func-diag)
+          func-diag
           program-index
           vars
           backend-state))]
@@ -5845,7 +5847,7 @@
 (define (compiler-backend-phi-copy-list-parallel-edges
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [copies : be_state.CompilerBackendPhiCopySeq]
+  [copies : (& be_state.CompilerBackendPhiCopySeq)]
   [index : i64]) : pmove.CompilerParallelMoveEdgeSeq
   (let
     [count : i64 copies.len]
@@ -5871,7 +5873,7 @@
       (compiler-backend-phi-copy-list-parallel-edges
         backend-state
         assignments
-        (owned_view.compiler-owned-reference-shared-view copies)
+        copies
         0)]
     (pmove.compiler-parallel-move-decision edges edges)))
 
@@ -6020,7 +6022,7 @@
 (define (compiler-backend-phi-copy-list-replace-source-var
   [copies : be_state.CompilerBackendPhiCopySeq]
   [var : i64]
-  [replacement : compiler_ir_types.CompilerIrValue]) : be_state.CompilerBackendPhiCopySeq
+  [replacement : (& compiler_ir_types.CompilerIrValue)]) : be_state.CompilerBackendPhiCopySeq
   (let
     [out : be_state.CompilerBackendPhiCopySeq
       (be_state.compiler-backend-phi-copy-seq-with-capacity copies.len)]
@@ -7525,7 +7527,7 @@
     target-label
     from-label
     moved-dst
-    (owned_view.compiler-owned-reference-shared-view moved-src)
+    moved-src
     program-index
     vars
     0))
@@ -7537,7 +7539,7 @@
   [target-label : i64]
   [from-label : i64]
   [moved-dst : i64]
-  [moved-src : compiler_ir_types.CompilerIrValue]
+  [moved-src : (& compiler_ir_types.CompilerIrValue)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [point : i64]) : be_state.ResultCompilerBackend
@@ -7562,7 +7564,7 @@
   [target-label : i64]
   [from-label : i64]
   [moved-dst : i64]
-  [moved-src : compiler_ir_types.CompilerIrValue]
+  [moved-src : (& compiler_ir_types.CompilerIrValue)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [vars : i64]
   [point : i64]) : be_state.ResultCompilerBackend
@@ -9166,10 +9168,10 @@
   [from-label : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
-  [ret-ty : compiler_ast_types.AstType]
+  [ret-ty : (& compiler_ast_types.AstType)]
   [forward-move? : bool]
   [moved-dst : i64]
-  [moved-src : compiler_ir_types.CompilerIrValue]
+  [moved-src : (& compiler_ir_types.CompilerIrValue)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (if (< (compiler_ir_types.compiler-ir-instr-seq-count instrs) 2)
     (Ok "")
@@ -9207,7 +9209,8 @@
                               return-count
                               (Some
                                 (if forward-move?
-                                  moved-src
+                                  (owned_view.compiler-owned-reference-shared-view
+                                    moved-src)
                                   incoming))
                               assignments
                               vars
@@ -9230,21 +9233,23 @@
   [vars : i64]
   [ret-ty : (& compiler_ast_types.AstType)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
-  (match blocks
-    [(Array seq)
-      (compiler-backend-emit-trivial-phi-return-edge-seq
-        type-segment-bases
-        source-function
-        seq
-        target-label
-        from-label
-        assignments
-        vars
-        ret-ty
-        false
-        -1
-        (Unit)
-        program-index)]))
+  (let
+    [no-move : compiler_ir_types.CompilerIrValue (Unit)]
+    (match blocks
+      [(Array seq)
+        (compiler-backend-emit-trivial-phi-return-edge-seq
+          type-segment-bases
+          source-function
+          seq
+          target-label
+          from-label
+          assignments
+          vars
+          ret-ty
+          false
+          -1
+          no-move
+          program-index)])))
 
 (define (compiler-backend-emit-trivial-phi-return-edge-seq
   [type-segment-bases : i64]
@@ -9257,7 +9262,7 @@
   [ret-ty : (& compiler_ast_types.AstType)]
   [forward-move? : bool]
   [moved-dst : i64]
-  [moved-src : compiler_ir_types.CompilerIrValue]
+  [moved-src : (& compiler_ir_types.CompilerIrValue)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   ;; The edge index answers the first block labelled `target-label` in O(1)
   ;; (compiler-backend-edge-index-ensure!).
@@ -9277,7 +9282,7 @@
             from-label
             assignments
             vars
-            (owned_view.compiler-owned-reference-shared-view ret-ty)
+            ret-ty
             forward-move?
             moved-dst
             moved-src
@@ -9308,7 +9313,7 @@
         ret-ty
         true
         moved-dst
-        (owned_view.compiler-owned-reference-shared-view moved-src)
+        moved-src
         program-index)]))
 
 (define (compiler-backend-emit-class-correct-mov

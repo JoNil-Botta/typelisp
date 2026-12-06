@@ -118,8 +118,7 @@
   [reg : (& str)]
   [width : (& str)]) : String
   (compiler-backend-xmm-family-register
-    (compiler_abi.compiler-abi-register-id-from-spelling
-      (be_state.compiler-backend-string-shared-view reg))
+    (compiler_abi.compiler-abi-register-id-from-spelling reg)
     width))
 
 (define (compiler-backend-vector-home-to-zmm [home : i64]) : String
@@ -136,7 +135,7 @@
 (define (compiler-backend-vector-home-unavailable [role : String]) : String
   (compiler-backend-home-unavailable "vector" (& role)))
 
-(define (compiler-backend-vector-home-to-reg [home : i64] [width : String]) : String
+(define (compiler-backend-vector-home-to-reg [home : i64] [width : (& str)]) : String
   (if (string.eq width "xmm")
     (compiler-backend-vector-home-to-xmm home)
     (if (string.eq width "zmm")
@@ -249,10 +248,7 @@
           assignments
           var
           (& role)))]
-    [reg : String
-      (compiler-backend-vector-home-to-reg
-        home
-        (be_state.compiler-backend-string-shared-view width))]
+    [reg : String (compiler-backend-vector-home-to-reg home width)]
     (if (= (string.string-length reg) 0)
       (Err (compiler-backend-vector-home-unavailable role))
       (Ok reg))))
@@ -465,7 +461,7 @@
   (compiler-backend-xmm-spelling-family-register reg "xmm"))
 
 (define (compiler-backend-vector-unsupported-message
-  [width : String]
+  [width : (& str)]
   [role : String]) : String
   (let
     [prefix : String
@@ -537,11 +533,7 @@
                   role
                   width))]
             (Ok (Use "" reg)))])]
-    [_
-      (Err
-        (compiler-backend-vector-unsupported-message
-          (be_state.compiler-backend-string-shared-view width)
-          role))]))
+    [_ (Err (compiler-backend-vector-unsupported-message width role))]))
 
 (define (compiler-backend-avx512-vector-reduce-op-mnemonic
   [op : compiler_ir_types.CompilerIrVectorReduceOp]
@@ -1575,8 +1567,7 @@
       "\n")))
 
 (define (compiler-backend-machine-register [spelling : (& str)]) : i64
-  (compiler_abi.compiler-abi-register-id-from-spelling
-    (be_state.compiler-backend-string-shared-view spelling)))
+  (compiler_abi.compiler-abi-register-id-from-spelling spelling))
 
 (define (compiler-backend-state-slot-frame-cache-storage-ensure!
   [state : be_state.CompilerBackendState]) : unit
@@ -4223,10 +4214,7 @@
             (and (or (= c1 'x') (= c1 'y') (= c1 'z')) (= c2 'm') (= c3 'm'))
             (and (= c1 'v') (= c2 'e') (= c3 'c')))
             (compiler-backend-scavenge-vector-family-bit
-              (compiler_abi.compiler-abi-register-decimal-suffix
-                (string.copy reg)
-                4
-                15))
+              (compiler_abi.compiler-abi-register-decimal-suffix reg 4 15))
             0))])))
 
 (define (compiler-backend-scavenge-emergency-reg-supported? [reg : (& reg str)]) : bool

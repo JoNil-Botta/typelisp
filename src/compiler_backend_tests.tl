@@ -24188,32 +24188,31 @@ entry:
         (set-state-emit-instrs-next-index! backend-state -1)
         (set-state-identity-tail-forwarder-active! backend-state false))]
     (match (backend.compiler-backend-emit-instr
-      (&
-        (be_state.CompilerBackendEmissionContext
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (be_state.compiler-backend-target-policy-new
-            be_state.CompilerBackendTarget.Linux)
-          "_tl_test"
-          test-id
-          (ir.compiler-ir-block-list-empty)
-          (ir.compiler-ir-label "entry")
-          (regalloc.compiler-reg-assignment-table-empty)
-          vars
-          (regalloc.compiler-reg-var-types-empty)
-          (Empty)
-          (I64)
-          (compiler-backend-test-runtime-plan-for-instr instr vars)
-          (ir.compiler-ir-function-seq-empty)
-          (ir.compiler-ir-extern-seq-empty)
-          program-index
-          (ir.compiler-source-spans-empty)
-          (be_state.compiler-backend-source-span-index-build-with-backend-state
-            backend-state
-            (ir.compiler-source-spans-empty))
-          (cdiag.compiler-diagnostic-at-start "" "")
-          (__tl_make-array i64 0)
+      (be_state.CompilerBackendEmissionContext
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (be_state.compiler-backend-target-policy-new
+          be_state.CompilerBackendTarget.Linux)
+        "_tl_test"
+        test-id
+        (ir.compiler-ir-block-list-empty)
+        (ir.compiler-ir-label "entry")
+        (regalloc.compiler-reg-assignment-table-empty)
+        vars
+        (regalloc.compiler-reg-var-types-empty)
+        (Empty)
+        (I64)
+        (compiler-backend-test-runtime-plan-for-instr instr vars)
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty)
+        program-index
+        (ir.compiler-source-spans-empty)
+        (be_state.compiler-backend-source-span-index-build-with-backend-state
           backend-state
-          (be_state.compiler-backend-state-function-state backend-state)))
+          (ir.compiler-source-spans-empty))
+        (cdiag.compiler-diagnostic-at-start "" "")
+        (__tl_make-array i64 0)
+        backend-state
+        (be_state.compiler-backend-state-function-state backend-state))
       (No)
       instr)
       [(Ok asm)
@@ -35395,9 +35394,7 @@ entry:
             (&
               (regalloc.CompilerRegAssignment
                 1
-                (Register
-                  (cabi.compiler-abi-register-id-from-spelling
-                    (owned_view.compiler-owned-shared-view arg-reg)))))
+                (Register (cabi.compiler-abi-register-id-from-spelling arg-reg))))
             (regalloc.compiler-reg-assignment-table-empty))]
         [result : be_state.ResultCompilerBackend
           (backend.compiler-backend-emit-indirect-call
@@ -43047,8 +43044,8 @@ b_keep:
           (be_scalar.compiler-backend-value-global-memory-operand
             state
             bases
-            (ir.CompilerIrValue.Global name)
-            ast.AstType.I64)
+            (& (ir.CompilerIrValue.Global name))
+            (& ast.AstType.I64))
           (string.copy (& expected))
           "compare folds use the current program's link symbol")
         (be_state.compiler-backend-state-user-symbol-cache-reset! state)
@@ -48950,36 +48947,33 @@ entry:
       (match func
         [(Function name _ _ _ blocks _ _)
           (backend.compiler-backend-emit-instr
-            (&
-              (be_state.CompilerBackendEmissionContext
-                (ast.ast-node-pool-reader-type-segment-bases)
-                (be_state.compiler-backend-target-policy-new target)
-                "_tl_global_pair_store"
-                name
-                blocks
-                (ir.compiler-ir-label "entry")
-                assignments
-                1
-                (regalloc.compiler-reg-var-types-empty)
-                (Empty)
-                (I64)
-                (compiler-backend-runtime-helper-full-plan)
-                (ir.compiler-ir-function-seq-empty)
-                (ir.compiler-ir-extern-seq-empty)
-                index
-                (ir.compiler-source-spans-empty)
-                (compiler-backend-source-span-index-build
-                  (ir.compiler-source-spans-empty))
-                (cdiag.compiler-diagnostic-at-start "" "")
-                (__tl_make-array 1)
-                state
-                function-state))
+            (be_state.CompilerBackendEmissionContext
+              (ast.ast-node-pool-reader-type-segment-bases)
+              (be_state.compiler-backend-target-policy-new target)
+              "_tl_global_pair_store"
+              name
+              blocks
+              (ir.compiler-ir-label "entry")
+              assignments
+              1
+              (regalloc.compiler-reg-var-types-empty)
+              (Empty)
+              (I64)
+              (compiler-backend-runtime-helper-full-plan)
+              (ir.compiler-ir-function-seq-empty)
+              (ir.compiler-ir-extern-seq-empty)
+              index
+              (ir.compiler-source-spans-empty)
+              (compiler-backend-source-span-index-build
+                (ir.compiler-source-spans-empty))
+              (cdiag.compiler-diagnostic-at-start "" "")
+              (__tl_make-array 1)
+              state
+              function-state)
             (No)
-            (&
-              (ir.compiler-ir-instr-seq-ref
-                (irt.instrs
-                  (str_cat.str-cat "store @pair_sink, %0 : " type-name))
-                0)))])]
+            (ir.compiler-ir-instr-seq-ref
+              (irt.instrs (str_cat.str-cat "store @pair_sink, %0 : " type-name))
+              0))])]
     (be_facts.compiler-backend-group-vars-disable! state)
     (if pressure?
       (and

@@ -5736,7 +5736,7 @@
   [reg0 : (& reg0 str)]
   [reg1 : (& reg1 str)]
   [vars : i64]
-  [ty : compiler_ast_types.AstType]
+  [ty : (& compiler_ast_types.AstType)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (match value
@@ -6571,7 +6571,7 @@
   [type-segment-bases : i64]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : compiler_ir_types.CompilerIrValue]
-  [ty : compiler_ast_types.AstType]
+  [ty : (& compiler_ast_types.AstType)]
   [program-index : be_state.CompilerBackendProgramIndex]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
@@ -12136,8 +12136,8 @@
 (define (compiler-backend-value-global-memory-operand
   [backend-state : be_state.CompilerBackendState]
   [type-segment-bases : i64]
-  [value : compiler_ir_types.CompilerIrValue]
-  [ty : compiler_ast_types.AstType]) : String
+  [value : (& compiler_ir_types.CompilerIrValue)]
+  [ty : (& compiler_ast_types.AstType)]) : String
   (compiler-backend-global-memory-operand
     backend-state
     type-segment-bases
@@ -12848,8 +12848,7 @@
         (compiler_regalloc.compiler-reg-assignment-table-var-uses-register?
           assignment-index
           v
-          (compiler_abi.compiler-abi-register-id-from-spelling
-            (be_state.compiler-backend-string-shared-view home))))
+          (compiler_abi.compiler-abi-register-id-from-spelling home)))
         (set! carried true)
         unit)
       (+= v 1))
@@ -20188,13 +20187,13 @@
 
 (define (compiler-backend-block-list-return-count
   [backend-state : be_state.CompilerBackendState]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : i64
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : i64
   (match blocks
     [(Array seq) (compiler-backend-block-seq-return-count backend-state seq 0)]))
 
 (define (compiler-backend-block-seq-return-count
   [backend-state : be_state.CompilerBackendState]
-  [blocks : compiler_ir_types.CompilerIrBlockSeq]
+  [blocks : (& compiler_ir_types.CompilerIrBlockSeq)]
   [index : i64]) : i64
   (if (>= index (compiler_ir_types.compiler-ir-block-seq-count blocks))
     0
@@ -20218,7 +20217,7 @@
 (define (compiler-backend-shared-return-count
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : i64
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]) : i64
   (if (be_operand.compiler-backend-plan-uses-callee-regs?
     assignments
     backend-state)
@@ -20323,7 +20322,7 @@
   [source-function : i64]
   [value : compiler_ir_types.CompilerIrValue]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [ret-ty : compiler_ast_types.AstType]) : be_state.ResultCompilerBackend
+  [ret-ty : (& compiler_ast_types.AstType)]) : be_state.ResultCompilerBackend
   (if (or
     (be_state.compiler-backend-current-mode-avx2?
       (be_state.compiler-backend-state-function-state backend-state))
@@ -20350,7 +20349,7 @@
           backend-state
           source-function)
           (I8)
-          ret-ty)]
+          (compiler_ast_types.clone-ast-type ret-ty))]
       (match (be_operand.compiler-backend-vector-register-use
         assignments
         value
@@ -20424,7 +20423,7 @@
   [value : compiler_ir_types.CompilerIrMaybeValue]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
-  [ret-ty : compiler_ast_types.AstType]
+  [ret-ty : (& compiler_ast_types.AstType)]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
   (match value
     [(No)
@@ -20537,11 +20536,11 @@
     (compiler-backend-shared-return-count
       program-index.backend-state
       assignments
-      (owned_view.compiler-owned-reference-shared-view blocks))
+      blocks)
     value
     assignments
     vars
-    (owned_view.compiler-owned-reference-shared-view ret-ty)
+    ret-ty
     program-index))
 
 ;; The destination's home register, or "" if it is spilled / has no home. Used to

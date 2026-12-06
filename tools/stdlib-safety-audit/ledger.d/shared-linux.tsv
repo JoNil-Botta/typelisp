@@ -895,6 +895,7 @@ call	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function:stdlib.by
 call	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function:stdlib.byte_buf_core/byte-buf-builder-to-array
 call	function:stdlib.checked_size/add	extern:stdlib.checked_size/size-abort
 call	function:stdlib.checked_size/elements	extern:stdlib.checked_size/size-abort
+call	function:stdlib.checked_size/overflow	extern:stdlib.checked_size/size-abort
 call	function:stdlib.comptime/borrowed-owner-hook	function:stdlib.comptime/comptime-error
 call	function:stdlib.comptime/comptime-error	function:stdlib.comptime/comptime-error
 call	function:stdlib.comptime/current-module	function:stdlib.comptime/comptime-error
@@ -4494,18 +4495,25 @@ call	function:stdlib.string/append	extern:stdlib.string/string-runtime-alloc
 call	function:stdlib.string/append	function:stdlib.string/str-copy-bytes-into
 call	function:stdlib.string/concat	function:stdlib.string/append
 call	function:stdlib.string/concat-all	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat-all	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat-all	function:stdlib.string/str-copy-bytes-into
 call	function:stdlib.string/concat3	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat3	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat3	function:stdlib.string/str-copy-owned-bytes-into
 call	function:stdlib.string/concat3-borrowed	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat3-borrowed	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat3-borrowed	function:stdlib.string/str-copy-borrowed-bytes-into
 call	function:stdlib.string/concat4	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat4	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat4	function:stdlib.string/str-copy-owned-bytes-into
 call	function:stdlib.string/concat4-borrowed	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat4-borrowed	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat4-borrowed	function:stdlib.string/str-copy-borrowed-bytes-into
 call	function:stdlib.string/concat5	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat5	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat5	function:stdlib.string/str-copy-owned-bytes-into
 call	function:stdlib.string/concat5-borrowed	extern:stdlib.string/string-runtime-alloc
+call	function:stdlib.string/concat5-borrowed	function:stdlib.checked_size/overflow
 call	function:stdlib.string/concat5-borrowed	function:stdlib.string/str-copy-borrowed-bytes-into
 call	function:stdlib.string/contains	function:stdlib.string/is-string-prefix-at
 call	function:stdlib.string/contains-char	function:stdlib.string/index-of-byte
@@ -4703,7 +4711,9 @@ call	function:stdlib.sync/semaphore-wait	function:stdlib.sync/semaphore
 call	function:stdlib.sync/semaphore-wait	function:stdlib.thread/semaphore-wait
 call	function:stdlib.sync/test-assert	function:stdlib.sync/test-fail
 call	function:stdlib.sync/write-i64!	function:stdlib.sync/addr->mut-i64
+call	function:stdlib.text_buf/append	function:stdlib.checked_size/overflow
 call	function:stdlib.text_buf/append	function:stdlib.text_buf/chunk-cons
+call	function:stdlib.text_buf/append-buffer	function:stdlib.checked_size/overflow
 call	function:stdlib.text_buf/append-buffer	function:stdlib.text_buf/chunk-list-concat
 call	function:stdlib.text_buf/append-char	function:stdlib.text_buf/append
 call	function:stdlib.text_buf/append-char	function:stdlib.text_buf/char-string
@@ -4738,6 +4748,7 @@ call	function:stdlib.text_buf/reset	function:stdlib.text_buf/clear
 call	function:stdlib.text_buf/text-buf-store-commit-slow	function:stdlib.text_buf/text-buf-store-copy-and-commit
 call	function:stdlib.text_buf/text-buf-store-commit-slow	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
 call	function:stdlib.text_buf/text-buf-store-copy-and-commit	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!
+call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.checked_size/add
 call	function:stdlib.text_buf/text-buf-store-copy-and-commit	function:stdlib.text_buf/text-buf-store-string-stride
 call	function:stdlib.text_buf/text-buf-store-new	function:stdlib.text_buf_family/text-buf-family-arena-owner-root
 call	function:stdlib.text_buf/text-buf-store-string-stride	function:stdlib.text_buf_family/text-buf-family-string-stride
@@ -5643,8 +5654,8 @@ decl	enum:stdlib.random/RandomWeightTotalResult	enum	stdlib/random.tl	125	1	ordi
 decl	enum:stdlib.random/RandomWeightedIndexResult	enum	stdlib/random.tl	119	1	ordinary	-	-	-
 decl	enum:stdlib.random/ResultSystemSeed	enum	stdlib/random.tl	67	1	ordinary	-	-	-
 decl	enum:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/Result	enum	tools/stdlib-safety-audit/roots.tl	0	0	ordinary	stdlib.serialize/serialize	Result	stdlib.serialize:stdlib.serialize/serialize(module_string_11_115_116_100_108_105_98_46_106_115_111_110;type_struct_0_15_AuditJsonRecord)
-decl	enum:stdlib.string/ParseI64Error	enum	stdlib/string.tl	609	1	ordinary	-	-	-
-decl	enum:stdlib.string/ResultParseI64	enum	stdlib/string.tl	618	1	ordinary	-	-	-
+decl	enum:stdlib.string/ParseI64Error	enum	stdlib/string.tl	660	1	ordinary	-	-	-
+decl	enum:stdlib.string/ResultParseI64	enum	stdlib/string.tl	669	1	ordinary	-	-	-
 decl	enum:stdlib.string_utf8/BoundaryResult	enum	stdlib/string_utf8.tl	335	1	ordinary	-	-	-
 decl	enum:stdlib.string_utf8/CountResult	enum	stdlib/string_utf8.tl	315	1	ordinary	-	-	-
 decl	enum:stdlib.string_utf8/DecodeResult	enum	stdlib/string_utf8.tl	59	1	ordinary	-	-	-
@@ -5744,7 +5755,7 @@ decl	extern:stdlib.sync/atomic-i64-cas-ptr!	extern	stdlib/sync.tl	441	3	unsafe	-
 decl	extern:stdlib.sync/atomic-i64-fetch-add-ptr!	extern	stdlib/sync.tl	436	3	unsafe	-	-	-
 decl	extern:stdlib.sync/atomic-i64-load-ptr	extern	stdlib/sync.tl	424	3	unsafe	-	-	-
 decl	extern:stdlib.sync/atomic-i64-store-ptr!	extern	stdlib/sync.tl	428	3	unsafe	-	-	-
-decl	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern	stdlib/text_buf_family.tl	13	3	unsafe	-	-	-
+decl	extern:stdlib.text_buf_family/text-buf-family-copy-bytes!	extern	stdlib/text_buf_family.tl	14	3	unsafe	-	-	-
 decl	extern:stdlib.thread/thread-linux-runtime-init	extern	stdlib/thread.tl	364	3	ordinary	-	-	-
 decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	99	1	ordinary	-	-	-
 decl	function:crypto-success?	function	tools/stdlib-safety-audit/roots.tl	43	3	ordinary	-	-	-
@@ -5843,6 +5854,7 @@ decl	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function	stdlib/by
 decl	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	function	stdlib/byte_buf_core.tl	49	3	ordinary	-	-	-
 decl	function:stdlib.checked_size/add	function	stdlib/checked_size.tl	12	3	ordinary	-	-	-
 decl	function:stdlib.checked_size/elements	function	stdlib/checked_size.tl	26	3	ordinary	-	-	-
+decl	function:stdlib.checked_size/overflow	function	stdlib/checked_size.tl	45	3	ordinary	-	-	-
 decl	function:stdlib.comptime/borrowed-owner-hook	function	stdlib/comptime.tl	488	3	ordinary	-	-	-
 decl	function:stdlib.comptime/box-element-type	function	stdlib/comptime.tl	461	3	ordinary	-	-	-
 decl	function:stdlib.comptime/comptime-error	function	stdlib/comptime.tl	277	3	ordinary	-	-	-
@@ -7760,49 +7772,49 @@ decl	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord
 decl	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/to-json	function	tools/stdlib-safety-audit/roots.tl	9	1	ordinary	stdlib.json/extra-decls	to-json	generated:string_66_115_116_100_108_105_98_46_115_101_114_105_97_108_105_122_101_46_103_101_110_101_114_97_116_101_100_46_115_116_100_108_105_98_46_106_115_111_110_46_115_116_114_117_99_116_95_48_95_49_53_95_65_117_100_105_116_74_115_111_110_82_101_99_111_114_100:string_23_115_116_100_108_105_98_46_106_115_111_110_47_101_120_116_114_97_45_100_101_99_108_115:string_7_116_111_45_106_115_111_110:decls:stdlib.json:stdlib.json/extra-decls(type_struct_0_15_AuditJsonRecord)
 decl	function:stdlib.serialize.generated.stdlib.json.struct_0_15_AuditJsonRecord/value-or	function	tools/stdlib-safety-audit/roots.tl	9	1	ordinary	stdlib.serialize/serialize	value-or	stdlib.serialize:stdlib.serialize/serialize(module_string_11_115_116_100_108_105_98_46_106_115_111_110;type_struct_0_15_AuditJsonRecord)
 decl	function:stdlib.serialize/copy-string	function	stdlib/serialize.tl	66	3	ordinary	-	-	-
-decl	function:stdlib.string/>int	function	stdlib/string.tl	606	3	ordinary	-	-	-
+decl	function:stdlib.string/>int	function	stdlib/string.tl	657	3	ordinary	-	-	-
 decl	function:stdlib.string/append	function	stdlib/string.tl	273	3	ordinary	-	-	-
 decl	function:stdlib.string/char-at	function	stdlib/string.tl	71	3	ordinary	-	-	-
-decl	function:stdlib.string/char-eq	function	stdlib/string.tl	511	3	ordinary	-	-	-
-decl	function:stdlib.string/concat	function	stdlib/string.tl	297	3	ordinary	-	-	-
-decl	function:stdlib.string/concat-all	function	stdlib/string.tl	301	3	ordinary	-	-	-
-decl	function:stdlib.string/concat3	function	stdlib/string.tl	409	3	ordinary	-	-	-
-decl	function:stdlib.string/concat3-borrowed	function	stdlib/string.tl	327	3	ordinary	-	-	-
-decl	function:stdlib.string/concat4	function	stdlib/string.tl	429	3	ordinary	-	-	-
-decl	function:stdlib.string/concat4-borrowed	function	stdlib/string.tl	351	3	ordinary	-	-	-
-decl	function:stdlib.string/concat5	function	stdlib/string.tl	457	3	ordinary	-	-	-
-decl	function:stdlib.string/concat5-borrowed	function	stdlib/string.tl	379	3	ordinary	-	-	-
-decl	function:stdlib.string/contains	function	stdlib/string.tl	766	3	ordinary	-	-	-
-decl	function:stdlib.string/contains-char	function	stdlib/string.tl	784	3	ordinary	-	-	-
-decl	function:stdlib.string/copy	function	stdlib/string.tl	293	3	ordinary	-	-	-
-decl	function:stdlib.string/eq	function	stdlib/string.tl	584	3	ordinary	-	-	-
-decl	function:stdlib.string/index-of-byte	function	stdlib/string.tl	523	3	ordinary	-	-	-
+decl	function:stdlib.string/char-eq	function	stdlib/string.tl	562	3	ordinary	-	-	-
+decl	function:stdlib.string/concat	function	stdlib/string.tl	299	3	ordinary	-	-	-
+decl	function:stdlib.string/concat-all	function	stdlib/string.tl	303	3	ordinary	-	-	-
+decl	function:stdlib.string/concat3	function	stdlib/string.tl	439	3	ordinary	-	-	-
+decl	function:stdlib.string/concat3-borrowed	function	stdlib/string.tl	336	3	ordinary	-	-	-
+decl	function:stdlib.string/concat4	function	stdlib/string.tl	465	3	ordinary	-	-	-
+decl	function:stdlib.string/concat4-borrowed	function	stdlib/string.tl	366	3	ordinary	-	-	-
+decl	function:stdlib.string/concat5	function	stdlib/string.tl	500	3	ordinary	-	-	-
+decl	function:stdlib.string/concat5-borrowed	function	stdlib/string.tl	401	3	ordinary	-	-	-
+decl	function:stdlib.string/contains	function	stdlib/string.tl	817	3	ordinary	-	-	-
+decl	function:stdlib.string/contains-char	function	stdlib/string.tl	835	3	ordinary	-	-	-
+decl	function:stdlib.string/copy	function	stdlib/string.tl	295	3	ordinary	-	-	-
+decl	function:stdlib.string/eq	function	stdlib/string.tl	635	3	ordinary	-	-	-
+decl	function:stdlib.string/index-of-byte	function	stdlib/string.tl	574	3	ordinary	-	-	-
 decl	function:stdlib.string/int->string	function	stdlib/string.tl	131	3	ordinary	-	-	-
 decl	function:stdlib.string/int->string-negative-digit-count	function	stdlib/string.tl	88	3	ordinary	-	-	-
 decl	function:stdlib.string/int->string-write-byte!	function	stdlib/string.tl	79	5	unsafe	-	-	-
 decl	function:stdlib.string/int->string-write-negative-digits!	function	stdlib/string.tl	116	5	unsafe	-	-	-
-decl	function:stdlib.string/is-char-whitespace	function	stdlib/string.tl	515	3	ordinary	-	-	-
-decl	function:stdlib.string/is-string-prefix-at	function	stdlib/string.tl	819	3	ordinary	-	-	-
-decl	function:stdlib.string/parse-i64	function	stdlib/string.tl	638	3	ordinary	-	-	-
-decl	function:stdlib.string/replace	function	stdlib/string.tl	791	3	ordinary	-	-	-
-decl	function:stdlib.string/slice	function	stdlib/string.tl	507	3	ordinary	-	-	-
-decl	function:stdlib.string/slice-view	function	stdlib/string.tl	503	3	ordinary	-	-	-
+decl	function:stdlib.string/is-char-whitespace	function	stdlib/string.tl	566	3	ordinary	-	-	-
+decl	function:stdlib.string/is-string-prefix-at	function	stdlib/string.tl	870	3	ordinary	-	-	-
+decl	function:stdlib.string/parse-i64	function	stdlib/string.tl	689	3	ordinary	-	-	-
+decl	function:stdlib.string/replace	function	stdlib/string.tl	842	3	ordinary	-	-	-
+decl	function:stdlib.string/slice	function	stdlib/string.tl	558	3	ordinary	-	-	-
+decl	function:stdlib.string/slice-view	function	stdlib/string.tl	554	3	ordinary	-	-	-
 decl	function:stdlib.string/str-copy-borrowed-bytes-into	function	stdlib/string.tl	248	5	unsafe	-	-	-
 decl	function:stdlib.string/str-copy-bytes-into	function	stdlib/string.tl	184	5	unsafe	-	-	-
 decl	function:stdlib.string/str-copy-owned-bytes-into	function	stdlib/string.tl	233	5	unsafe	-	-	-
 decl	function:stdlib.string/string-length	function	stdlib/string.tl	63	3	ordinary	-	-	-
 decl	function:stdlib.string/string-ref	function	stdlib/string.tl	67	3	ordinary	-	-	-
-decl	function:stdlib.string/string=?	function	stdlib/string.tl	598	3	ordinary	-	-	-
+decl	function:stdlib.string/string=?	function	stdlib/string.tl	649	3	ordinary	-	-	-
 decl	function:stdlib.string/substring	function	stdlib/string.tl	0	0	ordinary	-	-	-
 decl	function:stdlib.string/substring-bounds-check	function	stdlib/string.tl	160	3	ordinary	-	-	-
 decl	function:stdlib.string/substring-copy-checked	function	stdlib/string.tl	261	5	unsafe	-	-	-
 decl	function:stdlib.string/substring-view	function	stdlib/string.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.string/trim	function	stdlib/string.tl	748	3	ordinary	-	-	-
-decl	function:stdlib.string/trim-left	function	stdlib/string.tl	694	3	ordinary	-	-	-
-decl	function:stdlib.string/trim-left-view	function	stdlib/string.tl	682	3	ordinary	-	-	-
-decl	function:stdlib.string/trim-right	function	stdlib/string.tl	718	3	ordinary	-	-	-
-decl	function:stdlib.string/trim-right-view	function	stdlib/string.tl	706	3	ordinary	-	-	-
-decl	function:stdlib.string/trim-view	function	stdlib/string.tl	730	3	ordinary	-	-	-
+decl	function:stdlib.string/trim	function	stdlib/string.tl	799	3	ordinary	-	-	-
+decl	function:stdlib.string/trim-left	function	stdlib/string.tl	745	3	ordinary	-	-	-
+decl	function:stdlib.string/trim-left-view	function	stdlib/string.tl	733	3	ordinary	-	-	-
+decl	function:stdlib.string/trim-right	function	stdlib/string.tl	769	3	ordinary	-	-	-
+decl	function:stdlib.string/trim-right-view	function	stdlib/string.tl	757	3	ordinary	-	-	-
+decl	function:stdlib.string/trim-view	function	stdlib/string.tl	781	3	ordinary	-	-	-
 decl	function:stdlib.string_utf8/boundary-at	function	stdlib/string_utf8.tl	343	3	ordinary	-	-	-
 decl	function:stdlib.string_utf8/count	function	stdlib/string_utf8.tl	322	3	ordinary	-	-	-
 decl	function:stdlib.string_utf8/decode-at	function	stdlib/string_utf8.tl	112	3	ordinary	-	-	-
@@ -7953,8 +7965,8 @@ decl	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	function	
 decl	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	function	stdlib/text_buf_borrowed.tl	576	1	ordinary	stdlib.text_buf_borrowed/borrowed	text-buf-borrowed-render-list	generated:string_24_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_98_111_114_114_111_119_101_100:string_33_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_98_111_114_114_111_119_101_100_47_98_111_114_114_111_119_101_100:string_29_116_101_120_116_45_98_117_102_45_98_111_114_114_111_119_101_100_45_114_101_110_100_101_114_45_108_105_115_116:decls:stdlib.text_buf_borrowed:stdlib.text_buf_borrowed/borrowed()
 decl	function:stdlib.text_buf_borrowed/text-buf-borrowed-tail-end	function	stdlib/text_buf_borrowed.tl	576	1	ordinary	stdlib.text_buf_borrowed/borrowed	text-buf-borrowed-tail-end	generated:string_24_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_98_111_114_114_111_119_101_100:string_33_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_98_111_114_114_111_119_101_100_47_98_111_114_114_111_119_101_100:string_26_116_101_120_116_45_98_117_102_45_98_111_114_114_111_119_101_100_45_116_97_105_108_45_101_110_100:decls:stdlib.text_buf_borrowed:stdlib.text_buf_borrowed/borrowed()
 decl	function:stdlib.text_buf_borrowed/text-buf-borrowed-view	function	stdlib/text_buf_borrowed.tl	576	1	unsafe	stdlib.text_buf_borrowed/borrowed	text-buf-borrowed-view	generated:string_24_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_98_111_114_114_111_119_101_100:string_33_115_116_100_108_105_98_46_116_101_120_116_95_98_117_102_95_98_111_114_114_111_119_101_100_47_98_111_114_114_111_119_101_100:string_22_116_101_120_116_45_98_117_102_45_98_111_114_114_111_119_101_100_45_118_105_101_119:decls:stdlib.text_buf_borrowed:stdlib.text_buf_borrowed/borrowed()
-decl	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function	stdlib/text_buf_family.tl	21	3	ordinary	-	-	-
-decl	function:stdlib.text_buf_family/text-buf-family-string-stride	function	stdlib/text_buf_family.tl	33	3	ordinary	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-arena-owner-root	function	stdlib/text_buf_family.tl	22	3	ordinary	-	-	-
+decl	function:stdlib.text_buf_family/text-buf-family-string-stride	function	stdlib/text_buf_family.tl	34	3	ordinary	-	-	-
 decl	function:stdlib.thread.generated.i64/join	function	tools/stdlib-safety-audit/roots.tl	20	1	ordinary	stdlib.thread/handle	join	stdlib.thread:stdlib.thread/handle(type_i64)
 decl	function:stdlib.thread.generated.i64/join-value-or	function	tools/stdlib-safety-audit/roots.tl	20	1	ordinary	stdlib.thread/handle	join-value-or	stdlib.thread:stdlib.thread/handle(type_i64)
 decl	function:stdlib.thread.generated.i64/spawn	function	tools/stdlib-safety-audit/roots.tl	20	1	ordinary	stdlib.thread/handle	spawn	stdlib.thread:stdlib.thread/handle(type_i64)
@@ -8374,7 +8386,7 @@ decl	macro:stdlib.str_cat_runtime/str-cat	macro	stdlib/str_cat_runtime.tl	52	3	o
 decl	macro:stdlib.str_cat_runtime/str-cat-pack	macro	stdlib/str_cat_runtime.tl	23	3	ordinary	-	-	-
 decl	macro:stdlib.str_cat_runtime/str-cat-scoped	macro	stdlib/str_cat_runtime.tl	88	3	ordinary	-	-	-
 decl	macro:stdlib.string/string-bytes-copy!	macro	stdlib/string.tl	194	3	ordinary	-	-	-
-decl	macro:stdlib.string/string-bytes-eq	macro	stdlib/string.tl	547	3	ordinary	-	-	-
+decl	macro:stdlib.string/string-bytes-eq	macro	stdlib/string.tl	598	3	ordinary	-	-	-
 decl	macro:stdlib.sync/channel	macro	stdlib/sync.tl	11	3	ordinary	-	-	-
 decl	macro:stdlib.sync/mutex	macro	stdlib/sync.tl	154	3	ordinary	-	-	-
 decl	macro:stdlib.text_buf/append!	macro	stdlib/text_buf.tl	72	3	ordinary	-	-	-
@@ -8383,9 +8395,9 @@ decl	macro:stdlib.text_buf/append-int!	macro	stdlib/text_buf.tl	86	3	ordinary	-	
 decl	macro:stdlib.text_buf/clear!	macro	stdlib/text_buf.tl	90	3	ordinary	-	-	-
 decl	macro:stdlib.text_buf/reset!	macro	stdlib/text_buf.tl	94	3	ordinary	-	-	-
 decl	macro:stdlib.text_buf_borrowed/borrowed	macro	stdlib/text_buf_borrowed.tl	38	3	ordinary	-	-	-
-decl	macro:stdlib.text_buf_family/owned	macro	stdlib/text_buf_family.tl	112	3	ordinary	-	-	-
-decl	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro	stdlib/text_buf_family.tl	76	3	ordinary	-	-	-
-decl	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro	stdlib/text_buf_family.tl	45	3	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/owned	macro	stdlib/text_buf_family.tl	113	3	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/text-buf-owned-store-commit!	macro	stdlib/text_buf_family.tl	77	3	ordinary	-	-	-
+decl	macro:stdlib.text_buf_family/text-buf-owned-store-write!	macro	stdlib/text_buf_family.tl	46	3	ordinary	-	-	-
 decl	macro:stdlib.thread/handle	macro	stdlib/thread.tl	87	3	ordinary	-	-	-
 decl	macro:stdlib.vector.generated.String/pop!	macro	stdlib/env.tl	20	1	ordinary	stdlib.vector/vector	pop!	stdlib.vector:stdlib.vector/vector(type_String)
 decl	macro:stdlib.vector.generated.String/push!	macro	stdlib/env.tl	20	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_String)
@@ -15406,55 +15418,69 @@ operation	function:stdlib.string/concat-all	surface:__tl_string_length
 operation	function:stdlib.string/concat-all	surface:array-length
 operation	function:stdlib.string/concat-all	surface:array-ref
 operation	function:stdlib.string/concat-all	surface:begin
+operation	function:stdlib.string/concat-all	surface:bit-or
+operation	function:stdlib.string/concat-all	surface:if
 operation	function:stdlib.string/concat-all	surface:ptr-cast
 operation	function:stdlib.string/concat-all	surface:string-data
 operation	function:stdlib.string/concat-all	surface:string-from-bytes
 operation	function:stdlib.string/concat-all	surface:unsafe
 operation	function:stdlib.string/concat-all	surface:while
 operation	function:stdlib.string/concat3	surface:+
-operation	function:stdlib.string/concat3	surface:=
+operation	function:stdlib.string/concat3	surface:<
+operation	function:stdlib.string/concat3	surface:<=
 operation	function:stdlib.string/concat3	surface:__tl_string_length
 operation	function:stdlib.string/concat3	surface:begin
+operation	function:stdlib.string/concat3	surface:bit-or
 operation	function:stdlib.string/concat3	surface:if
 operation	function:stdlib.string/concat3	surface:ptr-cast
 operation	function:stdlib.string/concat3	surface:string-from-bytes
 operation	function:stdlib.string/concat3	surface:unsafe
 operation	function:stdlib.string/concat3-borrowed	surface:+
-operation	function:stdlib.string/concat3-borrowed	surface:=
+operation	function:stdlib.string/concat3-borrowed	surface:<
+operation	function:stdlib.string/concat3-borrowed	surface:<=
 operation	function:stdlib.string/concat3-borrowed	surface:__tl_string_length
 operation	function:stdlib.string/concat3-borrowed	surface:begin
+operation	function:stdlib.string/concat3-borrowed	surface:bit-or
 operation	function:stdlib.string/concat3-borrowed	surface:if
 operation	function:stdlib.string/concat3-borrowed	surface:ptr-cast
 operation	function:stdlib.string/concat3-borrowed	surface:string-from-bytes
 operation	function:stdlib.string/concat3-borrowed	surface:unsafe
 operation	function:stdlib.string/concat4	surface:+
-operation	function:stdlib.string/concat4	surface:=
+operation	function:stdlib.string/concat4	surface:<
+operation	function:stdlib.string/concat4	surface:<=
 operation	function:stdlib.string/concat4	surface:__tl_string_length
 operation	function:stdlib.string/concat4	surface:begin
+operation	function:stdlib.string/concat4	surface:bit-or
 operation	function:stdlib.string/concat4	surface:if
 operation	function:stdlib.string/concat4	surface:ptr-cast
 operation	function:stdlib.string/concat4	surface:string-from-bytes
 operation	function:stdlib.string/concat4	surface:unsafe
 operation	function:stdlib.string/concat4-borrowed	surface:+
-operation	function:stdlib.string/concat4-borrowed	surface:=
+operation	function:stdlib.string/concat4-borrowed	surface:<
+operation	function:stdlib.string/concat4-borrowed	surface:<=
 operation	function:stdlib.string/concat4-borrowed	surface:__tl_string_length
 operation	function:stdlib.string/concat4-borrowed	surface:begin
+operation	function:stdlib.string/concat4-borrowed	surface:bit-or
 operation	function:stdlib.string/concat4-borrowed	surface:if
 operation	function:stdlib.string/concat4-borrowed	surface:ptr-cast
 operation	function:stdlib.string/concat4-borrowed	surface:string-from-bytes
 operation	function:stdlib.string/concat4-borrowed	surface:unsafe
 operation	function:stdlib.string/concat5	surface:+
-operation	function:stdlib.string/concat5	surface:=
+operation	function:stdlib.string/concat5	surface:<
+operation	function:stdlib.string/concat5	surface:<=
 operation	function:stdlib.string/concat5	surface:__tl_string_length
 operation	function:stdlib.string/concat5	surface:begin
+operation	function:stdlib.string/concat5	surface:bit-or
 operation	function:stdlib.string/concat5	surface:if
 operation	function:stdlib.string/concat5	surface:ptr-cast
 operation	function:stdlib.string/concat5	surface:string-from-bytes
 operation	function:stdlib.string/concat5	surface:unsafe
 operation	function:stdlib.string/concat5-borrowed	surface:+
-operation	function:stdlib.string/concat5-borrowed	surface:=
+operation	function:stdlib.string/concat5-borrowed	surface:<
+operation	function:stdlib.string/concat5-borrowed	surface:<=
 operation	function:stdlib.string/concat5-borrowed	surface:__tl_string_length
 operation	function:stdlib.string/concat5-borrowed	surface:begin
+operation	function:stdlib.string/concat5-borrowed	surface:bit-or
 operation	function:stdlib.string/concat5-borrowed	surface:if
 operation	function:stdlib.string/concat5-borrowed	surface:ptr-cast
 operation	function:stdlib.string/concat5-borrowed	surface:string-from-bytes
@@ -15971,10 +15997,12 @@ operation	function:stdlib.sync/write-i64!	surface:ptr-offset
 operation	function:stdlib.sync/write-i64!	surface:ptr-write!
 operation	function:stdlib.sync/write-i64!	surface:unsafe
 operation	function:stdlib.text_buf/append	surface:+
+operation	function:stdlib.text_buf/append	surface:<
 operation	function:stdlib.text_buf/append	surface:=
 operation	function:stdlib.text_buf/append	surface:if
 operation	function:stdlib.text_buf/append	surface:string-length
 operation	function:stdlib.text_buf/append-buffer	surface:+
+operation	function:stdlib.text_buf/append-buffer	surface:<
 operation	function:stdlib.text_buf/append-buffer	surface:=
 operation	function:stdlib.text_buf/append-buffer	surface:if
 operation	function:stdlib.text_buf/char-string	surface:-
@@ -16089,7 +16117,6 @@ operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-offset
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:ptr-write!
 operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:unsafe
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:*
-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:+
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:<
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_array-data
 operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_box-get
@@ -19042,6 +19069,7 @@ reaches-operation	function:stdlib.env/path-join	surface:__tl_string_length
 reaches-operation	function:stdlib.env/path-join	surface:array-length
 reaches-operation	function:stdlib.env/path-join	surface:array-ref
 reaches-operation	function:stdlib.env/path-join	surface:begin
+reaches-operation	function:stdlib.env/path-join	surface:bit-or
 reaches-operation	function:stdlib.env/path-join	surface:cast
 reaches-operation	function:stdlib.env/path-join	surface:if
 reaches-operation	function:stdlib.env/path-join	surface:ptr-cast
@@ -19063,6 +19091,7 @@ reaches-operation	function:stdlib.env/path-join-vec	surface:>=
 reaches-operation	function:stdlib.env/path-join-vec	surface:__tl_string_length
 reaches-operation	function:stdlib.env/path-join-vec	surface:array-ref
 reaches-operation	function:stdlib.env/path-join-vec	surface:begin
+reaches-operation	function:stdlib.env/path-join-vec	surface:bit-or
 reaches-operation	function:stdlib.env/path-join-vec	surface:if
 reaches-operation	function:stdlib.env/path-join-vec	surface:ptr-cast
 reaches-operation	function:stdlib.env/path-join-vec	surface:ptr-offset
@@ -19076,12 +19105,14 @@ reaches-operation	function:stdlib.env/path-join-vec	surface:while
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:+
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:-
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:<
+reaches-operation	function:stdlib.env/path-join-vec-tail	surface:<=
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:=
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:>
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:>=
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:__tl_string_length
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:array-ref
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:begin
+reaches-operation	function:stdlib.env/path-join-vec-tail	surface:bit-or
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:if
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:ptr-cast
 reaches-operation	function:stdlib.env/path-join-vec-tail	surface:ptr-offset
@@ -19102,6 +19133,7 @@ reaches-operation	function:stdlib.env/path-join-vec-with-separator	surface:>=
 reaches-operation	function:stdlib.env/path-join-vec-with-separator	surface:__tl_string_length
 reaches-operation	function:stdlib.env/path-join-vec-with-separator	surface:array-ref
 reaches-operation	function:stdlib.env/path-join-vec-with-separator	surface:begin
+reaches-operation	function:stdlib.env/path-join-vec-with-separator	surface:bit-or
 reaches-operation	function:stdlib.env/path-join-vec-with-separator	surface:if
 reaches-operation	function:stdlib.env/path-join-vec-with-separator	surface:ptr-cast
 reaches-operation	function:stdlib.env/path-join-vec-with-separator	surface:ptr-offset
@@ -19126,6 +19158,7 @@ reaches-operation	function:stdlib.env/path-join-with-separator	surface:__tl_stri
 reaches-operation	function:stdlib.env/path-join-with-separator	surface:array-length
 reaches-operation	function:stdlib.env/path-join-with-separator	surface:array-ref
 reaches-operation	function:stdlib.env/path-join-with-separator	surface:begin
+reaches-operation	function:stdlib.env/path-join-with-separator	surface:bit-or
 reaches-operation	function:stdlib.env/path-join-with-separator	surface:cast
 reaches-operation	function:stdlib.env/path-join-with-separator	surface:if
 reaches-operation	function:stdlib.env/path-join-with-separator	surface:ptr-cast
@@ -20675,12 +20708,14 @@ reaches-operation	function:stdlib.format/format-exponent-normalize	surface:+
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:-
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:/
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:<
+reaches-operation	function:stdlib.format/format-exponent-normalize	surface:<=
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:=
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:>
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:>=
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:__tl_string_length
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:__tl_string_ref
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:begin
+reaches-operation	function:stdlib.format/format-exponent-normalize	surface:bit-or
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:cast
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:if
 reaches-operation	function:stdlib.format/format-exponent-normalize	surface:not
@@ -20699,6 +20734,7 @@ reaches-operation	function:stdlib.format/format-f32-core	surface:+
 reaches-operation	function:stdlib.format/format-f32-core	surface:-
 reaches-operation	function:stdlib.format/format-f32-core	surface:/
 reaches-operation	function:stdlib.format/format-f32-core	surface:<
+reaches-operation	function:stdlib.format/format-f32-core	surface:<=
 reaches-operation	function:stdlib.format/format-f32-core	surface:=
 reaches-operation	function:stdlib.format/format-f32-core	surface:>
 reaches-operation	function:stdlib.format/format-f32-core	surface:>=
@@ -20734,6 +20770,7 @@ reaches-operation	function:stdlib.format/format-f32-debug-core	surface:+
 reaches-operation	function:stdlib.format/format-f32-debug-core	surface:-
 reaches-operation	function:stdlib.format/format-f32-debug-core	surface:/
 reaches-operation	function:stdlib.format/format-f32-debug-core	surface:<
+reaches-operation	function:stdlib.format/format-f32-debug-core	surface:<=
 reaches-operation	function:stdlib.format/format-f32-debug-core	surface:=
 reaches-operation	function:stdlib.format/format-f32-debug-core	surface:>
 reaches-operation	function:stdlib.format/format-f32-debug-core	surface:>=
@@ -20771,6 +20808,7 @@ reaches-operation	function:stdlib.format/format-f32-exponent-core	surface:+
 reaches-operation	function:stdlib.format/format-f32-exponent-core	surface:-
 reaches-operation	function:stdlib.format/format-f32-exponent-core	surface:/
 reaches-operation	function:stdlib.format/format-f32-exponent-core	surface:<
+reaches-operation	function:stdlib.format/format-f32-exponent-core	surface:<=
 reaches-operation	function:stdlib.format/format-f32-exponent-core	surface:=
 reaches-operation	function:stdlib.format/format-f32-exponent-core	surface:>
 reaches-operation	function:stdlib.format/format-f32-exponent-core	surface:>=
@@ -20841,6 +20879,7 @@ reaches-operation	function:stdlib.format/format-float-core	surface:+
 reaches-operation	function:stdlib.format/format-float-core	surface:-
 reaches-operation	function:stdlib.format/format-float-core	surface:/
 reaches-operation	function:stdlib.format/format-float-core	surface:<
+reaches-operation	function:stdlib.format/format-float-core	surface:<=
 reaches-operation	function:stdlib.format/format-float-core	surface:=
 reaches-operation	function:stdlib.format/format-float-core	surface:>
 reaches-operation	function:stdlib.format/format-float-core	surface:>=
@@ -20876,6 +20915,7 @@ reaches-operation	function:stdlib.format/format-float-debug-core	surface:+
 reaches-operation	function:stdlib.format/format-float-debug-core	surface:-
 reaches-operation	function:stdlib.format/format-float-debug-core	surface:/
 reaches-operation	function:stdlib.format/format-float-debug-core	surface:<
+reaches-operation	function:stdlib.format/format-float-debug-core	surface:<=
 reaches-operation	function:stdlib.format/format-float-debug-core	surface:=
 reaches-operation	function:stdlib.format/format-float-debug-core	surface:>
 reaches-operation	function:stdlib.format/format-float-debug-core	surface:>=
@@ -20913,6 +20953,7 @@ reaches-operation	function:stdlib.format/format-float-exponent-core	surface:+
 reaches-operation	function:stdlib.format/format-float-exponent-core	surface:-
 reaches-operation	function:stdlib.format/format-float-exponent-core	surface:/
 reaches-operation	function:stdlib.format/format-float-exponent-core	surface:<
+reaches-operation	function:stdlib.format/format-float-exponent-core	surface:<=
 reaches-operation	function:stdlib.format/format-float-exponent-core	surface:=
 reaches-operation	function:stdlib.format/format-float-exponent-core	surface:>
 reaches-operation	function:stdlib.format/format-float-exponent-core	surface:>=
@@ -21049,6 +21090,7 @@ reaches-operation	function:stdlib.format/format-float-parts	surface:+
 reaches-operation	function:stdlib.format/format-float-parts	surface:-
 reaches-operation	function:stdlib.format/format-float-parts	surface:/
 reaches-operation	function:stdlib.format/format-float-parts	surface:<
+reaches-operation	function:stdlib.format/format-float-parts	surface:<=
 reaches-operation	function:stdlib.format/format-float-parts	surface:=
 reaches-operation	function:stdlib.format/format-float-parts	surface:>
 reaches-operation	function:stdlib.format/format-float-parts	surface:>=
@@ -21301,6 +21343,7 @@ reaches-operation	function:stdlib.format/ftoa-pow10-u64	surface:while
 reaches-operation	function:stdlib.format/ftoa-render	surface:+
 reaches-operation	function:stdlib.format/ftoa-render	surface:-
 reaches-operation	function:stdlib.format/ftoa-render	surface:<
+reaches-operation	function:stdlib.format/ftoa-render	surface:<=
 reaches-operation	function:stdlib.format/ftoa-render	surface:=
 reaches-operation	function:stdlib.format/ftoa-render	surface:>
 reaches-operation	function:stdlib.format/ftoa-render	surface:>=
@@ -21309,6 +21352,7 @@ reaches-operation	function:stdlib.format/ftoa-render	surface:__tl_array-set!
 reaches-operation	function:stdlib.format/ftoa-render	surface:__tl_make-array
 reaches-operation	function:stdlib.format/ftoa-render	surface:__tl_string_length
 reaches-operation	function:stdlib.format/ftoa-render	surface:begin
+reaches-operation	function:stdlib.format/ftoa-render	surface:bit-or
 reaches-operation	function:stdlib.format/ftoa-render	surface:cast
 reaches-operation	function:stdlib.format/ftoa-render	surface:if
 reaches-operation	function:stdlib.format/ftoa-render	surface:ptr-cast
@@ -21344,6 +21388,7 @@ reaches-operation	function:stdlib.format/ftoa-shortest	surface:+
 reaches-operation	function:stdlib.format/ftoa-shortest	surface:-
 reaches-operation	function:stdlib.format/ftoa-shortest	surface:/
 reaches-operation	function:stdlib.format/ftoa-shortest	surface:<
+reaches-operation	function:stdlib.format/ftoa-shortest	surface:<=
 reaches-operation	function:stdlib.format/ftoa-shortest	surface:=
 reaches-operation	function:stdlib.format/ftoa-shortest	surface:>
 reaches-operation	function:stdlib.format/ftoa-shortest	surface:>=
@@ -21563,6 +21608,7 @@ reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:+
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:-
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:/
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:<
+reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:<=
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:=
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:>
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:>=
@@ -21571,6 +21617,7 @@ reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:__tl_array-set
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:begin
+reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:bit-or
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:cast
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:if
 reaches-operation	function:stdlib.fs/create-temp-dir-loop	surface:not
@@ -22332,11 +22379,13 @@ reaches-operation	function:stdlib.fs/path-ends-separator?	surface:string-ref
 reaches-operation	function:stdlib.fs/path-join	surface:+
 reaches-operation	function:stdlib.fs/path-join	surface:-
 reaches-operation	function:stdlib.fs/path-join	surface:<
+reaches-operation	function:stdlib.fs/path-join	surface:<=
 reaches-operation	function:stdlib.fs/path-join	surface:=
 reaches-operation	function:stdlib.fs/path-join	surface:>
 reaches-operation	function:stdlib.fs/path-join	surface:>=
 reaches-operation	function:stdlib.fs/path-join	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-join	surface:begin
+reaches-operation	function:stdlib.fs/path-join	surface:bit-or
 reaches-operation	function:stdlib.fs/path-join	surface:cast
 reaches-operation	function:stdlib.fs/path-join	surface:if
 reaches-operation	function:stdlib.fs/path-join	surface:not
@@ -22356,11 +22405,13 @@ reaches-operation	function:stdlib.fs/path-join	surface:while
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:+
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:-
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:<
+reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:<=
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:=
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:>
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:>=
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:begin
+reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:bit-or
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:cast
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:if
 reaches-operation	function:stdlib.fs/path-join-owned-pair	surface:not
@@ -22391,6 +22442,7 @@ reaches-operation	function:stdlib.fs/path-normalize	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-normalize	surface:array-length
 reaches-operation	function:stdlib.fs/path-normalize	surface:array-ref
 reaches-operation	function:stdlib.fs/path-normalize	surface:begin
+reaches-operation	function:stdlib.fs/path-normalize	surface:bit-or
 reaches-operation	function:stdlib.fs/path-normalize	surface:cast
 reaches-operation	function:stdlib.fs/path-normalize	surface:if
 reaches-operation	function:stdlib.fs/path-normalize	surface:not
@@ -22492,6 +22544,7 @@ reaches-operation	function:stdlib.fs/path-safe-relative?	surface:__tl_string_len
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:array-length
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:array-ref
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:begin
+reaches-operation	function:stdlib.fs/path-safe-relative?	surface:bit-or
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:cast
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:if
 reaches-operation	function:stdlib.fs/path-safe-relative?	surface:not
@@ -22511,12 +22564,14 @@ reaches-operation	function:stdlib.fs/path-safe-relative?	surface:while
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:+
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:-
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:<
+reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:<=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:>
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:>=
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:array-ref
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:begin
+reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:bit-or
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:if
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:ptr-cast
 reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:ptr-offset
@@ -22531,12 +22586,14 @@ reaches-operation	function:stdlib.fs/path-segment-vec-render	surface:while
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:+
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:-
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:<
+reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:<=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:>
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:>=
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:array-ref
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:begin
+reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:bit-or
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:if
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:ptr-cast
 reaches-operation	function:stdlib.fs/path-segment-vec-render-from	surface:ptr-offset
@@ -23004,11 +23061,13 @@ reaches-operation	function:stdlib.fs/temp-name	surface:+
 reaches-operation	function:stdlib.fs/temp-name	surface:-
 reaches-operation	function:stdlib.fs/temp-name	surface:/
 reaches-operation	function:stdlib.fs/temp-name	surface:<
+reaches-operation	function:stdlib.fs/temp-name	surface:<=
 reaches-operation	function:stdlib.fs/temp-name	surface:=
 reaches-operation	function:stdlib.fs/temp-name	surface:>
 reaches-operation	function:stdlib.fs/temp-name	surface:>=
 reaches-operation	function:stdlib.fs/temp-name	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/temp-name	surface:begin
+reaches-operation	function:stdlib.fs/temp-name	surface:bit-or
 reaches-operation	function:stdlib.fs/temp-name	surface:cast
 reaches-operation	function:stdlib.fs/temp-name	surface:if
 reaches-operation	function:stdlib.fs/temp-name	surface:ptr-cast
@@ -23057,6 +23116,7 @@ reaches-operation	function:stdlib.fs/try-atomic-replace	surface:+
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:-
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:/
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:<
+reaches-operation	function:stdlib.fs/try-atomic-replace	surface:<=
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:=
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:>
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:>=
@@ -23065,6 +23125,7 @@ reaches-operation	function:stdlib.fs/try-atomic-replace	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:begin
+reaches-operation	function:stdlib.fs/try-atomic-replace	surface:bit-or
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:cast
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:if
 reaches-operation	function:stdlib.fs/try-atomic-replace	surface:ptr->int
@@ -23094,6 +23155,7 @@ reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:atomic-load
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:begin
+reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:bit-or
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:cast
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:if
 reaches-operation	function:stdlib.fs/try-create-temp-dir	surface:int->ptr
@@ -23120,6 +23182,7 @@ reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:+
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:-
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:/
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:<
+reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:<=
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:=
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:>
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:>=
@@ -23128,6 +23191,7 @@ reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:__tl_array-s
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:begin
+reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:bit-or
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:cast
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:if
 reaches-operation	function:stdlib.fs/try-create-temp-dir-in	surface:not
@@ -23514,6 +23578,7 @@ reaches-operation	function:stdlib.fs/try-remove-file-if-exists	surface:unsafe
 reaches-operation	function:stdlib.fs/try-rename	surface:+
 reaches-operation	function:stdlib.fs/try-rename	surface:-
 reaches-operation	function:stdlib.fs/try-rename	surface:<
+reaches-operation	function:stdlib.fs/try-rename	surface:<=
 reaches-operation	function:stdlib.fs/try-rename	surface:=
 reaches-operation	function:stdlib.fs/try-rename	surface:>
 reaches-operation	function:stdlib.fs/try-rename	surface:>=
@@ -23522,6 +23587,7 @@ reaches-operation	function:stdlib.fs/try-rename	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs/try-rename	surface:__tl_make-array
 reaches-operation	function:stdlib.fs/try-rename	surface:__tl_string_length
 reaches-operation	function:stdlib.fs/try-rename	surface:begin
+reaches-operation	function:stdlib.fs/try-rename	surface:bit-or
 reaches-operation	function:stdlib.fs/try-rename	surface:cast
 reaches-operation	function:stdlib.fs/try-rename	surface:if
 reaches-operation	function:stdlib.fs/try-rename	surface:ptr->int
@@ -25825,6 +25891,7 @@ reaches-operation	function:stdlib.io/append-file	surface:+
 reaches-operation	function:stdlib.io/append-file	surface:-
 reaches-operation	function:stdlib.io/append-file	surface:/
 reaches-operation	function:stdlib.io/append-file	surface:<
+reaches-operation	function:stdlib.io/append-file	surface:<=
 reaches-operation	function:stdlib.io/append-file	surface:=
 reaches-operation	function:stdlib.io/append-file	surface:>
 reaches-operation	function:stdlib.io/append-file	surface:>=
@@ -25833,6 +25900,7 @@ reaches-operation	function:stdlib.io/append-file	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/append-file	surface:__tl_make-array
 reaches-operation	function:stdlib.io/append-file	surface:__tl_string_length
 reaches-operation	function:stdlib.io/append-file	surface:begin
+reaches-operation	function:stdlib.io/append-file	surface:bit-or
 reaches-operation	function:stdlib.io/append-file	surface:cast
 reaches-operation	function:stdlib.io/append-file	surface:if
 reaches-operation	function:stdlib.io/append-file	surface:ptr->int
@@ -26082,11 +26150,13 @@ reaches-operation	function:stdlib.io/error-message	surface:+
 reaches-operation	function:stdlib.io/error-message	surface:-
 reaches-operation	function:stdlib.io/error-message	surface:/
 reaches-operation	function:stdlib.io/error-message	surface:<
+reaches-operation	function:stdlib.io/error-message	surface:<=
 reaches-operation	function:stdlib.io/error-message	surface:=
 reaches-operation	function:stdlib.io/error-message	surface:>
 reaches-operation	function:stdlib.io/error-message	surface:>=
 reaches-operation	function:stdlib.io/error-message	surface:__tl_string_length
 reaches-operation	function:stdlib.io/error-message	surface:begin
+reaches-operation	function:stdlib.io/error-message	surface:bit-or
 reaches-operation	function:stdlib.io/error-message	surface:cast
 reaches-operation	function:stdlib.io/error-message	surface:if
 reaches-operation	function:stdlib.io/error-message	surface:ptr-cast
@@ -27516,6 +27586,7 @@ reaches-operation	function:stdlib.io/write-file	surface:+
 reaches-operation	function:stdlib.io/write-file	surface:-
 reaches-operation	function:stdlib.io/write-file	surface:/
 reaches-operation	function:stdlib.io/write-file	surface:<
+reaches-operation	function:stdlib.io/write-file	surface:<=
 reaches-operation	function:stdlib.io/write-file	surface:=
 reaches-operation	function:stdlib.io/write-file	surface:>
 reaches-operation	function:stdlib.io/write-file	surface:>=
@@ -27524,6 +27595,7 @@ reaches-operation	function:stdlib.io/write-file	surface:__tl_array-set!
 reaches-operation	function:stdlib.io/write-file	surface:__tl_make-array
 reaches-operation	function:stdlib.io/write-file	surface:__tl_string_length
 reaches-operation	function:stdlib.io/write-file	surface:begin
+reaches-operation	function:stdlib.io/write-file	surface:bit-or
 reaches-operation	function:stdlib.io/write-file	surface:cast
 reaches-operation	function:stdlib.io/write-file	surface:if
 reaches-operation	function:stdlib.io/write-file	surface:ptr->int
@@ -27543,11 +27615,13 @@ reaches-operation	function:stdlib.io/write-file-failure-message	surface:+
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:-
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:/
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:<
+reaches-operation	function:stdlib.io/write-file-failure-message	surface:<=
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:=
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:>
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:>=
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:__tl_string_length
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:begin
+reaches-operation	function:stdlib.io/write-file-failure-message	surface:bit-or
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:cast
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:if
 reaches-operation	function:stdlib.io/write-file-failure-message	surface:ptr-cast
@@ -27647,6 +27721,7 @@ reaches-operation	function:stdlib.io/write-print-f32	surface:+
 reaches-operation	function:stdlib.io/write-print-f32	surface:-
 reaches-operation	function:stdlib.io/write-print-f32	surface:/
 reaches-operation	function:stdlib.io/write-print-f32	surface:<
+reaches-operation	function:stdlib.io/write-print-f32	surface:<=
 reaches-operation	function:stdlib.io/write-print-f32	surface:=
 reaches-operation	function:stdlib.io/write-print-f32	surface:>
 reaches-operation	function:stdlib.io/write-print-f32	surface:>=
@@ -27683,6 +27758,7 @@ reaches-operation	function:stdlib.io/write-print-f64	surface:+
 reaches-operation	function:stdlib.io/write-print-f64	surface:-
 reaches-operation	function:stdlib.io/write-print-f64	surface:/
 reaches-operation	function:stdlib.io/write-print-f64	surface:<
+reaches-operation	function:stdlib.io/write-print-f64	surface:<=
 reaches-operation	function:stdlib.io/write-print-f64	surface:=
 reaches-operation	function:stdlib.io/write-print-f64	surface:>
 reaches-operation	function:stdlib.io/write-print-f64	surface:>=
@@ -28109,10 +28185,12 @@ reaches-operation	function:stdlib.json/control-escape	surface:+
 reaches-operation	function:stdlib.json/control-escape	surface:-
 reaches-operation	function:stdlib.json/control-escape	surface:/
 reaches-operation	function:stdlib.json/control-escape	surface:<
+reaches-operation	function:stdlib.json/control-escape	surface:<=
 reaches-operation	function:stdlib.json/control-escape	surface:=
 reaches-operation	function:stdlib.json/control-escape	surface:>=
 reaches-operation	function:stdlib.json/control-escape	surface:__tl_string_length
 reaches-operation	function:stdlib.json/control-escape	surface:begin
+reaches-operation	function:stdlib.json/control-escape	surface:bit-or
 reaches-operation	function:stdlib.json/control-escape	surface:if
 reaches-operation	function:stdlib.json/control-escape	surface:ptr-cast
 reaches-operation	function:stdlib.json/control-escape	surface:ptr-offset
@@ -28138,10 +28216,12 @@ reaches-operation	function:stdlib.json/escape-char	surface:+
 reaches-operation	function:stdlib.json/escape-char	surface:-
 reaches-operation	function:stdlib.json/escape-char	surface:/
 reaches-operation	function:stdlib.json/escape-char	surface:<
+reaches-operation	function:stdlib.json/escape-char	surface:<=
 reaches-operation	function:stdlib.json/escape-char	surface:=
 reaches-operation	function:stdlib.json/escape-char	surface:>=
 reaches-operation	function:stdlib.json/escape-char	surface:__tl_string_length
 reaches-operation	function:stdlib.json/escape-char	surface:begin
+reaches-operation	function:stdlib.json/escape-char	surface:bit-or
 reaches-operation	function:stdlib.json/escape-char	surface:if
 reaches-operation	function:stdlib.json/escape-char	surface:ptr-cast
 reaches-operation	function:stdlib.json/escape-char	surface:ptr-offset
@@ -28168,6 +28248,7 @@ reaches-operation	function:stdlib.json/escape-string	surface:__tl_string_length
 reaches-operation	function:stdlib.json/escape-string	surface:array-length
 reaches-operation	function:stdlib.json/escape-string	surface:array-ref
 reaches-operation	function:stdlib.json/escape-string	surface:begin
+reaches-operation	function:stdlib.json/escape-string	surface:bit-or
 reaches-operation	function:stdlib.json/escape-string	surface:box
 reaches-operation	function:stdlib.json/escape-string	surface:cast
 reaches-operation	function:stdlib.json/escape-string	surface:comptime
@@ -28193,6 +28274,7 @@ reaches-operation	function:stdlib.json/f32->number	surface:+
 reaches-operation	function:stdlib.json/f32->number	surface:-
 reaches-operation	function:stdlib.json/f32->number	surface:/
 reaches-operation	function:stdlib.json/f32->number	surface:<
+reaches-operation	function:stdlib.json/f32->number	surface:<=
 reaches-operation	function:stdlib.json/f32->number	surface:=
 reaches-operation	function:stdlib.json/f32->number	surface:>
 reaches-operation	function:stdlib.json/f32->number	surface:>=
@@ -28230,6 +28312,7 @@ reaches-operation	function:stdlib.json/f32->number-text	surface:+
 reaches-operation	function:stdlib.json/f32->number-text	surface:-
 reaches-operation	function:stdlib.json/f32->number-text	surface:/
 reaches-operation	function:stdlib.json/f32->number-text	surface:<
+reaches-operation	function:stdlib.json/f32->number-text	surface:<=
 reaches-operation	function:stdlib.json/f32->number-text	surface:=
 reaches-operation	function:stdlib.json/f32->number-text	surface:>
 reaches-operation	function:stdlib.json/f32->number-text	surface:>=
@@ -28265,6 +28348,7 @@ reaches-operation	function:stdlib.json/f64->number	surface:+
 reaches-operation	function:stdlib.json/f64->number	surface:-
 reaches-operation	function:stdlib.json/f64->number	surface:/
 reaches-operation	function:stdlib.json/f64->number	surface:<
+reaches-operation	function:stdlib.json/f64->number	surface:<=
 reaches-operation	function:stdlib.json/f64->number	surface:=
 reaches-operation	function:stdlib.json/f64->number	surface:>
 reaches-operation	function:stdlib.json/f64->number	surface:>=
@@ -28302,6 +28386,7 @@ reaches-operation	function:stdlib.json/f64->number-text	surface:+
 reaches-operation	function:stdlib.json/f64->number-text	surface:-
 reaches-operation	function:stdlib.json/f64->number-text	surface:/
 reaches-operation	function:stdlib.json/f64->number-text	surface:<
+reaches-operation	function:stdlib.json/f64->number-text	surface:<=
 reaches-operation	function:stdlib.json/f64->number-text	surface:=
 reaches-operation	function:stdlib.json/f64->number-text	surface:>
 reaches-operation	function:stdlib.json/f64->number-text	surface:>=
@@ -28996,6 +29081,7 @@ reaches-operation	function:stdlib.json/parse	surface:array-length
 reaches-operation	function:stdlib.json/parse	surface:array-ref
 reaches-operation	function:stdlib.json/parse	surface:begin
 reaches-operation	function:stdlib.json/parse	surface:bit-and
+reaches-operation	function:stdlib.json/parse	surface:bit-or
 reaches-operation	function:stdlib.json/parse	surface:box
 reaches-operation	function:stdlib.json/parse	surface:cast
 reaches-operation	function:stdlib.json/parse	surface:comptime
@@ -29035,6 +29121,7 @@ reaches-operation	function:stdlib.json/parse-array	surface:array-length
 reaches-operation	function:stdlib.json/parse-array	surface:array-ref
 reaches-operation	function:stdlib.json/parse-array	surface:begin
 reaches-operation	function:stdlib.json/parse-array	surface:bit-and
+reaches-operation	function:stdlib.json/parse-array	surface:bit-or
 reaches-operation	function:stdlib.json/parse-array	surface:box
 reaches-operation	function:stdlib.json/parse-array	surface:cast
 reaches-operation	function:stdlib.json/parse-array	surface:comptime
@@ -29072,6 +29159,7 @@ reaches-operation	function:stdlib.json/parse-escape	surface:__tl_string_length
 reaches-operation	function:stdlib.json/parse-escape	surface:array-length
 reaches-operation	function:stdlib.json/parse-escape	surface:begin
 reaches-operation	function:stdlib.json/parse-escape	surface:bit-and
+reaches-operation	function:stdlib.json/parse-escape	surface:bit-or
 reaches-operation	function:stdlib.json/parse-escape	surface:cast
 reaches-operation	function:stdlib.json/parse-escape	surface:if
 reaches-operation	function:stdlib.json/parse-escape	surface:not
@@ -29137,6 +29225,7 @@ reaches-operation	function:stdlib.json/parse-object	surface:array-length
 reaches-operation	function:stdlib.json/parse-object	surface:array-ref
 reaches-operation	function:stdlib.json/parse-object	surface:begin
 reaches-operation	function:stdlib.json/parse-object	surface:bit-and
+reaches-operation	function:stdlib.json/parse-object	surface:bit-or
 reaches-operation	function:stdlib.json/parse-object	surface:box
 reaches-operation	function:stdlib.json/parse-object	surface:cast
 reaches-operation	function:stdlib.json/parse-object	surface:comptime
@@ -29176,6 +29265,7 @@ reaches-operation	function:stdlib.json/parse-string	surface:array-length
 reaches-operation	function:stdlib.json/parse-string	surface:array-ref
 reaches-operation	function:stdlib.json/parse-string	surface:begin
 reaches-operation	function:stdlib.json/parse-string	surface:bit-and
+reaches-operation	function:stdlib.json/parse-string	surface:bit-or
 reaches-operation	function:stdlib.json/parse-string	surface:box
 reaches-operation	function:stdlib.json/parse-string	surface:cast
 reaches-operation	function:stdlib.json/parse-string	surface:comptime
@@ -29213,6 +29303,7 @@ reaches-operation	function:stdlib.json/parse-unicode-escape	surface:__tl_string_
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:array-length
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:begin
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:bit-and
+reaches-operation	function:stdlib.json/parse-unicode-escape	surface:bit-or
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:cast
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:if
 reaches-operation	function:stdlib.json/parse-unicode-escape	surface:not
@@ -29248,6 +29339,7 @@ reaches-operation	function:stdlib.json/parse-value	surface:array-length
 reaches-operation	function:stdlib.json/parse-value	surface:array-ref
 reaches-operation	function:stdlib.json/parse-value	surface:begin
 reaches-operation	function:stdlib.json/parse-value	surface:bit-and
+reaches-operation	function:stdlib.json/parse-value	surface:bit-or
 reaches-operation	function:stdlib.json/parse-value	surface:box
 reaches-operation	function:stdlib.json/parse-value	surface:cast
 reaches-operation	function:stdlib.json/parse-value	surface:comptime
@@ -29555,6 +29647,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	sur
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-assert-parse-error	surface:comptime
@@ -29753,6 +29846,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:array-length
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:begin
+reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-escape-string	surface:comptime
@@ -29969,6 +30063,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:__tl_s
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:array-length
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:begin
+reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-numbers	surface:comptime
@@ -30035,6 +30130,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:ar
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-array	surface:comptime
@@ -30072,6 +30168,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:_
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:array-length
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:if
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-escape	surface:not
@@ -30137,6 +30234,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:a
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-object	surface:comptime
@@ -30176,6 +30274,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:a
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-string	surface:comptime
@@ -30213,6 +30312,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	s
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:array-length
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:if
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	surface:not
@@ -30248,6 +30348,7 @@ reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:ar
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:array-ref
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:begin
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:bit-and
+reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:bit-or
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:box
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:cast
 reaches-operation	function:stdlib.json/stdlib-inline-test-parse-value	surface:comptime
@@ -30314,6 +30415,7 @@ reaches-operation	function:stdlib.json/stringify	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stringify	surface:array-length
 reaches-operation	function:stdlib.json/stringify	surface:array-ref
 reaches-operation	function:stdlib.json/stringify	surface:begin
+reaches-operation	function:stdlib.json/stringify	surface:bit-or
 reaches-operation	function:stdlib.json/stringify	surface:box
 reaches-operation	function:stdlib.json/stringify	surface:cast
 reaches-operation	function:stdlib.json/stringify	surface:comptime
@@ -30348,6 +30450,7 @@ reaches-operation	function:stdlib.json/stringify-list	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stringify-list	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list	surface:begin
+reaches-operation	function:stdlib.json/stringify-list	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list	surface:box
 reaches-operation	function:stdlib.json/stringify-list	surface:cast
 reaches-operation	function:stdlib.json/stringify-list	surface:comptime
@@ -30382,6 +30485,7 @@ reaches-operation	function:stdlib.json/stringify-list-into	surface:__tl_string_l
 reaches-operation	function:stdlib.json/stringify-list-into	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list-into	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list-into	surface:begin
+reaches-operation	function:stdlib.json/stringify-list-into	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list-into	surface:box
 reaches-operation	function:stdlib.json/stringify-list-into	surface:cast
 reaches-operation	function:stdlib.json/stringify-list-into	surface:comptime
@@ -30416,6 +30520,7 @@ reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:__tl_stri
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-list-into-ref	surface:comptime
@@ -30450,6 +30555,7 @@ reaches-operation	function:stdlib.json/stringify-list-ref	surface:__tl_string_le
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-list-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-list-ref	surface:comptime
@@ -30484,6 +30590,7 @@ reaches-operation	function:stdlib.json/stringify-members	surface:__tl_string_len
 reaches-operation	function:stdlib.json/stringify-members	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members	surface:begin
+reaches-operation	function:stdlib.json/stringify-members	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members	surface:box
 reaches-operation	function:stdlib.json/stringify-members	surface:cast
 reaches-operation	function:stdlib.json/stringify-members	surface:comptime
@@ -30518,6 +30625,7 @@ reaches-operation	function:stdlib.json/stringify-members-into	surface:__tl_strin
 reaches-operation	function:stdlib.json/stringify-members-into	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members-into	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members-into	surface:begin
+reaches-operation	function:stdlib.json/stringify-members-into	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members-into	surface:box
 reaches-operation	function:stdlib.json/stringify-members-into	surface:cast
 reaches-operation	function:stdlib.json/stringify-members-into	surface:comptime
@@ -30552,6 +30660,7 @@ reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:__tl_s
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-members-into-ref	surface:comptime
@@ -30586,6 +30695,7 @@ reaches-operation	function:stdlib.json/stringify-members-ref	surface:__tl_string
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-members-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-members-ref	surface:comptime
@@ -30620,6 +30730,7 @@ reaches-operation	function:stdlib.json/stringify-ref	surface:__tl_string_length
 reaches-operation	function:stdlib.json/stringify-ref	surface:array-length
 reaches-operation	function:stdlib.json/stringify-ref	surface:array-ref
 reaches-operation	function:stdlib.json/stringify-ref	surface:begin
+reaches-operation	function:stdlib.json/stringify-ref	surface:bit-or
 reaches-operation	function:stdlib.json/stringify-ref	surface:box
 reaches-operation	function:stdlib.json/stringify-ref	surface:cast
 reaches-operation	function:stdlib.json/stringify-ref	surface:comptime
@@ -30670,11 +30781,13 @@ reaches-operation	function:stdlib.json/unicode-escape-error	surface:+
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:-
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:/
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:<
+reaches-operation	function:stdlib.json/unicode-escape-error	surface:<=
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:=
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:>
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:>=
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:__tl_string_length
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:begin
+reaches-operation	function:stdlib.json/unicode-escape-error	surface:bit-or
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:cast
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:if
 reaches-operation	function:stdlib.json/unicode-escape-error	surface:ptr-cast
@@ -31741,6 +31854,7 @@ reaches-operation	function:stdlib.msvc/auto-result	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/auto-result	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/auto-result	surface:atomic-load
 reaches-operation	function:stdlib.msvc/auto-result	surface:begin
+reaches-operation	function:stdlib.msvc/auto-result	surface:bit-or
 reaches-operation	function:stdlib.msvc/auto-result	surface:cast
 reaches-operation	function:stdlib.msvc/auto-result	surface:if
 reaches-operation	function:stdlib.msvc/auto-result	surface:int->ptr
@@ -31927,6 +32041,7 @@ reaches-operation	function:stdlib.msvc/find-on-path	surface:array-length
 reaches-operation	function:stdlib.msvc/find-on-path	surface:array-ref
 reaches-operation	function:stdlib.msvc/find-on-path	surface:atomic-load
 reaches-operation	function:stdlib.msvc/find-on-path	surface:begin
+reaches-operation	function:stdlib.msvc/find-on-path	surface:bit-or
 reaches-operation	function:stdlib.msvc/find-on-path	surface:cast
 reaches-operation	function:stdlib.msvc/find-on-path	surface:if
 reaches-operation	function:stdlib.msvc/find-on-path	surface:int->ptr
@@ -32163,6 +32278,7 @@ reaches-operation	function:stdlib.msvc/find-tool-configured	surface:array-length
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:array-ref
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:atomic-load
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:begin
+reaches-operation	function:stdlib.msvc/find-tool-configured	surface:bit-or
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:cast
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:if
 reaches-operation	function:stdlib.msvc/find-tool-configured	surface:int->ptr
@@ -32364,11 +32480,13 @@ reaches-operation	function:stdlib.msvc/path-exists?	surface:unsafe
 reaches-operation	function:stdlib.msvc/path-join	surface:+
 reaches-operation	function:stdlib.msvc/path-join	surface:-
 reaches-operation	function:stdlib.msvc/path-join	surface:<
+reaches-operation	function:stdlib.msvc/path-join	surface:<=
 reaches-operation	function:stdlib.msvc/path-join	surface:=
 reaches-operation	function:stdlib.msvc/path-join	surface:>
 reaches-operation	function:stdlib.msvc/path-join	surface:>=
 reaches-operation	function:stdlib.msvc/path-join	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join	surface:begin
+reaches-operation	function:stdlib.msvc/path-join	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join	surface:cast
 reaches-operation	function:stdlib.msvc/path-join	surface:if
 reaches-operation	function:stdlib.msvc/path-join	surface:not
@@ -32388,11 +32506,13 @@ reaches-operation	function:stdlib.msvc/path-join	surface:while
 reaches-operation	function:stdlib.msvc/path-join3	surface:+
 reaches-operation	function:stdlib.msvc/path-join3	surface:-
 reaches-operation	function:stdlib.msvc/path-join3	surface:<
+reaches-operation	function:stdlib.msvc/path-join3	surface:<=
 reaches-operation	function:stdlib.msvc/path-join3	surface:=
 reaches-operation	function:stdlib.msvc/path-join3	surface:>
 reaches-operation	function:stdlib.msvc/path-join3	surface:>=
 reaches-operation	function:stdlib.msvc/path-join3	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join3	surface:begin
+reaches-operation	function:stdlib.msvc/path-join3	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join3	surface:cast
 reaches-operation	function:stdlib.msvc/path-join3	surface:if
 reaches-operation	function:stdlib.msvc/path-join3	surface:not
@@ -32412,11 +32532,13 @@ reaches-operation	function:stdlib.msvc/path-join3	surface:while
 reaches-operation	function:stdlib.msvc/path-join4	surface:+
 reaches-operation	function:stdlib.msvc/path-join4	surface:-
 reaches-operation	function:stdlib.msvc/path-join4	surface:<
+reaches-operation	function:stdlib.msvc/path-join4	surface:<=
 reaches-operation	function:stdlib.msvc/path-join4	surface:=
 reaches-operation	function:stdlib.msvc/path-join4	surface:>
 reaches-operation	function:stdlib.msvc/path-join4	surface:>=
 reaches-operation	function:stdlib.msvc/path-join4	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join4	surface:begin
+reaches-operation	function:stdlib.msvc/path-join4	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join4	surface:cast
 reaches-operation	function:stdlib.msvc/path-join4	surface:if
 reaches-operation	function:stdlib.msvc/path-join4	surface:not
@@ -32436,11 +32558,13 @@ reaches-operation	function:stdlib.msvc/path-join4	surface:while
 reaches-operation	function:stdlib.msvc/path-join5	surface:+
 reaches-operation	function:stdlib.msvc/path-join5	surface:-
 reaches-operation	function:stdlib.msvc/path-join5	surface:<
+reaches-operation	function:stdlib.msvc/path-join5	surface:<=
 reaches-operation	function:stdlib.msvc/path-join5	surface:=
 reaches-operation	function:stdlib.msvc/path-join5	surface:>
 reaches-operation	function:stdlib.msvc/path-join5	surface:>=
 reaches-operation	function:stdlib.msvc/path-join5	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join5	surface:begin
+reaches-operation	function:stdlib.msvc/path-join5	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join5	surface:cast
 reaches-operation	function:stdlib.msvc/path-join5	surface:if
 reaches-operation	function:stdlib.msvc/path-join5	surface:not
@@ -32460,11 +32584,13 @@ reaches-operation	function:stdlib.msvc/path-join5	surface:while
 reaches-operation	function:stdlib.msvc/path-join6	surface:+
 reaches-operation	function:stdlib.msvc/path-join6	surface:-
 reaches-operation	function:stdlib.msvc/path-join6	surface:<
+reaches-operation	function:stdlib.msvc/path-join6	surface:<=
 reaches-operation	function:stdlib.msvc/path-join6	surface:=
 reaches-operation	function:stdlib.msvc/path-join6	surface:>
 reaches-operation	function:stdlib.msvc/path-join6	surface:>=
 reaches-operation	function:stdlib.msvc/path-join6	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-join6	surface:begin
+reaches-operation	function:stdlib.msvc/path-join6	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-join6	surface:cast
 reaches-operation	function:stdlib.msvc/path-join6	surface:if
 reaches-operation	function:stdlib.msvc/path-join6	surface:not
@@ -32484,10 +32610,12 @@ reaches-operation	function:stdlib.msvc/path-join6	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:ptr-offset
@@ -32501,10 +32629,12 @@ reaches-operation	function:stdlib.msvc/path-list-join2-owned	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:ptr-offset
@@ -32518,10 +32648,12 @@ reaches-operation	function:stdlib.msvc/path-list-join3-owned	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:not
 reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:ptr->int
@@ -32538,10 +32670,12 @@ reaches-operation	function:stdlib.msvc/path-list-join3-with-tail-owned	surface:w
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:ptr-offset
@@ -32555,10 +32689,12 @@ reaches-operation	function:stdlib.msvc/path-list-join4-owned	surface:while
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:not
 reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:ptr->int
@@ -32575,10 +32711,12 @@ reaches-operation	function:stdlib.msvc/path-list-join4-with-tail-owned	surface:w
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:+
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:-
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:<
+reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:<=
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:=
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:>=
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:begin
+reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:if
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:not
 reaches-operation	function:stdlib.msvc/path-list-prepend-owned	surface:ptr->int
@@ -32680,11 +32818,13 @@ reaches-operation	function:stdlib.msvc/sdk-candidate-newer?	surface:while
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:+
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:-
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:<
+reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:=
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:>
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:if
 reaches-operation	function:stdlib.msvc/sdk-include-dir	surface:not
@@ -32715,6 +32855,7 @@ reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:__tl_string_l
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:array-length
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:atomic-load
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:if
 reaches-operation	function:stdlib.msvc/sdk-root-candidates	surface:int->ptr
@@ -32750,6 +32891,7 @@ reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:__tl_string_leng
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:array-ref
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:begin
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:bit-and
+reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:if
 reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:not
@@ -32771,11 +32913,13 @@ reaches-operation	function:stdlib.msvc/sdk-scan-entries	surface:while
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:+
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:-
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:<
+reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:=
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:>
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:if
 reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:not
@@ -32795,11 +32939,13 @@ reaches-operation	function:stdlib.msvc/sdk-ucrt-lib-dir	surface:while
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:+
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:-
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:<
+reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:=
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:>
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:if
 reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:not
@@ -32819,11 +32965,13 @@ reaches-operation	function:stdlib.msvc/sdk-um-lib-dir	surface:while
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:+
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:-
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:<
+reaches-operation	function:stdlib.msvc/sdk-version-root	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:=
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:>
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:>=
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:begin
+reaches-operation	function:stdlib.msvc/sdk-version-root	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:if
 reaches-operation	function:stdlib.msvc/sdk-version-root	surface:not
@@ -32843,6 +32991,7 @@ reaches-operation	function:stdlib.msvc/sdk-version-root	surface:while
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:+
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:-
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:<
+reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:<=
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:=
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:>
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:>=
@@ -32853,6 +33002,7 @@ reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:__tl_string_l
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:array-ref
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:begin
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:bit-and
+reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:bit-or
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:cast
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:if
 reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:not
@@ -32874,6 +33024,7 @@ reaches-operation	function:stdlib.msvc/sdk-version-usable?	surface:while
 reaches-operation	function:stdlib.msvc/search-dirs	surface:+
 reaches-operation	function:stdlib.msvc/search-dirs	surface:-
 reaches-operation	function:stdlib.msvc/search-dirs	surface:<
+reaches-operation	function:stdlib.msvc/search-dirs	surface:<=
 reaches-operation	function:stdlib.msvc/search-dirs	surface:=
 reaches-operation	function:stdlib.msvc/search-dirs	surface:>
 reaches-operation	function:stdlib.msvc/search-dirs	surface:>=
@@ -32884,6 +33035,7 @@ reaches-operation	function:stdlib.msvc/search-dirs	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/search-dirs	surface:array-length
 reaches-operation	function:stdlib.msvc/search-dirs	surface:array-ref
 reaches-operation	function:stdlib.msvc/search-dirs	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs	surface:not
@@ -32904,6 +33056,7 @@ reaches-operation	function:stdlib.msvc/search-dirs	surface:while
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:+
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:-
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:<
+reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:<=
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:=
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:>
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:>=
@@ -32914,6 +33067,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:__tl_string_len
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:array-length
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:array-ref
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:not
@@ -32934,6 +33088,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-owned	surface:while
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:+
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:-
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:<
+reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:<=
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:=
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:>
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:>=
@@ -32943,6 +33098,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:array-ref
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:not
@@ -32963,6 +33119,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec	surface:while
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:+
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:-
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:<
+reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:<=
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:=
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:>
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:>=
@@ -32972,6 +33129,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:__tl_make-a
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:array-ref
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:not
@@ -32992,6 +33150,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec-owned	surface:while
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:+
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:-
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:<
+reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:<=
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:=
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:>
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:>=
@@ -33001,6 +33160,7 @@ reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:__tl_m
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:array-ref
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:begin
+reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:bit-or
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:cast
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:if
 reaches-operation	function:stdlib.msvc/search-dirs-vec-owned-from	surface:not
@@ -33117,6 +33277,7 @@ reaches-operation	function:stdlib.msvc/test-candidates-main	surface:__tl_string_
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:array-length
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:atomic-load
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:begin
+reaches-operation	function:stdlib.msvc/test-candidates-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:if
 reaches-operation	function:stdlib.msvc/test-candidates-main	surface:int->ptr
@@ -33143,6 +33304,7 @@ reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:+
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:-
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:/
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:<
+reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:<=
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:=
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:>
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:>=
@@ -33151,6 +33313,7 @@ reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:__tl_array-
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:begin
+reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:cast
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:if
 reaches-operation	function:stdlib.msvc/test-make-sdk-version	surface:not
@@ -33172,6 +33335,7 @@ reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:+
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:-
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:/
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:<
+reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:<=
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:=
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:>
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:>=
@@ -33180,6 +33344,7 @@ reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:__tl_ar
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:begin
+reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:cast
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:if
 reaches-operation	function:stdlib.msvc/test-make-toolset-version	surface:not
@@ -33225,6 +33390,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:+
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:-
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:/
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:<
+reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:<=
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:=
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:>
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:>=
@@ -33233,6 +33399,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:__tl
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:begin
+reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:cast
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:if
 reaches-operation	function:stdlib.msvc/test-mkdir-sdk-version-roots	surface:not
@@ -33254,6 +33421,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:+
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:-
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:/
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:<
+reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:<=
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:=
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:>
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:>=
@@ -33262,6 +33430,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:__tl_array
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:__tl_make-array
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:begin
+reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:cast
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:if
 reaches-operation	function:stdlib.msvc/test-mkdir-toolset-bin	surface:not
@@ -33379,6 +33548,7 @@ reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_ma
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:atomic-load
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:begin
+reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:bit-or
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:cast
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:if
 reaches-operation	function:stdlib.msvc/test-toolset-fixture-main	surface:int->ptr
@@ -33608,11 +33778,13 @@ reaches-operation	function:stdlib.msvc/tool-process-env-vec	surface:while
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:+
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:-
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:<
+reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:<=
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:=
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:>
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:>=
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:if
 reaches-operation	function:stdlib.msvc/toolset-bin-dir	surface:not
@@ -33664,6 +33836,7 @@ reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:__tl_st
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:array-length
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:atomic-load
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:if
 reaches-operation	function:stdlib.msvc/toolset-parent-candidates	surface:int->ptr
@@ -33698,6 +33871,7 @@ reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:__tl_make-ar
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:array-ref
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:if
 reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:not
@@ -33718,11 +33892,13 @@ reaches-operation	function:stdlib.msvc/toolset-scan-entries	surface:while
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:+
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:-
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:<
+reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:<=
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:=
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:>
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:>=
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:begin
+reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:bit-or
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:cast
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:if
 reaches-operation	function:stdlib.msvc/toolset-tool-path	surface:not
@@ -33784,11 +33960,13 @@ reaches-operation	function:stdlib.msvc/version-read-segment	surface:while
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:+
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:-
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:<
+reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:<=
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:=
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:>
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:>=
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:__tl_string_length
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:begin
+reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:bit-or
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:cast
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:if
 reaches-operation	function:stdlib.msvc/vs-toolset-parent	surface:not
@@ -36732,6 +36910,7 @@ reaches-operation	function:stdlib.process/inherit	surface:array-ref
 reaches-operation	function:stdlib.process/inherit	surface:atomic-load
 reaches-operation	function:stdlib.process/inherit	surface:begin
 reaches-operation	function:stdlib.process/inherit	surface:bit-and
+reaches-operation	function:stdlib.process/inherit	surface:bit-or
 reaches-operation	function:stdlib.process/inherit	surface:cast
 reaches-operation	function:stdlib.process/inherit	surface:if
 reaches-operation	function:stdlib.process/inherit	surface:int->ptr
@@ -36963,6 +37142,7 @@ reaches-operation	function:stdlib.process/process-child-authority-cleanup	surfac
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:atomic-store!
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:begin
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:bit-and
+reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:bit-or
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:cast
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:if
 reaches-operation	function:stdlib.process/process-child-authority-cleanup	surface:int->ptr
@@ -38375,6 +38555,7 @@ reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	su
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:array-length
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:begin
+reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:cast
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:if
 reaches-operation	function:stdlib.process_runtime/finish-bounded-child-output	surface:neg
@@ -38732,6 +38913,7 @@ reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surfac
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:>=
@@ -38740,6 +38922,7 @@ reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surfac
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-contained-failure	surface:not
@@ -39057,6 +39240,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:>=
@@ -39065,6 +39249,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:ar
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-failure-child	surface:not
@@ -39084,6 +39269,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:>=
@@ -39092,6 +39278,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-failure-message	surface:ptr-cast
@@ -39111,6 +39298,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:>=
@@ -39119,6 +39307,7 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:a
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:not
@@ -39159,6 +39348,7 @@ reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surfa
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:>=
@@ -39167,6 +39357,7 @@ reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surfa
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:not
@@ -39186,6 +39377,7 @@ reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:>=
@@ -39198,6 +39390,7 @@ reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:arr
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-finish-child	surface:not
@@ -39234,6 +39427,7 @@ reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:array-re
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:atomic-load
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-inherit	surface:int->ptr
@@ -39276,6 +39470,7 @@ reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:a
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-inherit-parent	surface:int->ptr
@@ -39376,6 +39571,7 @@ reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:ar
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:int->ptr
@@ -39531,6 +39727,7 @@ reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:>=
@@ -39542,6 +39739,7 @@ reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:a
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-read-and-close	surface:not
@@ -39636,6 +39834,7 @@ reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surfac
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-reap-leased-child	surface:int->ptr
@@ -39670,6 +39869,7 @@ reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:>=
@@ -39684,6 +39884,7 @@ reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-release-unwaitable-child	surface:not
@@ -39743,6 +39944,7 @@ reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contai
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:/
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:<=
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:>
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:>=
@@ -39751,6 +39953,7 @@ reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contai
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:array-length
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:begin
+reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:not
@@ -39897,6 +40100,7 @@ reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:ato
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:box
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-start-parent	surface:if
@@ -40015,6 +40219,7 @@ reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:atomi
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-wait-owned	surface:int->ptr
@@ -40210,6 +40415,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-child-authorit
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:begin
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:cast
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:if
 reaches-operation	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	surface:int->ptr
@@ -40544,6 +40750,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-con
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:-
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:/
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:<
+reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:<=
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:=
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:>
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:>=
@@ -40552,6 +40759,7 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-con
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:array-length
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:begin
+reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:cast
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:if
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:not
@@ -40974,6 +41182,7 @@ reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:arr
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:atomic-load
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:begin
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:cast
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:if
 reaches-operation	function:stdlib.process_runtime/tl_process_inherit	surface:int->ptr
@@ -41116,6 +41325,7 @@ reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:atomic
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:atomic-store!
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:begin
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:bit-and
+reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:bit-or
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:cast
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:if
 reaches-operation	function:stdlib.process_runtime/tl_process_wait	surface:int->ptr
@@ -42461,6 +42671,8 @@ reaches-operation	function:stdlib.string/concat-all	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat-all	surface:array-length
 reaches-operation	function:stdlib.string/concat-all	surface:array-ref
 reaches-operation	function:stdlib.string/concat-all	surface:begin
+reaches-operation	function:stdlib.string/concat-all	surface:bit-or
+reaches-operation	function:stdlib.string/concat-all	surface:if
 reaches-operation	function:stdlib.string/concat-all	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat-all	surface:ptr-offset
 reaches-operation	function:stdlib.string/concat-all	surface:string-data
@@ -42470,10 +42682,12 @@ reaches-operation	function:stdlib.string/concat-all	surface:while
 reaches-operation	function:stdlib.string/concat3	surface:+
 reaches-operation	function:stdlib.string/concat3	surface:-
 reaches-operation	function:stdlib.string/concat3	surface:<
+reaches-operation	function:stdlib.string/concat3	surface:<=
 reaches-operation	function:stdlib.string/concat3	surface:=
 reaches-operation	function:stdlib.string/concat3	surface:>=
 reaches-operation	function:stdlib.string/concat3	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat3	surface:begin
+reaches-operation	function:stdlib.string/concat3	surface:bit-or
 reaches-operation	function:stdlib.string/concat3	surface:if
 reaches-operation	function:stdlib.string/concat3	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat3	surface:ptr-offset
@@ -42487,10 +42701,12 @@ reaches-operation	function:stdlib.string/concat3	surface:while
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:+
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:-
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:<
+reaches-operation	function:stdlib.string/concat3-borrowed	surface:<=
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:=
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:>=
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:begin
+reaches-operation	function:stdlib.string/concat3-borrowed	surface:bit-or
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:if
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat3-borrowed	surface:ptr-offset
@@ -42504,10 +42720,12 @@ reaches-operation	function:stdlib.string/concat3-borrowed	surface:while
 reaches-operation	function:stdlib.string/concat4	surface:+
 reaches-operation	function:stdlib.string/concat4	surface:-
 reaches-operation	function:stdlib.string/concat4	surface:<
+reaches-operation	function:stdlib.string/concat4	surface:<=
 reaches-operation	function:stdlib.string/concat4	surface:=
 reaches-operation	function:stdlib.string/concat4	surface:>=
 reaches-operation	function:stdlib.string/concat4	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat4	surface:begin
+reaches-operation	function:stdlib.string/concat4	surface:bit-or
 reaches-operation	function:stdlib.string/concat4	surface:if
 reaches-operation	function:stdlib.string/concat4	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat4	surface:ptr-offset
@@ -42521,10 +42739,12 @@ reaches-operation	function:stdlib.string/concat4	surface:while
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:+
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:-
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:<
+reaches-operation	function:stdlib.string/concat4-borrowed	surface:<=
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:=
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:>=
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:begin
+reaches-operation	function:stdlib.string/concat4-borrowed	surface:bit-or
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:if
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat4-borrowed	surface:ptr-offset
@@ -42538,10 +42758,12 @@ reaches-operation	function:stdlib.string/concat4-borrowed	surface:while
 reaches-operation	function:stdlib.string/concat5	surface:+
 reaches-operation	function:stdlib.string/concat5	surface:-
 reaches-operation	function:stdlib.string/concat5	surface:<
+reaches-operation	function:stdlib.string/concat5	surface:<=
 reaches-operation	function:stdlib.string/concat5	surface:=
 reaches-operation	function:stdlib.string/concat5	surface:>=
 reaches-operation	function:stdlib.string/concat5	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat5	surface:begin
+reaches-operation	function:stdlib.string/concat5	surface:bit-or
 reaches-operation	function:stdlib.string/concat5	surface:if
 reaches-operation	function:stdlib.string/concat5	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat5	surface:ptr-offset
@@ -42555,10 +42777,12 @@ reaches-operation	function:stdlib.string/concat5	surface:while
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:+
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:-
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:<
+reaches-operation	function:stdlib.string/concat5-borrowed	surface:<=
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:=
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:>=
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:__tl_string_length
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:begin
+reaches-operation	function:stdlib.string/concat5-borrowed	surface:bit-or
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:if
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:ptr-cast
 reaches-operation	function:stdlib.string/concat5-borrowed	surface:ptr-offset
@@ -42719,6 +42943,7 @@ reaches-operation	function:stdlib.string/replace	surface:>=
 reaches-operation	function:stdlib.string/replace	surface:__tl_string_length
 reaches-operation	function:stdlib.string/replace	surface:__tl_string_ref
 reaches-operation	function:stdlib.string/replace	surface:begin
+reaches-operation	function:stdlib.string/replace	surface:bit-or
 reaches-operation	function:stdlib.string/replace	surface:cast
 reaches-operation	function:stdlib.string/replace	surface:if
 reaches-operation	function:stdlib.string/replace	surface:not
@@ -44081,8 +44306,10 @@ reaches-operation	function:stdlib.sync/write-i64!	surface:ptr-write!
 reaches-operation	function:stdlib.sync/write-i64!	surface:unsafe
 reaches-operation	function:stdlib.text_buf/append	surface:*
 reaches-operation	function:stdlib.text_buf/append	surface:+
+reaches-operation	function:stdlib.text_buf/append	surface:-
 reaches-operation	function:stdlib.text_buf/append	surface:<
 reaches-operation	function:stdlib.text_buf/append	surface:=
+reaches-operation	function:stdlib.text_buf/append	surface:>
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/append	surface:__tl_make-array
@@ -44213,8 +44440,10 @@ reaches-operation	function:stdlib.text_buf/char-string	surface:unsafe
 reaches-operation	function:stdlib.text_buf/char-string	surface:while
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:*
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:+
+reaches-operation	function:stdlib.text_buf/chunk-cons	surface:-
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:<
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:=
+reaches-operation	function:stdlib.text_buf/chunk-cons	surface:>
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/chunk-cons	surface:__tl_make-array
@@ -44387,8 +44616,10 @@ reaches-operation	function:stdlib.text_buf/format-write-capability	surface:unsaf
 reaches-operation	function:stdlib.text_buf/format-write-capability	surface:while
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:*
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:+
+reaches-operation	function:stdlib.text_buf/format-write-raw	surface:-
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:<
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:=
+reaches-operation	function:stdlib.text_buf/format-write-raw	surface:>
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/format-write-raw	surface:__tl_make-array
@@ -44476,8 +44707,10 @@ reaches-operation	function:stdlib.text_buf/render-chunks	surface:while
 reaches-operation	function:stdlib.text_buf/text-buf-store-capacity	surface:array-length
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:*
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:+
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:-
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:<
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:=
+reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:>
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:__tl_make-array
@@ -44494,7 +44727,9 @@ reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:pt
 reaches-operation	function:stdlib.text_buf/text-buf-store-commit-slow	surface:unsafe
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:*
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:+
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:-
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:<
+reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:>
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf/text-buf-store-copy-and-commit	surface:__tl_make-array
@@ -44591,8 +44826,10 @@ reaches-operation	function:stdlib.text_buf/write-file	surface:unsafe
 reaches-operation	function:stdlib.text_buf/write-file	surface:while
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:*
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:+
+reaches-operation	function:stdlib.text_buf_borrowed/append	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:<
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:=
+reaches-operation	function:stdlib.text_buf_borrowed/append	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append	surface:__tl_make-array
@@ -44708,8 +44945,10 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-copy	surface:tls-curr
 reaches-operation	function:stdlib.text_buf_borrowed/append-copy	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:*
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:+
+reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:<
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:=
+reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append-owned	surface:__tl_make-array
@@ -44733,6 +44972,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:<
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:<=
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:=
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:>=
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:__tl_box-get
@@ -44759,8 +44999,10 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice	surface:while
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:*
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:+
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:<
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:=
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:__tl_make-array
@@ -44784,8 +45026,10 @@ reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-chunks	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:*
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:+
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:<
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:=
+reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/append-slice-unchecked	surface:__tl_make-array
@@ -44917,6 +45161,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/render	surface:/
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:<
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:<=
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:=
+reaches-operation	function:stdlib.text_buf_borrowed/render	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:>=
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:__tl_box-get
@@ -44941,8 +45186,10 @@ reaches-operation	function:stdlib.text_buf_borrowed/render	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/render	surface:while
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:*
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:+
+reaches-operation	function:stdlib.text_buf_borrowed/single	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:<
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:=
+reaches-operation	function:stdlib.text_buf_borrowed/single	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/single	surface:__tl_make-array
@@ -45036,8 +45283,10 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-buf
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-buffer-dense	surface:while
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:*
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:+
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:<
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:=
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-append-tail	surface:__tl_make-array
@@ -45098,8 +45347,10 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-copy-strin
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-copy-string	surface:unsafe
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:*
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:+
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:-
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:<
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:=
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:__tl_box-get
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-chunks	surface:__tl_make-array
@@ -45123,6 +45374,7 @@ reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-lis
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:<
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:<=
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:=
+reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:>
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:>=
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:__tl_array-data
 reaches-operation	function:stdlib.text_buf_borrowed/text-buf-borrowed-render-list	surface:__tl_box-get
@@ -48401,6 +48653,7 @@ scc	function:stdlib.byte_buf_core/byte-buf-builder-to-string	function:stdlib.byt
 scc	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity	function:stdlib.byte_buf_core/byte-buf-builder-with-capacity
 scc	function:stdlib.checked_size/add	function:stdlib.checked_size/add
 scc	function:stdlib.checked_size/elements	function:stdlib.checked_size/elements
+scc	function:stdlib.checked_size/overflow	function:stdlib.checked_size/overflow
 scc	function:stdlib.comptime/borrowed-owner-hook	function:stdlib.comptime/borrowed-owner-hook
 scc	function:stdlib.comptime/box-element-type	function:stdlib.comptime/box-element-type
 scc	function:stdlib.comptime/comptime-error	function:stdlib.comptime/comptime-error

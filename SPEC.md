@@ -5833,8 +5833,8 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
 
 | Operator | Signature | Description |
 |----------|-----------|-------------|
-| `=` | integer integer → bool | Equality |
-| `!=` | integer integer → bool | Inequality |
+| `=` | T T → bool | Equality for supported operands |
+| `!=` | T T → bool | Inequality for supported operands |
 | `<` | integer integer → bool | Less than |
 | `<=` | integer integer → bool | Less than or equal |
 | `>` | integer integer → bool | Greater than |
@@ -5849,7 +5849,9 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
   equal; infinities follow their numeric ordering. Each operand is evaluated
   exactly once. Floating exception flags and signaling-NaN payload/quieting
   behavior are outside this comparison contract.
-- Matching cleanup-free structs, tuples, fixed arrays and enums with visible
+- Both equality operators require matching operand types. For aggregates,
+  built-in equality is available only in the following two cases.
+- Cleanup-free structs, tuples, fixed arrays and enums with visible
   representation compare by value when their leaves are integers, `bool`,
   `char`, `unit`, `f32` or `f64`. Both operators evaluate the left operand once
   before the right operand and compare the values at those points. Equality

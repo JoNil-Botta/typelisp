@@ -12034,39 +12034,36 @@
           (reg.compiler-reg-move-list-add! (&mut builder) 7 9 false true)
           (reg.compiler-reg-move-list-add! (&mut builder) 10 9 false true)
           (reg.compiler-reg-move-builder-finish builder))]
-      ;; Saturated CSR cap (csr-cap = 5, with 7 live params across the call):
-      ;; inner-loop vars 9 & 10 coalesce with each other, NOT with crossing var 7.
-      [sat-guard : reg.CompilerRegCoalesceCrossingGuard
-        (reg.compiler-reg-coalesce-crossing-guard-build
-          (& func)
-          (& idx)
-          types
-          (& scan.clobber-points)
-          (& empty-set)
-          (& empty-set)
-          (& empty-set)
-          5
-          12)]
-      ;; Unsaturated CSR cap (csr-cap = 16): guard inactive, 7/9/10 all coalesce.
-      [unsat-guard : reg.CompilerRegCoalesceCrossingGuard
-        (reg.compiler-reg-coalesce-crossing-guard-build
-          (& func)
-          (& idx)
-          types
-          (& scan.clobber-points)
-          (& empty-set)
-          (& empty-set)
-          (& empty-set)
-          16
-          12)]
-      ;; Direct synthetic check: same-value pair (7 <-> 9) bypasses crossing guard.
+      [pass1-parents : (__tl_dyn-array i64) (__tl_make-array i64 12)]
+      [pass1-partial : (__tl_dyn-array i64) (__tl_make-array i64 12)]
+      [spilled-table : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-make 12)]
+      [reg-table : reg.CompilerRegAssignmentTable
+        (reg.compiler-reg-assignment-table-make 12)]
       [sv-parents : (__tl_dyn-array i64) (__tl_make-array i64 12)]
       (for [i (iterator.range 0 12)]
+        (set! (array-ref pass1-parents i) i)
+        (set! (array-ref pass1-partial i) i)
         (set! (array-ref sv-parents i) i))
+      ;; Pass-1 merged {7, 9, 10} into call-spanning root 7 and spilled it.
+      (set! (array-ref pass1-parents 9) 7)
+      (set! (array-ref pass1-parents 10) 7)
+      ;; Secondary case: Pass-1 merged {7, 10} into root 7 (spilled), leaving 9
+      ;; outside root 7; poisoned root 7 must still not absorb 9 in Pass-2.
+      (set! (array-ref pass1-partial 10) 7)
+      ;; Direct synthetic check: same-value pair (7 <-> 9) bypasses crossing guard.
       (set! (array-ref sv-parents 9) 7)
+      (reg.compiler-reg-assignment-table-insert spilled-table 7 (Spill 0))
+      (reg.compiler-reg-assignment-table-insert spilled-table 9 (Spill 0))
+      (reg.compiler-reg-assignment-table-insert spilled-table 10 (Spill 0))
+      (reg.compiler-reg-assignment-table-insert reg-table 7 (Register 12))
+      (reg.compiler-reg-assignment-table-insert reg-table 9 (Register 12))
+      (reg.compiler-reg-assignment-table-insert reg-table 10 (Register 12))
       (let
-        [sat-guard-sv : reg.CompilerRegCoalesceCrossingGuard
-          (reg.compiler-reg-coalesce-crossing-guard-build
+        ;; Spilled Pass-1 class {7, 9, 10}: guard blocks merging crossing 7 with
+        ;; call-free-loop vars 9 & 10 while keeping 9 & 10 coalesced together.
+        [spilled-guard : reg.CompilerRegCoalesceCrossingGuard
+          (reg.compiler-reg-coalesce-crossing-guard-build-from-spills
             (& func)
             (& idx)
             types
@@ -12074,9 +12071,50 @@
             (& empty-set)
             (& empty-set)
             (& empty-set)
-            5
+            (& pass1-parents)
+            spilled-table
             12)]
-        [sat-map : reg.CompilerRegCoalesceMap
+        ;; Spilled Pass-1 partial class {7, 10}: poisoned 7 is also blocked from
+        ;; absorbing unpoisoned call-free-loop var 9.
+        [partial-guard : reg.CompilerRegCoalesceCrossingGuard
+          (reg.compiler-reg-coalesce-crossing-guard-build-from-spills
+            (& func)
+            (& idx)
+            types
+            (& scan.clobber-points)
+            (& empty-set)
+            (& empty-set)
+            (& empty-set)
+            (& pass1-partial)
+            spilled-table
+            12)]
+        ;; Register-homed Pass-1 class {7, 9, 10}: guard stays inactive and
+        ;; 7/9/10 all coalesce as usual (no redundant loop-boundary copies).
+        [reg-guard : reg.CompilerRegCoalesceCrossingGuard
+          (reg.compiler-reg-coalesce-crossing-guard-build-from-spills
+            (& func)
+            (& idx)
+            types
+            (& scan.clobber-points)
+            (& empty-set)
+            (& empty-set)
+            (& empty-set)
+            (& pass1-parents)
+            reg-table
+            12)]
+        [spilled-guard-sv : reg.CompilerRegCoalesceCrossingGuard
+          (reg.compiler-reg-coalesce-crossing-guard-build-from-spills
+            (& func)
+            (& idx)
+            types
+            (& scan.clobber-points)
+            (& empty-set)
+            (& empty-set)
+            (& empty-set)
+            (& pass1-parents)
+            spilled-table
+            12)]
+        [spilled-map : reg.CompilerRegCoalesceMap
           (reg.compiler-reg-coalesce-map-build
             (& moves)
             (& idx)
@@ -12084,8 +12122,8 @@
             (& empty-set)
             12
             (& (__tl_make-array i64 0))
-            (&mut sat-guard))]
-        [unsat-map : reg.CompilerRegCoalesceMap
+            (&mut spilled-guard))]
+        [partial-map : reg.CompilerRegCoalesceMap
           (reg.compiler-reg-coalesce-map-build
             (& moves)
             (& idx)
@@ -12093,7 +12131,16 @@
             (& empty-set)
             12
             (& (__tl_make-array i64 0))
-            (&mut unsat-guard))]
+            (&mut partial-guard))]
+        [reg-map : reg.CompilerRegCoalesceMap
+          (reg.compiler-reg-coalesce-map-build
+            (& moves)
+            (& idx)
+            types
+            (& empty-set)
+            12
+            (& (__tl_make-array i64 0))
+            (&mut reg-guard))]
         [sv-map : reg.CompilerRegCoalesceMap
           (reg.compiler-reg-coalesce-map-build
             (& moves)
@@ -12102,37 +12149,53 @@
             (& empty-set)
             12
             (& sv-parents)
-            (&mut sat-guard-sv))]
-        [sat-r7 : i64
+            (&mut spilled-guard-sv))]
+        [sp-r7 : i64
           (reg.compiler-reg-coalesce-map-root-from-parents
-            (& sat-map.parents)
+            (& spilled-map.parents)
             7)]
-        [sat-r9 : i64
+        [sp-r9 : i64
           (reg.compiler-reg-coalesce-map-root-from-parents
-            (& sat-map.parents)
+            (& spilled-map.parents)
             9)]
-        [sat-r10 : i64
+        [sp-r10 : i64
           (reg.compiler-reg-coalesce-map-root-from-parents
-            (& sat-map.parents)
+            (& spilled-map.parents)
             10)]
-        [unsat-r7 : i64
+        [pt-r7 : i64
           (reg.compiler-reg-coalesce-map-root-from-parents
-            (& unsat-map.parents)
+            (& partial-map.parents)
             7)]
-        [unsat-r9 : i64
+        [pt-r9 : i64
           (reg.compiler-reg-coalesce-map-root-from-parents
-            (& unsat-map.parents)
+            (& partial-map.parents)
+            9)]
+        [pt-r10 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& partial-map.parents)
+            10)]
+        [rg-r7 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& reg-map.parents)
+            7)]
+        [rg-r9 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& reg-map.parents)
             9)]
         [sv-r7 : i64
           (reg.compiler-reg-coalesce-map-root-from-parents (& sv-map.parents) 7)]
         [sv-r9 : i64
           (reg.compiler-reg-coalesce-map-root-from-parents (& sv-map.parents) 9)]
         (and
-          ;; Saturated: inner-loop 9 & 10 stay together, kept apart from crossing 7
-          (= sat-r9 sat-r10)
-          (!= sat-r7 sat-r9)
-          ;; Unsaturated: safe coalescing preserved
-          (= unsat-r7 unsat-r9)
+          ;; Spilled Pass-1 class: inner-loop 9 & 10 stay together, kept apart from 7
+          (= sp-r9 sp-r10)
+          (!= sp-r7 sp-r9)
+          ;; Partial Pass-1 spilled class {7, 10}: 7 also cannot absorb sibling 9
+          (= pt-r9 pt-r10)
+          (!= pt-r7 pt-r9)
+          ;; Register-homed Pass-1 class: guard stays empty, safe coalescing preserved
+          (= (array-length reg-guard.spans-call) 0)
+          (= rg-r7 rg-r9)
           ;; Same-value pair: bypasses crossing guard
           (= sv-r7 sv-r9))))))
 

@@ -127202,7 +127202,30 @@
                           diagnostic
                           (macro-diagnostic-site-span "" span))))]
                   [(No) (Err diag)])
-                (Err diag))))]))))
+                ;; A spanned evaluation or fuel failure is in the macro's body.
+                (let
+                  [code : String
+                    (cdiag.compiler-diagnostic-code-or-empty diagnostic)]
+                  [path-id : i64
+                    (if (and
+                      (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
+                      (or
+                        (string.eq (& code) "E0506")
+                        (string.eq (& code) "E0507")))
+                      (macro-definition-path-id
+                        ctx
+                        (ci.intern
+                          (macro-decl-name-display
+                            macro-name-id
+                            fallback-module-id)))
+                      -1)]
+                  (if (< path-id 0)
+                    (Err diag)
+                    (Err
+                      (box
+                        (cdiag.compiler-diagnostic-with-path
+                          diagnostic
+                          (& (ci.intern-str path-id))))))))))]))))
 
 (define (macro-bind-transformer-expanded-profiled
   [ctx : TcContext]

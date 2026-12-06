@@ -3223,6 +3223,36 @@
       (cdiag.compiler-diagnostic-code-category
         (& (cdiag.compiler-diagnostic-code-or-empty (& diag)))))))
 
+;; Fuel can run out at a node without a span of its own. Give that failure
+;; the innermost enclosing span; typecheck places a macro-body span in the
+;; macro's definition file. Other span-less failures keep their pathless
+;; start, which typecheck anchors at the invocation as the native route does.
+(define (ctfe-fuel-diagnostic-at-span
+  [diag : (Box cdiag.CompilerDiagnostic)]
+  [span : ast.AstSourceSpan])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (let
+    [diagnostic (& (deref diag))]
+    (if (and
+      (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
+      (= (cdiag.compiler-diagnostic-line diagnostic) 1)
+      (= (cdiag.compiler-diagnostic-col diagnostic) 1)
+      (= (cdiag.compiler-diagnostic-end-line diagnostic) 1)
+      (= (cdiag.compiler-diagnostic-end-col diagnostic) 1)
+      (string.eq
+        (cdiag.compiler-diagnostic-code-or-empty diagnostic)
+        (cdiag.compiler-diagnostic-code-for-macro-kind (ComptimeFuel))))
+      (box
+        (cdiag.compiler-diagnostic-with-primary-span
+          diagnostic
+          (cdiag.CompilerDiagnosticSpan
+            ""
+            (ast.ast-source-span-start-line span)
+            (ast.ast-source-span-start-col span)
+            (ast.ast-source-span-end-line span)
+            (ast.ast-source-span-end-col span))))
+      diag)))
+
 (define (ctfe-evaluation-error [expr : (& ast.AstExpr)] [message : String])
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (box (ctfe-diagnostic-at-expr (ComptimeEvaluation) expr message)))
@@ -4926,8 +4956,11 @@
 
 (define (ctfe-eval-node [expr : (& ast.AstExpr)] [env : CtfeEnv] [fuel : i64]) : ResultCtfe
   (match expr
-    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _)
-         (Comptime inner-box) (Ann inner-box _))
+    [(Spanned inner-box span)
+      (match (compiler-ctfe-eval (& (ctfe-ast-get env inner-box)) env fuel)
+        [(Ok value next-fuel) (Ok value next-fuel)]
+        [(Err diag) (Err (ctfe-fuel-diagnostic-at-span diag span))])]
+    [(or (MacroExpansion inner-box _ _) (Comptime inner-box) (Ann inner-box _))
       (compiler-ctfe-eval (& (ctfe-ast-get env inner-box)) env fuel)]
     [(Literal lit)
       (ctfe-eval-literal lit expr (ctfe-env-structural-session env) fuel)]

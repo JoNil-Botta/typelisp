@@ -2609,6 +2609,14 @@
 (defmacro (intern-compat-state-str [state : Expr] [id : Expr]) : String
   `(intern-array-shared-view (__tl-project-field-name ,state "pool-slots") ,id))
 
+;; The spelling of plain pool `id` in the state stored at `address`, read in
+;; place: copying the whole state out to read one slot costs more than the read.
+(define (intern-compat-state-address-str [address : i64] [id : i64]) : String
+  (unsafe
+    (intern-compat-state-str
+      (deref (int->ptr address : (Ptr InternCompatState)))
+      id)))
+
 (define (intern-compat-state-id-str
   [state : (& state InternCompatState)]
   [id : InternId]) : String

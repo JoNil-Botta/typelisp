@@ -5850,6 +5850,8 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
   exactly once. Floating exception flags and signaling-NaN payload/quieting
   behavior are outside this comparison contract.
 - String equality uses `(string-eq s1 s2)` or `(string=? s1 s2)`.
+- The operands of `=` and `!=` cannot be bare `str`, `bytes`, or `Slice`
+  referents, including through region wrappers or when obtained by dereference.
 
 ### 5.6 `(if cond then else)` — conditional
 

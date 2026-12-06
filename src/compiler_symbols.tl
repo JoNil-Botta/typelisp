@@ -2329,31 +2329,46 @@
             (+= i 1)))
         head)]))
 
-(define (compiler-symbols-module-has-macro-map?
-  [symbols : (& symbols CompilerSymbols)]
-  [target-module-id : i64]) : bool
-  (match (compiler-symbols-reference-shared-view symbols)
-    [(CompilerSymbols _ _ macros _ _ _)
-      (let
-        [capacity : i64 (array-length macros.keys)]
-        (for [index (iterator.range 0 capacity)]
-          (if (> (array-ref macros.keys index) 0)
-            (let
-              [handle : i64 (array-ref macros.values index)]
-              (when
-                (and
-                  (=
-                    (compiler-symbol-handle-kind handle)
-                    (compiler-symbol-kind-defmacro))
-                  (=
-                    (compiler-symbols-owner-module-id-at-index-or
-                      symbols
-                      (compiler-symbol-handle-index handle)
-                      (compiler-symbol-root-module-id))
-                    target-module-id))
-                (return true)))
-            unit))
-        false)]))
+(define (compiler-symbols-defmacro-decl? [decl : (& ast.AstDecl)]) : bool
+  (match decl
+    [(DefMacro _ _ _ _ _) true]
+    [(Unsafe inner-box) (compiler-symbols-defmacro-decl? (& (deref inner-box)))]
+    [_ false]))
+
+;; Modules that own an indexed macro declaration, one bit per intern name id,
+;; set by `compiler-symbols-index-decl` (the only writer of declarations and
+;; their owners). Every macro-map handle names such a declaration, so a clear
+;; bit proves a module has no macro in any table. A set bit may be stale (the
+;; table was dropped, or the alias pass removed the module's aliases); the
+;; caller then removes aliases that are not there, which changes nothing.
+(define compiler-symbols-macro-owner-bits : (__tl_dyn-array i64)
+  (__tl_make-array i64 (shr (ci.intern-capacity) 6)))
+
+(define (compiler-symbols-macro-owner-bit-in-range? [module-id : i64]) : bool
+  (and (>= module-id 0) (< module-id (ci.intern-capacity))))
+
+(define (compiler-symbols-note-macro-owner! [module-id : i64]) : unit
+  (when
+    (compiler-symbols-macro-owner-bit-in-range? module-id)
+    (let
+      [word : i64 (shr module-id 6)]
+      (set!
+        (array-ref compiler-symbols-macro-owner-bits word)
+        (bit-or
+          (array-ref compiler-symbols-macro-owner-bits word)
+          (shl 1 (bit-and module-id 63)))))))
+
+;; Whether `module-id` may own a macro of the table: false only when no table
+;; ever indexed a macro declaration it owns. Ids outside the name range
+;; answer true.
+(define (compiler-symbols-module-may-own-macro? [module-id : i64]) : bool
+  (if (compiler-symbols-macro-owner-bit-in-range? module-id)
+    (!=
+      (bit-and
+        (array-ref compiler-symbols-macro-owner-bits (shr module-id 6))
+        (shl 1 (bit-and module-id 63)))
+      0)
+    true))
 
 (define (compiler-symbols-remove-module-macro-aliases-from-map
   [symbols : (& CompilerSymbols)]
@@ -2501,16 +2516,20 @@
   [remove-bare? : bool]) : CompilerSymbols
   (let
     [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls (& symbols))]
+    ;; Alias edits never move declarations or owners, so the owner lane is
+    ;; read once rather than projected out of the table per handle.
+    [owners : (__tl_dyn-array i64)
+      (compiler-symbols-owner-module-ids (& symbols))]
     [count : i64 (compiler-symbols-decl-count (& symbols))]
     [cur-symbols : CompilerSymbols symbols]
-    (for [index (iterator.range first count)]
+    (for [index
+      (iterator.range
+        (if (< first 0)
+          0
+          first)
+        count)]
       (when
-        (=
-          (compiler-symbols-owner-module-id-at-index-or
-            (& cur-symbols)
-            index
-            -1)
-          target-module-id)
+        (= (array-ref owners index) target-module-id)
         (match (ast.ast-decl-unwrapped (& (array-ref decls index)))
           [(DefMacro _ name _ _ _)
             (let
@@ -2610,9 +2629,7 @@
                     (sym_i64_env.sym-i64-contains-id
                       macro-modules
                       target-module-id)
-                    (compiler-symbols-module-has-macro-map?
-                      cur-symbols
-                      target-module-id))]
+                    (compiler-symbols-module-may-own-macro? target-module-id))]
                 [without-bare-macros : CompilerSymbols
                   (if target-has-macros
                     (compiler-symbols-remove-module-macro-aliases-indexed
@@ -2919,6 +2936,9 @@
             (owned_view.compiler-owned-reference-shared-view decl))]
         (+= compiler-symbols-revision 1)
         (compiler-symbol-map-mutated! (&mut types))
+        (when
+          (compiler-symbols-defmacro-decl? (& indexed))
+          (compiler-symbols-note-macro-owner! module-id))
         (set! (array-ref decls index) indexed)
         (set! (array-ref owner-module-ids index) module-id)
         (set!

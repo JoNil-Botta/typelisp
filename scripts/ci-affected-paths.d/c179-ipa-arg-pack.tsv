@@ -1,0 +1,3 @@
+path	required	advisory	reason
+src/compiler_opt_ipa_pack.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/ipa_arg_pack_tailrec.tl	stage2-native-integration-corpus	@corpus	Verifies IPA invariant-arg context packing (loop, self-SCC, mutual-SCC) and phi-return tailrec across opt levels.

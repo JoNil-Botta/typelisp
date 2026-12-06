@@ -3907,16 +3907,16 @@
         (and
           (string.eq
             default-report
-            "package.multi/multi\ttemplate-node:in-arena\n")
+            "package.multi/multi\ttemplate-pattern:unsupported\n")
           (=
             (producer-test-string-count
               full-report
-              "package.multi/multi\tblocked\ttemplate-node:in-arena\n")
+              "package.multi/multi\tblocked\ttemplate-pattern:unsupported\n")
             1)
           (=
             (producer-test-string-count
               full-report
-              "package.multi/multi\tblocked\ttemplate-node:with-arena\n")
+              "package.multi/multi\tblocked\ttemplate-match-arm:unsupported-pattern\n")
             1)
           (=
             (producer-test-string-count
@@ -3980,7 +3980,7 @@
     [captures : compiler_tlci_native_producer.TlciNativeMacroCaptures
       (compiler_tlci_native_producer.tlci-native-macro-captures-new)]
     (match (parse_core.parse-ast-source
-      "(module package.multi)\n(defmacro (multi [value : Expr]) : Expr `(begin (in-arena a value) (with-arena a value) ,value))\n")
+      "(module package.multi)\n(defmacro (multi [value : Expr]) : Expr `(begin (match value [(Some 1) 0]) (match value [(or A B) 0]) ,value))\n")
       [(Err _) false]
       [(Ok program)
         (match program

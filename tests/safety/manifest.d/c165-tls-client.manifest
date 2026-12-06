@@ -1,0 +1,2 @@
+c165_tls_client_gate_reject|check-fail|tests/safety/c165_tls_client_gate_reject.tl|-|requires unsafe context
+c165_tls_leaf_forge_reject|check-fail|tests/safety/c165_tls_leaf_forge_reject.tl|-|cannot construct stdlib.net.tls_client_verify/VerifiedLeaf with an opaque field outside its module family

@@ -892,8 +892,10 @@
             n
             base.slot))))))
 
-;: Workspace frame over the public modulus of a checked key, loaded into
-;: slots with R^2 and R. The caller wipes the workspace on every exit.
+;: Workspace frame over the public modulus of a checked key, with R^2 and R
+;: recomputed for the class radix R = 2^(32n): the core's R^2 uses the
+;: modulus's own limb count, which is smaller when n is shorter than its
+;: class. The caller wipes the workspace on every exit.
 (unsafe
   (define (key-frame [ws : (&mut Workspace)] [key : (& core.RsaPublicKey)]) : FrameResult
     (unless
@@ -921,10 +923,8 @@
               base.slot))]
         (unsafe
           (for [i (iterator.range 0 n)]
-            (st! f.m i (array-ref key.modulus.limbs i))
-            (st! f.rr i (array-ref key.r-squared.limbs i)))
-          (set-small! (slot f slot-aux) n 1)
-          (mont-mul! f.one (slot f slot-aux) f.rr f.m f.n0 (slot f slot-t) n))
+            (st! f.m i (array-ref key.modulus.limbs i)))
+          (montgomery-setup! f))
         (OkFrame f)))))
 
 ;: out = 2^(64n) mod m, then R mod m; m is odd and above two.
@@ -2467,3 +2467,38 @@
           1
           "retired prime unusable")
         (close-prime prime)))))
+
+;: n = 2^2048 + 1 is shorter than its 3072-bit class; 1 and n-1 are fixed
+;: points of x^e for odd e, so both must pass the fault check.
+(test
+  crypto-rsa-arith-short-modulus-release
+  (let
+    [class : RsaArithClass (class-of 3072)]
+    [n-bytes : buf.ByteBuf
+      (hex-bytes
+        "0100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001")]
+    [e-bytes : buf.ByteBuf (hex-bytes "010001")]
+    [one-bytes : buf.ByteBuf
+      (hex-bytes
+        "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001")]
+    [top-bytes : buf.ByteBuf
+      (hex-bytes
+        "0100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")]
+    [key : core.RsaPublicKey
+      (match (core.parse-public-key
+        (buf.as-bytes (& n-bytes))
+        (buf.as-bytes (& e-bytes)))
+        [(OkRsaPublicKey key) key]
+        [(ErrRsaPublicKey _) (io.panic "public key")])]
+    (with
+      ([ws (workspace-of class) close-workspace]
+        [one (raw-limbs class (ModulusWidth) (& one-bytes)) close-limbs]
+        [top (raw-limbs class (ModulusWidth) (& top-bytes)) close-limbs])
+      (let
+        [work : i64
+          (release-count (&mut ws) (& key) (& one) (& one) (& one-bytes))]
+        (test.assert-i64-eq
+          (release-count (&mut ws) (& key) (& top) (& top) (& top-bytes))
+          work
+          "n-1 release work")
+        (test.assert-true (workspace-wiped? (& ws)) "workspace wiped")))))

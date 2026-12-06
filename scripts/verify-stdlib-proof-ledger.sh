@@ -152,7 +152,7 @@ build_tools_worker() {
         claim_task "$_btw_work/claim.$_btw_idx" || continue
         _btw_rc=0
         "$COMPILER" build "$tool/$_btw_name.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/$_btw_name$suffix" </dev/null >"$_btw_work/out.$_btw_idx" 2>&1 || _btw_rc=$?
-        printf '%s\n' "$_btw_rc" > "$_btw_work/rc.$_btw_idx"
+        printf '%s\n' "$_btw_rc" > "$_btw_work/rc.$_btw_idx" || return 1
     done < "$_btw_work/tasks"
 }
 
@@ -203,19 +203,19 @@ census_worker() {
         _cw_tag=$((100000 + _cw_idx))
         _cw_rc=0
         "$w/configs$suffix" "$_cw_path" "$tool/configuration.tsv" </dev/null > "$_cw_work/raw.$_cw_tag" 2> "$_cw_work/sample.$_cw_tag" || _cw_rc=$?
-        printf '%s\n' "$_cw_rc" > "$_cw_work/rc.$_cw_tag"
         if [ "$_cw_rc" -eq 0 ]; then
             # A predicate may occur multiple times in one source. The census records
             # each distinct atom and its disposition once.
-            sort -u "$_cw_work/raw.$_cw_tag" > "$_cw_work/sorted.$_cw_tag"
-            rm -f "$_cw_work/raw.$_cw_tag"
+            sort -u "$_cw_work/raw.$_cw_tag" > "$_cw_work/sorted.$_cw_tag" || return 1
+            rm -f "$_cw_work/raw.$_cw_tag" || return 1
             _cw_shard=$census/${_cw_path#stdlib/}.tsv
             if [ -f "$_cw_shard" ] && [ ! -L "$_cw_shard" ]; then
                 _cw_diff_rc=0
                 diff -u --strip-trailing-cr "$_cw_shard" "$_cw_work/sorted.$_cw_tag" > "$_cw_work/diff.$_cw_tag" 2>&1 || _cw_diff_rc=$?
-                printf '%s\n' "$_cw_diff_rc" > "$_cw_work/diff-rc.$_cw_tag"
+                printf '%s\n' "$_cw_diff_rc" > "$_cw_work/diff-rc.$_cw_tag" || return 1
             fi
         fi
+        printf '%s\n' "$_cw_rc" > "$_cw_work/rc.$_cw_tag" || return 1
     done < "$w/source-paths"
 }
 
@@ -359,7 +359,7 @@ inline_list_worker() {
         claim_task "$_ilw_work/claim.$_ilw_idx" || continue
         _ilw_rc=0
         query_inline_list "$_ilw_path" "$_ilw_variant" "$_ilw_work/out.$_ilw_idx" "$_ilw_work/err.$_ilw_idx" || _ilw_rc=$?
-        printf '%s\n' "$_ilw_rc" > "$_ilw_work/rc.$_ilw_idx"
+        printf '%s\n' "$_ilw_rc" > "$_ilw_work/rc.$_ilw_idx" || return 1
     done < "$w/inline-pairs"
 }
 prewarm_inline_evidence() {
@@ -523,11 +523,11 @@ observe_worker() {
         done
         _ow_rc=0
         "$w/observe$suffix" "$tool/roots.tl" "$_ow_target" "$@" </dev/null > "$_ow_work/$_ow_key.raw" 2> "$_ow_work/$_ow_key.sample" || _ow_rc=$?
-        printf '%s\n' "$_ow_rc" > "$_ow_work/$_ow_key.rc"
         if [ "$_ow_rc" -eq 0 ]; then
-            sort -u "$_ow_work/$_ow_key.raw" > "$_ow_work/$_ow_key.events"
-            rm -f "$_ow_work/$_ow_key.raw"
+            sort -u "$_ow_work/$_ow_key.raw" > "$_ow_work/$_ow_key.events" || return 1
+            rm -f "$_ow_work/$_ow_key.raw" || return 1
         fi
+        printf '%s\n' "$_ow_rc" > "$_ow_work/$_ow_key.rc" || return 1
     done < "$_ow_work/tasks"
 }
 
@@ -539,11 +539,11 @@ graph_worker() {
         claim_task "$_gw_work/claim.$_gw_idx" || continue
         _gw_rc=0
         "$w/graph$suffix" "$w/profiles/$_gw_group.events" </dev/null > "$_gw_work/$_gw_group.reach" 2> "$_gw_work/$_gw_group.sample" || _gw_rc=$?
-        printf '%s\n' "$_gw_rc" > "$_gw_work/$_gw_group.rc"
         if [ "$_gw_rc" -eq 0 ]; then
-            sort -u "$w/profiles/$_gw_group.events" "$_gw_work/$_gw_group.reach" > "$_gw_work/$_gw_group.graph"
-            rm -f "$_gw_work/$_gw_group.reach"
+            sort -u "$w/profiles/$_gw_group.events" "$_gw_work/$_gw_group.reach" > "$_gw_work/$_gw_group.graph" || return 1
+            rm -f "$_gw_work/$_gw_group.reach" || return 1
         fi
+        printf '%s\n' "$_gw_rc" > "$_gw_work/$_gw_group.rc" || return 1
     done < "$w/unique-groups"
 }
 
@@ -555,11 +555,11 @@ policy_worker() {
         claim_task "$_pw_work/claim.$_pw_idx" || continue
         _pw_rc=0
         "$w/policy$suffix" "$w/profiles/$_pw_group.graph" "$policy" </dev/null > "$_pw_work/$_pw_group.join" 2> "$_pw_work/$_pw_group.sample" || _pw_rc=$?
-        printf '%s\n' "$_pw_rc" > "$_pw_work/$_pw_group.rc"
         if [ "$_pw_rc" -eq 0 ]; then
-            sort -u "$_pw_work/$_pw_group.join" > "$_pw_work/$_pw_group.rows"
-            rm -f "$_pw_work/$_pw_group.join"
+            sort -u "$_pw_work/$_pw_group.join" > "$_pw_work/$_pw_group.rows" || return 1
+            rm -f "$_pw_work/$_pw_group.join" || return 1
         fi
+        printf '%s\n' "$_pw_rc" > "$_pw_work/$_pw_group.rc" || return 1
     done < "$_pw_work/tasks"
 }
 

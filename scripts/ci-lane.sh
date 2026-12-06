@@ -671,7 +671,7 @@ mv "$LANE_BACKGROUND/status.tmp" "$LANE_BACKGROUND/status"'
 
 lane_verify_bootstrap_set() {
     while [ ! -e "$LANE_TRANSPORT/ready" ] && [ ! -e "$LANE_TRANSPORT/none" ] && lane_verify_running; do
-        sleep 5
+        sleep 1
     done
     if [ -e "$LANE_TRANSPORT/ready" ] && [ -s "$LANE_TRANSPORT/export/bootstrap-set.tar" ]; then
         echo "[ci-lane] bootstrap set packed: $(cat "$LANE_TRANSPORT/export/bootstrap-set.sha256")" >&2

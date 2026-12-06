@@ -592,10 +592,10 @@
 ;: Numeric renderers own their precision semantics, so this shared fallback
 ;: truncates only nonnumeric output. TypeLisp text and `char` are byte-oriented:
 ;: the precision boundary neither decodes nor validates UTF-8.
-(define (format-rendered-display-length
+(define (format-borrowed-display-length
   [rendered-len : i64]
   [numeric? : bool]
-  [options : FormatOptions]) : i64
+  [options : (& FormatOptions)]) : i64
   (if (if numeric?
     false
     (if options.precision-present
@@ -604,16 +604,29 @@
     options.precision
     rendered-len))
 
-;: Apply shared Display precision, byte width, alignment, sign, and zero padding.
+;: Resolve the Display padding length for options held by value.
+(define (format-rendered-display-length
+  [rendered-len : i64]
+  [numeric? : bool]
+  [options : FormatOptions]) : i64
+  (format-borrowed-display-length rendered-len numeric? (& options)))
+
+;: Layout can reuse the rendered text or replace it with a fresh String: in the
+;: active arena inside `with-arena`, heap memory outside one.
+(defenum FormatLayout
+  (KeepRendered)
+  (ReplaceRendered String))
+
+;: Calculate shared Display precision, byte width, alignment, sign and zero padding.
 ;:
 ;: The value renderer has already chosen Display/type-specific text. Padding
 ;: therefore follows nonnumeric byte truncation and composes with owner-module
 ;: `to-string`. Numeric zero padding keeps a leading sign and a
 ;: `0x`/`0X`/`0o`/`0b` prefix before the inserted zeroes.
-(define (format-apply-options
-  [rendered : String]
+(define (format-layout
+  [rendered : (& str)]
   [numeric? : bool]
-  [options : FormatOptions]) : String
+  [options : (& FormatOptions)]) : FormatLayout
   ;; FormatOptions is public; parser validation is not a caller capability.
   (when
     (or
@@ -621,23 +634,23 @@
       (and options.precision-present (< options.precision 0)))
     (format-runtime-abort-string "format: negative width or precision"))
   (let
-    [rendered-len : i64 (string.string-length (& rendered))]
+    [rendered-len : i64 (string.string-length rendered)]
     [display-len : i64
-      (format-rendered-display-length rendered-len numeric? options)]
+      (format-borrowed-display-length rendered-len numeric? options)]
     [source-sign-len : i64
       (if (if numeric?
         (> rendered-len 0)
         false)
-        (if (= (cast (string.string-ref (& rendered) 0) : i64) 45)
+        (if (= (cast (string.string-ref rendered 0) : i64) 45)
           1
           0)
         0)]
     [source-nan? : bool
       (if (and numeric? (= rendered-len 3))
         (and
-          (= (cast (string.string-ref (& rendered) 0) : i64) 78)
-          (= (cast (string.string-ref (& rendered) 1) : i64) 97)
-          (= (cast (string.string-ref (& rendered) 2) : i64) 78))
+          (= (cast (string.string-ref rendered 0) : i64) 78)
+          (= (cast (string.string-ref rendered 1) : i64) 97)
+          (= (cast (string.string-ref rendered 2) : i64) 78))
         false)]
     [add-plus? : bool
       (if (if numeric?
@@ -654,10 +667,9 @@
       (>= (- rendered-len source-sign-len) 2)
       false)
       (let
-        [first : i64
-          (cast (string.string-ref (& rendered) source-sign-len) : i64)]
+        [first : i64 (cast (string.string-ref rendered source-sign-len) : i64)]
         [second : i64
-          (cast (string.string-ref (& rendered) (+ source-sign-len 1)) : i64)]
+          (cast (string.string-ref rendered (+ source-sign-len 1)) : i64)]
         (if (if (= first 48)
           (or (= second 120) (= second 88) (= second 111) (= second 98))
           false)
@@ -672,7 +684,7 @@
           content-len)]
       [padding : i64 (- output-len content-len)]
       (if (and (= display-len rendered-len) (= padding 0) (not add-plus?))
-        rendered
+        (KeepRendered)
         (let
           [dst : (MutPtr u8) (string.string-runtime-alloc output-len)]
           [zero-pad? : bool
@@ -696,7 +708,7 @@
                 unit)
               (unsafe
                 (format-copy-rendered-range!
-                  (& rendered)
+                  rendered
                   source-sign-len
                   dst
                   cursor
@@ -707,7 +719,7 @@
               (set! cursor (+ cursor padding))
               (unsafe
                 (format-copy-rendered-range!
-                  (& rendered)
+                  rendered
                   (+ source-sign-len prefix-len)
                   dst
                   cursor
@@ -742,7 +754,7 @@
                 unit)
               (unsafe
                 (format-copy-rendered-range!
-                  (& rendered)
+                  rendered
                   source-sign-len
                   dst
                   cursor
@@ -753,8 +765,29 @@
                   (- output-len right-padding)
                   right-padding
                   options.fill))))
-          (unsafe
-            (string-from-bytes (ptr-cast dst : (Ptr u8)) output-len)))))))
+          (ReplaceRendered
+            (unsafe
+              (string-from-bytes (ptr-cast dst : (Ptr u8)) output-len))))))))
+
+;: Apply the layout, reusing the owned input when it needs no changes.
+(define (format-apply-options
+  [rendered : String]
+  [numeric? : bool]
+  [options : FormatOptions]) : String
+  (match (format-layout (& rendered) numeric? (& options))
+    [(KeepRendered) rendered]
+    [(ReplaceRendered text) text]))
+
+;: Write a scoped render while the source and any replacement are live.
+(define (format-write-layout!
+  [formatter : (&mut Formatter)]
+  [write-piece : (-> (&mut sink Formatter) (& piece str) unit)]
+  [text : (& str)]
+  [numeric? : bool]
+  [options : (& FormatOptions)]) : unit
+  (match (format-layout text numeric? options)
+    [(KeepRendered) (write-piece formatter text)]
+    [(ReplaceRendered replacement) (write-piece formatter (& replacement))]))
 
 ;; The deterministic pure-TypeLisp f64 renderer is defined below the template
 ;; parser. Keeping it in this module makes `stdlib.format` independent of I/O.
@@ -774,6 +807,46 @@
   [precision-type-source : type]
   [precision-value : comptime.Expr]
   [selector-expr : comptime.Expr]) : String
+  `(stdlib.format.format-value-for-writer
+    ,(comptime.type-expr value-type-expr)
+    ,value
+    ,fill-expr
+    ,alignment-expr
+    ,sign-expr
+    ,alternate-expr
+    ,zero-expr
+    ,width-kind-expr
+    ,(comptime.type-expr width-type-source)
+    ,width-value
+    ,precision-kind-expr
+    ,(comptime.type-expr precision-type-source)
+    ,precision-value
+    ,selector-expr
+    0
+    0))
+
+;: Render one placeholder, optionally into a borrowed piece writer.
+;:
+;: With `write-piece` and `formatter` both zero this is `format-value-resolved`.
+;: Otherwise the render, or its layout replacement, reaches `write-piece` while
+;: it is live, and the expansion yields an empty String.
+(defmacro (format-value-for-writer
+  [value-type-expr : type]
+  [value : comptime.Expr]
+  [fill-expr : comptime.Expr]
+  [alignment-expr : comptime.Expr]
+  [sign-expr : comptime.Expr]
+  [alternate-expr : comptime.Expr]
+  [zero-expr : comptime.Expr]
+  [width-kind-expr : comptime.Expr]
+  [width-type-source : type]
+  [width-value : comptime.Expr]
+  [precision-kind-expr : comptime.Expr]
+  [precision-type-source : type]
+  [precision-value : comptime.Expr]
+  [selector-expr : comptime.Expr]
+  [write-piece : comptime.Expr]
+  [formatter : comptime.Expr]) : String
   (match fill-expr
     [(comptime.Expr.Int fill-code)
       (match alignment-expr
@@ -1554,21 +1627,49 @@
                                                 ,transported-precision))]
                                           [_ rendered])
                                         rendered))]
+                                  [borrow-layout? : bool
+                                    (match write-piece
+                                      [(comptime.Expr.Int _) false]
+                                      [_ true])]
                                   [formatted : comptime.Expr
                                     (if default-options?
-                                      rendered-with-precision
-                                      `(stdlib.format.format-apply-options
-                                        ,rendered-with-precision
-                                        ,(comptime.expr-bool numeric?)
-                                        (stdlib.format.FormatOptions
-                                          (cast ,fill-expr : char)
-                                          ,alignment-expr
-                                          ,sign-expr
-                                          (!= ,alternate-expr 0)
-                                          (!= ,effective-zero 0)
-                                          ,effective-width
-                                          (!= ,precision-kind-expr 0)
-                                          ,transported-precision)))]
+                                      (if borrow-layout?
+                                        `(let
+                                          [__tl_format_rendered
+                                            ,rendered-with-precision]
+                                          (,write-piece
+                                            ,formatter
+                                            (& __tl_format_rendered))
+                                          "")
+                                        rendered-with-precision)
+                                      (let
+                                        [layout-options : comptime.Expr
+                                          `(stdlib.format.FormatOptions
+                                            (cast ,fill-expr : char)
+                                            ,alignment-expr
+                                            ,sign-expr
+                                            (!= ,alternate-expr 0)
+                                            (!= ,effective-zero 0)
+                                            ,effective-width
+                                            (!= ,precision-kind-expr 0)
+                                            ,transported-precision)]
+                                        (if borrow-layout?
+                                          `(let
+                                            [__tl_format_layout_text
+                                              ,rendered-with-precision]
+                                            [__tl_format_layout_options
+                                              ,layout-options]
+                                            (stdlib.format.format-write-layout!
+                                              ,formatter
+                                              ,write-piece
+                                              (& __tl_format_layout_text)
+                                              ,(comptime.expr-bool numeric?)
+                                              (& __tl_format_layout_options))
+                                            "")
+                                          `(stdlib.format.format-apply-options
+                                            ,rendered-with-precision
+                                            ,(comptime.expr-bool numeric?)
+                                            ,layout-options))))]
                                   [precision-checked : comptime.Expr
                                     (if precision-runtime?
                                       (comptime.expr-let-scope
@@ -3408,12 +3509,49 @@
   [precision-source : type]
   [precision-value : comptime.Expr]
   [selector-expr : comptime.Expr]) : String
+  `(stdlib.format.format-stream-piece-at-resolved!
+    ,(comptime.type-expr source-type)
+    ,formatter
+    0
+    ,runtime-value
+    ,fill-expr
+    ,alignment-expr
+    ,sign-expr
+    ,alternate-expr
+    ,zero-expr
+    ,width-kind-expr
+    ,(comptime.type-expr width-source)
+    ,width-value
+    ,precision-kind-expr
+    ,(comptime.type-expr precision-source)
+    ,precision-value
+    ,selector-expr))
+
+;: Stream one value like `format-stream-value-at-resolved!`, writing its pieces
+;: through `write-piece` when it is not zero.
+(defmacro (format-stream-piece-at-resolved!
+  [source-type : type]
+  [formatter : comptime.Expr]
+  [write-piece : comptime.Expr]
+  [runtime-value : comptime.Expr]
+  [fill-expr : comptime.Expr]
+  [alignment-expr : comptime.Expr]
+  [sign-expr : comptime.Expr]
+  [alternate-expr : comptime.Expr]
+  [zero-expr : comptime.Expr]
+  [width-kind-expr : comptime.Expr]
+  [width-source : type]
+  [width-value : comptime.Expr]
+  [precision-kind-expr : comptime.Expr]
+  [precision-source : type]
+  [precision-value : comptime.Expr]
+  [selector-expr : comptime.Expr]) : String
   (let
     [fallback-name : String
       (comptime.syntax-name-fresh "__tl_format_stream_piece")]
     [fallback-var : comptime.Expr (comptime.expr-var fallback-name)]
     [fallback-value : comptime.Expr
-      `(stdlib.format.format-value-resolved
+      `(stdlib.format.format-value-for-writer
         ,(comptime.type-expr source-type)
         ,runtime-value
         ,fill-expr
@@ -3427,16 +3565,21 @@
         ,precision-kind-expr
         ,(comptime.type-expr precision-source)
         ,precision-value
-        ,selector-expr)]
+        ,selector-expr
+        ,write-piece
+        ,formatter)]
     [fallback : comptime.Expr
-      (comptime.expr-let-scope
-        fallback-name
-        fallback-value
-        `(begin
-          (stdlib.format.formatter-write-string! ,formatter ,fallback-var)
-          ""))]
+      (match write-piece
+        [(comptime.Expr.Int _)
+          (comptime.expr-let-scope
+            fallback-name
+            fallback-value
+            `(begin
+              (stdlib.format.formatter-write-string! ,formatter ,fallback-var)
+              ""))]
+        [_ fallback-value])]
     [direct : comptime.Expr
-      `(stdlib.format.format-stream-value-at-default-resolved!
+      `(stdlib.format.format-stream-default-for-writer!
         ,(comptime.type-expr source-type)
         ,formatter
         ,runtime-value
@@ -3451,7 +3594,8 @@
         ,precision-kind-expr
         ,(comptime.type-expr precision-source)
         ,precision-value
-        ,selector-expr)]
+        ,selector-expr
+        ,write-piece)]
     (match fill-expr
       [(comptime.Expr.Int fill)
         (if (= fill 32)
@@ -3499,6 +3643,19 @@
   [source-type : type]
   [formatter : comptime.Expr]
   [runtime-value : comptime.Expr]) : String
+  `(stdlib.format.format-stream-owner-for-writer!
+    ,(comptime.type-expr source-type)
+    ,formatter
+    ,runtime-value
+    0))
+
+;: Invoke a nominal owner's direct formatter hook, or write the default render
+;: through `write-piece` (zero: the Formatter) when the owner defines none.
+(defmacro (format-stream-owner-for-writer!
+  [source-type : type]
+  [formatter : comptime.Expr]
+  [runtime-value : comptime.Expr]
+  [write-piece : comptime.Expr]) : String
   (let
     [source-kind : String (type-kind source-type)]
     [borrowed? : bool
@@ -3543,12 +3700,17 @@
         ,(comptime.type-expr source-type)
         0
         "")]
+    [write-call : comptime.Expr
+      (match write-piece
+        [(comptime.Expr.Int _)
+          `(stdlib.format.formatter-write-string! ,formatter ,fallback-var)]
+        [_ `(,write-piece ,formatter (& ,fallback-var))])]
     [fallback : comptime.Expr
       (comptime.expr-let-scope
         fallback-name
         fallback-value
         `(begin
-          (stdlib.format.formatter-write-string! ,formatter ,fallback-var)
+          ,write-call
           ""))]
     (match dispatch
       [3
@@ -3589,6 +3751,43 @@
   [precision-source : type]
   [precision-value : comptime.Expr]
   [selector-expr : comptime.Expr]) : String
+  `(stdlib.format.format-stream-default-for-writer!
+    ,(comptime.type-expr source-type)
+    ,formatter
+    ,runtime-value
+    ,fill-expr
+    ,alignment-expr
+    ,sign-expr
+    ,alternate-expr
+    ,zero-expr
+    ,width-kind-expr
+    ,(comptime.type-expr width-source)
+    ,width-value
+    ,precision-kind-expr
+    ,(comptime.type-expr precision-source)
+    ,precision-value
+    ,selector-expr
+    0))
+
+;: Stream one default-display value, writing a render that has no direct hook
+;: through `write-piece` (zero: the Formatter).
+(defmacro (format-stream-default-for-writer!
+  [source-type : type]
+  [formatter : comptime.Expr]
+  [runtime-value : comptime.Expr]
+  [fill-expr : comptime.Expr]
+  [alignment-expr : comptime.Expr]
+  [sign-expr : comptime.Expr]
+  [alternate-expr : comptime.Expr]
+  [zero-expr : comptime.Expr]
+  [width-kind-expr : comptime.Expr]
+  [width-source : type]
+  [width-value : comptime.Expr]
+  [precision-kind-expr : comptime.Expr]
+  [precision-source : type]
+  [precision-value : comptime.Expr]
+  [selector-expr : comptime.Expr]
+  [write-piece : comptime.Expr]) : String
   (let
     [source-kind : String (type-kind source-type)]
     [borrowed? : bool
@@ -3635,12 +3834,17 @@
         ,(comptime.type-expr precision-source)
         ,precision-value
         ,selector-expr)]
+    [write-call : comptime.Expr
+      (match write-piece
+        [(comptime.Expr.Int _)
+          `(stdlib.format.formatter-write-string! ,formatter ,fallback-var)]
+        [_ `(,write-piece ,formatter (& ,fallback-var))])]
     [fallback : comptime.Expr
       (comptime.expr-let-scope
         fallback-name
         fallback-value
         `(begin
-          (stdlib.format.formatter-write-string! ,formatter ,fallback-var)
+          ,write-call
           ""))]
     (match value-kind
       ["arguments"
@@ -3660,20 +3864,23 @@
             ,formatter)
           "")]
       ["struct"
-        `(stdlib.format.format-stream-direct-owner-at-resolved!
+        `(stdlib.format.format-stream-owner-for-writer!
           ,(comptime.type-expr source-type)
           ,formatter
-          ,runtime-value)]
+          ,runtime-value
+          ,write-piece)]
       ["enum"
-        `(stdlib.format.format-stream-direct-owner-at-resolved!
+        `(stdlib.format.format-stream-owner-for-writer!
           ,(comptime.type-expr source-type)
           ,formatter
-          ,runtime-value)]
+          ,runtime-value
+          ,write-piece)]
       ["region"
-        `(stdlib.format.format-stream-direct-owner-at-resolved!
+        `(stdlib.format.format-stream-owner-for-writer!
           ,(comptime.type-expr source-type)
           ,formatter
-          ,runtime-value)]
+          ,runtime-value
+          ,write-piece)]
       [_ fallback])))
 
 ;: Classify and stream one value through an exclusive Formatter reference.
@@ -3704,6 +3911,223 @@
     ,precision-kind-expr
     ,precision-value
     ,selector-expr))
+
+;: Return a type witness for a bound operand that can receive the live Formatter.
+(defmacro (format-writer-hook-probe [candidate : comptime.Expr]) : comptime.Expr
+  (let
+    [source-type : comptime.Expr (comptime.expr-type candidate)]
+    [source-reference? : bool
+      (match (type-kind source-type)
+        ["ref" true]
+        ["mut-ref" true]
+        [_ false])]
+    [value-type : comptime.Expr
+      (if source-reference?
+        (comptime.reference-element-type source-type)
+        source-type)]
+    [value-kind : String (type-kind value-type)]
+    (if (string.eq value-kind "region")
+      ;; Repeat the probe through the same shared reborrow used by
+      ;; format-classified-call. A plain region type hides its referent shape.
+      (let
+        [name : String (comptime.syntax-name-fresh "__tl_format_stream_probe")]
+        [reference : comptime.Expr (comptime.expr-var name)]
+        [place : comptime.Expr
+          (if source-reference?
+            `(deref ,candidate)
+            candidate)]
+        (comptime.expr-shared-let-scope
+          name
+          place
+          `(stdlib.format.format-writer-hook-probe ,reference)))
+      (let
+        [owner? : bool
+          (match value-kind
+            ["struct" true]
+            ["enum" true]
+            [_ false])]
+        [may-change? : bool false]
+        (if owner?
+          (let
+            [owner : String (type-nominal-module value-type)]
+            [plain-name : String "format-write"]
+            [qualified-name : String
+              (comptime.string-append
+                "format-write-"
+                (type-nominal-name value-type))]
+            [plain-present? : bool (comptime.module-value? owner plain-name)]
+            [qualified-present? : bool
+              (comptime.module-value? owner qualified-name)]
+            (set!
+              may-change?
+              (if plain-present?
+                true
+                qualified-present?)))
+          (if (string.eq value-kind "tuple")
+            (set!
+              may-change?
+              (if (= (tuple-element-count value-type) 2)
+                (if (string.eq
+                  (type-kind (tuple-element-type value-type 0))
+                  "function")
+                  (string.eq
+                    (type-kind (tuple-element-type value-type 1))
+                    "tuple")
+                  false)
+                false))
+            unit))
+        (if may-change?
+          (comptime.expr-bool true)
+          (comptime.expr-int 0))))))
+
+;: Split a writer pair into its Formatter and piece writer, probe each bound
+;: operand for a live-Formatter hook, and emit the plan with `format-stream-plan!`.
+(defmacro (format-prepare-stream-plan!
+  [pair : comptime.Expr]
+  [plan : comptime.Expr]
+  [values : comptime.Expr ...]) : i64
+  (let
+    [writers : comptime.ExprList (comptime.expr-call-args pair)]
+    [probes : comptime.ExprList (comptime.expr-list-empty)]
+    [index : i64 (comptime.expr-list-length values)]
+    (while (> index 0)
+      (set! index (- index 1))
+      (set!
+        probes
+        (comptime.expr-list-cons
+          `(stdlib.format.format-writer-hook-probe
+            ,(comptime.expr-list-nth values index))
+          probes)))
+    `(stdlib.format.format-stream-plan!
+      ,(comptime.expr-list-nth writers 0)
+      ,(comptime.expr-list-nth writers 1)
+      ,plan
+      (__tl_format_operands ,@values)
+      (tuple 0 ,@probes))))
+
+;: Emit the complete plan, switching to the live writer after the first possible hook.
+(defmacro (format-stream-plan!
+  [formatter : comptime.Expr]
+  [write-piece : comptime.Expr]
+  [plan : comptime.Expr]
+  [operands : comptime.Expr]
+  [probes : comptime.Expr]) : i64
+  (let
+    [pieces : comptime.ExprList (comptime.expr-call-args plan)]
+    [count : i64 (comptime.expr-list-length pieces)]
+    [names : comptime.ExprList (comptime.expr-call-args operands)]
+    [types : comptime.Expr (comptime.expr-type probes)]
+    [borrow-until : i64 count]
+    [index : i64 0]
+    (while (< index borrow-until)
+      (let
+        [piece : comptime.Expr (comptime.expr-list-nth pieces index)]
+        (if (comptime.expr-string? piece)
+          unit
+          (let
+            [fields : comptime.ExprList (comptime.expr-call-args piece)]
+            ;; Field layout matches format-classify-value: the value at
+            ;; slot 0, and a dynamic width and precision operand at 7 and 9.
+            [slot : i64 1]
+            [selector : String
+              (comptime.expr-string-value (comptime.expr-list-nth fields 10))]
+            [default? : bool (string.eq selector "")]
+            (while (if default?
+              (< slot 10)
+              false)
+              (if (if (= slot 7)
+                false
+                (!= slot 9))
+                (let
+                  [expected : i64
+                    (if (= slot 1)
+                      32
+                      0)]
+                  (match (comptime.expr-list-nth fields slot)
+                    [(comptime.Expr.Int value)
+                      (set! default? (= value expected))]
+                    [_ (set! default? false)]))
+                unit)
+              (set! slot (+ slot 1)))
+            (if (match selector
+              ["?" true]
+              ["x?" true]
+              ["X?" true]
+              [_ false])
+              (set! borrow-until (+ index 1))
+              (if default?
+                (let
+                  [name : String
+                    (match (comptime.expr-list-nth fields 0)
+                      [(comptime.Expr.Var found) found]
+                      [_
+                        (comptime.comptime-error
+                          "format: expected bound stream operand")])]
+                  [slot : i64 0]
+                  (while (< slot (comptime.expr-list-length names))
+                    (match (comptime.expr-list-nth names slot)
+                      [(comptime.Expr.Var found)
+                        (if (string.eq name found)
+                          (begin
+                            (if (string.eq
+                              (type-kind (tuple-element-type types (+ slot 1)))
+                              "bool")
+                              (set! borrow-until (+ index 1))
+                              unit)
+                            (set! slot (comptime.expr-list-length names)))
+                          unit)]
+                      [_ unit])
+                    (set! slot (+ slot 1))))
+                unit)))))
+      (set! index (+ index 1)))
+    (let
+      [write-items : comptime.ExprList (comptime.expr-list-empty)]
+      [write-index : i64 (- count 1)]
+      [repeat-formatter? : bool
+        (match formatter
+          [(comptime.Expr.Var _) false]
+          [_ true])]
+      (while (>= write-index 0)
+        (let
+          [writer : comptime.Expr
+            (if (< write-index borrow-until)
+              write-piece
+              (comptime.expr-int 0))]
+          [piece : comptime.Expr (comptime.expr-list-nth pieces write-index)]
+          [write-item : comptime.Expr
+            (if (comptime.expr-string? piece)
+              (let
+                [write-name : String
+                  (comptime.syntax-name-fresh "__tl_format_stream_piece")]
+                [write-var : comptime.Expr (comptime.expr-var write-name)]
+                [write-body : comptime.Expr
+                  (match writer
+                    [(comptime.Expr.Int _)
+                      `(stdlib.format.formatter-write-string!
+                        ,formatter
+                        ,write-var)]
+                    [_ `(,writer ,formatter (& ,write-var))])]
+                (comptime.expr-let-scope write-name piece write-body))
+              ;; Field classification already emits the write.
+              (let
+                [fields : comptime.ExprList (comptime.expr-call-args piece)]
+                [field-write : comptime.Expr
+                  `(stdlib.format.format-classify-value
+                    stdlib.format.format-stream-piece-at-resolved!
+                    (__tl_format_terminal_prefix ,formatter ,writer)
+                    ,@fields)]
+                ;; Public formatter expressions also ran at the discarded
+                ;; empty write. Keep that evaluation and the final status read.
+                (if repeat-formatter?
+                  `(begin
+                    ,field-write
+                    ,(comptime.expr-struct-get formatter "status"))
+                  field-write)))]
+          (set! write-items (comptime.expr-list-cons write-item write-items))
+          (set! write-index (- write-index 1))))
+      `(begin
+        ,@write-items
+        ,(comptime.expr-struct-get formatter "status")))))
 
 ;: Mark one explicit named argument for `format`.
 ;:
@@ -4027,7 +4451,8 @@
 ;: Bind supplied arguments, validate a completed plan, and emit it into the
 ;: sink named by `stream-formatter`: `__tl_format_string_sink` builds one flat
 ;: `str-cat`, `__tl_format_retained_sink` finishes a retained Arguments
-;: package, and any other expression supplies the exclusive Formatter borrow.
+;: package, and a streaming sink supplies an expression for a Formatter
+;: borrow. The private writer pair also carries an optional piece writer.
 (defmacro (format-expand
   [plan : comptime.Expr]
   [argument-carrier : comptime.Expr]
@@ -4051,7 +4476,7 @@
     (match argument-index
       [(comptime.Expr.Int index)
         (match argument-carrier
-          [(comptime.Expr.Call _ arguments)
+          [(comptime.Expr.Call carrier-tag arguments)
             (if (< index (comptime.expr-list-length arguments))
               (let
                 [argument : comptime.Expr
@@ -4092,6 +4517,10 @@
                                           positional-items)]
                                       [capture-names : comptime.ExprList
                                         (comptime.expr-list-empty)]
+                                      [plan-marker : String
+                                        (match carrier-tag
+                                          [(comptime.Expr.Var name) name]
+                                          [_ ""])]
                                       [capture-vars : comptime.ExprList
                                         (comptime.expr-list-empty)]
                                       [capture-bindings : comptime.ExprList
@@ -4920,8 +5349,7 @@
                                                   (set!
                                                     output
                                                     (comptime.expr-list-cons
-                                                      `(stdlib.format.format-stream-value-at!
-                                                        ,stream-formatter
+                                                      `(__tl_format_stream_value
                                                         ,selected
                                                         ,(comptime.expr-list-nth
                                                           fields
@@ -4966,43 +5394,78 @@
                                               (comptime.expr-list-length
                                                 binding-items)
                                               1)]
-                                          (if (= sink-mode 1)
-                                            unit
-                                            (begin
-                                              (while (>= write-index 0)
-                                                (let
-                                                  [write-name : String
-                                                    (comptime.syntax-name-fresh
-                                                      "__tl_format_stream_piece")]
-                                                  [write-var : comptime.Expr
-                                                    (comptime.expr-var
-                                                      write-name)]
-                                                  [write-value : comptime.Expr
-                                                    (comptime.expr-list-nth
-                                                      output
-                                                      write-index)]
-                                                  [write-body : comptime.Expr
-                                                    `(stdlib.format.formatter-write-string!
-                                                      ,stream-formatter
-                                                      ,write-var)]
-                                                  (set!
-                                                    write-items
-                                                    (comptime.expr-list-cons
+                                          (if (string.eq
+                                            plan-marker
+                                            "__tl_format_writer_pair")
+                                            (set!
+                                              result
+                                              `(stdlib.format.format-prepare-stream-plan!
+                                                ,stream-formatter
+                                                (__tl_format_stream_plan
+                                                  ,@output)
+                                                ,@positional-items
+                                                ,@named-var-items
+                                                ,@capture-vars))
+                                            (if (= sink-mode 1)
+                                              unit
+                                              (begin
+                                                (while (>= write-index 0)
+                                                  (let
+                                                    [write-name : String
+                                                      (comptime.syntax-name-fresh
+                                                        "__tl_format_stream_piece")]
+                                                    [write-var : comptime.Expr
+                                                      (comptime.expr-var
+                                                        write-name)]
+                                                    [piece : comptime.Expr
+                                                      (comptime.expr-list-nth
+                                                        output
+                                                        write-index)]
+                                                    [write-value : comptime.Expr
+                                                      (if (comptime.expr-string?
+                                                        piece)
+                                                        piece
+                                                        (let
+                                                          [fields : comptime.ExprList
+                                                            (comptime.expr-call-args
+                                                              piece)]
+                                                          `(stdlib.format.format-stream-value-at!
+                                                            ,stream-formatter
+                                                            ,@fields)))]
+                                                    [write-body : comptime.Expr
+                                                      `(stdlib.format.formatter-write-string!
+                                                        ,stream-formatter
+                                                        ,write-var)]
+                                                    [write-item : comptime.Expr
                                                       (comptime.expr-let-scope
                                                         write-name
                                                         write-value
-                                                        write-body)
-                                                      write-items))
-                                                  (set!
-                                                    write-index
-                                                    (- write-index 1))))
-                                              (set!
-                                                result
-                                                `(begin
-                                                  ,@write-items
-                                                  ,(comptime.expr-struct-get
-                                                    stream-formatter
-                                                    "status")))))
+                                                        write-body)]
+                                                    ;; Fields stream themselves. Public formatter expressions also
+                                                    ;; run at the outer empty write, before the final status read.
+                                                    (if (string.eq sink-name "")
+                                                      unit
+                                                      (if (comptime.expr-string?
+                                                        piece)
+                                                        unit
+                                                        (set!
+                                                          write-item
+                                                          write-value)))
+                                                    (set!
+                                                      write-items
+                                                      (comptime.expr-list-cons
+                                                        write-item
+                                                        write-items))
+                                                    (set!
+                                                      write-index
+                                                      (- write-index 1))))
+                                                (set!
+                                                  result
+                                                  `(begin
+                                                    ,@write-items
+                                                    ,(comptime.expr-struct-get
+                                                      stream-formatter
+                                                      "status"))))))
                                           ;; Captures are reverse template
                                           ;; order; supplied bindings are
                                           ;; forward source order. The letter
@@ -6789,14 +7252,33 @@
       plain
       fallback)))
 
-;: Stream either retained Arguments or a literal template into one raw
-;: formatter callback. This is the common entry used by writers and stdio.
+;: Stream retained Arguments or a literal template through a Formatter.
+;: A synchronous sink can supply a borrowed piece writer for the prefix of a
+;: literal plan. After a hook or Arguments renderer receives the Formatter,
+;: later pieces use its live callback and context. Zero selects the owned path.
 (defmacro (format-write-callback-dispatch
   [template : comptime.Expr]
   [argument-carrier : comptime.Expr]
   [context : comptime.Expr]
   [write-raw : comptime.Expr]
   [newline : comptime.Expr]) : FormatResult
+  `(stdlib.format.format-dispatch-with-piece-writer
+    ,template
+    ,argument-carrier
+    ,context
+    ,write-raw
+    ,newline
+    0))
+
+;: Dispatch like `format-write-callback-dispatch` with an explicit borrowed piece
+;: writer for the literal prefix. Zero selects the owned path.
+(defmacro (format-dispatch-with-piece-writer
+  [template : comptime.Expr]
+  [argument-carrier : comptime.Expr]
+  [context : comptime.Expr]
+  [write-raw : comptime.Expr]
+  [newline : comptime.Expr]
+  [write-piece : comptime.Expr]) : FormatResult
   (match argument-carrier
     [(comptime.Expr.Call _ values)
       (let
@@ -6836,12 +7318,22 @@
                 (stdlib.format.formatter-result
                   (& __tl_format_stream_formatter)))]
             (comptime.expr-shared-let-scope name template body))
-          `(stdlib.format.format-write-literal-callback
-            ,template
-            ,argument-carrier
-            ,context
-            ,write-raw
-            ,newline)))]
+          (match write-piece
+            [(comptime.Expr.Int _)
+              `(stdlib.format.format-write-literal-callback
+                ,template
+                ,argument-carrier
+                ,context
+                ,write-raw
+                ,newline)]
+            [_
+              `(stdlib.format.format-write-literal-pieces
+                ,template
+                ,argument-carrier
+                ,context
+                ,write-raw
+                ,write-piece
+                ,newline)])))]
     [_
       (comptime.comptime-error
         "format: internal writer argument carrier is malformed")]))
@@ -6905,6 +7397,36 @@
       (and (!= ,newline 0) (= __tl_format_stream_status 0))
       (stdlib.format.formatter-write-string! __tl_format_stream_sink "\n"))
     (stdlib.format.formatter-result __tl_format_stream_sink)))
+
+;: Stream with the selected writer for the borrowed prefix.
+;:
+;: `write-piece` is evaluated once, before the Formatter, and every piece
+;: calls that one value.
+(defmacro (format-write-literal-pieces
+  [template : comptime.Expr]
+  [argument-carrier : comptime.Expr]
+  [context : comptime.Expr]
+  [write-raw : comptime.Expr]
+  [write-piece : comptime.Expr]
+  [newline : comptime.Expr]) : FormatResult
+  (let
+    [arguments : comptime.ExprList (comptime.expr-call-args argument-carrier)]
+    `(let
+      [__tl_format_stream_write_piece ,write-piece]
+      [__tl_format_stream_formatter
+        (stdlib.format.formatter-writer ,context ,write-raw)]
+      [__tl_format_stream_sink (&mut __tl_format_stream_formatter)]
+      [__tl_format_stream_status : i64
+        (stdlib.format.format-parse
+          ,template
+          (__tl_format_writer_pair ,@arguments)
+          (__tl_format_writer_pair
+            __tl_format_stream_sink
+            __tl_format_stream_write_piece))]
+      (when
+        (and (!= ,newline 0) (= __tl_format_stream_status 0))
+        (stdlib.format.formatter-write-string! __tl_format_stream_sink "\n"))
+      (stdlib.format.formatter-result __tl_format_stream_sink))))
 
 ;: Resolve one concrete writer's canonical raw Formatter adapter.
 (defmacro (format-write-expand

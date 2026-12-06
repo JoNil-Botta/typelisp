@@ -132,7 +132,7 @@
         (compiler-abi-xmm-register-id family)))))
 
 (define (compiler-abi-register-decimal-suffix
-  [text : String]
+  [text : (& str)]
   [start : i64]
   [max : i64]) : i64
   (let
@@ -195,9 +195,9 @@
                 [(and (= c2 'd') (= c3 'i')) compiler-reg-id-rdi]
                 [else compiler-reg-id-invalid]))])))))
 
-(define (compiler-abi-register-id-from-spelling [spelling : String]) : i64
+(define (compiler-abi-register-id-from-spelling [spelling : (& str)]) : i64
   (let
-    [gp : i64 (compiler-abi-gp-register-id-from-spelling (& spelling))]
+    [gp : i64 (compiler-abi-gp-register-id-from-spelling spelling)]
     (cond
       [(>= gp 0) gp]
       [else

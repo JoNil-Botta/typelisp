@@ -1,0 +1,4 @@
+region_call_field_move_direct_reject|check-fail|tests/safety/region_call_field_move_direct_reject.tl|tests/safety/region_call_field_move_direct_reject.tl:12:3|cannot move a `String` out of a shared reference
+region_call_field_move_bound_reject|check-fail|tests/safety/region_call_field_move_bound_reject.tl|tests/safety/region_call_field_move_bound_reject.tl:14:5|cannot move a `String` out of a shared reference
+region_call_field_local_escape_reject|check-fail|tests/safety/region_call_field_local_escape_reject.tl|tests/safety/region_call_field_local_escape_reject.tl:9:3|reference value would escape lexical scope
+region_call_field_live_loan_reject|check-fail|tests/safety/region_call_field_live_loan_reject.tl|tests/safety/region_call_field_live_loan_reject.tl:13:11|cannot assign to borrowed place `local`

@@ -107,9 +107,9 @@
   test
   (define (build-package-artifact-status-smoke-ok?) : bool
     (and
-      (not (build.build-package-artifact-state-dirty? (Clean)))
-      (build.build-package-artifact-state-dirty? (Missing))
-      (build.build-package-artifact-state-dirty? (Stale "metadata changed"))
+      (not (build.build-package-artifact-state-dirty? (& (Clean))))
+      (build.build-package-artifact-state-dirty? (& (Missing)))
+      (build.build-package-artifact-state-dirty? (& (Stale "metadata changed")))
       (string.eq
         (build.build-package-artifact-state-render (Stale "metadata changed"))
         "metadata changed"))))
@@ -273,7 +273,7 @@
     (build.build-package-tlci-path-profile manifest-dir manifest.name profile)))
 
 (define (build-package-graph-tlci-paths
-  [nodes : build.BuildPackageGraphNodeVec]
+  [nodes : (& build.BuildPackageGraphNodeVec)]
   [profile : pkg_profile.PackageProfile]) : process.ProcessStringList
   (let
     [count : i64 (build.build-package-graph-node-vec-len nodes)]
@@ -329,7 +329,12 @@
   [node : build.BuildPackageGraphNode]
   [target : be_state.CompilerBackendTarget]) : process.ProcessStringList
   (process.args-single
-    (build.build-package-graph-node-artifact-path node (Release) target)))
+    (build.build-package-runtime-artifact-path
+      (&
+        (build.build-package-graph-node-artifact-paths
+          (& node)
+          (Release)
+          target)))))
 
 (define (build-package-graph-test-link-arg
   [node : (& node build.BuildPackageGraphNode)]) : process.ProcessStringList
@@ -340,7 +345,7 @@
 
 ;; The dependency archives of `nodes`' link inputs for `target`.
 (define (build-package-graph-test-archives
-  [nodes : build.BuildPackageGraphNodeVec]
+  [nodes : (& build.BuildPackageGraphNodeVec)]
   [target : be_state.CompilerBackendTarget]) : process.ProcessStringList
   (match (build.build-package-graph-link-inputs false nodes (Release) target)
     [(Ok inputs) (build_run_core.source-tool-link-inputs-archives inputs)]
@@ -378,23 +383,24 @@
       [dep-node : build.BuildPackageGraphNode
         (build-package-graph-test-node "root/dep/typelisp.pkg" "dep")]
       [bin-artifacts : build.BuildPackageArtifactPaths
-        (build.build-package-graph-node-artifact-paths bin-node (Dev) (Windows))]
+        (build.build-package-graph-node-artifact-paths
+          (& bin-node)
+          (Dev)
+          (Windows))]
       [dep-artifacts : build.BuildPackageArtifactPaths
         (build.build-package-graph-node-artifact-paths
-          dep-node
+          (& dep-node)
           (Release)
           (Linux))]
       (and
         (string.eq
-          (build.build-package-runtime-artifact-path
-            (owned_view.compiler-owned-shared-view bin-artifacts))
+          (build.build-package-runtime-artifact-path (& bin-artifacts))
           "root/app/target/dev/app.exe")
         (string.eq
           (build.build-package-host-tlci-artifact-path bin-artifacts)
           "")
         (string.eq
-          (build.build-package-runtime-artifact-path
-            (owned_view.compiler-owned-shared-view dep-artifacts))
+          (build.build-package-runtime-artifact-path (& dep-artifacts))
           "root/dep/target/release/libdep.a")
         (string.eq
           (build.build-package-host-tlci-artifact-path dep-artifacts)
@@ -416,24 +422,18 @@
             (build.build-package-graph-node-vec-push
               (build.build-package-graph-node-vec-push
                 (build.build-package-graph-node-vec-with-capacity 1)
-                (owned_view.compiler-owned-shared-view first))
-              (owned_view.compiler-owned-shared-view second))
-            (owned_view.compiler-owned-shared-view third))]
+                (& first))
+              (& second))
+            (& third))]
         [libs : process.ProcessStringList
-          (build-package-graph-test-archives
-            (owned_view.compiler-owned-shared-view nodes)
-            (Linux))]
+          (build-package-graph-test-archives (& nodes) (Linux))]
         [windows-libs : process.ProcessStringList
-          (build-package-graph-test-archives
-            (owned_view.compiler-owned-shared-view nodes)
-            (Windows))]
+          (build-package-graph-test-archives (& nodes) (Windows))]
         [tlcis : process.ProcessStringList
-          (build-package-graph-tlci-paths
-            (owned_view.compiler-owned-shared-view nodes)
-            (Release))]
+          (build-package-graph-tlci-paths (& nodes) (Release))]
         [catalog-deps : load.CompilerPkgDepList
           (build.build-package-graph-catalog-deps
-            (owned_view.compiler-owned-shared-view nodes)
+            (& nodes)
             "root"
             (load.compiler-pkg-dep-list-empty))]
         [direct-catalog-deps : load.CompilerPkgDepList
@@ -445,7 +445,7 @@
             (load.CompilerPkgDep "first-b" "first/."))]
         [merged-catalog-deps : load.CompilerPkgDepList
           (build.build-package-graph-catalog-deps
-            (owned_view.compiler-owned-shared-view nodes)
+            (& nodes)
             "root"
             direct-catalog-deps)]
         [expected : process.ProcessStringList
@@ -507,17 +507,17 @@
             (Local))]
         [nodes : build.BuildPackageGraphNodeVec
           (build.build-package-graph-node-vec-push
-            (build.build-package-graph-node-vec-new)
-            node)]
+            (build.build-package-graph-node-vec-with-capacity 4)
+            (& node))]
         [options : cli_option.CliCompileOptions
           (cli_option.cli-compile-options)]
         (set! options.target (target_cfg.CompilerTargetCfg.Linux))
         (set! options.opt-level 0)
         (match (build.build-package-schedule-pass
           (& (native_tools.bindings (& (native_tools.capture ".")) Linux))
-          nodes
+          (& nodes)
           (build_string_i64_map.with-capacity 4)
-          (build_string_i64_map.with-capacity 4)
+          (& (build_string_i64_map.with-capacity 4))
           (& options)
           (Default))
           [(Err _) false]
@@ -551,12 +551,12 @@
         [state : build.BuildPackageGraphState
           (build.BuildPackageGraphState
             (build_string_i64_map.with-capacity 4)
-            (build.build-package-graph-node-vec-new))]
+            (build.build-package-graph-node-vec-with-capacity 4))]
         (and
           (match (build.build-package-resolve-manifest-deps
             (&mut (cli_option.compiler-invocation-paths))
             "unreadable/typelisp.pkg"
-            resolve-manifest
+            (& resolve-manifest)
             (Locked))
             [(Err (PackageFailure diag))
               (string.eq
@@ -610,13 +610,14 @@
             "pkg"
             "pkg"
             helper-id
-            (ast.ast-param-cons
-              (& (ast.ast-param-id x-id (I64) false))
-              (&
-                (ast.ast-param-cons
-                  (& (ast.ast-param-id scale-id (I64) false))
-                  (& (ast.ast-param-list-new)))))
-            (I64)
+            (&
+              (ast.ast-param-cons
+                (& (ast.ast-param-id x-id (I64) false))
+                (&
+                  (ast.ast-param-cons
+                    (& (ast.ast-param-id scale-id (I64) false))
+                    (& (ast.ast-param-list-new))))))
+            (& (I64))
             specializations
             (Scalar))]
         [ordinary-metadata : tlci.TlciMetadata
@@ -686,10 +687,11 @@
             "pkg"
             "pkg"
             helper-id
-            (ast.ast-param-cons
-              (& (ast.ast-param-id x-id (I64) false))
-              (& (ast.ast-param-list-new)))
-            (I64)
+            (&
+              (ast.ast-param-cons
+                (& (ast.ast-param-id x-id (I64) false))
+                (& (ast.ast-param-list-new))))
+            (& (I64))
             specializations
             (Scalar))]
         [emitted : tlci.TlciSpmdSpecializations callable.specializations]
@@ -762,7 +764,7 @@
                   cbi.compiler-builtin-id-fix-empty)
                 (build.build-package-tlci-collect-macros-into!
                   (& (build-package-test-source-context))
-                  decls
+                  (& decls)
                   paths
                   ""
                   ""
@@ -921,8 +923,7 @@
     [stage : build.BuildPackageStagePaths]
     [final-a : String]
     [final-b : String]) : unit
-    (build.build-package-clean-stage
-      (owned_view.compiler-owned-shared-view stage))
+    (build.build-package-clean-stage (& stage))
     (fs.try-remove-file-if-exists (& final-a))
     (fs.try-remove-file-if-exists (& final-b))
     (fs.try-remove-dir-if-exists (& final-a))
@@ -955,35 +956,27 @@
         (build.build-package-commit-plan-add
           (build.build-package-commit-plan-add
             (build.build-package-commit-plan-new)
-            (owned_view.compiler-owned-shared-view final-a)
-            (owned_view.compiler-owned-shared-view stage.asm))
-          (owned_view.compiler-owned-shared-view final-b)
-          (owned_view.compiler-owned-shared-view stage.obj))]
+            (& final-a)
+            (& stage.asm))
+          (& final-b)
+          (& stage.obj))]
       (build-package-rollback-test-write backup-a "old-a")
       (build-package-rollback-test-write backup-b "old-b")
       (build-package-rollback-test-expect-ok
         (fs.try-mkdir (& final-b))
         "build package rollback test mkdir restore collision")
-      (build.build-package-commit-plan-set-had-old!
-        (owned_view.compiler-owned-shared-view plan)
-        0)
-      (build.build-package-commit-plan-set-had-old!
-        (owned_view.compiler-owned-shared-view plan)
-        1)
+      (build.build-package-commit-plan-set-had-old! (&mut plan) 0)
+      (build.build-package-commit-plan-set-had-old! (&mut plan) 1)
       (let
         [rollback : build.BuildPackageRollbackDisposition
           (build.build-package-commit-plan-rollback plan 0 2)]
         [diagnostic : String
           (build.build-package-commit-error-message
             "primary commit error"
-            (owned_view.compiler-owned-shared-view rollback)
-            (owned_view.compiler-owned-shared-view stage.dir))]
-        (build.build-package-clean-stage-after-rollback
-          stage
-          (owned_view.compiler-owned-shared-view rollback))
-        (build.build-package-clean-stage-after-rollback
-          stage
-          (owned_view.compiler-owned-shared-view rollback))
+            (& rollback)
+            (& stage.dir))]
+        (build.build-package-clean-stage-after-rollback stage (& rollback))
+        (build.build-package-clean-stage-after-rollback stage (& rollback))
         (let
           [primary-needle : String "primary commit error"]
           [restore-needle : String
@@ -1002,11 +995,9 @@
                 1
                 backup-a
                 final-a)
-              (build.build-package-rollback-recovery-required? rollback)
-              (build.build-package-file-text-eq?
-                (owned_view.compiler-owned-shared-view final-a)
-                "old-a")
-              (build.build-package-file-text-eq? backup-b "old-b")
+              (build.build-package-rollback-recovery-required? (& rollback))
+              (build.build-package-file-text-eq? (& final-a) "old-a")
+              (build.build-package-file-text-eq? (& backup-b) "old-b")
               (build-package-rollback-test-path-exists? stage.dir)
               (string.eq
                 (string.substring
@@ -1036,31 +1027,24 @@
       [plan : build.BuildPackageCommitPlan
         (build.build-package-commit-plan-add
           (build.build-package-commit-plan-new)
-          (owned_view.compiler-owned-shared-view final)
-          (owned_view.compiler-owned-shared-view stage.asm))]
+          (& final)
+          (& stage.asm))]
       (build-package-rollback-test-write final "new")
       (build-package-rollback-test-write backup "old")
-      (build.build-package-commit-plan-set-had-old!
-        (owned_view.compiler-owned-shared-view plan)
-        0)
+      (build.build-package-commit-plan-set-had-old! (&mut plan) 0)
       (let
         [rollback : build.BuildPackageRollbackDisposition
           (build.build-package-commit-plan-rollback plan 1 1)]
-        (build.build-package-clean-stage-after-rollback
-          stage
-          (owned_view.compiler-owned-shared-view rollback))
+        (build.build-package-clean-stage-after-rollback stage (& rollback))
         (let
           [ok : bool
             (and
               (= rollback.len 1)
               (= (string.string-length rollback.errors) 0)
               (not
-                (build.build-package-rollback-recovery-required?
-                  (owned_view.compiler-owned-shared-view rollback)))
+                (build.build-package-rollback-recovery-required? (& rollback)))
               (build-package-rollback-test-restored-at? rollback 0 backup final)
-              (build.build-package-file-text-eq?
-                (owned_view.compiler-owned-shared-view final)
-                "old")
+              (build.build-package-file-text-eq? (& final) "old")
               (not (build-package-rollback-test-path-exists? backup))
               (not (build-package-rollback-test-path-exists? stage.dir)))]
           (build-package-rollback-test-clean root stage final unused)
@@ -1082,13 +1066,11 @@
       [plan : build.BuildPackageCommitPlan
         (build.build-package-commit-plan-add
           (build.build-package-commit-plan-new)
-          (owned_view.compiler-owned-shared-view final)
-          (owned_view.compiler-owned-shared-view stage.asm))]
+          (& final)
+          (& stage.asm))]
       [rollback : build.BuildPackageRollbackDisposition
         (build.build-package-commit-plan-rollback plan 1 0)]
-      (build.build-package-clean-stage-after-rollback
-        stage
-        (owned_view.compiler-owned-shared-view rollback))
+      (build.build-package-clean-stage-after-rollback stage (& rollback))
       (let
         [needle : String "rollback failed to remove installed package artifact"]
         [invalid-needle : String "io: invalid path"]
@@ -1098,7 +1080,7 @@
             (> (string.string-length rollback.errors) 0)
             (string.contains (& rollback.errors) (& needle))
             (string.contains (& rollback.errors) (& invalid-needle))
-            (not (build.build-package-rollback-recovery-required? rollback))
+            (not (build.build-package-rollback-recovery-required? (& rollback)))
             (not (build-package-rollback-test-path-exists? stage.dir)))]
         (build-package-rollback-test-clean root stage final unused)
         ok))))
@@ -1116,16 +1098,14 @@
       [plan : build.BuildPackageCommitPlan
         (build.build-package-commit-plan-add
           (build.build-package-commit-plan-new)
-          (owned_view.compiler-owned-shared-view final)
-          (owned_view.compiler-owned-shared-view stage.asm))]
-      (match (build.build-package-commit-plan-run plan)
+          (& final)
+          (& stage.asm))]
+      (match (build.build-package-commit-plan-run-checked plan fs.try-rename -1)
         [(Ok)
           (build-package-rollback-test-clean root stage final unused)
           false]
         [(Err message rollback)
-          (build.build-package-clean-stage-after-rollback
-            stage
-            (owned_view.compiler-owned-shared-view rollback))
+          (build.build-package-clean-stage-after-rollback stage (& rollback))
           (let
             [needle : String
               "staged package artifact is missing or non-regular"]
@@ -1155,24 +1135,21 @@
       [plan : build.BuildPackageCommitPlan
         (build.build-package-commit-plan-add
           (build.build-package-commit-plan-new)
-          (owned_view.compiler-owned-shared-view final)
-          (owned_view.compiler-owned-shared-view stage.asm))]
+          (& final)
+          (& stage.asm))]
       (build-package-rollback-test-write final "old")
       (build-package-rollback-test-write stage.asm "new")
-      (match (build.build-package-commit-plan-run plan)
+      (match (build.build-package-commit-plan-run-checked plan fs.try-rename -1)
         [(Err _ rollback)
-          (build.build-package-clean-stage-after-rollback stage rollback)
+          (build.build-package-clean-stage-after-rollback stage (& rollback))
           (build-package-rollback-test-clean root stage final unused)
           false]
         [(Ok)
-          (build.build-package-clean-stage
-            (owned_view.compiler-owned-shared-view stage))
+          (build.build-package-clean-stage (& stage))
           (let
             [ok : bool
               (and
-                (build.build-package-file-text-eq?
-                  (owned_view.compiler-owned-shared-view final)
-                  "new")
+                (build.build-package-file-text-eq? (& final) "new")
                 (not (build-package-rollback-test-path-exists? backup))
                 (not (build-package-rollback-test-path-exists? stage.dir)))]
             (build-package-rollback-test-clean root stage final unused)
@@ -1192,7 +1169,7 @@
           [tlci : String (fs.path-join (& root) "sample.tlci")]
           (unless
             (and
-              (build.build-package-file-text-eq? archive "replacement")
+              (build.build-package-file-text-eq? (& archive) "replacement")
               (not (build-package-rollback-test-path-exists? (& tlci))))
             (io.panic
               "archive or TLCI retirement did not precede the fingerprint"))
@@ -1250,11 +1227,12 @@
                 plan
                 (build.build-package-commit-plan-add
                   plan
-                  (string.copy final-path)
-                  (string.copy staged-path)))))))
-      (match (build.build-package-commit-plan-run-with-rename
+                  (& final-path)
+                  (& staged-path)))))))
+      (match (build.build-package-commit-plan-run-checked
         plan
-        build-package-archive-test-rename-interrupted)
+        build-package-archive-test-rename-interrupted
+        -1)
         [(Ok) (io.panic "interrupted archive commit succeeded")]
         [(Err message rollback)
           (unless
@@ -1263,13 +1241,15 @@
               (= rollback.len 5)
               (string.eq (& rollback.errors) ""))
             (io.panic message))
-          (build.build-package-clean-stage-after-rollback (& stage) rollback)])
+          (build.build-package-clean-stage-after-rollback
+            (& stage)
+            (& rollback))])
       (when
         (build-package-rollback-test-path-exists? (& stage.dir))
         (io.panic "archive rollback left a private stage"))
       (for [path (& finals)]
         (unless
-          (build.build-package-file-text-eq? (string.copy path) "previous")
+          (build.build-package-file-text-eq? (& path) "previous")
           (io.panic "archive rollback did not restore the previous generation"))
         (build-package-rollback-test-expect-ok
           (fs.try-remove-file path)
@@ -1296,11 +1276,12 @@
       [exe : String (fs.path-join (& root) "sample.exe")]
       [pdb : String (build.build-package-pdb-path (& exe))]
       [stage : build.BuildPackageStagePaths
-        (match (build.build-package-stage-paths
+        (match (build.build-package-stage-paths-with-tli
           (string.copy (& root))
           ""
           ""
           (& exe)
+          ""
           ""
           "")
           [(Ok paths) paths]
@@ -1311,17 +1292,18 @@
         (build.build-package-commit-plan-add
           (build.build-package-commit-plan-add
             (build.build-package-commit-plan-new)
-            (string.copy (& pdb))
-            (string.copy (& staged-pdb)))
-          (string.copy (& exe))
-          (string.copy (& stage.artifact)))]
+            (& pdb)
+            (& staged-pdb))
+          (& exe)
+          (& stage.artifact))]
       (build-package-rollback-test-write (& exe) "old image")
       (build-package-rollback-test-write (& pdb) "old symbols")
       (build-package-rollback-test-write (& stage.artifact) "new image")
       (build-package-rollback-test-write (& staged-pdb) "new symbols")
-      (match (build.build-package-commit-plan-run-with-rename
+      (match (build.build-package-commit-plan-run-checked
         plan
-        build-package-debug-test-rename-interrupted)
+        build-package-debug-test-rename-interrupted
+        -1)
         [(Ok) (io.panic "interrupted debug pair commit succeeded")]
         [(Err message rollback)
           (unless
@@ -1330,13 +1312,13 @@
               (= rollback.len 2)
               (string.eq (& rollback.errors) ""))
             (io.panic message))
-          (build.build-package-clean-stage-after-rollback (& stage) rollback)])
+          (build.build-package-clean-stage-after-rollback
+            (& stage)
+            (& rollback))])
       (unless
         (and
-          (build.build-package-file-text-eq? (string.copy (& exe)) "old image")
-          (build.build-package-file-text-eq?
-            (string.copy (& pdb))
-            "old symbols")
+          (build.build-package-file-text-eq? (& exe) "old image")
+          (build.build-package-file-text-eq? (& pdb) "old symbols")
           (not (build-package-rollback-test-path-exists? (& stage.dir))))
         (io.panic "debug pair rollback did not restore the previous generation"))
       (build-package-rollback-test-clean root stage exe pdb))))
@@ -1445,7 +1427,7 @@
       [nodes : build.BuildPackageGraphNodeVec
         (build.build-package-graph-node-vec-push
           (build.build-package-graph-node-vec-with-capacity 1)
-          (build-package-graph-test-node "second/typelisp.pkg" "second"))]
+          (& (build-package-graph-test-node "second/typelisp.pkg" "second")))]
       ;; Reject worker two before spawning, independently of the host tools.
       (set! options.paths.executable "")
       (match (process.start
@@ -1470,7 +1452,7 @@
               (io.panic "package scheduler test expected an issued child"))
             (match (build.build-package-schedule-pass-with
               (& (native_tools.empty-bindings))
-              nodes
+              (& nodes)
               (build_string_i64_map.new)
               (& (build_string_i64_map.new))
               (& options)
@@ -1580,7 +1562,11 @@
   (define (build-package-graph-test-link-inputs
     [nodes : build.BuildPackageGraphNodeVec]
     [target : be_state.CompilerBackendTarget]) : build_run_core.SourceToolLinkInputs
-    (match (build.build-package-graph-link-inputs false nodes (Release) target)
+    (match (build.build-package-graph-link-inputs
+      false
+      (& nodes)
+      (Release)
+      target)
       [(Ok inputs) inputs]
       [(Err _)
         (build_run_core.source-tool-link-inputs-add-lib
@@ -1593,9 +1579,10 @@
     [node : build.BuildPackageGraphNode]) : String
     (match (build.build-package-graph-link-inputs
       false
-      (build.build-package-graph-node-vec-push
-        (build.build-package-graph-node-vec-with-capacity 1)
-        node)
+      (&
+        (build.build-package-graph-node-vec-push
+          (build.build-package-graph-node-vec-with-capacity 1)
+          (& node)))
       (Release)
       (Linux))
       [(Ok _) ""]
@@ -1625,8 +1612,8 @@
       (build.build-package-graph-node-vec-push
         (build.build-package-graph-node-vec-push
           (build.build-package-graph-node-vec-with-capacity 2)
-          (build-package-graph-test-wrapper "root/wa" "wa" "a1" "a1win"))
-        (build-package-graph-test-wrapper "root/wb" "wb" "b1" ""))]
+          (& (build-package-graph-test-wrapper "root/wa" "wa" "a1" "a1win")))
+        (& (build-package-graph-test-wrapper "root/wb" "wb" "b1" "")))]
     [linux : build_run_core.SourceToolLinkInputs
       (build-package-graph-test-link-inputs
         (owned_view.compiler-owned-shared-view nodes)

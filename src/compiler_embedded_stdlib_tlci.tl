@@ -1513,13 +1513,14 @@
             false])])))
 
 ;; Replace the type operand by one shared reflection query's result. A failed
-;; query answers its authored diagnostic when `report?`, bad-request otherwise.
+;; query answers its authored diagnostic, the interpreter's text (#5701); a
+;; declined protected representation stays bad-request so the interpreter
+;; reports it at the operand.
 (define (host-type-query!
   [name : String]
   [session : cis.InternStructuralSessionHandle]
   [index : i64]
-  [second-index : i64]
-  [report? : bool]) : i64
+  [second-index : i64]) : i64
   (with-host-stack
     1
     (match (compiler-comptime-host-stack-value 1)
@@ -1536,10 +1537,7 @@
           index
           second-index)
           [(Ok value) (host-replace! 1 value)]
-          [(Err message)
-            (if report?
-              (host-diagnostic! message)
-              tlci.tlci-host-callback-status-bad-request)])]
+          [(Err message) (host-diagnostic! message)])]
       [_ tlci.tlci-host-callback-status-bad-request])))
 
 ;; Count and predicate queries answer as data: the count or 1/0 after
@@ -2837,8 +2835,7 @@
 (define-host-callback
   (compiler-comptime-host-callback-type-key (status arg-a arg-b))
   (cond
-    [(= arg-a 0)
-      (host-type-query! "type-key" (host-structural-session) 0 0 false)]
+    [(= arg-a 0) (host-type-query! "type-key" (host-structural-session) 0 0)]
     [(host-or (= arg-a 1) (= arg-a 2))
       (host-type-query!
         (if (= arg-a 1)
@@ -2847,8 +2844,7 @@
         (cis.intern-structural-session-handle-from-source-names
           (ci.intern-source-name-session-capture-active-handle))
         0
-        0
-        true)]
+        0)]
     [(= arg-a 3)
       (if (= arg-b 0)
         (compiler-comptime-host-push!
@@ -2862,11 +2858,11 @@
 ;; the stack and passes its generated i64 index in `a`.
 (define-host-callback
   (compiler-comptime-host-callback-struct-field-name (status arg-a))
-  (host-type-query! "struct-field-name" (host-structural-session) arg-a 0 false))
+  (host-type-query! "struct-field-name" (host-structural-session) arg-a 0))
 
 (define-host-callback
   (compiler-comptime-host-callback-enum-variant-name (status arg-a))
-  (host-type-query! "enum-variant-name" (host-structural-session) arg-a 0 false))
+  (host-type-query! "enum-variant-name" (host-structural-session) arg-a 0))
 
 (define-host-callback
   (compiler-comptime-host-callback-struct-field-count (data))
@@ -2886,7 +2882,7 @@
 
 (define-host-callback
   (compiler-comptime-host-callback-struct-field-type (status arg-a))
-  (host-type-query! "struct-field-type" (host-structural-session) arg-a 0 false))
+  (host-type-query! "struct-field-type" (host-structural-session) arg-a 0))
 
 (define-host-callback
   (compiler-comptime-host-callback-enum-variant-payload-type
@@ -2895,17 +2891,11 @@
     "enum-variant-payload-type"
     (host-structural-session)
     arg-a
-    arg-b
-    false))
+    arg-b))
 
 (define-host-callback
   (compiler-comptime-host-callback-tuple-element-type (status arg-a))
-  (host-type-query!
-    "tuple-element-type"
-    (host-structural-session)
-    arg-a
-    0
-    false))
+  (host-type-query! "tuple-element-type" (host-structural-session) arg-a 0))
 
 ;; string-append: pop the second then the first comptime String/Name value and
 ;; push the concatenation with the identity-aware dotted-name construction
@@ -3873,22 +3863,17 @@
 ;; matching the interpreted reflection.
 (define-host-callback
   (compiler-comptime-host-callback-array-element-type (status))
-  (host-type-query! "array-element-type" (host-structural-session) 0 0 false))
+  (host-type-query! "array-element-type" (host-structural-session) 0 0))
 
 (define-host-callback
   (compiler-comptime-host-callback-reference-element-type (status))
-  (host-type-query!
-    "reference-element-type"
-    (host-structural-session)
-    0
-    0
-    false))
+  (host-type-query! "reference-element-type" (host-structural-session) 0 0))
 
 ;; box-element-type: pop a box type and push its element type, preserving the
 ;; interpreted malformed-type diagnostic. Refs #6552.
 (define-host-callback
   (compiler-comptime-host-callback-box-element-type (status))
-  (host-type-query! "box-element-type" (host-structural-session) 0 0 true))
+  (host-type-query! "box-element-type" (host-structural-session) 0 0))
 
 ;; Function reflection used by the `for` protocol and owner-hook validators.
 ;; Count is returned as data; param-type and return-type replace the function
@@ -3899,16 +3884,11 @@
 
 (define-host-callback
   (compiler-comptime-host-callback-function-param-type (status arg-a))
-  (host-type-query!
-    "function-param-type"
-    (host-structural-session)
-    arg-a
-    0
-    false))
+  (host-type-query! "function-param-type" (host-structural-session) arg-a 0))
 
 (define-host-callback
   (compiler-comptime-host-callback-function-return-type (status))
-  (host-type-query! "function-return-type" (host-structural-session) 0 0 false))
+  (host-type-query! "function-return-type" (host-structural-session) 0 0))
 
 ;; Cleanup ownership is a total boolean reflection query. The paired function
 ;; lookup is value-producing and retains the interpreted diagnostic on a
@@ -3919,7 +3899,7 @@
 
 (define-host-callback
   (compiler-comptime-host-callback-type-cleanup-function (status))
-  (host-type-query! "type-cleanup-function" (host-structural-session) 0 0 true))
+  (host-type-query! "type-cleanup-function" (host-structural-session) 0 0))
 
 ;; array-length: the fixed element count of an array type as data; a
 ;; dynamic type or non-array reports the negative sentinel.
@@ -4856,7 +4836,7 @@
 ;; the interpreted reflection uses.
 (define-host-callback
   (compiler-comptime-host-callback-type-kind (status))
-  (host-type-query! "type-kind" (host-structural-session) 0 0 false))
+  (host-type-query! "type-kind" (host-structural-session) 0 0))
 
 (define (host-fold-push!
   [operand-value : (& ctfe_support.CompilerCtfeValue)]

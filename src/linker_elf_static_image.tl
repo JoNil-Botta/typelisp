@@ -288,6 +288,7 @@
     (try (dwarf.prepare! g (&mut p)))
     ;; Boundary definitions are the last symbols of the link.
     (graph.resolve-winners! g)
+    (try (graph.check-defined! g))
     (Ok p)))
 
 (define (emit

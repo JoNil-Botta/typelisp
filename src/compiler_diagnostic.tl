@@ -664,7 +664,9 @@
         (string.eq code "E0506")
         (string.eq code "E0507"))
       "comptime"]
-    [(string.is-string-prefix-at code "E07" 0)
+    [(or
+      (string.is-string-prefix-at code "E07" 0)
+      (string.is-string-prefix-at code "E08" 0))
       (for [index (iterator.range 61 (compiler-diagnostic-code-registry-count))]
         (let
           [entry (compiler-diagnostic-command-registry-entry index)]
@@ -1141,6 +1143,64 @@
         (str_cat.str-cat target " assembler rejected input")))
     reason))
 
+(defenum CompilerLinkKind
+  (LinkUndefinedSymbol)
+  (LinkDuplicateSymbol)
+  (LinkOutputWrite)
+  (LinkHostFailed)
+  (LinkHostUnavailable))
+
+(define (compiler-diagnostic-link-code [kind : CompilerLinkKind]) : CompilerCommandDiagnosticCode
+  (match kind
+    [(LinkUndefinedSymbol)
+      (CompilerCommandDiagnosticCode
+        "E0801"
+        "link"
+        "undefined native symbol"
+        "static ELF and PE symbol resolution")]
+    [(LinkDuplicateSymbol)
+      (CompilerCommandDiagnosticCode
+        "E0802"
+        "link"
+        "duplicate native symbol"
+        "static ELF and PE symbol resolution")]
+    [(LinkOutputWrite)
+      (CompilerCommandDiagnosticCode
+        "E0803"
+        "link"
+        "linked output write failed"
+        "linked image publication")]
+    [(LinkHostFailed)
+      (CompilerCommandDiagnosticCode
+        "E0804"
+        "link"
+        "host linker failed"
+        "host linker invocation")]
+    [(LinkHostUnavailable)
+      (CompilerCommandDiagnosticCode
+        "E0805"
+        "link"
+        "host linker could not be started"
+        "host linker invocation")]))
+
+;; A link failure has no source location. Host tool output and other
+;; unstable text go in `detail`, never `message`.
+(define (compiler-diagnostic-link
+  [kind : CompilerLinkKind]
+  [message : (& str)]
+  [detail : (& str)])
+  (:cold) : String
+  (let
+    [entry : CompilerCommandDiagnosticCode (compiler-diagnostic-link-code kind)]
+    (str_cat.str-cat
+      "error["
+      entry.code
+      "]: "
+      (string.copy message)
+      (if (string.eq detail "")
+        ""
+        (str_cat.str-cat "\nnote: " (string.copy detail))))))
+
 (define (compiler-diagnostic-command-registry-entry [index : i64]) : CompilerCommandDiagnosticCode
   (match index
     [41 (compiler-diagnostic-tool-code (ToolUsage))]
@@ -1183,6 +1243,11 @@
     [73 (compiler-diagnostic-emission-code (MissingEntry))]
     [74 (compiler-diagnostic-emission-code (PicExternal))]
     [75 (compiler-diagnostic-emission-code (ObjectAssembly))]
+    [76 (compiler-diagnostic-link-code (LinkUndefinedSymbol))]
+    [77 (compiler-diagnostic-link-code (LinkDuplicateSymbol))]
+    [78 (compiler-diagnostic-link-code (LinkOutputWrite))]
+    [79 (compiler-diagnostic-link-code (LinkHostFailed))]
+    [80 (compiler-diagnostic-link-code (LinkHostUnavailable))]
     [_ (CompilerCommandDiagnosticCode "" "" "" "")]))
 
 ;; Machine-readable inventory for the public diagnostic surface. Keep this in
@@ -1191,7 +1256,7 @@
 ;; detailed explanation. `owner` identifies the subsystem responsible for
 ;; keeping the classification and explanation current.
 (define (compiler-diagnostic-code-registry-count) : i64
-  76)
+  81)
 
 (define (compiler-diagnostic-code-registry-code [index : i64])
   (:cold) : String

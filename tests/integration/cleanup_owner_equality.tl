@@ -15,6 +15,11 @@
   (first i64 (:cleanup record-close))
   (second i64))
 
+(defenum MaybeWordOwner
+  (:cleanup close-maybe-word)
+  (SomeWord Word (:owned))
+  (NoWord))
+
 (define (same? [x : (& Word)] [y : (& Word)]) : bool
   (= (deref x) (deref y)))
 
@@ -69,6 +74,61 @@
     (model.close-owner y)
     ok))
 
+(define (check-loop-local) : bool
+  (let
+    [x (Word 11)]
+    [y (Word 11)]
+    [w (Wide 13 17)]
+    [z (Wide 13 17)]
+    [ok true]
+    [i 0]
+    (while (< i 3)
+      (let
+        [bx (& x)]
+        [bw (& w)]
+        (unless
+          (and
+            (= x (deref bx))
+            (same? bx (& x))
+            (same? (& x) (& x))
+            (not (same? (& x) (& y)))
+            (different? bx (& y))
+            (= (wide-second bw) 17)
+            (= w (deref bw))
+            (wide-same? bw (& w))
+            (not (wide-same? (& w) (& z))))
+          (set! ok false)))
+      (+= i 1))
+    (close-word x)
+    (close-word y)
+    (close-wide w)
+    (close-wide z)
+    ok))
+
+(define (check-loop-pattern [opt : MaybeWordOwner] [other : Word]) : bool
+  (match opt
+    [(SomeWord x)
+      (let
+        [ok true]
+        [i 0]
+        (while (< i 3)
+          (let
+            [bx (& x)]
+            (unless
+              (and
+                (= x (deref bx))
+                (same? bx (& x))
+                (not (same? (& x) (& other)))
+                (different? (& x) (& other)))
+              (set! ok false)))
+          (+= i 1))
+        (close-word x)
+        (close-word other)
+        ok)]
+    [(NoWord)
+      (close-word other)
+      false]))
+
 (define (main) : i64
   (unless (check-foreign) (return 7))
   (unless (check (Word 2) (Word 2)) (return 1))
@@ -88,6 +148,8 @@
     (close-wide x)
     (close-wide y)
     (unless ok (return 5)))
-  (if (= closes 20)
+  (unless (check-loop-local) (return 8))
+  (unless (check-loop-pattern (SomeWord (Word 19)) (Word 19)) (return 9))
+  (if (= closes 106)
     42
     6))

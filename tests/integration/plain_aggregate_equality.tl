@@ -27,6 +27,14 @@
   (Word i64)
   (Missing))
 
+(defenum Mixed
+  (Int i64)
+  (Float f64))
+
+(defenum FloatChoice
+  (Left f64)
+  (Right f64))
+
 (defenum Choice
   (Empty)
   (Small u8)
@@ -49,6 +57,18 @@
   (= (deref a) (deref b)))
 
 (define (packed-different? [a : Packed] [b : Packed]) : bool
+  (!= a b))
+
+(define (mixed-same? [a : Mixed] [b : Mixed]) : bool
+  (= a b))
+
+(define (mixed-different? [a : Mixed] [b : Mixed]) : bool
+  (!= a b))
+
+(define (float-choice-same? [a : FloatChoice] [b : FloatChoice]) : bool
+  (= a b))
+
+(define (float-choice-different? [a : FloatChoice] [b : FloatChoice]) : bool
   (!= a b))
 
 (define (main) : i64
@@ -130,5 +150,39 @@
         (return 22))
       (when (= (Floats zero nan) (Floats zero nan)) (return 23))
       (unless (= (tuple true 'x' unit z) (tuple true 'x' unit 0.0)) (return 24))
-      (when (= (tuple true 'x' unit z) (tuple true 'y' unit z)) (return 25)))
+      (when (= (tuple true 'x' unit z) (tuple true 'y' unit z)) (return 25))
+      (when (= (Int 0) (Int -9223372036854775808)) (return 27))
+      (unless (!= (Int 0) (Int -9223372036854775808)) (return 28))
+      (when (mixed-same? (Int 0) (Int -9223372036854775808)) (return 29))
+      (unless (mixed-different? (Int 0) (Int -9223372036854775808)) (return 30))
+      (unless
+        (= (Int 9221120237041090561) (Int 9221120237041090561))
+        (return 31))
+      (when
+        (!= (Int 9221120237041090561) (Int 9221120237041090561))
+        (return 32))
+      (unless
+        (mixed-same? (Int 9221120237041090561) (Int 9221120237041090561))
+        (return 33))
+      (when
+        (mixed-different? (Int 9221120237041090561) (Int 9221120237041090561))
+        (return 34))
+      (unless (= (Float 0.0) (Float z)) (return 35))
+      (when (!= (Float 0.0) (Float z)) (return 36))
+      (unless (mixed-same? (Float 0.0) (Float z)) (return 37))
+      (when (mixed-different? (Float 0.0) (Float z)) (return 38))
+      (when (= (Float wide-nan) (Float wide-nan)) (return 39))
+      (unless (!= (Float wide-nan) (Float wide-nan)) (return 40))
+      (when (mixed-same? (Float wide-nan) (Float wide-nan)) (return 41))
+      (unless (mixed-different? (Float wide-nan) (Float wide-nan)) (return 43))
+      (when (mixed-same? (Int 0) (Float 0.0)) (return 44))
+      (unless (mixed-different? (Int 0) (Float 0.0)) (return 45))
+      (unless (float-choice-same? (Left 0.0) (Left z)) (return 46))
+      (when (float-choice-different? (Left 0.0) (Left z)) (return 47))
+      (when (float-choice-same? (Left wide-nan) (Left wide-nan)) (return 48))
+      (unless
+        (float-choice-different? (Left wide-nan) (Left wide-nan))
+        (return 49))
+      (when (float-choice-same? (Left 0.0) (Right 0.0)) (return 50))
+      (unless (float-choice-different? (Left 0.0) (Right 0.0)) (return 51)))
     42))

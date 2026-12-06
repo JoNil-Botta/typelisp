@@ -567,6 +567,9 @@
   (loop-set-values lower_i64_i64_map.Map)
   ;; -1 unavailable; otherwise the exact canonical quick-precheck result.
   (address-precheck i64)
+  ;; Direct `Var` names borrowed with `(& name)` inside a loop during the body
+  ;; proof scan, when not already resolved to `address-precheck = 1`.
+  (address-precheck-borrow-vars (__tl_dyn-array i64))
   ;; -1 unavailable or invalidated; 0 no loop exposure; 1 lexical census.
   (address-exposure-mode i64)
   (address-exposure LowerAddressExposure)
@@ -8796,6 +8799,7 @@
         false
         (lower_i64_i64_map.with-capacity 0)
         -1
+        (__tl_make-array i64 0)
         -1
         (LowerAddressExposure
           false
@@ -14249,32 +14253,81 @@
             (return true)))
         false)]))
 
+;; Mark a newly bound local as address-taken when its name appears in a
+;; loop-enclosed shared borrow `(& name)` and its type requires a stable home.
+(define (lower-mark-loop-borrowed-home!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [name : i64]
+  [var-id : i64]
+  [ty : (& ast.AstType)]) : LowerState
+  (let
+    [borrow-vars : (__tl_dyn-array i64)
+      (unsafe
+        (deref
+          (compiler-lower-function-state-view
+            (lower-state-function-state state))).address-precheck-borrow-vars)]
+    [len : i64 (array-length borrow-vars)]
+    (when
+      (and
+        (> len 0)
+        (lower-body-proof-borrow-vars-contains? (& borrow-vars) 0 len name)
+        (lower-shared-borrow-needs-home? ctx (ast.clone-ast-type ty)))
+      (return (lower-state-address-taken-mark state var-id)))
+    state))
+
+(define (lower-exposure-mark-param-borrows!
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [borrow-vars : (& (__tl_dyn-array i64))]) : bool
+  (for [i (iterator.range 0 (array-length borrow-vars))]
+    (let
+      [name : i64 (array-ref borrow-vars i)]
+      [var-id : i64 (sym_i64_env.sym-i64-lookup-id-or scope.env name -1)]
+      (when
+        (>= var-id 0)
+        (match (tc_core.tc-lookup-id scope.type-env name)
+          [(Ok ty)
+            (when
+              (lower-shared-borrow-needs-home? scope.ctx ty)
+              (let
+                [_ (lower-state-address-taken-mark state var-id)]
+                unit))]
+          [(Err _) (return false)]))))
+  true)
+
 (define (lower-exposure-census!
   [scope : LowerExprScope]
   [state : LowerState]
   [body : ast.AstExpr]) : unit
   (let
+    [function-state : CompilerLowerFunctionState
+      (lower-state-function-state state)]
     [summary : i64
       (unsafe
-        (deref
-          (compiler-lower-function-state-view
-            (lower-state-function-state state))).address-precheck)]
+        (deref (compiler-lower-function-state-view function-state)).address-precheck)]
     [budget : i64 lower-written-roots-scan-budget]
     [needed : bool
-      (if (>= summary 0)
-        (!= summary 0)
-        (lower-exposure-has-address?
-          scope.ctx
-          (lower-clone-ast-expr (& body))
-          false
-          (&mut budget)))]
+      (cond
+        [(> summary 0) true]
+        [(= summary 0)
+          (let
+            [borrow-vars : (__tl_dyn-array i64)
+              (unsafe
+                (deref (compiler-lower-function-state-view function-state)).address-precheck-borrow-vars)]
+            (not
+              (lower-exposure-mark-param-borrows! scope state (& borrow-vars))))]
+        [else
+          (lower-exposure-has-address?
+            scope.ctx
+            (lower-clone-ast-expr (& body))
+            false
+            (&mut budget))])]
     (unless
       needed
       (unsafe
         (set!
-          (deref
-            (compiler-lower-function-state-ptr
-              (lower-state-function-state state))).address-exposure-mode
+          (deref (compiler-lower-function-state-ptr function-state)).address-exposure-mode
           0))
       (return unit)))
   (let
@@ -14301,6 +14354,23 @@
             (lower-exposure-bind! (&mut scan) source-env 0 -1 name))
           (set! remaining rest)]))
     (lower-exposure-walk! (&mut scan) source-env scope.type-env body)
+    (let
+      [any-exposed? : bool false]
+      (when
+        scan.facts.complete
+        (for [i (iterator.range 0 (array-length scan.facts.exposed))]
+          (when
+            (!= (array-ref scan.facts.exposed i) 0)
+            (set! any-exposed? true))))
+      (when
+        (and scan.facts.complete (not any-exposed?))
+        (unsafe
+          (set!
+            (deref
+              (compiler-lower-function-state-ptr
+                (lower-state-function-state state))).address-exposure-mode
+            0))
+        (return unit)))
     (unsafe
       (set!
         (deref
@@ -25207,7 +25277,28 @@
   ;; Each recursive frame appends its children after the pending siblings.
   (child-ids ast.AstExprList)
   ;; The walked pool's segment-bases token.
-  (bases i64))
+  (bases i64)
+  ;; Direct `Var` names seen in loop-enclosed shared borrows `(& name)`.
+  (loop-borrow-vars (__tl_dyn-array i64)))
+
+(define (lower-body-proof-unspan-var-id [bases : i64] [id : i64]) : i64
+  (let
+    [cur : i64 id]
+    (while (>= cur 0)
+      (match (lower-expr-row bases cur)
+        [(ast.AstExpr.Spanned inner _) (set! cur inner)]
+        [(ast.AstExpr.Var name) (return name)]
+        [_ (return -1)]))
+    -1))
+
+(define (lower-body-proof-borrow-vars-contains?
+  [vars : (& (__tl_dyn-array i64))]
+  [start : i64]
+  [end : i64]
+  [name : i64]) : bool
+  (for [i (iterator.range start end)]
+    (when (= (array-ref vars i) name) (return true)))
+  false)
 
 ;; Exposure follows the standalone pre-check: -1 below a boundary, 0
 ;; outside a repeating region and 1 inside one. Syntactic loop membership
@@ -25241,8 +25332,24 @@
       [(ast.AstExpr.PtrAddrOf _)
         (set! scan.raw-address true)
         (when (= exposure 1) (set! scan.address-found true))]
-      [(ast.AstExpr.Borrow false _ _)
-        (when (= exposure 1) (set! scan.address-found true))]
+      [(ast.AstExpr.Borrow false _ place)
+        (when
+          (and (= exposure 1) (not scan.address-found))
+          (let
+            [name : i64 (lower-body-proof-unspan-var-id scan.bases place)]
+            [len : i64 (array-length scan.loop-borrow-vars)]
+            (when
+              (and
+                (>= name 0)
+                (not
+                  (lower-body-proof-borrow-vars-contains?
+                    (& scan.loop-borrow-vars)
+                    0
+                    len
+                    name)))
+              (if (>= len 128)
+                (set! scan.address-found true)
+                (__tl_array-push! scan.loop-borrow-vars name)))))]
       [(ast.AstExpr.PtrRead _) (set! read-first-child? true)]
       [(or (ast.AstExpr.Lambda _) (ast.AstExpr.Quote _)
            (ast.AstExpr.Quasiquote _) (ast.AstExpr.Comptime _))
@@ -25363,7 +25470,8 @@
         (lower_i64_i64_map.with-capacity 16)
         (lower_i64_i64_map.with-capacity 8)
         (ast.ast-expr-list-empty-shared)
-        (tc_core.tc-context-expr-segment-bases ctx))]
+        (tc_core.tc-context-expr-segment-bases ctx)
+        (__tl_make-array i64 0))]
     [complete : bool
       (lower-body-proof-node!
         ctx
@@ -25393,15 +25501,23 @@
               lower-written-roots-scan-budget
               (/ lower-raw-address-scan-budget 2))))
         (lower-body-raw-address-free? ctx (lower-clone-ast-expr body))))
-    (match scan
-      [(LowerBodyProofScan _ _ _ _ _ names values _ _)
-        (compiler-lower-function-state-written-roots-set!
-          function-state
-          names
-          complete)
-        (compiler-lower-function-state-loop-set-values-set!
-          function-state
-          values)])))
+    (let
+      [keep-borrows? : bool (and complete (not scan.address-found))]
+      (match scan
+        [(LowerBodyProofScan _ _ _ _ _ names values _ _ borrow-vars)
+          (unsafe
+            (set!
+              (deref (compiler-lower-function-state-ptr function-state)).address-precheck-borrow-vars
+              (if keep-borrows?
+                borrow-vars
+                (__tl_make-array i64 0))))
+          (compiler-lower-function-state-written-roots-set!
+            function-state
+            names
+            complete)
+          (compiler-lower-function-state-loop-set-values-set!
+            function-state
+            values)]))))
 
 ;; A literal operand (through transparent wrappers) denotes a constant that no
 ;; later evaluation can change.
@@ -29582,32 +29698,45 @@
       [(Ok (Enum size _ variants))
         (when (= size 8) (return true))
         (unless (= size 16) (return false))
-        (for [i
-          (iterator.range
-            0
-            (tc_core.tc-inline-variant-layout-list-count (& variants)))]
-          (match (tc_core.tc-inline-variant-layout-list-ref (& variants) i)
-            [(Variant _ _ _ payloads)
-              (let
-                [end : i64 8]
-                (for [j
-                  (iterator.range
-                    0
-                    (tc_core.tc-inline-payload-layout-list-count (& payloads)))]
-                  (match (tc_core.tc-inline-payload-layout-list-ref
-                    (& payloads)
-                    j)
-                    [(Payload _ child offset)
-                      (set!
-                        end
-                        (lower-equality-register-field-end
-                          ctx
-                          child
-                          offset
+        (let
+          [saw-f64? : bool false]
+          [saw-int? : bool false]
+          (for [i
+            (iterator.range
+              0
+              (tc_core.tc-inline-variant-layout-list-count (& variants)))]
+            (match (tc_core.tc-inline-variant-layout-list-ref (& variants) i)
+              [(Variant _ _ _ payloads)
+                (let
+                  [end : i64 8]
+                  [variant-f64? : bool false]
+                  (for [j
+                    (iterator.range
+                      0
+                      (tc_core.tc-inline-payload-layout-list-count (& payloads)))]
+                    (match (tc_core.tc-inline-payload-layout-list-ref
+                      (& payloads)
+                      j)
+                      [(Payload _ child offset)
+                        (when
+                          (match (& child)
+                            [(F64) true]
+                            [_ false])
+                          (set! variant-f64? true))
+                        (set!
                           end
-                          true))]))
-                (unless (= end size) (return false)))]))
-        true]
+                          (lower-equality-register-field-end
+                            ctx
+                            child
+                            offset
+                            end
+                            true))]))
+                  (unless (= end size) (return false))
+                  (if variant-f64?
+                    (set! saw-f64? true)
+                    (set! saw-int? true))
+                  (when (and saw-f64? saw-int?) (return false)))]))
+          true)]
       [(Err _) false])))
 
 (defstruct LowerEquality
@@ -30037,15 +30166,7 @@
                                     (not
                                       (lower-equality-register-words?
                                         scope.ctx
-                                        (& left-ty)))
-                                    (let
-                                      [hidden : i64 -1]
-                                      (and
-                                        (tc_core.tc-plain-equality?
-                                          scope.ctx
-                                          (ast.clone-ast-type (& left-ty))
-                                          (&mut hidden))
-                                        (< hidden 0))))
+                                        (& left-ty))))
                                   (return
                                     (lower-plain-equality
                                       scope.ctx
@@ -44058,12 +44179,17 @@
                       (let
                         [argument-state : LowerState
                           (lower-state-emit
-                            (lower-exposure-seed
-                              allocated
-                              (+ index 1)
-                              body-id
+                            (lower-mark-loop-borrowed-home!
+                              scope.ctx
+                              (lower-exposure-seed
+                                allocated
+                                (+ index 1)
+                                body-id
+                                name-id
+                                var-id)
                               name-id
-                              var-id)
+                              var-id
+                              (& binding-ty))
                             (ir.CompilerIrInstr.Mov
                               var-id
                               init-value
@@ -44199,12 +44325,17 @@
                                     var-id))]
                               [resource-state : LowerState
                                 (lower-state-emit
-                                  (lower-exposure-seed
-                                    allocated
-                                    -1
-                                    init-box
+                                  (lower-mark-loop-borrowed-home!
+                                    scope.ctx
+                                    (lower-exposure-seed
+                                      allocated
+                                      -1
+                                      init-box
+                                      name
+                                      var-id)
                                     name
-                                    var-id)
+                                    var-id
+                                    (& binding-ty))
                                   (Mov var-id init-value binding-ir-ty))]
                               [resource-env : sym_i64_env.SymI64Env
                                 (sym_i64_env.sym-i64-bind-id
@@ -63669,7 +63800,7 @@
         (tc_core.tc-bind-id scope.type-env name ty))))
   (if (not (lower-inline-aggregate-abi-copy-needed? scope.ctx ty))
     (ResultLowerEnv.Ok
-      state
+      (lower-mark-loop-borrowed-home! scope.ctx state name var-id (& ty))
       (sym_i64_env.sym-i64-bind-id scope.env name var-id)
       (tc_core.tc-bind-id scope.type-env name ty))
     (if (or
@@ -63680,7 +63811,7 @@
         (not (lower-type-copyable-borrowed? scope.ctx (& ty))))
       (lower-binding-may-alias-storage? state name var-id))
       (ResultLowerEnv.Ok
-        state
+        (lower-mark-loop-borrowed-home! scope.ctx state name var-id (& ty))
         (sym_i64_env.sym-i64-bind-id scope.env name var-id)
         (tc_core.tc-bind-id scope.type-env name ty))
       (match (try
@@ -63701,7 +63832,12 @@
                     name)
                   unit)
                 (ResultLowerEnv.Ok
-                  copy-state
+                  (lower-mark-loop-borrowed-home!
+                    scope.ctx
+                    copy-state
+                    name
+                    copy-var
+                    (& ty))
                   (sym_i64_env.sym-i64-bind-id scope.env name copy-var)
                   (tc_core.tc-bind-id scope.type-env name ty)))]
             [_
@@ -66526,7 +66662,12 @@
                 current
                 (if view-place?
                   (lower-state-pattern-place-mark emitted var-id 2)
-                  emitted)))
+                  (lower-mark-loop-borrowed-home!
+                    scope.ctx
+                    emitted
+                    (array-ref name-ids name-index)
+                    var-id
+                    (& ty)))))
             (set!
               body-env
               (sym_i64_env.sym-i64-bind-id

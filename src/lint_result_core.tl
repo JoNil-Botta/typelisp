@@ -117,3 +117,17 @@
     path
     (& item.finding)
     (>= (lint-result-level-rank item) 2)))
+
+;: Deep-copy the enabled findings so a long-lived owner (an editor document
+;: cache) can keep a result past the arena that composed it.
+(define (lint-result-clone [result : (& LintResult)]) : LintResult
+  (let
+    [copy (lint-result-with-capacity result.len)]
+    (for [i (iterator.range 0 result.len)]
+      (lint-result-push!
+        (&mut copy)
+        (lint_policy.LintPolicyResolvedFinding
+          (lint_core.clone-lint-finding (& (array-ref result.items i).finding))
+          (lint_policy.clone-lint-policy-decision
+            (& (array-ref result.items i).decision)))))
+    copy))

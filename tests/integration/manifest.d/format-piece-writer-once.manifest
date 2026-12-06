@@ -1,0 +1,2 @@
+format_piece_writer_once|all|0,1,2|tests/integration/format_piece_writer_once.tl|0|a1b2c\nk=1\n|-|stdlib/io.tl|stage-stdlib
+format_piece_writer_once_embedded|all|0,1,2|tests/integration/format_piece_writer_once.tl|0|a1b2c\nk=1\n|-|-|-

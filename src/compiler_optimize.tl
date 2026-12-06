@@ -59874,73 +59874,6 @@
               (return true))]))
       false]))
 
-(define (opt-tailrec-record-pred!
-  [label-to-idx : (& opt_i64_i64_map.Map)]
-  [pred-count : (&mut (__tl_dyn-array i64))]
-  [seen-stamp : (&mut (__tl_dyn-array i64))]
-  [stamp : i64]
-  [target-label : i64]) : unit
-  (let
-    [tid : i64 (opt_i64_i64_map.get-value-or label-to-idx target-label -1)]
-    (when
-      (and (>= tid 0) (!= (array-ref seen-stamp tid) stamp))
-      (set! (array-ref seen-stamp tid) stamp)
-      (set! (array-ref pred-count tid) (+ (array-ref pred-count tid) 1)))))
-
-(define (opt-tailrec-count-preds
-  [seq : (& seq ir.CompilerIrBlockSeq)]
-  [label-to-idx : (& opt_i64_i64_map.Map)]) : (__tl_dyn-array i64)
-  (let
-    [pred-count : (__tl_dyn-array i64) (__tl_make-array i64 seq.len)]
-    [seen-stamp : (__tl_dyn-array i64) (__tl_make-array i64 seq.len)]
-    (for [i (iterator.range 0 seq.len)]
-      (match (ir.compiler-ir-block-seq-borrow seq i)
-        [(Block _ instrs)
-          (let
-            [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
-            [stamp : i64 (+ i 1)]
-            (when
-              (> len 0)
-              (match (ir.compiler-ir-instr-seq-borrow instrs (- len 1))
-                [(Jump dst)
-                  (opt-tailrec-record-pred!
-                    label-to-idx
-                    (&mut pred-count)
-                    (&mut seen-stamp)
-                    stamp
-                    dst)]
-                [(or (Branch _ t f) (TotalEnumBranch _ t f))
-                  (opt-tailrec-record-pred!
-                    label-to-idx
-                    (&mut pred-count)
-                    (&mut seen-stamp)
-                    stamp
-                    t)
-                  (opt-tailrec-record-pred!
-                    label-to-idx
-                    (&mut pred-count)
-                    (&mut seen-stamp)
-                    stamp
-                    f)]
-                [(or (Switch _ def cases _) (TotalEnumSwitch _ def cases _ _))
-                  (opt-tailrec-record-pred!
-                    label-to-idx
-                    (&mut pred-count)
-                    (&mut seen-stamp)
-                    stamp
-                    def)
-                  (for [c (iterator.range 0 cases.len)]
-                    (match (ir.compiler-ir-switch-case-seq-borrow cases c)
-                      [(Case _ target)
-                        (opt-tailrec-record-pred!
-                          label-to-idx
-                          (&mut pred-count)
-                          (&mut seen-stamp)
-                          stamp
-                          target)]))]
-                [_ unit])))]))
-    pred-count))
-
 (define (opt-tailrec-phi-input-var-for-label
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
   [label : i64]) : i64
@@ -60072,320 +60005,478 @@
           name
           params.len)
         (return blocks))
-      (match (& blocks)
-        [(Array seq)
-          (let
-            [bcount : i64 seq.len]
-            [label-to-idx : opt_i64_i64_map.Map
-              (opt_i64_i64_map.with-capacity (+ (* bcount 2) 1))]
-            [_fill-labels : unit
+      (let
+        [cfg-index : OptCfgIndex (opt-cfg-index-build (& blocks))]
+        (unless (opt-cfg-index-labels-unique? (& cfg-index)) (return blocks))
+        (match (& blocks)
+          [(Array seq)
+            (let
+              [bcount : i64 seq.len]
+              [uses : (__tl_dyn-array i64)
+                (opt-collect-blocks-uses-array vars (& blocks))]
+              [addr-taken : (__tl_dyn-array bool)
+                (opt-addr-taken-marks-blocks vars (& blocks))]
+              [may-escape? : bool
+                (ir.compiler-ir-blocks-frame-may-escape? (& blocks))]
+              [promo-call-idx : (__tl_dyn-array i64)
+                (__tl_make-array i64 bcount)]
+              [dropped-pred-target : (__tl_dyn-array i64)
+                (__tl_make-array i64 bcount)]
+              [removed-preds : (__tl_dyn-array i64)
+                (__tl_make-array i64 bcount)]
+              [dead-trampoline : (__tl_dyn-array bool)
+                (__tl_make-array bool bcount)]
+              [promoted-count : i64 0]
               (for [i (iterator.range 0 bcount)]
-                (match (ir.compiler-ir-block-seq-borrow seq i)
-                  [(Block lbl _)
-                    (opt_i64_i64_map.insert-ref! (&mut label-to-idx) lbl i)]))]
-            [pred-count : (__tl_dyn-array i64)
-              (opt-tailrec-count-preds seq (& label-to-idx))]
-            [uses : (__tl_dyn-array i64)
-              (opt-collect-blocks-uses-array vars (& blocks))]
-            [addr-taken : (__tl_dyn-array bool)
-              (opt-addr-taken-marks-blocks vars (& blocks))]
-            [may-escape? : bool
-              (ir.compiler-ir-blocks-frame-may-escape? (& blocks))]
-            [promo-call-idx : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
-            [promo-merge : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
-            [promo-edge-pred : (__tl_dyn-array i64)
-              (__tl_make-array i64 bcount)]
-            [removed-preds : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
-            [dead-trampoline : (__tl_dyn-array bool)
-              (__tl_make-array bool bcount)]
-            [promoted-count : i64 0]
-            (for [i (iterator.range 0 bcount)]
-              (set! (array-ref promo-call-idx i) -1)
-              (set! (array-ref promo-merge i) -1)
-              (set! (array-ref promo-edge-pred i) -1))
-            (for [b (iterator.range 0 bcount)]
-              (match (ir.compiler-ir-block-seq-borrow seq b)
-                [(Block b-label instrs)
-                  (let
-                    [call-idx : i64
-                      (opt-tailrec-block-candidate-call-idx
-                        instrs
-                        name
-                        params.len)]
-                    (when
-                      (>= call-idx 0)
-                      (let
-                        [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
-                        [assigned : i64
-                          (if (= call-idx (- len 3))
+                (set! (array-ref promo-call-idx i) -1)
+                (set! (array-ref dropped-pred-target i) -1))
+              (for [b (iterator.range 0 bcount)]
+                (match (ir.compiler-ir-block-seq-borrow seq b)
+                  [(Block b-label instrs)
+                    (let
+                      [call-idx : i64
+                        (opt-tailrec-block-candidate-call-idx
+                          instrs
+                          name
+                          params.len)]
+                      (when
+                        (>= call-idx 0)
+                        (let
+                          [len : i64 (ir.compiler-ir-instr-seq-count instrs)]
+                          [assigned : i64
+                            (if (= call-idx (- len 3))
+                              (match (ir.compiler-ir-instr-seq-borrow
+                                instrs
+                                (- len 2))
+                                [(Mov h _ _) h]
+                                [_ -1])
+                              -1)]
+                          [call-dst : i64 -1]
+                          [call-ty-ok? : bool false]
+                          [target-lbl : i64
                             (match (ir.compiler-ir-instr-seq-borrow
                               instrs
-                              (- len 2))
-                              [(Mov h _ _) h]
-                              [_ -1])
-                            -1)]
-                        [call-dst : i64 -1]
-                        [call-ty-ok? : bool false]
-                        [target-lbl : i64
+                              (- len 1))
+                              [(Jump dst) dst]
+                              [_ -1])]
                           (match (ir.compiler-ir-instr-seq-borrow
                             instrs
-                            (- len 1))
-                            [(Jump dst) dst]
-                            [_ -1])]
-                        (match (ir.compiler-ir-instr-seq-borrow instrs call-idx)
-                          [(Call dst _ _ call-ty)
-                            (set! call-dst dst)
-                            (set!
+                            call-idx)
+                            [(Call dst _ _ call-ty)
+                              (set! call-dst dst)
+                              (set!
+                                call-ty-ok?
+                                (ast.ast-type-eq-with-seg-bases?
+                                  type-segment-bases
+                                  (ast.ty-node-persist call-ty)
+                                  (ast.ty-node-persist ret)))]
+                            [_ unit])
+                          (when
+                            (and
                               call-ty-ok?
-                              (ast.ast-type-eq-with-seg-bases?
-                                type-segment-bases
-                                (ast.ty-node-persist call-ty)
-                                (ast.ty-node-persist ret)))]
-                          [_ unit])
-                        (when
-                          (and
-                            call-ty-ok?
-                            (>= call-dst 0)
-                            (< call-dst vars)
-                            (not (opt-addr-taken-var? (& addr-taken) call-dst))
-                            (or
-                              (< assigned 0)
-                              (and
-                                (< assigned vars)
-                                (= (array-ref uses call-dst) 1)
-                                (not
-                                  (opt-addr-taken-var? (& addr-taken) assigned)))))
-                          ;; Follow up to 4 single-predecessor empty Jump trampolines.
-                          (let
-                            [cur-idx : i64
-                              (opt_i64_i64_map.get-value-or
-                                (& label-to-idx)
-                                target-lbl
-                                -1)]
-                            [edge-pred : i64 b-label]
-                            [hops : i64 0]
-                            [tramp0 : i64 -1]
-                            [tramp1 : i64 -1]
-                            [tramp2 : i64 -1]
-                            [tramp3 : i64 -1]
-                            [hop-done? : bool false]
-                            (while (and
-                              (not hop-done?)
-                              (>= cur-idx 0)
-                              (> cur-idx 0)
-                              (!= cur-idx b)
-                              (< hops 4))
-                              (if (and
-                                (= (array-ref pred-count cur-idx) 1)
-                                (match (ir.compiler-ir-block-seq-borrow
-                                  seq
-                                  cur-idx)
-                                  [(Block t-lbl t-instrs)
-                                    (and
-                                      (=
-                                        (ir.compiler-ir-instr-seq-count
-                                          t-instrs)
-                                        1)
-                                      (match (ir.compiler-ir-instr-seq-borrow
-                                        t-instrs
-                                        0)
-                                        [(Jump next-lbl)
-                                          (let
-                                            [next-idx : i64
-                                              (opt_i64_i64_map.get-value-or
-                                                (& label-to-idx)
-                                                next-lbl
-                                                -1)]
-                                            (if (and
-                                              (>= next-idx 0)
-                                              (!= next-idx cur-idx)
-                                              (!= next-idx b))
-                                              (begin
-                                                (cond
-                                                  [(= hops 0)
-                                                    (set! tramp0 cur-idx)]
-                                                  [(= hops 1)
-                                                    (set! tramp1 cur-idx)]
-                                                  [(= hops 2)
-                                                    (set! tramp2 cur-idx)]
-                                                  [else (set! tramp3 cur-idx)])
-                                                (set! edge-pred t-lbl)
-                                                (set! cur-idx next-idx)
-                                                (+= hops 1)
-                                                true)
-                                              false))]
-                                        [_ false]))]))
-                                unit
-                                (set! hop-done? true)))
-                            (when
-                              (and
+                              (>= call-dst 0)
+                              (< call-dst vars)
+                              (not
+                                (opt-addr-taken-var? (& addr-taken) call-dst))
+                              (or
+                                (< assigned 0)
+                                (and
+                                  (< assigned vars)
+                                  (= (array-ref uses call-dst) 1)
+                                  (not
+                                    (opt-addr-taken-var?
+                                      (& addr-taken)
+                                      assigned)))))
+                            ;; Follow up to 4 single-predecessor empty Jump trampolines.
+                            (let
+                              [cur-idx : i64
+                                (ir.compiler-ir-label-id-find
+                                  (& cfg-index.id-map)
+                                  (& cfg-index.labels)
+                                  target-lbl)]
+                              [edge-pred : i64 b-label]
+                              [edge-pred-idx : i64 b]
+                              [hops : i64 0]
+                              [tramp0 : i64 -1]
+                              [tramp1 : i64 -1]
+                              [tramp2 : i64 -1]
+                              [tramp3 : i64 -1]
+                              [hop-done? : bool false]
+                              (while (and
+                                (not hop-done?)
                                 (> cur-idx 0)
                                 (!= cur-idx b)
-                                (match (ir.compiler-ir-block-seq-borrow
-                                  seq
+                                (< hops 4))
+                                (let
+                                  [cur-preds : i64
+                                    (-
+                                      (array-ref
+                                        cfg-index.preds.offsets
+                                        (+ cur-idx 1))
+                                      (array-ref
+                                        cfg-index.preds.offsets
+                                        cur-idx))]
+                                  (if (and
+                                    (= cur-preds 1)
+                                    (match (ir.compiler-ir-block-seq-borrow
+                                      seq
+                                      cur-idx)
+                                      [(Block t-lbl t-instrs)
+                                        (and
+                                          (=
+                                            (ir.compiler-ir-instr-seq-count
+                                              t-instrs)
+                                            1)
+                                          (match (ir.compiler-ir-instr-seq-borrow
+                                            t-instrs
+                                            0)
+                                            [(Jump next-lbl)
+                                              (let
+                                                [next-idx : i64
+                                                  (ir.compiler-ir-label-id-find
+                                                    (& cfg-index.id-map)
+                                                    (& cfg-index.labels)
+                                                    next-lbl)]
+                                                (if (and
+                                                  (>= next-idx 0)
+                                                  (!= next-idx cur-idx)
+                                                  (!= next-idx b))
+                                                  (begin
+                                                    (cond
+                                                      [(= hops 0)
+                                                        (set! tramp0 cur-idx)]
+                                                      [(= hops 1)
+                                                        (set! tramp1 cur-idx)]
+                                                      [(= hops 2)
+                                                        (set! tramp2 cur-idx)]
+                                                      [else
+                                                        (set! tramp3 cur-idx)])
+                                                    (set! edge-pred t-lbl)
+                                                    (set! edge-pred-idx cur-idx)
+                                                    (set! cur-idx next-idx)
+                                                    (+= hops 1)
+                                                    true)
+                                                  false))]
+                                            [_ false]))]))
+                                    unit
+                                    (set! hop-done? true))))
+                              (when
+                                (and
+                                  (> cur-idx 0)
+                                  (!= cur-idx b)
+                                  (match (ir.compiler-ir-block-seq-borrow
+                                    seq
+                                    cur-idx)
+                                    [(Block _ m-instrs)
+                                      (opt-tailrec-merge-block-matches?
+                                        m-instrs
+                                        (-
+                                          (array-ref
+                                            cfg-index.preds.offsets
+                                            (+ cur-idx 1))
+                                          (array-ref
+                                            cfg-index.preds.offsets
+                                            cur-idx))
+                                        edge-pred
+                                        ret
+                                        call-dst
+                                        assigned
+                                        (& uses))])
+                                  (not
+                                    (ir.compiler-ir-blocks-expose-frame-at-given?
+                                      (& blocks)
+                                      may-escape?
+                                      b-label)))
+                                (set! (array-ref promo-call-idx b) call-idx)
+                                (set!
+                                  (array-ref dropped-pred-target edge-pred-idx)
                                   cur-idx)
-                                  [(Block _ m-instrs)
-                                    (opt-tailrec-merge-block-matches?
-                                      m-instrs
-                                      (array-ref pred-count cur-idx)
-                                      edge-pred
-                                      ret
-                                      call-dst
-                                      assigned
-                                      (& uses))])
-                                (not
-                                  (ir.compiler-ir-blocks-expose-frame-at-given?
-                                    (& blocks)
-                                    may-escape?
-                                    b-label)))
-                              (set! (array-ref promo-call-idx b) call-idx)
-                              (set! (array-ref promo-merge b) cur-idx)
-                              (set! (array-ref promo-edge-pred b) edge-pred)
-                              (set!
-                                (array-ref removed-preds cur-idx)
-                                (+ (array-ref removed-preds cur-idx) 1))
-                              (when
-                                (>= tramp0 0)
-                                (set! (array-ref dead-trampoline tramp0) true))
-                              (when
-                                (>= tramp1 0)
-                                (set! (array-ref dead-trampoline tramp1) true))
-                              (when
-                                (>= tramp2 0)
-                                (set! (array-ref dead-trampoline tramp2) true))
-                              (when
-                                (>= tramp3 0)
-                                (set! (array-ref dead-trampoline tramp3) true))
-                              (+= promoted-count 1)))))))]))
-            (when (= promoted-count 0) (return blocks))
-            (let
-              [out-blocks : ir.CompilerIrBlockBuilder
-                (ir.compiler-ir-block-builder-with-capacity bcount)]
-              (for [i (iterator.range 0 bcount)]
-                (when (array-ref dead-trampoline i) (continue))
-                (let
-                  [rem : i64
-                    (- (array-ref pred-count i) (array-ref removed-preds i))]
-                  (when
-                    (and (> (array-ref removed-preds i) 0) (<= rem 0))
-                    (continue))
+                                (set!
+                                  (array-ref removed-preds cur-idx)
+                                  (+ (array-ref removed-preds cur-idx) 1))
+                                (when
+                                  (>= tramp0 0)
+                                  (set! (array-ref dead-trampoline tramp0) true))
+                                (when
+                                  (>= tramp1 0)
+                                  (set! (array-ref dead-trampoline tramp1) true))
+                                (when
+                                  (>= tramp2 0)
+                                  (set! (array-ref dead-trampoline tramp2) true))
+                                (when
+                                  (>= tramp3 0)
+                                  (set! (array-ref dead-trampoline tramp3) true))
+                                (+= promoted-count 1)))))))]))
+              (when (= promoted-count 0) (return blocks))
+              (let
+                [out-blocks : ir.CompilerIrBlockBuilder
+                  (ir.compiler-ir-block-builder-with-capacity bcount)]
+                (for [i (iterator.range 0 bcount)]
+                  (when (array-ref dead-trampoline i) (continue))
                   (let
-                    [call-idx : i64 (array-ref promo-call-idx i)]
-                    (cond
-                      [(>= call-idx 0)
-                        (match (ir.compiler-ir-block-seq-borrow seq i)
-                          [(Block b-label instrs)
-                            (let
-                              [out : ir.CompilerIrInstrBuilder
-                                (ir.compiler-ir-instr-builder-with-capacity
-                                  (+ call-idx 1))]
-                              (ir.compiler-ir-instr-builder-append-seq-range!
-                                (&mut out)
-                                instrs
-                                0
-                                call-idx)
-                              (match (ir.compiler-ir-instr-seq-ref
-                                instrs
-                                call-idx)
-                                [(Call _ callee args call-ty)
-                                  (ir.compiler-ir-instr-builder-push!
-                                    (&mut out)
-                                    (ir.CompilerIrInstr.TailCall
-                                      callee
-                                      args
-                                      call-ty))]
-                                [_ unit])
-                              (ir.compiler-ir-block-builder-push!
-                                (&mut out-blocks)
-                                (ir.CompilerIrBlock.Block
-                                  b-label
-                                  (ir.compiler-ir-instr-builder-to-seq out))))])]
-                      [(> (array-ref removed-preds i) 0)
-                        (match (ir.compiler-ir-block-seq-borrow seq i)
-                          [(Block m-label m-instrs)
-                            (let
-                              [mlen : i64
-                                (ir.compiler-ir-instr-seq-count m-instrs)]
-                              [out : ir.CompilerIrInstrBuilder
-                                (ir.compiler-ir-instr-builder-with-capacity
-                                  mlen)]
-                              (for [k (iterator.range 0 (- mlen 1))]
-                                (match (ir.compiler-ir-instr-seq-borrow
-                                  m-instrs
-                                  k)
-                                  [(Phi dst inputs ty)
-                                    (let
-                                      [kept : ir.CompilerIrPhiInputBuilder
-                                        (ir.compiler-ir-phi-input-builder-with-capacity
-                                          inputs.len)]
-                                      (for [p (iterator.range 0 inputs.len)]
-                                        (let
-                                          [inp
-                                            (ir.compiler-ir-phi-input-seq-borrow
-                                              inputs
-                                              p)]
-                                          [drop? : bool false]
-                                          (for [b (iterator.range 0 bcount)]
-                                            (when
-                                              (and
-                                                (= (array-ref promo-merge b) i)
-                                                (=
-                                                  (array-ref promo-edge-pred b)
-                                                  inp.label))
-                                              (set! drop? true)
-                                              (break)))
-                                          (unless
-                                            drop?
-                                            (ir.compiler-ir-phi-input-builder-push!
-                                              (&mut kept)
-                                              (ir.CompilerIrPhiInput
-                                                (ir.compiler-ir-clone-value
-                                                  (& inp.value))
-                                                inp.label)))))
+                    [i-preds : i64
+                      (-
+                        (array-ref cfg-index.preds.offsets (+ i 1))
+                        (array-ref cfg-index.preds.offsets i))]
+                    [rem : i64 (- i-preds (array-ref removed-preds i))]
+                    (when
+                      (and (> (array-ref removed-preds i) 0) (<= rem 0))
+                      (continue))
+                    (let
+                      [call-idx : i64 (array-ref promo-call-idx i)]
+                      (cond
+                        [(>= call-idx 0)
+                          (match (ir.compiler-ir-block-seq-borrow seq i)
+                            [(Block b-label instrs)
+                              (let
+                                [out : ir.CompilerIrInstrBuilder
+                                  (ir.compiler-ir-instr-builder-with-capacity
+                                    (+ call-idx 1))]
+                                (ir.compiler-ir-instr-builder-append-seq-range!
+                                  (&mut out)
+                                  instrs
+                                  0
+                                  call-idx)
+                                (match (ir.compiler-ir-instr-seq-ref
+                                  instrs
+                                  call-idx)
+                                  [(Call _ callee args call-ty)
+                                    (ir.compiler-ir-instr-builder-push!
+                                      (&mut out)
+                                      (ir.CompilerIrInstr.TailCall
+                                        callee
+                                        args
+                                        call-ty))]
+                                  [_ unit])
+                                (ir.compiler-ir-block-builder-push!
+                                  (&mut out-blocks)
+                                  (ir.CompilerIrBlock.Block
+                                    b-label
+                                    (ir.compiler-ir-instr-builder-to-seq out))))])]
+                        [(> (array-ref removed-preds i) 0)
+                          (match (ir.compiler-ir-block-seq-borrow seq i)
+                            [(Block m-label m-instrs)
+                              (let
+                                [mlen : i64
+                                  (ir.compiler-ir-instr-seq-count m-instrs)]
+                                [out : ir.CompilerIrInstrBuilder
+                                  (ir.compiler-ir-instr-builder-with-capacity
+                                    mlen)]
+                                (for [k (iterator.range 0 (- mlen 1))]
+                                  (match (ir.compiler-ir-instr-seq-borrow
+                                    m-instrs
+                                    k)
+                                    [(Phi dst inputs ty)
                                       (let
-                                        [kept-seq : ir.CompilerIrPhiInputSeq
-                                          (ir.compiler-ir-phi-input-builder-to-seq
-                                            kept)]
-                                        (if (= kept-seq.len 1)
+                                        [kept : ir.CompilerIrPhiInputBuilder
+                                          (ir.compiler-ir-phi-input-builder-with-capacity
+                                            inputs.len)]
+                                        (for [p (iterator.range 0 inputs.len)]
                                           (let
-                                            [only
+                                            [inp
                                               (ir.compiler-ir-phi-input-seq-borrow
-                                                (& kept-seq)
-                                                0)]
+                                                inputs
+                                                p)]
+                                            [pred-idx : i64
+                                              (ir.compiler-ir-label-id-find
+                                                (& cfg-index.id-map)
+                                                (& cfg-index.labels)
+                                                inp.label)]
+                                            [drop? : bool
+                                              (and
+                                                (>= pred-idx 0)
+                                                (=
+                                                  (array-ref
+                                                    dropped-pred-target
+                                                    pred-idx)
+                                                  i))]
+                                            (unless
+                                              drop?
+                                              (ir.compiler-ir-phi-input-builder-push!
+                                                (&mut kept)
+                                                (ir.CompilerIrPhiInput
+                                                  (ir.compiler-ir-clone-value
+                                                    (& inp.value))
+                                                  inp.label)))))
+                                        (let
+                                          [kept-seq : ir.CompilerIrPhiInputSeq
+                                            (ir.compiler-ir-phi-input-builder-to-seq
+                                              kept)]
+                                          (if (= kept-seq.len 1)
+                                            (let
+                                              [only
+                                                (ir.compiler-ir-phi-input-seq-borrow
+                                                  (& kept-seq)
+                                                  0)]
+                                              (ir.compiler-ir-instr-builder-push!
+                                                (&mut out)
+                                                (ir.CompilerIrInstr.Mov
+                                                  dst
+                                                  (ir.compiler-ir-clone-value
+                                                    (& only.value))
+                                                  (ast.ty-node-persist ty))))
                                             (ir.compiler-ir-instr-builder-push!
                                               (&mut out)
-                                              (ir.CompilerIrInstr.Mov
+                                              (ir.CompilerIrInstr.Phi
                                                 dst
-                                                (ir.compiler-ir-clone-value
-                                                  (& only.value))
-                                                (ast.ty-node-persist ty))))
-                                          (ir.compiler-ir-instr-builder-push!
-                                            (&mut out)
-                                            (ir.CompilerIrInstr.Phi
-                                              dst
-                                              kept-seq
-                                              (ast.ty-node-persist ty))))))]
-                                  [_ unit]))
-                              (ir.compiler-ir-instr-builder-push!
-                                (&mut out)
-                                (ir.compiler-ir-instr-seq-ref
-                                  m-instrs
-                                  (- mlen 1)))
-                              (ir.compiler-ir-block-builder-push!
-                                (&mut out-blocks)
-                                (ir.CompilerIrBlock.Block
-                                  m-label
-                                  (ir.compiler-ir-instr-builder-to-seq out))))])]
-                      [else
-                        (ir.compiler-ir-block-builder-push!
-                          (&mut out-blocks)
-                          (ir.compiler-ir-block-seq-ref seq i))]))))
-              (ir.compiler-ir-block-builder-to-list out-blocks)))])]
+                                                kept-seq
+                                                (ast.ty-node-persist ty))))))]
+                                    [_ unit]))
+                                (ir.compiler-ir-instr-builder-push!
+                                  (&mut out)
+                                  (ir.compiler-ir-instr-seq-ref
+                                    m-instrs
+                                    (- mlen 1)))
+                                (ir.compiler-ir-block-builder-push!
+                                  (&mut out-blocks)
+                                  (ir.CompilerIrBlock.Block
+                                    m-label
+                                    (ir.compiler-ir-instr-builder-to-seq out))))])]
+                        [else
+                          (ir.compiler-ir-block-builder-push!
+                            (&mut out-blocks)
+                            (ir.compiler-ir-block-seq-ref seq i))]))))
+                (ir.compiler-ir-block-builder-to-list out-blocks)))]))]
     [_ blocks]))
 
 ;; Post-O2 tail-recursion cleanup for any self tail-call (direct or phi-return)
 ;; newly exposed by inlining or O2 passes before IPA argument packing. Only
 ;; commits when SSA reconstruction produces a verified single-def body.
+(define (opt-ipa-build-cfg-loops [blocks : (& blocks ir.CompilerIrBlockList)]) : opt_ipa_pack.IpaCfgLoops
+  (let
+    [context : OptCfgContext (opt-cfg-context-build-borrowed blocks)]
+    [nat-loops : opt_natural_loop_vec.Vec
+      (opt-cfg-natural-loops-with-context blocks (& context))]
+    [bcount : i64 (opt-cfg-index-block-count (& context.index))]
+    [lcount : i64 (opt_natural_loop_vec.len (& nat-loops))]
+    [loop-header : (__tl_dyn-array i64) (__tl_make-array i64 lcount)]
+    [loop-preheader : (__tl_dyn-array i64) (__tl_make-array i64 lcount)]
+    [loop-size : (__tl_dyn-array i64) (__tl_make-array i64 lcount)]
+    [loop-parent : (__tl_dyn-array i64) (__tl_make-array i64 lcount)]
+    [loop-members : (__tl_dyn-array bool)
+      (__tl_make-array bool (* lcount bcount))]
+    [innermost : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
+    [has-child : (__tl_dyn-array bool) (__tl_make-array bool lcount)]
+    (for [b (iterator.range 0 bcount)]
+      (set! (array-ref innermost b) -1))
+    (for [l (iterator.range 0 lcount)]
+      (set! (array-ref loop-preheader l) -1)
+      (set! (array-ref loop-parent l) -1)
+      (match (& (array-ref nat-loops.slots l))
+        [(Loop header-lbl _ body _ _)
+          (let
+            [h : i64
+              (ir.compiler-ir-label-id-find
+                (& context.index.id-map)
+                (& context.index.labels)
+                header-lbl)]
+            [base : i64 (* l bcount)]
+            [sz : i64 0]
+            (set! (array-ref loop-header l) h)
+            (for [b (iterator.range 0 bcount)]
+              (when
+                (opt-loop-body-member-array-contains-id? (& body.members) b)
+                (set! (array-ref loop-members (+ base b)) true)
+                (+= sz 1)))
+            (set! (array-ref loop-size l) sz)
+            (when
+              (>= h 0)
+              (let
+                [out-pred : i64 -1]
+                [out-count : i64 0]
+                (for [pe
+                  (iterator.range
+                    (array-ref context.index.preds.offsets h)
+                    (array-ref context.index.preds.offsets (+ h 1)))]
+                  (let
+                    [p : i64 (array-ref context.index.preds.edges pe)]
+                    (when
+                      (and
+                        (array-ref context.index.reachable p)
+                        (not (array-ref loop-members (+ base p))))
+                      (set! out-pred p)
+                      (+= out-count 1))))
+                (when
+                  (and
+                    (= out-count 1)
+                    (>= out-pred 0)
+                    (!= out-pred h)
+                    (opt-dom-info-dominates-id? (& context.doms) out-pred h))
+                  (set! (array-ref loop-preheader l) out-pred)))))]))
+    (when
+      (> lcount 0)
+      (for [b (iterator.range 0 bcount)]
+        (let
+          [best : i64 -1]
+          [best-sz : i64 (+ bcount 1)]
+          (for [l (iterator.range 0 lcount)]
+            (when
+              (and
+                (array-ref loop-members (+ (* l bcount) b))
+                (< (array-ref loop-size l) best-sz))
+              (set! best l)
+              (set! best-sz (array-ref loop-size l))))
+          (set! (array-ref innermost b) best)))
+      (for [l (iterator.range 0 lcount)]
+        (let
+          [h : i64 (array-ref loop-header l)]
+          [lsz : i64 (array-ref loop-size l)]
+          [best : i64 -1]
+          [best-sz : i64 (+ bcount 1)]
+          (for [p (iterator.range 0 lcount)]
+            (when
+              (and
+                (!= p l)
+                (> (array-ref loop-size p) lsz)
+                (< (array-ref loop-size p) best-sz)
+                (>= h 0)
+                (array-ref loop-members (+ (* p bcount) h)))
+              (set! best p)
+              (set! best-sz (array-ref loop-size p))))
+          (set! (array-ref loop-parent l) best)
+          (when (>= best 0) (set! (array-ref has-child best) true)))))
+    (match context
+      [(OptCfgContext index _ _ _ doms _ _)
+        (match index
+          [(OptCfgIndex _ labels id-map _ _ preds _ _ _ rpo-num _ _)
+            (match doms
+              [(OptDomInfo _ idom tin tout)
+                (opt_ipa_pack.IpaCfgLoops
+                  bcount
+                  labels
+                  id-map
+                  preds.offsets
+                  preds.edges
+                  rpo-num
+                  idom
+                  tin
+                  tout
+                  lcount
+                  loop-header
+                  loop-preheader
+                  loop-parent
+                  loop-members
+                  innermost
+                  has-child)])])])))
+
+(define (opt-ipa-arg-pack-program
+  [pools : ast.AstNodePoolContext]
+  [type-segment-bases : i64]
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [externs : (& ir.CompilerIrExternSeq)]
+  [functions : ir.CompilerIrFunctionSeq]
+  [library-mode? : bool]
+  [trace? : bool]) : ir.CompilerIrFunctionSeq
+  (opt_ipa_pack.opt-ipa-arg-pack-program
+    pools
+    type-segment-bases
+    globals
+    externs
+    functions
+    library-mode?
+    trace?
+    opt-ipa-build-cfg-loops))
+
 (define (opt-tailrec-post-o2-function-seq
   [type-segment-bases : i64]
   [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
@@ -124583,7 +124674,7 @@
                             level)]
                         [packed-functions : ir.CompilerIrFunctionSeq
                           (if (opt_level.opt-level-speed? level)
-                            (opt_ipa_pack.opt-ipa-arg-pack-program
+                            (opt-ipa-arg-pack-program
                               pools
                               type-segment-bases
                               (& final-globals)

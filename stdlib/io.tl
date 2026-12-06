@@ -364,18 +364,18 @@
                 (when
                   (>= full-units capacity)
                   (return (windows-extended-path-error (cast 206 : i32))))
-                (when (windows-device-path? (& full) full-units) (return full))
+                ;; A resolved `\\?\` or `\\.\` path keeps its text; the copy below
+                ;; still trims `full` to its NUL-terminated length.
                 (let
+                  [device : bool (windows-device-path? (& full) full-units)]
                   [unc : bool
                     (and
+                      (not device)
                       (>= full-units 2)
                       (= (array-ref full 0) (cast 92 : u16))
                       (= (array-ref full 1) (cast 92 : u16)))]
                   [prefix : (Array u16 8) (array 92 92 63 92 85 78 67 92)]
-                  [prefix-units : i64
-                    (if unc
-                      8
-                      4)]
+                  [prefix-units : i64 (cond [device 0] [unc 8] [else 4])]
                   [skip : i64
                     (if unc
                       2

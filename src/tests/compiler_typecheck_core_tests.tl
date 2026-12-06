@@ -5472,9 +5472,9 @@
       (match (tc_core.tc-arena-phase-token-owner-active deep phase-id)
         [(Some owner) (= owner arena-id)]
         [_ false])
-      (tc_core.tc-string-list-contains
+      (tc_core.tc-name-id-list-contains
         (tc_core.tc-active-cleanup-owners deep)
-        "resource")
+        resource-id)
       (tc_core.tc-lifetime-visible-id? deep arena-id)
       (tc_core.tc-lifetime-visible-id? deep resource-id)
       (tc_core.tc-lifetime-outlives-binding-id? deep arena-id resource-id)
@@ -9088,8 +9088,8 @@
         (tc-bind-cleanup-owner (tc_core.tc-empty-env) owner-id)
         owner-id
         (String))]
-    [owners : tc_core.TcStringList
-      (tc_core.tc-string-list-add Nil (ci.intern-str owner-id))]
+    [owners : tc_core.TcNameIdList
+      (tc_core.tc-name-id-list-add tc_core.TcNameIdList.Nil owner-id)]
     [_install-decoy : unit
       (unsafe
         (ast.ast-node-pool-context-install! pools-b))]

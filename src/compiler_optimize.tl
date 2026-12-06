@@ -90577,6 +90577,9 @@
 (define opt-phi-pre-live-gp-cap : i64
   8)
 
+(define (opt-phi-pre-no-change [frame : i64]) : OptBlockRewriteResult
+  (OptBlockRewriteResult.Result (ir.compiler-ir-block-list-empty) frame false))
+
 (define (opt-phi-pre-i64-type? [ty : (& ast.AstType)]) : bool
   (match ty
     [(or (I64) (U64)) true]
@@ -90599,31 +90602,51 @@
     [sz : i64 (opt-load-loc-type-size type-segment-bases ty)]
     (and (> sz 0) (<= sz 8))))
 
-(define (opt-phi-pre-has-candidate? [blocks : (& ir.CompilerIrBlockList)]) : bool
-  (match blocks
-    [(Array seq)
-      (for [bi (iterator.range 0 seq.len)]
-        (match (ir.compiler-ir-block-seq-borrow seq bi)
-          [(Block _ instrs)
-            (for [ii (iterator.range 0 instrs.len)]
-              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                [(Gep _ (Var _) (Var _) _) (return true)]
-                [_ unit]))]))])
-  false)
+(define (opt-phi-pre-var-ok? [frame : i64] [v : i64]) : bool
+  (and
+    (>= v 0)
+    (< v frame)
+    (not (opt-addr-taken-var? (& opt-function-addr-taken.marks) v))))
+
+(define (opt-phi-pre-fault-none? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match (ir.compiler-ir-instr-fault instr)
+    [(None) true]
+    [_ false]))
+
+(defstruct OptPhiPreAddrEmit
+  (ptr i64)
+  (next-var i64))
+
+(define (opt-phi-pre-emit-addr!
+  [mb : (&mut ir.CompilerIrInstrBuilder)]
+  [next-var : i64]
+  [gep-kind : i64]
+  [base : i64]
+  [idx-val : (& ir.CompilerIrValue)]
+  [stride : i64]
+  [elem-ty : (& ast.AstType)]) : OptPhiPreAddrEmit
+  (if (= gep-kind 1)
+    (let
+      [mm : i64 next-var]
+      [mp : i64 (+ next-var 1)]
+      (ir.compiler-ir-instr-builder-push!
+        mb
+        (BinOp mm (Mul) (ir.compiler-ir-clone-value idx-val) (I64 stride) (I64)))
+      (ir.compiler-ir-instr-builder-push! mb (Gep mp (Var base) (Var mm) (U8)))
+      (OptPhiPreAddrEmit mp (+ next-var 2)))
+    (let
+      [mp : i64 next-var]
+      (ir.compiler-ir-instr-builder-push!
+        mb
+        (Gep
+          mp
+          (Var base)
+          (ir.compiler-ir-clone-value idx-val)
+          (ast.clone-ast-type elem-ty)))
+      (OptPhiPreAddrEmit mp (+ next-var 1)))))
 
 ;; Substitute `old-var -> new-var` across every instruction (including Phi
-;; inputs) and drop any instruction whose destination is marked in `drop-dst`.
-(define (opt-phi-pre-subst-value
-  [old-var : i64]
-  [new-var : i64]
-  [value : ir.CompilerIrValue]) : ir.CompilerIrValue
-  (match (& value)
-    [(Var v)
-      (if (= v old-var)
-        (Var new-var)
-        value)]
-    [_ value]))
-
+;; inputs) and optionally drop the definition of `old-var`.
 (define (opt-phi-pre-subst-instr
   [rw : (&mut ir.CompilerIrInstrRewrite)]
   [old-var : i64]
@@ -90640,10 +90663,12 @@
             (ir.compiler-ir-phi-input-builder-push!
               (&mut builder)
               (ir.CompilerIrPhiInput
-                (opt-phi-pre-subst-value
-                  old-var
-                  new-var
-                  (ir.compiler-ir-clone-value (& inp.value)))
+                (match (& inp.value)
+                  [(Var v)
+                    (if (= v old-var)
+                      (Var new-var)
+                      (Var v))]
+                  [_ (ir.compiler-ir-clone-value (& inp.value))])
                 inp.label))))
         (Phi dst (ir.compiler-ir-phi-input-builder-to-seq builder) ty))]
     [_
@@ -90661,7 +90686,7 @@
       (ir.compiler-ir-instr-rewrite-finish rw instr)]))
 
 (define (opt-phi-pre-subst-blocks
-  [blocks : (& ir.CompilerIrBlockList)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [old-var : i64]
   [new-var : i64]
   [drop-old-def? : bool]) : ir.CompilerIrBlockList
@@ -90698,34 +90723,25 @@
                   (Block label (ir.compiler-ir-instr-builder-to-seq ib))))]))])
     (ir.compiler-ir-block-builder-to-list out)))
 
-;; Recipe tables for verified SSA blocks.
+;; Unified SSA recipe table (`kind` per var):
+;;   1 = `gep(arg1, mul(arg2, arg3) : u8)` with `mul-var`
+;;   2 = `gep(arg1, arg2 : elem(size=arg3))`
+;;   3 = `gep(arg1, arg2 : u8)` (const byte offset)
+;;   4 = companion address Phi `(base=arg1, idx=arg2, stride=arg3)`
+;;   5 = `add/sub(arg1, arg2)`
+;;   6 = `mul(arg1, arg2)`
+;;   7 = `cast/bitcast/mov(arg1)`
 (defstruct OptPhiPreRecipes
   (frame i64)
   (def-block (__tl_dyn-array i64))
   (def-idx (__tl_dyn-array i64))
-  ;; `add-src[v]` >= 0 means `v = add-src[v] + add-k[v]` (64-bit Add/Sub).
-  (add-src (__tl_dyn-array i64))
-  (add-k (__tl_dyn-array i64))
-  ;; `mul-src[v]` >= 0 means `v = mul-src[v] * mul-s[v]` (64-bit Mul, S > 0).
-  (mul-src (__tl_dyn-array i64))
-  (mul-s (__tl_dyn-array i64))
-  ;; `cast-src[v]` >= 0 means `v = cast/bitcast(cast-src[v])` (i64 <-> u64).
-  (cast-src (__tl_dyn-array i64))
-  ;; `gep-base[v]` >= 0 means `v` is an indexed/offset byte-address Gep:
-  ;;   gep-kind 1: `v = gep(gep-base[v], mul(gep-idx[v], gep-s[v]) : u8)`
-  ;;   gep-kind 2: `v = gep(gep-base[v], gep-idx[v] : elem)` (stride gep-s[v])
-  ;;   gep-kind 3: `v = gep(gep-base[v], gep-off[v] : u8)` (const byte offset)
-  (gep-kind (__tl_dyn-array i64))
-  (gep-base (__tl_dyn-array i64))
-  (gep-idx (__tl_dyn-array i64))
-  (gep-s (__tl_dyn-array i64))
-  (gep-off (__tl_dyn-array i64))
-  ;; `gep-mul-var[v]` holds the Mul var `m` for kind-1 geps, else -1.
-  (gep-mul-var (__tl_dyn-array i64))
-  ;; Flat list of vars that are kind-1 or kind-2 or stride-offset geps.
+  (kind (__tl_dyn-array i64))
+  (arg1 (__tl_dyn-array i64))
+  (arg2 (__tl_dyn-array i64))
+  (arg3 (__tl_dyn-array i64))
+  (mul-var (__tl_dyn-array i64))
   (addr-vars (__tl_dyn-array i64))
   (addr-count i64)
-  ;; Flat list of loads: (dst, block-id, instr-idx, ptr-var, byte-off).
   (load-dsts (__tl_dyn-array i64))
   (load-blocks (__tl_dyn-array i64))
   (load-idxs (__tl_dyn-array i64))
@@ -90733,7 +90749,6 @@
   (load-offs (__tl_dyn-array i64))
   (load-tys (__tl_dyn-array ast.AstType))
   (load-count i64)
-  ;; Flat list of BoundsChecks: (block-id, instr-idx, idx-var, len-val).
   (bc-blocks (__tl_dyn-array i64))
   (bc-idxs (__tl_dyn-array i64))
   (bc-vars (__tl_dyn-array i64))
@@ -90741,12 +90756,18 @@
   (bc-count i64))
 
 (defstruct OptPhiPreCaps
+  (has-var-gep? bool)
+  (has-phi? bool)
+  (has-mul? bool)
   (addr-cap i64)
   (load-cap i64)
   (bc-cap i64))
 
-(define (opt-phi-pre-count-caps [blocks : (& ir.CompilerIrBlockList)]) : OptPhiPreCaps
+(define (opt-phi-pre-scan-caps [blocks : (& blocks ir.CompilerIrBlockList)]) : OptPhiPreCaps
   (let
+    [has-var-gep? : bool false]
+    [has-phi? : bool false]
+    [has-mul? : bool false]
     [addr-cap : i64 1]
     [load-cap : i64 1]
     [bc-cap : i64 1]
@@ -90757,56 +90778,188 @@
             [(Block _ instrs)
               (for [ii (iterator.range 0 instrs.len)]
                 (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                  [(or (Gep _ _ _ _) (Phi _ _ _)) (+= addr-cap 1)]
+                  [(Gep _ (Var _) (Var _) _)
+                    (set! has-var-gep? true)
+                    (+= addr-cap 1)]
+                  [(Gep _ _ _ _) (+= addr-cap 1)]
+                  [(Phi _ inputs ty)
+                    (+= addr-cap 1)
+                    (when
+                      (and
+                        (opt-phi-pre-i64-type? ty)
+                        (>= inputs.len 2)
+                        (<= inputs.len 8))
+                      (set! has-phi? true))]
+                  [(or (BinOp _ (Mul) (Var _) (I64 s) ty)
+                       (BinOp _ (Mul) (I64 s) (Var _) ty))
+                    (when
+                      (and (opt-phi-pre-i64-type? ty) (> s 0) (<= s 4096))
+                      (set! has-mul? true))]
                   [(Load _ _ _) (+= load-cap 1)]
                   [(BoundsCheck _ _ _) (+= bc-cap 1)]
                   [_ unit]))]))])
-    (OptPhiPreCaps addr-cap load-cap bc-cap)))
+    (OptPhiPreCaps has-var-gep? has-phi? has-mul? addr-cap load-cap bc-cap)))
+
+(defstruct OptPhiPreCompanionMatch
+  (found? bool)
+  (base i64)
+  (idx i64)
+  (stride i64))
+
+(define (opt-phi-pre-match-companion-phi-inputs
+  [recipes : (& recipes OptPhiPreRecipes)]
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
+  [idx-inputs : (& idx-inputs ir.CompilerIrPhiInputSeq)]
+  [cand-b : i64]
+  [cand-s : i64]) : bool
+  (for [k (iterator.range 0 inputs.len)]
+    (let
+      [pinp (ir.compiler-ir-phi-input-seq-borrow inputs k)]
+      [matched? : bool false]
+      (for [m (iterator.range 0 idx-inputs.len)]
+        (when
+          (not matched?)
+          (let
+            [iinp (ir.compiler-ir-phi-input-seq-borrow idx-inputs m)]
+            (when
+              (= iinp.label pinp.label)
+              (when (opt-addr-taken-operand? (& iinp.value)) (return false))
+              (match (& pinp.value)
+                [(Var pv)
+                  (unless
+                    (and
+                      (opt-phi-pre-var-ok? recipes.frame pv)
+                      (or
+                        (opt-phi-pre-addr-matches?
+                          recipes
+                          pv
+                          cand-b
+                          (& iinp.value)
+                          cand-s
+                          1)
+                        (match (& iinp.value)
+                          [(I64 0) (= pv cand-b)]
+                          [_ false])))
+                    (return false))
+                  (set! matched? true)]
+                [_ (return false)])))))
+      (unless matched? (return false))))
+  true)
+
+(define (opt-phi-pre-match-companion-phi
+  [recipes : (& recipes OptPhiPreRecipes)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [p : i64]
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : OptPhiPreCompanionMatch
+  (let
+    [same-ok? : bool true]
+    [b0 : i64 -1]
+    [i0 : i64 -1]
+    [s0 : i64 0]
+    [cand-b : i64 -1]
+    [cand-s : i64 0]
+    (for [k (iterator.range 0 inputs.len)]
+      (let
+        [inp (ir.compiler-ir-phi-input-seq-borrow inputs k)]
+        (match (& inp.value)
+          [(Var v)
+            (let
+              [ok-v? : bool (opt-phi-pre-var-ok? recipes.frame v)]
+              [vk : i64
+                (if ok-v?
+                  (array-ref recipes.kind v)
+                  0)]
+              (if (or (= vk 1) (= vk 4))
+                (let
+                  [vb : i64 (array-ref recipes.arg1 v)]
+                  [vi : i64 (array-ref recipes.arg2 v)]
+                  [vs : i64 (array-ref recipes.arg3 v)]
+                  (when (< cand-b 0) (set! cand-b vb) (set! cand-s vs))
+                  (if (= k 0)
+                    (begin
+                      (set! b0 vb)
+                      (set! i0 vi)
+                      (set! s0 vs))
+                    (unless
+                      (and (= vb b0) (= vi i0) (= vs s0))
+                      (set! same-ok? false))))
+                (begin
+                  (set! same-ok? false)
+                  (when
+                    (and (< cand-b 0) (= vk 3))
+                    (let
+                      [pb : i64 (array-ref recipes.arg1 v)]
+                      (when
+                        (and
+                          (opt-phi-pre-var-ok? recipes.frame pb)
+                          (or
+                            (= (array-ref recipes.kind pb) 1)
+                            (= (array-ref recipes.kind pb) 4)))
+                        (set! cand-b (array-ref recipes.arg1 pb))
+                        (set! cand-s (array-ref recipes.arg3 pb))))))))]
+          [_ (set! same-ok? false)])))
+    (when
+      (and same-ok? (>= b0 0) (>= i0 0) (> s0 0))
+      (return (OptPhiPreCompanionMatch true b0 i0 s0)))
+    (when
+      (and (>= cand-b 0) (> cand-s 0))
+      (for [ij (iterator.range 0 instrs.len)]
+        (match (ir.compiler-ir-instr-seq-borrow instrs ij)
+          [(Phi idx-p idx-inputs idx-ty)
+            (when
+              (and
+                (!= idx-p p)
+                (opt-phi-pre-var-ok? recipes.frame idx-p)
+                (opt-phi-pre-i64-type? idx-ty)
+                (= idx-inputs.len inputs.len)
+                (opt-phi-pre-match-companion-phi-inputs
+                  recipes
+                  inputs
+                  idx-inputs
+                  cand-b
+                  cand-s))
+              (return (OptPhiPreCompanionMatch true cand-b idx-p cand-s)))]
+          [_ unit]))))
+  (OptPhiPreCompanionMatch false -1 -1 0))
 
 (define (opt-phi-pre-build-recipes
   [type-segment-bases : i64]
   [frame : i64]
-  [blocks : (& ir.CompilerIrBlockList)]) : OptPhiPreRecipes
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [caps : (& caps OptPhiPreCaps)]) : OptPhiPreRecipes
   (let
     [def-block : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [def-idx : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [add-src : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [add-k : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [mul-src : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [mul-s : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [cast-src : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [gep-kind : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [gep-base : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [gep-idx : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [gep-s : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [gep-off : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [gep-mul-var : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [caps : OptPhiPreCaps (opt-phi-pre-count-caps blocks)]
+    [kind : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [arg1 : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [arg2 : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [arg3 : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [mul-var : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [addr-vars : (__tl_dyn-array i64) (__tl_make-array i64 caps.addr-cap)]
     [addr-count : i64 0]
-    [load-dsts : (__tl_dyn-array i64) (__tl_make-array i64 caps.load-cap)]
-    [load-blocks : (__tl_dyn-array i64) (__tl_make-array i64 caps.load-cap)]
-    [load-idxs : (__tl_dyn-array i64) (__tl_make-array i64 caps.load-cap)]
-    [load-ptrs : (__tl_dyn-array i64) (__tl_make-array i64 caps.load-cap)]
-    [load-offs : (__tl_dyn-array i64) (__tl_make-array i64 caps.load-cap)]
-    [load-tys : (__tl_dyn-array ast.AstType)
-      (__tl_make-array ast.AstType caps.load-cap)]
+    [lcap : i64
+      (if caps.has-phi?
+        caps.load-cap
+        1)]
+    [bcap : i64
+      (if caps.has-phi?
+        caps.bc-cap
+        1)]
+    [load-dsts : (__tl_dyn-array i64) (__tl_make-array i64 lcap)]
+    [load-blocks : (__tl_dyn-array i64) (__tl_make-array i64 lcap)]
+    [load-idxs : (__tl_dyn-array i64) (__tl_make-array i64 lcap)]
+    [load-ptrs : (__tl_dyn-array i64) (__tl_make-array i64 lcap)]
+    [load-offs : (__tl_dyn-array i64) (__tl_make-array i64 lcap)]
+    [load-tys : (__tl_dyn-array ast.AstType) (__tl_make-array ast.AstType lcap)]
     [load-count : i64 0]
-    [bc-blocks : (__tl_dyn-array i64) (__tl_make-array i64 caps.bc-cap)]
-    [bc-idxs : (__tl_dyn-array i64) (__tl_make-array i64 caps.bc-cap)]
-    [bc-vars : (__tl_dyn-array i64) (__tl_make-array i64 caps.bc-cap)]
+    [bc-blocks : (__tl_dyn-array i64) (__tl_make-array i64 bcap)]
+    [bc-idxs : (__tl_dyn-array i64) (__tl_make-array i64 bcap)]
+    [bc-vars : (__tl_dyn-array i64) (__tl_make-array i64 bcap)]
     [bc-lens : (__tl_dyn-array ir.CompilerIrValue)
-      (__tl_make-array ir.CompilerIrValue caps.bc-cap)]
+      (__tl_make-array ir.CompilerIrValue bcap)]
     [bc-count : i64 0]
     (opt-gep-offset-fill! (&mut def-block) -1)
-    (opt-gep-offset-fill! (&mut def-idx) -1)
-    (opt-gep-offset-fill! (&mut add-src) -1)
-    (opt-gep-offset-fill! (&mut mul-src) -1)
-    (opt-gep-offset-fill! (&mut cast-src) -1)
-    (opt-gep-offset-fill! (&mut gep-base) -1)
-    (opt-gep-offset-fill! (&mut gep-idx) -1)
-    (opt-gep-offset-fill! (&mut gep-mul-var) -1)
-    ;; Pass 1: defs, Add/Sub, Mul, Cast/Bitcast/Mov.
+    ;; Pass 1: defs, Add/Sub (5), Mul (6), Cast/Bitcast/Mov (7).
     (match blocks
       [(Array seq)
         (for [bi (iterator.range 0 seq.len)]
@@ -90814,79 +90967,68 @@
             [(Block _ instrs)
               (for [ii (iterator.range 0 instrs.len)]
                 (let
-                  [dst : i64
-                    (ir.compiler-ir-instr-dst
-                      (ir.compiler-ir-instr-seq-borrow instrs ii))]
+                  [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
+                  [dst : i64 (ir.compiler-ir-instr-dst instr)]
                   (when
                     (and (>= dst 0) (< dst frame))
                     (set! (array-ref def-block dst) bi)
                     (set! (array-ref def-idx dst) ii))
-                  (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                    [(BinOp d (Add) (Var x) (I64 k) ty)
+                  (match instr
+                    [(or (BinOp d (Add) (Var x) (I64 k) ty)
+                         (BinOp d (Add) (I64 k) (Var x) ty))
                       (when
                         (and
-                          (>= d 0)
-                          (< d frame)
+                          (opt-phi-pre-var-ok? frame d)
+                          (opt-phi-pre-var-ok? frame x)
                           (opt-phi-pre-i64-type? ty)
                           (>= k -1048576)
                           (<= k 1048576))
-                        (set! (array-ref add-src d) x)
-                        (set! (array-ref add-k d) k))]
-                    [(BinOp d (Add) (I64 k) (Var x) ty)
-                      (when
-                        (and
-                          (>= d 0)
-                          (< d frame)
-                          (opt-phi-pre-i64-type? ty)
-                          (>= k -1048576)
-                          (<= k 1048576))
-                        (set! (array-ref add-src d) x)
-                        (set! (array-ref add-k d) k))]
+                        (set! (array-ref kind d) 5)
+                        (set! (array-ref arg1 d) x)
+                        (set! (array-ref arg2 d) k))]
                     [(BinOp d (Sub) (Var x) (I64 k) ty)
                       (when
                         (and
-                          (>= d 0)
-                          (< d frame)
+                          (opt-phi-pre-var-ok? frame d)
+                          (opt-phi-pre-var-ok? frame x)
                           (opt-phi-pre-i64-type? ty)
                           (>= k -1048576)
                           (<= k 1048576))
-                        (set! (array-ref add-src d) x)
-                        (set! (array-ref add-k d) (- 0 k)))]
-                    [(BinOp d (Mul) (Var x) (I64 s) ty)
+                        (set! (array-ref kind d) 5)
+                        (set! (array-ref arg1 d) x)
+                        (set! (array-ref arg2 d) (- 0 k)))]
+                    [(or (BinOp d (Mul) (Var x) (I64 s) ty)
+                         (BinOp d (Mul) (I64 s) (Var x) ty))
                       (when
                         (and
-                          (>= d 0)
-                          (< d frame)
+                          (opt-phi-pre-var-ok? frame d)
+                          (opt-phi-pre-var-ok? frame x)
                           (opt-phi-pre-i64-type? ty)
                           (> s 0)
                           (<= s 4096))
-                        (set! (array-ref mul-src d) x)
-                        (set! (array-ref mul-s d) s))]
-                    [(BinOp d (Mul) (I64 s) (Var x) ty)
-                      (when
-                        (and
-                          (>= d 0)
-                          (< d frame)
-                          (opt-phi-pre-i64-type? ty)
-                          (> s 0)
-                          (<= s 4096))
-                        (set! (array-ref mul-src d) x)
-                        (set! (array-ref mul-s d) s))]
+                        (set! (array-ref kind d) 6)
+                        (set! (array-ref arg1 d) x)
+                        (set! (array-ref arg2 d) s))]
                     [(or (Cast d (Var x) from-ty to-ty)
                          (Bitcast d (Var x) from-ty to-ty))
                       (when
                         (and
-                          (>= d 0)
-                          (< d frame)
+                          (opt-phi-pre-var-ok? frame d)
+                          (opt-phi-pre-var-ok? frame x)
                           (opt-phi-pre-i64-type? from-ty)
                           (opt-phi-pre-i64-type? to-ty))
-                        (set! (array-ref cast-src d) x))]
+                        (set! (array-ref kind d) 7)
+                        (set! (array-ref arg1 d) x))]
                     [(Mov d (Var x) ty)
                       (when
-                        (and (>= d 0) (< d frame) (opt-phi-pre-i64-type? ty))
-                        (set! (array-ref cast-src d) x))]
+                        (and
+                          (opt-phi-pre-var-ok? frame d)
+                          (opt-phi-pre-var-ok? frame x)
+                          (opt-phi-pre-i64-type? ty))
+                        (set! (array-ref kind d) 7)
+                        (set! (array-ref arg1 d) x))]
                     [_ unit])))]))])
-    ;; Pass 2: Geps.
+    ;; Pass 2: Geps (kinds 1, 2, 3).
     (match blocks
       [(Array seq)
         (for [bi (iterator.range 0 seq.len)]
@@ -90896,51 +91038,55 @@
                 (match (ir.compiler-ir-instr-seq-borrow instrs ii)
                   [(Gep d (Var base) (Var off) elem-ty)
                     (when
-                      (and (>= d 0) (< d frame) (>= off 0) (< off frame))
-                      (cond
-                        [(and
-                          (opt-phi-pre-u8-type? elem-ty)
-                          (>= (array-ref mul-src off) 0))
-                          (set! (array-ref gep-kind d) 1)
-                          (set! (array-ref gep-base d) base)
-                          (set! (array-ref gep-idx d) (array-ref mul-src off))
-                          (set! (array-ref gep-s d) (array-ref mul-s off))
-                          (set! (array-ref gep-mul-var d) off)
+                      (and
+                        (opt-phi-pre-var-ok? frame d)
+                        (opt-phi-pre-var-ok? frame base)
+                        (opt-phi-pre-var-ok? frame off))
+                      (if (and
+                        (opt-phi-pre-u8-type? elem-ty)
+                        (= (array-ref kind off) 6))
+                        (begin
+                          (set! (array-ref kind d) 1)
+                          (set! (array-ref arg1 d) base)
+                          (set! (array-ref arg2 d) (array-ref arg1 off))
+                          (set! (array-ref arg3 d) (array-ref arg2 off))
+                          (set! (array-ref mul-var d) off)
                           (set! (array-ref addr-vars addr-count) d)
-                          (+= addr-count 1)]
-                        [else
-                          (let
-                            [sz : i64
-                              (opt-load-loc-type-size
-                                type-segment-bases
-                                elem-ty)]
-                            (when
-                              (> sz 0)
-                              (set! (array-ref gep-kind d) 2)
-                              (set! (array-ref gep-base d) base)
-                              (set! (array-ref gep-idx d) off)
-                              (set! (array-ref gep-s d) sz)
-                              (set! (array-ref addr-vars addr-count) d)
-                              (+= addr-count 1)))]))]
+                          (+= addr-count 1))
+                        (let
+                          [sz : i64
+                            (opt-load-loc-type-size type-segment-bases elem-ty)]
+                          (when
+                            (> sz 0)
+                            (set! (array-ref kind d) 2)
+                            (set! (array-ref arg1 d) base)
+                            (set! (array-ref arg2 d) off)
+                            (set! (array-ref arg3 d) sz)
+                            (set! (array-ref addr-vars addr-count) d)
+                            (+= addr-count 1)))))]
                   [(Gep d (Var base) (I64 k) elem-ty)
                     (when
-                      (and (>= d 0) (< d frame))
+                      (and
+                        (opt-phi-pre-var-ok? frame d)
+                        (opt-phi-pre-var-ok? frame base))
                       (let
                         [sz : i64
                           (opt-load-loc-type-size type-segment-bases elem-ty)]
                         (when
-                          (and (> sz 0) (>= k -1048576) (<= k 1048576))
-                          (set! (array-ref gep-kind d) 3)
-                          (set! (array-ref gep-base d) base)
-                          (set! (array-ref gep-off d) (* k sz))
+                          (and
+                            (> sz 0)
+                            (<= sz 1048576)
+                            (>= k -1048576)
+                            (<= k 1048576))
+                          (set! (array-ref kind d) 3)
+                          (set! (array-ref arg1 d) base)
+                          (set! (array-ref arg2 d) (* k sz))
                           (set! (array-ref addr-vars addr-count) d)
                           (+= addr-count 1))))]
                   [_ unit]))]))])
-    ;; Pass 2.5: Companion address Phis (2 iterations handle forwarding sub-phis
-    ;; followed by join phis, e.g. `fwd_ptr_phi` -> `best_ptr`). Tagged with
-    ;; `gep-kind = 4` so they serve as available address providers for 1b/1c
-    ;; without being rewritten as `Gep` targets.
-    (for [_phi-pass (iterator.range 0 2)]
+    ;; Pass 3: Loads and BoundsChecks (only when join PRE can run).
+    (when
+      caps.has-phi?
       (match blocks
         [(Array seq)
           (for [bi (iterator.range 0 seq.len)]
@@ -90948,402 +91094,118 @@
               [(Block _ instrs)
                 (for [ii (iterator.range 0 instrs.len)]
                   (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                    [(Phi p inputs _)
+                    [(Load d (Var ptr) ty)
                       (when
                         (and
-                          (>= p 0)
-                          (< p frame)
-                          (= (array-ref gep-kind p) 0)
-                          (>= inputs.len 2)
-                          (<= inputs.len 8))
-                        ;; Case 1: every input carries the same `(base, idx, stride)`
-                        ;; (e.g., sub-phi in an empty forwarding block).
+                          (opt-phi-pre-var-ok? frame d)
+                          (opt-phi-pre-var-ok? frame ptr)
+                          (opt-phi-pre-scalar-load-type? type-segment-bases ty))
                         (let
-                          [same-ok? : bool true]
-                          [b0 : i64 -1]
-                          [i0 : i64 -1]
-                          [s0 : i64 0]
-                          (for [k (iterator.range 0 inputs.len)]
-                            (when
-                              same-ok?
-                              (let
-                                [inp : ir.CompilerIrPhiInput
-                                  (ir.compiler-ir-phi-input-seq-ref inputs k)]
-                                (match (& inp.value)
-                                  [(Var v)
-                                    (if (and
-                                      (>= v 0)
-                                      (< v frame)
-                                      (or
-                                        (= (array-ref gep-kind v) 1)
-                                        (= (array-ref gep-kind v) 4)))
-                                      (if (= k 0)
-                                        (begin
-                                          (set! b0 (array-ref gep-base v))
-                                          (set! i0 (array-ref gep-idx v))
-                                          (set! s0 (array-ref gep-s v)))
-                                        (unless
-                                          (and
-                                            (= (array-ref gep-base v) b0)
-                                            (= (array-ref gep-idx v) i0)
-                                            (= (array-ref gep-s v) s0))
-                                          (set! same-ok? false)))
-                                      (set! same-ok? false))]
-                                  [_ (set! same-ok? false)]))))
-                          (if (and same-ok? (>= b0 0) (>= i0 0) (> s0 0))
-                            (begin
-                              (set! (array-ref gep-kind p) 4)
-                              (set! (array-ref gep-base p) b0)
-                              (set! (array-ref gep-idx p) i0)
-                              (set! (array-ref gep-s p) s0)
-                              (set! (array-ref addr-vars addr-count) p)
-                              (+= addr-count 1))
-                            ;; Case 2: companion phi matching an index phi `idx-p`
-                            ;; in the same block.
-                            (let
-                              [cand-b : i64 -1]
-                              [cand-s : i64 0]
-                              (for [k (iterator.range 0 inputs.len)]
-                                (when
-                                  (< cand-b 0)
-                                  (let
-                                    [inp : ir.CompilerIrPhiInput
-                                      (ir.compiler-ir-phi-input-seq-ref
-                                        inputs
-                                        k)]
-                                    (match (& inp.value)
-                                      [(Var v)
-                                        (when
-                                          (and (>= v 0) (< v frame))
-                                          (let
-                                            [vk : i64 (array-ref gep-kind v)]
-                                            (cond
-                                              [(or (= vk 1) (= vk 4))
-                                                (set!
-                                                  cand-b
-                                                  (array-ref gep-base v))
-                                                (set!
-                                                  cand-s
-                                                  (array-ref gep-s v))]
-                                              [(= vk 3)
-                                                (let
-                                                  [pb : i64
-                                                    (array-ref gep-base v)]
-                                                  (when
-                                                    (and
-                                                      (>= pb 0)
-                                                      (< pb frame)
-                                                      (or
-                                                        (=
-                                                          (array-ref
-                                                            gep-kind
-                                                            pb)
-                                                          1)
-                                                        (=
-                                                          (array-ref
-                                                            gep-kind
-                                                            pb)
-                                                          4)))
-                                                    (set!
-                                                      cand-b
-                                                      (array-ref gep-base pb))
-                                                    (set!
-                                                      cand-s
-                                                      (array-ref gep-s pb))))]
-                                              [else unit])))]
-                                      [_ unit]))))
-                              (when
-                                (and (>= cand-b 0) (> cand-s 0))
-                                (for [ij (iterator.range 0 instrs.len)]
-                                  (when
-                                    (= (array-ref gep-kind p) 0)
-                                    (match (ir.compiler-ir-instr-seq-borrow
-                                      instrs
-                                      ij)
-                                      [(Phi idx-p idx-inputs idx-ty)
-                                        (when
-                                          (and
-                                            (!= idx-p p)
-                                            (>= idx-p 0)
-                                            (< idx-p frame)
-                                            (opt-phi-pre-i64-type? idx-ty)
-                                            (= idx-inputs.len inputs.len))
-                                          (let
-                                            [match-all? : bool true]
-                                            (for [k
-                                              (iterator.range 0 inputs.len)]
-                                              (when
-                                                match-all?
-                                                (let
-                                                  [pinp : ir.CompilerIrPhiInput
-                                                    (ir.compiler-ir-phi-input-seq-ref
-                                                      inputs
-                                                      k)]
-                                                  [found-idx? : bool false]
-                                                  (for [m
-                                                    (iterator.range
-                                                      0
-                                                      idx-inputs.len)]
-                                                    (when
-                                                      (not found-idx?)
-                                                      (let
-                                                        [iinp : ir.CompilerIrPhiInput
-                                                          (ir.compiler-ir-phi-input-seq-ref
-                                                            idx-inputs
-                                                            m)]
-                                                        (when
-                                                          (=
-                                                            iinp.label
-                                                            pinp.label)
-                                                          (set! found-idx? true)
-                                                          (let
-                                                            [edge-ok? : bool
-                                                              (match (&
-                                                                pinp.value)
-                                                                [(Var pv)
-                                                                  (if (or
-                                                                    (< pv 0)
-                                                                    (>=
-                                                                      pv
-                                                                      frame))
-                                                                    false
-                                                                    (match (&
-                                                                      iinp.value)
-                                                                      [(Var iv)
-                                                                        (let
-                                                                          [pvk : i64
-                                                                            (array-ref
-                                                                              gep-kind
-                                                                              pv)]
-                                                                          (cond
-                                                                            [(and
-                                                                                (or
-                                                                                  (=
-                                                                                    pvk
-                                                                                    1)
-                                                                                  (=
-                                                                                    pvk
-                                                                                    4))
-                                                                                (=
-                                                                                  (array-ref
-                                                                                    gep-base
-                                                                                    pv)
-                                                                                  cand-b)
-                                                                                (=
-                                                                                  (array-ref
-                                                                                    gep-idx
-                                                                                    pv)
-                                                                                  iv)
-                                                                                (=
-                                                                                  (array-ref
-                                                                                    gep-s
-                                                                                    pv)
-                                                                                  cand-s))
-                                                                              true]
-                                                                            [(and
-                                                                                (=
-                                                                                  pvk
-                                                                                  3)
-                                                                                (>=
-                                                                                  iv
-                                                                                  0)
-                                                                                (<
-                                                                                  iv
-                                                                                  frame)
-                                                                                (>=
-                                                                                  (array-ref
-                                                                                    add-src
-                                                                                    iv)
-                                                                                  0))
-                                                                              (let
-                                                                                [px : i64
-                                                                                  (array-ref
-                                                                                    gep-base
-                                                                                    pv)]
-                                                                                [poff : i64
-                                                                                  (array-ref
-                                                                                    gep-off
-                                                                                    pv)]
-                                                                                [ax : i64
-                                                                                  (array-ref
-                                                                                    add-src
-                                                                                    iv)]
-                                                                                [ak : i64
-                                                                                  (array-ref
-                                                                                    add-k
-                                                                                    iv)]
-                                                                                (and
-                                                                                  (>=
-                                                                                    px
-                                                                                    0)
-                                                                                  (<
-                                                                                    px
-                                                                                    frame)
-                                                                                  (or
-                                                                                    (=
-                                                                                      (array-ref
-                                                                                        gep-kind
-                                                                                        px)
-                                                                                      1)
-                                                                                    (=
-                                                                                      (array-ref
-                                                                                        gep-kind
-                                                                                        px)
-                                                                                      4))
-                                                                                  (=
-                                                                                    (array-ref
-                                                                                      gep-base
-                                                                                      px)
-                                                                                    cand-b)
-                                                                                  (=
-                                                                                    (array-ref
-                                                                                      gep-idx
-                                                                                      px)
-                                                                                    ax)
-                                                                                  (=
-                                                                                    (array-ref
-                                                                                      gep-s
-                                                                                      px)
-                                                                                    cand-s)
-                                                                                  (=
-                                                                                    poff
-                                                                                    (*
-                                                                                      ak
-                                                                                      cand-s))))]
-                                                                            [else
-                                                                              false]))]
-                                                                      [(I64 c)
-                                                                        (or
-                                                                          (and
-                                                                            (=
-                                                                              c
-                                                                              0)
-                                                                            (=
-                                                                              pv
-                                                                              cand-b))
-                                                                          (and
-                                                                            (=
-                                                                              (array-ref
-                                                                                gep-kind
-                                                                                pv)
-                                                                              3)
-                                                                            (=
-                                                                              (array-ref
-                                                                                gep-base
-                                                                                pv)
-                                                                              cand-b)
-                                                                            (=
-                                                                              (array-ref
-                                                                                gep-off
-                                                                                pv)
-                                                                              (*
-                                                                                c
-                                                                                cand-s))))]
-                                                                      [_ false]))]
-                                                                [_ false])]
-                                                            (unless
-                                                              edge-ok?
-                                                              (set!
-                                                                match-all?
-                                                                false)))))))
-                                                  (unless
-                                                    found-idx?
-                                                    (set! match-all? false)))))
-                                            (when
-                                              match-all?
-                                              (set! (array-ref gep-kind p) 4)
-                                              (set!
-                                                (array-ref gep-base p)
-                                                cand-b)
-                                              (set! (array-ref gep-idx p) idx-p)
-                                              (set! (array-ref gep-s p) cand-s)
-                                              (set!
-                                                (array-ref addr-vars addr-count)
-                                                p)
-                                              (+= addr-count 1))))]
-                                      [_ unit]))))))))]
+                          [k3? : bool (= (array-ref kind ptr) 3)]
+                          [rptr : i64
+                            (if k3?
+                              (array-ref arg1 ptr)
+                              ptr)]
+                          [roff : i64
+                            (if k3?
+                              (array-ref arg2 ptr)
+                              0)]
+                          (when
+                            (>= roff 0)
+                            (set! (array-ref load-dsts load-count) d)
+                            (set! (array-ref load-blocks load-count) bi)
+                            (set! (array-ref load-idxs load-count) ii)
+                            (set! (array-ref load-ptrs load-count) rptr)
+                            (set! (array-ref load-offs load-count) roff)
+                            (set!
+                              (array-ref load-tys load-count)
+                              (ast.clone-ast-type ty))
+                            (+= load-count 1))))]
+                    [(BoundsCheck (Var iv) len _)
+                      (when
+                        (and
+                          (opt-phi-pre-var-ok? frame iv)
+                          (not (opt-addr-taken-operand? len)))
+                        (let
+                          [root : i64
+                            (if (= (array-ref kind iv) 7)
+                              (array-ref arg1 iv)
+                              iv)]
+                          (when
+                            (opt-phi-pre-var-ok? frame root)
+                            (set! (array-ref bc-blocks bc-count) bi)
+                            (set! (array-ref bc-idxs bc-count) ii)
+                            (set! (array-ref bc-vars bc-count) root)
+                            (set!
+                              (array-ref bc-lens bc-count)
+                              (ir.compiler-ir-clone-value len))
+                            (+= bc-count 1))))]
                     [_ unit]))]))]))
-    ;; Pass 3: Loads and BoundsChecks.
-    (match blocks
-      [(Array seq)
-        (for [bi (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-borrow seq bi)
-            [(Block _ instrs)
-              (for [ii (iterator.range 0 instrs.len)]
-                (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                  [(Load d (Var ptr) ty)
-                    (when
-                      (and
-                        (>= d 0)
-                        (< d frame)
-                        (>= ptr 0)
-                        (< ptr frame)
-                        (opt-phi-pre-scalar-load-type? type-segment-bases ty))
-                      (let
-                        [rptr : i64
-                          (if (= (array-ref gep-kind ptr) 3)
-                            (array-ref gep-base ptr)
-                            ptr)]
-                        [roff : i64
-                          (if (= (array-ref gep-kind ptr) 3)
-                            (array-ref gep-off ptr)
-                            0)]
-                        (when
-                          (>= roff 0)
-                          (set! (array-ref load-dsts load-count) d)
-                          (set! (array-ref load-blocks load-count) bi)
-                          (set! (array-ref load-idxs load-count) ii)
-                          (set! (array-ref load-ptrs load-count) rptr)
-                          (set! (array-ref load-offs load-count) roff)
-                          (set!
-                            (array-ref load-tys load-count)
-                            (ast.clone-ast-type ty))
-                          (+= load-count 1))))]
-                  [(BoundsCheck (Var iv) len _)
-                    (when
-                      (and (>= iv 0) (< iv frame))
-                      (let
-                        [root : i64
-                          (if (>= (array-ref cast-src iv) 0)
-                            (array-ref cast-src iv)
-                            iv)]
-                        (set! (array-ref bc-blocks bc-count) bi)
-                        (set! (array-ref bc-idxs bc-count) ii)
-                        (set! (array-ref bc-vars bc-count) root)
-                        (set!
-                          (array-ref bc-lens bc-count)
-                          (ir.compiler-ir-clone-value len))
-                        (+= bc-count 1)))]
-                  [_ unit]))]))])
-    (OptPhiPreRecipes
-      frame
-      def-block
-      def-idx
-      add-src
-      add-k
-      mul-src
-      mul-s
-      cast-src
-      gep-kind
-      gep-base
-      gep-idx
-      gep-s
-      gep-off
-      gep-mul-var
-      addr-vars
-      addr-count
-      load-dsts
-      load-blocks
-      load-idxs
-      load-ptrs
-      load-offs
-      load-tys
-      load-count
-      bc-blocks
-      bc-idxs
-      bc-vars
-      bc-lens
-      bc-count)))
+    (let
+      [recipes : OptPhiPreRecipes
+        (OptPhiPreRecipes
+          frame
+          def-block
+          def-idx
+          kind
+          arg1
+          arg2
+          arg3
+          mul-var
+          addr-vars
+          addr-count
+          load-dsts
+          load-blocks
+          load-idxs
+          load-ptrs
+          load-offs
+          load-tys
+          load-count
+          bc-blocks
+          bc-idxs
+          bc-vars
+          bc-lens
+          bc-count)]
+      ;; Pass 2.5: Companion address Phis (2 passes handle forwarding sub-phis
+      ;; followed by join phis). Tagged `kind = 4`.
+      (when
+        (and caps.has-phi? (> recipes.addr-count 0))
+        (for [_phi-pass (iterator.range 0 2)]
+          (match blocks
+            [(Array seq)
+              (for [bi (iterator.range 0 seq.len)]
+                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                  [(Block _ instrs)
+                    (for [ii (iterator.range 0 instrs.len)]
+                      (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                        [(Phi p inputs _)
+                          (when
+                            (and
+                              (opt-phi-pre-var-ok? frame p)
+                              (= (array-ref recipes.kind p) 0)
+                              (>= inputs.len 2)
+                              (<= inputs.len 8))
+                            (let
+                              [m : OptPhiPreCompanionMatch
+                                (opt-phi-pre-match-companion-phi
+                                  (& recipes)
+                                  instrs
+                                  p
+                                  inputs)]
+                              (when
+                                m.found?
+                                (set! (array-ref recipes.kind p) 4)
+                                (set! (array-ref recipes.arg1 p) m.base)
+                                (set! (array-ref recipes.arg2 p) m.idx)
+                                (set! (array-ref recipes.arg3 p) m.stride)
+                                (set!
+                                  (array-ref
+                                    recipes.addr-vars
+                                    recipes.addr-count)
+                                  p)
+                                (+= recipes.addr-count 1))))]
+                        [_ unit]))]))])))
+      recipes)))
 
 (define (opt-phi-pre-var-dominates-point?
   [recipes : (& OptPhiPreRecipes)]
@@ -91400,45 +91262,44 @@
   [idx-val : (& ir.CompilerIrValue)]
   [stride : i64]
   [want-kind : i64]) : bool
-  (match idx-val
-    [(Var idx)
-      (let
-        [k : i64 (array-ref recipes.gep-kind cand)]
+  (let
+    [k : i64 (array-ref recipes.kind cand)]
+    (match idx-val
+      [(Var idx)
         (cond
           [(and
               (or (= k want-kind) (and (= want-kind 1) (= k 4)))
-              (= (array-ref recipes.gep-base cand) base)
-              (= (array-ref recipes.gep-idx cand) idx)
-              (= (array-ref recipes.gep-s cand) stride))
+              (= (array-ref recipes.arg1 cand) base)
+              (= (array-ref recipes.arg2 cand) idx)
+              (= (array-ref recipes.arg3 cand) stride))
             true]
           [(and
               (= k 3)
               (= want-kind 1)
               (>= idx 0)
               (< idx recipes.frame)
-              (>= (array-ref recipes.add-src idx) 0))
+              (= (array-ref recipes.kind idx) 5))
             (let
-              [px : i64 (array-ref recipes.gep-base cand)]
-              [off : i64 (array-ref recipes.gep-off cand)]
-              [x : i64 (array-ref recipes.add-src idx)]
-              [ak : i64 (array-ref recipes.add-k idx)]
+              [px : i64 (array-ref recipes.arg1 cand)]
+              [pk : i64
+                (if (and (>= px 0) (< px recipes.frame))
+                  (array-ref recipes.kind px)
+                  0)]
               (and
-                (>= px 0)
-                (< px recipes.frame)
-                (or
-                  (= (array-ref recipes.gep-kind px) 1)
-                  (= (array-ref recipes.gep-kind px) 4))
-                (= (array-ref recipes.gep-base px) base)
-                (= (array-ref recipes.gep-idx px) x)
-                (= (array-ref recipes.gep-s px) stride)
-                (= off (* ak stride))))]
-          [else false]))]
-    [(I64 c)
-      (and
-        (= (array-ref recipes.gep-kind cand) 3)
-        (= (array-ref recipes.gep-base cand) base)
-        (= (array-ref recipes.gep-off cand) (* c stride)))]
-    [_ false]))
+                (or (= pk 1) (= pk 4))
+                (= (array-ref recipes.arg1 px) base)
+                (= (array-ref recipes.arg2 px) (array-ref recipes.arg1 idx))
+                (= (array-ref recipes.arg3 px) stride)
+                (=
+                  (array-ref recipes.arg2 cand)
+                  (* (array-ref recipes.arg2 idx) stride))))]
+          [else false])]
+      [(I64 c)
+        (and
+          (= k 3)
+          (= (array-ref recipes.arg1 cand) base)
+          (= (array-ref recipes.arg2 cand) (* c stride)))]
+      [_ false])))
 
 (define (opt-phi-pre-find-avail-addr
   [recipes : (& OptPhiPreRecipes)]
@@ -91448,13 +91309,12 @@
   [idx-val : (& ir.CompilerIrValue)]
   [stride : i64]
   [want-kind : i64]) : i64
+  (when (opt-addr-taken-operand? idx-val) (return -1))
   (match idx-val
     [(I64 0)
       (when
         (and
-          (>= base 0)
-          (< base recipes.frame)
-          (not (opt-addr-taken-var? (& opt-function-addr-taken.marks) base))
+          (opt-phi-pre-var-ok? recipes.frame base)
           (opt-phi-pre-var-dominates-block? recipes doms base pred-id))
         (return base))]
     [_ unit])
@@ -91463,20 +91323,38 @@
       [cand : i64 (array-ref recipes.addr-vars i)]
       (when
         (and
-          (not (opt-addr-taken-var? (& opt-function-addr-taken.marks) cand))
+          (opt-phi-pre-var-ok? recipes.frame cand)
           (opt-phi-pre-addr-matches? recipes cand base idx-val stride want-kind)
           (opt-phi-pre-var-dominates-block? recipes doms cand pred-id))
         (return cand))))
   -1)
 
+(defstruct OptPhiPreLoadMem
+  (classes (__tl_dyn-array i64))
+  (seen (__tl_dyn-array i64))
+  (region (__tl_dyn-array i64))
+  (stamp i64))
+
+(define (opt-phi-pre-load-mem-build [index : (& OptCfgIndex)]) : OptPhiPreLoadMem
+  (let
+    [bcount : i64 (opt-cfg-index-block-count index)]
+    [classes : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
+    (for [id (iterator.range 0 bcount)]
+      (match (opt-cfg-index-block index id)
+        [(Some (Block _ instrs))
+          (set! (array-ref classes id) (opt-dom-load-block-class (& instrs)))]
+        [(No) unit]))
+    (OptPhiPreLoadMem
+      classes
+      (__tl_make-array i64 bcount)
+      (__tl_make-array i64 bcount)
+      0)))
+
 ;; Memory-clean check: no store/call/clear-all after `ld-idx` in `ld-block`, and
 ;; every block on paths from `ld-block` to `pred-id` has block-class 0.
 (define (opt-phi-pre-load-clean-to-pred?
   [index : (& OptCfgIndex)]
-  [classes : (& (__tl_dyn-array i64))]
-  [seen : (&mut (__tl_dyn-array i64))]
-  [region : (&mut (__tl_dyn-array i64))]
-  [stamp : i64]
+  [mem : (&mut OptPhiPreLoadMem)]
   [ld-block : i64]
   [ld-idx : i64]
   [pred-id : i64]) : bool
@@ -91491,12 +91369,22 @@
           (return false)))]
     [(No) (return false)])
   (when (= ld-block pred-id) (return true))
-  (when (!= (array-ref classes pred-id) 0) (return false))
+  (when (!= (array-ref mem.classes pred-id) 0) (return false))
+  (+= mem.stamp 1)
   (let
-    [size : i64 (opt-dom-load-region index seen region stamp ld-block pred-id)]
+    [size : i64
+      (opt-dom-load-region
+        index
+        (&mut mem.seen)
+        (&mut mem.region)
+        mem.stamp
+        ld-block
+        pred-id)]
     (when (< size 0) (return false))
     (for [k (iterator.range 0 size)]
-      (when (!= (array-ref classes (array-ref region k)) 0) (return false)))
+      (when
+        (!= (array-ref mem.classes (array-ref mem.region k)) 0)
+        (return false)))
     true))
 
 (define (opt-phi-pre-find-avail-load
@@ -91504,63 +91392,49 @@
   [recipes : (& OptPhiPreRecipes)]
   [doms : (& OptDomInfo)]
   [index : (& OptCfgIndex)]
-  [classes : (& (__tl_dyn-array i64))]
-  [seen : (&mut (__tl_dyn-array i64))]
-  [region : (&mut (__tl_dyn-array i64))]
-  [stamp-cell : (&mut (__tl_dyn-array i64))]
+  [mem : (&mut OptPhiPreLoadMem)]
   [pred-id : i64]
   [ptr-var : i64]
   [byte-off : i64]
   [load-ty : (& ast.AstType)]) : i64
   (let
-    [alt-ptr : i64
-      (if (and
+    [k3? : bool
+      (and
         (>= ptr-var 0)
         (< ptr-var recipes.frame)
-        (= (array-ref recipes.gep-kind ptr-var) 3))
-        (array-ref recipes.gep-base ptr-var)
+        (= (array-ref recipes.kind ptr-var) 3))]
+    [alt-ptr : i64
+      (if k3?
+        (array-ref recipes.arg1 ptr-var)
         -1)]
     [alt-off : i64
-      (if (>= alt-ptr 0)
-        (+ (array-ref recipes.gep-off ptr-var) byte-off)
+      (if k3?
+        (+ (array-ref recipes.arg2 ptr-var) byte-off)
         -1)]
     (for [i (iterator.range 0 recipes.load-count)]
-      (when
-        (and
-          (or
-            (and
-              (= (array-ref recipes.load-ptrs i) ptr-var)
-              (= (array-ref recipes.load-offs i) byte-off))
-            (and
-              (>= alt-ptr 0)
-              (= (array-ref recipes.load-ptrs i) alt-ptr)
-              (= (array-ref recipes.load-offs i) alt-off)))
-          (opt-type-eq
-            type-segment-bases
-            (& (array-ref recipes.load-tys i))
-            load-ty))
-        (let
-          [lb : i64 (array-ref recipes.load-blocks i)]
-          [li : i64 (array-ref recipes.load-idxs i)]
-          [ld : i64 (array-ref recipes.load-dsts i)]
-          (when
-            (and
-              (not (opt-addr-taken-var? (& opt-function-addr-taken.marks) ld))
-              (opt-dom-info-dominates-id? doms lb pred-id))
-            (let
-              [st : i64 (+ (array-ref stamp-cell 0) 1)]
-              (set! (array-ref stamp-cell 0) st)
-              (when
-                (opt-phi-pre-load-clean-to-pred?
-                  index
-                  classes
-                  seen
-                  region
-                  st
-                  lb
-                  li
-                  pred-id)
-                (return ld))))))))
+      (let
+        [lp : i64 (array-ref recipes.load-ptrs i)]
+        [lo : i64 (array-ref recipes.load-offs i)]
+        [lb : i64 (array-ref recipes.load-blocks i)]
+        [ld : i64 (array-ref recipes.load-dsts i)]
+        (when
+          (and
+            (or
+              (and (= lp ptr-var) (= lo byte-off))
+              (and (>= alt-ptr 0) (= lp alt-ptr) (= lo alt-off)))
+            (opt-phi-pre-var-ok? recipes.frame ld)
+            (opt-dom-info-dominates-id? doms lb pred-id)
+            (opt-type-eq
+              type-segment-bases
+              (& (array-ref recipes.load-tys i))
+              load-ty)
+            (opt-phi-pre-load-clean-to-pred?
+              index
+              mem
+              lb
+              (array-ref recipes.load-idxs i)
+              pred-id))
+          (return ld)))))
   -1)
 
 (define (opt-phi-pre-has-dominating-bc?
@@ -91569,6 +91443,9 @@
   [pred-id : i64]
   [idx-val : (& ir.CompilerIrValue)]
   [len-val : (& ir.CompilerIrValue)]) : bool
+  (when
+    (or (opt-addr-taken-operand? idx-val) (opt-addr-taken-operand? len-val))
+    (return false))
   (match idx-val
     [(Var v)
       (for [i (iterator.range 0 recipes.bc-count)]
@@ -91584,9 +91461,7 @@
       false]
     [_ false]))
 
-;; Lazy per-snapshot liveness and GP-type cache for `opt-phi-pre-active-live-gp`
-;; so repeated pressure checks on a large function solve bitvector liveness at
-;; most once per IR snapshot.
+;; Lazy per-snapshot liveness and GP-type cache for `opt-phi-pre-active-live-gp`.
 (defstruct OptPhiPreLiveCache
   (valid? bool)
   (frame i64)
@@ -91611,7 +91486,7 @@
 (define (opt-phi-pre-live-cache-prepare!
   [cache : (&mut cache OptPhiPreLiveCache)]
   [params : (& ir.CompilerIrParamSeq)]
-  [blocks : (& ir.CompilerIrBlockList)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [frame : i64]) : unit
   (unless
     (and cache.valid? (= cache.frame frame))
@@ -91633,12 +91508,11 @@
               [(Block _ instrs)
                 (for [ii (iterator.range 0 instrs.len)]
                   (let
-                    [dst : i64
-                      (ir.compiler-ir-instr-dst
-                        (ir.compiler-ir-instr-seq-borrow instrs ii))]
+                    [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
+                    [dst : i64 (ir.compiler-ir-instr-dst instr)]
                     (when
                       (and (>= dst 0) (< dst frame))
-                      (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                      (match instr
                         [(or (Mov _ _ ty) (Load _ _ ty) (BinOp _ _ _ _ ty)
                              (UnOp _ _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty)
                              (Phi _ _ ty) (Call _ _ _ ty) (Word _ _ _ ty)
@@ -91663,27 +91537,24 @@
       (set! cache.words words)
       (set! cache.valid? true))))
 
-;; Active live GP count at block `block-id` (live-in GP vars that are also read
-;; or defined inside `block-id`'s innermost enclosing natural loop, or all
-;; live-in GP vars when outside any loop).
+;; Active live GP count at `block-id` (live-in GP vars active in `block-id`'s
+;; innermost enclosing natural loop, or all live-in GP vars outside loops).
 (define (opt-phi-pre-active-live-gp
   [cache : (&mut cache OptPhiPreLiveCache)]
   [params : (& ir.CompilerIrParamSeq)]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& OptCfgIndex)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [index : (& index OptCfgIndex)]
   [loops : (& (Slice OptNaturalLoop))]
   [frame : i64]
   [block-id : i64]
   [block-label : i64]) : i64
   (opt-phi-pre-live-cache-prepare! cache params blocks frame)
   (let
-    [has-loop? : bool false]
     [best-loop : i64 -1]
     [best-size : i64 1000000000]
     [tick : i64 0]
     [words : i64 cache.words]
     [count : i64 0]
-    ;; Pick innermost natural loop containing `block-label`.
     (for [li (iterator.range 0 (array-length loops))]
       (let
         [body (opt-natural-loop-body-info (& (array-ref loops li)))]
@@ -91692,13 +91563,9 @@
           (let
             [sz : i64
               (opt-label-count (opt-natural-loop-body (& (array-ref loops li))))]
-            (when
-              (< sz best-size)
-              (set! has-loop? true)
-              (set! best-loop li)
-              (set! best-size sz))))))
+            (when (< sz best-size) (set! best-loop li) (set! best-size sz))))))
     (when
-      has-loop?
+      (>= best-loop 0)
       (+= cache.scope-tick 1)
       (set! tick cache.scope-tick)
       (let
@@ -91706,30 +91573,26 @@
         [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
         (for [k (iterator.range 0 (opt-label-count body-labels))]
           (match (opt-cfg-index-id index (opt-label-ref body-labels k))
-            [(None) unit]
             [(Some bid)
               (match (opt-cfg-index-block index bid)
-                [(No) unit]
                 [(Some (Block _ instrs))
                   (for [ii (iterator.range 0 instrs.len)]
                     (let
-                      [dst : i64
-                        (ir.compiler-ir-instr-dst
-                          (ir.compiler-ir-instr-seq-borrow instrs ii))]
+                      [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
+                      [dst : i64 (ir.compiler-ir-instr-dst instr)]
                       (when
                         (and (>= dst 0) (< dst frame))
                         (set! (array-ref cache.scope-stamp dst) tick))
                       (set! ids.len 0)
-                      (ir.compiler-ir-instr-use-var-ids-into!
-                        (ir.compiler-ir-instr-seq-borrow instrs ii)
-                        (&mut ids))
+                      (ir.compiler-ir-instr-use-var-ids-into! instr (&mut ids))
                       (for [id-ref (& ids)]
                         (let
                           [u : i64 (deref id-ref)]
                           (when
                             (and (>= u 0) (< u frame))
-                            (set! (array-ref cache.scope-stamp u) tick))))))])]))))
-    ;; Union live-out of all reachable predecessors of `block-id`.
+                            (set! (array-ref cache.scope-stamp u) tick))))))]
+                [(No) unit])]
+            [(None) unit]))))
     (for [w (iterator.range 0 words)]
       (set! (array-ref cache.live-mask w) 0))
     (for [edge
@@ -91763,210 +91626,155 @@
                     (< v frame)
                     (array-ref cache.gp? v)
                     (or
-                      (not has-loop?)
+                      (< best-loop 0)
                       (= (array-ref cache.scope-stamp v) tick)))
                   (+= count 1))))))))
     count))
 
 ;; --- 1c: Stride-Add GEP distribution ----------------------------------------
+(define (opt-phi-pre-replace-gep-at
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [target-b : i64]
+  [target-i : i64]
+  [replacement : (& replacement ir.CompilerIrInstrSeq)]) : ir.CompilerIrBlockList
+  (let
+    [out : ir.CompilerIrBlockBuilder
+      (ir.compiler-ir-block-builder-with-capacity
+        (ir.compiler-ir-block-list-count blocks))]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (if (!= bi target-b)
+            (ir.compiler-ir-block-builder-push!
+              (&mut out)
+              (ir.compiler-ir-block-seq-ref seq bi))
+            (match (ir.compiler-ir-block-seq-borrow seq bi)
+              [(Block label instrs)
+                (let
+                  [ib : ir.CompilerIrInstrBuilder
+                    (ir.compiler-ir-instr-builder-with-capacity
+                      (+ instrs.len replacement.len))]
+                  (ir.compiler-ir-instr-builder-append-seq-range!
+                    (&mut ib)
+                    instrs
+                    0
+                    target-i)
+                  (ir.compiler-ir-instr-builder-append-seq-range!
+                    (&mut ib)
+                    replacement
+                    0
+                    replacement.len)
+                  (ir.compiler-ir-instr-builder-append-seq-range!
+                    (&mut ib)
+                    instrs
+                    (+ target-i 1)
+                    instrs.len)
+                  (ir.compiler-ir-block-builder-push!
+                    (&mut out)
+                    (Block label (ir.compiler-ir-instr-builder-to-seq ib))))])))])
+    (ir.compiler-ir-block-builder-to-list out)))
+
 (define (opt-phi-pre-stride-add-one-step
-  [blocks : (& ir.CompilerIrBlockList)]
-  [recipes : (& OptPhiPreRecipes)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [recipes : (& recipes OptPhiPreRecipes)]
   [doms : (& OptDomInfo)]
   [frame : i64]) : OptBlockRewriteResult
   (for [ai (iterator.range 0 recipes.addr-count)]
     (let
       [py : i64 (array-ref recipes.addr-vars ai)]
+      [base : i64 (array-ref recipes.arg1 py)]
+      [y : i64 (array-ref recipes.arg2 py)]
+      [s : i64 (array-ref recipes.arg3 py)]
+      [py-b : i64 (array-ref recipes.def-block py)]
+      [py-i : i64 (array-ref recipes.def-idx py)]
       (when
         (and
-          (= (array-ref recipes.gep-kind py) 1)
-          (not (opt-addr-taken-var? (& opt-function-addr-taken.marks) py)))
+          (= (array-ref recipes.kind py) 1)
+          (<= s 1024)
+          (opt-phi-pre-var-ok? frame py)
+          (opt-phi-pre-var-ok? frame base)
+          (opt-phi-pre-var-ok? frame y)
+          (opt-phi-pre-var-ok? frame (array-ref recipes.mul-var py))
+          (= (array-ref recipes.kind y) 5))
         (let
-          [base : i64 (array-ref recipes.gep-base py)]
-          [y : i64 (array-ref recipes.gep-idx py)]
-          [s : i64 (array-ref recipes.gep-s py)]
-          [py-b : i64 (array-ref recipes.def-block py)]
-          [py-i : i64 (array-ref recipes.def-idx py)]
+          [x : i64 (array-ref recipes.arg1 y)]
+          [k : i64 (array-ref recipes.arg2 y)]
+          [disp : i64 (* k s)]
           (when
             (and
-              (>= base 0)
-              (< base frame)
-              (>= y 0)
-              (< y frame)
-              (<= s 1024)
-              (not (opt-addr-taken-var? (& opt-function-addr-taken.marks) base))
-              (not (opt-addr-taken-var? (& opt-function-addr-taken.marks) y))
-              (>= (array-ref recipes.add-src y) 0))
-            (let
-              [x : i64 (array-ref recipes.add-src y)]
-              [k : i64 (array-ref recipes.add-k y)]
-              [disp : i64 (* k s)]
-              (when
-                (and
-                  (!= k 0)
-                  (>= x 0)
-                  (< x frame)
-                  (not
-                    (opt-addr-taken-var? (& opt-function-addr-taken.marks) x))
-                  (opt-phi-pre-var-dominates-point? recipes doms base py-b py-i)
-                  (opt-phi-pre-var-dominates-point? recipes doms x py-b py-i))
-                ;; Search for partner `px = gep(base, mul(x, s) : u8)`.
-                (for [aj (iterator.range 0 recipes.addr-count)]
+              (!= k 0)
+              (opt-phi-pre-var-ok? frame x)
+              (opt-phi-pre-var-dominates-point? recipes doms base py-b py-i)
+              (opt-phi-pre-var-dominates-point? recipes doms x py-b py-i))
+            (for [aj (iterator.range 0 recipes.addr-count)]
+              (let
+                [px : i64 (array-ref recipes.addr-vars aj)]
+                [px-k : i64 (array-ref recipes.kind px)]
+                (when
+                  (and
+                    (!= px py)
+                    (or (= px-k 1) (= px-k 4))
+                    (= (array-ref recipes.arg1 px) base)
+                    (= (array-ref recipes.arg2 px) x)
+                    (= (array-ref recipes.arg3 px) s)
+                    (opt-phi-pre-var-ok? frame px)
+                    (or
+                      (!= px-k 1)
+                      (opt-phi-pre-var-ok? frame (array-ref recipes.mul-var px))))
                   (let
-                    [px : i64 (array-ref recipes.addr-vars aj)]
-                    (when
-                      (and
-                        (!= px py)
-                        (or
-                          (= (array-ref recipes.gep-kind px) 1)
-                          (= (array-ref recipes.gep-kind px) 4))
-                        (= (array-ref recipes.gep-base px) base)
-                        (= (array-ref recipes.gep-idx px) x)
-                        (= (array-ref recipes.gep-s px) s)
-                        (not
-                          (opt-addr-taken-var?
-                            (& opt-function-addr-taken.marks)
-                            px)))
-                      (let
-                        [px-b : i64 (array-ref recipes.def-block px)]
-                        [px-i : i64 (array-ref recipes.def-idx px)]
-                        (cond
-                          ;; Case A: `px` strictly dominates `py`.
-                          [(opt-phi-pre-strict-dom-point?
-                              doms
-                              px-b
-                              px-i
-                              py-b
-                              py-i)
-                            (let
-                              [out : ir.CompilerIrBlockBuilder
-                                (ir.compiler-ir-block-builder-with-capacity
-                                  (ir.compiler-ir-block-list-count blocks))]
-                              (match blocks
-                                [(Array seq)
-                                  (for [bi (iterator.range 0 seq.len)]
-                                    (match (ir.compiler-ir-block-seq-borrow
-                                      seq
-                                      bi)
-                                      [(Block label instrs)
-                                        (if (!= bi py-b)
-                                          (ir.compiler-ir-block-builder-push!
-                                            (&mut out)
-                                            (ir.compiler-ir-block-seq-ref
-                                              seq
-                                              bi))
-                                          (let
-                                            [ib : ir.CompilerIrInstrBuilder
-                                              (ir.compiler-ir-instr-builder-with-capacity
-                                                instrs.len)]
-                                            (for [ii
-                                              (iterator.range 0 instrs.len)]
-                                              (if (= ii py-i)
-                                                (ir.compiler-ir-instr-builder-push!
-                                                  (&mut ib)
-                                                  (Gep
-                                                    py
-                                                    (Var px)
-                                                    (I64 disp)
-                                                    (U8)))
-                                                (ir.compiler-ir-instr-builder-push!
-                                                  (&mut ib)
-                                                  (ir.compiler-ir-instr-seq-ref
-                                                    instrs
-                                                    ii))))
-                                            (ir.compiler-ir-block-builder-push!
-                                              (&mut out)
-                                              (Block
-                                                label
-                                                (ir.compiler-ir-instr-builder-to-seq
-                                                  ib)))))]))])
-                              (return
-                                (OptBlockRewriteResult.Result
-                                  (ir.compiler-ir-block-builder-to-list out)
-                                  frame
-                                  true)))]
-                          ;; Case B: `py` strictly dominates `px` (e.g. `right`
-                          ;; before `left` in `des-heap-sift-down`).
-                          [(opt-phi-pre-strict-dom-point?
-                              doms
-                              py-b
-                              py-i
-                              px-b
-                              px-i)
-                            (let
-                              [fm : i64 frame]
-                              [fp : i64 (+ frame 1)]
-                              [out : ir.CompilerIrBlockBuilder
-                                (ir.compiler-ir-block-builder-with-capacity
-                                  (ir.compiler-ir-block-list-count blocks))]
-                              (match blocks
-                                [(Array seq)
-                                  (for [bi (iterator.range 0 seq.len)]
-                                    (match (ir.compiler-ir-block-seq-borrow
-                                      seq
-                                      bi)
-                                      [(Block label instrs)
-                                        (if (!= bi py-b)
-                                          (ir.compiler-ir-block-builder-push!
-                                            (&mut out)
-                                            (ir.compiler-ir-block-seq-ref
-                                              seq
-                                              bi))
-                                          (let
-                                            [ib : ir.CompilerIrInstrBuilder
-                                              (ir.compiler-ir-instr-builder-with-capacity
-                                                (+ instrs.len 2))]
-                                            (for [ii
-                                              (iterator.range 0 instrs.len)]
-                                              (if (= ii py-i)
-                                                (begin
-                                                  (ir.compiler-ir-instr-builder-push!
-                                                    (&mut ib)
-                                                    (BinOp
-                                                      fm
-                                                      (Mul)
-                                                      (Var x)
-                                                      (I64 s)
-                                                      (I64)))
-                                                  (ir.compiler-ir-instr-builder-push!
-                                                    (&mut ib)
-                                                    (Gep
-                                                      fp
-                                                      (Var base)
-                                                      (Var fm)
-                                                      (U8)))
-                                                  (ir.compiler-ir-instr-builder-push!
-                                                    (&mut ib)
-                                                    (Gep
-                                                      py
-                                                      (Var fp)
-                                                      (I64 disp)
-                                                      (U8))))
-                                                (ir.compiler-ir-instr-builder-push!
-                                                  (&mut ib)
-                                                  (ir.compiler-ir-instr-seq-ref
-                                                    instrs
-                                                    ii))))
-                                            (ir.compiler-ir-block-builder-push!
-                                              (&mut out)
-                                              (Block
-                                                label
-                                                (ir.compiler-ir-instr-builder-to-seq
-                                                  ib)))))]))])
-                              (let
-                                [staged : ir.CompilerIrBlockList
-                                  (ir.compiler-ir-block-builder-to-list out)]
-                                (return
-                                  (OptBlockRewriteResult.Result
-                                    (opt-phi-pre-subst-blocks
-                                      (& staged)
-                                      px
-                                      fp
-                                      true)
-                                    (+ frame 2)
-                                    true))))]
-                          [else unit]))))))))))))
-  (OptBlockRewriteResult.Result (ir.compiler-ir-block-list-empty) frame false))
+                    [px-b : i64 (array-ref recipes.def-block px)]
+                    [px-i : i64 (array-ref recipes.def-idx px)]
+                    (cond
+                      [(opt-phi-pre-strict-dom-point? doms px-b px-i py-b py-i)
+                        (let
+                          [rb : ir.CompilerIrInstrBuilder
+                            (ir.compiler-ir-instr-builder-with-capacity 1)]
+                          (ir.compiler-ir-instr-builder-push!
+                            (&mut rb)
+                            (Gep py (Var px) (I64 disp) (U8)))
+                          (return
+                            (OptBlockRewriteResult.Result
+                              (opt-phi-pre-replace-gep-at
+                                blocks
+                                py-b
+                                py-i
+                                (& (ir.compiler-ir-instr-builder-to-seq rb)))
+                              frame
+                              true)))]
+                      [(opt-phi-pre-strict-dom-point? doms py-b py-i px-b px-i)
+                        (let
+                          [rb : ir.CompilerIrInstrBuilder
+                            (ir.compiler-ir-instr-builder-with-capacity 3)]
+                          [em : OptPhiPreAddrEmit
+                            (opt-phi-pre-emit-addr!
+                              (&mut rb)
+                              frame
+                              1
+                              base
+                              (& (Var x))
+                              s
+                              (& (U8)))]
+                          (ir.compiler-ir-instr-builder-push!
+                            (&mut rb)
+                            (Gep py (Var em.ptr) (I64 disp) (U8)))
+                          (let
+                            [staged : ir.CompilerIrBlockList
+                              (opt-phi-pre-replace-gep-at
+                                blocks
+                                py-b
+                                py-i
+                                (& (ir.compiler-ir-instr-builder-to-seq rb)))]
+                            (return
+                              (OptBlockRewriteResult.Result
+                                (opt-phi-pre-subst-blocks
+                                  (& staged)
+                                  px
+                                  em.ptr
+                                  true)
+                                em.next-var
+                                true))))]
+                      [else unit]))))))))))
+  (opt-phi-pre-no-change frame))
 
 ;; --- 1a: Phi-Translated GEP/Load PRE ----------------------------------------
 (define (opt-phi-pre-empty-forward-block?
@@ -91988,62 +91796,116 @@
                 (array-ref index.preds.offsets (+ block-id 1)))]
               (let
                 [p : i64 (array-ref index.preds.edges e)]
-                (unless (array-ref index.reachable p) (return false))
                 (when
-                  (>= (opt-cfg-index-rpo-num index p) my-rpo)
+                  (or
+                    (not (array-ref index.reachable p))
+                    (>= (opt-cfg-index-rpo-num index p) my-rpo))
                   (return false))
                 (+= pcount 1)))
             (and (>= pcount 2) (<= pcount 6)))]
         [_ false])]
     [(No) false]))
 
+;; True when `block-id` has `target-id` as its sole CFG successor (including
+;; empty or non-empty fallthrough predecessors).
 (define (opt-phi-pre-block-single-succ?
   [index : (& OptCfgIndex)]
   [block-id : i64]
+  [target-id : i64]) : bool
+  (let
+    [s : i64 (array-ref index.succs.offsets block-id)]
+    [e : i64 (array-ref index.succs.offsets (+ block-id 1))]
+    (and (= (- e s) 1) (= (array-ref index.succs.edges s) target-id))))
+
+;; True when `block-id` ends in an explicit retargetable terminator targeting
+;; `target-label` and the last block of the function ends in a terminator.
+(define (opt-phi-pre-block-can-split-edge?
+  [index : (& index OptCfgIndex)]
+  [block-id : i64]
   [target-label : i64]) : bool
-  (match (opt-cfg-index-block index block-id)
-    [(Some (Block _ instrs))
-      (if (= instrs.len 0)
-        false
-        (let
-          [succs : OptLabelSet
-            (opt-cfg-instr-successors
-              (Nil)
-              (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1)))]
-          (and
-            (= (opt-label-count succs) 1)
-            (opt-label-contains succs target-label))))]
-    [(No) false]))
+  (let
+    [bcount : i64 (opt-cfg-index-block-count index)]
+    (when (<= bcount 0) (return false))
+    (match (opt-cfg-index-block index (- bcount 1))
+      [(Some (Block _ last-instrs))
+        (when
+          (or
+            (= last-instrs.len 0)
+            (not
+              (ir.compiler-ir-instr-terminator?
+                (ir.compiler-ir-instr-seq-borrow
+                  last-instrs
+                  (- last-instrs.len 1)))))
+          (return false))]
+      [(No) (return false)])
+    (match (opt-cfg-index-block index block-id)
+      [(Some (Block _ instrs))
+        (if (= instrs.len 0)
+          false
+          (let
+            [last (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))]
+            (and
+              (ir.compiler-ir-instr-terminator? last)
+              (opt-label-contains
+                (opt-cfg-instr-successors (Nil) last)
+                target-label))))]
+      [(No) false])))
 
 (define (opt-phi-pre-prepend-instrs
-  [prefix : (& ir.CompilerIrInstrSeq)]
-  [instrs : (& ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
+  [prefix : (& prefix ir.CompilerIrInstrSeq)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
   (let
-    [pcount : i64 prefix.len]
-    [ocount : i64 instrs.len]
     [ib : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity (+ pcount ocount))]
-    (ir.compiler-ir-instr-builder-append-seq-range! (&mut ib) prefix 0 pcount)
-    (ir.compiler-ir-instr-builder-append-seq-range! (&mut ib) instrs 0 ocount)
+      (ir.compiler-ir-instr-builder-with-capacity (+ prefix.len instrs.len))]
+    (ir.compiler-ir-instr-builder-append-seq-range!
+      (&mut ib)
+      prefix
+      0
+      prefix.len)
+    (ir.compiler-ir-instr-builder-append-seq-range!
+      (&mut ib)
+      instrs
+      0
+      instrs.len)
     (ir.compiler-ir-instr-builder-to-seq ib)))
 
 (define (opt-phi-pre-block-delete-instr-at
-  [instrs : (& ir.CompilerIrInstrSeq)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [drop-idx : i64]) : ir.CompilerIrInstrSeq
   (let
     [ib : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
-    (for [i (iterator.range 0 instrs.len)]
-      (unless
-        (= i drop-idx)
-        (ir.compiler-ir-instr-builder-push!
-          (&mut ib)
-          (ir.compiler-ir-instr-seq-ref instrs i))))
+    (ir.compiler-ir-instr-builder-append-seq-range! (&mut ib) instrs 0 drop-idx)
+    (ir.compiler-ir-instr-builder-append-seq-range!
+      (&mut ib)
+      instrs
+      (+ drop-idx 1)
+      instrs.len)
     (ir.compiler-ir-instr-builder-to-seq ib)))
 
-;; Find a candidate `(gep-dst, load-dst, load-off, load-ty, bc-block, bc-idx,
-;; bc-len, bc-ok)` in `join-id` (or along a sole-pred unconditional jump chain
-;; out of `join-id`) for phi `phi-var`.
+(define (opt-phi-pre-sole-jump-succ
+  [index : (& OptCfgIndex)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : i64
+  (when (= instrs.len 0) (return -1))
+  (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
+    [(Jump next-label)
+      (match (opt-cfg-index-id index next-label)
+        [(Some next-id)
+          (let
+            [pcount : i64 0]
+            (for [e
+              (iterator.range
+                (array-ref index.preds.offsets next-id)
+                (array-ref index.preds.offsets (+ next-id 1)))]
+              (when
+                (array-ref index.reachable (array-ref index.preds.edges e))
+                (+= pcount 1)))
+            (if (= pcount 1)
+              next-id
+              -1))]
+        [(None) -1])]
+    [_ -1]))
+
 (defstruct OptPhiPreJoinTarget
   (found? bool)
   (gep-dst i64)
@@ -92065,7 +91927,7 @@
 (define (opt-phi-pre-scan-join-target
   [type-segment-bases : i64]
   [recipes : (& OptPhiPreRecipes)]
-  [index : (& OptCfgIndex)]
+  [index : (& index OptCfgIndex)]
   [doms : (& OptDomInfo)]
   [join-id : i64]
   [phi-var : i64]) : OptPhiPreJoinTarget
@@ -92089,134 +91951,118 @@
     [bc-len : ir.CompilerIrValue (I64 0)]
     [bc-ok : i64 -1]
     [seen-load? : bool false]
-    [done? : bool false]
-    (while (and (not done?) (< steps 3))
+    (while (and (>= cur-id 0) (< steps 3))
       (match (opt-cfg-index-block index cur-id)
-        [(No) (set! done? true)]
+        [(No) (set! cur-id -1)]
         [(Some (Block _ instrs))
           (for [ii (iterator.range 0 instrs.len)]
-            (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-              [(Phi _ _ _) unit]
-              [(BoundsCheck (Var iv) len ok-label)
-                (let
-                  [root : i64
-                    (if (and
-                      (>= iv 0)
-                      (< iv recipes.frame)
-                      (>= (array-ref recipes.cast-src iv) 0))
-                      (array-ref recipes.cast-src iv)
-                      iv)]
-                  (if (and
-                    (= cur-id join-id)
-                    (not seen-load?)
-                    load-ok?
-                    (not has-load?)
-                    (not has-bc?)
-                    (= root phi-var)
-                    (opt-phi-pre-value-dominates-block?
-                      recipes
-                      doms
-                      len
-                      join-id))
-                    (begin
-                      (set! has-bc? true)
-                      (set! bc-block cur-id)
-                      (set! bc-idx ii)
-                      (set! bc-len (ir.compiler-ir-clone-value len))
-                      (set! bc-ok ok-label))
-                    (when (not has-load?) (set! load-ok? false))))]
-              [(BoundsCheck _ _ _) (when (not has-load?) (set! load-ok? false))]
-              [(Gep d (Var b) _ ety)
-                (when
-                  (and
-                    (< gep-dst 0)
-                    (>= d 0)
-                    (< d recipes.frame)
-                    (not
-                      (opt-addr-taken-var? (& opt-function-addr-taken.marks) d))
-                    (not
-                      (opt-addr-taken-var? (& opt-function-addr-taken.marks) b))
-                    (or
-                      (= (array-ref recipes.gep-kind d) 1)
-                      (= (array-ref recipes.gep-kind d) 2))
-                    (= (array-ref recipes.gep-idx d) phi-var)
-                    (opt-phi-pre-var-dominates-block? recipes doms b join-id)
-                    (!= (array-ref recipes.def-block b) join-id))
-                  (set! gep-dst d)
-                  (set! gep-kind (array-ref recipes.gep-kind d))
-                  (set! base b)
-                  (set! stride (array-ref recipes.gep-s d))
-                  (set! elem-ty (ast.clone-ast-type ety))
-                  (set! mul-var (array-ref recipes.gep-mul-var d)))]
-              [(Load d (Var ptr) ty)
-                (set! seen-load? true)
-                (when
-                  (and
-                    load-ok?
-                    (>= gep-dst 0)
-                    (not has-load?)
-                    (>= d 0)
-                    (< d recipes.frame)
-                    (>= ptr 0)
-                    (< ptr recipes.frame)
-                    (not
-                      (opt-addr-taken-var? (& opt-function-addr-taken.marks) d))
-                    (opt-phi-pre-scalar-load-type? type-segment-bases ty))
+            (let
+              [instr (ir.compiler-ir-instr-seq-borrow instrs ii)]
+              (match instr
+                [(or (Phi _ _ _) (Jump _)) unit]
+                [(BoundsCheck iv-val len ok-label)
                   (let
-                    [rptr : i64
-                      (if (= (array-ref recipes.gep-kind ptr) 3)
-                        (array-ref recipes.gep-base ptr)
-                        ptr)]
-                    [roff : i64
-                      (if (= (array-ref recipes.gep-kind ptr) 3)
-                        (array-ref recipes.gep-off ptr)
-                        0)]
-                    (when
-                      (and (= rptr gep-dst) (>= roff 0))
-                      (set! has-load? true)
-                      (set! load-dst d)
-                      (set! load-off roff)
-                      (set! load-ty (ast.clone-ast-type ty)))))]
-              [(BinOp _ op _ _ _)
-                (when
-                  (and (not has-load?) (ir.compiler-ir-binop-may-fault? op))
-                  (set! load-ok? false))]
-              [(Jump _) unit]
-              [_
-                (when
-                  (and
-                    (not has-load?)
-                    (!=
-                      (opt-dom-load-instr-class
-                        (ir.compiler-ir-instr-seq-borrow instrs ii))
-                      0))
-                  (set! load-ok? false))]))
-          ;; Continue into sole-pred unconditional successor if we have a gep
-          ;; (or still searching for load).
-          (if (or has-load? (= instrs.len 0))
-            (set! done? true)
-            (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 1))
-              [(Jump next-label)
-                (match (opt-cfg-index-id index next-label)
-                  [(Some next-id)
+                    [matched? : bool
+                      (match iv-val
+                        [(Var iv)
+                          (let
+                            [root : i64
+                              (if (and
+                                (opt-phi-pre-var-ok? recipes.frame iv)
+                                (= (array-ref recipes.kind iv) 7))
+                                (array-ref recipes.arg1 iv)
+                                iv)]
+                            (and
+                              (= cur-id join-id)
+                              (not seen-load?)
+                              load-ok?
+                              (not has-load?)
+                              (not has-bc?)
+                              (= root phi-var)
+                              (opt-phi-pre-var-ok? recipes.frame iv)
+                              (not (opt-addr-taken-operand? len))
+                              (opt-phi-pre-value-dominates-block?
+                                recipes
+                                doms
+                                len
+                                join-id)))]
+                        [_ false])]
+                    (if matched?
+                      (begin
+                        (set! has-bc? true)
+                        (set! bc-block cur-id)
+                        (set! bc-idx ii)
+                        (set! bc-len (ir.compiler-ir-clone-value len))
+                        (set! bc-ok ok-label))
+                      (when (not has-load?) (set! load-ok? false))))]
+                [(Gep d (Var b) _ ety)
+                  (when
+                    (and
+                      (< gep-dst 0)
+                      (opt-phi-pre-var-ok? recipes.frame d)
+                      (opt-phi-pre-var-ok? recipes.frame b)
+                      (let
+                        [dk : i64 (array-ref recipes.kind d)]
+                        (and
+                          (or (= dk 1) (= dk 2))
+                          (or
+                            (!= dk 1)
+                            (opt-phi-pre-var-ok?
+                              recipes.frame
+                              (array-ref recipes.mul-var d)))))
+                      (= (array-ref recipes.arg2 d) phi-var)
+                      (opt-phi-pre-var-dominates-block? recipes doms b join-id)
+                      (!= (array-ref recipes.def-block b) join-id))
+                    (set! gep-dst d)
+                    (set! gep-kind (array-ref recipes.kind d))
+                    (set! base b)
+                    (set! stride (array-ref recipes.arg3 d))
+                    (set! elem-ty (ast.clone-ast-type ety))
+                    (set!
+                      mul-var
+                      (if (= gep-kind 1)
+                        (array-ref recipes.mul-var d)
+                        -1)))]
+                [(Load d (Var ptr) ty)
+                  (set! seen-load? true)
+                  (when
+                    (and
+                      load-ok?
+                      (>= gep-dst 0)
+                      (not has-load?)
+                      (opt-phi-pre-var-ok? recipes.frame d)
+                      (opt-phi-pre-var-ok? recipes.frame ptr)
+                      (opt-phi-pre-scalar-load-type? type-segment-bases ty))
                     (let
-                      [pcount : i64 0]
-                      (for [e
-                        (iterator.range
-                          (array-ref index.preds.offsets next-id)
-                          (array-ref index.preds.offsets (+ next-id 1)))]
-                        (when
-                          (array-ref
-                            index.reachable
-                            (array-ref index.preds.edges e))
-                          (+= pcount 1)))
-                      (if (= pcount 1)
-                        (begin
-                          (set! cur-id next-id)
-                          (+= steps 1))
-                        (set! done? true)))]
-                  [(None) (set! done? true)])]
-              [_ (set! done? true)]))]))
+                      [k3? : bool (= (array-ref recipes.kind ptr) 3)]
+                      [rptr : i64
+                        (if k3?
+                          (array-ref recipes.arg1 ptr)
+                          ptr)]
+                      [roff : i64
+                        (if k3?
+                          (array-ref recipes.arg2 ptr)
+                          0)]
+                      (when
+                        (and (= rptr gep-dst) (>= roff 0))
+                        (set! has-load? true)
+                        (set! load-dst d)
+                        (set! load-off roff)
+                        (set! load-ty (ast.clone-ast-type ty)))))]
+                [_
+                  (when
+                    (and
+                      (not has-load?)
+                      (or
+                        (not (opt-phi-pre-fault-none? instr))
+                        (!= (opt-dom-load-instr-class instr) 0)))
+                    (set! load-ok? false))])))
+          (set!
+            cur-id
+            (if has-load?
+              -1
+              (opt-phi-pre-sole-jump-succ index (& instrs))))
+          (+= steps 1)]))
     (OptPhiPreJoinTarget
       (>= gep-dst 0)
       gep-dst
@@ -92235,64 +92081,606 @@
       bc-len
       bc-ok)))
 
-;; Try to apply one 1a phi-translated GEP (+ optional Load) PRE rewrite.
+(defstruct OptPhiPreJoinEdges
+  (pred-id (__tl_dyn-array i64))
+  (pred-lbl (__tl_dyn-array i64))
+  (tgt-id (__tl_dyn-array i64))
+  (tgt-lbl (__tl_dyn-array i64))
+  (val (__tl_dyn-array ir.CompilerIrValue))
+  (ptr (__tl_dyn-array i64))
+  (ld (__tl_dyn-array i64))
+  (ecount i64)
+  (covered i64)
+  (missing i64)
+  (missing-idx i64)
+  (fwd-id i64)
+  (fwd-lbl i64)
+  (ok? bool))
+
+(define (opt-phi-pre-push-edge!
+  [edges : (&mut OptPhiPreJoinEdges)]
+  [index : (& OptCfgIndex)]
+  [pid : i64]
+  [tid : i64]
+  [idx-val : (& ir.CompilerIrValue)]
+  [ptr : i64]
+  [ld : i64]
+  [cov? : bool]) : unit
+  (let
+    [ei : i64 edges.ecount]
+    (if (>= ei 16)
+      (set! edges.ok? false)
+      (begin
+        (set! (array-ref edges.pred-id ei) pid)
+        (set! (array-ref edges.pred-lbl ei) (opt-cfg-index-label index pid))
+        (set! (array-ref edges.tgt-id ei) tid)
+        (set! (array-ref edges.tgt-lbl ei) (opt-cfg-index-label index tid))
+        (set! (array-ref edges.val ei) (ir.compiler-ir-clone-value idx-val))
+        (set!
+          (array-ref edges.ptr ei)
+          (if cov?
+            ptr
+            -1))
+        (set!
+          (array-ref edges.ld ei)
+          (if cov?
+            ld
+            -1))
+        (if cov?
+          (+= edges.covered 1)
+          (begin
+            (set! edges.missing-idx ei)
+            (+= edges.missing 1)))
+        (+= edges.ecount 1)))))
+
+(define (opt-phi-pre-record-edge!
+  [type-segment-bases : i64]
+  [recipes : (& OptPhiPreRecipes)]
+  [doms : (& OptDomInfo)]
+  [index : (& OptCfgIndex)]
+  [mem : (&mut OptPhiPreLoadMem)]
+  [edges : (&mut OptPhiPreJoinEdges)]
+  [tgt : (& OptPhiPreJoinTarget)]
+  [want-load? : bool]
+  [pid : i64]
+  [tid : i64]
+  [idx-val : (& ir.CompilerIrValue)]
+  [push-miss? : bool]) : bool
+  (let
+    [ap : i64
+      (opt-phi-pre-find-avail-addr
+        recipes
+        doms
+        pid
+        tgt.base
+        idx-val
+        tgt.stride
+        tgt.gep-kind)]
+    [al : i64
+      (if (and want-load? (>= ap 0))
+        (opt-phi-pre-find-avail-load
+          type-segment-bases
+          recipes
+          doms
+          index
+          mem
+          pid
+          ap
+          tgt.load-off
+          (& tgt.load-ty))
+        -1)]
+    [bc-ok? : bool
+      (or
+        (not want-load?)
+        (not tgt.has-bc?)
+        (opt-phi-pre-has-dominating-bc? recipes doms pid idx-val (& tgt.bc-len)))]
+    [cov? : bool (and (>= ap 0) (or (not want-load?) (and (>= al 0) bc-ok?)))]
+    (when
+      (or cov? push-miss?)
+      (opt-phi-pre-push-edge! edges index pid tid idx-val ap al cov?))
+    cov?))
+
+(define (opt-phi-pre-collect-join-edges
+  [type-segment-bases : i64]
+  [recipes : (& OptPhiPreRecipes)]
+  [doms : (& OptDomInfo)]
+  [index : (& OptCfgIndex)]
+  [mem : (&mut OptPhiPreLoadMem)]
+  [join-id : i64]
+  [join-label : i64]
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
+  [tgt : (& OptPhiPreJoinTarget)]
+  [want-load? : bool]) : OptPhiPreJoinEdges
+  (let
+    [edges : OptPhiPreJoinEdges
+      (OptPhiPreJoinEdges
+        (__tl_make-array i64 16)
+        (__tl_make-array i64 16)
+        (__tl_make-array i64 16)
+        (__tl_make-array i64 16)
+        (__tl_make-array ir.CompilerIrValue 16)
+        (__tl_make-array i64 16)
+        (__tl_make-array i64 16)
+        0
+        0
+        0
+        -1
+        -1
+        -1
+        true)]
+    (for [ii (iterator.range 0 inputs.len)]
+      (when
+        edges.ok?
+        (let
+          [inp (ir.compiler-ir-phi-input-seq-borrow inputs ii)]
+          (if (opt-addr-taken-operand? (& inp.value))
+            (set! edges.ok? false)
+            (match (opt-cfg-index-id index inp.label)
+              [(None) (set! edges.ok? false)]
+              [(Some pid)
+                (unless
+                  (opt-phi-pre-record-edge!
+                    type-segment-bases
+                    recipes
+                    doms
+                    index
+                    mem
+                    (&mut edges)
+                    tgt
+                    want-load?
+                    pid
+                    join-id
+                    (& inp.value)
+                    false)
+                  (if (and
+                    (< edges.fwd-id 0)
+                    (opt-phi-pre-empty-forward-block? index pid join-label))
+                    (begin
+                      (set! edges.fwd-id pid)
+                      (set! edges.fwd-lbl inp.label)
+                      (for [fe
+                        (iterator.range
+                          (array-ref index.preds.offsets pid)
+                          (array-ref index.preds.offsets (+ pid 1)))]
+                        (let
+                          [fpid : i64 (array-ref index.preds.edges fe)]
+                          (when
+                            (and edges.ok? (array-ref index.reachable fpid))
+                            (let
+                              [_ : bool
+                                (opt-phi-pre-record-edge!
+                                  type-segment-bases
+                                  recipes
+                                  doms
+                                  index
+                                  mem
+                                  (&mut edges)
+                                  tgt
+                                  want-load?
+                                  fpid
+                                  pid
+                                  (& inp.value)
+                                  true)]
+                              unit)))))
+                    (opt-phi-pre-push-edge!
+                      (&mut edges)
+                      index
+                      pid
+                      join-id
+                      (& inp.value)
+                      -1
+                      -1
+                      false)))])))))
+    edges))
+
+(defstruct OptPhiPreMatResult
+  (seq ir.CompilerIrInstrSeq)
+  (next-var i64))
+
+(define (opt-phi-pre-materialize-edge!
+  [edges : (&mut OptPhiPreJoinEdges)]
+  [tgt : (& OptPhiPreJoinTarget)]
+  [want-load? : bool]
+  [need-split? : bool]
+  [split-lbl : i64]
+  [mat-tgt-lbl : i64]
+  [next-var-in : i64]) : OptPhiPreMatResult
+  (let
+    [mi : i64 edges.missing-idx]
+    [mb : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity 6)]
+    [mval : ir.CompilerIrValue
+      (ir.compiler-ir-clone-value (& (array-ref edges.val mi)))]
+    [em : OptPhiPreAddrEmit
+      (opt-phi-pre-emit-addr!
+        (&mut mb)
+        next-var-in
+        tgt.gep-kind
+        tgt.base
+        (& mval)
+        tgt.stride
+        (& tgt.elem-ty))]
+    [next-var : i64 em.next-var]
+    (set! (array-ref edges.ptr mi) em.ptr)
+    (when
+      want-load?
+      (when
+        tgt.has-bc?
+        (ir.compiler-ir-instr-builder-push!
+          (&mut mb)
+          (BoundsCheck
+            (ir.compiler-ir-clone-value (& mval))
+            (ir.compiler-ir-clone-value (& tgt.bc-len))
+            tgt.bc-ok)))
+      (let
+        [ld-addr : i64
+          (if (= tgt.load-off 0)
+            em.ptr
+            (let
+              [a : i64 next-var]
+              (+= next-var 1)
+              (ir.compiler-ir-instr-builder-push!
+                (&mut mb)
+                (Gep a (Var em.ptr) (I64 tgt.load-off) (U8)))
+              a))]
+        [mld : i64 next-var]
+        (+= next-var 1)
+        (ir.compiler-ir-instr-builder-push!
+          (&mut mb)
+          (Load mld (Var ld-addr) (ast.clone-ast-type (& tgt.load-ty))))
+        (set! (array-ref edges.ld mi) mld)))
+    (when
+      need-split?
+      (ir.compiler-ir-instr-builder-push! (&mut mb) (Jump mat-tgt-lbl))
+      (set! (array-ref edges.pred-lbl mi) split-lbl))
+    (OptPhiPreMatResult (ir.compiler-ir-instr-builder-to-seq mb) next-var)))
+
+(define (opt-phi-pre-build-companion-phis
+  [edges : (& OptPhiPreJoinEdges)]
+  [for-tgt-id : i64]
+  [want-load? : bool]
+  [load-ty : (& ast.AstType)]
+  [ptr-var : i64]
+  [ld-var : i64]
+  [extra-lbl : i64]
+  [extra-ptr : i64]
+  [extra-ld : i64]) : ir.CompilerIrInstrSeq
+  (let
+    [pb : ir.CompilerIrPhiInputBuilder
+      (ir.compiler-ir-phi-input-builder-with-capacity (+ edges.ecount 1))]
+    [lb : ir.CompilerIrPhiInputBuilder
+      (ir.compiler-ir-phi-input-builder-with-capacity (+ edges.ecount 1))]
+    [ib : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity 2)]
+    (for [ei (iterator.range 0 edges.ecount)]
+      (when
+        (= (array-ref edges.tgt-id ei) for-tgt-id)
+        (ir.compiler-ir-phi-input-builder-push!
+          (&mut pb)
+          (ir.CompilerIrPhiInput
+            (Var (array-ref edges.ptr ei))
+            (array-ref edges.pred-lbl ei)))
+        (when
+          want-load?
+          (ir.compiler-ir-phi-input-builder-push!
+            (&mut lb)
+            (ir.CompilerIrPhiInput
+              (Var (array-ref edges.ld ei))
+              (array-ref edges.pred-lbl ei))))))
+    (when
+      (>= extra-ptr 0)
+      (ir.compiler-ir-phi-input-builder-push!
+        (&mut pb)
+        (ir.CompilerIrPhiInput (Var extra-ptr) extra-lbl))
+      (when
+        want-load?
+        (ir.compiler-ir-phi-input-builder-push!
+          (&mut lb)
+          (ir.CompilerIrPhiInput (Var extra-ld) extra-lbl))))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut ib)
+      (Phi ptr-var (ir.compiler-ir-phi-input-builder-to-seq pb) (I64)))
+    (when
+      want-load?
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib)
+        (Phi
+          ld-var
+          (ir.compiler-ir-phi-input-builder-to-seq lb)
+          (ast.clone-ast-type load-ty))))
+    (ir.compiler-ir-instr-builder-to-seq ib)))
+
+(defstruct OptPhiPreLoopCache
+  (ready? bool)
+  (loops opt_natural_loop_vec.Vec))
+
+(define (opt-phi-pre-try-join-phi
+  [type-segment-bases : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [recipes : (& OptPhiPreRecipes)]
+  [context : (& context OptCfgContext)]
+  [mem : (&mut OptPhiPreLoadMem)]
+  [loop-cache : (&mut OptPhiPreLoopCache)]
+  [live-cache : (&mut live-cache OptPhiPreLiveCache)]
+  [frame : i64]
+  [join-id : i64]
+  [join-label : i64]
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
+  [tgt : (& OptPhiPreJoinTarget)]
+  [want-load? : bool]) : OptBlockRewriteResult
+  (let
+    [index (& context.index)]
+    [doms (& context.doms)]
+    [edges : OptPhiPreJoinEdges
+      (opt-phi-pre-collect-join-edges
+        type-segment-bases
+        recipes
+        doms
+        index
+        mem
+        join-id
+        join-label
+        inputs
+        tgt
+        want-load?)]
+    (unless
+      (and edges.ok? (>= edges.covered 1) (<= edges.missing 1))
+      (return (opt-phi-pre-no-change frame)))
+    (let
+      [mat-pred-id : i64
+        (if (= edges.missing 1)
+          (array-ref edges.pred-id edges.missing-idx)
+          -1)]
+      [mat-tgt-id : i64
+        (if (= edges.missing 1)
+          (array-ref edges.tgt-id edges.missing-idx)
+          -1)]
+      [mat-tgt-lbl : i64
+        (if (= edges.missing 1)
+          (array-ref edges.tgt-lbl edges.missing-idx)
+          -1)]
+      [need-split? : bool
+        (and
+          (= edges.missing 1)
+          (not (opt-phi-pre-block-single-succ? index mat-pred-id mat-tgt-id)))]
+      (when
+        (= edges.missing 1)
+        (unless
+          (and
+            (opt-phi-pre-var-dominates-block? recipes doms tgt.base mat-pred-id)
+            (opt-phi-pre-value-dominates-block?
+              recipes
+              doms
+              (& (array-ref edges.val edges.missing-idx))
+              mat-pred-id)
+            (or
+              (not want-load?)
+              (not tgt.has-bc?)
+              (opt-phi-pre-value-dominates-block?
+                recipes
+                doms
+                (& tgt.bc-len)
+                mat-pred-id))
+            (or
+              (not need-split?)
+              (opt-phi-pre-block-can-split-edge? index mat-pred-id mat-tgt-lbl)))
+          (return (opt-phi-pre-no-change frame))))
+      (unless
+        loop-cache.ready?
+        (set!
+          loop-cache.loops
+          (opt-cfg-natural-loops-with-context blocks context))
+        (set! loop-cache.ready? true))
+      (when
+        (>
+          (opt-phi-pre-active-live-gp
+            live-cache
+            params
+            blocks
+            index
+            (opt_natural_loop_vec.view (& loop-cache.loops))
+            frame
+            join-id
+            join-label)
+          opt-phi-pre-live-gp-cap)
+        (return (opt-phi-pre-no-change frame)))
+      (let
+        [next-var : i64 frame]
+        [split-lbl : i64
+          (if need-split?
+            (opt-loop-preheaders-fresh-label blocks mat-tgt-lbl 0)
+            -1)]
+        [mat-seq : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-seq-empty)]
+        [fwd-ptr-phi : i64 -1]
+        [fwd-ld-phi : i64 -1]
+        [fwd-prefix : ir.CompilerIrInstrSeq (ir.compiler-ir-instr-seq-empty)]
+        (when
+          (= edges.missing 1)
+          (let
+            [mr : OptPhiPreMatResult
+              (opt-phi-pre-materialize-edge!
+                (&mut edges)
+                tgt
+                want-load?
+                need-split?
+                split-lbl
+                mat-tgt-lbl
+                next-var)]
+            (set! mat-seq mr.seq)
+            (set! next-var mr.next-var)))
+        (when
+          (>= edges.fwd-id 0)
+          (set! fwd-ptr-phi next-var)
+          (+= next-var 1)
+          (when want-load? (set! fwd-ld-phi next-var) (+= next-var 1))
+          (set!
+            fwd-prefix
+            (opt-phi-pre-build-companion-phis
+              (& edges)
+              edges.fwd-id
+              want-load?
+              (& tgt.load-ty)
+              fwd-ptr-phi
+              fwd-ld-phi
+              -1
+              -1
+              -1)))
+        (let
+          [best-ptr : i64 next-var]
+          [best-ld : i64
+            (if want-load?
+              (+ next-var 1)
+              -1)]
+          [join-prefix : ir.CompilerIrInstrSeq
+            (opt-phi-pre-build-companion-phis
+              (& edges)
+              join-id
+              want-load?
+              (& tgt.load-ty)
+              best-ptr
+              best-ld
+              edges.fwd-lbl
+              fwd-ptr-phi
+              fwd-ld-phi)]
+          [mat-pred-lbl : i64
+            (if (>= mat-pred-id 0)
+              (opt-cfg-index-label index mat-pred-id)
+              -1)]
+          [out : ir.CompilerIrBlockBuilder
+            (ir.compiler-ir-block-builder-with-capacity
+              (+
+                (ir.compiler-ir-block-list-count blocks)
+                (if need-split?
+                  1
+                  0)))]
+          (set!
+            next-var
+            (if want-load?
+              (+ next-var 2)
+              (+ next-var 1)))
+          (match blocks
+            [(Array seq)
+              (for [bi (iterator.range 0 seq.len)]
+                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                  [(Block lbl instrs)
+                    (let
+                      [cur : ir.CompilerIrInstrSeq
+                        (ir.clone-compiler-ir-instr-seq instrs)]
+                      (when
+                        (and want-load? tgt.has-bc? (= bi tgt.bc-block))
+                        (set!
+                          cur
+                          (opt-phi-pre-block-delete-instr-at (& cur) tgt.bc-idx)))
+                      (when
+                        (and (= edges.missing 1) (= bi mat-pred-id))
+                        (set!
+                          cur
+                          (if need-split?
+                            (opt-loop-preheaders-retarget-instrs
+                              cur
+                              mat-tgt-lbl
+                              split-lbl
+                              false)
+                            (opt-instr-seq-insert-before-terminator
+                              (& mat-seq)
+                              cur))))
+                      (when
+                        (and need-split? (= bi mat-tgt-id))
+                        (set!
+                          cur
+                          (opt-loop-preheaders-rewrite-header-instrs
+                            (opt-label-add (Nil) mat-pred-lbl)
+                            split-lbl
+                            cur)))
+                      (when
+                        (and (>= edges.fwd-id 0) (= bi edges.fwd-id))
+                        (set!
+                          cur
+                          (opt-phi-pre-prepend-instrs (& fwd-prefix) (& cur))))
+                      (when
+                        (= bi join-id)
+                        (set!
+                          cur
+                          (opt-phi-pre-prepend-instrs (& join-prefix) (& cur))))
+                      (ir.compiler-ir-block-builder-push!
+                        (&mut out)
+                        (Block lbl cur)))]))])
+          (when
+            need-split?
+            (ir.compiler-ir-block-builder-push!
+              (&mut out)
+              (Block split-lbl mat-seq)))
+          (let
+            [sub : ir.CompilerIrBlockList
+              (opt-phi-pre-subst-blocks
+                (& (ir.compiler-ir-block-builder-to-list out))
+                tgt.gep-dst
+                best-ptr
+                true)]
+            (when
+              want-load?
+              (set!
+                sub
+                (opt-phi-pre-subst-blocks (& sub) tgt.load-dst best-ld true)))
+            (when
+              (and
+                (= tgt.gep-kind 1)
+                (opt-phi-pre-var-ok? recipes.frame tgt.mul-var))
+              (for [ai (iterator.range 0 recipes.addr-count)]
+                (let
+                  [other : i64 (array-ref recipes.addr-vars ai)]
+                  (when
+                    (and
+                      (!= other tgt.gep-dst)
+                      (= (array-ref recipes.kind other) 1)
+                      (= (array-ref recipes.arg1 other) tgt.base)
+                      (= (array-ref recipes.mul-var other) tgt.mul-var)
+                      (opt-phi-pre-var-ok? recipes.frame other)
+                      (opt-dom-info-dominates-id?
+                        doms
+                        join-id
+                        (array-ref recipes.def-block other)))
+                    (set!
+                      sub
+                      (opt-phi-pre-subst-blocks (& sub) other best-ptr true))))))
+            (OptBlockRewriteResult.Result sub next-var true)))))))
+
 (define (opt-phi-pre-join-one-step
   [type-segment-bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
-  [blocks : (& ir.CompilerIrBlockList)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [recipes : (& OptPhiPreRecipes)]
   [context : (& context OptCfgContext)]
   [live-cache : (&mut live-cache OptPhiPreLiveCache)]
   [frame : i64]) : OptBlockRewriteResult
-  (when
-    (= recipes.addr-count 0)
-    (return
-      (OptBlockRewriteResult.Result
-        (ir.compiler-ir-block-list-empty)
-        frame
-        false)))
+  (when (= recipes.addr-count 0) (return (opt-phi-pre-no-change frame)))
   (let
     [index (& context.index)]
     [doms (& context.doms)]
-    [bcount : i64 (opt-cfg-index-block-count index)]
-    [classes : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
-    [seen : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
-    [region : (__tl_dyn-array i64) (__tl_make-array i64 bcount)]
-    [stamp-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-    [loops-ready? : bool false]
-    [natural-loops : opt_natural_loop_vec.Vec (opt-natural-loops-empty)]
-    (for [id (iterator.range 0 bcount)]
-      (match (opt-cfg-index-block index id)
-        [(Some (Block _ instrs))
-          (set! (array-ref classes id) (opt-dom-load-block-class (& instrs)))]
-        [(No) unit]))
+    [mem : OptPhiPreLoadMem (opt-phi-pre-load-mem-build index)]
+    [loop-cache : OptPhiPreLoopCache
+      (OptPhiPreLoopCache false (opt-natural-loops-empty))]
     (for [slot (iterator.range 1 index.reach-count)]
       (let
         [join-id : i64 (opt-cfg-index-rpo-id index slot)]
         [join-rpo : i64 (opt-cfg-index-rpo-num index join-id)]
-        [acyclic? : bool true]
-        [pred-count : i64 0]
-        [total-preds : i64
-          (-
-            (array-ref index.preds.offsets (+ join-id 1))
-            (array-ref index.preds.offsets join-id))]
-        (for [e
-          (iterator.range
-            (array-ref index.preds.offsets join-id)
-            (array-ref index.preds.offsets (+ join-id 1)))]
-          (let
-            [p : i64 (array-ref index.preds.edges e)]
-            (if (not (array-ref index.reachable p))
-              (set! acyclic? false)
-              (if (>= (opt-cfg-index-rpo-num index p) join-rpo)
-                (set! acyclic? false)
-                (+= pred-count 1)))))
+        [pstart : i64 (array-ref index.preds.offsets join-id)]
+        [pend : i64 (array-ref index.preds.offsets (+ join-id 1))]
+        [total-preds : i64 (- pend pstart)]
+        [acyclic? : bool (and (>= total-preds 2) (<= total-preds 8))]
         (when
-          (and
-            acyclic?
-            (= pred-count total-preds)
-            (>= pred-count 2)
-            (<= pred-count 8))
+          acyclic?
+          (for [e (iterator.range pstart pend)]
+            (let
+              [p : i64 (array-ref index.preds.edges e)]
+              (when
+                (or
+                  (not (array-ref index.reachable p))
+                  (>= (opt-cfg-index-rpo-num index p) join-rpo))
+                (set! acyclic? false)))))
+        (when
+          acyclic?
           (match (opt-cfg-index-block index join-id)
             [(No) unit]
             [(Some (Block join-label join-instrs))
@@ -92301,15 +92689,10 @@
                   [(Phi phi-var inputs phi-ty)
                     (when
                       (and
-                        (>= phi-var 0)
-                        (< phi-var frame)
+                        (opt-phi-pre-var-ok? frame phi-var)
                         (opt-phi-pre-i64-type? phi-ty)
                         (>= inputs.len 2)
-                        (<= inputs.len 8)
-                        (not
-                          (opt-addr-taken-var?
-                            (& opt-function-addr-taken.marks)
-                            phi-var)))
+                        (<= inputs.len 8))
                       (let
                         [tgt : OptPhiPreJoinTarget
                           (opt-phi-pre-scan-join-target
@@ -92319,872 +92702,217 @@
                             doms
                             join-id
                             phi-var)]
+                        [pure-gep-ok? : bool
+                          (and
+                            (!= tgt.stride 1)
+                            (!= tgt.stride 2)
+                            (!= tgt.stride 4)
+                            (!= tgt.stride 8))]
                         (when
-                          tgt.found?
-                          ;; Pure GEP PRE (without eliminating a Load) is only
-                          ;; profitable for non-SIB strides (e.g. `mul idx, 56;
-                          ;; gep base, scaled`); direct SIB-scale (1/2/4/8)
-                          ;; GEPs already fuse into x86-64 indexed memory
-                          ;; operands and turning them into pointer phis breaks
-                          ;; fusion and increases GP register pressure.
-                          (let
-                            [pure-gep-ok? : bool
-                              (and
-                                (!= tgt.stride 1)
-                                (!= tgt.stride 2)
-                                (!= tgt.stride 4)
-                                (!= tgt.stride 8))]
-                            (when
-                              (or tgt.has-load? pure-gep-ok?)
-                              ;; Try with Load PRE first (when tgt.has-load?),
-                              ;; then fall back to pure GEP PRE if Load PRE is
-                              ;; blocked and pure GEP PRE is profitable.
-                              (for [attempt
-                                (iterator.range
-                                  0
-                                  (if (and tgt.has-load? pure-gep-ok?)
-                                    2
-                                    1))]
-                                (let
-                                  [want-load? : bool
-                                    (and tgt.has-load? (= attempt 0))]
-                                  ;; Flattened incoming edges (at most 16).
-                                  [edge-pred-id : (__tl_dyn-array i64)
-                                    (__tl_make-array i64 16)]
-                                  [edge-pred-lbl : (__tl_dyn-array i64)
-                                    (__tl_make-array i64 16)]
-                                  ;; target block id: join-id or expanded fwd-id.
-                                  [edge-tgt-id : (__tl_dyn-array i64)
-                                    (__tl_make-array i64 16)]
-                                  [edge-tgt-lbl : (__tl_dyn-array i64)
-                                    (__tl_make-array i64 16)]
-                                  [edge-val : (__tl_dyn-array
-                                    ir.CompilerIrValue)
-                                    (__tl_make-array ir.CompilerIrValue 16)]
-                                  [edge-ptr : (__tl_dyn-array i64)
-                                    (__tl_make-array i64 16)]
-                                  [edge-ld : (__tl_dyn-array i64)
-                                    (__tl_make-array i64 16)]
-                                  [ecount : i64 0]
-                                  [covered : i64 0]
-                                  [missing : i64 0]
-                                  [missing-idx : i64 -1]
-                                  [fwd-id : i64 -1]
-                                  [fwd-lbl : i64 -1]
-                                  [ok? : bool true]
-                                  (for [ii (iterator.range 0 inputs.len)]
-                                    (when
-                                      ok?
-                                      (let
-                                        [inp
-                                          (ir.compiler-ir-phi-input-seq-borrow
-                                            inputs
-                                            ii)]
-                                        (match (opt-cfg-index-id
-                                          index
-                                          inp.label)
-                                          [(None) (set! ok? false)]
-                                          [(Some pid)
-                                            (let
-                                              [ap : i64
-                                                (opt-phi-pre-find-avail-addr
-                                                  recipes
-                                                  doms
-                                                  pid
-                                                  tgt.base
-                                                  (& inp.value)
-                                                  tgt.stride
-                                                  tgt.gep-kind)]
-                                              [al : i64
-                                                (if (and want-load? (>= ap 0))
-                                                  (opt-phi-pre-find-avail-load
-                                                    type-segment-bases
-                                                    recipes
-                                                    doms
-                                                    index
-                                                    (& classes)
-                                                    (&mut seen)
-                                                    (&mut region)
-                                                    (&mut stamp-cell)
-                                                    pid
-                                                    ap
-                                                    tgt.load-off
-                                                    (& tgt.load-ty))
-                                                  -1)]
-                                              [bc-ok? : bool
-                                                (or
-                                                  (not want-load?)
-                                                  (not tgt.has-bc?)
-                                                  (opt-phi-pre-has-dominating-bc?
-                                                    recipes
-                                                    doms
-                                                    pid
-                                                    (& inp.value)
-                                                    (& tgt.bc-len)))]
-                                              [edge-cov? : bool
-                                                (and
-                                                  (>= ap 0)
-                                                  (or
-                                                    (not want-load?)
-                                                    (and (>= al 0) bc-ok?)))]
-                                              (cond
-                                                [edge-cov?
-                                                  (if (>= ecount 16)
-                                                    (set! ok? false)
-                                                    (begin
-                                                      (set!
-                                                        (array-ref
-                                                          edge-pred-id
-                                                          ecount)
-                                                        pid)
-                                                      (set!
-                                                        (array-ref
-                                                          edge-pred-lbl
-                                                          ecount)
-                                                        inp.label)
-                                                      (set!
-                                                        (array-ref
-                                                          edge-tgt-id
-                                                          ecount)
-                                                        join-id)
-                                                      (set!
-                                                        (array-ref
-                                                          edge-tgt-lbl
-                                                          ecount)
-                                                        join-label)
-                                                      (set!
-                                                        (array-ref
-                                                          edge-val
-                                                          ecount)
-                                                        (ir.compiler-ir-clone-value
-                                                          (& inp.value)))
-                                                      (set!
-                                                        (array-ref
-                                                          edge-ptr
-                                                          ecount)
-                                                        ap)
-                                                      (set!
-                                                        (array-ref
-                                                          edge-ld
-                                                          ecount)
-                                                        al)
-                                                      (+= ecount 1)
-                                                      (+= covered 1)))]
-                                                [(and
-                                                  (< fwd-id 0)
-                                                  (opt-phi-pre-empty-forward-block?
-                                                    index
-                                                    pid
-                                                    join-label))
-                                                  (set! fwd-id pid)
-                                                  (set! fwd-lbl inp.label)
-                                                  (for [fe
-                                                    (iterator.range
-                                                      (array-ref
-                                                        index.preds.offsets
-                                                        pid)
-                                                      (array-ref
-                                                        index.preds.offsets
-                                                        (+ pid 1)))]
-                                                    (let
-                                                      [fpid : i64
-                                                        (array-ref
-                                                          index.preds.edges
-                                                          fe)]
-                                                      (when
-                                                        (and
-                                                          ok?
-                                                          (array-ref
-                                                            index.reachable
-                                                            fpid))
-                                                        (let
-                                                          [fplbl : i64
-                                                            (opt-cfg-index-label
-                                                              index
-                                                              fpid)]
-                                                          [fap : i64
-                                                            (opt-phi-pre-find-avail-addr
-                                                              recipes
-                                                              doms
-                                                              fpid
-                                                              tgt.base
-                                                              (& inp.value)
-                                                              tgt.stride
-                                                              tgt.gep-kind)]
-                                                          [fal : i64
-                                                            (if (and
-                                                              want-load?
-                                                              (>= fap 0))
-                                                              (opt-phi-pre-find-avail-load
-                                                                type-segment-bases
-                                                                recipes
-                                                                doms
-                                                                index
-                                                                (& classes)
-                                                                (&mut seen)
-                                                                (&mut region)
-                                                                (&mut
-                                                                  stamp-cell)
-                                                                fpid
-                                                                fap
-                                                                tgt.load-off
-                                                                (& tgt.load-ty))
-                                                              -1)]
-                                                          [fbc-ok? : bool
-                                                            (or
-                                                              (not want-load?)
-                                                              (not tgt.has-bc?)
-                                                              (opt-phi-pre-has-dominating-bc?
-                                                                recipes
-                                                                doms
-                                                                fpid
-                                                                (& inp.value)
-                                                                (& tgt.bc-len)))]
-                                                          [fcov? : bool
-                                                            (and
-                                                              (>= fap 0)
-                                                              (or
-                                                                (not want-load?)
-                                                                (and
-                                                                  (>= fal 0)
-                                                                  fbc-ok?)))]
-                                                          (if (>= ecount 16)
-                                                            (set! ok? false)
-                                                            (begin
-                                                              (set!
-                                                                (array-ref
-                                                                  edge-pred-id
-                                                                  ecount)
-                                                                fpid)
-                                                              (set!
-                                                                (array-ref
-                                                                  edge-pred-lbl
-                                                                  ecount)
-                                                                fplbl)
-                                                              (set!
-                                                                (array-ref
-                                                                  edge-tgt-id
-                                                                  ecount)
-                                                                pid)
-                                                              (set!
-                                                                (array-ref
-                                                                  edge-tgt-lbl
-                                                                  ecount)
-                                                                inp.label)
-                                                              (set!
-                                                                (array-ref
-                                                                  edge-val
-                                                                  ecount)
-                                                                (ir.compiler-ir-clone-value
-                                                                  (& inp.value)))
-                                                              (set!
-                                                                (array-ref
-                                                                  edge-ptr
-                                                                  ecount)
-                                                                (if fcov?
-                                                                  fap
-                                                                  -1))
-                                                              (set!
-                                                                (array-ref
-                                                                  edge-ld
-                                                                  ecount)
-                                                                (if fcov?
-                                                                  fal
-                                                                  -1))
-                                                              (if fcov?
-                                                                (+= covered 1)
-                                                                (begin
-                                                                  (set!
-                                                                    missing-idx
-                                                                    ecount)
-                                                                  (+= missing 1)))
-                                                              (+= ecount 1)))))))]
-                                                [else
-                                                  (if (>= ecount 16)
-                                                    (set! ok? false)
-                                                    (begin
-                                                      (set!
-                                                        (array-ref
-                                                          edge-pred-id
-                                                          ecount)
-                                                        pid)
-                                                      (set!
-                                                        (array-ref
-                                                          edge-pred-lbl
-                                                          ecount)
-                                                        inp.label)
-                                                      (set!
-                                                        (array-ref
-                                                          edge-tgt-id
-                                                          ecount)
-                                                        join-id)
-                                                      (set!
-                                                        (array-ref
-                                                          edge-tgt-lbl
-                                                          ecount)
-                                                        join-label)
-                                                      (set!
-                                                        (array-ref
-                                                          edge-val
-                                                          ecount)
-                                                        (ir.compiler-ir-clone-value
-                                                          (& inp.value)))
-                                                      (set!
-                                                        (array-ref
-                                                          edge-ptr
-                                                          ecount)
-                                                        -1)
-                                                      (set!
-                                                        (array-ref
-                                                          edge-ld
-                                                          ecount)
-                                                        -1)
-                                                      (set! missing-idx ecount)
-                                                      (+= missing 1)
-                                                      (+= ecount 1)))]))]))))
-                                  (when
-                                    (and ok? (>= covered 1) (<= missing 1))
-                                    ;; Check operand availability on missing edge (if any).
-                                    (when
-                                      (= missing 1)
-                                      (let
-                                        [mpid : i64
-                                          (array-ref edge-pred-id missing-idx)]
-                                        (unless
-                                          (and
-                                            (opt-phi-pre-var-dominates-block?
-                                              recipes
-                                              doms
-                                              tgt.base
-                                              mpid)
-                                            (opt-phi-pre-value-dominates-block?
-                                              recipes
-                                              doms
-                                              (&
-                                                (array-ref edge-val missing-idx))
-                                              mpid)
-                                            (or
-                                              (not want-load?)
-                                              (not tgt.has-bc?)
-                                              (opt-phi-pre-value-dominates-block?
-                                                recipes
-                                                doms
-                                                (& tgt.bc-len)
-                                                mpid)))
-                                          (set! ok? false))))
-                                    ;; Pressure gate: active live GP <= 8.
-                                    (when
-                                      (and
-                                        ok?
-                                        (begin
-                                          (unless
-                                            loops-ready?
-                                            (set!
-                                              natural-loops
-                                              (opt-cfg-natural-loops-with-context
-                                                blocks
-                                                context))
-                                            (set! loops-ready? true))
-                                          (<=
-                                            (opt-phi-pre-active-live-gp
-                                              live-cache
-                                              params
-                                              blocks
-                                              index
-                                              (opt_natural_loop_vec.view
-                                                (& natural-loops))
-                                              frame
-                                              join-id
-                                              join-label)
-                                            opt-phi-pre-live-gp-cap)))
-                                      ;; Materialize missing edge (splitting if critical)
-                                      ;; and build companion phis.
-                                      (let
-                                        [next-var : i64 frame]
-                                        [need-split? : bool false]
-                                        [split-lbl : i64 -1]
-                                        [mat-pred-id : i64 -1]
-                                        [mat-tgt-id : i64 -1]
-                                        [mat-tgt-lbl : i64 -1]
-                                        [mat-seq : ir.CompilerIrInstrSeq
-                                          (ir.compiler-ir-instr-seq-empty)]
-                                        (when
-                                          (= missing 1)
-                                          (set!
-                                            mat-pred-id
-                                            (array-ref edge-pred-id missing-idx))
-                                          (set!
-                                            mat-tgt-id
-                                            (array-ref edge-tgt-id missing-idx))
-                                          (set!
-                                            mat-tgt-lbl
-                                            (array-ref edge-tgt-lbl missing-idx))
-                                          (set!
-                                            need-split?
-                                            (not
-                                              (opt-phi-pre-block-single-succ?
-                                                index
-                                                mat-pred-id
-                                                mat-tgt-lbl)))
-                                          (when
-                                            need-split?
-                                            (set!
-                                              split-lbl
-                                              (opt-loop-preheaders-fresh-label
-                                                blocks
-                                                mat-tgt-lbl
-                                                0)))
-                                          (let
-                                            [mb : ir.CompilerIrInstrBuilder
-                                              (ir.compiler-ir-instr-builder-with-capacity
-                                                6)]
-                                            [mval : ir.CompilerIrValue
-                                              (ir.compiler-ir-clone-value
-                                                (&
-                                                  (array-ref
-                                                    edge-val
-                                                    missing-idx)))]
-                                            [mptr : i64 -1]
-                                            (if (= tgt.gep-kind 1)
-                                              (let
-                                                [mm : i64 next-var]
-                                                [mp : i64 (+ next-var 1)]
-                                                (set! next-var (+ next-var 2))
-                                                (ir.compiler-ir-instr-builder-push!
-                                                  (&mut mb)
-                                                  (BinOp
-                                                    mm
-                                                    (Mul)
-                                                    (ir.compiler-ir-clone-value
-                                                      (& mval))
-                                                    (I64 tgt.stride)
-                                                    (I64)))
-                                                (ir.compiler-ir-instr-builder-push!
-                                                  (&mut mb)
-                                                  (Gep
-                                                    mp
-                                                    (Var tgt.base)
-                                                    (Var mm)
-                                                    (U8)))
-                                                (set! mptr mp))
-                                              (let
-                                                [mp : i64 next-var]
-                                                (+= next-var 1)
-                                                (ir.compiler-ir-instr-builder-push!
-                                                  (&mut mb)
-                                                  (Gep
-                                                    mp
-                                                    (Var tgt.base)
-                                                    (ir.compiler-ir-clone-value
-                                                      (& mval))
-                                                    (ast.clone-ast-type
-                                                      (& tgt.elem-ty))))
-                                                (set! mptr mp)))
-                                            (set!
-                                              (array-ref edge-ptr missing-idx)
-                                              mptr)
-                                            (when
-                                              want-load?
-                                              (when
-                                                tgt.has-bc?
-                                                (ir.compiler-ir-instr-builder-push!
-                                                  (&mut mb)
-                                                  (BoundsCheck
-                                                    (ir.compiler-ir-clone-value
-                                                      (& mval))
-                                                    (ir.compiler-ir-clone-value
-                                                      (& tgt.bc-len))
-                                                    tgt.bc-ok)))
-                                              (let
-                                                [ld-addr : i64
-                                                  (if (= tgt.load-off 0)
-                                                    mptr
-                                                    (let
-                                                      [a : i64 next-var]
-                                                      (+= next-var 1)
-                                                      (ir.compiler-ir-instr-builder-push!
-                                                        (&mut mb)
-                                                        (Gep
-                                                          a
-                                                          (Var mptr)
-                                                          (I64 tgt.load-off)
-                                                          (U8)))
-                                                      a))]
-                                                [mld : i64 next-var]
-                                                (+= next-var 1)
-                                                (ir.compiler-ir-instr-builder-push!
-                                                  (&mut mb)
-                                                  (Load
-                                                    mld
-                                                    (Var ld-addr)
-                                                    (ast.clone-ast-type
-                                                      (& tgt.load-ty))))
-                                                (set!
-                                                  (array-ref
-                                                    edge-ld
-                                                    missing-idx)
-                                                  mld)))
-                                            (when
-                                              need-split?
-                                              (ir.compiler-ir-instr-builder-push!
-                                                (&mut mb)
-                                                (Jump mat-tgt-lbl))
-                                              (set!
-                                                (array-ref
-                                                  edge-pred-lbl
-                                                  missing-idx)
-                                                split-lbl))
-                                            (set!
-                                              mat-seq
-                                              (ir.compiler-ir-instr-builder-to-seq
-                                                mb))))
-                                        ;; Build forwarding-block sub-phis if `fwd-id >= 0`.
-                                        (let
-                                          [fwd-ptr-phi : i64 -1]
-                                          [fwd-ld-phi : i64 -1]
-                                          [fwd-prefix : ir.CompilerIrInstrSeq
-                                            (ir.compiler-ir-instr-seq-empty)]
-                                          (when
-                                            (>= fwd-id 0)
-                                            (let
-                                              [fp-b : ir.CompilerIrPhiInputBuilder
-                                                (ir.compiler-ir-phi-input-builder-with-capacity
-                                                  ecount)]
-                                              [fl-b : ir.CompilerIrPhiInputBuilder
-                                                (ir.compiler-ir-phi-input-builder-with-capacity
-                                                  ecount)]
-                                              [fb : ir.CompilerIrInstrBuilder
-                                                (ir.compiler-ir-instr-builder-with-capacity
-                                                  2)]
-                                              (set! fwd-ptr-phi next-var)
-                                              (+= next-var 1)
-                                              (when
-                                                want-load?
-                                                (set! fwd-ld-phi next-var)
-                                                (+= next-var 1))
-                                              (for [ei
-                                                (iterator.range 0 ecount)]
-                                                (when
-                                                  (=
-                                                    (array-ref edge-tgt-id ei)
-                                                    fwd-id)
-                                                  (ir.compiler-ir-phi-input-builder-push!
-                                                    (&mut fp-b)
-                                                    (ir.CompilerIrPhiInput
-                                                      (Var
-                                                        (array-ref edge-ptr ei))
-                                                      (array-ref
-                                                        edge-pred-lbl
-                                                        ei)))
-                                                  (when
-                                                    want-load?
-                                                    (ir.compiler-ir-phi-input-builder-push!
-                                                      (&mut fl-b)
-                                                      (ir.CompilerIrPhiInput
-                                                        (Var
-                                                          (array-ref edge-ld ei))
-                                                        (array-ref
-                                                          edge-pred-lbl
-                                                          ei))))))
-                                              (ir.compiler-ir-instr-builder-push!
-                                                (&mut fb)
-                                                (Phi
-                                                  fwd-ptr-phi
-                                                  (ir.compiler-ir-phi-input-builder-to-seq
-                                                    fp-b)
-                                                  (I64)))
-                                              (when
-                                                want-load?
-                                                (ir.compiler-ir-instr-builder-push!
-                                                  (&mut fb)
-                                                  (Phi
-                                                    fwd-ld-phi
-                                                    (ir.compiler-ir-phi-input-builder-to-seq
-                                                      fl-b)
-                                                    (ast.clone-ast-type
-                                                      (& tgt.load-ty)))))
-                                              (set!
-                                                fwd-prefix
-                                                (ir.compiler-ir-instr-builder-to-seq
-                                                  fb))))
-                                          ;; Build join companion phis.
-                                          (let
-                                            [best-ptr : i64 next-var]
-                                            [best-ld : i64
-                                              (if want-load?
-                                                (+ next-var 1)
-                                                -1)]
-                                            [jp-b : ir.CompilerIrPhiInputBuilder
-                                              (ir.compiler-ir-phi-input-builder-with-capacity
-                                                inputs.len)]
-                                            [jl-b : ir.CompilerIrPhiInputBuilder
-                                              (ir.compiler-ir-phi-input-builder-with-capacity
-                                                inputs.len)]
-                                            [jb : ir.CompilerIrInstrBuilder
-                                              (ir.compiler-ir-instr-builder-with-capacity
-                                                2)]
-                                            (set!
-                                              next-var
-                                              (if want-load?
-                                                (+ next-var 2)
-                                                (+ next-var 1)))
-                                            (for [ei (iterator.range 0 ecount)]
-                                              (when
-                                                (=
-                                                  (array-ref edge-tgt-id ei)
-                                                  join-id)
-                                                (ir.compiler-ir-phi-input-builder-push!
-                                                  (&mut jp-b)
-                                                  (ir.CompilerIrPhiInput
-                                                    (Var
-                                                      (array-ref edge-ptr ei))
-                                                    (array-ref edge-pred-lbl ei)))
-                                                (when
-                                                  want-load?
-                                                  (ir.compiler-ir-phi-input-builder-push!
-                                                    (&mut jl-b)
-                                                    (ir.CompilerIrPhiInput
-                                                      (Var
-                                                        (array-ref edge-ld ei))
-                                                      (array-ref
-                                                        edge-pred-lbl
-                                                        ei))))))
-                                            (when
-                                              (>= fwd-id 0)
-                                              (ir.compiler-ir-phi-input-builder-push!
-                                                (&mut jp-b)
-                                                (ir.CompilerIrPhiInput
-                                                  (Var fwd-ptr-phi)
-                                                  fwd-lbl))
-                                              (when
-                                                want-load?
-                                                (ir.compiler-ir-phi-input-builder-push!
-                                                  (&mut jl-b)
-                                                  (ir.CompilerIrPhiInput
-                                                    (Var fwd-ld-phi)
-                                                    fwd-lbl))))
-                                            (ir.compiler-ir-instr-builder-push!
-                                              (&mut jb)
-                                              (Phi
-                                                best-ptr
-                                                (ir.compiler-ir-phi-input-builder-to-seq
-                                                  jp-b)
-                                                (I64)))
-                                            (when
-                                              want-load?
-                                              (ir.compiler-ir-instr-builder-push!
-                                                (&mut jb)
-                                                (Phi
-                                                  best-ld
-                                                  (ir.compiler-ir-phi-input-builder-to-seq
-                                                    jl-b)
-                                                  (ast.clone-ast-type
-                                                    (& tgt.load-ty)))))
-                                            (let
-                                              [join-prefix : ir.CompilerIrInstrSeq
-                                                (ir.compiler-ir-instr-builder-to-seq
-                                                  jb)]
-                                              [mat-pred-lbl : i64
-                                                (if (>= mat-pred-id 0)
-                                                  (opt-cfg-index-label
-                                                    index
-                                                    mat-pred-id)
-                                                  -1)]
-                                              [out : ir.CompilerIrBlockBuilder
-                                                (ir.compiler-ir-block-builder-with-capacity
-                                                  (+
-                                                    (ir.compiler-ir-block-list-count
-                                                      blocks)
-                                                    (if need-split?
-                                                      1
-                                                      0)))]
-                                              (match blocks
-                                                [(Array seq)
-                                                  (for [bi
-                                                    (iterator.range 0 seq.len)]
-                                                    (match (ir.compiler-ir-block-seq-borrow
-                                                      seq
-                                                      bi)
-                                                      [(Block lbl instrs)
-                                                        (let
-                                                          [cur : ir.CompilerIrInstrSeq
-                                                            (ir.clone-compiler-ir-instr-seq
-                                                              instrs)]
-                                                          (when
-                                                            (and
-                                                              want-load?
-                                                              tgt.has-bc?
-                                                              (=
-                                                                bi
-                                                                tgt.bc-block))
-                                                            (set!
-                                                              cur
-                                                              (opt-phi-pre-block-delete-instr-at
-                                                                (& cur)
-                                                                tgt.bc-idx)))
-                                                          (when
-                                                            (and
-                                                              (= missing 1)
-                                                              (= bi mat-pred-id))
-                                                            (if need-split?
-                                                              (let
-                                                                [last : i64
-                                                                  (- cur.len 1)]
-                                                                [ib : ir.CompilerIrInstrBuilder
-                                                                  (ir.compiler-ir-instr-builder-with-capacity
-                                                                    cur.len)]
-                                                                (ir.compiler-ir-instr-builder-append-seq-range!
-                                                                  (&mut ib)
-                                                                  (& cur)
-                                                                  0
-                                                                  last)
-                                                                (ir.compiler-ir-instr-builder-push!
-                                                                  (&mut ib)
-                                                                  (opt-loop-preheaders-retarget-instr
-                                                                    (ir.compiler-ir-instr-seq-ref
-                                                                      (& cur)
-                                                                      last)
-                                                                    mat-tgt-lbl
-                                                                    split-lbl))
-                                                                (set!
-                                                                  cur
-                                                                  (ir.compiler-ir-instr-builder-to-seq
-                                                                    ib)))
-                                                              (set!
-                                                                cur
-                                                                (opt-instr-seq-insert-before-terminator
-                                                                  (& mat-seq)
-                                                                  cur))))
-                                                          (when
-                                                            (and
-                                                              need-split?
-                                                              (= bi mat-tgt-id))
-                                                            (set!
-                                                              cur
-                                                              (opt-loop-preheaders-rewrite-header-instrs
-                                                                (opt-label-add
-                                                                  (Nil)
-                                                                  mat-pred-lbl)
-                                                                split-lbl
-                                                                cur)))
-                                                          (when
-                                                            (and
-                                                              (>= fwd-id 0)
-                                                              (= bi fwd-id))
-                                                            (set!
-                                                              cur
-                                                              (opt-phi-pre-prepend-instrs
-                                                                (& fwd-prefix)
-                                                                (& cur))))
-                                                          (when
-                                                            (= bi join-id)
-                                                            (set!
-                                                              cur
-                                                              (opt-phi-pre-prepend-instrs
-                                                                (& join-prefix)
-                                                                (& cur))))
-                                                          (ir.compiler-ir-block-builder-push!
-                                                            (&mut out)
-                                                            (Block lbl cur)))]))])
-                                              (when
-                                                need-split?
-                                                (ir.compiler-ir-block-builder-push!
-                                                  (&mut out)
-                                                  (Block split-lbl mat-seq)))
-                                              (let
-                                                [rewritten : ir.CompilerIrBlockList
-                                                  (ir.compiler-ir-block-builder-to-list
-                                                    out)]
-                                                [sub1 : ir.CompilerIrBlockList
-                                                  (opt-phi-pre-subst-blocks
-                                                    (& rewritten)
-                                                    tgt.gep-dst
-                                                    best-ptr
-                                                    true)]
-                                                [sub2 : ir.CompilerIrBlockList
-                                                  (if want-load?
-                                                    (opt-phi-pre-subst-blocks
-                                                      (& sub1)
-                                                      tgt.load-dst
-                                                      best-ld
-                                                      true)
-                                                    sub1)]
-                                                ;; Also rewrite any duplicate `gep(base, mul_var)`
-                                                ;; dominated by `join-id`.
-                                                [sub3 : ir.CompilerIrBlockList
-                                                  sub2]
-                                                (when
-                                                  (and
-                                                    (= tgt.gep-kind 1)
-                                                    (>= tgt.mul-var 0))
-                                                  (for [ai
-                                                    (iterator.range
-                                                      0
-                                                      recipes.addr-count)]
-                                                    (let
-                                                      [other : i64
-                                                        (array-ref
-                                                          recipes.addr-vars
-                                                          ai)]
-                                                      (when
-                                                        (and
-                                                          (!= other tgt.gep-dst)
-                                                          (=
-                                                            (array-ref
-                                                              recipes.gep-kind
-                                                              other)
-                                                            1)
-                                                          (=
-                                                            (array-ref
-                                                              recipes.gep-base
-                                                              other)
-                                                            tgt.base)
-                                                          (=
-                                                            (array-ref
-                                                              recipes.gep-mul-var
-                                                              other)
-                                                            tgt.mul-var)
-                                                          (not
-                                                            (opt-addr-taken-var?
-                                                              (&
-                                                                opt-function-addr-taken.marks)
-                                                              other))
-                                                          (opt-dom-info-dominates-id?
-                                                            doms
-                                                            join-id
-                                                            (array-ref
-                                                              recipes.def-block
-                                                              other)))
-                                                        (set!
-                                                          sub3
-                                                          (opt-phi-pre-subst-blocks
-                                                            (& sub3)
-                                                            other
-                                                            best-ptr
-                                                            true))))))
-                                                (return
-                                                  (OptBlockRewriteResult.Result
-                                                    sub3
-                                                    next-var
-                                                    true))))))))))))))))]
+                          (and tgt.found? (or tgt.has-load? pure-gep-ok?))
+                          (for [attempt
+                            (iterator.range
+                              0
+                              (if (and tgt.has-load? pure-gep-ok?)
+                                2
+                                1))]
+                            (match (opt-phi-pre-try-join-phi
+                              type-segment-bases
+                              params
+                              blocks
+                              recipes
+                              context
+                              (&mut mem)
+                              (&mut loop-cache)
+                              live-cache
+                              frame
+                              join-id
+                              join-label
+                              inputs
+                              (& tgt)
+                              (and tgt.has-load? (= attempt 0)))
+                              [(Result next-blocks next-frame true)
+                                (return
+                                  (OptBlockRewriteResult.Result
+                                    next-blocks
+                                    next-frame
+                                    true))]
+                              [_ unit])))))]
                   [_ unit]))]))))
-    (OptBlockRewriteResult.Result (ir.compiler-ir-block-list-empty) frame false)))
+    (opt-phi-pre-no-change frame)))
 
 ;; --- 1b: Pure-address loop-phi reuse ----------------------------------------
+(define (opt-phi-pre-try-loop-addr
+  [params : (& ir.CompilerIrParamSeq)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [recipes : (& OptPhiPreRecipes)]
+  [index : (& OptCfgIndex)]
+  [doms : (& OptDomInfo)]
+  [loops : (& (Slice OptNaturalLoop))]
+  [live-cache : (&mut live-cache OptPhiPreLiveCache)]
+  [frame : i64]
+  [header-id : i64]
+  [header-lbl : i64]
+  [body : (& body OptLoopBody)]
+  [idx-var : i64]
+  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
+  [base : i64]
+  [stride : i64]) : OptBlockRewriteResult
+  (let
+    [e-ptr : (__tl_dyn-array i64) (__tl_make-array i64 inputs.len)]
+    [e-emit : (__tl_dyn-array bool) (__tl_make-array bool inputs.len)]
+    [e-pid : (__tl_dyn-array i64) (__tl_make-array i64 inputs.len)]
+    [has-back? : bool false]
+    (for [ii (iterator.range 0 inputs.len)]
+      (let
+        [inp (ir.compiler-ir-phi-input-seq-borrow inputs ii)]
+        (when
+          (opt-addr-taken-operand? (& inp.value))
+          (return (opt-phi-pre-no-change frame)))
+        (match (opt-cfg-index-id index inp.label)
+          [(None) (return (opt-phi-pre-no-change frame))]
+          [(Some pid)
+            (set! (array-ref e-pid ii) pid)
+            (let
+              [back? : bool (opt-loop-body-contains-id? body pid)]
+              [ap : i64
+                (opt-phi-pre-find-avail-addr
+                  recipes
+                  doms
+                  pid
+                  base
+                  (& inp.value)
+                  stride
+                  1)]
+              (when back? (set! has-back? true))
+              (cond
+                [(>= ap 0) (set! (array-ref e-ptr ii) ap)]
+                [(and
+                    (not back?)
+                    (opt-phi-pre-block-single-succ? index pid header-id)
+                    (opt-phi-pre-var-dominates-block? recipes doms base pid)
+                    (opt-phi-pre-value-dominates-block?
+                      recipes
+                      doms
+                      (& inp.value)
+                      pid))
+                  (set! (array-ref e-emit ii) true)]
+                [else (return (opt-phi-pre-no-change frame))]))])))
+    (when
+      (or
+        (not has-back?)
+        (>
+          (opt-phi-pre-active-live-gp
+            live-cache
+            params
+            blocks
+            index
+            loops
+            frame
+            header-id
+            header-lbl)
+          opt-phi-pre-live-gp-cap))
+      (return (opt-phi-pre-no-change frame)))
+    (let
+      [next-var : i64 (+ frame 1)]
+      [cur-ptr : i64 frame]
+      [pb : ir.CompilerIrPhiInputBuilder
+        (ir.compiler-ir-phi-input-builder-with-capacity inputs.len)]
+      [emit-start : (__tl_dyn-array i64) (__tl_make-array i64 inputs.len)]
+      (for [ii (iterator.range 0 inputs.len)]
+        (let
+          [inp (ir.compiler-ir-phi-input-seq-borrow inputs ii)]
+          (when
+            (array-ref e-emit ii)
+            (set! (array-ref emit-start ii) next-var)
+            (set! (array-ref e-ptr ii) (+ next-var 1))
+            (+= next-var 2))
+          (ir.compiler-ir-phi-input-builder-push!
+            (&mut pb)
+            (ir.CompilerIrPhiInput (Var (array-ref e-ptr ii)) inp.label))))
+      (let
+        [hb : ir.CompilerIrInstrBuilder
+          (ir.compiler-ir-instr-builder-with-capacity 1)]
+        [out : ir.CompilerIrBlockBuilder
+          (ir.compiler-ir-block-builder-with-capacity
+            (ir.compiler-ir-block-list-count blocks))]
+        (ir.compiler-ir-instr-builder-push!
+          (&mut hb)
+          (Phi cur-ptr (ir.compiler-ir-phi-input-builder-to-seq pb) (I64)))
+        (let
+          [hprefix : ir.CompilerIrInstrSeq
+            (ir.compiler-ir-instr-builder-to-seq hb)]
+          (match blocks
+            [(Array seq)
+              (for [bi (iterator.range 0 seq.len)]
+                (match (ir.compiler-ir-block-seq-borrow seq bi)
+                  [(Block lbl instrs)
+                    (let
+                      [cur : ir.CompilerIrInstrSeq
+                        (ir.clone-compiler-ir-instr-seq instrs)]
+                      (for [ii (iterator.range 0 inputs.len)]
+                        (when
+                          (and
+                            (array-ref e-emit ii)
+                            (= (array-ref e-pid ii) bi))
+                          (let
+                            [inp
+                              (ir.compiler-ir-phi-input-seq-borrow inputs ii)]
+                            [eb : ir.CompilerIrInstrBuilder
+                              (ir.compiler-ir-instr-builder-with-capacity 2)]
+                            [_ : OptPhiPreAddrEmit
+                              (opt-phi-pre-emit-addr!
+                                (&mut eb)
+                                (array-ref emit-start ii)
+                                1
+                                base
+                                (& inp.value)
+                                stride
+                                (& (U8)))]
+                            (set!
+                              cur
+                              (opt-instr-seq-insert-before-terminator
+                                (& (ir.compiler-ir-instr-builder-to-seq eb))
+                                cur)))))
+                      (when
+                        (= bi header-id)
+                        (set!
+                          cur
+                          (opt-phi-pre-prepend-instrs (& hprefix) (& cur))))
+                      (ir.compiler-ir-block-builder-push!
+                        (&mut out)
+                        (Block lbl cur)))]))])
+          (let
+            [staged : ir.CompilerIrBlockList
+              (ir.compiler-ir-block-builder-to-list out)]
+            (for [aj (iterator.range 0 recipes.addr-count)]
+              (let
+                [g2 : i64 (array-ref recipes.addr-vars aj)]
+                (when
+                  (and
+                    (= (array-ref recipes.kind g2) 1)
+                    (= (array-ref recipes.arg1 g2) base)
+                    (= (array-ref recipes.arg2 g2) idx-var)
+                    (= (array-ref recipes.arg3 g2) stride)
+                    (opt-phi-pre-var-ok? frame g2)
+                    (opt-phi-pre-var-ok? frame (array-ref recipes.mul-var g2))
+                    (opt-dom-info-dominates-id?
+                      doms
+                      header-id
+                      (array-ref recipes.def-block g2)))
+                  (set!
+                    staged
+                    (opt-phi-pre-subst-blocks (& staged) g2 cur-ptr true)))))
+            (OptBlockRewriteResult.Result staged next-var true)))))))
+
 (define (opt-phi-pre-loop-addr-one-step
   [params : (& ir.CompilerIrParamSeq)]
-  [blocks : (& ir.CompilerIrBlockList)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [recipes : (& OptPhiPreRecipes)]
   [context : (& context OptCfgContext)]
   [live-cache : (&mut live-cache OptPhiPreLiveCache)]
   [frame : i64]) : OptBlockRewriteResult
-  (when
-    (= recipes.addr-count 0)
-    (return
-      (OptBlockRewriteResult.Result
-        (ir.compiler-ir-block-list-empty)
-        frame
-        false)))
+  (when (= recipes.addr-count 0) (return (opt-phi-pre-no-change frame)))
   (let
     [index (& context.index)]
     [doms (& context.doms)]
@@ -93205,478 +92933,191 @@
                     [(Phi idx-var inputs phi-ty)
                       (when
                         (and
-                          (>= idx-var 0)
-                          (< idx-var frame)
+                          (opt-phi-pre-var-ok? frame idx-var)
                           (opt-phi-pre-i64-type? phi-ty)
                           (>= inputs.len 2)
-                          (<= inputs.len 8)
-                          (not
-                            (opt-addr-taken-var?
-                              (& opt-function-addr-taken.marks)
-                              idx-var)))
-                        ;; Look for a `gep(base, mul(idx-var, S) : u8)` inside `loop`.
+                          (<= inputs.len 8))
                         (for [ai (iterator.range 0 recipes.addr-count)]
                           (let
                             [g : i64 (array-ref recipes.addr-vars ai)]
+                            [base : i64 (array-ref recipes.arg1 g)]
                             (when
                               (and
-                                (= (array-ref recipes.gep-kind g) 1)
-                                (= (array-ref recipes.gep-idx g) idx-var)
+                                (= (array-ref recipes.kind g) 1)
+                                (= (array-ref recipes.arg2 g) idx-var)
+                                (opt-phi-pre-var-ok? frame g)
+                                (opt-phi-pre-var-ok? frame base)
+                                (opt-phi-pre-var-ok?
+                                  frame
+                                  (array-ref recipes.mul-var g))
+                                (opt-loop-body-contains-id?
+                                  (& body)
+                                  (array-ref recipes.def-block g))
+                                (opt-phi-pre-var-dominates-block?
+                                  recipes
+                                  doms
+                                  base
+                                  header-id)
                                 (not
-                                  (opt-addr-taken-var?
-                                    (& opt-function-addr-taken.marks)
-                                    g)))
-                              (let
-                                [base : i64 (array-ref recipes.gep-base g)]
-                                [stride : i64 (array-ref recipes.gep-s g)]
-                                [gb : i64 (array-ref recipes.def-block g)]
-                                (when
-                                  (and
-                                    (>= base 0)
-                                    (< base frame)
-                                    (not
-                                      (opt-addr-taken-var?
-                                        (& opt-function-addr-taken.marks)
-                                        base))
-                                    (opt-loop-body-contains-id? (& body) gb)
-                                    (opt-phi-pre-var-dominates-block?
-                                      recipes
-                                      doms
-                                      base
-                                      header-id)
-                                    (not
-                                      (opt-loop-body-contains-id?
-                                        (& body)
-                                        (array-ref recipes.def-block base))))
-                                  ;; Verify every incoming edge of `idx-var`.
-                                  (let
-                                    [e-ptr : (__tl_dyn-array i64)
-                                      (__tl_make-array i64 inputs.len)]
-                                    [e-emit : (__tl_dyn-array bool)
-                                      (__tl_make-array bool inputs.len)]
-                                    [e-pid : (__tl_dyn-array i64)
-                                      (__tl_make-array i64 inputs.len)]
-                                    [ok? : bool true]
-                                    [has-back? : bool false]
-                                    (for [ii (iterator.range 0 inputs.len)]
-                                      (when
-                                        ok?
-                                        (let
-                                          [inp
-                                            (ir.compiler-ir-phi-input-seq-borrow
-                                              inputs
-                                              ii)]
-                                          (match (opt-cfg-index-id
-                                            index
-                                            inp.label)
-                                            [(None) (set! ok? false)]
-                                            [(Some pid)
-                                              (set! (array-ref e-pid ii) pid)
-                                              (let
-                                                [back? : bool
-                                                  (opt-loop-body-contains-id?
-                                                    (& body)
-                                                    pid)]
-                                                [ap : i64
-                                                  (opt-phi-pre-find-avail-addr
-                                                    recipes
-                                                    doms
-                                                    pid
-                                                    base
-                                                    (& inp.value)
-                                                    stride
-                                                    1)]
-                                                (when
-                                                  back?
-                                                  (set! has-back? true))
-                                                (cond
-                                                  [(>= ap 0)
-                                                    (set!
-                                                      (array-ref e-ptr ii)
-                                                      ap)]
-                                                  [(and
-                                                      (not back?)
-                                                      (opt-phi-pre-block-single-succ?
-                                                        index
-                                                        pid
-                                                        header-lbl)
-                                                      (opt-phi-pre-var-dominates-block?
-                                                        recipes
-                                                        doms
-                                                        base
-                                                        pid)
-                                                      (opt-phi-pre-value-dominates-block?
-                                                        recipes
-                                                        doms
-                                                        (& inp.value)
-                                                        pid))
-                                                    (set!
-                                                      (array-ref e-emit ii)
-                                                      true)]
-                                                  [else (set! ok? false)]))]))))
-                                    (when
-                                      (and
-                                        ok?
-                                        has-back?
-                                        (<=
-                                          (opt-phi-pre-active-live-gp
-                                            live-cache
-                                            params
-                                            blocks
-                                            index
-                                            loops
-                                            frame
-                                            header-id
-                                            header-lbl)
-                                          opt-phi-pre-live-gp-cap))
-                                      (let
-                                        [next-var : i64 frame]
-                                        [cur-ptr : i64 next-var]
-                                        [pb : ir.CompilerIrPhiInputBuilder
-                                          (ir.compiler-ir-phi-input-builder-with-capacity
-                                            inputs.len)]
-                                        [emit-m : (__tl_dyn-array i64)
-                                          (__tl_make-array i64 inputs.len)]
-                                        [emit-p : (__tl_dyn-array i64)
-                                          (__tl_make-array i64 inputs.len)]
-                                        (+= next-var 1)
-                                        (for [ii (iterator.range 0 inputs.len)]
-                                          (let
-                                            [inp
-                                              (ir.compiler-ir-phi-input-seq-borrow
-                                                inputs
-                                                ii)]
-                                            (when
-                                              (array-ref e-emit ii)
-                                              (set!
-                                                (array-ref emit-m ii)
-                                                next-var)
-                                              (set!
-                                                (array-ref emit-p ii)
-                                                (+ next-var 1))
-                                              (set!
-                                                (array-ref e-ptr ii)
-                                                (+ next-var 1))
-                                              (+= next-var 2))
-                                            (ir.compiler-ir-phi-input-builder-push!
-                                              (&mut pb)
-                                              (ir.CompilerIrPhiInput
-                                                (Var (array-ref e-ptr ii))
-                                                inp.label))))
-                                        (let
-                                          [hprefix : ir.CompilerIrInstrSeq
-                                            (let
-                                              [hb : ir.CompilerIrInstrBuilder
-                                                (ir.compiler-ir-instr-builder-with-capacity
-                                                  1)]
-                                              (ir.compiler-ir-instr-builder-push!
-                                                (&mut hb)
-                                                (Phi
-                                                  cur-ptr
-                                                  (ir.compiler-ir-phi-input-builder-to-seq
-                                                    pb)
-                                                  (I64)))
-                                              (ir.compiler-ir-instr-builder-to-seq
-                                                hb))]
-                                          [out : ir.CompilerIrBlockBuilder
-                                            (ir.compiler-ir-block-builder-with-capacity
-                                              (ir.compiler-ir-block-list-count
-                                                blocks))]
-                                          (match blocks
-                                            [(Array seq)
-                                              (for [bi
-                                                (iterator.range 0 seq.len)]
-                                                (match (ir.compiler-ir-block-seq-borrow
-                                                  seq
-                                                  bi)
-                                                  [(Block lbl instrs)
-                                                    (let
-                                                      [cur : ir.CompilerIrInstrSeq
-                                                        (ir.clone-compiler-ir-instr-seq
-                                                          instrs)]
-                                                      (for [ii
-                                                        (iterator.range
-                                                          0
-                                                          inputs.len)]
-                                                        (when
-                                                          (and
-                                                            (array-ref
-                                                              e-emit
-                                                              ii)
-                                                            (=
-                                                              (array-ref
-                                                                e-pid
-                                                                ii)
-                                                              bi))
-                                                          (let
-                                                            [inp
-                                                              (ir.compiler-ir-phi-input-seq-borrow
-                                                                inputs
-                                                                ii)]
-                                                            [eb : ir.CompilerIrInstrBuilder
-                                                              (ir.compiler-ir-instr-builder-with-capacity
-                                                                2)]
-                                                            (ir.compiler-ir-instr-builder-push!
-                                                              (&mut eb)
-                                                              (BinOp
-                                                                (array-ref
-                                                                  emit-m
-                                                                  ii)
-                                                                (Mul)
-                                                                (ir.compiler-ir-clone-value
-                                                                  (& inp.value))
-                                                                (I64 stride)
-                                                                (I64)))
-                                                            (ir.compiler-ir-instr-builder-push!
-                                                              (&mut eb)
-                                                              (Gep
-                                                                (array-ref
-                                                                  emit-p
-                                                                  ii)
-                                                                (Var base)
-                                                                (Var
-                                                                  (array-ref
-                                                                    emit-m
-                                                                    ii))
-                                                                (U8)))
-                                                            (set!
-                                                              cur
-                                                              (opt-instr-seq-insert-before-terminator
-                                                                (&
-                                                                  (ir.compiler-ir-instr-builder-to-seq
-                                                                    eb))
-                                                                cur)))))
-                                                      (when
-                                                        (= bi header-id)
-                                                        (set!
-                                                          cur
-                                                          (opt-phi-pre-prepend-instrs
-                                                            (& hprefix)
-                                                            (& cur))))
-                                                      (ir.compiler-ir-block-builder-push!
-                                                        (&mut out)
-                                                        (Block lbl cur)))]))])
-                                          (let
-                                            [staged : ir.CompilerIrBlockList
-                                              (ir.compiler-ir-block-builder-to-list
-                                                out)]
-                                            (for [aj
-                                              (iterator.range
-                                                0
-                                                recipes.addr-count)]
-                                              (let
-                                                [g2 : i64
-                                                  (array-ref
-                                                    recipes.addr-vars
-                                                    aj)]
-                                                (when
-                                                  (and
-                                                    (=
-                                                      (array-ref
-                                                        recipes.gep-kind
-                                                        g2)
-                                                      1)
-                                                    (=
-                                                      (array-ref
-                                                        recipes.gep-base
-                                                        g2)
-                                                      base)
-                                                    (=
-                                                      (array-ref
-                                                        recipes.gep-idx
-                                                        g2)
-                                                      idx-var)
-                                                    (=
-                                                      (array-ref
-                                                        recipes.gep-s
-                                                        g2)
-                                                      stride)
-                                                    (not
-                                                      (opt-addr-taken-var?
-                                                        (&
-                                                          opt-function-addr-taken.marks)
-                                                        g2))
-                                                    (opt-dom-info-dominates-id?
-                                                      doms
-                                                      header-id
-                                                      (array-ref
-                                                        recipes.def-block
-                                                        g2)))
-                                                  (set!
-                                                    staged
-                                                    (opt-phi-pre-subst-blocks
-                                                      (& staged)
-                                                      g2
-                                                      cur-ptr
-                                                      true)))))
-                                            (return
-                                              (OptBlockRewriteResult.Result
-                                                staged
-                                                next-var
-                                                true)))))))))))))]
+                                  (opt-loop-body-contains-id?
+                                    (& body)
+                                    (array-ref recipes.def-block base))))
+                              (match (opt-phi-pre-try-loop-addr
+                                params
+                                blocks
+                                recipes
+                                index
+                                doms
+                                loops
+                                live-cache
+                                frame
+                                header-id
+                                header-lbl
+                                (& body)
+                                idx-var
+                                inputs
+                                base
+                                (array-ref recipes.arg3 g))
+                                [(Result next-blocks next-frame true)
+                                  (return
+                                    (OptBlockRewriteResult.Result
+                                      next-blocks
+                                      next-frame
+                                      true))]
+                                [_ unit])))))]
                     [_ unit]))])]))))
-  (OptBlockRewriteResult.Result (ir.compiler-ir-block-list-empty) frame false))
+  (opt-phi-pre-no-change frame))
 
 (defenum OptPhiPreOptCtx
   (NoCtx)
   (HaveCtx OptCfgContext))
 
+(define (opt-phi-pre-run-step
+  [phase : i64]
+  [type-segment-bases : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [recipes : (& OptPhiPreRecipes)]
+  [context : (& context OptCfgContext)]
+  [live-cache : (&mut live-cache OptPhiPreLiveCache)]
+  [frame : i64]) : OptBlockRewriteResult
+  (cond
+    [(= phase 0)
+      (opt-phi-pre-stride-add-one-step blocks recipes (& context.doms) frame)]
+    [(= phase 1)
+      (opt-phi-pre-join-one-step
+        type-segment-bases
+        params
+        blocks
+        recipes
+        context
+        live-cache
+        frame)]
+    [else
+      (opt-phi-pre-loop-addr-one-step
+        params
+        blocks
+        recipes
+        context
+        live-cache
+        frame)]))
+
 (define (opt-phi-pre-blocks-result
   [type-segment-bases : i64]
   [params : (& ir.CompilerIrParamSeq)]
-  [blocks-in : (& ir.CompilerIrBlockList)]
-  [context-in : (& OptCfgContext)]
+  [blocks-in : (& blocks-in ir.CompilerIrBlockList)]
+  [context-in : (& context-in OptCfgContext)]
   [frame-in : i64]) : OptBlockRewriteResult
-  (unless
-    (opt-phi-pre-has-candidate? blocks-in)
-    (return
-      (OptBlockRewriteResult.Result
-        (ir.compiler-ir-block-list-empty)
-        frame-in
-        false)))
   (let
-    [cur-recipes : OptPhiPreRecipes
-      (opt-phi-pre-build-recipes type-segment-bases frame-in blocks-in)]
-    (when
-      (= cur-recipes.addr-count 0)
-      (return
-        (OptBlockRewriteResult.Result
-          (ir.compiler-ir-block-list-empty)
-          frame-in
-          false)))
+    [cur-caps : OptPhiPreCaps (opt-phi-pre-scan-caps blocks-in)]
+    (unless
+      (and cur-caps.has-var-gep? (or cur-caps.has-phi? cur-caps.has-mul?))
+      (return (opt-phi-pre-no-change frame-in)))
     (opt-addr-taken-refresh! frame-in blocks-in)
     (let
-      [cur-blocks : ir.CompilerIrBlockList (ir.compiler-ir-block-list-empty)]
-      [cur-frame : i64 frame-in]
-      [changed? : bool false]
-      [ctx-dirty? : bool false]
-      [cur-ctx : OptPhiPreOptCtx (NoCtx)]
-      [live-cache : OptPhiPreLiveCache (opt-phi-pre-live-cache-empty)]
-      ;; 1c: Stride-add GEP distribution (up to 8 steps; preserves CFG).
+      [cur-recipes : OptPhiPreRecipes
+        (opt-phi-pre-build-recipes
+          type-segment-bases
+          frame-in
+          blocks-in
+          (& cur-caps))]
+      (when
+        (= cur-recipes.addr-count 0)
+        (return (opt-phi-pre-no-change frame-in)))
       (let
-        [step : i64 0]
-        [keep : bool true]
-        (while (and keep (< step 8))
-          (match (if changed?
-            (opt-phi-pre-stride-add-one-step
-              (& cur-blocks)
-              (& cur-recipes)
-              (& context-in.doms)
-              cur-frame)
-            (opt-phi-pre-stride-add-one-step
-              blocks-in
-              (& cur-recipes)
-              (& context-in.doms)
-              cur-frame))
-            [(Result next-blocks next-frame did?)
-              (if did?
-                (begin
-                  (set! cur-blocks next-blocks)
-                  (set! cur-frame next-frame)
-                  (set! changed? true)
-                  (set! ctx-dirty? true)
-                  (opt-addr-taken-refresh! cur-frame (& cur-blocks))
-                  (set!
-                    cur-recipes
-                    (opt-phi-pre-build-recipes
-                      type-segment-bases
-                      cur-frame
-                      (& cur-blocks)))
-                  (+= step 1))
-                (set! keep false))])))
-      ;; 1a: Phi-translated GEP/Load PRE (up to 4 steps; may split edges).
-      (let
-        [step : i64 0]
-        [keep : bool true]
-        (while (and keep (< step 4))
-          (when
-            ctx-dirty?
-            (set!
-              cur-ctx
-              (HaveCtx (opt-cfg-context-build-borrowed (& cur-blocks))))
-            (set! ctx-dirty? false))
-          (match (match (& cur-ctx)
-            [(HaveCtx ctx)
-              (opt-phi-pre-join-one-step
-                type-segment-bases
-                params
-                (& cur-blocks)
-                (& cur-recipes)
-                ctx
-                (&mut live-cache)
-                cur-frame)]
-            [(NoCtx)
-              (opt-phi-pre-join-one-step
-                type-segment-bases
-                params
-                blocks-in
-                (& cur-recipes)
-                context-in
-                (&mut live-cache)
-                cur-frame)])
-            [(Result next-blocks next-frame did?)
-              (if did?
-                (begin
-                  (set! cur-blocks next-blocks)
-                  (set! cur-frame next-frame)
-                  (set! changed? true)
-                  (set! ctx-dirty? true)
-                  (set! live-cache.valid? false)
-                  (opt-addr-taken-refresh! cur-frame (& cur-blocks))
-                  (set!
-                    cur-recipes
-                    (opt-phi-pre-build-recipes
-                      type-segment-bases
-                      cur-frame
-                      (& cur-blocks)))
-                  (+= step 1))
-                (set! keep false))])))
-      ;; 1b: Pure-address loop-phi reuse (up to 4 steps; preserves CFG).
-      (let
-        [step : i64 0]
-        [keep : bool true]
-        (while (and keep (< step 4))
-          (when
-            ctx-dirty?
-            (set!
-              cur-ctx
-              (HaveCtx (opt-cfg-context-build-borrowed (& cur-blocks))))
-            (set! ctx-dirty? false))
-          (match (match (& cur-ctx)
-            [(HaveCtx ctx)
-              (opt-phi-pre-loop-addr-one-step
-                params
-                (& cur-blocks)
-                (& cur-recipes)
-                ctx
-                (&mut live-cache)
-                cur-frame)]
-            [(NoCtx)
-              (opt-phi-pre-loop-addr-one-step
-                params
-                blocks-in
-                (& cur-recipes)
-                context-in
-                (&mut live-cache)
-                cur-frame)])
-            [(Result next-blocks next-frame did?)
-              (if did?
-                (begin
-                  (set! cur-blocks next-blocks)
-                  (set! cur-frame next-frame)
-                  (set! changed? true)
-                  (set! ctx-dirty? true)
-                  (set! live-cache.valid? false)
-                  (opt-addr-taken-refresh! cur-frame (& cur-blocks))
-                  (set!
-                    cur-recipes
-                    (opt-phi-pre-build-recipes
-                      type-segment-bases
-                      cur-frame
-                      (& cur-blocks)))
-                  (+= step 1))
-                (set! keep false))])))
-      (OptBlockRewriteResult.Result cur-blocks cur-frame changed?))))
+        [cur-blocks : ir.CompilerIrBlockList (ir.compiler-ir-block-list-empty)]
+        [cur-frame : i64 frame-in]
+        [changed? : bool false]
+        [ctx-dirty? : bool false]
+        [cur-ctx : OptPhiPreOptCtx (NoCtx)]
+        [live-cache : OptPhiPreLiveCache (opt-phi-pre-live-cache-empty)]
+        ;; Phase 0 = 1c stride-add (up to 8), Phase 1 = 1a join PRE (up to 4),
+        ;; Phase 2 = 1b loop-addr phi (up to 4).
+        (for [phase (iterator.range 0 3)]
+          (let
+            [step : i64 0]
+            [limit : i64
+              (if (= phase 0)
+                8
+                4)]
+            [keep : bool
+              (cond
+                [(= phase 0) cur-caps.has-mul?]
+                [(= phase 1) cur-caps.has-phi?]
+                [else (and cur-caps.has-phi? cur-caps.has-mul?)])]
+            (while (and keep (< step limit))
+              (when
+                (and (> phase 0) ctx-dirty?)
+                (set!
+                  cur-ctx
+                  (HaveCtx (opt-cfg-context-build-borrowed (& cur-blocks))))
+                (set! ctx-dirty? false))
+              (let
+                [res : OptBlockRewriteResult
+                  (match (& cur-ctx)
+                    [(HaveCtx ctx)
+                      (opt-phi-pre-run-step
+                        phase
+                        type-segment-bases
+                        params
+                        (& cur-blocks)
+                        (& cur-recipes)
+                        ctx
+                        (&mut live-cache)
+                        cur-frame)]
+                    [(NoCtx)
+                      (opt-phi-pre-run-step
+                        phase
+                        type-segment-bases
+                        params
+                        (if changed?
+                          (& cur-blocks)
+                          blocks-in)
+                        (& cur-recipes)
+                        context-in
+                        (&mut live-cache)
+                        cur-frame)])]
+                (match res
+                  [(Result next-blocks next-frame did?)
+                    (if did?
+                      (begin
+                        (set! cur-blocks next-blocks)
+                        (set! cur-frame next-frame)
+                        (set! changed? true)
+                        (set! ctx-dirty? true)
+                        (when (> phase 0) (set! live-cache.valid? false))
+                        (set! cur-caps (opt-phi-pre-scan-caps (& cur-blocks)))
+                        (opt-addr-taken-refresh! cur-frame (& cur-blocks))
+                        (set!
+                          cur-recipes
+                          (opt-phi-pre-build-recipes
+                            type-segment-bases
+                            cur-frame
+                            (& cur-blocks)
+                            (& cur-caps)))
+                        (+= step 1))
+                      (set! keep false))])))))
+        (OptBlockRewriteResult.Result cur-blocks cur-frame changed?)))))
 
 (define (opt-phi-pre-function-with-context-result
   [type-segment-bases : i64]
@@ -96295,7 +95736,11 @@
                 [sz : i64
                   (opt-load-loc-type-size type-segment-bases (& elem-ty))]
                 (return
-                  (if (> sz 0)
+                  (if (and
+                    (> sz 0)
+                    (<= sz 1048576)
+                    (>= k (- 0 1073741824))
+                    (<= k 1073741824))
                     (At base (* k sz))
                     (At var 0))))]
             [(Mov _ (Var base) _) (return (At base 0))]
@@ -130925,15 +130370,19 @@
 ;; The second field maps single-def checked `&Struct`/`&mut Struct` refs and
 ;; local `Struct` `AddrOf` bases to their nominal `stable-word-masks` (never
 ;; raw pointers, enums, or unknown bases).
+(defenum OptLoadStructMasks
+  (OptLoadStructMasksNone)
+  (OptLoadStructMasksSome opt_i64_i64_map.Map))
+
 (defenum OptLoadHeaderSet
-  (Sparse opt_i64_i64_map.Map opt_i64_i64_map.Map)
-  (Dense (__tl_dyn-array i64) opt_i64_i64_map.Map))
+  (Sparse opt_i64_i64_map.Map OptLoadStructMasks)
+  (Dense (__tl_dyn-array i64) OptLoadStructMasks))
 
 (define (opt-load-header-set-empty) : OptLoadHeaderSet
-  (Sparse (opt_i64_i64_map.with-capacity 17) (opt_i64_i64_map.with-capacity 1)))
+  (Sparse (opt_i64_i64_map.with-capacity 17) (OptLoadStructMasksNone)))
 
 (define (opt-load-header-set-with-size [count : i64]) : OptLoadHeaderSet
-  (Dense (__tl_make-array i64 count) (opt_i64_i64_map.with-capacity 1)))
+  (Dense (__tl_make-array i64 count) (OptLoadStructMasksNone)))
 
 (define (opt-load-header-set-merge-code [current : i64] [code : i64]) : i64
   (cond
@@ -130972,14 +130421,14 @@
   [set : (& OptLoadHeaderSet)]
   [var : i64]) : i64
   (match set
-    [(or (Sparse _ struct-masks) (Dense _ struct-masks))
-      (if (= (opt_i64_i64_map.len (& struct-masks)) 0)
-        0
-        (opt_i64_i64_map.get-value-or (& struct-masks) var 0))]))
+    [(or (Sparse _ (OptLoadStructMasksSome struct-masks))
+         (Dense _ (OptLoadStructMasksSome struct-masks)))
+      (opt_i64_i64_map.get-value-or (& struct-masks) var 0)]
+    [_ 0]))
 
 (define (opt-load-header-set-with-struct-masks
   [set : OptLoadHeaderSet]
-  [struct-masks : opt_i64_i64_map.Map]) : OptLoadHeaderSet
+  [struct-masks : OptLoadStructMasks]) : OptLoadHeaderSet
   (match set
     [(Sparse map _) (Sparse map struct-masks)]
     [(Dense items _) (Dense items struct-masks)]))
@@ -131367,6 +130816,144 @@
     0
     (opt_i64_i64_map.get-value-or map key 0)))
 
+;; Lazily built only when a function actually contains a `{i32,u32,i16,u16}`
+;; `Slice`/`DynArray` buffer (code 8/9), so functions without subword buffers
+;; pay zero map allocations and zero nominal struct-mask queries.
+(define (opt-load-header-build-struct-masks
+  [type-segment-bases : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [defs : (& OptLoadHeaderDefs)]
+  [deferred : (& OptLoadHeaderDeferred)]) : OptLoadStructMasks
+  (let
+    [alloc-struct-masks : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
+    [struct-masks : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
+    [pcount : i64 (ir.compiler-ir-param-seq-count params)]
+    (for [pi (iterator.range 0 pcount)]
+      (match (ir.compiler-ir-param-seq-borrow params pi)
+        [(Param _ ty var)
+          (when
+            (opt-load-header-defs-single-stable? defs var)
+            (let
+              [sm : i64
+                (opt-load-struct-ref-stable-mask type-segment-bases (& ty))]
+              (when
+                (!= sm 0)
+                (opt_i64_i64_map.insert-ref! (&mut struct-masks) var sm))))]))
+    (match blocks
+      [(Array seq)
+        (let
+          [bcount : i64 (ir.compiler-ir-block-seq-count (& seq))]
+          (for [bi (iterator.range 0 bcount)]
+            (match (ir.compiler-ir-block-seq-borrow seq bi)
+              [(Block _ instrs)
+                (let
+                  [icount : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
+                  (for [ii (iterator.range 0 icount)]
+                    (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                      [(or (Mov dst _ ty) (Load dst _ ty) (Call dst _ _ ty)
+                           (Phi dst _ ty))
+                        (when
+                          (opt-load-header-defs-single-stable? defs dst)
+                          (let
+                            [sm : i64
+                              (opt-load-struct-ref-stable-mask
+                                type-segment-bases
+                                (& ty))]
+                            (when
+                              (!= sm 0)
+                              (opt_i64_i64_map.insert-ref!
+                                (&mut struct-masks)
+                                dst
+                                sm))))]
+                      [(Alloc dst ty)
+                        (when
+                          (opt-load-header-defs-single-def? defs dst)
+                          (let
+                            [asm : i64
+                              (opt-load-struct-alloc-stable-mask
+                                type-segment-bases
+                                (& ty))]
+                            (when
+                              (!= asm 0)
+                              (opt_i64_i64_map.insert-ref!
+                                (&mut alloc-struct-masks)
+                                dst
+                                asm))))]
+                      [_ unit])))])))])
+    (when
+      (> deferred.len 0)
+      (when
+        (> (opt_i64_i64_map.len (& alloc-struct-masks)) 0)
+        (let
+          [at : i64 0]
+          (while (< at deferred.len)
+            (when
+              (= (array-ref deferred.items at) 1)
+              (let
+                [dst : i64 (array-ref deferred.items (+ at 1))]
+                [src : i64 (array-ref deferred.items (+ at 2))]
+                (when
+                  (and
+                    (opt-load-header-defs-single-stable? defs dst)
+                    (opt-load-header-defs-single-def? defs src))
+                  (let
+                    [asm : i64
+                      (opt-load-header-map-get (& alloc-struct-masks) src)]
+                    (when
+                      (!= asm 0)
+                      (opt_i64_i64_map.insert-ref! (&mut struct-masks) dst asm))))))
+            (+= at 4))))
+      (when
+        (> (opt_i64_i64_map.len (& struct-masks)) 0)
+        (let
+          [pass : i64 0]
+          [changed? : bool true]
+          (while (and changed? (< pass 4))
+            (set! changed? false)
+            (let
+              [at : i64 0]
+              (while (< at deferred.len)
+                (when
+                  (= (array-ref deferred.items at) 2)
+                  (let
+                    [dst : i64 (array-ref deferred.items (+ at 1))]
+                    [base-var : i64 (array-ref deferred.items (+ at 2))]
+                    [byte-off : i64 (array-ref deferred.items (+ at 3))]
+                    (when
+                      (and
+                        (>= byte-off 0)
+                        (= (% byte-off 8) 0)
+                        (opt-load-header-defs-single-stable? defs dst)
+                        (opt-load-header-defs-single-stable? defs base-var))
+                      (let
+                        [sm : i64
+                          (opt-load-header-map-get (& struct-masks) base-var)]
+                        [word-off : i64 (/ byte-off 8)]
+                        (when
+                          (and (!= sm 0) (< word-off 64))
+                          (let
+                            [shifted : i64
+                              (cast
+                                (shr (cast sm : u64) (cast word-off : u64))
+                                : i64)]
+                            (when
+                              (and
+                                (!= shifted 0)
+                                (!=
+                                  (opt-load-header-map-get (& struct-masks) dst)
+                                  shifted))
+                              (opt_i64_i64_map.insert-ref!
+                                (&mut struct-masks)
+                                dst
+                                shifted)
+                              (set! changed? true))))))))
+                (+= at 4)))
+            (+= pass 1)))))
+    (if (> (opt_i64_i64_map.len (& struct-masks)) 0)
+      (OptLoadStructMasksSome struct-masks)
+      (OptLoadStructMasksNone))))
+
 ;; Single-walk builder for `OptLoadHeaderSet` merging direct type classification,
 ;; `Alloc`/`AddrOf` header propagation, and nominal struct header masks into one
 ;; pass over params and blocks, followed by a tiny post-walk resolution over only
@@ -131389,30 +130976,26 @@
     [alloc-direct : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
     [alloc-masks : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
     [alloc-free-masks : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
-    [alloc-struct-masks : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
-    [struct-masks : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
     [masks : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
     [free-masks : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
     [deferred : OptLoadHeaderDeferred (opt-load-header-deferred-empty)]
+    [has-subword-buffer? : bool false]
     [pcount : i64 (ir.compiler-ir-param-seq-count params)]
     (for [pi (iterator.range 0 pcount)]
       (match (ir.compiler-ir-param-seq-borrow params pi)
         [(Param _ ty var)
           (opt-load-header-defs-add-def! (&mut defs) var)
           (let
-            [sm : i64
-              (opt-load-struct-ref-stable-mask type-segment-bases (& ty))]
-            (when
-              (!= sm 0)
-              (opt_i64_i64_map.insert-ref! (&mut struct-masks) var sm)))
-          (let
             [slice-code : i64
               (opt-load-slice-param-code type-segment-bases (& ty))]
             (if (> slice-code 0)
-              (set! work (opt-load-header-set-mark-code work var slice-code))
+              (begin
+                (when (= slice-code 9) (set! has-subword-buffer? true))
+                (set! work (opt-load-header-set-mark-code work var slice-code)))
               (let
                 [hcode : i64
                   (opt-load-header-param-code type-segment-bases (& ty))]
+                (when (= hcode 8) (set! has-subword-buffer? true))
                 (set!
                   work
                   (opt-load-header-set-mark-code
@@ -131451,38 +131034,28 @@
                            (Phi dst _ ty) (Cast dst _ _ ty) (Bitcast dst _ _ ty)
                            (Pack dst _ ty))
                         (opt-load-header-defs-add-def! (&mut defs) dst)
-                        (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                          [(or (Mov _ _ _) (Load _ _ _) (Call _ _ _ _)
-                               (Phi _ _ _))
-                            (let
-                              [sm : i64
-                                (opt-load-struct-ref-stable-mask
-                                  type-segment-bases
-                                  (& ty))]
-                              (when
-                                (!= sm 0)
-                                (opt_i64_i64_map.insert-ref!
-                                  (&mut struct-masks)
-                                  dst
-                                  sm)))]
-                          [_ unit])
                         (let
                           [slice-code : i64
                             (opt-load-slice-param-code
                               type-segment-bases
                               (& ty))]
                           (if (> slice-code 0)
-                            (set!
-                              work
-                              (opt-load-header-set-mark-code
+                            (begin
+                              (when
+                                (= slice-code 9)
+                                (set! has-subword-buffer? true))
+                              (set!
                                 work
-                                dst
-                                slice-code))
+                                (opt-load-header-set-mark-code
+                                  work
+                                  dst
+                                  slice-code)))
                             (let
                               [hcode : i64
                                 (opt-load-header-param-code
                                   type-segment-bases
                                   (& ty))]
+                              (when (= hcode 8) (set! has-subword-buffer? true))
                               (set!
                                 work
                                 (opt-load-header-set-mark-code
@@ -131520,17 +131093,22 @@
                               type-segment-bases
                               (& payload.ty))]
                           (if (> slice-code 0)
-                            (set!
-                              work
-                              (opt-load-header-set-mark-code
+                            (begin
+                              (when
+                                (= slice-code 9)
+                                (set! has-subword-buffer? true))
+                              (set!
                                 work
-                                payload.dst
-                                slice-code))
+                                (opt-load-header-set-mark-code
+                                  work
+                                  payload.dst
+                                  slice-code)))
                             (let
                               [hcode : i64
                                 (opt-load-header-param-code
                                   type-segment-bases
                                   (& payload.ty))]
+                              (when (= hcode 8) (set! has-subword-buffer? true))
                               (set!
                                 work
                                 (opt-load-header-set-mark-code
@@ -131571,17 +131149,22 @@
                               type-segment-bases
                               (& payload.ty))]
                           (if (> slice-code 0)
-                            (set!
-                              work
-                              (opt-load-header-set-mark-code
+                            (begin
+                              (when
+                                (= slice-code 9)
+                                (set! has-subword-buffer? true))
+                              (set!
                                 work
-                                payload.dst
-                                slice-code))
+                                (opt-load-header-set-mark-code
+                                  work
+                                  payload.dst
+                                  slice-code)))
                             (let
                               [hcode : i64
                                 (opt-load-header-param-code
                                   type-segment-bases
                                   (& payload.ty))]
+                              (when (= hcode 8) (set! has-subword-buffer? true))
                               (set!
                                 work
                                 (opt-load-header-set-mark-code
@@ -131617,17 +131200,6 @@
                       [(Alloc dst ty)
                         (opt-load-header-defs-add-def! (&mut defs) dst)
                         (set! work (opt-load-header-set-mark-code work dst 2))
-                        (let
-                          [asm : i64
-                            (opt-load-struct-alloc-stable-mask
-                              type-segment-bases
-                              (& ty))]
-                          (when
-                            (!= asm 0)
-                            (opt_i64_i64_map.insert-ref!
-                              (&mut alloc-struct-masks)
-                              dst
-                              asm)))
                         (if (opt-licm-array-header-type?
                           type-segment-bases
                           (& ty))
@@ -131642,6 +131214,7 @@
                                 (opt-licm-array-header-free-type?
                                   type-segment-bases
                                   (& ty)))]
+                            (when ss? (set! has-subword-buffer? true))
                             (opt_i64_i64_map.insert-ref!
                               (&mut alloc-direct)
                               dst
@@ -131802,11 +131375,6 @@
                     (opt-load-header-map-get (& alloc-direct) src)]
                   [am : i64 (opt-load-header-map-get (& alloc-masks) src)]
                   [afm : i64 (opt-load-header-map-get (& alloc-free-masks) src)]
-                  [asm : i64
-                    (opt-load-header-map-get (& alloc-struct-masks) src)]
-                  (when
-                    (!= asm 0)
-                    (opt_i64_i64_map.insert-ref! (&mut struct-masks) dst asm))
                   (cond
                     [(> direct-code 0)
                       (set!
@@ -131856,35 +131424,9 @@
                       (opt-load-header-defs-single-stable? (& defs) dst)
                       (opt-load-header-defs-single-stable? (& defs) base-var))
                     (let
-                      [sm : i64
-                        (opt-load-header-map-get (& struct-masks) base-var)]
                       [bm : i64 (opt-load-header-map-get (& masks) base-var)]
                       [bfm : i64
                         (opt-load-header-map-get (& free-masks) base-var)]
-                      (when
-                        (and (!= sm 0) (>= byte-off 0) (= (% byte-off 8) 0))
-                        (let
-                          [word-off : i64 (/ byte-off 8)]
-                          (when
-                            (< word-off 64)
-                            (let
-                              [shifted : i64
-                                (cast
-                                  (shr (cast sm : u64) (cast word-off : u64))
-                                  : i64)]
-                              (when
-                                (and
-                                  (!= shifted 0)
-                                  (!=
-                                    (opt-load-header-map-get
-                                      (& struct-masks)
-                                      dst)
-                                    shifted))
-                                (opt_i64_i64_map.insert-ref!
-                                  (&mut struct-masks)
-                                  dst
-                                  shifted)
-                                (set! changed? true))))))
                       (if (> bm 0)
                         (begin
                           (when
@@ -131953,26 +131495,18 @@
                   (set! work (opt-load-header-set-mark-code work dst wcode)))
                 (set! work (opt-load-header-set-mark-code work dst 2)))))
           (+= at 4))))
-    ;; Retain only single-def, non-address-taken struct base masks.
     (when
-      (> (opt_i64_i64_map.len (& struct-masks)) 0)
-      (let
-        [filtered : opt_i64_i64_map.Map
-          (opt_i64_i64_map.with-capacity
-            (+ (* (opt_i64_i64_map.len (& struct-masks)) 2) 1))]
-        [cap : i64 (opt_i64_i64_map.capacity (& struct-masks))]
-        [slot : i64 (opt_i64_i64_map.next-occupied (& struct-masks) 0)]
-        (while (< slot cap)
-          (match (opt_i64_i64_map.entry-at (& struct-masks) slot)
-            [(EntrySome var mask)
-              (when
-                (opt-load-header-defs-single-stable? (& defs) var)
-                (opt_i64_i64_map.insert-ref! (&mut filtered) var mask))]
-            [(EntryNone) unit])
-          (set!
-            slot
-            (opt_i64_i64_map.next-occupied (& struct-masks) (+ slot 1))))
-        (set! work (opt-load-header-set-with-struct-masks work filtered))))
+      has-subword-buffer?
+      (set!
+        work
+        (opt-load-header-set-with-struct-masks
+          work
+          (opt-load-header-build-struct-masks
+            type-segment-bases
+            params
+            blocks
+            (& defs)
+            (& deferred)))))
     work))
 
 (define (opt-load-header-set-from-function

@@ -10657,6 +10657,10 @@
       (opt.opt-verify-ok?
         (& (opt.opt-verify-function-with-context (& func) (& ctx))))]
     [_v : unit (test.assert-true verified? "phi_pre fixture must verify")]
+    [_at : unit
+      (opt.opt-function-addr-taken-install!
+        frame
+        (& (opt.opt-function-blocks (& func))))]
     (match (opt.opt-phi-pre-function-with-context-result
       (ast.ast-node-pool-reader-type-segment-bases)
       (& ctx)
@@ -10937,6 +10941,198 @@
       (opt-c179-count-block-phis (& high-pressure) "join")
       1
       "phi_pre refuses when active live GP pressure exceeds 8")))
+
+(test
+  c179-phi-pre-fallthrough-and-fault-addr-guards
+  ;; Regression 1: empty fallthrough missing predecessor (no explicit terminator)
+  ;; materializes directly into the fallthrough block and verifies cleanly.
+  (let
+    [empty-ft : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
+        20
+        "entry:
+           branch %3, left, right
+         left:
+           %4 = mul %1, 56 : i64
+           %5 = gep %0, %4 : u8
+           %6 = load %5 : i64
+           jump join
+         right:
+         join:
+           %7 = phi [%1, left], [%2, right] : i64
+           %8 = mul %7, 56 : i64
+           %9 = gep %0, %8 : u8
+           %10 = load %9 : i64
+           return %10")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& empty-ft) "right")
+      1
+      "phi_pre materializes load into empty fallthrough predecessor")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& empty-ft) "join")
+      0
+      "phi_pre eliminates join load after empty fallthrough predecessor")
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& empty-ft) "join")
+      3
+      "phi_pre adds companion ptr+load phis after empty fallthrough"))
+  ;; Regression 2: non-empty fallthrough missing predecessor appends
+  ;; materialization after its existing instructions and verifies cleanly.
+  (let
+    [nonempty-ft : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
+        20
+        "entry:
+           branch %3, left, right
+         left:
+           %4 = mul %1, 56 : i64
+           %5 = gep %0, %4 : u8
+           %6 = load %5 : i64
+           jump join
+         right:
+           %11 = add %2, 1 : i64
+         join:
+           %7 = phi [%1, left], [%11, right] : i64
+           %8 = mul %7, 56 : i64
+           %9 = gep %0, %8 : u8
+           %10 = load %9 : i64
+           return %10")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& nonempty-ft) "right")
+      1
+      "phi_pre appends load to non-empty fallthrough predecessor")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& nonempty-ft) "join")
+      0
+      "phi_pre eliminates join load after non-empty fallthrough predecessor")
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& nonempty-ft) "join")
+      3
+      "phi_pre adds companion ptr+load phis after non-empty fallthrough"))
+  ;; Regression 3: faulting VectorBinOp before Load in join blocks Load PRE.
+  (let
+    [vdiv-guard : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool, va=%4:(Array i64 4), vb=%5:(Array i64 4)"
+        20
+        "entry:
+           branch %3, left, right
+         left:
+           %6 = mul %1, 56 : i64
+           %7 = gep %0, %6 : u8
+           %8 = load %7 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %9 = phi [%1, left], [%2, right] : i64
+           %10 = vector_div %4, %5 lanes 4 : i64
+           %11 = mul %9, 56 : i64
+           %12 = gep %0, %11 : u8
+           %13 = load %12 : i64
+           return %13")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& vdiv-guard) "right")
+      0
+      "phi_pre must not hoist load past faulting VectorBinOp")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& vdiv-guard) "join")
+      1
+      "phi_pre keeps load in join behind faulting VectorBinOp"))
+  ;; Regression 4: address-taken bc-len blocks BoundsCheck + Load hoisting.
+  (let
+    [addr-bc-len : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, len=%1:i64, a=%2:i64, b=%3:i64, c=%4:bool"
+        20
+        "entry:
+           %12 = addr_of %1
+           branch %4, left, right
+         left:
+           bounds_check %2, %1 message \"bc_ok\"
+           %5 = mul %2, 56 : i64
+           %6 = gep %0, %5 : u8
+           %7 = load %6 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %8 = phi [%2, left], [%3, right] : i64
+           bounds_check %8, %1 message \"bc_ok\"
+           %9 = mul %8, 56 : i64
+           %10 = gep %0, %9 : u8
+           %11 = load %10 : i64
+           return %11")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& addr-bc-len) "right")
+      0
+      "phi_pre must not hoist bounds_check/load when bc-len is address-taken")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& addr-bc-len) "join")
+      1
+      "phi_pre keeps join load when bc-len is address-taken"))
+  ;; Regression 5: address-taken phi input value blocks rewrite.
+  (let
+    [addr-inp : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
+        20
+        "entry:
+           %11 = addr_of %1
+           branch %3, left, right
+         left:
+           %4 = mul %1, 56 : i64
+           %5 = gep %0, %4 : u8
+           %6 = load %5 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %7 = phi [%1, left], [%2, right] : i64
+           %8 = mul %7, 56 : i64
+           %9 = gep %0, %8 : u8
+           %10 = load %9 : i64
+           return %10")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& addr-inp) "join")
+      1
+      "phi_pre refuses rewrite when phi input value is address-taken")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& addr-inp) "join")
+      1
+      "phi_pre keeps join load when phi input value is address-taken"))
+  ;; Regression 6: address-taken mul-var blocks rewrite.
+  (let
+    [addr-mul : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, c=%3:bool"
+        20
+        "entry:
+           branch %3, left, right
+         left:
+           %4 = mul %1, 56 : i64
+           %5 = gep %0, %4 : u8
+           %6 = load %5 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %7 = phi [%1, left], [%2, right] : i64
+           %8 = mul %7, 56 : i64
+           %11 = addr_of %8
+           %9 = gep %0, %8 : u8
+           %10 = load %9 : i64
+           return %10")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& addr-mul) "join")
+      1
+      "phi_pre refuses rewrite when mul-var is address-taken")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& addr-mul) "join")
+      1
+      "phi_pre keeps join load when mul-var is address-taken")))
 
 (test
   c179-load-cse-typed-struct-non-overlay

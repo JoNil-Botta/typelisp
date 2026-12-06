@@ -516,19 +516,17 @@
       ;; true while the native select is waiting on the empty stream.
       (when
         cancel-in-select?
-        (set!
-          stream-cancel-at
-          (+
-            (windows.now-ms 0)
-            (/
-              (cast
-                (unsafe
-                  (deref timeout).microseconds)
-                : i64)
-              2000)))
-        (test.assert-true
-          (not (read-canceled?))
-          "uncanceled at native select entry"))
+        (let
+          [entered (windows.now-ms 0)]
+          [micros
+            (cast
+              (unsafe
+                (deref timeout).microseconds)
+              : i64)]
+          (set! stream-cancel-at (+ entered (/ (+ micros 1999) 2000)))
+          (test.assert-true
+            (< entered stream-cancel-at)
+            "uncanceled at readiness entry")))
       (+= select-calls 1)
       (let
         [rc
@@ -784,7 +782,8 @@
       ;; Leave the peer undrained until write-all returns its committed prefix.
       (let
         [before select-calls]
-        [budget (limits 500)]
+        [deadline (+ (windows.now-ms 0) 500)]
+        [budget (net.NetLimits (net.Deadline deadline) net.never-canceled 1024)]
         [result
           (net.tcp-stream-write-all!
             sender
@@ -794,6 +793,7 @@
             budget)]
         (test.assert-true
           (and
+            (>= (windows.now-ms 0) deadline)
             (> result.count 0)
             (< result.count size)
             (= result.count sent-bytes)

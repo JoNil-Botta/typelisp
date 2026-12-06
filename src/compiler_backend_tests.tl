@@ -27505,6 +27505,7 @@ entry:
       (compiler-backend-gep-fold-zero-shape-ok?)
       (compiler-backend-gep-fold-address-taken-keeps-add-ok?)
       (compiler-backend-gep-fold-drift-detected-ok?))
+    (compiler-backend-gep-fold-sink-shapes-ok?)
     (compiler-backend-scavenge-narrow-window-ok?)
     (compiler-backend-chained-gep-same-home-ok?)
     (compiler-backend-cmp-mem-fold-shapes-ok?)
@@ -27890,6 +27891,203 @@ entry:
     (backend.compiler-backend-gep-fold-disable!
       (be_state.compiler-backend-state-function-state backend-state))
     result))
+
+;; Helper: returns true when `compiler-backend-gep-fold-blocks` rejects folding
+;; `blocks` (leaves gep-fold-ready false).
+(define (compiler-backend-gep-fold-rejects-blocks?
+  [blocks : ir.CompilerIrBlockList]
+  [vars : i64]) : bool
+  (let
+    [backend-state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [_folded : ir.CompilerIrBlockList
+      (backend.compiler-backend-gep-fold-blocks
+        (be_state.compiler-backend-state-function-state backend-state)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        vars
+        blocks)]
+    [result : bool (not (state-gep-fold-ready backend-state))]
+    (backend.compiler-backend-gep-fold-disable!
+      (be_state.compiler-backend-state-function-state backend-state))
+    result))
+
+;; Multi-use fold-and-sink: `%2 = add %1, 1` feeds `%3 = gep %0, %2` and a
+;; later `%8 = mov %2`, while `%1` has an intervening use (`%5 = gep %0, %1`)
+;; and is dead at `%8`. Folds `%3` to `8(%r12,%r8,8)` and sinks `%2` past the
+;; last use of `%1` right before `%8`.
+(define (compiler-backend-gep-fold-sink-positive-ok?) : bool
+  (let
+    [backend-state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [blocks : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (irt.instrs
+            "%2 = add %1, 1 : i64
+             %3 = gep %0, %2 : i64
+             %4 = load %3 : i64
+             %5 = gep %0, %1 : i64
+             %6 = load %5 : i64
+             %7 = add %4, %6 : i64
+             %8 = mov %2 : i64")))]
+    [folded : ir.CompilerIrBlockList
+      (backend.compiler-backend-gep-fold-blocks
+        (be_state.compiler-backend-state-function-state backend-state)
+        (ast.ast-node-pool-reader-type-segment-bases)
+        10
+        blocks)]
+    [result : bool
+      (if (not (state-gep-fold-ready backend-state))
+        false
+        (let
+          [seq : ir.CompilerIrInstrSeq
+            (compiler-backend-gep-fold-test-entry-instrs folded)]
+          [shape-ok? : bool
+            (and
+              (= seq.len 7)
+              (match (ir.compiler-ir-instr-seq-borrow seq 0)
+                [(Gep 3 (Var 0) (Var 1) _) true]
+                [_ false])
+              (match (ir.compiler-ir-instr-seq-borrow seq 5)
+                [(BinOp 2 (Add) (Var 1) (I64 1) _) true]
+                [_ false])
+              (match (ir.compiler-ir-instr-seq-borrow seq 6)
+                [(Mov 8 (Var 2) _) true]
+                [_ false]))]
+          (if (not shape-ok?)
+            false
+            (match (compiler-backend-emit-test-instrs-target-with-backend-state
+              seq
+              (reg-homes "%0=%r12 %1=%r8 %2=%r8 %4=%r14 %6=%r13 %7=%r14 %8=%r9")
+              10
+              (be_state.CompilerBackendTarget.Linux)
+              backend-state)
+              [(Ok asm)
+                (and
+                  (asm-has? asm "8(%r12,%r8,8)" "(%r12,%r8,8)")
+                  (not
+                    (backend.compiler-backend-gep-fold-audit-failed?
+                      (be_state.compiler-backend-state-function-state
+                        backend-state))))]
+              [(Err _) false]))))]
+    (backend.compiler-backend-gep-fold-disable!
+      (be_state.compiler-backend-state-function-state backend-state))
+    result))
+
+;; Negative: base `%1` is still used at/after `sink-pos` -> must not fold+sink.
+(define (compiler-backend-gep-fold-sink-rejects-live-base-ok?) : bool
+  (compiler-backend-gep-fold-rejects-blocks?
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (irt.instrs
+          "%2 = add %1, 1 : i64
+           %3 = gep %0, %2 : i64
+           %4 = load %3 : i64
+           %5 = gep %0, %1 : i64
+           %6 = load %5 : i64
+           %7 = mov %2 : i64
+           %8 = mov %1 : i64")))
+    10))
+
+;; Negative: offset var `%2` is address-taken -> must not fold+sink.
+(define (compiler-backend-gep-fold-sink-rejects-addr-taken-ov-ok?) : bool
+  (compiler-backend-gep-fold-rejects-blocks?
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (compiler-backend-test-instr-seq-prepend
+          (irt.instr "%2 = add %1, 1 : i64")
+          (compiler-backend-test-instr-seq-prepend
+            (irt.instr "%3 = gep %0, %2 : i64")
+            (compiler-backend-test-instr-seq-prepend
+              (irt.instr "%4 = load %3 : i64")
+              (compiler-backend-test-instr-seq-prepend
+                (irt.instr "%5 = gep %0, %1 : i64")
+                (compiler-backend-test-instr-seq-prepend
+                  (irt.instr "%6 = load %5 : i64")
+                  (compiler-backend-test-instr-seq-prepend
+                    (AddrOf 7 2 0)
+                    (ir.compiler-ir-instr-seq-empty)))))))))
+    10))
+
+;; Negative: base `%1` redefined in (pos, sink-pos) -> must not fold+sink.
+(define (compiler-backend-gep-fold-sink-rejects-redef-base-ok?) : bool
+  (compiler-backend-gep-fold-rejects-blocks?
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (irt.instrs
+          "%2 = add %1, 1 : i64
+           %3 = gep %0, %2 : i64
+           %4 = load %3 : i64
+           %5 = gep %0, %1 : i64
+           %6 = load %5 : i64
+           %1 = mov %6 : i64
+           %7 = mov %2 : i64")))
+    10))
+
+;; Negative: Call in (pos, sink-pos) -> must not fold+sink.
+(define (compiler-backend-gep-fold-sink-rejects-call-ok?) : bool
+  (compiler-backend-gep-fold-rejects-blocks?
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (compiler-backend-test-instr-seq-prepend
+          (irt.instr "%2 = add %1, 1 : i64")
+          (compiler-backend-test-instr-seq-prepend
+            (irt.instr "%3 = gep %0, %2 : i64")
+            (compiler-backend-test-instr-seq-prepend
+              (irt.instr "%4 = load %3 : i64")
+              (compiler-backend-test-instr-seq-prepend
+                (irt.instr "%5 = gep %0, %1 : i64")
+                (compiler-backend-test-instr-seq-prepend
+                  (irt.instr "%6 = load %5 : i64")
+                  (compiler-backend-test-instr-seq-prepend
+                    (Call 7 (ci.intern "side_effect") (Nil) (Unit))
+                    (irt.instrs "%8 = mov %2 : i64")))))))))
+    10))
+
+;; Negative: `%2` used as Gep base pointer (not offset) -> must not fold+sink.
+(define (compiler-backend-gep-fold-sink-rejects-gep-base-use-ok?) : bool
+  (and
+    (compiler-backend-gep-fold-rejects-blocks?
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (irt.instrs
+            "%2 = add %1, 1 : i64
+             %3 = gep %2, %2 : i64
+             %4 = load %3 : i64
+             %5 = gep %0, %1 : i64
+             %6 = load %5 : i64
+             %7 = mov %2 : i64")))
+      10)
+    (compiler-backend-gep-fold-rejects-blocks?
+      (ir.compiler-ir-blocks
+        (ir.CompilerIrBlock.Block
+          (ir.compiler-ir-label "entry")
+          (irt.instrs
+            "%2 = add %1, 1 : i64
+             %3 = gep %2, %1 : i64
+             %4 = load %3 : i64
+             %5 = gep %0, %2 : i64
+             %6 = load %5 : i64
+             %7 = mov %2 : i64")))
+      10)))
+
+(define (compiler-backend-gep-fold-sink-shapes-ok?) : bool
+  (and
+    (be_state.backend-and4
+      (compiler-backend-gep-fold-sink-positive-ok?)
+      (compiler-backend-gep-fold-sink-rejects-live-base-ok?)
+      (compiler-backend-gep-fold-sink-rejects-addr-taken-ov-ok?)
+      (compiler-backend-gep-fold-sink-rejects-redef-base-ok?))
+    (compiler-backend-gep-fold-sink-rejects-call-ok?)
+    (compiler-backend-gep-fold-sink-rejects-gep-base-use-ok?)))
 
 ;; A narrow (u8) load must NOT fold: the memory operand width would not match
 ;; the 64-bit ALU op. The fused movzbq load stays.
@@ -31835,14 +32033,16 @@ entry:
             [(Ok negative-asm)
               (and
                 (be_state.backend-and4
-                  (asm-has? byte-asm "    movzbl %r12b, %r12d\n")
+                  (asm-has? byte-asm "    movzbl %r15b, %r12d\n")
                   (asm-lacks?
                     byte-asm
+                    "    movq %r15, %r12\n"
                     "    andq $255, %r12\n"
                     "    andl $255, %r12d\n")
-                  (asm-has? word-asm "    movzwl %r12w, %r12d\n")
+                  (asm-has? word-asm "    movzwl %r15w, %r12d\n")
                   (asm-lacks?
                     word-asm
+                    "    movq %r15, %r12\n"
                     "    andq $65535, %r12\n"
                     "    andl $65535, %r12d\n"))
                 (asm-has? negative-asm "    andl $254, %r12d\n"))]
@@ -52607,3 +52807,405 @@ entry:
         (not (asm-has? win64-safe "    xorl %esi, %esi\n"))
         (not (asm-has? win64-safe "    xorl %edi, %edi\n")))
       "Win64 scratch hoist never clobbers callee-saved %rsi or %rdi")))
+
+(test
+  backend-dynamic-shift-direct-reg-and-aliasing
+  (let
+    [direct : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (irt.instrs "%2 = shl %0, %1 : i64\n%3 = mov %2 : i64")
+        (reg-homes "%0=%r12 %1=%r13 %2=%r14 %3=%rax")
+        4)]
+    [inplace : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (irt.instrs "%2 = shl %0, %1 : i64\n%3 = mov %2 : i64")
+        (reg-homes "%0=%r12 %1=%r13 %2=%r12 %3=%rax")
+        4)]
+    [lhs-rcx : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (irt.instrs "%2 = shl %0, %1 : i64\n%3 = mov %2 : i64")
+        (reg-homes "%0=%rcx %1=%r13 %2=%r14 %3=%rax")
+        4)]
+    [rhs-dst : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (irt.instrs "%2 = shl %0, %1 : i64\n%3 = mov %2 : i64")
+        (reg-homes "%0=%r12 %1=%r14 %2=%r14 %3=%rax")
+        4)]
+    [swap-rcx-dst : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (irt.instrs "%2 = shl %0, %1 : i64\n%3 = mov %2 : i64")
+        (reg-homes "%0=%rcx %1=%r14 %2=%r14 %3=%rax")
+        4)]
+    [dst-rcx : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (irt.instrs "%2 = shl %0, %1 : i64\n%3 = mov %2 : i64")
+        (reg-homes "%0=%r12 %1=%r13 %2=%rcx %3=%rax")
+        4)]
+    (test.assert-true
+      (asm-ok?
+        direct
+        (has
+          "    movq %r13, %rcx\n    movq %r12, %r14\n"
+          "    shlq %cl, %r14\n")
+        (lacks "    movq %r13, %r8\n"))
+      "dynamic shift loads rhs straight to %rcx and shifts directly in dst-home")
+    (test.assert-true
+      (asm-ok?
+        inplace
+        (has
+          "    movq %r13, %rcx\n"
+          "    shlq %cl, %r12\n    movq %r12, %rax\n")
+        (lacks
+          "    movq %r12, %r8\n"
+          "    movq %r12, %r9\n"
+          "    movq %r12, %r12\n"))
+      "in-place dynamic shift (lhs == dst) omits lhs move")
+    (test.assert-true
+      (asm-ok?
+        lhs-rcx
+        (has
+          "    movq %rcx, %r14\n    movq %r13, %rcx\n"
+          "    shlq %cl, %r14\n"))
+      "lhs == %rcx saves lhs -> dst-home before loading rhs -> %rcx")
+    (test.assert-true
+      (asm-ok?
+        rhs-dst
+        (has
+          "    movq %r14, %rcx\n    movq %r12, %r14\n"
+          "    shlq %cl, %r14\n"))
+      "rhs == dst-home saves rhs -> %rcx before loading lhs -> dst-home")
+    (test.assert-true
+      (asm-ok?
+        swap-rcx-dst
+        (lacks
+          "    movq %rcx, %r14\n    movq %r14, %rcx\n"
+          "    movq %r14, %rcx\n    movq %rcx, %r14\n"))
+      "lhs == %rcx and rhs == dst-home swap falls back without clobbering")
+    (test.assert-true
+      (asm-ok? dst-rcx (lacks "    shlq %cl, %rcx\n"))
+      "dst-home == %rcx uses temp register rather than shifting %rcx by %cl")))
+
+(test
+  backend-bitand-zeroext-3addr-and-peephole-fold
+  (let
+    [zext-byte : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (compiler-backend-test-instr-seq-prepend
+          (BinOp 1 (BitAnd) (Var 0) (I64 255) (I64))
+          (irt.instrs "%2 = mov %1 : i64"))
+        (reg-homes "%0=%r12 %1=%r14 %2=%rax")
+        3)]
+    [zext-word : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (compiler-backend-test-instr-seq-prepend
+          (BinOp 1 (BitAnd) (Var 0) (I64 65535) (I64))
+          (irt.instrs "%2 = mov %1 : i64"))
+        (reg-homes "%0=%r12 %1=%r14 %2=%rax")
+        3)]
+    [peep-fold : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_zfold:\n.Lf0_entry:\n    movq %rdi, %rax\n    movzbl %al, %eax\n    ret\n_tl_zwfold:\n.Lf1_entry:\n    movq %r12, %r14\n    movzwl %r14w, %r14d\n    movq %r14, %rax\n    ret\n_tl_zhibyte:\n.Lf2_entry:\n    movq %rdi, %rax\n    movzbl %ah, %eax\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    (test.assert-true
+      (asm-ok?
+        zext-byte
+        (has "    movzbl %r12b, %r14d\n")
+        (lacks "    movq %r12, %r14\n"))
+      "BitAnd $255 emits 3-address movzbl directly")
+    (test.assert-true
+      (asm-ok?
+        zext-word
+        (has "    movzwl %r12w, %r14d\n")
+        (lacks "    movq %r12, %r14\n"))
+      "BitAnd $65535 emits 3-address movzwl directly")
+    (test.assert-true
+      (and
+        (asm-has?
+          peep-fold
+          "    movzbl %dil, %eax\n"
+          "    movzwl %r12w, %r14d\n")
+        (asm-lacks? peep-fold "    movq %rdi, %rax\n    movzbl %al, %eax\n")
+        (asm-lacks? peep-fold "    movq %r12, %r14\n"))
+      "peephole mode-2 folds movq %rS,%rD; movz[bw]l %rD8/16,%rD32")
+    (test.assert-true
+      (asm-has? peep-fold "    movzbl %ah, %eax\n")
+      "peephole mode-2 never folds high-byte %ah source")))
+
+(test
+  peephole-leaq-fold-rex-pen-and-redundant-movq
+  (let
+    [rex-fold : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_rex:\n.Lf0_entry:\n    leaq (%r12,%r8,8), %rax\n    movq (%rax), %rcx\n    addq $1, (%rax)\n    movq %rcx, %rax\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [red-movq : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_rmov:\n.Lf0_entry:\n    movq %r14, %rcx\n    shrq %cl, %rax\n    movq %r14, %rcx\n    shrq %cl, %rbx\n    ret\n_tl_rmov_lbl:\n.Lf1_entry:\n    movq %r14, %rcx\n    shrq %cl, %rax\n.Lf1_mid:\n    movq %r14, %rcx\n    shrq %cl, %rbx\n    ret\n_tl_rmov_wr:\n.Lf2_entry:\n    movq %r14, %rcx\n    addq $1, %r14\n    movq %r14, %rcx\n    shrq %cl, %rax\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    (test.assert-true
+      (and
+        (asm-lacks? rex-fold "    leaq (%r12,%r8,8), %rax\n")
+        (asm-has?
+          rex-fold
+          "    movq (%r12,%r8,8), %rcx\n"
+          "    addq $1, (%r12,%r8,8)\n"))
+      "q-mnemonic consumers incur zero REX penalty in leaq fold")
+    (test.assert-true
+      (asm-has?
+        red-movq
+        "    movq %r14, %rcx\n    shrq %cl, %rax\n    shrq %cl, %rbx\n")
+      "redundant intra-block movq %r14,%rcx is elided")
+    (test.assert-true
+      (asm-has?
+        red-movq
+        ".Lf1_mid:\n    movq %r14, %rcx\n"
+        "    addq $1, %r14\n    movq %r14, %rcx\n")
+      "label boundaries and source writes preserve repeated movq")))
+
+(test
+  backend-gep-load-float-alu-and-self-op
+  (let
+    [f64-rhs-add : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (compiler-backend-test-instr-seq-prepend
+          (irt.instr "%2 = gep %0, %1 : f64")
+          (compiler-backend-test-instr-seq-prepend
+            (Load 3 (Var 2) (F64))
+            (compiler-backend-test-instr-seq-prepend
+              (BinOp 5 (Add) (Var 4) (Var 3) (F64))
+              (irt.instrs "%6 = mov %5 : f64"))))
+        (reg-homes "%0=%r12 %1=%r8 %4=%xmm2 %5=%xmm2 %6=%xmm0")
+        7)]
+    [f64-rhs-sub : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (compiler-backend-test-instr-seq-prepend
+          (irt.instr "%2 = gep %0, %1 : f64")
+          (compiler-backend-test-instr-seq-prepend
+            (Load 3 (Var 2) (F64))
+            (compiler-backend-test-instr-seq-prepend
+              (BinOp 5 (Sub) (Var 4) (Var 3) (F64))
+              (irt.instrs "%6 = mov %5 : f64"))))
+        (reg-homes "%0=%r12 %1=%r8 %4=%xmm2 %5=%xmm2 %6=%xmm0")
+        7)]
+    [f32-rhs-mul : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (compiler-backend-test-instr-seq-prepend
+          (irt.instr "%2 = gep %0, %1 : f32")
+          (compiler-backend-test-instr-seq-prepend
+            (Load 3 (Var 2) (F32))
+            (compiler-backend-test-instr-seq-prepend
+              (BinOp 5 (Mul) (Var 4) (Var 3) (F32))
+              (irt.instrs "%6 = mov %5 : f32"))))
+        (reg-homes "%0=%r12 %1=%r8 %4=%xmm2 %5=%xmm2 %6=%xmm0")
+        7)]
+    [f64-lhs-add-neg : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (compiler-backend-test-instr-seq-prepend
+          (irt.instr "%2 = gep %0, %1 : f64")
+          (compiler-backend-test-instr-seq-prepend
+            (Load 3 (Var 2) (F64))
+            (compiler-backend-test-instr-seq-prepend
+              (BinOp 5 (Add) (Var 3) (Var 4) (F64))
+              (irt.instrs "%6 = mov %5 : f64"))))
+        (reg-homes "%0=%r12 %1=%r8 %3=%xmm3 %4=%xmm2 %5=%xmm2 %6=%xmm0")
+        7)]
+    [f64-lhs-mul-neg : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (compiler-backend-test-instr-seq-prepend
+          (irt.instr "%2 = gep %0, %1 : f64")
+          (compiler-backend-test-instr-seq-prepend
+            (Load 3 (Var 2) (F64))
+            (compiler-backend-test-instr-seq-prepend
+              (BinOp 5 (Mul) (Var 3) (Var 4) (F64))
+              (irt.instrs "%6 = mov %5 : f64"))))
+        (reg-homes "%0=%r12 %1=%r8 %3=%xmm3 %4=%xmm2 %5=%xmm2 %6=%xmm0")
+        7)]
+    [self-mul-same : be_state.ResultCompilerBackend
+      (be_scalar.compiler-backend-emit-binop
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (regalloc.compiler-reg-var-types-insert
+          (regalloc.compiler-reg-var-types-insert
+            (regalloc.compiler-reg-var-types-empty)
+            1
+            (F64))
+          0
+          (F64))
+        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+        (reg-homes "%0=%xmm2 %1=%xmm2")
+        1
+        (Mul)
+        (Var 0)
+        (Var 0)
+        (F64)
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active)))]
+    [self-mul-diff : be_state.ResultCompilerBackend
+      (be_scalar.compiler-backend-emit-binop
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (regalloc.compiler-reg-var-types-insert
+          (regalloc.compiler-reg-var-types-insert
+            (regalloc.compiler-reg-var-types-empty)
+            1
+            (F64))
+          0
+          (F64))
+        (& (be_state.CompilerBackendGlobalTypeTable.Empty))
+        (reg-homes "%0=%xmm3 %1=%xmm2")
+        1
+        (Mul)
+        (Var 0)
+        (Var 0)
+        (F64)
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active)))]
+    (test.assert-true
+      (asm-ok?
+        f64-rhs-add
+        (has "    addsd (%r12,%r8,8), %xmm2\n")
+        (lacks "    movsd (%r12,%r8,8)"))
+      "f64 RHS Gep+Load+Add folds to addsd mem, dst")
+    (test.assert-true
+      (asm-ok?
+        f64-rhs-sub
+        (has "    subsd (%r12,%r8,8), %xmm2\n")
+        (lacks "    movsd (%r12,%r8,8)"))
+      "f64 RHS Gep+Load+Sub folds to subsd mem, dst")
+    (test.assert-true
+      (asm-ok?
+        f32-rhs-mul
+        (has "    mulss (%r12,%r8,4), %xmm2\n")
+        (lacks "    movss (%r12,%r8,4)"))
+      "f32 RHS Gep+Load+Mul folds to mulss mem, dst")
+    (test.assert-true
+      (asm-ok?
+        f64-lhs-add-neg
+        (has "    movsd (%r12,%r8,8)")
+        (lacks "    addsd (%r12,%r8,8), %xmm2\n"))
+      "f64 LHS Gep+Load+Add MUST NOT fold (preserves SSE2 LHS NaN payload)")
+    (test.assert-true
+      (asm-ok?
+        f64-lhs-mul-neg
+        (has "    movsd (%r12,%r8,8)")
+        (lacks "    mulsd (%r12,%r8,8), %xmm2\n"))
+      "f64 LHS Gep+Load+Mul MUST NOT fold (preserves SSE2 LHS NaN payload)")
+    (test.assert-true
+      (asm-ok?
+        self-mul-same
+        (has "    mulsd %xmm2, %xmm2\n")
+        (lacks "%xmm0" "%xmm1"))
+      "float self-op x * x with lhs == dst emits single mulsd %xmm2, %xmm2")
+    (test.assert-true
+      (asm-ok?
+        self-mul-diff
+        (has "    movapd %xmm3, %xmm2\n    mulsd %xmm2, %xmm2\n")
+        (lacks "%xmm0" "%xmm1"))
+      "float self-op x * x copies once and squares dst-home")))
+
+(test
+  backend-gep-rmw-const-disp-and-spilled-base-reuse
+  (let
+    [const-rmw : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (irt.instrs
+          "%1 = gep %0, 1 : i64
+           %2 = load %1 : i64
+           %3 = add %2, 1 : i64
+           %4 = gep %0, 1 : i64
+           store_ptr %4, %3 : i64")
+        (reg-homes "%0=%r13")
+        5)]
+    [spilled-base-reuse : be_state.ResultCompilerBackend
+      (let
+        [state : be_state.CompilerBackendState
+          (be_state.compiler-backend-state-new
+            (ci.intern-compat-state-capture-active))]
+        [fn-state : be_state.CompilerBackendFunctionState
+          (be_state.compiler-backend-state-function-state state)]
+        [masks : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+        (for [i (iterator.range 0 6)]
+          (set! (array-ref masks i) -1))
+        (set-scratch-scavenge-ctx-occupied-masks! fn-state masks)
+        (compiler-backend-emit-test-instrs-target-with-backend-state
+          (irt.instrs
+            "%2 = gep %0, %1 : i64
+             %3 = load %2 : i64
+             %4 = mov %3 : i64")
+          (reg-homes "%0=spill:-16 %1=%r8 %3=%r12 %4=%rax")
+          5
+          (be_state.CompilerBackendTarget.Linux)
+          state))]
+    [spilled-base-free-scratch : be_state.ResultCompilerBackend
+      (compiler-backend-emit-test-instrs
+        (irt.instrs
+          "%2 = gep %0, %1 : i64
+           %3 = load %2 : i64
+           %4 = mov %3 : i64")
+        (reg-homes "%0=spill:-16 %1=%r8 %3=%r12 %4=%rax")
+        5)]
+    [spilled-base-alias-offset : be_state.ResultCompilerBackend
+      (let
+        [state : be_state.CompilerBackendState
+          (be_state.compiler-backend-state-new
+            (ci.intern-compat-state-capture-active))]
+        [fn-state : be_state.CompilerBackendFunctionState
+          (be_state.compiler-backend-state-function-state state)]
+        [masks : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+        (for [i (iterator.range 0 6)]
+          (set! (array-ref masks i) -1))
+        (set-scratch-scavenge-ctx-occupied-masks! fn-state masks)
+        (compiler-backend-emit-test-instrs-target-with-backend-state
+          (irt.instrs
+            "%2 = gep %0, %1 : i64
+             %3 = load %2 : i64
+             %4 = mov %3 : i64")
+          (reg-homes "%0=spill:-16 %1=%r12 %3=%r12 %4=%rax")
+          5
+          (be_state.CompilerBackendTarget.Linux)
+          state))]
+    (test.assert-true
+      (asm-ok?
+        const-rmw
+        (has "    addq $1, 8(%r13)\n")
+        (lacks "    movq 8(%r13)"))
+      "constant-offset Gep RMW folds to addq $1, 8(%r13)")
+    (test.assert-true
+      (asm-ok?
+        spilled-base-reuse
+        (has "    movq -16(%rbp), %r12\n    movq (%r12,%r8,8), %r12\n")
+        (lacks "%r10"))
+      "spilled-base dynamic GEP load reuses GP dst-home when scratches are exhausted")
+    (test.assert-true
+      (asm-ok?
+        spilled-base-free-scratch
+        (has "    movq -16(%rbp), %r10\n    movq (%r10,%r8,8), %r12\n"))
+      "spilled-base dynamic GEP load keeps %r10 when occupancy tracking is absent")
+    (test.assert-true
+      (asm-ok? spilled-base-alias-offset (lacks "    movq -16(%rbp), %r12\n"))
+      "spilled-base GEP load does not reuse dst-home when dst-home == offset-home")))
+
+(test
+  peephole-rmw-indexed-label-window
+  (let
+    [far-pad : String
+      (let
+        [buf : text_buf.TextBuf
+          (text_buf.append
+            (text_buf.empty)
+            "_tl_farlbl:\n.Lf0_entry:\n    movq %rdi, %r9\n    addq %r9, %rax\n    jmp .Lf0_far\n")]
+        (for [_k (iterator.range 0 80)]
+          (set! buf (text_buf.append buf "    nop\n")))
+        (text_buf.render
+          (text_buf.append buf ".Lf0_far:\n    xorl %r9d, %r9d\n    ret\n")))]
+    [far-out : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        far-pad
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    (test.assert-true
+      (and
+        (asm-has? far-out "    addq %rdi, %rax\n")
+        (asm-lacks? far-out "    movq %rdi, %r9\n"))
+      "indexed/lifted rmw label lookup resolves target > 64 lines away")))

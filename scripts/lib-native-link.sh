@@ -345,6 +345,29 @@ link_native_object() {
     fi
 }
 
+# Every Windows link writes a fixed COFF TimeDateStamp instead of the link
+# time, so two links of the same inputs are byte-identical (#9470). The stamp
+# is TYPELISP_WINDOWS_LINK_TIMESTAMP, else SOURCE_DATE_EPOCH, else 0, passed as
+# lld-link /timestamp:N, which changes no other byte. MSVC link.exe has no
+# /timestamp; it gets /Brepro, which stamps a content hash and adds a REPRO
+# debug directory entry. TYPELISP_WINDOWS_LINK_REPRO=1 selects /Brepro for
+# lld-link too.
+native_link_windows_determinism_arg() {
+    _nl_stamp=${TYPELISP_WINDOWS_LINK_TIMESTAMP:-${SOURCE_DATE_EPOCH:-0}}
+    case "$_nl_stamp" in
+        "" | *[!0-9]*)
+            echo "[native-link] TYPELISP_WINDOWS_LINK_TIMESTAMP / SOURCE_DATE_EPOCH must be a decimal integer" >&2
+            return 2
+            ;;
+    esac
+    _nl_linker=$(printf '%s\n' "${TYPELISP_WINDOWS_LINK_POSIX##*/}" | tr '[:upper:]' '[:lower:]')
+    if [ "${TYPELISP_WINDOWS_LINK_REPRO:-}" = 1 ] || [ "$_nl_linker" = link.exe ] || [ "$_nl_linker" = link ]; then
+        NL_WINDOWS_DETERMINISM_ARG=/Brepro
+    else
+        NL_WINDOWS_DETERMINISM_ARG=/timestamp:$_nl_stamp
+    fi
+}
+
 # Object, executable and archive paths are already in native Windows form.
 link_native_object_windows() {
     label=$1
@@ -353,21 +376,7 @@ link_native_object_windows() {
     stdlib_archive_win=$4
     opt_ref_arg=
     [ -z "$stdlib_archive_win" ] || opt_ref_arg=/OPT:REF
-    repro_arg=
-    if [ "${TYPELISP_WINDOWS_LINK_REPRO:-}" = 1 ]; then
-        repro_arg=/Brepro
-    fi
-    # TYPELISP_WINDOWS_LINK_TIMESTAMP=N writes N as the COFF TimeDateStamp
-    # instead of the link time (lld-link /timestamp), with no other change.
-    stamp_arg=
-    case "${TYPELISP_WINDOWS_LINK_TIMESTAMP:-}" in
-        "") ;;
-        *[!0-9]*)
-            echo "[native-link] TYPELISP_WINDOWS_LINK_TIMESTAMP must be a decimal integer" >&2
-            return 2
-            ;;
-        *) stamp_arg=/timestamp:$TYPELISP_WINDOWS_LINK_TIMESTAMP ;;
-    esac
+    native_link_windows_determinism_arg || return $?
     echo "[native-link] link $label with Windows COFF linker (freestanding: no CRT)" || return $?
     # Freestanding Win32: the backend emits its own entry (_tl_start) plus
     # kernel32-backed shims for the CRT-ABI symbols the runtime/stdlib use plus
@@ -376,9 +385,8 @@ link_native_object_windows() {
     # /NODEFAULTLIB keeps link.exe from pulling a default CRT for the entry.
     MSYS2_ARG_CONV_EXCL='*' "$TYPELISP_WINDOWS_LINK_POSIX" \
         /NOLOGO \
-        ${repro_arg:+"$repro_arg"} \
+        "$NL_WINDOWS_DETERMINISM_ARG" \
         ${opt_ref_arg:+"$opt_ref_arg"} \
-        ${stamp_arg:+"$stamp_arg"} \
         "$obj_win" \
         ${stdlib_archive_win:+"$stdlib_archive_win"} \
         "/OUT:$bin_win" \

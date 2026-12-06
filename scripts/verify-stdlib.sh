@@ -814,6 +814,56 @@ materialize_stream() {
     cp "$_source" "$_output"
 }
 
+# Every fixture executable runs in the process-tree containment of
+# scripts/run-memory-bounded.sh, so a hang fails that fixture after
+# STDLIB_FIXTURE_TIMEOUT_SECONDS and ends every process it started instead of
+# holding the job until its own timeout. The capture script keeps the
+# wrapper's diagnostics out of the compared streams and records the
+# executable's exit status; no status means the containment ended the run.
+STDLIB_FIXTURE_TIMEOUT_SECONDS=${TYPELISP_STDLIB_FIXTURE_TIMEOUT_SECONDS:-300}
+STDLIB_FIXTURE_LIMIT_MIB=${TYPELISP_STDLIB_FIXTURE_LIMIT_MIB:-4096}
+for _bound in "$STDLIB_FIXTURE_TIMEOUT_SECONDS" "$STDLIB_FIXTURE_LIMIT_MIB"; do
+    case "$_bound" in
+        '' | *[!0-9]* | 0*)
+            echo "invalid TYPELISP_STDLIB_FIXTURE_TIMEOUT_SECONDS/TYPELISP_STDLIB_FIXTURE_LIMIT_MIB: $_bound (expected a positive integer)" >&2
+            exit 2
+            ;;
+    esac
+done
+STDLIB_FIXTURE_CAPTURE="$WORKDIR/fixture-capture.sh"
+cat > "$STDLIB_FIXTURE_CAPTURE" <<'EOF'
+# fixture-capture.sh EXE STDIN|- STDOUT STDERR STATUS
+status=0
+if [ "$2" = - ]; then
+    "$1" > "$3" 2> "$4" || status=$?
+else
+    "$1" < "$2" > "$3" 2> "$4" || status=$?
+fi
+echo "$status" > "$5"
+EOF
+
+# stdlib_run_fixture_bounded LABEL EXE STDIN|- STDOUT STDERR STEM
+# Runs EXE bounded and leaves its exit status in STEM.status. Fails, after
+# reporting the timeout or containment failure and the captured streams, when
+# EXE did not complete. With STDIN `-` EXE reads this function's stdin.
+stdlib_run_fixture_bounded() {
+    rm -f "$6.status"
+    _bounded_rc=0
+    "$ROOT/scripts/run-memory-bounded.sh" --limit-mib "$STDLIB_FIXTURE_LIMIT_MIB" \
+        --timeout-seconds "$STDLIB_FIXTURE_TIMEOUT_SECONDS" --report "$6.bounded" -- \
+        sh "$STDLIB_FIXTURE_CAPTURE" "$2" "$3" "$4" "$5" "$6.status" \
+        2> "$6.bounded.err" || _bounded_rc=$?
+    [ -s "$6.status" ] && return 0
+    if [ "$_bounded_rc" -eq 124 ]; then
+        echo "FAIL: $1 timed out after ${STDLIB_FIXTURE_TIMEOUT_SECONDS}s; terminated its process tree" >&2
+    else
+        echo "FAIL: $1 did not complete under its bounded run (exit $_bounded_rc, cap $STDLIB_FIXTURE_LIMIT_MIB MiB)" >&2
+        sed 's/^/  /' "$6.bounded.err" >&2 || true
+    fi
+    show_streams "$4" "$5"
+    return 1
+}
+
 RUN_ROOT="$WORKDIR/run"
 POOL_DIR="$WORKDIR/pool"
 POOL_JOBS_DIR="$WORKDIR/pool-jobs"
@@ -1102,8 +1152,9 @@ run_stdlib_runnable_fixture() {
         return 1
     fi
 
-    got=0
-    "$stem$NL_BIN_EXT" < "$stdin" > "$stdout" 2> "$stderr" || got=$?
+    stdlib_run_fixture_bounded "$fixture" "$stem$NL_BIN_EXT" "$stdin" "$stdout" "$stderr" "$stem" ||
+        return 1
+    read -r got < "$stem.status"
 
     if [ "$got" -ne "$want" ]; then
         echo "FAIL: $fixture expected exit $want, got $got" >&2
@@ -1257,12 +1308,13 @@ run_stdlib_pipe_job() {
         return 1
     fi
 
-    set +e
-    dd if=/dev/zero bs=4096 count=512 2>/dev/null |
+    if ! dd if=/dev/zero bs=4096 count=512 2>/dev/null |
         tr '\000' x |
-        "$stem$NL_BIN_EXT" > "$stdout" 2> "$stderr"
-    got=$?
-    set -e
+        stdlib_run_fixture_bounded "$fixture pipe regression" "$stem$NL_BIN_EXT" - \
+            "$stdout" "$stderr" "$stem" 2>> "$_job_err"; then
+        return 1
+    fi
+    read -r got < "$stem.status"
 
     if [ "$got" -ne 42 ]; then
         {

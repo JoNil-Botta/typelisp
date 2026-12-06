@@ -553,19 +553,19 @@
         (lint-rule-noncanonical-boolean-expression-id)
         (lint-rule-noncanonical-boolean-expression-message)
         (lint-rule-noncanonical-boolean-expression-suggestion)
-        Allow
+        Warn
         lint-group-style-mask)
       (LintRule
         (lint-rule-identical-if-branches-id)
         (lint-rule-identical-if-branches-message)
         (lint-rule-identical-if-branches-suggestion)
-        Allow
+        Warn
         lint-group-correctness-mask)
       (LintRule
         (lint-rule-covered-match-arm-id)
         (lint-rule-covered-match-arm-message)
         (lint-rule-covered-match-arm-suggestion)
-        Allow
+        Warn
         lint-group-correctness-mask))
     34))
 
@@ -596,7 +596,7 @@
   [group : (& group str)]) : bool
   (let
     [mask : i64 (lint-built-in-group-mask group)]
-    (and (> mask 0) (not (= (bit-and rule.group-mask mask) 0)))))
+    (and (> mask 0) (!= (bit-and rule.group-mask mask) 0))))
 
 ;: Rule registry message lookup. Unknown ids return the empty string.
 (define (lint-rule-message [rule-id : String]) : String
@@ -2295,7 +2295,7 @@
     [(Ok toks)
       (let
         [count : i64 0]
-        (while (not (= (lint-token-tag-at (& toks) count) (token.tag-end)))
+        (while (!= (lint-token-tag-at (& toks) count) (token.tag-end))
           (+= count 1))
         (let
           [close-of : (__tl_dyn-array i64)
@@ -6671,7 +6671,7 @@
         (+= index 1))
       (when
         (and (< index n) (= (string.string-ref source index) ';'))
-        (while (and (< index n) (not (= (string.string-ref source index) '\n')))
+        (while (and (< index n) (!= (string.string-ref source index) '\n'))
           (+= index 1))
         (set! again true)))
     index))
@@ -7346,12 +7346,58 @@
     [(Spanned _ span) span]
     [_ (lint-no-span)]))
 
+;: Index of the last byte of the atom starting at `start`: a string literal
+;: through its closing quote, otherwise up to the next delimiter or bracket.
+(define (lint-source-atom-last [source : (& source str)] [start : i64]) : i64
+  (let
+    [len : i64 (string.string-length source)]
+    [i : i64 (+ start 1)]
+    (if (= (string.string-ref source start) '"')
+      (begin
+        (while (and (< i len) (!= (string.string-ref source i) '"'))
+          (+=
+            i
+            (if (= (string.string-ref source i) '\\')
+              2
+              1)))
+        (if (< i len)
+          i
+          (- len 1)))
+      (begin
+        (while (and
+          (< i len)
+          (not (lint-source-delimiter-byte? (string.string-ref source i)))
+          (!= (string.string-ref source i) '(')
+          (!= (string.string-ref source i) ')')
+          (!= (string.string-ref source i) '[')
+          (!= (string.string-ref source i) ']')
+          (!= (string.string-ref source i) ';'))
+          (+= i 1))
+        (- i 1)))))
+
+;: Source text of expression `id`. Leaf atoms may carry a point span at their
+;: first byte; extend those over the whole atom.
 (define (lint-expr-id-text [source : (& source str)] [id : i64]) : String
   (let
     [span : ast.AstSourceSpan (lint-expr-id-span id)]
-    (if (> (ast.ast-source-span-start-line span) 0)
-      (lint-source-span-text source span)
-      "")))
+    [start : i64 (lint-source-span-start-index source span)]
+    (cond
+      [(<= (ast.ast-source-span-start-line span) 0) ""]
+      [(and
+          (>= start 0)
+          (=
+            (ast.ast-source-span-start-line span)
+            (ast.ast-source-span-end-line span))
+          (=
+            (ast.ast-source-span-start-col span)
+            (ast.ast-source-span-end-col span))
+          (!= (string.string-ref source start) '(')
+          (!= (string.string-ref source start) '['))
+        (string.substring
+          source
+          start
+          (+ (- (lint-source-atom-last source start) start) 1))]
+      [else (lint-source-span-text source span)])))
 
 (define (lint-expr-id-bool-literal [id : i64]) : i64
   ;; 1 for `true`, 0 for `false`, -1 for anything else.

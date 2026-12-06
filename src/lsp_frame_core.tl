@@ -871,9 +871,7 @@
                 [(JsonFound encodings)
                   (match encodings
                     [(JsonArray items)
-                      (if (lsp-position-encodings-offer-utf8? (deref items))
-                        true
-                        false)]
+                      (lsp-position-encodings-offer-utf8? (deref items))]
                     [_ false])]
                 [(JsonMissing) false])]
             [(JsonMissing) false])]
@@ -3893,7 +3891,7 @@
       (+= i 1))
     (while (and
       (< i n)
-      (not (= (string.string-ref text i) '\n'))
+      (!= (string.string-ref text i) '\n')
       (or
         (< col char0)
         (and
@@ -3922,13 +3920,13 @@
       (while (and (< i n) (< ln line0))
         (when (= (string.string-ref text i) '\n') (+= ln 1))
         (+= i 1))
-      (if (not (= ln line0))
+      (if (!= ln line0)
         Missing
         (begin
           (while (and
             (< i n)
             (< col char0)
-            (not (= (string.string-ref text i) '\n'))
+            (!= (string.string-ref text i) '\n')
             (not
               (and
                 (= (string.string-ref text i) '\r')
@@ -3936,7 +3934,7 @@
                 (= (string.string-ref text (+ i 1)) '\n'))))
             (+= col (lsp-position-units-for-byte (string.string-ref text i)))
             (+= i 1))
-          (if (not (= col char0))
+          (if (!= col char0)
             Missing
             (begin
               (when
@@ -4278,7 +4276,7 @@
                     (and
                       (= past limit)
                       (> past i)
-                      (not (= (string.string-ref text (- past 1)) '\n')))
+                      (!= (string.string-ref text (- past 1)) '\n'))
                     (set! cursor-suppressed true))
                   (set! i past))]
               [(= c '"')
@@ -4917,7 +4915,7 @@
                       (+= i 1)))]
                 [(and (= depth 0) (lsp-signature-space? c)) (set! done true)]
                 [else (+= i 1)])))
-          (if (or (not valid) (not (= depth 0)) (= i start))
+          (if (or (not valid) (!= depth 0) (= i start))
             (set! valid false)
             (lsp_svec.push-ref!
               (&mut parts)
@@ -5675,7 +5673,7 @@
   (let
     [index : i64 0]
     [n : i64 (string.string-length text)]
-    (while (and (< index n) (not (= (string.string-ref text index) '.')))
+    (while (and (< index n) (!= (string.string-ref text index) '.'))
       (+= index 1))
     (string.substring text 0 index)))
 
@@ -5805,7 +5803,7 @@
           (not
             (source_text.source-text-space?
               (string.string-ref type-text (- cursor 1))))
-          (not (= (string.string-ref type-text (- cursor 1)) '(')))
+          (!= (string.string-ref type-text (- cursor 1)) '('))
           (-= cursor 1))
         (set! start cursor)))
     (if (and (>= start 0) (> end start))
@@ -5822,7 +5820,7 @@
     [n : i64 (string.string-length type-text)]
     (if (= n 0)
       ""
-      (if (not (= (string.string-ref type-text 0) '('))
+      (if (!= (string.string-ref type-text 0) '(')
         (string.copy (& type-text))
         (let
           [head-end : i64 1]
@@ -5831,7 +5829,7 @@
             (not
               (source_text.source-text-space?
                 (string.string-ref type-text head-end)))
-            (not (= (string.string-ref type-text head-end) ')')))
+            (!= (string.string-ref type-text head-end) ')'))
             (+= head-end 1))
           (let
             [head : String (string.substring type-text 1 (- head-end 1))]
@@ -6079,7 +6077,7 @@
                   (if type-context
                     (or (= decl.symbol-kind 23) (= decl.symbol-kind 10))
                     (and
-                      (not (= decl.symbol-kind 10))
+                      (!= decl.symbol-kind 10)
                       (or
                         (not decl.restricted-constructor?)
                         (sem.compiler-semantic-path-family-visible?
@@ -7008,7 +7006,7 @@
         (set! (array-ref cur 0) 0)
         (while (and
           (not done)
-          (not (= (reader.peek-spanned-tag (& toks) (& cur)) (token.tag-end))))
+          (!= (reader.peek-spanned-tag (& toks) (& cur)) (token.tag-end)))
           (match (reader.form-spanned-result (& toks) (&mut cur))
             [(Err err)
               (let
@@ -8977,8 +8975,8 @@
                         (lsp-workspace-semantic-source-fingerprint text)]
                       [source-len : i64 (string.string-length text)]
                       (if (or
-                        (not (= fingerprint entry.source-fingerprint))
-                        (not (= source-len entry.source-len)))
+                        (!= fingerprint entry.source-fingerprint)
+                        (!= source-len entry.source-len))
                         (when (= completeness 0) (set! completeness 1))
                         (if (> entry.index.owner-arena 0)
                           (begin
@@ -9460,7 +9458,7 @@
   [new-name : (& str)]
   [check-collisions : bool])
   (:cold) : LspRenameValidation
-  (if (not (= query.completeness 0))
+  (if (!= query.completeness 0)
     (Err "Workspace semantic rename information is currently incomplete")
     (let
       [index : i64 0]
@@ -10914,7 +10912,7 @@
     (let
       [candidate : LspWorkspaceSymbolCandidate
         (lsp-workspace-symbol-results-get results index)]
-      (if (not (= candidate.rank 0))
+      (if (!= candidate.rank 0)
         (json.list-empty)
         (let
           [row : lvf.LspWorkspaceDeclRow candidate.row]
@@ -11858,7 +11856,7 @@
         ""
         (begin
           (set! start i)
-          (while (and (< i n) (not (= (string.string-ref text i) '\n')))
+          (while (and (< i n) (!= (string.string-ref text i) '\n'))
             (+= i 1))
           (if (and (> i start) (= (string.string-ref text (- i 1)) '\r'))
             (string.substring text start (- (- i 1) start))
@@ -15131,7 +15129,7 @@
   (:cold) : i64
   (let
     [i : i64 start]
-    (while (and (< i end) (not (= (string.string-ref text i) '\t')))
+    (while (and (< i end) (!= (string.string-ref text i) '\t'))
       (+= i 1))
     i))
 
@@ -15740,7 +15738,7 @@
     (if (or
       (< start 0)
       (>= start n)
-      (not (= (string.string-ref text start) (string.string-ref "(" 0))))
+      (!= (string.string-ref text start) (string.string-ref "(" 0)))
       -1
       (let
         [i : i64 (+ start 1)]
@@ -15987,7 +15985,7 @@
     (if (or
       (< start 0)
       (>= start limit)
-      (not (= (string.string-ref text start) (string.string-ref "(" 0))))
+      (!= (string.string-ref text start) (string.string-ref "(" 0)))
       ""
       (let
         [head-start : i64

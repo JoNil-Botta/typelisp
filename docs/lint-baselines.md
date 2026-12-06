@@ -59,3 +59,15 @@ The artifact is UTF-8 JSON Lines with LF line endings and a final newline. The h
 Rows sort by the unsigned UTF-8 bytes of path, owner, rule ID, anchor kind, anchor and provenance, followed by numeric occurrence. Coordinates, checker handles, and diagnostic wording can change independently of the artifact. Moving a form within its owner can preserve its key. Renaming its owner changes it. Local binding anchors distinguish the arms of enclosing `if` forms. When several declarations in the same function have the same local anchor, a discarded must-use value from any of them is ambiguous, including when only one declaration has a discarded use.
 
 The decoder requires canonical bytes, known rule IDs, dense ordinals and in-root paths. Duplicate rows, alternate escaping, malformed UTF-8, unknown fields, unsupported versions and mismatched package names are errors. Version 1 limits an artifact to 16 MiB and 65,536 rows. Fields are bounded to 8,192 bytes and a physical anchor to 256 tokens. An oversized source anchor is reported as unbaselineable.
+
+## Repository baseline
+
+The repository lint gate (`scripts/check-tl-lint.sh`) records existing findings of default rules in `scripts/typelisp-source-lint-baseline.jsonl` (package `typelisp`, root the repository). A gate chunk with no baseline rows still fails on every finding as with `--check`. A chunk with rows checks against its own rows and fails on any `new` or `ambiguous-or-unbaselineable` finding, so a new finding in any file fails. Matched rows may only shrink. After fixing debt, regenerate the artifact from the same source set and commit the smaller file:
+
+```sh
+TYPELISP_LINT_BASELINE_GENERATE=1 TYPELISP_LINT_WORKERS=2 scripts/check-tl-lint.sh
+```
+
+Never regenerate to admit a new finding. Fix it or add a narrow `;; lint-allow: <rule-id>` with a reason instead. `scripts/lint-migrate-boolean.sh` applies the `noncanonical-boolean-expression` rewrites from saved flat lint output to selected paths.
+
+A source whose typecheck fails is tolerated as with `--check`: its syntax findings are still generated and matched, but its semantic findings (such as `unused-must-use-value`) are absent. Such files are never silent. Each one is listed as a `semantic-skipped <path>` report line (a progress event in JSON mode), and the summary counts them as `semantic-skipped=N`.

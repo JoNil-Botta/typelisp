@@ -323,12 +323,11 @@
         (lint-driver-smoke-redundant-begin-source)
         true)]
     (cond
-      [(not
-          (=
-            (driver_tests.selfhost-lint-findings-rule-count
-              (& reported)
-              (lint_core.lint-rule-redundant-begin-id))
-            2))
+      [(!=
+          (driver_tests.selfhost-lint-findings-rule-count
+            (& reported)
+            (lint_core.lint-rule-redundant-begin-id))
+          2)
         200]
       [(not
           (or
@@ -343,25 +342,23 @@
               (lint_core.lint-rule-redundant-begin-id)
               4)))
         201]
-      [(not
-          (=
-            (lint-driver-smoke-redundant-begin-count
-              (lint-driver-smoke-redundant-begin-source)
-              false)
-            0))
+      [(!=
+          (lint-driver-smoke-redundant-begin-count
+            (lint-driver-smoke-redundant-begin-source)
+            false)
+          0)
         202]
-      [(not
-          (=
-            (lint-driver-smoke-redundant-begin-count
-              "(define (main) : i64
+      [(!=
+          (lint-driver-smoke-redundant-begin-count
+            "(define (main) : i64
   (let
     [x : i64 0]
     ;; lint-allow: redundant-begin
     (begin
       (set! x 1)
       x)))"
-              true)
-            0))
+            true)
+          0)
         203]
       [else 42])))
 
@@ -397,11 +394,10 @@
         (lint_svec.new)
         true)]
     (cond
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view string-concat-reported))
-            1))
+      [(!=
+          (lint_core.lint-findings-count
+            (owned_view.compiler-owned-shared-view string-concat-reported))
+          1)
         20]
       [(not
           (lint-driver-smoke-string-concat-finding-ok?
@@ -409,12 +405,10 @@
             0
             0))
         21]
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view
-                loop-string-concat-reported))
-            1))
+      [(!=
+          (lint_core.lint-findings-count
+            (owned_view.compiler-owned-shared-view loop-string-concat-reported))
+          1)
         22]
       [(not
           (lint-driver-smoke-string-concat-finding-ok?
@@ -422,12 +416,11 @@
             0
             2))
         23]
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view
-                nested-string-concat-reported))
-            2))
+      [(!=
+          (lint_core.lint-findings-count
+            (owned_view.compiler-owned-shared-view
+              nested-string-concat-reported))
+          2)
         24]
       [(not
           (lint-driver-smoke-string-concat-finding-ok?
@@ -435,13 +428,12 @@
             1
             1))
         25]
-      [(not
-          (=
-            (lint-driver-smoke-source-finding-count-with-deprecated-string-concat
-              "(define (main) : i64
+      [(!=
+          (lint-driver-smoke-source-finding-count-with-deprecated-string-concat
+            "(define (main) : i64
   ;; lint-allow: deprecated-string-concat
   (string.string-length (string.append \"a\" \"b\")))")
-            0))
+          0)
         26]
       [else 42])))
 
@@ -485,11 +477,10 @@
         (lint_svec.new)
         true)]
     (cond
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view reported))
-            4))
+      [(!=
+          (lint_core.lint-findings-count
+            (owned_view.compiler-owned-shared-view reported))
+          4)
         30]
       [(not
           (lint-driver-smoke-finding-rule-ok?
@@ -497,8 +488,8 @@
             0
             (lint_core.lint-rule-no-effect-id)))
         31]
-      [(not (= (lint_core.lint-findings-count clean) 0)) 32]
-      [(not (= (lint_core.lint-findings-count suppressed) 0)) 33]
+      [(!= (lint_core.lint-findings-count clean) 0) 32]
+      [(!= (lint_core.lint-findings-count suppressed) 0) 33]
       [else 42])))
 
 (define (lint-driver-smoke-unreachable-self-test) : i64
@@ -547,28 +538,25 @@
         (lint_svec.new)
         true)]
     (cond
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view reported))
-            7))
+      [(!=
+          (lint_core.lint-findings-count
+            (owned_view.compiler-owned-shared-view reported))
+          7)
         40]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-findings-rule-count
-              reported
-              (lint_core.lint-rule-unreachable-code-id))
-            5))
+      [(!=
+          (driver_tests.selfhost-lint-findings-rule-count
+            reported
+            (lint_core.lint-rule-unreachable-code-id))
+          5)
         41]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-findings-rule-count
-              reported
-              (lint_core.lint-rule-redundant-divergence-padding-id))
-            2))
+      [(!=
+          (driver_tests.selfhost-lint-findings-rule-count
+            reported
+            (lint_core.lint-rule-redundant-divergence-padding-id))
+          2)
         43]
-      [(not (= (lint_core.lint-findings-count clean) 0)) 44]
-      [(not (= (lint_core.lint-findings-count suppressed) 0)) 45]
+      [(!= (lint_core.lint-findings-count clean) 0) 44]
+      [(!= (lint_core.lint-findings-count suppressed) 0) 45]
       [else 42])))
 
 (define (lint-driver-smoke-divergence-padding-self-test) : i64
@@ -608,18 +596,16 @@
         (lint_svec.new)
         true)]
     (cond
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view reported))
-            4))
+      [(!=
+          (lint_core.lint-findings-count
+            (owned_view.compiler-owned-shared-view reported))
+          4)
         46]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-findings-rule-count
-              reported
-              (lint_core.lint-rule-redundant-divergence-padding-id))
-            4))
+      [(!=
+          (driver_tests.selfhost-lint-findings-rule-count
+            reported
+            (lint_core.lint-rule-redundant-divergence-padding-id))
+          4)
         47]
       [(not
           (lint-driver-smoke-finding-rule-line-ok?
@@ -628,7 +614,7 @@
             (lint_core.lint-rule-redundant-divergence-padding-id)
             4))
         48]
-      [(not (= (lint_core.lint-findings-count clean) 0)) 49]
+      [(!= (lint_core.lint-findings-count clean) 0) 49]
       [else 42])))
 
 (define (lint-driver-smoke-unused-variable-self-test) : i64
@@ -693,11 +679,10 @@
         (& (lint-driver-smoke-clean-unused-variable-source)))
         [(Ok _) 42]
         [(Err _) 49])]
-    (if (not
-      (=
-        (lint_core.lint-findings-count
-          (owned_view.compiler-owned-shared-view reported))
-        6))
+    (if (!=
+      (lint_core.lint-findings-count
+        (owned_view.compiler-owned-shared-view reported))
+      6)
       (set! status 50)
       unit)
     (if (and
@@ -709,16 +694,15 @@
           (lint_core.lint-rule-unused-variable-id))))
       (set! status 51)
       unit)
-    (if (and (= status 42) (not (= (lint_core.lint-findings-count clean) 0)))
+    (if (and (= status 42) (!= (lint_core.lint-findings-count clean) 0))
       (set! status 52)
       unit)
     (if (and
       (= status 42)
-      (not
-        (=
-          (lint_core.lint-findings-count
-            (owned_view.compiler-owned-shared-view shadow))
-          1)))
+      (!=
+        (lint_core.lint-findings-count
+          (owned_view.compiler-owned-shared-view shadow))
+        1))
       (set! status 53)
       unit)
     (if (and
@@ -730,18 +714,15 @@
           (lint_core.lint-rule-unused-variable-id))))
       (set! status 54)
       unit)
-    (if (and
-      (= status 42)
-      (not (= (lint_core.lint-findings-count suppressed) 0)))
+    (if (and (= status 42) (!= (lint_core.lint-findings-count suppressed) 0))
       (set! status 55)
       unit)
     (if (and
       (= status 42)
-      (not
-        (=
-          (lint_core.lint-findings-count
-            (owned_view.compiler-owned-shared-view prefix))
-          1)))
+      (!=
+        (lint_core.lint-findings-count
+          (owned_view.compiler-owned-shared-view prefix))
+        1))
       (set! status 56)
       unit)
     (if (and
@@ -870,11 +851,10 @@
         (lint_svec.new)
         false)]
     (cond
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view reported))
-            1))
+      [(!=
+          (lint_core.lint-findings-count
+            (owned_view.compiler-owned-shared-view reported))
+          1)
         60]
       [(not
           (lint-driver-smoke-finding-rule-line-ok?
@@ -883,12 +863,11 @@
             (lint_core.lint-rule-unused-unsafe-id)
             2))
         61]
-      [(not (= (lint_core.lint-findings-count required) 0)) 62]
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view safe-call))
-            1))
+      [(!= (lint_core.lint-findings-count required) 0) 62]
+      [(!=
+          (lint_core.lint-findings-count
+            (owned_view.compiler-owned-shared-view safe-call))
+          1)
         63]
       [(not
           (lint-driver-smoke-finding-rule-line-ok?
@@ -897,12 +876,11 @@
             (lint_core.lint-rule-unused-unsafe-id)
             4))
         64]
-      [(not (= (lint_core.lint-findings-count required-call) 0)) 65]
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view nested))
-            1))
+      [(!= (lint_core.lint-findings-count required-call) 0) 65]
+      [(!=
+          (lint_core.lint-findings-count
+            (owned_view.compiler-owned-shared-view nested))
+          1)
         66]
       [(not
           (lint-driver-smoke-finding-rule-line-ok?
@@ -911,7 +889,7 @@
             (lint_core.lint-rule-unused-unsafe-id)
             2))
         67]
-      [(not (= (lint_core.lint-findings-count suppressed) 0)) 68]
+      [(!= (lint_core.lint-findings-count suppressed) 0) 68]
       [(lint-driver-smoke-source-has-unused-unsafe-candidate?
           "lint_driver_atomic_load.tl"
           (lint-driver-smoke-unsafe-builtin-source "atomic-load"))
@@ -964,12 +942,12 @@
             "(define (main) : i64
   (unsafe (tls-current-arena)))"))
         171]
-      [(not (= (lint_core.lint-findings-count parameter-shadow) 1)) 172]
-      [(not (= (lint_core.lint-findings-count local-shadow) 1)) 173]
-      [(not (= (lint_core.lint-findings-count let-shadow) 1)) 174]
-      [(not (= (lint_core.lint-findings-count top-level-shadow) 1)) 175]
-      [(not (= (lint_core.lint-findings-count tls-shadow) 1)) 176]
-      [(not (= (lint_core.lint-findings-count raw-field) 0)) 180]
+      [(!= (lint_core.lint-findings-count parameter-shadow) 1) 172]
+      [(!= (lint_core.lint-findings-count local-shadow) 1) 173]
+      [(!= (lint_core.lint-findings-count let-shadow) 1) 174]
+      [(!= (lint_core.lint-findings-count top-level-shadow) 1) 175]
+      [(!= (lint_core.lint-findings-count tls-shadow) 1) 176]
+      [(!= (lint_core.lint-findings-count raw-field) 0) 180]
       [(not
           (lint-driver-smoke-finding-rule-line-ok?
             box-field
@@ -1046,11 +1024,11 @@
   ;; lint-allow: raw-arena-op
   (arena.tl_arena_set handle))")]
     (cond
-      [(not (= ordinary-count 9)) 180]
-      [(not (= absolute-allowlisted-count 0)) 181]
-      [(not (= similar-path-count 9)) 182]
-      [(not (= text-count 0)) 183]
-      [(not (= suppressed-count 0)) 184]
+      [(!= ordinary-count 9) 180]
+      [(!= absolute-allowlisted-count 0) 181]
+      [(!= similar-path-count 9) 182]
+      [(!= text-count 0) 183]
+      [(!= suppressed-count 0) 184]
       [(not
           (string.eq
             (lint_core.lint-rule-message (lint_core.lint-rule-raw-arena-op-id))
@@ -1344,39 +1322,32 @@
           0
           (& (lint_driver.selfhost-lint-default-invocation true))))]
     (cond
-      [(not (= direct-count 1)) 115]
-      [(not (= direct-fallbacks 1)) 116]
-      [(not (= second-direct-count 1)) 117]
-      [(not (= second-direct-fallbacks 1)) 118]
-      [(not (= safe-status 1)) 100]
-      [(not (= safe-parses 1)) 101]
-      [(not (= safe-fallbacks 1)) 102]
-      [(not (= shadow-fallbacks 1)) 103]
-      [(not (= macro-status 1)) 178]
-      [(not (= macro-fallbacks 1)) 104]
-      [(not (= dotted-fallbacks 0)) 105]
-      [(not (= raw-field-status 0)) 186]
-      [(not (= raw-field-fallbacks 1)) 187]
-      [(not (= batch-status 0)) 106]
-      [(not (= (driver_tests.selfhost-lint-unsafe-surface-cache-parse-count) 1))
-        107]
-      [(not (= (driver_tests.selfhost-lint-unsafe-surface-cache-hit-count) 1))
-        108]
-      [(not (= (driver_tests.selfhost-lint-unused-unsafe-fallback-count) 0))
-        109]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-unused-unsafe-surface-required-total)
-            2))
+      [(!= direct-count 1) 115]
+      [(!= direct-fallbacks 1) 116]
+      [(!= second-direct-count 1) 117]
+      [(!= second-direct-fallbacks 1) 118]
+      [(!= safe-status 1) 100]
+      [(!= safe-parses 1) 101]
+      [(!= safe-fallbacks 1) 102]
+      [(!= shadow-fallbacks 1) 103]
+      [(!= macro-status 1) 178]
+      [(!= macro-fallbacks 1) 104]
+      [(!= dotted-fallbacks 0) 105]
+      [(!= raw-field-status 0) 186]
+      [(!= raw-field-fallbacks 1) 187]
+      [(!= batch-status 0) 106]
+      [(!= (driver_tests.selfhost-lint-unsafe-surface-cache-parse-count) 1) 107]
+      [(!= (driver_tests.selfhost-lint-unsafe-surface-cache-hit-count) 1) 108]
+      [(!= (driver_tests.selfhost-lint-unused-unsafe-fallback-count) 0) 109]
+      [(!= (driver_tests.selfhost-lint-unused-unsafe-surface-required-total) 2)
         110]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-unused-unsafe-surface-classified-total)
-            2))
+      [(!=
+          (driver_tests.selfhost-lint-unused-unsafe-surface-classified-total)
+          2)
         114]
-      [(not (= local-value-status 1)) 111]
-      [(not (= local-value-fallbacks 0)) 112]
-      [(not (= callable-value-fallbacks 1)) 113]
+      [(!= local-value-status 1) 111]
+      [(!= local-value-fallbacks 0) 112]
+      [(!= callable-value-fallbacks 1) 113]
       [(not
           (and
             (string.contains
@@ -1391,11 +1362,11 @@
               "target/lint_unsafe_surface/direct_parse_error.tl")
             (string.contains (& direct-parse-error) "reader:")))
         180]
-      [(not (= file-error-status 1)) 181]
-      [(not (= batch-error-status 1)) 182]
-      [(not (= package-error-status 1)) 183]
-      [(not (= batch-macro-status 1)) 184]
-      [(not (= package-macro-status 1)) 185]
+      [(!= file-error-status 1) 181]
+      [(!= batch-error-status 1) 182]
+      [(!= package-error-status 1) 183]
+      [(!= batch-macro-status 1) 184]
+      [(!= package-macro-status 1) 185]
       [else 42])))
 
 ;; Raw arena and mark interop require unsafe through import aliases.
@@ -1475,16 +1446,16 @@
     [moduleless-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
     (cond
-      [(not (= required 0)) 186]
-      [(not (= required-again 0)) 187]
-      [(not (= required-fallbacks 0)) 188]
-      [(not (= required-parses 1)) 189]
-      [(not (= required-hits 1)) 190]
-      [(not (= lookalike 1)) 191]
-      [(not (= local 1)) 192]
-      [(not (= known-fallbacks 2)) 193]
-      [(not (= moduleless 1)) 194]
-      [(not (= moduleless-fallbacks 3)) 195]
+      [(!= required 0) 186]
+      [(!= required-again 0) 187]
+      [(!= required-fallbacks 0) 188]
+      [(!= required-parses 1) 189]
+      [(!= required-hits 1) 190]
+      [(!= lookalike 1) 191]
+      [(!= local 1) 192]
+      [(!= known-fallbacks 2) 193]
+      [(!= moduleless 1) 194]
+      [(!= moduleless-fallbacks 3) 195]
       [else 42])))
 
 (define (lint-driver-smoke-copy-on-update-struct-self-test) : i64
@@ -1503,12 +1474,11 @@
         (lint_svec.new)
         false)]
     (cond
-      [(not
-          (=
-            (driver_tests.selfhost-lint-findings-rule-count
-              reported
-              (owned_view.compiler-owned-shared-view rule))
-            1))
+      [(!=
+          (driver_tests.selfhost-lint-findings-rule-count
+            reported
+            (owned_view.compiler-owned-shared-view rule))
+          1)
         81]
       [(not
           (lint-driver-smoke-finding-rule-line-ok?
@@ -1517,10 +1487,9 @@
             (owned_view.compiler-owned-shared-view rule)
             6))
         82]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-source-rule-count
-              "(defstruct Point
+      [(!=
+          (driver_tests.selfhost-lint-source-rule-count
+            "(defstruct Point
   (x i64)
   (y i64))
 (define (main [p : Point] [y : i64]) : i64
@@ -1528,47 +1497,44 @@
     ;; lint-allow: copy-on-update-struct
     (set! p (Point p.x y))
     p.y))"
-              (owned_view.compiler-owned-shared-view rule))
-            0))
+            (owned_view.compiler-owned-shared-view rule))
+          0)
         83]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-source-rule-count
-              "(defstruct Point
+      [(!=
+          (driver_tests.selfhost-lint-source-rule-count
+            "(defstruct Point
   (x i64)
   (y i64))
 (define (main [p : Point] [x : i64] [y : i64]) : i64
   (begin
     (set! p (Point (+ p.x x) y))
     p.y))"
-              (owned_view.compiler-owned-shared-view rule))
-            0))
+            (owned_view.compiler-owned-shared-view rule))
+          0)
         84]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-source-rule-count
-              "(defstruct Point
+      [(!=
+          (driver_tests.selfhost-lint-source-rule-count
+            "(defstruct Point
   (x i64)
   (y i64))
 (define (main [p : Point] [q : Point] [y : i64]) : i64
   (begin
     (set! p (Point q.x y))
     p.y))"
-              (owned_view.compiler-owned-shared-view rule))
-            0))
+            (owned_view.compiler-owned-shared-view rule))
+          0)
         85]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-source-rule-count
-              "(defenum State
+      [(!=
+          (driver_tests.selfhost-lint-source-rule-count
+            "(defenum State
   (A i64 i64)
   (B i64 i64))
 (define (main [s : State] [x : i64]) : i64
   (begin
     (set! s (B x 2))
     x))"
-              (owned_view.compiler-owned-shared-view rule))
-            0))
+            (owned_view.compiler-owned-shared-view rule))
+          0)
         86]
       [(not
           (string.eq
@@ -1582,18 +1548,17 @@
               (owned_view.compiler-owned-shared-view rule))
             (lint_core.lint-rule-copy-on-update-struct-suggestion)))
         88]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-source-rule-count
-              "(defstruct Point
+      [(!=
+          (driver_tests.selfhost-lint-source-rule-count
+            "(defstruct Point
   (x i64)
   (y i64))
 (define (main [p : Point] [y : i64]) : i64
   (begin
     (set! p (Point p.x y))
     p.y))"
-              rule)
-            1))
+            rule)
+          1)
         89]
       [else 42])))
 
@@ -1618,22 +1583,19 @@
     [compat : lint_core.LintFindings
       (lint-driver-smoke-source-findings-with-prefer-dotted-field-compat source)]
     (cond
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view ordinary))
-            0))
+      [(!=
+          (lint_core.lint-findings-count
+            (owned_view.compiler-owned-shared-view ordinary))
+          0)
         90]
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (owned_view.compiler-owned-shared-view compat))
-            0))
+      [(!=
+          (lint_core.lint-findings-count
+            (owned_view.compiler-owned-shared-view compat))
+          0)
         92]
-      [(not
-          (=
-            (lint_core.lint-findings-count ordinary)
-            (lint_core.lint-findings-count compat)))
+      [(!=
+          (lint_core.lint-findings-count ordinary)
+          (lint_core.lint-findings-count compat))
         94]
       [else 42])))
 
@@ -1641,40 +1603,36 @@
   (let
     [rule : String (lint_core.lint-rule-redundant-import-alias-id)]
     (cond
-      [(not
-          (=
-            (driver_tests.selfhost-lint-source-rule-count
-              (str_cat.str-cat
-                "(import pkg.data "
-                "as data)
+      [(!=
+          (driver_tests.selfhost-lint-source-rule-count
+            (str_cat.str-cat
+              "(import pkg.data "
+              "as data)
 (define (main) : i64 (data.value))")
-              (owned_view.compiler-owned-shared-view rule))
-            1))
+            (owned_view.compiler-owned-shared-view rule))
+          1)
         69]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-source-finding-count
-              "(import pkg.data)
+      [(!=
+          (driver_tests.selfhost-lint-source-finding-count
+            "(import pkg.data)
 (define (main) : i64 (data.value))")
-            0))
+          0)
         71]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-source-finding-count
-              "(import pkg.data as d)
+      [(!=
+          (driver_tests.selfhost-lint-source-finding-count
+            "(import pkg.data as d)
 (define (main) : i64 (d.value))")
-            0))
+          0)
         72]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-source-rule-count
-              (str_cat.str-cat
-                ";; lint-allow: redundant-import-alias
+      [(!=
+          (driver_tests.selfhost-lint-source-rule-count
+            (str_cat.str-cat
+              ";; lint-allow: redundant-import-alias
 (import pkg.data "
-                "as data)
+              "as data)
 (define (main) : i64 (data.value))")
-              (owned_view.compiler-owned-shared-view rule))
-            0))
+            (owned_view.compiler-owned-shared-view rule))
+          0)
         73]
       [(not
           (string.eq
@@ -1687,46 +1645,42 @@
   (let
     [rule : String (lint_core.lint-rule-redundant-function-name-id)]
     (cond
-      [(not
-          (=
-            (lint-driver-smoke-source-rule-count-with-redundant-function-name
-              "(module sample.vector)
+      [(!=
+          (lint-driver-smoke-source-rule-count-with-redundant-function-name
+            "(module sample.vector)
 (define (vector-push [x : i64]) : i64 x)
 (define (push [x : i64]) : i64 x)"
-              (owned_view.compiler-owned-shared-view rule))
-            1))
+            (owned_view.compiler-owned-shared-view rule))
+          1)
         75]
-      [(not
-          (=
-            (lint-driver-smoke-source-rule-count-with-redundant-function-name
-              "(module sample.vector)
+      [(!=
+          (lint-driver-smoke-source-rule-count-with-redundant-function-name
+            "(module sample.vector)
 (defmacro (build [module-name : Expr]) : Module
   `(begin
     (module ,module-name)
     (define (vector-push [x : i64]) : i64 x)))"
-              (owned_view.compiler-owned-shared-view rule))
-            1))
+            (owned_view.compiler-owned-shared-view rule))
+          1)
         76]
-      [(not
-          (=
-            (lint_core.lint-findings-count
-              (lint-driver-smoke-source-findings-with-redundant-function-name
-                "(module sample.vector)
+      [(!=
+          (lint_core.lint-findings-count
+            (lint-driver-smoke-source-findings-with-redundant-function-name
+              "(module sample.vector)
 (define (push [x : i64]) : i64 x)
 (defmacro (build [module-name : Expr]) : Module
   `(begin
     (module ,module-name)
     (define (push [x : i64]) : i64 x)))"))
-            0))
+          0)
         77]
-      [(not
-          (=
-            (lint-driver-smoke-source-rule-count-with-redundant-function-name
-              "(module sample.vector)
+      [(!=
+          (lint-driver-smoke-source-rule-count-with-redundant-function-name
+            "(module sample.vector)
 ;; lint-allow: redundant-function-name
 (define (vector-push [x : i64]) : i64 x)"
-              (owned_view.compiler-owned-shared-view rule))
-            0))
+            (owned_view.compiler-owned-shared-view rule))
+          0)
         78]
       [(not
           (string.eq
@@ -1833,40 +1787,35 @@
               (lint_core.lint-name-case-upper-camel-suggestion "bad-type")
               "BadType")))
         85]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-findings-rule-count
-              findings
-              (lint_core.lint-rule-global-name-case-id))
-            1))
+      [(!=
+          (driver_tests.selfhost-lint-findings-rule-count
+            findings
+            (lint_core.lint-rule-global-name-case-id))
+          1)
         86]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-findings-rule-count
-              findings
-              (lint_core.lint-rule-function-name-case-id))
-            4))
+      [(!=
+          (driver_tests.selfhost-lint-findings-rule-count
+            findings
+            (lint_core.lint-rule-function-name-case-id))
+          4)
         87]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-findings-rule-count
-              findings
-              (lint_core.lint-rule-type-name-case-id))
-            2))
+      [(!=
+          (driver_tests.selfhost-lint-findings-rule-count
+            findings
+            (lint_core.lint-rule-type-name-case-id))
+          2)
         88]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-findings-rule-count
-              findings
-              (lint_core.lint-rule-local-name-case-id))
-            5))
+      [(!=
+          (driver_tests.selfhost-lint-findings-rule-count
+            findings
+            (lint_core.lint-rule-local-name-case-id))
+          5)
         89]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-findings-rule-count
-              binder-findings
-              (lint_core.lint-rule-local-name-case-id))
-            6))
+      [(!=
+          (driver_tests.selfhost-lint-findings-rule-count
+            binder-findings
+            (lint_core.lint-rule-local-name-case-id))
+          6)
         90]
       [(not
           (lint-driver-smoke-name-case-rule-at-line?
@@ -1879,11 +1828,10 @@
             (lint-driver-smoke-name-case-spans-positive? findings)
             (lint-driver-smoke-name-case-spans-positive? binder-findings)))
         91]
-      [(not
-          (=
-            (lint-driver-smoke-name-case-rule-count
-              (lint-driver-smoke-source-findings-with-name-case
-                ";; lint-allow: global-name-case
+      [(!=
+          (lint-driver-smoke-name-case-rule-count
+            (lint-driver-smoke-source-findings-with-name-case
+              ";; lint-allow: global-name-case
 (define BadGlobal : i64 1)
 ;; lint-allow: type-name-case
 (defstruct bad-type (field i64))
@@ -1892,26 +1840,25 @@
 (define (good-function
   ;; lint-allow: local-name-case
   [BadParam : i64]) : i64 BadParam)"))
-            0))
+          0)
         92]
-      [(not
-          (=
-            (lint-driver-smoke-name-case-rule-count
-              (lint-driver-smoke-source-findings-with-name-case
-                (str_cat.str-cat
-                  "(defstruct GoodType (bad_Field i64))
+      [(!=
+          (lint-driver-smoke-name-case-rule-count
+            (lint-driver-smoke-source-findings-with-name-case
+              (str_cat.str-cat
+                "(defstruct GoodType (bad_Field i64))
 (defenum GoodEnum (bad-variant))
 (extern BadExtern : i64)
 (import pkg.data as BadAlias)
 ("
-                  "test BadTest unit)
+                "test BadTest unit)
 (defmacro (builder [T : type]) : Module
   `(begin
     (module generated.Bad)
     (define BadGenerated : i64 1)))")))
-            0))
+          0)
         93]
-      [(not (= (lint-driver-smoke-name-case-rule-count default-findings) 0)) 94]
+      [(!= (lint-driver-smoke-name-case-rule-count default-findings) 0) 94]
       [(not
           (and
             (not
@@ -1935,18 +1882,16 @@
                   (lint_core.lint-rule-type-name-case-id))
                 ""))))
         95]
-      [(not
-          (=
-            (lint-driver-smoke-name-case-rule-count
-              (owned_view.compiler-owned-shared-view module-findings))
-            3))
+      [(!=
+          (lint-driver-smoke-name-case-rule-count
+            (owned_view.compiler-owned-shared-view module-findings))
+          3)
         96]
-      [(not
-          (=
-            (driver_tests.selfhost-lint-findings-rule-count
-              module-findings
-              (lint_core.lint-rule-unused-variable-id))
-            0))
+      [(!=
+          (driver_tests.selfhost-lint-findings-rule-count
+            module-findings
+            (lint_core.lint-rule-unused-variable-id))
+          0)
         97]
       [(not
           (lint-driver-smoke-name-case-rule-at-line?
@@ -2013,8 +1958,6 @@
                   false
                   false
                   false
-                  false
-                  false
                   false)]
               (ci.intern-pool-len))]
           [(Err _) -1])]
@@ -2056,8 +1999,6 @@
                     false
                     false
                     false
-                    false
-                    false
                     false)]
                 (lint_core.lint-findings-count findings))]
             [(Err _) -1])]
@@ -2092,8 +2033,6 @@
                     false
                     false
                     false
-                    false
-                    false
                     false)]
                 (ci.intern-pool-len))]
             [(Err _) -2])]
@@ -2104,10 +2043,10 @@
         (lint_driver.selfhost-lint-reset-file-state!)
         (lint_driver.selfhost-lint-unsafe-surface-cache-release!)
         (cond
-          [(not (= first-count 0)) 221]
+          [(!= first-count 0) 221]
           [(<= cold-len 0) 222]
           [(not (> hits-after hits-before)) 223]
-          [(not (= cold-len warm-len)) 224]
+          [(!= cold-len warm-len) 224]
           [else 42])))))
 
 ;; Staged boolean/if rules: one line per finding of either rule, as
@@ -2236,11 +2175,10 @@
 (define (lint-driver-smoke-boolean-fix-plan [source : String]) : planner.LintFixPlan
   (let
     [findings : lint_core.LintFindings
-      (driver_tests.selfhost-lint-source-with-boolean-if-options
+      (driver_tests.selfhost-lint-source-with-roots
         "fix.tl"
         (string.copy (& source))
-        true
-        false)]
+        (lint_svec.new))]
     [snap : planner.LintFixSnapshot (planner.snapshot "fix.tl" source 1 true)]
     [slots : (__tl_dyn-array planner.LintFixCandidate)
       (__tl_make-array planner.LintFixCandidate findings.len)]
@@ -2312,24 +2250,10 @@
       (= third.edits.len 0)
       (= third.outcomes.len 0))))
 
-;; The staged rules report exactly the core spellings, render the replacement,
-;; offer one edit only when no comment is replaced, and stay off by default.
+;; The default-on rules report exactly the core spellings, render the
+;; replacement, and offer one edit only when no comment is replaced.
 (define (lint-driver-smoke-boolean-if-self-test) : i64
   (let
-    [enabled : String
-      (lint-driver-smoke-boolean-if-summary
-        (driver_tests.selfhost-lint-source-with-boolean-if-options
-          "lint_driver_smoke_test.tl"
-          (lint-driver-smoke-boolean-if-source)
-          true
-          true))]
-    [boolean-only : String
-      (lint-driver-smoke-boolean-if-summary
-        (driver_tests.selfhost-lint-source-with-boolean-if-options
-          "lint_driver_smoke_test.tl"
-          (lint-driver-smoke-boolean-if-source)
-          true
-          false))]
     [default : String
       (lint-driver-smoke-boolean-if-summary
         (driver_tests.selfhost-lint-source-with-roots
@@ -2337,14 +2261,9 @@
           (lint-driver-smoke-boolean-if-source)
           (lint_svec.new)))]
     (cond
-      [(not (lint-driver-smoke-boolean-if-summary-ok? (& enabled)))
-        (io.print-error enabled)
+      [(not (lint-driver-smoke-boolean-if-summary-ok? (& default)))
+        (io.print-error default)
         210]
-      [(or
-          (string.contains (& boolean-only) "identical-if-branches")
-          (not (string.contains (& boolean-only) "noncanonical")))
-        211]
-      [(not (string.eq (& default) "")) 212]
       [(not (lint-driver-smoke-boolean-fix-round-trip-ok?)) 213]
       [else 42])))
 
@@ -2395,30 +2314,30 @@
     [unreachable-arm-result : i64
       (driver_tests.selfhost-lint-unreachable-match-arm-self-test)]
     (cond
-      [(not (= core-result 42)) core-result]
-      [(not (= unused-import-result 42)) unused-import-result]
-      [(not (= import-forms-result 42)) import-forms-result]
-      [(not (= bare-import-result 42)) bare-import-result]
-      [(not (= redundant-import-result 42)) redundant-import-result]
-      [(not (= redundant-name-result 42)) redundant-name-result]
-      [(not (= dead-code-result 42)) dead-code-result]
-      [(not (= unused-assignment-result 42)) unused-assignment-result]
-      [(not (= single-cell-result 42)) single-cell-result]
-      [(not (= dynamic-array-literal-result 42)) dynamic-array-literal-result]
-      [(not (= concat-result 42)) concat-result]
-      [(not (= redundant-begin-result 42)) redundant-begin-result]
-      [(not (= boolean-if-result 42)) boolean-if-result]
-      [(not (= no-effect-result 42)) no-effect-result]
-      [(not (= unreachable-result 42)) unreachable-result]
-      [(not (= divergence-result 42)) divergence-result]
-      [(not (= unused-variable-result 42)) unused-variable-result]
-      [(not (= unused-unsafe-result 42)) unused-unsafe-result]
-      [(not (= raw-arena-result 42)) raw-arena-result]
-      [(not (= unsafe-surface-result 42)) unsafe-surface-result]
-      [(not (= arena-interop-effect-result 42)) arena-interop-effect-result]
-      [(not (= copy-result 42)) copy-result]
-      [(not (= dotted-compat-result 42)) dotted-compat-result]
-      [(not (= name-case-result 42)) name-case-result]
-      [(not (= intern-isolation-result 42)) intern-isolation-result]
-      [(not (= unreachable-arm-result 42)) (+ 900 unreachable-arm-result)]
+      [(!= core-result 42) core-result]
+      [(!= unused-import-result 42) unused-import-result]
+      [(!= import-forms-result 42) import-forms-result]
+      [(!= bare-import-result 42) bare-import-result]
+      [(!= redundant-import-result 42) redundant-import-result]
+      [(!= redundant-name-result 42) redundant-name-result]
+      [(!= dead-code-result 42) dead-code-result]
+      [(!= unused-assignment-result 42) unused-assignment-result]
+      [(!= single-cell-result 42) single-cell-result]
+      [(!= dynamic-array-literal-result 42) dynamic-array-literal-result]
+      [(!= concat-result 42) concat-result]
+      [(!= redundant-begin-result 42) redundant-begin-result]
+      [(!= boolean-if-result 42) boolean-if-result]
+      [(!= no-effect-result 42) no-effect-result]
+      [(!= unreachable-result 42) unreachable-result]
+      [(!= divergence-result 42) divergence-result]
+      [(!= unused-variable-result 42) unused-variable-result]
+      [(!= unused-unsafe-result 42) unused-unsafe-result]
+      [(!= raw-arena-result 42) raw-arena-result]
+      [(!= unsafe-surface-result 42) unsafe-surface-result]
+      [(!= arena-interop-effect-result 42) arena-interop-effect-result]
+      [(!= copy-result 42) copy-result]
+      [(!= dotted-compat-result 42) dotted-compat-result]
+      [(!= name-case-result 42) name-case-result]
+      [(!= intern-isolation-result 42) intern-isolation-result]
+      [(!= unreachable-arm-result 42) (+ 900 unreachable-arm-result)]
       [else 42])))

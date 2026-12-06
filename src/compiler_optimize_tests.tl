@@ -5288,8 +5288,54 @@
         (ir.CompilerIrInstr.Load 4 (Var 3) (F64))
         (ir.CompilerIrInstr.Return (Some (I64 0)))))))
 
-;; NEGATIVE: access:copy-lanes. A whole-object copy over a word of lanes would
-;; have to carry the bytes no lane names.
+;; POSITIVE packed word: storing a signed narrow lane (`i8`) and an unsigned
+;; narrow lane (`u8`) in a word also read as `u64` promotes to `word-set = 3`,
+;; preserves sign-extension on signed load, and keeps uninitialized padding 0.
+(define (opt-agsplit-packed-signed-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (opt-agsplit-block
+      "entry"
+      (opt-test-instrs
+        (opt-agsplit-alloc 1 8)
+        (opt-agsplit-gep 2 1 0)
+        (ir.CompilerIrInstr.StorePtr (Var 2) (I64 200) (U8))
+        (opt-agsplit-gep 3 1 1)
+        (ir.CompilerIrInstr.StorePtr (Var 3) (I64 -5) (I8))
+        (ir.CompilerIrInstr.Load 4 (Var 3) (I8))
+        (ir.CompilerIrInstr.Cast 5 (Var 4) (I8) (I64))
+        (ir.CompilerIrInstr.Load 6 (Var 1) (U64))
+        (ir.CompilerIrInstr.BinOp 7 (ShrU64) (Var 6) (I64 16) (U64))
+        (ir.CompilerIrInstr.Cast 8 (Var 7) (U64) (I64))
+        (ir.CompilerIrInstr.BinOp 9 (Add) (Var 5) (Var 8) (I64))
+        (ir.CompilerIrInstr.Return (Some (Var 9)))))))
+
+;; POSITIVE packed bool: storing `false` at byte 0 and nonzero `i32` at byte 4
+;; in a packed word must still load `false` (upper bits masked) on `branch`.
+(define (opt-agsplit-packed-bool-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (opt-agsplit-block
+      "entry"
+      (opt-test-instrs
+        (opt-agsplit-alloc 1 8)
+        (opt-agsplit-gep 2 1 0)
+        (ir.CompilerIrInstr.StorePtr (Var 2) (Bool false) (Bool))
+        (opt-agsplit-gep 3 1 4)
+        (ir.CompilerIrInstr.StorePtr (Var 3) (I64 7) (I32))
+        (ir.CompilerIrInstr.Load 4 (Var 1) (U64))
+        (opt-agsplit-load-bool 5 2)
+        (ir.CompilerIrInstr.Branch
+          (Var 5)
+          (ir.compiler-ir-label "bad")
+          (ir.compiler-ir-label "good"))))
+    (opt-agsplit-block
+      "bad"
+      (opt-test-instrs (ir.CompilerIrInstr.Return (Some (I64 99)))))
+    (opt-agsplit-block
+      "good"
+      (opt-test-instrs (ir.CompilerIrInstr.Return (Some (I64 17)))))))
+
+;; POSITIVE packed copy-lanes: a whole-word 8-byte-aligned copy over a word
+;; holding narrow lanes promotes that word to packed `u64` (`word-set = 3`).
 (define (opt-agsplit-copy-lanes-blocks) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks
     (opt-agsplit-block
@@ -5360,8 +5406,18 @@
       (opt-agsplit-optimized (opt-agsplit-lanes-blocks) 11)]
     [lane-overlap : ir.CompilerIrFunction
       (opt-agsplit-split (opt-agsplit-lane-overlap-blocks) 5)]
+    [lane-overlap-opt : ir.CompilerIrFunction
+      (opt-agsplit-optimized (opt-agsplit-lane-overlap-blocks) 5)]
     [copy-lanes : ir.CompilerIrFunction
       (opt-agsplit-split (opt-agsplit-copy-lanes-blocks) 5)]
+    [packed-signed : ir.CompilerIrFunction
+      (opt-agsplit-split (opt-agsplit-packed-signed-blocks) 10)]
+    [packed-signed-opt : ir.CompilerIrFunction
+      (opt-agsplit-optimized (opt-agsplit-packed-signed-blocks) 10)]
+    [packed-bool : ir.CompilerIrFunction
+      (opt-agsplit-split (opt-agsplit-packed-bool-blocks) 6)]
+    [packed-bool-opt : ir.CompilerIrFunction
+      (opt-agsplit-optimized (opt-agsplit-packed-bool-blocks) 6)]
     [dynamic-gep : ir.CompilerIrFunction
       (opt-agsplit-split (opt-agsplit-dynamic-gep-blocks) 6)]
     [partial-copy : ir.CompilerIrFunction
@@ -5451,17 +5507,69 @@
             200)
           0)
         20]
+      ;; POSITIVE packed word (overlap & copy-lanes): promoted to `u64` with
+      ;; zeroed padding, signed extraction, and upper-bit masking on `bool`.
       [(!=
           (opt-agsplit-count-function lane-overlap (opt-agsplit-kind-load) 0)
-          1)
+          0)
         21]
+      [(!=
+          (opt-agsplit-count-function
+            lane-overlap
+            (opt-agsplit-kind-tl-alloc)
+            0)
+          0)
+        28]
+      [(!=
+          (opt-agsplit-count-function
+            lane-overlap-opt
+            (opt-agsplit-kind-return-literal)
+            5)
+          1)
+        29]
       [(!=
           (opt-agsplit-count-function
             copy-lanes
             (opt-agsplit-kind-copy-bytes)
             0)
-          1)
+          0)
         22]
+      [(!=
+          (opt-agsplit-count-function copy-lanes (opt-agsplit-kind-tl-alloc) 0)
+          0)
+        30]
+      [(!=
+          (opt-agsplit-count-function
+            packed-signed
+            (opt-agsplit-kind-tl-alloc)
+            0)
+          0)
+        31]
+      [(!=
+          (opt-agsplit-count-function
+            packed-signed-opt
+            (opt-agsplit-kind-return-literal)
+            -5)
+          1)
+        32]
+      [(!=
+          (opt-agsplit-count-function packed-bool (opt-agsplit-kind-tl-alloc) 0)
+          0)
+        33]
+      [(!=
+          (opt-agsplit-count-function
+            packed-bool-opt
+            (opt-agsplit-kind-return-literal)
+            17)
+          1)
+        34]
+      [(!=
+          (opt-agsplit-count-function
+            packed-bool-opt
+            (opt-agsplit-kind-return-literal)
+            99)
+          0)
+        35]
       [(!= (opt-agsplit-count-function dynamic-gep (opt-agsplit-kind-load) 0) 1)
         15]
       [(!=
@@ -5544,7 +5652,7 @@
             [(= mode 1) (opt-agsplit-copy-blocks)]
             [(= mode 2) (opt-agsplit-call-arg-blocks)]
             [(= mode 3) (opt-agsplit-escape-call-blocks)]
-            [(= mode 4) (opt-agsplit-lane-overlap-blocks)]
+            [(= mode 4) (opt-agsplit-float-mix-blocks)]
             [(= mode 5) (opt-agsplit-dynamic-gep-blocks)]
             [(= mode 6) (opt-agsplit-partial-copy-blocks)]
             [else (opt-agsplit-stored-pointer-blocks)]))]
@@ -33601,6 +33709,7 @@
        %5 = add %4, 1 : i64
        jump loop
      exit:
+       store_ptr %15, %11 : i64
        return %11"))
 
 ;; Entry-preheader profitability fixture. The first two arithmetic values are
@@ -33698,17 +33807,6 @@
                   loops
                   (opt.opt-natural-loop-header outer)
                   (opt.opt-natural-loop-body outer)
-                  true
-                  blocks
-                  (opt.opt-used-array-new 64))]
-              [ungated : (__tl_dyn-array i64)
-                (opt.opt-licm-hot-use-vars
-                  context
-                  latch-id
-                  loops
-                  (opt.opt-natural-loop-header outer)
-                  (opt.opt-natural-loop-body outer)
-                  false
                   blocks
                   (opt.opt-used-array-new 64))]
               (cond
@@ -33717,14 +33815,62 @@
                 [(not (opt.opt-used-array-contains hot 12)) 5]
                 [(not (opt.opt-used-array-contains hot 13)) 6]
                 [(not (opt.opt-used-array-contains hot 14)) 7]
-                [(not (opt.opt-used-array-contains ungated 10)) 8]
                 ;; A compare whose every use is a branch condition is not
-                ;; collected, gated or not; one with a non-branch use still is.
+                ;; collected; one with a non-branch use still is.
                 [(opt.opt-used-array-contains hot 24) 9]
-                [(opt.opt-used-array-contains ungated 24) 10]
                 [(not (opt.opt-used-array-contains hot 25)) 11]
-                [(not (opt.opt-used-array-contains ungated 25)) 12]
                 [else 42]))])])))
+
+;; Non-entry switch/branching loop with guaranteed vs cold-arm `Word` & `Gep`:
+;; guaranteed slice projections and geps hoist to `pre`, while cold-arm ones
+;; stay in `cold` instead of pinning registers across the entire loop.
+(define (opt-licm-cold-word-gep-function) : ir.CompilerIrFunction
+  (Function
+    (opt-test-symbol "licm_cold_word_gep_fixture")
+    (irt.params
+      "flag=%0:bool, hot_slice=%1:String, cold_slice=%2:String, idx=%3:i64")
+    (I64)
+    16
+    (irt.blocks
+      "entry:
+         branch %0, pre, exit
+       pre:
+         jump loop
+       loop:
+         %4 = word %1, 0 : u64
+         %5 = gep %4, %3 : i32
+         %6 = load %5 : i32
+         branch %0, cold, latch
+       cold:
+         %7 = word %2, 0 : u64
+         %8 = gep %7, %3 : i32
+         %9 = load %8 : i32
+         %10 = cast %9 : i32 to i64
+         %11 = add %10, 1 : i64
+         jump latch
+       latch:
+         branch %0, loop, exit
+       exit:
+         return 0")
+    Ordinary
+    false))
+
+(define (opt-licm-count-word-label-blocks
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [target : i64]) : i64
+  (let
+    [count : i64 0]
+    (for [bi (iterator.range 0 (array-length blocks))]
+      (match (& (array-ref blocks bi))
+        [(Block label instrs)
+          (when
+            (= label target)
+            (for [ii
+              (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                [(Word _ _ _ _) (+= count 1)]
+                [_ unit])))]))
+    count))
 
 (define (compiler-optimize-licm-profitability-self-test) : i64
   (let
@@ -33735,6 +33881,27 @@
       (opt-licm-optimized-function (opt-licm-profitability-blocks true))]
     [non-entry : ir.CompilerIrBlockList
       (opt.opt-function-blocks non-entry-func)]
+    [cold-wg-early-func : ir.CompilerIrFunction
+      (opt.opt-licm-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (opt-licm-cold-word-gep-function)))]
+    [cold-wg-early : ir.CompilerIrBlockList
+      (opt.opt-function-blocks cold-wg-early-func)]
+    [cold-wg-late-func : ir.CompilerIrFunction
+      (let
+        [func : ir.CompilerIrFunction (opt-licm-cold-word-gep-function)]
+        (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
+          false
+          (& (opt_i64_i64_map.with-capacity 1))
+          (& (opt_i64_i64_map.with-capacity 1))
+          (& (opt.opt-global-cell-summary-empty))
+          true
+          (& func))
+          [(Result next _) next]))]
+    [cold-wg-late : ir.CompilerIrBlockList
+      (opt.opt-function-blocks cold-wg-late-func)]
     (cond
       [(not (= (opt-licm-hot-use-self-test) 42)) 1]
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& entry-func)))))
@@ -33775,22 +33942,81 @@
             (opt-count-arith-label-blocks
               (ir.compiler-ir-block-list-view non-entry)
               (ir.compiler-ir-label "pre"))
-            4))
+            0))
         8]
       [(not
           (=
             (opt-count-arith-label-blocks
               (ir.compiler-ir-block-list-view non-entry)
               (ir.compiler-ir-label "loop"))
-            0))
+            2))
         9]
       [(not
           (=
             (opt-count-arith-label-blocks
               (ir.compiler-ir-block-list-view non-entry)
               (ir.compiler-ir-label "cold"))
-            0))
+            2))
         10]
+      [(not
+          (=
+            (opt-count-gep-label-blocks
+              (ir.compiler-ir-block-list-view non-entry)
+              (ir.compiler-ir-label "pre"))
+            1))
+        11]
+      [(not
+          (opt.opt-verify-ok?
+            (& (opt.opt-verify-function (& cold-wg-early-func)))))
+        12]
+      ;; Early mode: cold Gep stays in `cold` while early Word hoisting is
+      ;; preserved for BCE/GVN; late mode gates both Word and Gep on hot-uses.
+      [(not
+          (=
+            (opt-licm-count-word-label-blocks
+              (ir.compiler-ir-block-list-view cold-wg-early)
+              (ir.compiler-ir-label "pre"))
+            2))
+        13]
+      [(not
+          (=
+            (opt-count-gep-label-blocks
+              (ir.compiler-ir-block-list-view cold-wg-early)
+              (ir.compiler-ir-label "pre"))
+            1))
+        14]
+      [(not
+          (=
+            (opt-count-gep-label-blocks
+              (ir.compiler-ir-block-list-view cold-wg-early)
+              (ir.compiler-ir-label "cold"))
+            1))
+        15]
+      [(not
+          (opt.opt-verify-ok?
+            (& (opt.opt-verify-function (& cold-wg-late-func)))))
+        16]
+      [(not
+          (=
+            (opt-licm-count-word-label-blocks
+              (ir.compiler-ir-block-list-view cold-wg-late)
+              (ir.compiler-ir-label "pre"))
+            1))
+        17]
+      [(not
+          (=
+            (opt-licm-count-word-label-blocks
+              (ir.compiler-ir-block-list-view cold-wg-late)
+              (ir.compiler-ir-label "cold"))
+            1))
+        18]
+      [(not
+          (=
+            (opt-count-gep-label-blocks
+              (ir.compiler-ir-block-list-view cold-wg-late)
+              (ir.compiler-ir-label "cold"))
+            1))
+        19]
       [else 42])))
 
 (define (opt-licm-simd-instr-kind [instr : ir.CompilerIrInstr] [dst : i64]) : i64
@@ -39531,6 +39757,131 @@ exit:
         [(Block _ instrs) (opt-unroll-test-count-load-instr-seq instrs 0)])]))
 
 ;; The load-AND-store body class and its own copy factor.
+;; Check-free `f64` word-merge (AXPY shape) earns K=4; nested checked inner
+;; loop caps at K=4 without a cascade while check-free nested reduction keeps
+;; K=16.
+(define (opt-unroll-f64-merge-test-function) : ir.CompilerIrFunction
+  (Function
+    (opt-test-symbol "unroll_f64_merge_fixture")
+    (irt.params "n=%0:i64, dst=%1:u64, src=%2:u64, alpha=%3:f64")
+    (I64)
+    13
+    (irt.blocks
+      "entry:
+         jump body
+       body:
+         %4 = phi [0, entry], [%11, body] : i64
+         %5 = gep %1, %4 : f64
+         %6 = load %5 : f64
+         %7 = gep %2, %4 : f64
+         %8 = load %7 : f64
+         %9 = mul %3, %8 : f64
+         %10 = add %6, %9 : f64
+         store_ptr %5, %10 : f64
+         %11 = add %4, 1 : i64
+         %12 = lt %11, %0 : i64
+         branch %12, body, exit
+       exit:
+         return %0")
+    Ordinary
+    false))
+
+(define (opt-unroll-nested-inner-test-function [checked? : bool]) : ir.CompilerIrFunction
+  (Function
+    (opt-test-symbol "unroll_nested_inner_fixture")
+    (irt.params "rows=%0:i64, cols=%1:i64, vals=%2:u64")
+    (I64)
+    14
+    (if checked?
+      (irt.blocks
+        "entry:
+           jump outer
+         outer:
+           %3 = phi [0, entry], [%11, outer_latch] : i64
+           jump inner
+         inner:
+           %4 = phi [0, outer], [%9, inner] : i64
+           %5 = phi [0, outer], [%8, inner] : i64
+           bounds_check %4, %1 message \"inner__bounds_ok.0\"
+           %6 = gep %2, %4 : i64
+           %7 = load %6 : i64
+           %8 = add %5, %7 : i64
+           %9 = add %4, 1 : i64
+           %10 = lt %9, %1 : i64
+           branch %10, inner, outer_latch
+         outer_latch:
+           %11 = add %3, 1 : i64
+           %12 = lt %11, %0 : i64
+           branch %12, outer, exit
+         exit:
+           return %0")
+      (irt.blocks
+        "entry:
+           jump outer
+         outer:
+           %3 = phi [0, entry], [%11, outer_latch] : i64
+           jump inner
+         inner:
+           %4 = phi [0, outer], [%9, inner] : i64
+           %5 = phi [0, outer], [%8, inner] : i64
+           %6 = gep %2, %4 : i64
+           %7 = load %6 : i64
+           %8 = add %5, %7 : i64
+           %9 = add %4, 1 : i64
+           %10 = lt %9, %1 : i64
+           branch %10, inner, outer_latch
+         outer_latch:
+           %11 = add %3, 1 : i64
+           %12 = lt %11, %0 : i64
+           branch %12, outer, exit
+         exit:
+           return %0"))
+    Ordinary
+    false))
+
+(define (opt-unroll-f64-and-nested-ok?) : bool
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [f64-func : ir.CompilerIrFunction
+      (opt.opt-unroll-function bases (& (opt-unroll-f64-merge-test-function)))]
+    [f64-out : ir.CompilerIrBlockList (opt.opt-function-blocks f64-func)]
+    [nested-chk : ir.CompilerIrFunction
+      (opt.opt-unroll-function
+        bases
+        (& (opt-unroll-nested-inner-test-function true)))]
+    [nested-chk-out : ir.CompilerIrBlockList
+      (opt.opt-function-blocks nested-chk)]
+    [nested-free : ir.CompilerIrFunction
+      (opt.opt-unroll-function
+        bases
+        (& (opt-unroll-nested-inner-test-function false)))]
+    [nested-free-out : ir.CompilerIrBlockList
+      (opt.opt-function-blocks nested-free)]
+    (and
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& f64-func))))
+      (=
+        (opt-unroll-test-count-store-ptr-in-block
+          f64-out
+          (ir.compiler-ir-label "body__unroll_body"))
+        4)
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& nested-chk))))
+      (=
+        (opt-unroll-test-count-load-in-block
+          nested-chk-out
+          (ir.compiler-ir-label "inner__unroll_body"))
+        4)
+      (match (opt.opt-cfg-find-block
+        nested-chk-out
+        (ir.compiler-ir-label "inner__unroll_body2"))
+        [(No) true]
+        [(Some _) false])
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& nested-free))))
+      (>=
+        (opt-unroll-test-count-load-in-block
+          nested-free-out
+          (ir.compiler-ir-label "inner__unroll_body"))
+        16))))
+
 (define (compiler-optimize-unroll-load-store-self-test) : i64
   (let
     [merge-func : ir.CompilerIrFunction
@@ -39638,6 +39989,7 @@ exit:
           (opt.opt-unroll-body-instr-ok?
             (& (irt.instr "bounds_check %3, %0 message \"body__bounds_ok.0\""))))
         19]
+      [(not (opt-unroll-f64-and-nested-ok?)) 20]
       [else 42])))
 
 ;; --- UNR-2: the descending shift ---------------------------------------------
@@ -75603,8 +75955,10 @@ done:
       (let
         [func (opt.opt-bce-version-function (& versioned3))]
         (opt.opt-function-blocks func))]
+    [budget : i64 (opt.opt-loop-apply-budget)]
     [capped : ir.CompilerIrFunction
-      (opt.opt-bce-version-function (& (opt-loop-budget-bce-function 5)))]
+      (opt.opt-bce-version-function
+        (& (opt-loop-budget-bce-function (+ budget 1))))]
     [out5 : ir.CompilerIrBlockList (opt.opt-function-blocks capped)]
     [round5 : ir.CompilerIrFunction (opt.opt-bce-version-function (& capped))]
     [round5-out : ir.CompilerIrBlockList (opt.opt-function-blocks round5)]
@@ -75644,36 +75998,48 @@ done:
         6]
       ;; Idempotence on the fully transformed function.
       [(not (= (ir.compiler-ir-block-list-count round2-3-out) 13)) 7]
-      ;; Budget cap: five eligible loops, exactly (opt-loop-apply-budget)
-      ;; transform, in scan order -- loop4 is the one left behind.
+      ;; Budget cap: budget + 1 eligible loops, exactly (opt-loop-apply-budget)
+      ;; transform in scan order -- the last loop is left for the next round.
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& capped))))) 8]
-      [(not (= (ir.compiler-ir-block-list-count out5) 19)) 9]
+      [(not (= (ir.compiler-ir-block-list-count out5) (+ (* 4 budget) 3))) 9]
       [(match (opt.opt-cfg-find-block
           out5
-          (ir.compiler-ir-label "loop3__bce_fast"))
+          (opt-loop-budget-label "loop" (- budget 1)))
           [(No) true]
-          [(Some _) false])
+          [(Some _)
+            (match (opt.opt-cfg-find-block
+              out5
+              (opt.opt-clone-suffixed
+                (opt-loop-budget-label "loop" (- budget 1))
+                "__bce_fast"))
+              [(No) true]
+              [(Some _) false])])
         10]
       [(match (opt.opt-cfg-find-block
           out5
-          (ir.compiler-ir-label "loop4__bce_fast"))
+          (opt.opt-clone-suffixed
+            (opt-loop-budget-label "loop" budget)
+            "__bce_fast"))
           [(No) false]
           [(Some _) true])
         11]
-      ;; ... and loop4 keeps its check this invocation.
+      ;; ... and the last loop keeps its check this invocation.
       [(not
           (=
             (opt-bce-version-test-block-checks
               out5
-              (ir.compiler-ir-label "loop4"))
+              (opt-loop-budget-label "loop" budget))
             1))
         12]
-      ;; The next pipeline iteration's invocation picks up exactly loop4.
+      ;; The next pipeline iteration's invocation picks up that last loop.
       [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& round5))))) 13]
-      [(not (= (ir.compiler-ir-block-list-count round5-out) 21)) 14]
+      [(not (= (ir.compiler-ir-block-list-count round5-out) (+ (* 4 budget) 5)))
+        14]
       [(match (opt.opt-cfg-find-block
           round5-out
-          (ir.compiler-ir-label "loop4__bce_fast"))
+          (opt.opt-clone-suffixed
+            (opt-loop-budget-label "loop" budget)
+            "__bce_fast"))
           [(No) true]
           [(Some _) false])
         15]

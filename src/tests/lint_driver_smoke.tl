@@ -1956,6 +1956,74 @@
         98]
       [else 42])))
 
+(define (lint-driver-smoke-intern-len-after-lint
+  [path : (& str)]
+  [source : (& str)]
+  [roots : (& lint_svec.Vec)]
+  [invocation : (& lint_driver.SelfhostLintInvocation)]) : i64
+  (match (lint_driver.selfhost-lint-source-findings
+    path
+    (string.copy source)
+    roots
+    (& (lint_driver.SelfhostLintCheckContext.FileContext))
+    (lint_driver.selfhost-lint-language-cfgs invocation)
+    (& invocation.policy)
+    0)
+    [(Ok _) (ci.intern-pool-len)]
+    [(Err _) -1]))
+
+(define (lint-driver-smoke-check-counts [path : (& str)] [source : (& str)]) : i64
+  (let
+    [invocation : lint_driver.SelfhostLintInvocation
+      (lint_driver.selfhost-lint-default-invocation true)]
+    [parses : i64 lint_driver.selfhost-lint-parse-count]
+    [checks : i64 lint_driver.selfhost-lint-check-count]
+    [reparses : i64 lint_driver.selfhost-lint-check-reparse-count]
+    [linted : bool
+      (match (lint_driver.selfhost-lint-source-findings
+        path
+        (string.copy source)
+        (& (lint_svec.new))
+        (& (lint_driver.SelfhostLintCheckContext.FileContext))
+        (lint_driver.selfhost-lint-language-cfgs (& invocation))
+        (& invocation.policy)
+        0)
+        [(Ok _) true]
+        [(Err _) false])]
+    (lint_driver.selfhost-lint-reset-file-state!)
+    ;; parses, checks and reparses packed as decimal digits.
+    (if linted
+      (+
+        (* 100 (- lint_driver.selfhost-lint-parse-count parses))
+        (* 10 (- lint_driver.selfhost-lint-check-count checks))
+        (- lint_driver.selfhost-lint-check-reparse-count reparses))
+      -1)))
+
+;; Each linted source is parsed once and checked once from that parse. Only a
+;; source whose `test` cfg selection can change its parse is reparsed by its
+;; one check.
+(define (lint-driver-smoke-one-check-self-test) : i64
+  (let
+    [plain : i64
+      (lint-driver-smoke-check-counts
+        "target/lint_one_check/plain.tl"
+        "(define (one) : i64 1)
+(define (main) : i64
+  (one))")]
+    [inline-test : i64
+      (lint-driver-smoke-check-counts
+        "target/lint_one_check/inline_test.tl"
+        "(define (one) : i64 1)\n(test one-is-one (one))")]
+    [cfg-test : i64
+      (lint-driver-smoke-check-counts
+        "target/lint_one_check/cfg_test.tl"
+        "(define (one) : i64 1)\n(cfg test (define (two) : i64 2))\n(test one-is-one (one))")]
+    (cond
+      [(not (= plain 110)) 231]
+      [(not (= inline-test 110)) 232]
+      [(not (= cfg-test 111)) 233]
+      [else 42])))
+
 (define (lint-driver-smoke-typed-intern-isolation-self-test) : i64
   (load.compiler-load-test-mkdir "target/lint_intern_isolation")
   (lint-driver-smoke-write-text
@@ -1984,123 +2052,47 @@
       (string.copy (& second-path))
       (string.copy (& second-src)))
     (lint_svec.push-ref! (&mut roots) "target/lint_intern_isolation")
-    ;; Cold surface cache: `shared_dep.tl` is parsed during unsafe-surface prep.
+    ;; Cold surface cache: `shared_dep.tl` is parsed during unsafe-surface prep
+    ;; from inside the file's one parse/check session.
     (lint_driver.selfhost-lint-reset-file-state!)
     (lint_driver.selfhost-lint-unsafe-surface-cache-reset!)
     (let
-      [cold-pools : ast.AstNodePoolContext
-        (ast.ast-node-pool-context-new-with-capacities 64 64)]
-      [_use-cold : unit
-        (unsafe
-          (ast.ast-node-pool-compat-context-use! cold-pools))]
       [cold-len : i64
-        (match (parse_core.parse-ast-source-diagnostic-with-cfg-and-pools
-          (string.copy (& second-path))
+        (lint-driver-smoke-intern-len-after-lint
+          (& second-path)
           (& second-src)
-          (lint_driver.selfhost-lint-language-cfgs (& invocation))
-          cold-pools)
-          [(Ok program)
-            (let
-              [_findings : lint_core.LintFindings
-                (lint_driver.selfhost-lint-program-and-typed-findings
-                  (string.copy (& second-path))
-                  (string.copy (& second-src))
-                  program
-                  (lint_svec.clone-vec (& roots))
-                  (& (lint_driver.SelfhostLintCheckContext.FileContext))
-                  (lint_driver.selfhost-lint-language-cfgs (& invocation))
-                  false
-                  false
-                  false
-                  false
-                  false
-                  false
-                  false)]
-              (ci.intern-pool-len))]
-          [(Err _) -1])]
-      (ast.ast-node-pool-compat-context-clear!)
-      (ast.ast-node-pool-context-destroy-storage! cold-pools)
+          (& roots)
+          (& invocation))]
       ;; Warm surface cache via `first.tl`, reset per-file state (keeping batch
       ;; surface cache warm), then lint `second.tl`: surface cache must hit and
       ;; typed checking must still finish with the exact same intern pool count.
       (lint_driver.selfhost-lint-reset-file-state!)
       (lint_driver.selfhost-lint-unsafe-surface-cache-reset!)
       (let
-        [first-path : String "target/lint_intern_isolation/first.tl"]
-        [first-src : String
-          "(import shared_dep)
-(define (use-first) : i64
-  (shared_dep.dep-ok))"]
-        [first-pools : ast.AstNodePoolContext
-          (ast.ast-node-pool-context-new-with-capacities 64 64)]
-        [_use-first : unit
-          (unsafe
-            (ast.ast-node-pool-compat-context-use! first-pools))]
         [first-count : i64
-          (match (parse_core.parse-ast-source-diagnostic-with-cfg-and-pools
-            (string.copy (& first-path))
-            (& first-src)
+          (match (lint_driver.selfhost-lint-source-findings
+            "target/lint_intern_isolation/first.tl"
+            "(import shared_dep)
+(define (use-first) : i64
+  (shared_dep.dep-ok))"
+            (& roots)
+            (& (lint_driver.SelfhostLintCheckContext.FileContext))
             (lint_driver.selfhost-lint-language-cfgs (& invocation))
-            first-pools)
-            [(Ok program)
-              (let
-                [findings : lint_core.LintFindings
-                  (lint_driver.selfhost-lint-program-and-typed-findings
-                    (string.copy (& first-path))
-                    (string.copy (& first-src))
-                    program
-                    (lint_svec.clone-vec (& roots))
-                    (& (lint_driver.SelfhostLintCheckContext.FileContext))
-                    (lint_driver.selfhost-lint-language-cfgs (& invocation))
-                    false
-                    false
-                    false
-                    false
-                    false
-                    false
-                    false)]
-                (lint_core.lint-findings-count findings))]
+            (& invocation.policy)
+            0)
+            [(Ok findings) (lint_core.lint-findings-count findings)]
             [(Err _) -1])]
-        [_clear-first : unit (ast.ast-node-pool-compat-context-clear!)]
-        [_destroy-first : unit
-          (ast.ast-node-pool-context-destroy-storage! first-pools)]
         [_reset-between : unit (lint_driver.selfhost-lint-reset-file-state!)]
         [hits-before : i64
           (driver_tests.selfhost-lint-unsafe-surface-cache-hit-count)]
-        [warm-pools : ast.AstNodePoolContext
-          (ast.ast-node-pool-context-new-with-capacities 64 64)]
-        [_use-warm : unit
-          (unsafe
-            (ast.ast-node-pool-compat-context-use! warm-pools))]
         [warm-len : i64
-          (match (parse_core.parse-ast-source-diagnostic-with-cfg-and-pools
-            (string.copy (& second-path))
+          (lint-driver-smoke-intern-len-after-lint
+            (& second-path)
             (& second-src)
-            (lint_driver.selfhost-lint-language-cfgs (& invocation))
-            warm-pools)
-            [(Ok program)
-              (let
-                [_findings : lint_core.LintFindings
-                  (lint_driver.selfhost-lint-program-and-typed-findings
-                    (string.copy (& second-path))
-                    (string.copy (& second-src))
-                    program
-                    (lint_svec.clone-vec (& roots))
-                    (& (lint_driver.SelfhostLintCheckContext.FileContext))
-                    (lint_driver.selfhost-lint-language-cfgs (& invocation))
-                    false
-                    false
-                    false
-                    false
-                    false
-                    false
-                    false)]
-                (ci.intern-pool-len))]
-            [(Err _) -2])]
+            (& roots)
+            (& invocation))]
         [hits-after : i64
           (driver_tests.selfhost-lint-unsafe-surface-cache-hit-count)]
-        (ast.ast-node-pool-compat-context-clear!)
-        (ast.ast-node-pool-context-destroy-storage! warm-pools)
         (lint_driver.selfhost-lint-reset-file-state!)
         (lint_driver.selfhost-lint-unsafe-surface-cache-release!)
         (cond
@@ -2392,6 +2384,7 @@
     [name-case-result : i64 (lint-driver-smoke-name-case-self-test)]
     [intern-isolation-result : i64
       (lint-driver-smoke-typed-intern-isolation-self-test)]
+    [one-check-result : i64 (lint-driver-smoke-one-check-self-test)]
     [unreachable-arm-result : i64
       (driver_tests.selfhost-lint-unreachable-match-arm-self-test)]
     (cond
@@ -2420,5 +2413,6 @@
       [(not (= dotted-compat-result 42)) dotted-compat-result]
       [(not (= name-case-result 42)) name-case-result]
       [(not (= intern-isolation-result 42)) intern-isolation-result]
+      [(not (= one-check-result 42)) one-check-result]
       [(not (= unreachable-arm-result 42)) (+ 900 unreachable-arm-result)]
       [else 42])))

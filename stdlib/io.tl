@@ -809,11 +809,13 @@
             1)
           text)))))
 
+;: Write one borrowed format piece to stdout through the Formatter status.
 (define (format-stdout-write-piece!
   [formatter : (&mut sink format.Formatter)]
   [text : (& piece str)]) : unit
   (format-stdio-write-piece! 1 formatter text))
 
+;: Write one borrowed format piece to stderr through the Formatter status.
 (define (format-stderr-write-piece!
   [formatter : (&mut sink format.Formatter)]
   [text : (& piece str)]) : unit
@@ -945,6 +947,9 @@
   [args : comptime.Expr ...]) : unit
   `(stdlib.io.print-to-fd-resolved ,fd ,newline ,write-raw 0 0 ,template ,@args))
 
+;: Print like `print-to-fd` with an explicit piece writer and allocation witness.
+;: When the witness is active-arena text, pieces stream through `write-piece`;
+;: otherwise zero selects the owned path.
 (defmacro (print-to-fd-resolved
   [fd : comptime.Expr]
   [newline : comptime.Expr]
@@ -1024,6 +1029,7 @@
   [operands : comptime.Expr ...]) : unit
   `(stdlib.io.println-to-fd-resolved ,fd ,write-raw 0 0 ,@operands))
 
+;: Print like `println-to-fd` with an explicit piece writer and allocation witness.
 (defmacro (println-to-fd-resolved
   [fd : comptime.Expr]
   [write-raw : comptime.Expr]

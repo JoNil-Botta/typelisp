@@ -111,11 +111,11 @@
   (ErrBytes KeyError))
 
 ;: Borrow public header fields while their envelope is live.
-(define (header [envelope : (& Envelope)]) : (& Header)
+(define (header [envelope : (& e Envelope)]) : (& e Header)
   (& envelope.header))
 
 ;: Borrow the clear list or ciphertext for a downstream provider.
-(define (payload [envelope : (& Envelope)]) : (& secret.SecretBytes)
+(define (payload [envelope : (& e Envelope)]) : (& e secret.SecretBytes)
   (& envelope.payload))
 
 ;: Copy one validated component into its own exact-capacity secret allocation.
@@ -261,10 +261,13 @@
   (wire.decoder-string! d v limits.comment)
   (let
     [count (wire.decoder-remaining d)]
+    [difference : i64 0]
     (when (or d.failed (>= count block)) (return false))
     (for [i (iterator.range 0 count)]
-      (when (!= (wire.decoder-byte! d v) (+ i 1)) (return false)))
-    true))
+      (set!
+        difference
+        (bit-or difference (bit-xor (wire.decoder-byte! d v) (+ i 1)))))
+    (= difference 0)))
 
 ;: Validate the private list and retain only raw key components.
 (define (parse-private

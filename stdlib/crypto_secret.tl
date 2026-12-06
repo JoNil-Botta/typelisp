@@ -201,12 +201,16 @@
 ;: Monotonic stamp shared by an owner and its storage; a handle whose stamp
 ;: differs from its storage's names storage reused by another owner.
 (define secret-generation : i64
-  0)
+  1)
 
-;: The next owner stamp.
+;: Reserve an owner stamp atomically, skipping zero when the counter wraps.
 (define (next-generation) : i64
-  (set! secret-generation (+ secret-generation 1))
-  secret-generation)
+  (unsafe
+    (let
+      [stamp (atomic-fetch-add! (ptr-addr-of secret-generation) 1)]
+      (while (= stamp 0)
+        (set! stamp (atomic-fetch-add! (ptr-addr-of secret-generation) 1)))
+      stamp)))
 
 ;: Data words that hold `capacity` bytes.
 (define (data-words [capacity : i64]) : i64

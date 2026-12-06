@@ -153,6 +153,7 @@ crypto_ghash_core.tl
 crypto_hkdf_sha256.tl
 crypto_hmac_sha256.tl
 crypto_known_hosts_hmac_sha1.tl
+crypto_operation_poll.tl
 crypto_p256.tl
 crypto_p256_ecdh.tl
 crypto_p256_ecdsa.tl
@@ -236,6 +237,7 @@ net_windows_tcp.tl
 net_windows_udp.tl
 net_windows_winsock.tl
 ssh_private_key_format.tl
+ssh_private_key.tl
 ssh_aes128_gcm.tl
 ssh_auth_policy.tl
 ssh_channel_bodies.tl
@@ -394,6 +396,7 @@ stdlib/tests/net_tls_wire_encode_reject.tl|134|-|printf:tl: array index out of b
 stdlib/tests/net_url_api.tl|42|-|-|-
 stdlib/tests/ssh_private_key_format_api.tl|42|-|-|-
 stdlib/tests/ssh_private_key_format_bounds.tl|42|-|-|-
+stdlib/tests/ssh_private_key_api.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_api.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_profile.tl|42|-|-|-
 stdlib/tests/ssh_auth_policy_api.tl|42|-|-|-

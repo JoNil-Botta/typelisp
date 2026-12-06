@@ -122,17 +122,11 @@
     [(Ok target) (Ok (source-tool-backend-target target))]
     [(Err message) (Err message)]))
 
-(define (source-tool-parse-backend-mode [value : String])
-  (:cold) : ResultSourceToolBackendMode
-  (match (cli_option.cli-option-backend-mode value)
-    [(Ok mode) (Ok (source-tool-backend-mode mode))]
-    [(Err message) (Err message)]))
-
 (define (source-tool-args-append
   [args : process.ProcessStringList]
-  [value : String])
+  [value : (& str)])
   (:cold) : process.ProcessStringList
-  (process.args-append args (process.args-single value)))
+  (process.args-append args (process.args-single (string.copy value))))
 
 (define (source-tool-command6
   [executable : String]
@@ -150,12 +144,12 @@
         (source-tool-args-append
           (source-tool-args-append
             (source-tool-args-append
-              (source-tool-args-append (process.args-empty) a)
-              b)
-            c)
-          d)
-        e)
-      f)))
+              (source-tool-args-append (process.args-empty) (& a))
+              (& b))
+            (& c))
+          (& d))
+        (& e))
+      (& f))))
 
 (define (source-tool-command7
   [executable : String]
@@ -175,13 +169,13 @@
           (source-tool-args-append
             (source-tool-args-append
               (source-tool-args-append
-                (source-tool-args-append (process.args-empty) a)
-                b)
-              c)
-            d)
-          e)
-        f)
-      g)))
+                (source-tool-args-append (process.args-empty) (& a))
+                (& b))
+              (& c))
+            (& d))
+          (& e))
+        (& f))
+      (& g))))
 
 (define (source-tool-git-executable)
   (:cold) : String
@@ -288,7 +282,7 @@
     (source-tool-args-from-argv
       (+ idx 1)
       count
-      (source-tool-args-append args (cli_option.cli-argv idx)))))
+      (source-tool-args-append args (& (cli_option.cli-argv idx))))))
 
 (define (source-tool-link-origins-empty)
   (:cold) : SourceToolLinkOrigins
@@ -368,15 +362,15 @@
 
 (define (source-tool-link-inputs-add-origin
   [inputs : SourceToolLinkInputs]
-  [kind : String]
+  [kind : (& str)]
   [value : String]
-  [declared-by : String])
+  [declared-by : (& str)])
   (:cold) : SourceToolLinkInputs
   (set!
     inputs.origins
     (SourceToolLinkOrigins
       (source-tool-args-append inputs.origins.kinds kind)
-      (source-tool-args-append inputs.origins.values value)
+      (source-tool-args-append inputs.origins.values (& value))
       (source-tool-args-append inputs.origins.declared-by declared-by)))
   inputs)
 
@@ -411,7 +405,7 @@
   [name : String])
   (:cold) : SourceToolLinkInputs
   (SourceToolLinkInputs
-    (source-tool-args-append (source-tool-link-inputs-libs inputs) name)
+    (source-tool-args-append (source-tool-link-inputs-libs inputs) (& name))
     (source-tool-link-inputs-search-dirs inputs)
     (source-tool-link-inputs-raw-args inputs)
     (source-tool-link-inputs-archives inputs)
@@ -423,7 +417,9 @@
   (:cold) : SourceToolLinkInputs
   (SourceToolLinkInputs
     (source-tool-link-inputs-libs inputs)
-    (source-tool-args-append (source-tool-link-inputs-search-dirs inputs) dir)
+    (source-tool-args-append
+      (source-tool-link-inputs-search-dirs inputs)
+      (& dir))
     (source-tool-link-inputs-raw-args inputs)
     (source-tool-link-inputs-archives inputs)
     (source-tool-link-inputs-origins inputs)))
@@ -437,19 +433,8 @@
     (source-tool-link-inputs-search-dirs inputs)
     (source-tool-args-append
       (source-tool-link-inputs-raw-args inputs)
-      arg-value)
+      (& arg-value))
     (source-tool-link-inputs-archives inputs)
-    (source-tool-link-inputs-origins inputs)))
-
-(define (source-tool-link-inputs-add-archive
-  [inputs : SourceToolLinkInputs]
-  [archive : String])
-  (:cold) : SourceToolLinkInputs
-  (SourceToolLinkInputs
-    (source-tool-link-inputs-libs inputs)
-    (source-tool-link-inputs-search-dirs inputs)
-    (source-tool-link-inputs-raw-args inputs)
-    (source-tool-args-append (source-tool-link-inputs-archives inputs) archive)
     (source-tool-link-inputs-origins inputs)))
 
 (define (source-tool-link-inputs-add-archive-unique
@@ -459,15 +444,13 @@
   (let
     [archives : process.ProcessStringList
       (source-tool-link-inputs-archives inputs)]
-    (if (source-tool-string-list-contains?
-      (& archives)
-      (string.copy (& archive)))
+    (if (source-tool-string-list-contains? (& archives) (& archive))
       inputs
       (SourceToolLinkInputs
         (source-tool-link-inputs-libs inputs)
         (source-tool-link-inputs-search-dirs inputs)
         (source-tool-link-inputs-raw-args inputs)
-        (source-tool-args-append archives archive)
+        (source-tool-args-append archives (& archive))
         (source-tool-link-inputs-origins inputs)))))
 
 (define (source-tool-link-inputs-with-hydrated-archives
@@ -487,7 +470,7 @@
 
 (define (source-tool-string-list-contains?
   [items : (& items process.ProcessStringList)]
-  [value : String])
+  [value : (& str)])
   (:cold) : bool
   (let
     [n : i64 (process.args-count items)]
@@ -504,11 +487,9 @@
   [items : process.ProcessStringList]
   [value : String])
   (:cold) : process.ProcessStringList
-  (if (source-tool-string-list-contains?
+  (if (source-tool-string-list-contains? items (& value))
     items
-    (owned_view.compiler-owned-shared-view value))
-    items
-    (source-tool-args-append items value)))
+    (source-tool-args-append items (& value))))
 
 (define (source-tool-string-list-merge-unique
   [left : process.ProcessStringList]
@@ -528,8 +509,8 @@
 ;; `dedup-raw?`: a raw argument may be one half of a positional pair such as
 ;; `--whole-archive`, so another package's copy must stay.
 (define (source-tool-link-inputs-merge-with
-  [left : SourceToolLinkInputs]
-  [right : SourceToolLinkInputs]
+  [left : (& SourceToolLinkInputs)]
+  [right : (& SourceToolLinkInputs)]
   [dedup-raw? : bool])
   (:cold) : SourceToolLinkInputs
   (SourceToolLinkInputs
@@ -552,12 +533,6 @@
     (source-tool-link-origins-append
       (source-tool-link-inputs-origins left)
       (source-tool-link-inputs-origins right))))
-
-(define (source-tool-link-inputs-merge
-  [left : SourceToolLinkInputs]
-  [right : SourceToolLinkInputs])
-  (:cold) : SourceToolLinkInputs
-  (source-tool-link-inputs-merge-with left right true))
 
 (define (source-tool-link-inputs-add-ast
   [inputs : SourceToolLinkInputs]
@@ -698,9 +673,10 @@
       [(Ok decls paths _ _)
         (let
           [inputs : SourceToolLinkInputs
-            (source-tool-link-inputs-merge
-              (source-tool-link-inputs-from-decls decls paths)
-              (clone-source-tool-link-inputs link-inputs))]
+            (source-tool-link-inputs-merge-with
+              (& (source-tool-link-inputs-from-decls decls paths))
+              (& (clone-source-tool-link-inputs link-inputs))
+              true)]
           (set! (deref link-inputs) inputs))]
       [_ unit])
     (compiler_driver_core.compiler-driver-lower-loaded-escaping-with-opt-level-and-profile-state
@@ -788,37 +764,6 @@
 (define (source-tool-artifact-stem [source : (& source str)])
   (:cold) : String
   (source-tool-replace-extension (source-tool-fs-basename source) ""))
-
-(define (source-tool-asm-path
-  [temp-dir : (& temp-dir str)]
-  [source : (& source str)])
-  (:cold) : String
-  (source-tool-fs-path-join
-    temp-dir
-    (str_cat.str-cat (source-tool-artifact-stem source) ".s")))
-
-(define (source-tool-obj-path
-  [temp-dir : (& temp-dir str)]
-  [source : (& source str)]
-  [target : be_state.CompilerBackendTarget])
-  (:cold) : String
-  (source-tool-fs-path-join
-    temp-dir
-    (str_cat.str-cat
-      (source-tool-artifact-stem source)
-      "."
-      (source-tool-object-extension target))))
-
-(define (source-tool-temp-bin-path
-  [temp-dir : (& temp-dir str)]
-  [source : (& source str)]
-  [target : be_state.CompilerBackendTarget])
-  (:cold) : String
-  (source-tool-fs-path-join
-    temp-dir
-    (str_cat.str-cat
-      (source-tool-artifact-stem source)
-      (source-tool-executable-extension target))))
 
 (define (source-tool-create-temp-dir [prefix : String])
   (:cold) : ResultSourceToolString
@@ -1204,7 +1149,7 @@
           [name : (& names str) (& (array-ref names index))]
           (match (native_tools.inherited-value (& rows) name)
             [EnvNoString
-              (set! unsets (source-tool-args-append unsets (string.copy name)))]
+              (set! unsets (source-tool-args-append unsets (& name)))]
             [_ unit]))))
     (process.command-with-env-unsets
       (process.command-with-env-list command rows)
@@ -1227,15 +1172,7 @@
         (owned_view.compiler-owned-shared-view suffix))
       (source-tool-decorated-args items prefix suffix (+ index 1)))))
 
-(define (source-tool-linux-link-search-args [dirs : process.ProcessStringList])
-  (:cold) : process.ProcessStringList
-  (source-tool-decorated-args dirs "-L" "" 0))
-
-(define (source-tool-linux-link-lib-args [libs : process.ProcessStringList])
-  (:cold) : process.ProcessStringList
-  (source-tool-decorated-args libs "-l" "" 0))
-
-(define (source-tool-link-inputs-linux-args [inputs : SourceToolLinkInputs])
+(define (source-tool-link-inputs-linux-args [inputs : (& SourceToolLinkInputs)])
   (:cold) : process.ProcessStringList
   (let
     [archives : process.ProcessStringList
@@ -1243,11 +1180,18 @@
     [grouped? : bool (> (process.args-count archives) 0)]
     [inputs-in-order : process.ProcessStringList
       (process.args-append
-        (source-tool-linux-link-lib-args (source-tool-link-inputs-libs inputs))
+        (source-tool-decorated-args
+          (source-tool-link-inputs-libs inputs)
+          "-l"
+          ""
+          0)
         (process.args-append (source-tool-link-inputs-raw-args inputs) archives))]
     (process.args-append
-      (source-tool-linux-link-search-args
-        (source-tool-link-inputs-search-dirs inputs))
+      (source-tool-decorated-args
+        (source-tool-link-inputs-search-dirs inputs)
+        "-L"
+        ""
+        0)
       (if grouped?
         (process.args-cons
           "-Wl,--start-group"
@@ -1263,14 +1207,14 @@
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
   [bin-path : String]
-  [link-inputs : SourceToolLinkInputs])
+  [link-inputs : (& SourceToolLinkInputs)])
   (:cold) : process.ProcessCommand
   (let
     [output : process.ProcessStringList
       (process.args-cons
         obj-path
         (process.args-cons "-o" (process.args-single bin-path)))]
-    (if (source-tool-linux-crt-entry? (Linux) (& link-inputs))
+    (if (source-tool-linux-crt-entry? (Linux) link-inputs)
       (source-tool-bind-command
         (& tools.crt-linker)
         (process.args-cons
@@ -1284,9 +1228,9 @@
                 (source-tool-link-inputs-linux-args link-inputs))))))
       (let
         [archives : process.ProcessStringList
-          (source-tool-link-inputs-archives (& link-inputs))]
+          (source-tool-link-inputs-archives link-inputs)]
         [inputs : process.ProcessStringList
-          (if (source-tool-link-inputs-have-archives? (& link-inputs))
+          (if (source-tool-link-inputs-have-archives? link-inputs)
             (process.args-append
               output
               (process.args-cons
@@ -1340,24 +1284,23 @@
     "/STACK:"
     (string.int->string runtime_bindings.windows-stack-reserve)))
 
-(define (source-tool-windows-link-search-args
-  [dirs : process.ProcessStringList])
-  (:cold) : process.ProcessStringList
-  (source-tool-decorated-args dirs "/LIBPATH:" "" 0))
-
-(define (source-tool-windows-link-lib-args [libs : process.ProcessStringList])
-  (:cold) : process.ProcessStringList
-  (source-tool-decorated-args libs "" ".lib" 0))
-
 ;; `link.exe` resolves a symbol from any library on the command line, so the
 ;; archives need no group.
-(define (source-tool-link-inputs-windows-args [inputs : SourceToolLinkInputs])
+(define (source-tool-link-inputs-windows-args
+  [inputs : (& SourceToolLinkInputs)])
   (:cold) : process.ProcessStringList
   (process.args-append
-    (source-tool-windows-link-search-args
-      (source-tool-link-inputs-search-dirs inputs))
+    (source-tool-decorated-args
+      (source-tool-link-inputs-search-dirs inputs)
+      "/LIBPATH:"
+      ""
+      0)
     (process.args-append
-      (source-tool-windows-link-lib-args (source-tool-link-inputs-libs inputs))
+      (source-tool-decorated-args
+        (source-tool-link-inputs-libs inputs)
+        ""
+        ".lib"
+        0)
       (process.args-append
         (source-tool-link-inputs-raw-args inputs)
         (source-tool-link-inputs-archives inputs)))))
@@ -1393,7 +1336,7 @@
                   (process.args-cons
                     (source-tool-windows-stack-reserve-arg)
                     (process.args-append
-                      (source-tool-link-inputs-windows-args link-inputs)
+                      (source-tool-link-inputs-windows-args (& link-inputs))
                       (source-tool-windows-link-libs)))))))))]
     (process.args-cons
       "/NOLOGO"
@@ -1429,58 +1372,38 @@
         debug?
         pdb-name))))
 
-(define (source-tool-archiver-command-many
-  [tools : (& native_tools.SourceToolBindings)]
-  [obj-paths : process.ProcessStringList]
-  [archive-path : String])
-  (:cold) : process.ProcessCommand
-  (source-tool-bind-command
-    (& tools.archiver)
-    (process.args-cons "rcsD" (process.args-cons archive-path obj-paths))))
-
 (define (source-tool-archiver-command
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
   [archive-path : String])
   (:cold) : process.ProcessCommand
-  (source-tool-archiver-command-many
-    tools
-    (process.args-cons obj-path (process.args-empty))
-    archive-path))
+  (source-tool-bind-command
+    (& tools.archiver)
+    (process.args-cons
+      "rcsD"
+      (process.args-cons archive-path (process.args-single obj-path)))))
 
-(define (source-tool-windows-msvc-archiver-args-many
-  [obj-paths : process.ProcessStringList]
+(define (source-tool-windows-msvc-archiver-args
+  [obj-path : String]
   [archive-path : String])
   (:cold) : process.ProcessStringList
   (process.args-cons
     "/NOLOGO"
     (process.args-cons
       "/Brepro"
-      (process.args-cons (str_cat.str-cat "/OUT:" archive-path) obj-paths))))
-
-(define (source-tool-windows-msvc-archiver-args
-  [obj-path : String]
-  [archive-path : String])
-  (:cold) : process.ProcessStringList
-  (source-tool-windows-msvc-archiver-args-many
-    (process.args-cons obj-path (process.args-empty))
-    archive-path))
-
-(define (source-tool-windows-llvm-archiver-args-many
-  [obj-paths : process.ProcessStringList]
-  [archive-path : String])
-  (:cold) : process.ProcessStringList
-  (process.args-cons
-    "--format=coff"
-    (process.args-cons "rcsD" (process.args-cons archive-path obj-paths))))
+      (process.args-cons
+        (str_cat.str-cat "/OUT:" archive-path)
+        (process.args-single obj-path)))))
 
 (define (source-tool-windows-llvm-archiver-args
   [obj-path : String]
   [archive-path : String])
   (:cold) : process.ProcessStringList
-  (source-tool-windows-llvm-archiver-args-many
-    (process.args-cons obj-path (process.args-empty))
-    archive-path))
+  (process.args-cons
+    "--format=coff"
+    (process.args-cons
+      "rcsD"
+      (process.args-cons archive-path (process.args-single obj-path)))))
 
 (define (source-tool-ascii-fold-char [c : char])
   (:cold) : char
@@ -1527,9 +1450,9 @@
     (process.command (process.command-executable binding) args)
     (process.command-env binding)))
 
-(define (source-tool-windows-archiver-command-many
+(define (source-tool-windows-archiver-command
   [tools : (& native_tools.SourceToolBindings)]
-  [obj-paths : process.ProcessStringList]
+  [obj-path : String]
   [archive-path : String])
   (:cold) : ResultSourceToolCommand
   (let
@@ -1539,25 +1462,15 @@
         (Ok
           (source-tool-bind-command
             (& tools.archiver)
-            (source-tool-windows-llvm-archiver-args-many obj-paths archive-path)))]
+            (source-tool-windows-llvm-archiver-args obj-path archive-path)))]
       [(source-tool-windows-msvc-archiver-name? (& command))
         (Ok
           (source-tool-bind-command
             (& tools.archiver)
-            (source-tool-windows-msvc-archiver-args-many obj-paths archive-path)))]
+            (source-tool-windows-msvc-archiver-args obj-path archive-path)))]
       [else
         (Err
           "TYPELISP_WINDOWS_LIB must resolve to llvm-ar(.exe) or MSVC lib(.exe); deterministic Windows archives require llvm-ar --format=coff rcsD or lib.exe /Brepro")])))
-
-(define (source-tool-windows-archiver-command
-  [tools : (& native_tools.SourceToolBindings)]
-  [obj-path : String]
-  [archive-path : String])
-  (:cold) : ResultSourceToolCommand
-  (source-tool-windows-archiver-command-many
-    tools
-    (process.args-cons obj-path (process.args-empty))
-    archive-path))
 
 (define (source-tool-clean-temp
   [temp-dir : String]
@@ -1791,11 +1704,7 @@
           tools
           (Linker)
           target
-          (source-tool-linker-command
-            tools
-            obj-path
-            bin-path
-            (owned_view.compiler-owned-shared-view link-inputs))
+          (source-tool-linker-command tools obj-path bin-path (& link-inputs))
           link-inputs)
           [(Ok) (Ok)]
           [(Err message)
@@ -1881,47 +1790,6 @@
                   message
                   "\nnote: Windows host linker selected for "
                   reason))])))]))
-
-(define (source-tool-archive-many
-  [tools : (& native_tools.SourceToolBindings)]
-  [target : be_state.CompilerBackendTarget]
-  [obj-paths : process.ProcessStringList]
-  [archive-path : String])
-  (:cold) : SourceToolCommandStatus
-  (match target
-    [(Linux)
-      (source-tool-run-command-for
-        tools
-        (Archiver)
-        target
-        (source-tool-archiver-command-many tools obj-paths archive-path)
-        (source-tool-link-inputs-empty))]
-    [(Windows)
-      (let
-        [command
-          (try
-            (source-tool-windows-archiver-command-many
-              tools
-              obj-paths
-              archive-path))]
-        (source-tool-run-command-for
-          tools
-          (Archiver)
-          target
-          command
-          (source-tool-link-inputs-empty)))]))
-
-(define (source-tool-archive
-  [tools : (& native_tools.SourceToolBindings)]
-  [target : be_state.CompilerBackendTarget]
-  [obj-path : String]
-  [archive-path : String])
-  (:cold) : SourceToolCommandStatus
-  (source-tool-archive-many
-    tools
-    target
-    (process.args-cons obj-path (process.args-empty))
-    archive-path))
 
 (define (source-tool-assemble-and-link
   [tools : (& native_tools.SourceToolBindings)]
@@ -2251,9 +2119,23 @@
   [target : be_state.CompilerBackendTarget])
   (:cold) : SourceToolTempFiles
   (let
-    [asm : String (source-tool-asm-path dir source)]
-    [obj : String (source-tool-obj-path dir source target)]
-    [bin : String (source-tool-temp-bin-path dir source target)]
+    [asm : String
+      (source-tool-fs-path-join
+        dir
+        (str_cat.str-cat (source-tool-artifact-stem source) ".s"))]
+    [obj : String
+      (source-tool-fs-path-join
+        dir
+        (str_cat.str-cat
+          (source-tool-artifact-stem source)
+          "."
+          (source-tool-object-extension target)))]
+    [bin : String
+      (source-tool-fs-path-join
+        dir
+        (str_cat.str-cat
+          (source-tool-artifact-stem source)
+          (source-tool-executable-extension target)))]
     (SourceToolTempFiles dir asm obj bin)))
 
 (define (source-tool-clean-temp-files
@@ -2737,14 +2619,14 @@
   [args : process.ProcessStringList]
   [flag : String]
   [value : String]) : process.ProcessStringList
-  (source-tool-args-append (source-tool-args-append args flag) value))
+  (source-tool-args-append (source-tool-args-append args (& flag)) (& value)))
 
 (define (source-tool-worker-append-values
   [args : process.ProcessStringList]
   [roots : (& roots cli_svec.Vec)]
   [flag : String]) : process.ProcessStringList
   (let
-    [n : i64 (cli_svec.len (& roots))]
+    [n : i64 (cli_svec.len roots)]
     [out : process.ProcessStringList args]
     (for [i (iterator.range 0 n)]
       (set!
@@ -2752,7 +2634,7 @@
         (source-tool-worker-append-option
           out
           (string.copy (& flag))
-          (cli_svec.get (& roots) i ""))))
+          (cli_svec.get roots i ""))))
     out))
 
 (define (source-tool-worker-append-resolved-deps
@@ -2767,8 +2649,8 @@
         (source-tool-args-append
           (source-tool-args-append
             (source-tool-args-append args "--resolved-dep")
-            dep.alias)
-          dep.path)
+            (& dep.alias))
+          (& dep.path))
         deps
         (+ index 1)))))
 
@@ -2788,8 +2670,8 @@
               out
               "--package-link"
               (string.copy scope))
-            (string.copy field))
-          (fs.string-vector-get values index ""))))
+            field)
+          (& (fs.string-vector-get values index "")))))
     out))
 
 (define (source-tool-worker-append-link-set
@@ -2819,12 +2701,13 @@
                 args
                 "--package-metadata"
                 (string.copy (& manifest.name)))
-              (string.copy (& manifest.version)))
-            (match manifest.kind
-              [(CompilerPkgKindLib) "lib"]
-              [(CompilerPkgKindBin) "bin"]))
-          (string.copy (& manifest.entry)))
-        (string.copy (& manifest.source-digest)))]
+              (& manifest.version))
+            (&
+              (match manifest.kind
+                [(CompilerPkgKindLib) "lib"]
+                [(CompilerPkgKindBin) "bin"])))
+          (& manifest.entry))
+        (& manifest.source-digest))]
     (source-tool-worker-append-resolved-deps
       (source-tool-worker-append-link-set
         (source-tool-worker-append-link-set
@@ -2863,7 +2746,7 @@
         out
         (source-tool-args-append
           out
-          (load.resolved-compiler-origin-reason (array-ref scalars i)))))
+          (& (load.resolved-compiler-origin-reason (array-ref scalars i))))))
     (for [i
       (iterator.range 0 (worker_origins.len (& config.origins.stdlib-roots)))]
       (set!
@@ -2894,7 +2777,7 @@
       args
       "--worker-source-inventory"
       (string.copy (& index.root)))
-    (string.copy (& index.digest))))
+    (& index.digest)))
 
 (define (source-tool-worker-append-source-inventories
   [args : process.ProcessStringList]
@@ -2942,25 +2825,23 @@
     (for [index (iterator.range 0 (array-length values))]
       (set!
         out
-        (source-tool-args-append out (string.copy (& (array-ref values index))))))
+        (source-tool-args-append
+          out
+          (& (string.copy (& (array-ref values index)))))))
     (set!
       out
       (source-tool-worker-append-option
         out
         "--worker-lock-controls"
         (string.copy (& paths.lock-controls.fault))))
-    (set!
-      out
-      (source-tool-args-append out (string.copy (& paths.lock-controls.pause))))
+    (set! out (source-tool-args-append out (& paths.lock-controls.pause)))
     (set!
       out
       (match (& paths.lock-controls.release-file)
         [(EnvNoString)
           (source-tool-args-append (source-tool-args-append out "0") "")]
         [(EnvSomeString path)
-          (source-tool-args-append
-            (source-tool-args-append out "1")
-            (string.copy path))]))
+          (source-tool-args-append (source-tool-args-append out "1") (& path))]))
     (let
       [sysroot : cli_option.TliSysrootOptions
         (cli_option.tli-sysroot-options-clone (& paths.sysroot))]
@@ -3009,8 +2890,8 @@
               args
               "--worker-tool-env"
               (string.copy role))
-            (process.env-name-ref rows index))
-          (process.env-value-ref rows index)))))
+            (& (process.env-name-ref rows index)))
+          (& (process.env-value-ref rows index))))))
   args)
 
 (defenum ResultSourceToolBindings
@@ -3049,9 +2930,9 @@
           args
           "--worker-tools"
           (process.command-executable (& tools.linker)))
-        (process.command-executable (& tools.crt-linker)))
-      (process.command-executable (& tools.archiver))))
-  (set! args (source-tool-args-append args (string.copy (& tools.cwd))))
+        (& (process.command-executable (& tools.crt-linker))))
+      (& (process.command-executable (& tools.archiver)))))
+  (set! args (source-tool-args-append args (& tools.cwd)))
   (let
     [origins : (Array String 4)
       (array
@@ -3062,7 +2943,9 @@
     (for [i (iterator.range 0 (array-length origins))]
       (set!
         args
-        (source-tool-args-append args (string.copy (& (array-ref origins i)))))))
+        (source-tool-args-append
+          args
+          (& (string.copy (& (array-ref origins i))))))))
   (set!
     args
     (source-tool-worker-append-env args "inherited" (& tools.inherited-env)))
@@ -3156,13 +3039,14 @@
         (source-tool-args-append
           (source-tool-args-append
             (source-tool-args-append args "--worker-manifest-input")
-            (string.copy path))
-          (match manifest.kind
-            [(CompilerPkgKindBin) "bin"]
-            [(CompilerPkgKindLib) "lib"]))
-        (string.copy (& manifest.entry)))
-      (string.copy (& manifest.entry-boundary)))
-    (string.int->string (string.string-length (& manifest.source-text)))))
+            path)
+          (&
+            (match manifest.kind
+              [(CompilerPkgKindBin) "bin"]
+              [(CompilerPkgKindLib) "lib"])))
+        (& manifest.entry))
+      (& manifest.entry-boundary))
+    (& (string.int->string (string.string-length (& manifest.source-text))))))
 
 (defstruct SourceToolWorkerPayload
   (headers process.ProcessStringList)
@@ -3173,19 +3057,16 @@
   (diagnostic (Box cdiag.CompilerDiagnostic))
   (rendered String))
 
-(define (source-tool-render-worker-manifest-failure
-  [failure : SourceToolWorkerManifestFailure]) : String
-  (source-tool-dependency-error
-    (& failure.alias)
-    (str_cat.str-cat "invalid package manifest: " failure.rendered)))
-
 (define (source-tool-report-worker-manifest-failure
   [failure : SourceToolWorkerManifestFailure])
   (:cold) : unit
   (if (events.machine?)
     (compiler_driver_core.compiler-driver-emit-diagnostic!
       (& (deref failure.diagnostic)))
-    (io.print-error (source-tool-render-worker-manifest-failure failure))))
+    (io.print-error
+      (source-tool-dependency-error
+        (& failure.alias)
+        (str_cat.str-cat "invalid package manifest: " failure.rendered)))))
 
 (define (source-tool-report-package-diagnostic
   [diag : cdiag.CompilerDiagnostic])
@@ -3412,16 +3293,17 @@
         (source-tool-args-append
           (source-tool-args-append a0 "--package-deps-worker")
           "--profile")
-        (pkg_profile.package-profile-name
-          (pkg_profile.clone-package-profile (& options.profile))))]
+        (&
+          (pkg_profile.package-profile-name
+            (pkg_profile.clone-package-profile (& options.profile)))))]
     [a2 : process.ProcessStringList
       (source-tool-args-append
         (source-tool-args-append a1 "--manifest-path")
-        (string.copy manifest-path))]
+        manifest-path)]
     [a3 : process.ProcessStringList
       (source-tool-args-append
         (source-tool-args-append a2 "--target")
-        (cli_option.cli-option-target-name target))]
+        (& (cli_option.cli-option-target-name target)))]
     [tools : native_tools.SourceToolBindings
       (native_tools.bindings
         (& options.paths.native-tools)
@@ -3450,10 +3332,11 @@
             (source-tool-worker-append-manifest a3 manifest)
             "--worker-edit-input"
             (string.int->string (string.string-length (& manifest.source-text))))
-          (if lock-file.existed
-            "present"
-            "absent"))
-        (string.int->string (string.string-length (& lock-file.source))))]
+          (&
+            (if lock-file.existed
+              "present"
+              "absent")))
+        (& (string.int->string (string.string-length (& lock-file.source)))))]
     ;; The subprocess runs the unified compiler image with a build subcommand.
     (set! worker-paths.executable (string.copy (& exe)))
     (set!
@@ -3475,15 +3358,16 @@
         opts
         (source-tool-args-append
           (source-tool-args-append opts "--opt-level")
-          (cli_option.cli-option-opt-level-name options.opt-level))))
+          (& (cli_option.cli-option-opt-level-name options.opt-level)))))
     (when
       options.has-backend-mode
       (set!
         opts
         (source-tool-args-append
           (source-tool-args-append opts "--backend-mode")
-          (cli_option.cli-option-backend-mode-name
-            (cli_option.clone-cli-backend-mode (& options.backend-mode))))))
+          (&
+            (cli_option.cli-option-backend-mode-name
+              (cli_option.clone-cli-backend-mode (& options.backend-mode)))))))
     (when
       options.has-debug
       (set!

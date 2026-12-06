@@ -1361,6 +1361,28 @@
                                 32))
                             (Ed25519Signed (make-array u8 64))])])]))]))])))
 
+;: Close an expanded handle at the call site while the signer is borrowed.
+;: The opaque signer pattern confines this expansion to the defining family.
+(defmacro (close-expanded! [signer : Expr]) : unit
+  `(match ,signer
+    [(Ed25519Signer expanded _)
+      (match (& expanded.handle)
+        [(secret.SecretNominalHandle storage generation)
+          (secret.nominal-handle-close
+            (secret.SecretNominalHandle storage generation))])]))
+
+;: Wipe the expanded key in place. Subsequent signing and cleanup are safe.
+(define (retire-signer! [signer : (&mut Ed25519Signer)]) : unit
+  (unsafe
+    (close-expanded! (& (deref signer)))))
+
+(cfg
+  test
+  (define (signer-retired? [signer : (& Ed25519Signer)]) : bool
+    (not
+      (unsafe
+        (secret.nominal-live? (& signer.expanded.handle))))))
+
 ;: Sign the exact message bytes with pure Ed25519. Deterministic; no RNG.
 ;: The completed signature is checked with `verify` against the signer's
 ;: key before release. A failed check releases nothing, wipes the
@@ -1403,10 +1425,7 @@
                       [_
                         (unsafe
                           (secret.wipe-words! (ptr-cast out : (MutPtr u64)) 8)
-                          (secret.nominal-handle-close
-                            (secret.SecretNominalHandle
-                              signer.expanded.handle.storage
-                              signer.expanded.handle.generation)))
+                          (close-expanded! (& (deref signer))))
                         (Ed25519SignErr (Ed25519SignFault))])]))]))
         signer
         message)]
@@ -1469,7 +1488,7 @@
       (unsafe
         (ptr-null : (Ptr u8)))]
     [mode : i64 0]
-    (while (< mode 2)
+    (while (< mode 3)
       (match (unsafe
         (test-signer (&mut seed)))
         [(Ed25519SignerErr _) (io.panic "test signer")]
@@ -1496,9 +1515,22 @@
                     (cast 64 : u8))
                   : i64)
                 "clamped high byte")
-              (if (= mode 0)
-                (close-signer signer)
-                (test.assert-i64-eq (abandon-signer signer) 42 "abandoned"))
+              (cond
+                [(= mode 0) (close-signer signer)]
+                [(= mode 1)
+                  (test.assert-i64-eq (abandon-signer signer) 42 "abandoned")]
+                [else
+                  (with
+                    ([live signer close-signer])
+                    (retire-signer! (&mut live))
+                    (unsafe
+                      (check-wiped! expanded 64 "wiped while owner is live"))
+                    (retire-signer! (&mut live))
+                    (let
+                      [empty : (Array u8 0) (make-array u8 0)]
+                      (match (sign (&mut live) (__tl_bytes-view empty 0 0))
+                        [(Ed25519SignErr (Ed25519SignerUnusable)) unit]
+                        [_ (io.panic "retired signer accepted input")])))])
               (unsafe
                 (check-wiped! expanded 64 "closed signer"))])])
       (set! mode (+ mode 1)))))

@@ -5894,9 +5894,11 @@
                 place?
                 (match (tc-expr-id ctx env receiver)
                   [(ResultTcType.Ok ty)
-                    (>
-                      (tc-selected-reference-kind ctx (tc-resolve-type ctx ty))
-                      0)]
+                    (let
+                      [resolved (tc-resolve-type ctx ty)]
+                      (or
+                        (tc-selected-tagged-product? ctx env (& resolved))
+                        (> (tc-selected-reference-kind ctx resolved) 0)))]
                   [_ false]))
                 (tc-selected-place-acquire
                   ctx
@@ -23771,14 +23773,31 @@
           (TcSelectedSink.Capture store lease bindings)))]
     [(TcSelectedSink.Query) (TcSelectedCounted.Counted 0 TcSelectedSink.Query)]))
 
+;; A borrowed-region product temporary follows the same place route as a
+;; local of its tagged type. Arena allocations already have an owned route.
+(define (tc-selected-tagged-product?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [resolved : (& ast.AstType)]) : bool
+  (match resolved
+    [(ast.AstType.Region region inner)
+      (and
+        (not (tc-selected-arena-region? env region))
+        (match (tc-selected-layout-type ctx (ast.ty-node-get inner))
+          [(or (ast.AstType.Struct _) (ast.AstType.StructArgs _ _)
+               (ast.AstType.Tuple _) (ast.AstType.Array _ _))
+            true]
+          [_ false]))]
+    [_ false]))
+
 ;; A value a projection reads, moves out of or writes in place is held in a
 ;; temporary, like Rust's place for `f().x`: FormPlace child 0 initializes a
 ;; Temporary binder from the value. Borrowing such a place stays a legacy
 ;; error (a borrow needs a local, parameter or aggregate place). A reference
 ;; result (`(array-ref (slots v) i)`) is held the same way: the projection
 ;; goes through its referent, and the temporary holds the call's loans. A
-;; value that holds references otherwise, a view or a special owner keeps the
-;; legacy route.
+;; tagged product also keeps its type on the temporary. Project through the
+;; binder's view when its underlying value is move-only, as for a named local.
 (define (tc-selected-place-temporary
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -23816,56 +23835,55 @@
               [(TcSelectedOccurrence.Unrepresented)
                 (TcSelectedPlaceResult.Ok ty TcSelectedPlace.Unrepresented next)]
               [(TcSelectedOccurrence.Selected value)
-                (cond
-                  [read?
-                    (tc-selected-read-receiver-place ctx ty value source next)]
-                  [(let
-                      ;; A value allocated in an arena (inside `in-arena`) is
-                      ;; held like any other: the arena's region tag aside.
-                      [held : ast.AstType
-                        (tc-resolve-type
+                (if read?
+                  (tc-selected-read-receiver-place ctx ty value source next)
+                  (let
+                    [held : ast.AstType
+                      (tc-resolve-type
+                        ctx
+                        (tc-selected-strip-arena-tags
                           ctx
-                          (tc-selected-strip-arena-tags
-                            ctx
-                            env
-                            (tc-global-shared-view ty)))]
-                      (or
-                        (tc-selected-value-type-supported?
-                          ctx
-                          (tc-global-shared-view held))
-                        (>
-                          (tc-selected-reference-kind
-                            ctx
-                            (tc-global-shared-view held))
-                          0)
-                        ;; An aggregate holding references (a call's array or
-                        ;; tuple of views): the temporary holds the value's
-                        ;; loans, as a local of that type does.
-                        (tc-selected-holding-type?
+                          env
+                          (tc-global-shared-view ty)))]
+                    [tagged? : bool
+                      (tc-selected-tagged-product? ctx env (& held))]
+                    (if (or
+                      tagged?
+                      (tc-selected-value-type-supported?
+                        ctx
+                        (tc-global-shared-view held))
+                      (>
+                        (tc-selected-reference-kind
                           ctx
                           (tc-global-shared-view held))
-                        (tc-selected-loan-array?
-                          ctx
-                          (tc-global-shared-view held))))
-                    (match next
-                      [(TcSelectedSink.Capture store lease bindings)
-                        (tc-selected-temporary-place!
-                          ty
-                          value
-                          source
-                          store
-                          lease
-                          bindings)]
-                      [(TcSelectedSink.Query)
-                        (TcSelectedPlaceResult.Ok
-                          ty
-                          TcSelectedPlace.Unrepresented
-                          TcSelectedSink.Query)])]
-                  [else
-                    (TcSelectedPlaceResult.Ok
-                      ty
-                      TcSelectedPlace.Unrepresented
-                      next)])])]))]))
+                        0)
+                      (tc-selected-holding-type?
+                        ctx
+                        (tc-global-shared-view held))
+                      (tc-selected-loan-array? ctx (tc-global-shared-view held)))
+                      (match next
+                        [(TcSelectedSink.Capture store lease bindings)
+                          (let
+                            [place
+                              (tc-selected-temporary-place!
+                                ty
+                                value
+                                (ownership.ownership-source-copy (& source))
+                                store
+                                lease
+                                bindings)]
+                            (if tagged?
+                              (tc-selected-view-receiver ctx env source place)
+                              place))]
+                        [(TcSelectedSink.Query)
+                          (TcSelectedPlaceResult.Ok
+                            ty
+                            TcSelectedPlace.Unrepresented
+                            next)])
+                      (TcSelectedPlaceResult.Ok
+                        ty
+                        TcSelectedPlace.Unrepresented
+                        next))))])]))]))
 
 ;; A projection receiver a `clone` operand reads through: its occurrence is the
 ;; read reference (`tc-infer-selected-read`), held in a temporary and
@@ -42067,7 +42085,7 @@
     (tc-generated-atomic-arena-brand-id? name-id)
     (tc-arena-owner-active-id? env name-id (tc-atomic-arena-owner-marker-id))))
 
-(define (tc-active-cleanup-owners-scan [root : TcTypeEnv] [env : TcTypeEnv]) : TcStringList
+(define (tc-active-cleanup-owners-scan [root : TcTypeEnv] [env : TcTypeEnv]) : TcNameIdList
   (let
     [store-handle : i64 env.store]
     [head : i64 env.head]
@@ -42096,19 +42114,17 @@
               store-handle
               (tc-type-env-binding-parent-at binding-ptr)
               env.abi-pad)]
-          [owners : TcStringList (tc-active-cleanup-owners-scan root rest)]
+          [owners : TcNameIdList (tc-active-cleanup-owners-scan root rest)]
           (if (= key (tc-cleanup-owner-marker-id))
             (match ty
               [(Var owner)
-                (let
-                  [owner-str : String (ci.intern-str owner)]
-                  (if (tc-cleanup-owner-active-id? root owner)
-                    (tc-string-list-add owners owner-str)
-                    owners))]
+                (if (tc-cleanup-owner-active-id? root owner)
+                  (tc-name-id-list-add owners owner)
+                  owners)]
               [_ owners])
             owners))])))
 
-(define (tc-active-cleanup-owners [env : TcTypeEnv]) : TcStringList
+(define (tc-active-cleanup-owners [env : TcTypeEnv]) : TcNameIdList
   (begin
     (cfg compile-profile (counters.bump! tc-profile-env-marker-scans))
     (if (not (tc-cleanup-owner-markers-possible?))
@@ -74742,10 +74758,10 @@
         (if (tc-expr-list-result-uses-cleanup-owner?
           (tc-context-expr-bases ctx)
           (owned_view.compiler-owned-reference-shared-view body)
-          (tc-resource-binding-list-add-bound-names
+          (tc-resource-binding-list-add-bound-name-ids
             (owned_view.compiler-owned-reference-shared-view bindings)
-            TcStringList.Nil)
-          TcStringList.Nil)
+            TcNameIdList.Nil)
+          TcNameIdList.Nil)
           (TcSelectedResult.Err
             (tc-kind-message
               (cdiag.CompilerTypecheckKind.ResourceOwnership)
@@ -81180,6 +81196,27 @@
           (tc-string-list-add bound (tc-env-key-name-text name))
           (+ index 1))])))
 
+(define (tc-resource-binding-list-add-bound-name-ids
+  [bindings : ast.AstResourceBindingList]
+  [bound : TcNameIdList]) : TcNameIdList
+  (tc-resource-binding-list-add-bound-name-ids-at (& bindings) bound 0))
+
+(define (tc-resource-binding-list-add-bound-name-ids-at
+  [bindings : (& bindings ast.AstResourceBindingList)]
+  [bound : TcNameIdList]
+  [index : i64]) : TcNameIdList
+  (if (>= index (ast.ast-resource-binding-list-len bindings))
+    bound
+    (match (ast.ast-resource-binding-list-get
+      bindings
+      index
+      (ast.ast-resource-binding-fallback))
+      [(Binding name _ _ _)
+        (tc-resource-binding-list-add-bound-name-ids-at
+          bindings
+          (tc-name-id-list-add bound name)
+          (+ index 1))])))
+
 (defenum TcFreeVarQuery
   (Names TcStringList bool)
   (SourceIds cis.InternStructuralSessionHandle i64 i64))
@@ -81813,19 +81850,25 @@
     [bound-set : TcFreeVarBound (SourceIds bound)]
     (tc-expr-uses-free-var? expr-bases expr (& query) (& bound-set))))
 
+;; Owners and bound names are raw environment keys, never rendered text: a
+;; `with` binder is bound under its own key (`tc-bind-with-resource-id`), and a
+;; local reference resolves by that same key (`tc-env-name-key-id` is the
+;; identity for local and hygiene-local ids). A macro-hygienic binder therefore
+;; matches only its own uses, never a caller local whose source name renders
+;; the same, and its structural key is never rendered through the intern pool.
 (define (tc-name-is-free-cleanup-owner?
-  [owners : TcStringList]
-  [name : String]
-  [bound : TcStringList]) : bool
+  [owners : TcNameIdList]
+  [name : i64]
+  [bound : TcNameIdList]) : bool
   (and
-    (tc-string-list-contains owners (tc-global-shared-view name))
-    (not (tc-string-list-contains bound name))))
+    (tc-name-id-list-contains owners name)
+    (not (tc-name-id-list-contains bound name))))
 
 (define (tc-expr-list-result-uses-cleanup-owner?
   [expr-bases : i64]
   [exprs : ast.AstExprList]
-  [owners : TcStringList]
-  [bound : TcStringList]) : bool
+  [owners : TcNameIdList]
+  [bound : TcNameIdList]) : bool
   (if (ast.ast-expr-list-empty? (& exprs))
     false
     (tc-expr-result-uses-cleanup-owner?
@@ -81840,8 +81883,8 @@
   [expr-bases : i64]
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
-  [owners : TcStringList]
-  [bound : TcStringList]) : bool
+  [owners : TcNameIdList]
+  [bound : TcNameIdList]) : bool
   (if (>= index exprs.len)
     false
     (or
@@ -81850,8 +81893,8 @@
         (ast.ast-expr-segment-bases-get
           expr-bases
           (ast.ast-expr-list-get exprs index 0))
-        (tc-global-shared-view owners)
-        (tc-global-shared-view bound))
+        owners
+        bound)
       (tc-expr-list-any-result-uses-cleanup-owner-at?
         expr-bases
         exprs
@@ -81862,8 +81905,8 @@
 (define (tc-match-arms-result-use-cleanup-owner?
   [expr-bases : i64]
   [arms : ast.AstMatchArmList]
-  [owners : TcStringList]
-  [bound : TcStringList]) : bool
+  [owners : TcNameIdList]
+  [bound : TcNameIdList]) : bool
   (tc-match-arms-result-use-cleanup-owner-at?
     expr-bases
     (& arms)
@@ -81874,8 +81917,8 @@
 (define (tc-match-arms-result-use-cleanup-owner-at?
   [expr-bases : i64]
   [arms : (& arms ast.AstMatchArmList)]
-  [owners : TcStringList]
-  [bound : TcStringList]
+  [owners : TcNameIdList]
+  [bound : TcNameIdList]
   [index : i64]) : bool
   (if (>= index arms.len)
     false
@@ -81888,8 +81931,8 @@
             (tc-expr-result-uses-cleanup-owner?
               expr-bases
               body
-              (tc-global-shared-view owners)
-              (tc-pattern-add-bound-names pattern (tc-global-shared-view bound)))
+              owners
+              (tc-pattern-add-bound-name-ids pattern bound))
             (tc-match-arms-result-use-cleanup-owner-at?
               expr-bases
               arms
@@ -81900,8 +81943,8 @@
 (define (tc-expr-result-uses-cleanup-owner?
   [expr-bases : i64]
   [expr : ast.AstExpr]
-  [owners : TcStringList]
-  [bound : TcStringList]) : bool
+  [owners : TcNameIdList]
+  [bound : TcNameIdList]) : bool
   (match expr
     [(or (Spanned inner-box _) (CloneOut inner-box _))
       (tc-expr-result-uses-cleanup-owner?
@@ -81909,8 +81952,7 @@
         (ast.ast-expr-segment-bases-get expr-bases inner-box)
         owners
         bound)]
-    [(Var name)
-      (tc-name-is-free-cleanup-owner? owners (tc-env-key-name-text name) bound)]
+    [(Var name) (tc-name-is-free-cleanup-owner? owners name bound)]
     ;; The last expression child of these is in result position.
     [(or (MacroExpansion _ _ _) (Ann _ _) (Cast _ _) (Comptime _) (Try _)
          (Return _) (BoxGet _) (BoxTake _) (LaneValue _) (Begin _) (Unsafe _)
@@ -81940,8 +81982,8 @@
           (tc-expr-result-uses-cleanup-owner?
             expr-bases
             then-branch
-            (tc-global-shared-view owners)
-            (tc-global-shared-view bound))
+            owners
+            bound)
           (tc-expr-result-uses-cleanup-owner?
             expr-bases
             else-branch
@@ -81957,7 +81999,7 @@
               expr-bases
               body
               owners
-              (tc-let-binding-list-add-bound-names bindings bound)))])]
+              (tc-let-binding-list-add-bound-name-ids-at (& bindings) bound 0)))])]
     [(Match match-box)
       (match (__tl-box-place match-box)
         [(Match _ arms)
@@ -81972,15 +82014,13 @@
               expr-bases
               body
               owners
-              (tc-string-list-add bound (tc-env-key-name-text index))))]
+              (tc-name-id-list-add bound index)))]
         [(Foreach2 outer _ _ _ inner _ _ _ body-box)
           (tc-expr-result-uses-cleanup-owner?
             expr-bases
             (ast.ast-expr-segment-bases-get expr-bases body-box)
             owners
-            (tc-string-list-add
-              (tc-string-list-add bound (tc-env-key-name-text outer))
-              (tc-env-key-name-text inner)))])]
+            (tc-name-id-list-add (tc-name-id-list-add bound outer) inner))])]
     [(SpmdReduce reduce-box)
       (match (__tl-box-place reduce-box)
         [(Reduce _ index _ _ _ _ value-box)
@@ -81991,7 +82031,7 @@
               expr-bases
               value
               owners
-              (tc-string-list-add bound (tc-env-key-name-text index))))])]
+              (tc-name-id-list-add bound index)))])]
     [(SpmdScan scan-box)
       (match (__tl-box-place scan-box)
         [(Scan _ index _ _ _ prefix _ _ value-box body-box)
@@ -82000,17 +82040,13 @@
               (ast.ast-expr-segment-bases-get expr-bases value-box)]
             [body : ast.AstExpr
               (ast.ast-expr-segment-bases-get expr-bases body-box)]
-            [value-bound : TcStringList
-              (tc-string-list-add bound (tc-env-key-name-text index))]
-            [body-bound : TcStringList
-              (tc-string-list-add
-                (tc-global-shared-view value-bound)
-                (tc-env-key-name-text prefix))]
+            [value-bound : TcNameIdList (tc-name-id-list-add bound index)]
+            [body-bound : TcNameIdList (tc-name-id-list-add value-bound prefix)]
             (or
               (tc-expr-result-uses-cleanup-owner?
                 expr-bases
                 value
-                (tc-global-shared-view owners)
+                owners
                 value-bound)
               (tc-expr-result-uses-cleanup-owner?
                 expr-bases
@@ -82025,17 +82061,13 @@
               (ast.ast-expr-segment-bases-get expr-bases keep-box)]
             [body : ast.AstExpr
               (ast.ast-expr-segment-bases-get expr-bases body-box)]
-            [keep-bound : TcStringList
-              (tc-string-list-add bound (tc-env-key-name-text index))]
-            [body-bound : TcStringList
-              (tc-string-list-add
-                (tc-global-shared-view keep-bound)
-                (tc-env-key-name-text slot))]
+            [keep-bound : TcNameIdList (tc-name-id-list-add bound index)]
+            [body-bound : TcNameIdList (tc-name-id-list-add keep-bound slot)]
             (or
               (tc-expr-result-uses-cleanup-owner?
                 expr-bases
                 keep
-                (tc-global-shared-view owners)
+                owners
                 keep-bound)
               (tc-expr-result-uses-cleanup-owner?
                 expr-bases
@@ -82052,7 +82084,7 @@
         expr-bases
         (ast.ast-expr-segment-bases-get expr-bases body-box)
         owners
-        (tc-string-list-add bound (tc-env-key-name-text lane)))]
+        (tc-name-id-list-add bound lane))]
     [(or (WithEscape _ exprs) (InArena _ exprs))
       (tc-expr-list-result-uses-cleanup-owner? expr-bases exprs owners bound)]
     [(WithResource wr-box)
@@ -82062,7 +82094,7 @@
             expr-bases
             body
             owners
-            (tc-resource-binding-list-add-bound-names bindings bound))])]
+            (tc-resource-binding-list-add-bound-name-ids bindings bound))])]
     [_ false]))
 
 ;; `tc-expr-result-uses-cleanup-owner?` can only answer true through
@@ -82074,7 +82106,7 @@
   [env : TcTypeEnv]
   [expr : ast.AstExpr]) : bool
   (let
-    [owners : TcStringList (tc-active-cleanup-owners env)]
+    [owners : TcNameIdList (tc-active-cleanup-owners env)]
     (match (& owners)
       [(Nil) false]
       [_
@@ -82125,7 +82157,7 @@
   [env : TcTypeEnv]
   [items : (& items ast.AstExprList)]) : ResultTcUnit
   (let
-    [owners : TcStringList (tc-active-cleanup-owners env)]
+    [owners : TcNameIdList (tc-active-cleanup-owners env)]
     (match (& owners)
       [(Nil) ResultTcUnit.Ok]
       [_

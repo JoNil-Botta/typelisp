@@ -2242,93 +2242,6 @@ constant fact naming such a var, as destination or source.
 `tests/addr-taken-matrix/` holds the programs and the
 `stage2-addr-taken-matrix` gate runs each at opt0, opt1 and opt2.
 
-The compiler also has a pure, versioned incremental-query identity layer. It
-canonicalizes typed source, logical-name, dependency, package/stdlib,
-configuration, macro/comptime, target, and ordered-child inputs into a bounded
-binary transcript and exact SHA-256 fingerprint. The layer is relocatable and
-independent of cache storage: callers supply authority-checked package-relative
-paths and nominal compiler/child identities, while event capture, invalidation,
-result serialization, and reuse policy remain separate compiler services.
-
-[`compiler_incremental_graph.tl`](../src/compiler_incremental_graph.tl) holds a
-previous run's successful queries as one immutable graph (#7322).
-- **Nodes.** A node joins:
-  - a query identity;
-  - the semantic output identity its parents observed;
-  - the opaque key of its stored result, which is never compared with an output;
-  - its complete committed trace.
-
-  Child-result edges resolve by exact query transcript and must match the
-  child's published output.
-- **Roots** are typed purpose/name pairs.
-- **One parser.** Finalize encodes the sorted candidate and decodes it with the
-  same strict parser that admits persisted bytes. So a published graph has
-  passed framing, budgets, canonical order, referential integrity, reachability
-  from a root and acyclicity, and a failure publishes nothing.
-- **Validation memory.** The transient identity and trace decodes run in one
-  scratch arena per decode.
-- **Exposed.** The graph exposes deterministic lookup, dependency and dependent
-  rows, a dependencies-first order that releases the smallest canonical index
-  first, the canonical bytes, and their SHA-256 fingerprint.
-- **Out of scope.** Payloads, the result store and replanning stay with their
-  owners (#7187, #7023, #7188).
-
-[`compiler_incremental_plan.tl`](../src/compiler_incremental_plan.tl) supplies
-the serial, resumable planner (#7188). Its named integration consumer is the
-open #7025; it does not yet enable a CLI cache. Execution, payload admission,
-current-input production and result-before-graph publication belong to that
-coordinator and its producer prerequisites.
-
-The planner consumes prior graph bytes or a bounded cold reason (1 missing,
-2 incompatible, 3 rejected), typed roots, and one owned current-input table.
-It decodes prior bytes through the graph codec; rejected bytes become an
-explicit cold event. Facts are scoped by full query transcript and typed
-logical key. Equal duplicate answers collapse; conflicting answers reject the
-table before actions. Taking ownership freezes the answers, including negative
-observations, `Missing`, and stable resolver failures.
-
-Canonical root names and child keys determine traversal. Full-byte AVL indexes
-share queries across roots and parents and index direct facts and execution
-ledgers. Each stack frame has a cursor; no transition scans a waiting set.
-Prior validation reads the canonical trace adjacency, whose semantic ordinals
-and observed outputs are absent from the graph's deduplicated CSR rows. The
-shared graph child-key decoder and query lookup preserve the graph's exact
-identity rules. Direct mismatch stops validation before obsolete children run.
-Otherwise children resolve first, and only their semantic outputs decide
-parent reuse. A child's new result key alone cannot invalidate a parent.
-
-Only one executor leaf is active. `next-action!` returns `Reuse` or `Recompute`
-with a monotonic planner-local ticket. `admit!` acknowledges exact prior
-query/output/key metadata after successful payload admission; `unavailable!`
-instead schedules one recomputation. Recomputations call `register-input!` for
-each consumed direct key and `request-children!` for each semantic child batch.
-The parent suspends while the canonical batch resolves, then `Resume` returns
-the same ticket. `child-results!` copies only that batch's requested rows, avoiding
-an accumulated ledger copy on every resume. Tickets must be routed to their
-own planner instance by the coordinator.
-
-`success!` checks query, output/key schemas, the complete trace and exact
-ledger equality. Every requested child must occur with its resolved output;
-every direct record must equal its registered frozen fact. Unregistered,
-omitted, unresolved or changed observations fail. Cancellation, uncacheable
-work, query failure, cycles, stale feedback and exhausted budgets expose no
-complete graph. `finalize!` walks successful current reachability and uses the
-shared graph builder/finalizer, omitting obsolete prior nodes even if validation
-resolved them earlier. Reuse retains the old record; recomputation retains the
-new record even when output is stable.
-
-Limits bound nodes, trace/graph bytes, roots, requests, depth, events, cumulative
-metadata allocation charges and byte-comparison work. AVL recursion is bounded
-by tree height; query traversal uses an explicit bounded stack. The shared
-graph merge sort orders integer indexes without cloning keys per comparison.
-Retained planner metadata is proportional to reachable queries, encoded edges,
-frozen facts, request ledgers and suspension depth; no hydrated payload is
-retained. Decision events contain only schema codes and local scalar positions.
-The last event slot is reserved for a virtual terminal failure record, so even
-allocation/work exhaustion can report an error without allocating. The
-[planner tests](../src/TESTING.md#incremental-query-planner) exercise these
-invariants against clean recomputation and resource bounds.
-
 Aggregate declaration markers live in `AstDeclMeta` in
 [`compiler_ast_types.tl`](../src/compiler_ast_types.tl), separate from runtime
 layout. Parsing and surface hydration share its runtime metadata constructor;
@@ -2724,17 +2637,10 @@ limits, forged/stale IDs, borrowed addresses and a fixed mutation corpus; its
 same assertion body runs on both hosts in the native integration manifest and
 in inline tests.
 
-AMD64 import-library member encoding lives separately in
-`src/linker_coff_import_member_writer.tl`. Its caller supplies a validated DLL
-basename/stem pair and ordered, explicit import plans. The encoder validates
-the four documented name modes, symbol uniqueness, and configurable work and
-output bounds before allocating the result vector. It returns three fixed COFF
-support objects followed by one short import object per plan; each member owns
-its payload and ordered archive-index symbols. The archive/index layer consumes
-these records without deriving names from payload bytes or changing their order.
-The encoder does not select exports from package declarations or publish an
-archive. Its inline oracle test compares all seven payloads in a maintained
-LLVM AMD64 fixture, including the empty-export support objects.
+`src/linker_coff_import_member_writer.tl` holds the AMD64 short import object
+encoder and the import name policy (valid names, DLL parts and the four name
+modes) that the COFF import reader shares. The reader tests use the encoder as
+a round-trip reference.
 
 ### COFF short import input
 

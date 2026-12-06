@@ -1,0 +1,14 @@
+path	required	advisory	reason
+stdlib/ssh_private_key.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-selfhost-verifier	@stdlib	OpenSSH Ed25519 credential provider exercised by the native corpus and both stdlib verifiers.
+stdlib/tests/ssh_private_key_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Primary source for the clear and encrypted key credential and rejection tests.
+stdlib/tests/fixtures/openssh-private-key/checkints.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Mismatched check integers in the private-key API test.
+stdlib/tests/fixtures/openssh-private-key/clear.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Clear Ed25519 identity in the private-key API test.
+stdlib/tests/fixtures/openssh-private-key/encrypted-seed-mismatch.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Encrypted Ed25519 key with inconsistent seed and public key in the private-key API test.
+stdlib/tests/fixtures/openssh-private-key/encrypted.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Encrypted Ed25519 identity in the private-key API test.
+stdlib/tests/fixtures/openssh-private-key/padding.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Invalid padding in the private-key API test.
+stdlib/tests/fixtures/openssh-private-key/public-mismatch.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Inconsistent public key copies in the private-key API test.
+stdlib/tests/fixtures/openssh-private-key/public.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Expected Ed25519 public key in the private-key API test.
+stdlib/tests/fixtures/openssh-private-key/rounds.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Over-budget bcrypt rounds in the private-key API test.
+stdlib/tests/fixtures/openssh-private-key/rsa.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Unsupported RSA identity in the private-key API test.
+stdlib/tests/fixtures/openssh-private-key/seed-mismatch.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Clear Ed25519 key with inconsistent seed and public key in the private-key API test.
+stdlib/tests/fixtures/openssh-private-key/unsupported.txt	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Unsupported cipher in the private-key API test.

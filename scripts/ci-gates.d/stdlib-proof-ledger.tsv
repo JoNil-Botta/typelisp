@@ -1,2 +1,2 @@
 id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
-stdlib-proof-ledger	1325	all	Checked stdlib proof ledger	bootstrap-compiler	stage2	2048	-	scripts/verify-stdlib-proof-ledger.sh	linux-1	windows-2	compiler,stdlib,corpus	Consumes checked declarations, call resolution, generated provenance and reviewed ledger shards.
+stdlib-proof-ledger	1325	all	Checked stdlib proof ledger	bootstrap-compiler	stage2	3072	-	scripts/verify-stdlib-proof-ledger.sh	linux-1	windows-2	compiler,stdlib,corpus	Consumes checked declarations, call resolution, generated provenance and reviewed ledger shards.

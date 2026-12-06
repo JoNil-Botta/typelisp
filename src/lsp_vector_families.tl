@@ -4,6 +4,7 @@
 (import stdlib.vector)
 (import compiler_semantic_index)
 (import cli_option_core)
+(import lint_result_core)
 
 (defstruct LspDeclEntry
   (kind String)
@@ -55,6 +56,12 @@
   (LspCheckCacheOk)
   (LspCheckCacheErr String))
 
+;; Lint findings composed once for the document text they were analyzed
+;; from; diagnostics and code actions for that version read the same result.
+(defenum LspLintCache
+  (LspLintCacheInvalid)
+  (LspLintCacheReady lint_result_core.LintResult))
+
 ;; Ordered URI set used by diagnostic publication. `len` is a persistent
 ;; snapshot boundary: later appends may share spare slots, while growth copies
 ;; into a larger buffer and leaves older snapshots intact.
@@ -82,6 +89,7 @@
   (decls-valid bool)
   (outline String)
   (check-cache LspCheckCache)
+  (lint LspLintCache)
   (semantic LspSemanticSnapshot))
 
 (import (vector.vector LspDocument core) as lsp_document_vec)

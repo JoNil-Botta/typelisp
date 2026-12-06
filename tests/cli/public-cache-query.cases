@@ -684,11 +684,14 @@ step killed-parent-child-keeps-lease
 sh "{{dir}}/bin/probe{{exe}}" parent "{{lease}}" "$(cc_native_path "{{dir}}/orphan")" "$(cc_native_path "{{dir}}/orphan.go")" > "{{dir}}/parent.out" 2> "{{dir}}/parent.err" & CCV_parent=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/orphan" ready "{{parent}}" parent
 sh kill -9 "{{parent}}"; wait "{{parent}}" || true
-# Linux children inherit the lease. Windows children of a killed parent do
-# not, so the entry is pruned there; the next step restores it.
+# Linux children inherit the lease, so it outlives the killed parent. Windows
+# children of a killed parent do not, so the entry is pruned there while the
+# child is still unreleased; the next step restores it. Windows frees a dead
+# process's locks asynchronously, so an in-use skip is retried there, still
+# before orphan.go releases the child.
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply > "{{dir}}/orphan.prune"
 stderr empty
-sh if [ "{{host-target}}" = linux-x86_64 ]; then grep -Fx "skipped {{shown}} in-use" "{{dir}}/orphan.prune" && test -d "{{entry}}"; else grep -F "pruned {{shown}} " "{{dir}}/orphan.prune"; fi
+sh if [ "{{host-target}}" = linux-x86_64 ]; then grep -Fx "skipped {{shown}} in-use" "{{dir}}/orphan.prune" && test -d "{{entry}}"; else attempt=0; while [ "$attempt" -lt 100 ] && grep -Fx "skipped {{shown}} in-use" "{{dir}}/orphan.prune" >/dev/null; do attempt=$((attempt + 1)); sleep 0.1; env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply --manifest-path "$(cc_native_path "{{dir}}/p/typelisp.pkg")" > "{{dir}}/orphan.prune" || break; done; grep -F "pruned {{shown}} " "{{dir}}/orphan.prune"; fi
 sh : > "{{dir}}/orphan.go"; attempt=0; while [ -d "{{entry}}" ] && ! env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply --manifest-path "{{dir}}/p/typelisp.pkg" | grep -F pruned >/dev/null; do attempt=$((attempt + 1)); [ "$attempt" -lt 100 ] || exit 1; sleep 0.1; done
 sh CCV_token=$(ls "{{croot}}/prune"); test "$(printf '%s\n' "$CCV_token" | wc -l)" = 1
 test ! -e "{{entry}}"

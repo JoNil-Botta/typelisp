@@ -53,8 +53,14 @@
   (VersionMismatch)
   ;; The fetch was planned for other than exactly the selected want.
   (WantCount)
-  ;; A shallow boundary without negotiated deepen, or at another commit.
+  ;; A shallow boundary without negotiated deepen, at another commit, or
+  ;; after the first one.
   (UnexpectedShallow))
+
+;; The one shallow boundary a depth-one fetch may report.
+(defenum Boundary
+  (Unbounded)
+  (At git.GitObjectId))
 
 (defenum Error
   (InvalidLimits)
@@ -490,16 +496,18 @@
   (pack.new (proto.git-protocol-format-copy (& selected.want.format)) limits))
 
 ;; A depth-one fetch may cut history only at the verified commit itself.
-(define (check-shallows
+(define (check-boundary
   [source : (& source Verified)]
-  [shallows : (& (__tl_dyn-array git.GitObjectId))]) : Status
+  [boundary : (& Boundary)]) : Status
   (let
     [commit : (& source git.GitObjectId)
       (git.git-verified-commit-id (& source.commit))]
-    (for [i (iterator.range 0 (array-length shallows))]
-      (unless
-        (string.eq (& (array-ref shallows i).hex) (& commit.hex))
-        (return (Err (Capability (UnexpectedShallow))))))
+    (match boundary
+      [(At id)
+        (unless
+          (string.eq (& id.hex) (& commit.hex))
+          (return (Err (Capability (UnexpectedShallow)))))]
+      [(Unbounded) unit])
     (Ok)))
 
 ;; Call only after the transport and Git session both confirm completion.
@@ -507,7 +515,7 @@
   [reader : pack.GitPackReader]
   [selected : (& selected Selection)]
   [negotiated : Negotiated]
-  [shallows : (& (__tl_dyn-array git.GitObjectId))]
+  [boundary : (& Boundary)]
   [limits : (& git.GitObjectLimits)]
   [keep-going : (-> bool)]
   [observe : (-> Event unit)]) : ResultVerified
@@ -517,7 +525,7 @@
       (match (verify store selected negotiated limits)
         [(Err error) (Err error)]
         [(Ok source)
-          (try (check-shallows (& source) shallows))
+          (try (check-boundary (& source) boundary))
           (observe (PackVerified (pack.object-count (& source.store))))
           (Ok source)])]))
 
@@ -531,8 +539,7 @@
   [observe : (-> Event unit)]) : ResultVerified
   (let
     [pack-bytes : i64 0]
-    [shallows : (__tl_dyn-array git.GitObjectId)
-      (__tl_make-array git.GitObjectId 0)]
+    [boundary : Boundary (Unbounded)]
     (while (wire.keep-going)
       (match (proto.git-session-step! session)
         [(NeedInput) (try (read! session wire limits received false))]
@@ -568,16 +575,21 @@
                 reader
                 selected
                 facts
-                (& shallows)
+                (& boundary)
                 (& limits.objects)
                 wire.keep-going
                 observe)))]
         [(Progress _) unit]
         [(Shallow id)
+          ;; Hold at most one boundary: a second one fails on arrival.
           (unless
-            (proto.git-session-facts session).deepen
+            (and
+              (proto.git-session-facts session).deepen
+              (match (& boundary)
+                [(Unbounded) true]
+                [(At _) false]))
             (return (Err (Capability (UnexpectedShallow)))))
-          (__tl_array-push! shallows id)]
+          (set! boundary (At id))]
         [(Failed error) (return (Err (Protocol error)))]
         [(RemoteFailed _) (return (Err (Remote)))]
         [_ (return (Err (Protocol (UnexpectedPacket))))]))
@@ -672,11 +684,8 @@
                   (string.copy (& row.content)))
                 size)))])]))
 
-(define (published? [result : (& rooted.Mutation)]) : bool
+(define (synced? [result : (& rooted.Mutation)]) : bool
   (and
-    (match (& result.operation)
-      [(Ok) true]
-      [_ false])
     (match (& result.flush)
       [(or (Ok) (Closed)) true]
       [_ false])
@@ -688,7 +697,8 @@
 ;; publish the same owner. Linux publication first reopens parent/name and
 ;; compares it with the owner; Windows renames through the owner itself. The
 ;; caller excludes other mutators of the stage name until this returns. A
-;; failed stage is removed through the owner, best effort.
+;; failed stage is removed through the owner, best effort; a renamed one never
+;; is.
 (define (stage-and-publish
   [checked : (& checked plan.Plan)]
   [parent : (& rooted.Directory)]
@@ -728,8 +738,15 @@
                       destination
                       target
                       cancel)]
+                  ;; After the rename the retained owner may be the published
+                  ;; `target` itself (Windows renames through it), so a
+                  ;; committed publication is never cleaned up: a flush or
+                  ;; close failure is reported alone.
                   (when
-                    (published? (& result))
+                    (rooted.ok? result.operation)
+                    (unless
+                      (synced? (& result))
+                      (return (Err (Publish result))))
                     (observe (Published))
                     (return (Ok (string.copy inventory))))
                   (Publish result)))])]

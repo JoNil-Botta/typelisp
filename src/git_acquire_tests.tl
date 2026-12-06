@@ -504,7 +504,32 @@
       (acquire.default-limits))
       [(Err (Capability (UnexpectedShallow))) unit]
       [_ (io.panic "shallow boundary at another commit accepted")])
-    (require-events 123 3 "events before shallow rejection")))
+    (require-events 123 3 "events before shallow rejection")
+    ;; A second boundary fails on arrival, before any pack byte is received.
+    (v2
+      wide
+      (& id)
+      (& branch)
+      (ref-line (string.copy (& id)) (string.copy (& branch)))
+      (& id)
+      (& body))
+    (set!
+      (array-ref transcript 2)
+      (str_cat.str-cat
+        (wire_fixture.gp-line "shallow-info")
+        (wire_fixture.gp-line (str_cat.str-cat "shallow " (string.copy (& id))))
+        (wire_fixture.gp-line
+          (str_cat.str-cat "shallow " (string.copy (& (other-id wide)))))
+        (pkt.git-pkt-delim)
+        (wire_fixture.gp-line "packfile")
+        (packets (& body))))
+    (clear-events)
+    (match (run-acquire
+      (& (git.Branch (string.copy (& branch))))
+      (acquire.default-limits))
+      [(Err (Capability (UnexpectedShallow))) unit]
+      [_ (io.panic "second shallow boundary accepted")])
+    (require-events 12 2 "events before second shallow rejection")))
 
 (define (failures) : unit
   (let

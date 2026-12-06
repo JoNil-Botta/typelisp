@@ -553,19 +553,19 @@
         (lint-rule-noncanonical-boolean-expression-id)
         (lint-rule-noncanonical-boolean-expression-message)
         (lint-rule-noncanonical-boolean-expression-suggestion)
-        Allow
+        Warn
         lint-group-style-mask)
       (LintRule
         (lint-rule-identical-if-branches-id)
         (lint-rule-identical-if-branches-message)
         (lint-rule-identical-if-branches-suggestion)
-        Allow
+        Warn
         lint-group-correctness-mask)
       (LintRule
         (lint-rule-covered-match-arm-id)
         (lint-rule-covered-match-arm-message)
         (lint-rule-covered-match-arm-suggestion)
-        Allow
+        Warn
         lint-group-correctness-mask))
     34))
 

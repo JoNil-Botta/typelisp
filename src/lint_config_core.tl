@@ -32,18 +32,12 @@
   (redundant-function-name bool)
   (redundant-begin bool)
   (manual-result-propagation bool)
-  (covered-match-arm bool)
   (name-case bool)
-  (noncanonical-boolean-expression bool)
-  (identical-if-branches bool)
   (check bool)
   (baseline CliBaseline))
 
 (define (lint-compatibility) : LintCompatibility
   (LintCompatibility
-    false
-    false
-    false
     false
     false
     false
@@ -64,12 +58,7 @@
     [(string.eq name "--redundant-begin") (set! flags.redundant-begin true)]
     [(string.eq name "--manual-result-propagation")
       (set! flags.manual-result-propagation true)]
-    [(string.eq name "--covered-match-arm") (set! flags.covered-match-arm true)]
     [(string.eq name "--name-case") (set! flags.name-case true)]
-    [(string.eq name "--noncanonical-boolean-expression")
-      (set! flags.noncanonical-boolean-expression true)]
-    [(string.eq name "--identical-if-branches")
-      (set! flags.identical-if-branches true)]
     [else (return false)])
   true)
 
@@ -227,11 +216,8 @@
         (and root flags.redundant-function-name)
         (and root flags.redundant-begin)
         (and root flags.manual-result-propagation)
-        (and root flags.covered-match-arm)
         false
-        (and root flags.name-case)
-        (and root flags.noncanonical-boolean-expression)
-        (and root flags.identical-if-branches))]
+        (and root flags.name-case))]
     [slots : policy.LintPolicyAssignments
       (policy.LintPolicyAssignments
         (__tl_make-array
@@ -452,9 +438,6 @@
         false
         false
         false
-        false
-        false
-        false
         true
         (CliBaseline (Select Generate "root.jsonl") Unspecified))]
     [settings : load.CompilerPkgSettings (load.compiler-pkg-settings-empty)]
@@ -506,9 +489,6 @@
       (let
         [flags : LintCompatibility
           (LintCompatibility
-            false
-            false
-            false
             false
             false
             false

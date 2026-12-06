@@ -11105,7 +11105,7 @@ Selected Command Forms:
   typelisp run <file.tl> [--cfg <name>...] [-- <args>...]
   typelisp run [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--update-lock] [--cfg <name>...] [-- <args>...]
   typelisp fmt [<file.tl>...] [--check]
-  typelisp lint [<file.tl>...] [--check] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case]
+  typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--target <target>] [--cfg <name>...]
   typelisp test [<file.tl>] [--check]
   typelisp inspect <file.tlci>
 ```
@@ -11277,6 +11277,17 @@ whose body forms must each be `unit`, it reports only when the forms the
 splice exposes are syntactically `unit`), and
 `--prefer-dotted-field` is a deprecated no-op retained for CLI compatibility
 now that dotted field projection is the only public spelling.
+Default `warn` rules include `covered-match-arm` (an arm that earlier arms
+together already cover, from the checked typecheck's enum facts),
+`noncanonical-boolean-expression` (`(not (= a b))`, `(not (!= a b))`,
+`(if c true false)` and `(if c false true)` written with the core operators,
+with an evaluation-preserving machine-applicable replacement unless the
+replaced text holds a comment), and `identical-if-branches` (an `if` whose
+branches are structurally identical; no edit, because the condition is still
+evaluated). Each is suppressible with `;; lint-allow: <rule-id>` or a project
+`(lint (rule <rule-id> allow))`. `lint --baseline <file>` grandfathers
+recorded findings by a portable identity; the repository's own gate keeps its
+remaining debt in `scripts/typelisp-source-lint-baseline.jsonl`.
 `--name-case` enables four independently suppressible rules:
 `global-name-case` for kebab-case top-level values,
 `function-name-case` for kebab-case functions, dispatch functions, and macros,
@@ -11298,8 +11309,7 @@ built-in, project, target/profile, CLI, module/item, then local. Within one
 layer, group assignments are applied before individual-rule assignments, and
 an effective `forbid` cannot be lowered. The staged CLI switches above map to
 at-least-`warn` policy floors (`--name-case` maps to all four name-case rules),
-while `--check` remains the separate compatibility enforcement switch. Project
-configuration syntax for these typed inputs is not yet enabled.
+while `--check` remains the separate compatibility enforcement switch.
 
 `test` runs inline `(test ...)` declarations. `test --check` type-checks the
 generated inline test harnesses without assembling or running them, and

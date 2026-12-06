@@ -2007,9 +2007,7 @@ end
         redundant-function-name
         redundant-begin
         prefer-dotted-field
-        name-case
-        false
-        false)]
+        name-case)]
     [kept (lint_core.lint-findings-empty)]
     (for [i (iterator.range 0 findings.len)]
       (let
@@ -2021,25 +2019,6 @@ end
             (lint_core.clone-lint-finding (& finding)))
           (set! kept (lint_core.lint-findings-add finding kept)))))
     kept))
-
-(define (selfhost-lint-source-with-boolean-if-options
-  [path : String]
-  [source : String]
-  [noncanonical-boolean-expression : bool]
-  [identical-if-branches : bool]) : lint_core.LintFindings
-  (lint_driver.selfhost-lint-source-with-roots-and-all-options-with-cfg
-    path
-    source
-    (& (lint_svec.new))
-    (lint_driver.selfhost-lint-language-cfgs
-      (& (lint_driver.selfhost-lint-default-invocation true)))
-    false
-    false
-    false
-    false
-    false
-    noncanonical-boolean-expression
-    identical-if-branches))
 
 (define (selfhost-lint-source-with-roots-and-staged-options
   [path : String]

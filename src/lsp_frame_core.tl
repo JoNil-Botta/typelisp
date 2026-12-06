@@ -8364,9 +8364,6 @@
     false
     false
     false
-    false
-    false
-    false
     false))
 
 ;: Resolve the effective lint policy the way `typelisp lint` does for this

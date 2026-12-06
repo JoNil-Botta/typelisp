@@ -2013,8 +2013,6 @@
                   false
                   false
                   false
-                  false
-                  false
                   false)]
               (ci.intern-pool-len))]
           [(Err _) -1])]
@@ -2056,8 +2054,6 @@
                     false
                     false
                     false
-                    false
-                    false
                     false)]
                 (lint_core.lint-findings-count findings))]
             [(Err _) -1])]
@@ -2088,8 +2084,6 @@
                     (lint_svec.clone-vec (& roots))
                     (& (lint_driver.SelfhostLintCheckContext.FileContext))
                     (lint_driver.selfhost-lint-language-cfgs (& invocation))
-                    false
-                    false
                     false
                     false
                     false
@@ -2236,11 +2230,10 @@
 (define (lint-driver-smoke-boolean-fix-plan [source : String]) : planner.LintFixPlan
   (let
     [findings : lint_core.LintFindings
-      (driver_tests.selfhost-lint-source-with-boolean-if-options
+      (driver_tests.selfhost-lint-source-with-roots
         "fix.tl"
         (string.copy (& source))
-        true
-        false)]
+        (lint_svec.new))]
     [snap : planner.LintFixSnapshot (planner.snapshot "fix.tl" source 1 true)]
     [slots : (__tl_dyn-array planner.LintFixCandidate)
       (__tl_make-array planner.LintFixCandidate findings.len)]
@@ -2312,24 +2305,10 @@
       (= third.edits.len 0)
       (= third.outcomes.len 0))))
 
-;; The staged rules report exactly the core spellings, render the replacement,
-;; offer one edit only when no comment is replaced, and stay off by default.
+;; The default-on rules report exactly the core spellings, render the
+;; replacement, and offer one edit only when no comment is replaced.
 (define (lint-driver-smoke-boolean-if-self-test) : i64
   (let
-    [enabled : String
-      (lint-driver-smoke-boolean-if-summary
-        (driver_tests.selfhost-lint-source-with-boolean-if-options
-          "lint_driver_smoke_test.tl"
-          (lint-driver-smoke-boolean-if-source)
-          true
-          true))]
-    [boolean-only : String
-      (lint-driver-smoke-boolean-if-summary
-        (driver_tests.selfhost-lint-source-with-boolean-if-options
-          "lint_driver_smoke_test.tl"
-          (lint-driver-smoke-boolean-if-source)
-          true
-          false))]
     [default : String
       (lint-driver-smoke-boolean-if-summary
         (driver_tests.selfhost-lint-source-with-roots
@@ -2337,14 +2316,9 @@
           (lint-driver-smoke-boolean-if-source)
           (lint_svec.new)))]
     (cond
-      [(not (lint-driver-smoke-boolean-if-summary-ok? (& enabled)))
-        (io.print-error enabled)
+      [(not (lint-driver-smoke-boolean-if-summary-ok? (& default)))
+        (io.print-error default)
         210]
-      [(or
-          (string.contains (& boolean-only) "identical-if-branches")
-          (not (string.contains (& boolean-only) "noncanonical")))
-        211]
-      [(not (string.eq (& default) "")) 212]
       [(not (lint-driver-smoke-boolean-fix-round-trip-ok?)) 213]
       [else 42])))
 

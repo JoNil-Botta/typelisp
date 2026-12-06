@@ -995,13 +995,6 @@
     (pkg_profile.package-profile-name profile)))
 
 (define (build-package-asm-path-profile
-  [manifest-dir : String]
-  [name : String]
-  [profile : pkg_profile.PackageProfile])
-  (:cold) : String
-  (build-package-asm-path-profile-ref (& manifest-dir) (& name) profile))
-
-(define (build-package-asm-path-profile-ref
   [manifest-dir : (& str)]
   [name : (& str)]
   [profile : pkg_profile.PackageProfile])
@@ -1011,14 +1004,6 @@
     (str_cat.str-cat-scoped name ".s")))
 
 (define (build-package-obj-path-profile
-  [manifest-dir : String]
-  [name : String]
-  [profile : pkg_profile.PackageProfile]
-  [target : be_state.CompilerBackendTarget])
-  (:cold) : String
-  (build-package-obj-path-profile-ref (& manifest-dir) (& name) profile target))
-
-(define (build-package-obj-path-profile-ref
   [manifest-dir : (& str)]
   [name : (& str)]
   [profile : pkg_profile.PackageProfile]
@@ -1056,13 +1041,6 @@
     (build-package-target-cfg target)))
 
 (define (build-package-tli-path-profile
-  [manifest-dir : String]
-  [name : String]
-  [profile : pkg_profile.PackageProfile])
-  (:cold) : String
-  (build-package-tli-path-profile-ref (& manifest-dir) (& name) profile))
-
-(define (build-package-tli-path-profile-ref
   [manifest-dir : (& str)]
   [name : (& str)]
   [profile : pkg_profile.PackageProfile])
@@ -1102,20 +1080,6 @@
         target)]))
 
 (define (build-package-artifact-paths
-  [manifest-dir : String]
-  [name : String]
-  [kind : load.CompilerPkgKind]
-  [profile : pkg_profile.PackageProfile]
-  [target : be_state.CompilerBackendTarget])
-  (:cold) : BuildPackageArtifactPaths
-  (build-package-artifact-paths-ref
-    (& manifest-dir)
-    (& name)
-    kind
-    profile
-    target))
-
-(define (build-package-artifact-paths-ref
   [manifest-dir : (& str)]
   [name : (& str)]
   [kind : load.CompilerPkgKind]
@@ -1125,7 +1089,7 @@
   (BuildPackageArtifactPaths
     (build-package-artifact-path-profile manifest-dir name kind profile target)
     (if (build-package-kind-lib? kind)
-      (build-package-tli-path-profile-ref manifest-dir name profile)
+      (build-package-tli-path-profile manifest-dir name profile)
       "")
     (if (build-package-kind-lib? kind)
       (build-package-tlci-path-profile
@@ -3485,13 +3449,7 @@
     (str_cat.str-cat-scoped owner " field `" field "`")))
 
 ;; `package `NAME` (MANIFEST)`, the owner of a manifest's link inputs.
-(define (build-package-link-owner [name : String] [manifest-path : String])
-  (:cold) : String
-  (build-package-link-owner-ref (& name) (& manifest-path)))
-
-(define (build-package-link-owner-ref
-  [name : (& str)]
-  [manifest-path : (& str)])
+(define (build-package-link-owner [name : (& str)] [manifest-path : (& str)])
   (:cold) : String
   (str_cat.str-cat-scoped "package `" name "` (" manifest-path ")"))
 
@@ -3625,18 +3583,6 @@
 ;: `owner` names the declaring package in every input's origin record.
 (define (build-package-manifest-link-inputs
   [link : (& load.CompilerPkgLink)]
-  [manifest-dir : String]
-  [owner : String]
-  [target : be_state.CompilerBackendTarget])
-  (:cold) : build_run_core.SourceToolLinkInputs
-  (build-package-manifest-link-inputs-ref
-    link
-    (& manifest-dir)
-    (& owner)
-    target))
-
-(define (build-package-manifest-link-inputs-ref
-  [link : (& load.CompilerPkgLink)]
   [manifest-dir : (& str)]
   [owner : (& str)]
   [target : be_state.CompilerBackendTarget])
@@ -3722,7 +3668,7 @@
     [manifest : load.CompilerPkgManifest
       (owned_view.compiler-owned-reference-shared-view (& node.manifest))]
     [manifest-dir : String (load.compiler-load-dirname manifest-path)]
-    (build-package-artifact-paths-ref
+    (build-package-artifact-paths
       (& manifest-dir)
       (& manifest.name)
       manifest.kind
@@ -3765,7 +3711,7 @@
         [node : BuildPackageGraphNode
           (build-package-graph-node-vec-at nodes index)]
         [owner : String
-          (build-package-link-owner-ref
+          (build-package-link-owner
             (& node.manifest.name)
             (& node.manifest-path))]
         [archive : String
@@ -3784,7 +3730,7 @@
           out
           (let
             [manifest-inputs : build_run_core.SourceToolLinkInputs
-              (build-package-manifest-link-inputs-ref
+              (build-package-manifest-link-inputs
                 (& node.manifest.link)
                 (&
                   (load.compiler-load-dirname
@@ -5257,7 +5203,7 @@
                       buf))
                   (let
                     [tli-path : String
-                      (build-package-tli-path-profile-ref
+                      (build-package-tli-path-profile
                         (& dep-dir)
                         (& dep-manifest.name)
                         profile)]
@@ -5907,13 +5853,6 @@
 
 (define (build-package-commit-plan-add
   [plan : BuildPackageCommitPlan]
-  [final-path : String]
-  [staged-path : String])
-  (:cold) : BuildPackageCommitPlan
-  (build-package-commit-plan-add-ref plan (& final-path) (& staged-path)))
-
-(define (build-package-commit-plan-add-ref
-  [plan : BuildPackageCommitPlan]
   [final-path : (& str)]
   [staged-path : (& str)])
   (:cold) : BuildPackageCommitPlan
@@ -5950,7 +5889,7 @@
   [tlci-dirty : bool])
   (:cold) : BuildPackageCommitPlan
   (cond
-    [tlci-dirty (build-package-commit-plan-add-ref plan final-path staged-path)]
+    [tlci-dirty (build-package-commit-plan-add plan final-path staged-path)]
     [(not has-tlci)
       (build-package-commit-plan-add-file
         plan
@@ -5960,15 +5899,14 @@
     [else plan]))
 
 (define (build-package-commit-plan-set-had-old!
-  [plan : (& BuildPackageCommitPlan)]
+  [plan : (&mut BuildPackageCommitPlan)]
   [index : i64])
   (:cold) : unit
   (let
     [item : BuildPackageCommitFile
       (owned_view.compiler-owned-element-view (& plan.files) index)]
-    (owned_view.compiler-owned-cell-set!
-      plan.files
-      index
+    (set!
+      (array-ref plan.files index)
       (BuildPackageCommitFile
         item.final-path
         item.staged-path
@@ -6345,7 +6283,7 @@
                   [to : String item.backup-path]
                   (match (rename (& from) (& to))
                     [(OkIoUnit)
-                      (build-package-commit-plan-set-had-old! (& plan) index)]
+                      (build-package-commit-plan-set-had-old! (&mut plan) index)]
                     [(ErrIoUnit io-error)
                       (set! ok false)
                       (set!
@@ -6553,21 +6491,15 @@
             [(Ok)
               (set!
                 plan
-                (build-package-commit-plan-add-ref
-                  plan
-                  (& asm-path)
-                  (& stage.asm)))
+                (build-package-commit-plan-add plan (& asm-path) (& stage.asm)))
               (set!
                 plan
-                (build-package-commit-plan-add-ref
-                  plan
-                  (& obj-path)
-                  (& stage.obj)))
+                (build-package-commit-plan-add plan (& obj-path) (& stage.obj)))
               (when
                 (not (string.eq (& pdb-path) ""))
                 (set!
                   plan
-                  (build-package-commit-plan-add-ref
+                  (build-package-commit-plan-add
                     plan
                     (& pdb-path)
                     (& staged-pdb))))
@@ -6582,13 +6514,13 @@
                     (& (build-package-pdb-path (& stage.artifact))))))
               (set!
                 plan
-                (build-package-commit-plan-add-ref
+                (build-package-commit-plan-add
                   plan
                   (& artifact-path)
                   (& stage.artifact)))
               (set!
                 plan
-                (build-package-commit-plan-add-ref
+                (build-package-commit-plan-add
                   plan
                   (& fingerprint-path)
                   (& stage.fingerprint)))])])
@@ -6601,10 +6533,7 @@
         [(Ok)
           (set!
             plan
-            (build-package-commit-plan-add-ref
-              plan
-              (& tlci-path)
-              (& stage.tlci)))])
+            (build-package-commit-plan-add plan (& tlci-path) (& stage.tlci)))])
       unit)
     (if ok
       (match (build-package-commit-plan-run-checked plan fs.try-rename -1)
@@ -7395,7 +7324,7 @@
           [(Ok) unit]))
       (let
         [interface-plan : BuildPackageCommitPlan
-          (build-package-commit-plan-add-ref
+          (build-package-commit-plan-add
             (build-package-commit-plan-new)
             (& request.tli-path)
             (& stage.tli))]
@@ -7403,8 +7332,8 @@
           (build-package-commit-plan-add-tlci
             (if request.interface-only
               interface-plan
-              (build-package-commit-plan-add-ref
-                (build-package-commit-plan-add-ref
+              (build-package-commit-plan-add
+                (build-package-commit-plan-add
                   interface-plan
                   (& request.asm-path)
                   (& stage.asm))
@@ -7440,7 +7369,7 @@
               [(Err message) (Err message)]
               [(Ok)
                 (Ok
-                  (build-package-commit-plan-add-ref
+                  (build-package-commit-plan-add
                     plan
                     fingerprint-path
                     (& stage.fingerprint))
@@ -8653,15 +8582,15 @@
       [name : String (owned_view.compiler-owned-shared-view manifest.name)]
       [kind : load.CompilerPkgKind manifest.kind]
       [asm-path : String
-        (build-package-asm-path-profile-ref (& manifest-dir) (& name) profile)]
+        (build-package-asm-path-profile (& manifest-dir) (& name) profile)]
       [obj-path : String
-        (build-package-obj-path-profile-ref
+        (build-package-obj-path-profile
           (& manifest-dir)
           (& name)
           profile
           target)]
       [artifact-paths : BuildPackageArtifactPaths
-        (build-package-artifact-paths-ref
+        (build-package-artifact-paths
           (& manifest-dir)
           (& name)
           kind
@@ -8742,9 +8671,9 @@
                     mode
                     opt-level
                     (string.copy (& producer-identity))
-                    (& (string.copy (& asm-path)))
-                    (& (string.copy (& obj-path)))
-                    (& (string.copy (& artifact-path)))
+                    (& asm-path)
+                    (& obj-path)
+                    (& artifact-path)
                     (& (build_run_core.source-tool-link-inputs-empty))
                     (str_cat.str-cat
                       (build-package-transcript-field "partitioned-tli" "true")
@@ -8756,13 +8685,11 @@
               "")]
           (let
             [manifest-link-inputs : build_run_core.SourceToolLinkInputs
-              (build-package-manifest-link-inputs-ref
+              (build-package-manifest-link-inputs
                 (& manifest.link)
                 (& manifest-dir)
                 (&
-                  (build-package-link-owner-ref
-                    (& manifest.name)
-                    (& manifest-path)))
+                  (build-package-link-owner (& manifest.name) (& manifest-path)))
                 target)]
             [emit-entry : bool (build-package-kind-entry? kind)]
             [invocation : cli_option.CompilerInvocationPaths

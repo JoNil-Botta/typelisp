@@ -3,28 +3,14 @@
 # JSON events. The Windows gate also builds and runs the hermetic DNS peer.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/scripts/lib-network-artifacts.sh"
 inspect() {
     image=$1
     events=$2
     work=$3
-    jq -se '
-        [.[] | select(.kind == "link-plan")] |
-        length == 1 and .[0].target == "windows-x86_64" and .[0].inputs == []
-    ' "$events" >/dev/null || {
-        echo 'FAIL: expected one Windows link plan with zero declared native requirements' >&2
-        return 1
-    }
-    llvm-readobj --coff-imports "$image" > "$work/imports.txt"
-    awk '/^[[:space:]]*Name: / {
-        dll = tolower($2)
-        sub(/\r$/, "", dll)
-        if (dll == "kernel32.dll") kernel = 1
-        else if (dll != "ntdll.dll") {
-            print "FAIL: unexpected resolver PE import", $2 > "/dev/stderr"
-            bad = 1
-        }
-    }
-    END { exit bad || !kernel }' "$work/imports.txt"
+    require_empty_network_link_plan windows-x86_64 <"$events" || return 1
+    llvm-readobj --coff-imports "$image" > "$work/imports.txt" || return 1
+    require_kernel32_network_imports <"$work/imports.txt" || return 1
     for symbol in GetFileSizeEx CreateFileW GetFileType GetSystemDirectoryW GetHandleInformation \
         LoadLibraryExW GetProcAddress FreeLibrary QueryPerformanceCounter QueryPerformanceFrequency; do
         grep -F "Symbol: $symbol " "$work/imports.txt" >/dev/null || {

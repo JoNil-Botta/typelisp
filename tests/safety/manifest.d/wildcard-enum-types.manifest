@@ -1,0 +1,2 @@
+# A wildcard-imported enum type is visible only in its importing module.
+wildcard_enum_scope_reject|check-fail|tests/safety/wildcard_enum_scope_reject.tl|tests/safety/wildcard_enum_scope_factory.tl:3:25|error[E0201]: typecheck: unknown type Shape

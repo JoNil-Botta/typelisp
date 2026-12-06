@@ -1982,10 +1982,13 @@ can be created inside a region scope:
 - `ByteBuf` - owned mutable byte buffers
 - `(Box T)` - arena-owned boxed storage
 - `(__tl_dyn-array T)` - private runtime-sized dynamic buffer storage
-- Enum and struct values returned from functions inside the region
-- Tuple values
+- Enum and struct values returned from functions inside the region, unless
+  their type has only scalar leaves (see below)
+- Tuple values, except a call result whose type has only scalar leaves (see
+  below)
 - Fixed-size arrays whose element type is region-taggable: the array holds its
-  elements inline, so it carries their allocations
+  elements inline, so it carries their allocations; a call result whose type
+  has only scalar leaves is the exception below
 - Function values: a capturing closure's environment is allocated in the active
   region, so a lambda that captures, a function value read out of a tagged
   aggregate, and a function-typed call result inside the region carry its tag
@@ -1998,6 +2001,13 @@ written for such a type, in a signature or on a binding, and then means what it
 means for any other `T`. A plain scalar name or non-literal expression converts
 to `(in r T)` where that type is expected; an integer literal at a call argument
 is currently rejected (#8806).
+
+Nor does a struct or enum constructor, or a call result, inside the region tag
+a Copy value whose type holds no reference, pointer, function value or owned
+value, at any size (#10788). Such a value has only scalar leaves and its storage
+is in the caller's frame, so it allocates nothing in the region: it carries the
+regions of its operands (constructor fields or call arguments) and any region
+its declared type names, but not the active region by allocation.
 
 A region-tagged type `(in r T)` is a **subtype** of the plain type `T` for
 operations that do not escape the region: field access, `array-ref`, array
@@ -5850,6 +5860,8 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
   exactly once. Floating exception flags and signaling-NaN payload/quieting
   behavior are outside this comparison contract.
 - String equality uses `(string-eq s1 s2)` or `(string=? s1 s2)`.
+- The operands of `=` and `!=` cannot be bare `str`, `bytes`, or `Slice`
+  referents, including through region wrappers or when obtained by dereference.
 
 ### 5.6 `(if cond then else)` — conditional
 
@@ -10050,10 +10062,13 @@ Allocation sites inside a `with-arena` scope target the active region:
 - String operations that create fresh storage (`substring`, `str-cat`,
   low-level concat primitives, `read-file`, `int->string`, `arg`), buffer and
   collection constructors (private `__tl_make-array`, `box`), `ByteBuf`
-  construction/growth/copy-result helpers, and returned aggregate storage
-  from calls inside the region.
-- The body result must be region-free (scalars, or aggregates allocated
-  *before* the `with-arena`).
+  construction/growth/copy-result helpers, and the owned contents of
+  aggregates returned from calls inside the region (a plain Copy aggregate
+  owns none; section 3.9).
+- The body result must be region-free: scalars, aggregates allocated
+  *before* the `with-arena`, or Copy aggregates with only scalar leaves
+  constructed or returned by calls inside it whose operands carry no region tag
+  (section 3.9).
 
 The arena-model terminology calls the default allocation target the
 program-lifetime arena and calls each nested `with-arena` body a scoped

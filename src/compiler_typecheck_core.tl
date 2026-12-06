@@ -20172,6 +20172,12 @@
   (let
     [index : i64 0]
     [param-count : i64 (ast.ast-type-list-len params)]
+    ;; A plain call result took no allocation tag (`tc-tag-result-region`), so
+    ;; it carries its arguments' arena regions instead, as a constructor does.
+    [join-operands? : bool
+      (and
+        (not constructor?)
+        (tc-plain-result-under-region? ctx env (& (deref constructed))))]
     (while (and (< index args.len) (< index param-count))
       (let
         [arg-id : i64 (ast.ast-expr-list-get args index 0)]
@@ -20391,6 +20397,9 @@
                 [(Err message)
                   (return (TcSelectedCallArgsResult.Err message sink))]
                 [_ unit])
+              (tc-type-join-regions-into! env constructed (& got)))
+            (when
+              join-operands?
               (tc-type-join-regions-into! env constructed (& got)))
             (when
               (and
@@ -21293,7 +21302,7 @@
             env
             (tc-global-shared-view params)
             (ast.clone-ast-type (& ret)))
-          (tc-tag-active-region env (ast.clone-ast-type (& ret))))]
+          (tc-tag-result-region ctx env (ast.clone-ast-type (& ret))))]
       [capture? : bool
         (match (& sink)
           [(TcSelectedSink.Query) false]
@@ -44889,23 +44898,29 @@
       (tc-name-id-list-head lifetimes)
       (tc-tag-reference-lifetimes (tc-name-id-list-rest lifetimes) ty))))
 
-;; A direct constructor needs no backing storage for a register-resident,
-;; plain Copy value. Keep declared lifetimes and check each actual field below.
-(define (tc-tag-constructor-region
+;; An aggregate whose type has only scalar leaves (`tc-clone-out-copy-value?`)
+;; allocates nothing in the active region: its storage is in the caller's frame
+;; at any size. Such a constructor or call result takes no allocation tag; it
+;; carries only its operands' regions, which the caller joins argument by
+;; argument (`tc-infer-selected-call-args`), and any region declared in TY.
+(define (tc-plain-result-under-region?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]) : bool
+  (match (tc-active-region env)
+    [(No) false]
+    [(Some _)
+      (and
+        (tc-region-taggable-type? (ast.clone-ast-type ty))
+        (tc-clone-out-copy-value? ctx (ast.clone-ast-type ty)))]))
+
+(define (tc-tag-result-region
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ty : ast.AstType]) : ast.AstType
-  (match (tc-active-region env)
-    [(No) ty]
-    [(Some region)
-      (match (& ty)
-        [(or (Struct name) (Enum name))
-          (if (and
-            (tc-name-register-resident-id? ctx name)
-            (tc-clone-out-copy-value? ctx (ast.clone-ast-type (& ty))))
-            ty
-            (tc-tag-region region ty))]
-        [_ (tc-tag-region region ty)])]))
+  (if (tc-plain-result-under-region? ctx env (& ty))
+    ty
+    (tc-tag-active-region env ty)))
 
 ;; The reserved `program` lifetime confines no value (it outlives every
 ;; region), so a field's `program` reference tags nothing. Nor does a lifetime
@@ -44927,7 +44942,7 @@
           lifetimes
           (tc-type-list-collect-unbound-regions-at (& params) Nil Nil 0)
           true))]
-    (tc-tag-constructor-region
+    (tc-tag-result-region
       ctx
       env
       (tc-tag-reference-lifetimes
@@ -62533,6 +62548,14 @@
   [expected : ast.AstType]) : ResultTcType
   (tc-expr-with-expected-or-actual-core-id ctx env expr-id expected false))
 
+;; A dereference can expose an unsized place despite the ban on declaring
+;; standalone values of these types. The reference itself carries the view.
+(define (tc-equality-bare-referent? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Str) (Bytes) (Slice _)) true]
+    [(Region _ inner) (tc-equality-bare-referent? (& (ast.ty-node-get inner)))]
+    [_ false]))
+
 (define (tc-binop-type
   [op : ast.AstBinOp]
   [left : ast.AstType]
@@ -62543,9 +62566,16 @@
         (Ok (Bool))
         (Err "typecheck: boolean operator expects bool operands"))]
     [(or (Eq) (Ne))
-      (if (tc-type-eq left right)
-        (Ok (Bool))
-        (Err "typecheck: equality operands must match"))]
+      (cond
+        [(or
+            (tc-equality-bare-referent? (& left))
+            (tc-equality-bare-referent? (& right)))
+          (Err
+            (tc-kind-message
+              (TypeMismatch)
+              "typecheck: equality cannot compare bare str, bytes, or Slice operands"))]
+        [(tc-type-eq left right) (Ok (Bool))]
+        [else (Err "typecheck: equality operands must match")])]
     [(or (Lt) (Le) (Gt) (Ge)) (tc-compare-binop-type left right)]
     [(or (Add) (Sub) (Mul) (Div)) (tc-arithmetic-binop-type left right)]
     [(or (Shl) (Shr)) (tc-shift-binop-type left right)]
@@ -64118,7 +64148,7 @@
                   (let
                     [ty (tc-nullary-variant-at-expected ctx env expected ret)]
                     (if constructor?
-                      (tc-tag-constructor-region ctx env ty)
+                      (tc-tag-result-region ctx env ty)
                       (tc-tag-active-region env ty))))
                 (Err
                   (tc-call-arity-count-message

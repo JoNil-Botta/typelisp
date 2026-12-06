@@ -257,6 +257,28 @@ expect_failure 'missing checked declaration' "$w/graph$suffix" "$w/fixture.event
 # A benign mocked policy row tests the real authority join, not a local safety list.
 printf 'id\tsites\tunsafe_call\tprivate_fallback\tclass\tsafety\tordinary_source\tspec\tdiagnostic\trisk\tobligation\tissue\tdecision\tcategory\tavailability\towner\n' > "$w/policy-header"
 printf 'surface:+\tfixture\t-\t-\tfixture\tsafe\treachable\t-\t-\t-\t-\t-\tfixture\ttest\tlinux\tfixture.tl\n' > "$w/policy-row"
+# A valid custom authority can nearly fill the 96 MiB policy budget even
+# when its IDs are unreferenced. Check one miss and the last row after growth.
+awk -F '\t' 'BEGIN { OFS=FS }
+    { print $0, "metadata" }
+    END {
+        for (i=1; i<=65000; i++) {
+            $1="unused" i
+            for (j=2; j<=17; j++) $j="x"
+            $6=(i==65000 ? "unassessed" : "safe")
+            print
+        }
+    }
+' "$w/policy-header" > "$w/large-policy"
+printf 'operation\troot\tmissing\nreaches-operation\troot\tunused65000\n' > "$w/policy-facts"
+{
+    printf 'authority-columns\t%s\n' "$(head -n 1 "$w/large-policy")"
+    printf 'missing-policy\toperation\troot\tmissing\n'
+    printf 'authority\t%s\n' "$(tail -n 1 "$w/large-policy")"
+    printf 'reaches-operation\troot\tunused65000\tunassessed\n'
+} > "$w/expected-large-join"
+"$w/policy$suffix" "$w/policy-facts" "$w/large-policy" > "$w/large-join"
+cmp "$w/expected-large-join" "$w/large-join" || die 'large custom policy join differs'
 cat "$w/policy-header" "$w/policy-row" > "$w/mock-policy"
 "$w/policy$suffix" "$w/union" "$w/mock-policy" > "$w/join-before"
 # Git's Windows checkout can give the authority table CRLF records.

@@ -1160,10 +1160,6 @@
 
 ;; Release only the arenas named by this job's own cells.
 (define (compiler-driver-state-release-lower-arenas!
-  [state : CompilerDriverState]) : unit
-  (compiler-driver-state-release-lower-arenas-ref! (& state)))
-
-(define (compiler-driver-state-release-lower-arenas-ref!
   [state : (& CompilerDriverState)]) : unit
   (compiler_lower.compiler-lower-state-release-arenas!
     (compiler-driver-state-owned-lower-state state)))
@@ -1666,10 +1662,7 @@
       (owned_view.compiler-owned-reference-shared-view (& state.load-session))
       (&mut (array-ref cells 0)))))
 
-(define (compiler-driver-state-reset-file-state! [state : CompilerDriverState]) : unit
-  (compiler-driver-state-reset-file-state-ref! (& state)))
-
-(define (compiler-driver-state-reset-file-state-ref!
+(define (compiler-driver-state-reset-file-state!
   [state : (& CompilerDriverState)]) : unit
   (compiler_load.compiler-load-session-state-tli-release!
     (& state.load-session))
@@ -1699,7 +1692,7 @@
     (compiler-driver-state-reset-lower! state)
     ;; Drop the previous entry's lowerer arenas. At opt level 0
     ;; the escaped IR stays alive until the next file reset.
-    (compiler-driver-state-release-lower-arenas-ref! state)))
+    (compiler-driver-state-release-lower-arenas! state)))
 
 ;; Post-emission batch cleanup. This runs while the caller-owned entry scratch
 ;; arena is still live, so it performs the same cache/intern/lower teardown as a
@@ -1707,10 +1700,6 @@
 ;; entry's normal reset grows a fresh load pool after the old scratch chain is
 ;; gone instead of keeping a full-size replacement live between entries.
 (define (compiler-driver-state-release-file-state!
-  [state : CompilerDriverState]) : unit
-  (compiler-driver-state-release-file-state-ref! (& state)))
-
-(define (compiler-driver-state-release-file-state-ref!
   [state : (& CompilerDriverState)]) : unit
   (compiler_load.compiler-load-session-state-tli-release!
     (& state.load-session))
@@ -1732,7 +1721,7 @@
     (compiler_typecheck_core.tc-entry-hidden-names-release!)
     (compiler_lower.lower-reset-file-state!)
     (compiler-driver-state-reset-lower! state)
-    (compiler-driver-state-release-lower-arenas-ref! state)))
+    (compiler-driver-state-release-lower-arenas! state)))
 
 (cfg
   compile-profile
@@ -1769,7 +1758,7 @@
         "intern-session-cleanup")
       (compiler_lower.lower-reset-file-state!)
       (compiler-driver-state-reset-lower! (& state))
-      (compiler-driver-state-release-lower-arenas-ref! (& state))
+      (compiler-driver-state-release-lower-arenas! (& state))
       (compiler-driver-batch-profile-mark!
         (compiler-driver-state-profile state)
         ordinal
@@ -5323,7 +5312,7 @@
   [state : (& CompilerDriverState)]) : unit
   (compiler-driver-retire-lowered-source-arena!)
   (compiler-driver-retire-frontend-arena!)
-  (compiler-driver-state-release-file-state-ref! state))
+  (compiler-driver-state-release-file-state! state))
 
 ;; Call while the package-job carrier arena is current, after every escaped
 ;; output has been copied to home and before native export compilation begins.

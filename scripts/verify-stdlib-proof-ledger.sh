@@ -17,6 +17,44 @@ w=$(mktemp -d target/exp/stdlib-proof-ledger/run.XXXXXXXX)
 trap 'rm -rf "$w"' EXIT
 tab=$(printf '\t')
 die() { echo "proof-ledger: $*" >&2; exit 1; }
+jobs=${TYPELISP_PROOF_LEDGER_JOBS:-4}
+case "$jobs" in
+    1|2|3|4) ;;
+    *) die "TYPELISP_PROOF_LEDGER_JOBS must be an integer from 1 to 4: $jobs" ;;
+esac
+
+claim_task() {
+    [ ! -e "$1" ] && (set -C; : > "$1") 2>/dev/null
+}
+
+# Run a worker function across up to $jobs parallel subshells.
+# Usage: run_parallel_workers WORKER_FN TASK_COUNT [ARGS...]
+run_parallel_workers() {
+    _rpw_fn=$1
+    _rpw_count=$2
+    shift 2
+    [ "$_rpw_count" -gt 0 ] || return 0
+    if [ "$jobs" -le 1 ] || [ "$_rpw_count" -le 1 ]; then
+        ( trap - EXIT; "$_rpw_fn" "$@" )
+        return $?
+    fi
+    _rpw_workers=$jobs
+    if [ "$_rpw_count" -lt "$_rpw_workers" ]; then
+        _rpw_workers=$_rpw_count
+    fi
+    _rpw_pids=
+    _rpw_i=0
+    while [ "$_rpw_i" -lt "$_rpw_workers" ]; do
+        ( trap - EXIT; "$_rpw_fn" "$@" ) &
+        _rpw_pids="$_rpw_pids $!"
+        _rpw_i=$((_rpw_i + 1))
+    done
+    _rpw_status=0
+    for _rpw_pid in $_rpw_pids; do
+        wait "$_rpw_pid" || _rpw_status=1
+    done
+    return "$_rpw_status"
+}
 
 # Intersect sorted, unique row sets for a single target.
 write_shared_rows() (
@@ -74,14 +112,16 @@ check_policy_snapshot() {
 # Keep diagnostics out of ledger stdout, and preserve the original error on failure.
 total_allocated=0
 allocation_limit=$((96 * 1024 * 1024 * 1024))
-measure() {
-    phase=$1; shift
-    if "$w/$phase$suffix" "$@" 2>"$w/sample"; then
+record_measure() {
+    phase=$1
+    sample_file=$2
+    status=$3
+    if [ "$status" -eq 0 ]; then
         # Require one complete sample. Surface unexpected stderr verbatim.
         if ! { IFS="$tab" read -r tag measured work allocated peak elapsed extra &&
                [ "$tag" = audit-cost ] && [ "$measured" = "$phase" ] &&
-               [ -z "$extra" ] && ! IFS= read -r extra; } < "$w/sample"; then
-            cat "$w/sample" >&2
+               [ -z "$extra" ] && ! IFS= read -r extra; } < "$sample_file"; then
+            cat "$sample_file" >&2
             die "invalid accounting for $phase"
         fi
         for counter in "$work" "$allocated" "$peak" "$elapsed"; do
@@ -92,9 +132,52 @@ measure() {
             die "production tool allocation cap exceeded after $phase: $total_allocated bytes"
         printf '%s\t%s\t%s\t%s\t%s\n' "$phase" "$work" "$allocated" "$peak" "$elapsed" >> "${cost_log:-$w/costs}"
     else
-        cat "$w/sample" >&2
+        cat "$sample_file" >&2
         die "$phase failed"
     fi
+}
+
+measure() {
+    phase=$1; shift
+    status=0
+    "$w/$phase$suffix" "$@" 2>"$w/sample" || status=$?
+    record_measure "$phase" "$w/sample" "$status"
+}
+
+build_tools_worker() {
+    _btw_work=$1
+    _btw_idx=0
+    while IFS= read -r _btw_name; do
+        _btw_idx=$((_btw_idx + 1))
+        claim_task "$_btw_work/claim.$_btw_idx" || continue
+        _btw_rc=0
+        "$COMPILER" build "$tool/$_btw_name.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/$_btw_name$suffix" </dev/null >"$_btw_work/out.$_btw_idx" 2>&1 || _btw_rc=$?
+        printf '%s\n' "$_btw_rc" > "$_btw_work/rc.$_btw_idx" || return 1
+    done < "$_btw_work/tasks"
+}
+
+build_tools() {
+    _bt_work=$w/build-work
+    rm -rf "$_bt_work"
+    mkdir "$_bt_work"
+    _bt_count=0
+    : > "$_bt_work/tasks"
+    for _bt_name do
+        printf '%s\n' "$_bt_name" >> "$_bt_work/tasks"
+        _bt_count=$((_bt_count + 1))
+    done
+    run_parallel_workers build_tools_worker "$_bt_count" "$_bt_work" || die 'tool build worker failed'
+    _bt_idx=0
+    for _bt_name do
+        _bt_idx=$((_bt_idx + 1))
+        [ -f "$_bt_work/rc.$_bt_idx" ] || die "missing build result for $_bt_name"
+        if [ -s "$_bt_work/out.$_bt_idx" ]; then
+            cat "$_bt_work/out.$_bt_idx" >&2
+        fi
+        read -r _bt_rc < "$_bt_work/rc.$_bt_idx"
+        [ "$_bt_rc" -eq 0 ] || die "failed to build $tool/$_bt_name.tl"
+    done
+    rm -rf "$_bt_work"
 }
 
 # Use the same recursive production source universe for checking and updating.
@@ -111,6 +194,31 @@ read_census_source() {
     sort -u "$w/raw-census" > "$w/source-census"
 }
 
+census_worker() {
+    _cw_work=$1
+    _cw_idx=0
+    while IFS= read -r _cw_path; do
+        _cw_idx=$((_cw_idx + 1))
+        claim_task "$_cw_work/claim.$_cw_idx" || continue
+        _cw_tag=$((100000 + _cw_idx))
+        _cw_rc=0
+        "$w/configs$suffix" "$_cw_path" "$tool/configuration.tsv" </dev/null > "$_cw_work/raw.$_cw_tag" 2> "$_cw_work/sample.$_cw_tag" || _cw_rc=$?
+        if [ "$_cw_rc" -eq 0 ]; then
+            # A predicate may occur multiple times in one source. The census records
+            # each distinct atom and its disposition once.
+            sort -u "$_cw_work/raw.$_cw_tag" > "$_cw_work/sorted.$_cw_tag" || return 1
+            rm -f "$_cw_work/raw.$_cw_tag" || return 1
+            _cw_shard=$census/${_cw_path#stdlib/}.tsv
+            if [ -f "$_cw_shard" ] && [ ! -L "$_cw_shard" ]; then
+                _cw_diff_rc=0
+                diff -u --strip-trailing-cr "$_cw_shard" "$_cw_work/sorted.$_cw_tag" > "$_cw_work/diff.$_cw_tag" 2>&1 || _cw_diff_rc=$?
+                printf '%s\n' "$_cw_diff_rc" > "$_cw_work/diff-rc.$_cw_tag" || return 1
+            fi
+        fi
+        printf '%s\n' "$_cw_rc" > "$_cw_work/rc.$_cw_tag" || return 1
+    done < "$w/source-paths"
+}
+
 check_census() {
     list_census_sources
     [ -s "$w/source-paths" ] || die 'empty stdlib source census'
@@ -119,14 +227,33 @@ check_census() {
     find "$census" ! -type d -print > "$w/unsorted-paths" || die 'cannot list census shards'
     sort "$w/unsorted-paths" > "$w/actual-shards"
     diff -u "$w/expected-shards" "$w/actual-shards" || die 'missing or orphan census shard'
-    : > "$w/census-rows"
-    while IFS= read -r path; do
-        shard=$census/${path#stdlib/}.tsv
-        [ -f "$shard" ] && [ ! -L "$shard" ] || die "expected regular census shard: $shard"
-        read_census_source "$path"
-        diff -u --strip-trailing-cr "$shard" "$w/source-census" || die "census drift: $shard"
-        cat "$w/source-census" >> "$w/census-rows"
+    _cc_work=$w/census-work
+    rm -rf "$_cc_work"
+    mkdir "$_cc_work"
+    _cc_count=0
+    while IFS= read -r _cc_path; do
+        _cc_shard=$census/${_cc_path#stdlib/}.tsv
+        [ -f "$_cc_shard" ] && [ ! -L "$_cc_shard" ] || die "expected regular census shard: $_cc_shard"
+        _cc_count=$((_cc_count + 1))
     done < "$w/source-paths"
+    run_parallel_workers census_worker "$_cc_count" "$_cc_work" || die 'census worker failed'
+    _cc_idx=0
+    while IFS= read -r _cc_path; do
+        _cc_idx=$((_cc_idx + 1))
+        _cc_tag=$((100000 + _cc_idx))
+        _cc_shard=$census/${_cc_path#stdlib/}.tsv
+        [ -f "$_cc_work/rc.$_cc_tag" ] || die "cannot read census source: $_cc_path"
+        read -r _cc_rc < "$_cc_work/rc.$_cc_tag"
+        record_measure configs "$_cc_work/sample.$_cc_tag" "$_cc_rc"
+        [ -f "$_cc_work/diff-rc.$_cc_tag" ] || die "census drift: $_cc_shard"
+        read -r _cc_diff_rc < "$_cc_work/diff-rc.$_cc_tag"
+        if [ "$_cc_diff_rc" -ne 0 ]; then
+            cat "$_cc_work/diff.$_cc_tag"
+            die "census drift: $_cc_shard"
+        fi
+    done < "$w/source-paths"
+    (cd "$_cc_work" && cat sorted.*) > "$w/census-rows"
+    rm -rf "$_cc_work"
     sort "$w/census-rows" > "$w/census"
 }
 
@@ -140,8 +267,8 @@ if [ "$mode" != --refresh-gaps ]; then
     fi
     gate_compiler_absolute
     gate_require_compiler
-    "$COMPILER" build "$tool/configs.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/configs$suffix" >&2
     if [ "$mode" = --refresh-census ]; then
+        build_tools configs
         source=$2
         list_census_sources
         grep -Fxq -- "$source" "$w/source-paths" || die "not a production stdlib source: $source"
@@ -151,15 +278,23 @@ if [ "$mode" != --refresh-gaps ]; then
         mv -T "$w/source-census" "$shard"
         exit 0
     fi
+    case "$mode" in
+        --verify-coverage|--regenerate-coverage|--emit-coverage)
+            build_tools observe configs graph policy coverage
+            ;;
+        --verify)
+            build_tools observe configs anchors graph verify policy coverage
+            ;;
+        *)
+            build_tools observe configs anchors graph verify policy
+            ;;
+    esac
     check_census
 fi
 
 . "$ROOT/scripts/lib-stdlib-proof-coverage.sh"
 case "$mode" in
     --verify-coverage|--regenerate-coverage|--emit-coverage)
-        for name in observe graph policy coverage; do
-            "$COMPILER" build "$tool/$name.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/$name$suffix" >&2
-        done
         check_production_coverage "$mode"
         exit 0
         ;;
@@ -194,15 +329,82 @@ if [ "$mode" = --refresh-gaps ]; then
 fi
 diff -u "$tool/open-gaps.txt" "$w/required-issues" || die 'refresh open gaps'
 
-for name in anchors observe graph verify policy; do
-    "$COMPILER" build "$tool/$name.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/$name$suffix" >&2
-done
-
 # Manifest membership identifies the executable fixture. Within one fixture,
 # two opposing claims must resolve to different assertion sites.
 awk -F '|' '!/^#/ && $4 ~ /^tests\/integration\/.*\.tl$/ {print $4}' tests/integration/manifest.d/*.manifest > "$w/fixture-paths"
 awk -F '|' '!/^#/ && $3 ~ /^tests\/safety\/.*\.tl$/ {print $3}' tests/safety/manifest.d/*.manifest >> "$w/fixture-paths"
-mkdir "$w/sites"
+mkdir "$w/sites" "$w/inline-lists"
+validate_inline_evidence() {
+    [ "$value" = "inline|$path|$selector|$variant" ] || die "invalid evidence ID: $value"
+    case "$variant" in linux-*|windows-*) ;; *) die "invalid inline-test target: $value";; esac
+    case "${variant#*-}" in ''|*[!0-9]*|0[0-9]*) die "invalid inline-test matrix ID: $value";; esac
+    inline_mask=${variant#*-}
+    [ "$inline_mask" -lt "$variants" ] || die "unknown configuration: $value"
+}
+query_inline_list() {
+    _qil_path=$1
+    _qil_variant=$2
+    _qil_out=$3
+    _qil_err=$4
+    set_cfg_args "${_qil_variant#*-}"
+    # The cfg arguments are selected only from the fixed matrix below.
+    # shellcheck disable=SC2086
+    "$COMPILER" test --list --include-slow --include-ignored --target "${_qil_variant%-*}-x86_64" $cfg_args --stdlib-root stdlib "$_qil_path" </dev/null > "$_qil_out" 2> "$_qil_err"
+}
+inline_list_worker() {
+    _ilw_work=$1
+    _ilw_idx=0
+    while IFS='|' read -r _ilw_path _ilw_variant; do
+        _ilw_idx=$((_ilw_idx + 1))
+        claim_task "$_ilw_work/claim.$_ilw_idx" || continue
+        _ilw_rc=0
+        query_inline_list "$_ilw_path" "$_ilw_variant" "$_ilw_work/out.$_ilw_idx" "$_ilw_work/err.$_ilw_idx" || _ilw_rc=$?
+        printf '%s\n' "$_ilw_rc" > "$_ilw_work/rc.$_ilw_idx" || return 1
+    done < "$w/inline-pairs"
+}
+prewarm_inline_evidence() {
+    : > "$w/inline-pairs.raw"
+    while IFS="$tab" read -r _pie_owner _pie_risk _pie_pos _pie_adv; do
+        for value in "$_pie_pos" "$_pie_adv"; do
+            [ "$value" != - ] || continue
+            IFS='|' read -r kind path selector variant extra <<END
+$value
+END
+            [ "$kind" = inline ] || continue
+            case "$path" in */../*|*/./*|*//*|*\\*|*/..|*/.) die "invalid evidence path: $path";; esac
+            [ -n "$selector" ] && [ -z "$extra" ] || die "invalid evidence ID: $value"
+            case "$kind:$path" in
+                inline:stdlib/*.tl)
+                    validate_inline_evidence
+                    printf '%s|%s\n' "$path" "$variant" >> "$w/inline-pairs.raw"
+                    ;;
+                *) die "unsupported evidence: $value" ;;
+            esac
+        done
+    done < "$w/evidence"
+    sort -u "$w/inline-pairs.raw" > "$w/inline-pairs"
+    _pie_work=$w/inline-work
+    rm -rf "$_pie_work"
+    mkdir "$_pie_work"
+    _pie_count=0
+    while IFS='|' read -r _pie_path _pie_variant; do
+        mkdir -p "$(dirname "$w/inline-lists/$_pie_variant/$_pie_path.list")"
+        _pie_count=$((_pie_count + 1))
+    done < "$w/inline-pairs"
+    run_parallel_workers inline_list_worker "$_pie_count" "$_pie_work" || die 'inline test list worker failed'
+    _pie_idx=0
+    while IFS='|' read -r _pie_path _pie_variant; do
+        _pie_idx=$((_pie_idx + 1))
+        [ -f "$_pie_work/rc.$_pie_idx" ] || die "missing inline test list result: $_pie_path ($_pie_variant)"
+        if [ -s "$_pie_work/err.$_pie_idx" ]; then
+            cat "$_pie_work/err.$_pie_idx" >&2
+        fi
+        read -r _pie_rc < "$_pie_work/rc.$_pie_idx"
+        [ "$_pie_rc" -eq 0 ] || die "inline test list failed: $_pie_path ($_pie_variant)"
+        mv "$_pie_work/out.$_pie_idx" "$w/inline-lists/$_pie_variant/$_pie_path.list"
+    done < "$w/inline-pairs"
+    rm -rf "$_pie_work"
+}
 check_evidence() {
     value=$1
     witness=-
@@ -215,16 +417,20 @@ END
     [ -n "$selector" ] && [ -z "$extra" ] || die "invalid evidence ID: $value"
     case "$kind:$path" in
       inline:stdlib/*.tl)
-        [ "$value" = "inline|$path|$selector|$variant" ] || die "invalid evidence ID: $value"
-        case "$variant" in linux-*|windows-*) ;; *) die "invalid inline-test target: $value";; esac
-        case "${variant#*-}" in ''|*[!0-9]*|0[0-9]*) die "invalid inline-test matrix ID: $value";; esac
-        inline_mask=${variant#*-}
-        [ "$inline_mask" -lt "$variants" ] || die "unknown configuration: $value"
-        set_cfg_args "$inline_mask"
-        # The cfg arguments are selected only from the fixed matrix below.
-        # shellcheck disable=SC2086
-        "$COMPILER" test --list --include-slow --include-ignored --exact "$selector" --target "${variant%-*}-x86_64" $cfg_args --stdlib-root stdlib "$path" > "$w/list"
-        # --exact filters names; also require the declaration's owning path.
+        validate_inline_evidence
+        inline_cache=$w/inline-lists/$variant/$path.list
+        if [ ! -f "$inline_cache" ]; then
+            mkdir -p "$(dirname "$inline_cache")"
+            if ! query_inline_list "$path" "$variant" "$inline_cache.tmp" "$w/inline-err"; then
+                cat "$w/inline-err" >&2
+                die "inline test list failed: $path ($variant)"
+            fi
+            if [ -s "$w/inline-err" ]; then
+                cat "$w/inline-err" >&2
+            fi
+            mv "$inline_cache.tmp" "$inline_cache"
+        fi
+        # Match the exact selector and require the declaration's owning path.
         matched=0
         while IFS= read -r listed; do
             case "$listed" in "$selector $path:"*)
@@ -234,7 +440,7 @@ END
                 witness=${listed%%" ["*}
                 ;;
             esac
-        done < "$w/list"
+        done < "$inline_cache"
         [ "$matched" -eq 1 ] || die "unresolved inline evidence: $value"
         ;;
       fixture:tests/integration/*.tl|fixture:tests/safety/*.tl|gate:scripts/*.sh)
@@ -298,15 +504,87 @@ check_pair() {
             die "opposing claims require distinct witnesses: $1 / $2"
     fi
 }
+prewarm_inline_evidence
 while IFS="$tab" read -r owner risk positive adversarial; do
     check_pair "$positive" "$adversarial"
 done < "$w/evidence"
+
+observe_worker() {
+    _ow_work=$1
+    _ow_idx=0
+    while IFS='|' read -r _ow_key _ow_target _ow_mask; do
+        _ow_idx=$((_ow_idx + 1))
+        claim_task "$_ow_work/claim.$_ow_idx" || continue
+        set_cfg_args "$_ow_mask"
+        set --
+        # The observer takes predicate names and constructs cfgs using the compiler.
+        for _ow_arg in $cfg_args; do
+            [ "$_ow_arg" = --cfg ] || set -- "$@" "$_ow_arg"
+        done
+        _ow_rc=0
+        "$w/observe$suffix" "$tool/roots.tl" "$_ow_target" "$@" </dev/null > "$_ow_work/$_ow_key.raw" 2> "$_ow_work/$_ow_key.sample" || _ow_rc=$?
+        if [ "$_ow_rc" -eq 0 ]; then
+            sort -u "$_ow_work/$_ow_key.raw" > "$_ow_work/$_ow_key.events" || return 1
+            rm -f "$_ow_work/$_ow_key.raw" || return 1
+        fi
+        printf '%s\n' "$_ow_rc" > "$_ow_work/$_ow_key.rc" || return 1
+    done < "$_ow_work/tasks"
+}
+
+graph_worker() {
+    _gw_work=$1
+    _gw_idx=0
+    while IFS= read -r _gw_group; do
+        _gw_idx=$((_gw_idx + 1))
+        claim_task "$_gw_work/claim.$_gw_idx" || continue
+        _gw_rc=0
+        "$w/graph$suffix" "$w/profiles/$_gw_group.events" </dev/null > "$_gw_work/$_gw_group.reach" 2> "$_gw_work/$_gw_group.sample" || _gw_rc=$?
+        if [ "$_gw_rc" -eq 0 ]; then
+            sort -u "$w/profiles/$_gw_group.events" "$_gw_work/$_gw_group.reach" > "$_gw_work/$_gw_group.graph" || return 1
+            rm -f "$_gw_work/$_gw_group.reach" || return 1
+        fi
+        printf '%s\n' "$_gw_rc" > "$_gw_work/$_gw_group.rc" || return 1
+    done < "$w/unique-groups"
+}
+
+policy_worker() {
+    _pw_work=$1
+    _pw_idx=0
+    while IFS= read -r _pw_group; do
+        _pw_idx=$((_pw_idx + 1))
+        claim_task "$_pw_work/claim.$_pw_idx" || continue
+        _pw_rc=0
+        "$w/policy$suffix" "$w/profiles/$_pw_group.graph" "$policy" </dev/null > "$_pw_work/$_pw_group.join" 2> "$_pw_work/$_pw_group.sample" || _pw_rc=$?
+        if [ "$_pw_rc" -eq 0 ]; then
+            sort -u "$_pw_work/$_pw_group.join" > "$_pw_work/$_pw_group.rows" || return 1
+            rm -f "$_pw_work/$_pw_group.join" || return 1
+        fi
+        printf '%s\n' "$_pw_rc" > "$_pw_work/$_pw_group.rc" || return 1
+    done < "$_pw_work/tasks"
+}
 
 mkdir "$w/profiles"
 : > "$w/matrix"
 policy=${2:-tools/public-language-surface/policy.tsv}
 snapshot=$tool/policy.d
 [ "$mode" != --policy ] || [ -f "$policy" ] || die "missing policy $policy"
+_obs_work=$w/observe-work
+mkdir "$_obs_work"
+: > "$_obs_work/tasks"
+_obs_count=0
+for target in linux windows; do
+    mask=0
+    while [ "$mask" -lt "$variants" ]; do
+        printf '%s-%s|%s|%s\n' "$target" "$mask" "$target" "$mask" >> "$_obs_work/tasks"
+        _obs_count=$((_obs_count + 1))
+        mask=$((mask + 1))
+    done
+done
+printf 'repeat|linux|0\n' >> "$_obs_work/tasks"
+_obs_count=$((_obs_count + 1))
+run_parallel_workers observe_worker "$_obs_count" "$_obs_work" || die 'observe worker failed'
+: > "$w/unique-groups"
+_obs_unique_count=0
 for target in linux windows; do
     mask=0
     while [ "$mask" -lt "$variants" ]; do
@@ -317,26 +595,39 @@ for target in linux windows; do
         for arg in $cfg_args; do
             [ "$arg" = --cfg ] || set -- "$@" "$arg"
         done
-        measure observe "$tool/roots.tl" "$target" "$@" > "$w/raw"
-        sort -u "$w/raw" > "$w/events"
+        [ -f "$_obs_work/$key.rc" ] || die "missing observe result for $key"
+        read -r _obs_rc < "$_obs_work/$key.rc"
+        record_measure observe "$_obs_work/$key.sample" "$_obs_rc"
         group=
         for sample in "$w/profiles"/*.events; do
             [ -f "$sample" ] || continue
-            if cmp -s "$sample" "$w/events"; then group=${sample##*/}; group=${group%.events}; break; fi
+            if cmp -s "$sample" "$_obs_work/$key.events"; then group=${sample##*/}; group=${group%.events}; break; fi
         done
         if [ -z "$group" ]; then
             group=$key
-            cp "$w/events" "$w/profiles/$group.events"
-            measure graph "$w/events" > "$w/reach"
-            sort -u "$w/events" "$w/reach" > "$w/profiles/$group.graph"
+            cp "$_obs_work/$key.events" "$w/profiles/$group.events"
+            printf '%s\n' "$group" >> "$w/unique-groups"
+            _obs_unique_count=$((_obs_unique_count + 1))
         fi
         printf 'configuration\t%s\t%s\t%s\t%s\n' "$key" "$target" "${*:-none}" "$group" >> "$w/matrix"
         mask=$((mask+1))
     done
 done
-measure observe "$tool/roots.tl" linux > "$w/repeat"
-sort -u "$w/repeat" > "$w/repeat.sorted"
-cmp "$w/profiles/linux-0.events" "$w/repeat.sorted" || die "nondeterministic checked facts"
+[ -f "$_obs_work/repeat.rc" ] || die 'missing observe result for repeat'
+read -r _obs_rc < "$_obs_work/repeat.rc"
+record_measure observe "$_obs_work/repeat.sample" "$_obs_rc"
+cmp "$w/profiles/linux-0.events" "$_obs_work/repeat.events" || die "nondeterministic checked facts"
+rm -rf "$_obs_work"
+_gr_work=$w/graph-work
+mkdir "$_gr_work"
+run_parallel_workers graph_worker "$_obs_unique_count" "$_gr_work" || die 'graph worker failed'
+while IFS= read -r group; do
+    [ -f "$_gr_work/$group.rc" ] || die "missing graph result for $group"
+    read -r _gr_rc < "$_gr_work/$group.rc"
+    record_measure graph "$_gr_work/$group.sample" "$_gr_rc"
+    mv "$_gr_work/$group.graph" "$w/profiles/$group.graph"
+done < "$w/unique-groups"
+rm -rf "$_gr_work"
 sort -mu "$w/profiles"/*.graph > "$w/union"
 measure verify "$w/union" "$w/rows" "$w/evidence" "$tool/open-gaps.txt" "$w/identities" > "$w/proofs"
 # Factor each representative graph by target. Identical configurations on
@@ -405,11 +696,23 @@ check_profiles() (
 check_profiles "$w/ledger" "$w/matrix" "$w/profiles" "$w/union"
 [ -f "$policy" ] || die "missing public language policy: $policy"
 mkdir "$w/policy-rows" "$w/policy-commitments"
+_pol_work=$w/policy-work
+mkdir "$_pol_work"
+: > "$_pol_work/tasks"
+_pol_count=0
 for profile in "$w/profiles/"*.graph; do
     group=${profile##*/}
-    measure policy "$profile" "$policy" > "$w/join"
-    sort -u "$w/join" > "$w/policy-rows/${group%.graph}.rows"
+    printf '%s\n' "${group%.graph}" >> "$_pol_work/tasks"
+    _pol_count=$((_pol_count + 1))
 done
+run_parallel_workers policy_worker "$_pol_count" "$_pol_work" || die 'policy worker failed'
+while IFS= read -r group; do
+    [ -f "$_pol_work/$group.rc" ] || die "missing policy result for $group"
+    read -r _pol_rc < "$_pol_work/$group.rc"
+    record_measure policy "$_pol_work/$group.sample" "$_pol_rc"
+    mv "$_pol_work/$group.rows" "$w/policy-rows/$group.rows"
+done < "$_pol_work/tasks"
+rm -rf "$_pol_work"
 case "$mode" in
     --policy)
         for body in "$w/policy-rows/"*.rows; do
@@ -481,7 +784,6 @@ if [ "$mode" != --policy ]; then
     esac
 fi
 if [ "$mode" = --verify ]; then
-    "$COMPILER" build "$tool/coverage.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/coverage$suffix" >&2
     check_production_coverage --verify-coverage
     . "$ROOT/scripts/lib-stdlib-proof-ledger-tests.sh"
 fi

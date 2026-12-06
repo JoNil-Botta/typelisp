@@ -5856,6 +5856,16 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
   compares corresponding fields or elements recursively. Enum tags must match,
   and only the active variant's payload participates. Padding is ignored.
   Floating-point leaves follow the rules above. `!=` negates the equality result.
+- For a cleanup-owning struct or enum with nonzero storage, `=` and `!=`
+  compare storage identity. Each operand must be a named local or parameter,
+  or a dereference of a named local or parameter holding a checked reference.
+  Two places compare equal exactly when they designate the same live owner.
+  Comparison reads no fields and transfers no cleanup obligation. These
+  operators grant no additional access to opaque names or representations.
+- Other struct, enum, tuple and array types have no built-in value equality.
+  This includes composites containing cleanup owners and aggregates with
+  unsupported leaves. Use a module's explicit equality operation for content
+  comparison, including the owner-side hooks described in §7.6.
 - String equality uses `(string-eq s1 s2)` or `(string=? s1 s2)`.
 - The operands of `=` and `!=` cannot be bare `str`, `bytes`, or `Slice`
   referents, including through region wrappers or when obtained by dereference.

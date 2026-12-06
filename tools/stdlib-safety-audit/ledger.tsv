@@ -477,6 +477,7 @@ coverage	function:stdlib.format/debug-options	unreviewed
 coverage	function:stdlib.format/debug-set-state	unreviewed
 coverage	function:stdlib.format/debug-struct-state	unreviewed
 coverage	function:stdlib.format/debug-tuple-state	unreviewed
+coverage	function:stdlib.format/format-borrowed-display-length	unreviewed
 coverage	function:stdlib.format/formatter-cell	unreviewed
 coverage	function:stdlib.format/formatter-unreachable-write-raw	unreviewed
 coverage	function:stdlib.format/formatter-writer	unreviewed
@@ -1410,8 +1411,14 @@ coverage	macro:stdlib.clone/deep	unreviewed
 coverage	macro:stdlib.clone/gen-clone	unreviewed
 coverage	macro:stdlib.clone/gen-clone-named	unreviewed
 coverage	macro:stdlib.clone/nominal-hook-name	unreviewed
+coverage	macro:stdlib.format/format-dispatch-with-piece-writer	unreviewed
+coverage	macro:stdlib.format/format-prepare-stream-plan!	unreviewed
+coverage	macro:stdlib.format/format-stream-default-for-writer!	unreviewed
+coverage	macro:stdlib.format/format-stream-owner-for-writer!	unreviewed
 coverage	macro:stdlib.format/format-stream-piece-at-resolved!	unreviewed
+coverage	macro:stdlib.format/format-value-for-writer	unreviewed
 coverage	macro:stdlib.format/format-write-literal-pieces	unreviewed
+coverage	macro:stdlib.format/format-writer-hook-probe	unreviewed
 coverage	macro:stdlib.fs/path-join-fold	unreviewed
 coverage	macro:stdlib.fs/path-join-many	unreviewed
 coverage	macro:stdlib.math/abs	unreviewed
@@ -4401,15 +4408,15 @@ evidence	function:stdlib.io/file-write	resource-state	inline|stdlib/io.tl|io-fil
 evidence	function:stdlib.io/file-write-status	data-race-ordering	-	-
 evidence	function:stdlib.io/file-write-status	memory-validity	-	-
 evidence	function:stdlib.io/file-write-status	resource-state	inline|stdlib/io.tl|io-file-handle-api|linux-0	-
-evidence	function:stdlib.io/format-stderr-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_live_writer.tl|      (io.eprintln "err-{}tail" (WriterChange 0))	-
-evidence	function:stdlib.io/format-stderr-write-piece!	resource-state	fixture|tests/integration/format_stdio_live_writer.tl|      (io.eprintln "err-{}tail" (WriterChange 0))	-
+evidence	function:stdlib.io/format-stderr-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.eprintln "{} {:04} {}" "warn" 7 text)	-
+evidence	function:stdlib.io/format-stderr-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.eprintln "{} {:04} {}" "warn" 7 text)	-
 evidence	function:stdlib.io/format-stderr-write-raw	lifetime-ownership	-	-
 evidence	function:stdlib.io/format-stderr-write-raw	memory-validity	-	-
 evidence	function:stdlib.io/format-stderr-write-raw	resource-state	-	-
 evidence	function:stdlib.io/format-stdio-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
 evidence	function:stdlib.io/format-stdio-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.print "{{{}}}:" view)	-
-evidence	function:stdlib.io/format-stdout-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))	-
-evidence	function:stdlib.io/format-stdout-write-piece!	resource-state	fixture|tests/integration/format_stdio_live_writer.tl|      (io.println "out-{}tail" (WriterChange 0))	-
+evidence	function:stdlib.io/format-stdout-write-piece!	lifetime-ownership	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
+evidence	function:stdlib.io/format-stdout-write-piece!	resource-state	fixture|tests/integration/format_stdio_arena.tl|      (io.println "{} {:04} {}" "value" 7 text)	-
 evidence	function:stdlib.io/format-stdout-write-raw	lifetime-ownership	-	-
 evidence	function:stdlib.io/format-stdout-write-raw	memory-validity	-	-
 evidence	function:stdlib.io/format-stdout-write-raw	resource-state	-	-
@@ -9665,7 +9672,7 @@ proof	macro:stdlib.format/format-materialize-at!	safe-wrapper	blocked	Checked re
 proof	macro:stdlib.format/format-parse	safe-wrapper	blocked	Literal template and argument carrier.	Parse selectors, counts and captures into a plan or issue a compile-time diagnostic.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-select-plain-template	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Choose the direct writer for a literal with no fields or escapes. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-direct-owner-at-resolved!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Resolve and invoke a nominal owner's direct formatter hook when available. Remaining cases must bind the reflected type to the runtime operand and preserve the selected effects.	-	JoNil-Botta/typelisp#7467
-proof	macro:stdlib.format/format-stream-plan!	safe-wrapper	blocked	A classified stream plan with its Formatter, piece writer, start index and candidate in scope.	Classify and stream one value, using scoped writes for the borrowed prefix and the live Formatter after a hook may change its writer or context. Tuple classification, evaluation count, hygienic binding and selected generated calls remain open on source and native expansion.	-	JoNil-Botta/typelisp#7467
+proof	macro:stdlib.format/format-stream-plan!	safe-wrapper	blocked	A bound stream plan with its Formatter, borrowed piece writer, operand names and corresponding hook witnesses in scope.	Stream every plan piece in order. Use the borrowed writer through the first possible hook and the live Formatter for subsequent pieces. Tuple classification, evaluation count, hygienic binding and selected generated calls remain open on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-value-at!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Classify and stream one value through an exclusive Formatter reference. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-value-at-default-resolved!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Stream one default-display value, preferring its canonical direct hook. Remaining cases must bind the reflected type to the runtime operand and preserve the selected effects.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-value-at-resolved!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Stream one value through the same conversion path used by `format`. Remaining cases must bind the reflected type to the runtime operand and preserve the selected effects.	-	JoNil-Botta/typelisp#7467

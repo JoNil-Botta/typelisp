@@ -604,6 +604,7 @@
     options.precision
     rendered-len))
 
+;: Resolve the Display padding length for options held by value.
 (define (format-rendered-display-length
   [rendered-len : i64]
   [numeric? : bool]
@@ -823,6 +824,11 @@
     0
     0))
 
+;: Render one placeholder, optionally into a borrowed piece writer.
+;:
+;: With `write-piece` and `formatter` both zero this is `format-value-resolved`.
+;: Otherwise the render, or its layout replacement, reaches `write-piece` while
+;: it is live, and the expansion yields an empty String.
 (defmacro (format-value-for-writer
   [value-type-expr : type]
   [value : comptime.Expr]
@@ -3520,6 +3526,8 @@
     ,precision-value
     ,selector-expr))
 
+;: Stream one value like `format-stream-value-at-resolved!`, writing its pieces
+;: through `write-piece` when it is not zero.
 (defmacro (format-stream-piece-at-resolved!
   [source-type : type]
   [formatter : comptime.Expr]
@@ -3640,6 +3648,8 @@
     ,runtime-value
     0))
 
+;: Invoke a nominal owner's direct formatter hook, or write the default render
+;: through `write-piece` (zero: the Formatter) when the owner defines none.
 (defmacro (format-stream-owner-for-writer!
   [source-type : type]
   [formatter : comptime.Expr]
@@ -3758,6 +3768,8 @@
     ,selector-expr
     0))
 
+;: Stream one default-display value, writing a render that has no direct hook
+;: through `write-piece` (zero: the Formatter).
 (defmacro (format-stream-default-for-writer!
   [source-type : type]
   [formatter : comptime.Expr]
@@ -3967,6 +3979,8 @@
           (comptime.expr-bool true)
           (comptime.expr-int 0))))))
 
+;: Split a writer pair into its Formatter and piece writer, probe each bound
+;: operand for a live-Formatter hook, and emit the plan with `format-stream-plan!`.
 (defmacro (format-prepare-stream-plan!
   [pair : comptime.Expr]
   [plan : comptime.Expr]
@@ -7255,6 +7269,8 @@
     ,newline
     0))
 
+;: Dispatch like `format-write-callback-dispatch` with an explicit borrowed piece
+;: writer for the literal prefix. Zero selects the owned path.
 (defmacro (format-dispatch-with-piece-writer
   [template : comptime.Expr]
   [argument-carrier : comptime.Expr]

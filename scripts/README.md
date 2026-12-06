@@ -625,10 +625,9 @@ receipt to plan and pass exactly the lane's assignment and its closure. It
 requires one converged compiler across the lanes and records each lane's
 stage0 seed: a seed race between lanes is allowed only with an equal compiler,
 and a different compiler is a determinism defect, never re-run away. Both
-hosts compare the raw payload bytes: the bootstrap's Windows links write a
-COFF TimeDateStamp of 0 (`TYPELISP_WINDOWS_LINK_TIMESTAMP` in
-`lib-native-link.sh`) rather than the link time, so independent lanes link
-byte-identical compilers (#9470 covers the other Windows links). Lanes whose
+hosts compare the raw payload bytes: every Windows link through
+`lib-native-link.sh` writes a fixed COFF TimeDateStamp (0 by default) rather
+than the link time, so independent lanes link byte-identical compilers. Lanes whose
 native toolchains differ (runner image skew) fail with that diagnosis. The
 converged compiler also embeds its checkout path (the embedded stdlib image
 records it), so the lanes of one host must share the workspace path: each

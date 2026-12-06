@@ -1633,106 +1633,103 @@
       diagnostic-path
       path)))
 
+(define (compiler-diagnostic-edit-path-or
+  [diagnostic-path : (& path str)]
+  [edit : (& path CompilerDiagnosticTextEdit)]) : (& path str)
+  (if (string.eq (& edit.span.path) "")
+    diagnostic-path
+    (& edit.span.path)))
+
 (define (compiler-diagnostic-edit-overlaps?
-  [diagnostic-path : String]
-  [left : CompilerDiagnosticTextEdit]
-  [right : CompilerDiagnosticTextEdit])
+  [diagnostic-path : (& path str)]
+  [left : (& path CompilerDiagnosticTextEdit)]
+  [right : (& path CompilerDiagnosticTextEdit)])
   (:cold) : bool
   (let
-    [left-span : CompilerDiagnosticSpan
-      (compiler-diagnostic-place-shared-view left.span)]
-    [right-span : CompilerDiagnosticSpan
-      (compiler-diagnostic-place-shared-view right.span)]
     [same-path : bool
       (string.eq
-        (compiler-diagnostic-edit-effective-path
-          (compiler-diagnostic-place-shared-view diagnostic-path)
-          left)
-        (compiler-diagnostic-edit-effective-path diagnostic-path right))]
+        (compiler-diagnostic-edit-path-or diagnostic-path left)
+        (compiler-diagnostic-edit-path-or diagnostic-path right))]
     [left-before-right : bool
       (compiler-diagnostic-position-before-or-equal?
-        (compiler-diagnostic-span-end-line left-span)
-        (compiler-diagnostic-span-end-col left-span)
-        (compiler-diagnostic-span-start-line right-span)
-        (compiler-diagnostic-span-start-col right-span))]
+        (compiler-diagnostic-span-end-line (& left.span))
+        (compiler-diagnostic-span-end-col (& left.span))
+        (compiler-diagnostic-span-start-line (& right.span))
+        (compiler-diagnostic-span-start-col (& right.span)))]
     [right-before-left : bool
       (compiler-diagnostic-position-before-or-equal?
-        (compiler-diagnostic-span-end-line right-span)
-        (compiler-diagnostic-span-end-col right-span)
-        (compiler-diagnostic-span-start-line left-span)
-        (compiler-diagnostic-span-start-col left-span))]
+        (compiler-diagnostic-span-end-line (& right.span))
+        (compiler-diagnostic-span-end-col (& right.span))
+        (compiler-diagnostic-span-start-line (& left.span))
+        (compiler-diagnostic-span-start-col (& left.span)))]
     [same-empty-position : bool
       (and
-        (compiler-diagnostic-span-empty? left-span)
-        (compiler-diagnostic-span-empty? right-span)
+        (compiler-diagnostic-span-empty? (& left.span))
+        (compiler-diagnostic-span-empty? (& right.span))
         (=
-          (compiler-diagnostic-span-start-line left-span)
-          (compiler-diagnostic-span-start-line right-span))
+          (compiler-diagnostic-span-start-line (& left.span))
+          (compiler-diagnostic-span-start-line (& right.span)))
         (=
-          (compiler-diagnostic-span-start-col left-span)
-          (compiler-diagnostic-span-start-col right-span)))]
+          (compiler-diagnostic-span-start-col (& left.span))
+          (compiler-diagnostic-span-start-col (& right.span))))]
     (and
       same-path
       (or same-empty-position (not (or left-before-right right-before-left))))))
 
 ;; Scans the suffix after `start`.
 (define (compiler-diagnostic-edit-overlaps-rest?
-  [diagnostic-path : String]
-  [edit : (& CompilerDiagnosticTextEdit)]
-  [slots : (& slots (__tl_dyn-array CompilerDiagnosticTextEdit))]
-  [count : i64]
+  [diagnostic-path : (& path str)]
+  [edit : (& path CompilerDiagnosticTextEdit)]
+  [edits : (& path CompilerDiagnosticTextEditSeq)]
   [start : i64])
   (:cold) : bool
   (let
     [cursor : i64 start]
     [found : bool false]
-    (while (and (not found) (< cursor count))
+    (while (and (not found) (< cursor edits.len))
       (if (compiler-diagnostic-edit-overlaps?
-        (compiler-diagnostic-place-shared-view diagnostic-path)
-        (owned_view.compiler-owned-reference-shared-view edit)
-        (clone-compiler-diagnostic-text-edit (& (array-ref slots cursor))))
+        diagnostic-path
+        edit
+        (& (array-ref edits.slots cursor)))
         (set! found true)
         unit)
       (+= cursor 1))
     found))
 
 (define (compiler-diagnostic-edit-list-valid?
-  [diagnostic-path : String]
-  [edits : CompilerDiagnosticTextEditSeq])
+  [diagnostic-path : (& path str)]
+  [edits : (& path CompilerDiagnosticTextEditSeq)])
   (:cold) : bool
   (let
-    [count : i64 edits.len]
-    [slots : (__tl_dyn-array CompilerDiagnosticTextEdit) edits.slots]
     [index : i64 0]
     [ok : bool true]
-    (while (and ok (< index count))
-      (let
-        [edit : CompilerDiagnosticTextEdit
-          (unsafe
-            (ptr-read (ptr-offset (__tl_array-data slots) index)))]
-        (if (and
-          (compiler-diagnostic-span-valid-for-edit? (& edit.span))
-          (not
-            (compiler-diagnostic-edit-overlaps-rest?
-              (compiler-diagnostic-place-shared-view diagnostic-path)
-              (& edit)
-              (& slots)
-              count
-              (+ index 1))))
-          unit
-          (set! ok false))
-        (+= index 1)))
+    (while (and ok (< index edits.len))
+      (if (and
+        (compiler-diagnostic-span-valid-for-edit?
+          (& (array-ref edits.slots index).span))
+        (not
+          (compiler-diagnostic-edit-overlaps-rest?
+            diagnostic-path
+            (& (array-ref edits.slots index))
+            edits
+            (+ index 1))))
+        unit
+        (set! ok false))
+      (+= index 1))
     ok))
+
+(define (compiler-diagnostic-fix-valid-ref?
+  [diagnostic-path : (& path str)]
+  [fix : (& path CompilerDiagnosticFix)]) : bool
+  (and
+    (> (string.string-length (& fix.title)) 0)
+    (> fix.edits.len 0)
+    (compiler-diagnostic-edit-list-valid? diagnostic-path (& fix.edits))))
 
 (define (compiler-diagnostic-fix-valid?
   [diagnostic-path : String]
   [fix : CompilerDiagnosticFix]) : bool
-  (let
-    [edits : CompilerDiagnosticTextEditSeq fix.edits]
-    (and
-      (> (string.string-length fix.title) 0)
-      (> edits.len 0)
-      (compiler-diagnostic-edit-list-valid? diagnostic-path edits))))
+  (compiler-diagnostic-fix-valid-ref? (& diagnostic-path) (& fix)))
 
 ;; Where SPAN lies in a text, named TEXT-PATH or left pathless, that is made of
 ;; a head of HEAD-LINES lines followed by a tail. A span starting in the head
@@ -1921,13 +1918,9 @@
   (:cold) : CompilerDiagnostic
   (let
     [kind : CompilerParseKind
-      (compiler-diagnostic-parse-kind-of-source-error
-        (token.source-error-kind (compiler-diagnostic-place-shared-view err)))]
+      (compiler-diagnostic-parse-kind-of-source-error err.kind)]
     [diag : CompilerDiagnostic
-      (compiler-diagnostic-from-span
-        path
-        (token.source-error-span (compiler-diagnostic-place-shared-view err))
-        (token.source-error-message err))]
+      (compiler-diagnostic-from-span path err.span err.message)]
     (compiler-diagnostic-with-code
       (& diag)
       (compiler-diagnostic-code-for-parse-kind kind))))
@@ -2288,9 +2281,9 @@
   [diag : CompilerDiagnostic]
   [fix : (& CompilerDiagnosticFix)])
   (:cold) : CompilerDiagnostic
-  (if (compiler-diagnostic-fix-valid?
-    (compiler-diagnostic-path diag)
-    (owned_view.compiler-owned-reference-shared-view fix))
+  (if (compiler-diagnostic-fix-valid-ref?
+    (& (compiler-diagnostic-path diag))
+    fix)
     (CompilerDiagnostic
       (compiler-diagnostic-message diag)
       (compiler-diagnostic-level diag)
@@ -2316,7 +2309,7 @@
     (text_buf.render out)))
 
 (define (compiler-diagnostic-render-flat-secondary
-  [primary-path : String]
+  [primary-path : (& str)]
   [entry : CompilerDiagnosticLabel]) : String
   (let
     [span : CompilerDiagnosticSpan entry.span]
@@ -2328,7 +2321,7 @@
     (str_cat.str-cat
       "\nrelated: "
       (if (string.eq path "")
-        primary-path
+        (string.copy primary-path)
         path)
       ":"
       (string.int->string (compiler-diagnostic-span-start-line (& span)))
@@ -2348,7 +2341,7 @@
       (text_buf.append!
         out
         (compiler-diagnostic-render-flat-secondary
-          (compiler-diagnostic-place-shared-view primary-path)
+          (& primary-path)
           (compiler-diagnostic-label-list-get labels index))))
     (text_buf.render out)))
 
@@ -2476,12 +2469,12 @@
             [(CompilerDiagnosticError) "[31m"]
             [(CompilerDiagnosticWarning) "[33m"]
             [(CompilerDiagnosticNote) "[36m"])))]
-    (match (owned_view.compiler-owned-reference-shared-view code)
+    (match code
       [(CompilerDiagnosticSomeString code-text)
         (str_cat.str-cat
           level-text
           "["
-          code-text
+          (string.copy code-text)
           "]: "
           (compiler-diagnostic-message diag)
           "\n")]
@@ -2492,14 +2485,14 @@
           (str_cat.str-cat (compiler-diagnostic-message diag) "\n"))])))
 
 (define (compiler-diagnostic-render-span-location-with-fallback
-  [fallback-path : String]
-  [span : CompilerDiagnosticSpan])
+  [fallback-path : (& str)]
+  [span : (& CompilerDiagnosticSpan)])
   (:cold) : String
   (let
     [path : String (compiler-diagnostic-span-path span)]
     [display-path : String
       (if (string.eq path "")
-        fallback-path
+        (string.copy fallback-path)
         path)]
     (str_cat.str-cat
       "  --> "
@@ -2513,9 +2506,7 @@
 (define (compiler-diagnostic-render-span-location
   [span : (& CompilerDiagnosticSpan)])
   (:cold) : String
-  (compiler-diagnostic-render-span-location-with-fallback
-    ""
-    (owned_view.compiler-owned-reference-shared-view span)))
+  (compiler-diagnostic-render-span-location-with-fallback "" span))
 
 (define (compiler-diagnostic-render-location
   [diag : (& diag CompilerDiagnostic)])
@@ -2526,8 +2517,8 @@
 
 (define (compiler-diagnostic-render-label-suffix
   [label : (& CompilerDiagnosticMaybeString)]) : String
-  (match (owned_view.compiler-owned-reference-shared-view label)
-    [(CompilerDiagnosticSomeString text) (str_cat.str-cat " " text)]
+  (match label
+    [(CompilerDiagnosticSomeString text) (str_cat.str-cat-scoped " " text)]
     [CompilerDiagnosticNoString ""]))
 
 (define (compiler-diagnostic-render-source-snippet
@@ -2563,9 +2554,9 @@
 
 (define (compiler-diagnostic-render-secondary-label-only
   [label : (& CompilerDiagnosticMaybeString)]) : String
-  (match (owned_view.compiler-owned-reference-shared-view label)
+  (match label
     [(CompilerDiagnosticSomeString text)
-      (str_cat.str-cat "   = label: " text "\n")]
+      (str_cat.str-cat-scoped "   = label: " text "\n")]
     [CompilerDiagnosticNoString ""]))
 
 (define (compiler-diagnostic-render-secondary-span
@@ -2590,8 +2581,8 @@
         "")]
     (str_cat.str-cat
       (compiler-diagnostic-render-span-location-with-fallback
-        (string.copy primary-path)
-        span)
+        primary-path
+        (& span))
       "   |\n"
       (if (string.eq snippet "")
         (compiler-diagnostic-render-secondary-label-only (& label))
@@ -2617,9 +2608,9 @@
 
 (define (compiler-diagnostic-render-help
   [help : (& CompilerDiagnosticMaybeString)]) : String
-  (match (owned_view.compiler-owned-reference-shared-view help)
+  (match help
     [(CompilerDiagnosticSomeString text)
-      (str_cat.str-cat "   = help: " text "\n")]
+      (str_cat.str-cat-scoped "   = help: " text "\n")]
     [CompilerDiagnosticNoString ""]))
 
 (define (compiler-diagnostic-render-source-notes
@@ -2996,6 +2987,61 @@
       primary))
   (events.append out "]"))
 
+(define (diagnostic-json-record
+  [diag : (& diag CompilerDiagnostic)]
+  [phase : (& str)]
+  [sources : (&mut CompilerDiagnosticSources)]
+  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
+  [resolve : (-> (& callback-path str) bool bool String)]
+  [primary : (& primary CompilerDiagnosticSource)]) : events.EventRecord
+  (let
+    [out : events.EventRecord (events.begin-record "diagnostic")]
+    (events.string-field
+      (&mut out)
+      "severity"
+      (& (compiler-diagnostic-level-render (compiler-diagnostic-level diag))))
+    (events.string-field (&mut out) "message" (& diag.message))
+    (events.string-field (&mut out) "position_encoding" "utf-8")
+    (events.nullable-string-field (&mut out) "phase" phase)
+    (diagnostic-json-optional (&mut out) "code" (& diag.code))
+    (diagnostic-json-optional (&mut out) "category" (& diag.category))
+    (diagnostic-json-optional (&mut out) "help" (& diag.help))
+    (events.field (&mut out) "primary")
+    (diagnostic-json-span
+      (&mut out)
+      (& diag.primary)
+      (& diag.primary.path)
+      sources
+      read-source
+      resolve
+      diag
+      primary)
+    (diagnostic-json-secondary
+      (&mut out)
+      (& diag.secondary)
+      (& diag.primary.path)
+      sources
+      read-source
+      resolve
+      diag
+      primary)
+    (events.field (&mut out) "notes")
+    (events.append (&mut out) "[")
+    (for [index (iterator.range 0 diag.notes.len)]
+      (when (> index 0) (events.append (&mut out) ","))
+      (events.json-quote (&mut out) (& (array-ref diag.notes.slots index))))
+    (events.append (&mut out) "]")
+    (diagnostic-json-fixes
+      (&mut out)
+      (& diag.fixes)
+      (& diag.primary.path)
+      sources
+      read-source
+      resolve
+      diag
+      primary)
+    out))
+
 (define (diagnostic-emit-with-sources!
   [diag : (& diag CompilerDiagnostic)]
   [phase : (& str)]
@@ -3005,53 +3051,25 @@
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (when
     (events.enabled?)
-    (let
-      [out : events.EventRecord (events.begin-record "diagnostic")]
-      (events.string-field
-        (&mut out)
-        "severity"
-        (& (compiler-diagnostic-level-render (compiler-diagnostic-level diag))))
-      (events.string-field (&mut out) "message" (& diag.message))
-      (events.string-field (&mut out) "position_encoding" "utf-8")
-      (events.nullable-string-field (&mut out) "phase" phase)
-      (diagnostic-json-optional (&mut out) "code" (& diag.code))
-      (diagnostic-json-optional (&mut out) "category" (& diag.category))
-      (diagnostic-json-optional (&mut out) "help" (& diag.help))
-      (events.field (&mut out) "primary")
-      (diagnostic-json-span
-        (&mut out)
-        (& diag.primary)
-        (& diag.primary.path)
-        sources
-        read-source
-        resolve
+    (events.finish-record!
+      (diagnostic-json-record diag phase sources read-source resolve primary))))
+
+;; The `diagnostic` record for `diag` as one NDJSON line, with sources from
+;; `read-source`. The emitters write this same record.
+(define (compiler-diagnostic-event-text
+  [diag : (& CompilerDiagnostic)]
+  [phase : (& str)]
+  [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]) : String
+  (let
+    [sources : CompilerDiagnosticSources (compiler-diagnostic-sources-new)]
+    (events.record-text
+      (diagnostic-json-record
         diag
-        primary)
-      (diagnostic-json-secondary
-        (&mut out)
-        (& diag.secondary)
-        (& diag.primary.path)
-        sources
+        phase
+        (&mut sources)
         read-source
-        resolve
-        diag
-        primary)
-      (events.field (&mut out) "notes")
-      (events.append (&mut out) "[")
-      (for [index (iterator.range 0 diag.notes.len)]
-        (when (> index 0) (events.append (&mut out) ","))
-        (events.json-quote (&mut out) (& (array-ref diag.notes.slots index))))
-      (events.append (&mut out) "]")
-      (diagnostic-json-fixes
-        (&mut out)
-        (& diag.fixes)
-        (& diag.primary.path)
-        sources
-        read-source
-        resolve
-        diag
-        primary)
-      (events.finish-record! out))))
+        diagnostic-identity-path
+        (& (compiler-diagnostic-source-unavailable))))))
 
 (define (diagnostic-identity-path
   [path : (& path str)]

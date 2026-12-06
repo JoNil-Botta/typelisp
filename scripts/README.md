@@ -559,17 +559,27 @@ runs `ci-verify.sh --gates` with the gates it owns, which adds their needs:
 the scheduler, its memory admission, locks and dependency closure are the same
 as in a local full run, which is unchanged. A lane bootstraps its own
 compiler from the published stage0 unless its sibling lane of the same run
-attempt already uploaded its converged bootstrap set
+attempt uploaded its converged bootstrap set
 (`lib-ci-bootstrap-transport.sh`). The `bootstrap-compiler` gate looks for
-that `ci-bootstrap-<lane>-r<run>-a<attempt>` artifact once, without waiting.
-The set digest is the SHA-256 of the set's `SHA256SUMS`, so it names the
-contents (stage1, the stdlib sysroot, the stage2 embedded stdlib and the
-fixpoint) and never tar metadata. A consumer checks the set against its
-producer's digest, its own `SHA256SUMS` (which must list every file) and its
-HEAD/tree stamps, then reproduces it on its own runner
-(`check-bootstrap-fixpoint.sh` phase `transported`): the transported stage2
-recompiles `stage3.s`, the runner's toolchain links stage3, and the assembly,
-object, binary and route receipt must equal the producer's. A stage4 fallback
+that `ci-bootstrap-<lane>-r<run>-a<attempt>` artifact first; on a miss, it
+queries the current attempt's job statuses and start timestamps and polls
+under a deadlock-free strict total order on `delta = my_start - sibling_start`
+(`linux-2`/`windows-1` wait when the sibling is `in_progress` and `delta > -180`;
+`linux-1`/`windows-2` wait only when `in_progress` and `delta >= 180`).
+The transport set is slim: it carries `stage1`, `stage2`, `lib/`,
+`stage2-embedded-stdlib/`, `prelude-surface-*`, receipts/stamps and
+`sealed-outputs.sha256` (binding the omitted `stage2.s`, `stage3.s`,
+stage2/stage3 objects, `stage3` binary and duplicate `embedded-stdlib-tlci/stdlib.tlci`).
+The set digest is the SHA-256 of the set's `SHA256SUMS` (which covers
+`sealed-outputs.sha256`), so it names the contents and never tar metadata. A
+consumer checks the set against its producer's digest, its own `SHA256SUMS`
+(which must list every file), `sealed-outputs.sha256` and its HEAD/tree stamps,
+then reproduces stage3 on its own runner (`check-bootstrap-fixpoint.sh` phase
+`transported`): the transported stage2 recompiles `stage3.s`, the runner's
+toolchain assembles and links stage3, the rebuilt outputs and route receipt
+must match the producer's sealed digests byte for byte, and the verified
+outputs populate `stage2.s`, stage2's object path and
+`embedded-stdlib-tlci/stdlib.tlci`. A stage4 fallback
 is never transported. A lane that bootstraps packs its set and, through
 `ci-lane.sh verify-start`, `verify-bootstrap-set`, `verify-finish` and
 `verify-stop`, uploads it while `ci-verify.sh` keeps running in the background;

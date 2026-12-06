@@ -3,8 +3,10 @@ name: Self-Compile Reference
 # The CI-owned self_compile reference of every main commit, and the ledger that
 # accounts for each merge (#9307, council decision D-C15-9307, perf/README.md).
 #
-# `measure` runs the same `linux-self-compile-measurement` gate as PR CI on the
-# pushed commit and uploads its record. PR CI accepts a commit's reference only
+# `measure` bootstraps once via `bootstrap-compiler`, then overlaps
+# `self-compile.sh measure` (the `linux-self-compile-measurement` gate command)
+# with `check-instruction-counts.sh reference --jobs 2` on the same compiler and
+# uploads both records. PR CI accepts a commit's reference only
 # from the latest successful attempt of this job in a push-to-main run of this
 # workflow, with a measurement identity equal to its own; otherwise it measures
 # the base in place.
@@ -77,19 +79,47 @@ jobs:
             exit 1
           }
 
-      - name: Measure self_compile
+      - name: Bootstrap compiler
         shell: bash
-        run: scripts/ci-verify.sh --gates linux-self-compile-measurement
+        run: scripts/ci-verify.sh --gates bootstrap-compiler
+
+      - name: Measure self_compile and insn-exec references
+        shell: bash
+        run: |
+          stage2=$(cat target/ci-verify-stage2.path)
+          [ -n "$stage2" ] && [ -x "$stage2" ] || {
+            echo "missing bootstrapped compiler: $stage2" >&2
+            exit 1
+          }
+          log_dir=target/self-compile-reference-logs
+          rm -rf "$log_dir"
+          mkdir -p "$log_dir"
+          sc_log="$log_dir/self-compile.log"
+          insn_log="$log_dir/insn-exec.log"
+
+          scripts/self-compile.sh measure --compiler "$stage2" </dev/null >"$sc_log" 2>&1 &
+          sc_pid=$!
+          scripts/check-instruction-counts.sh reference --compiler "$stage2" --jobs 2 </dev/null >"$insn_log" 2>&1 &
+          insn_pid=$!
+
+          sc_rc=0
+          wait "$sc_pid" || sc_rc=$?
+          insn_rc=0
+          wait "$insn_pid" || insn_rc=$?
+
+          printf '\n=== self_compile measurement (exit %d) ===\n' "$sc_rc"
+          cat "$sc_log"
+          printf '\n=== insn-exec reference measurement (exit %d) ===\n' "$insn_rc"
+          cat "$insn_log"
+
+          if [ "$sc_rc" -ne 0 ] || [ "$insn_rc" -ne 0 ]; then
+            echo "parallel reference measurement failed: self_compile exit=$sc_rc, insn-exec exit=$insn_rc" >&2
+            exit 1
+          fi
 
       - name: Publish the reference record
         shell: bash
         run: scripts/self-compile.sh reference
-
-      - name: Measure and publish insn-exec reference
-        shell: bash
-        run: |
-          stage2=$(cat target/ci-verify-stage2.path)
-          scripts/check-instruction-counts.sh reference --compiler "$stage2" --jobs 4
 
       - name: Prove identical-tree commit stamp invariance
         if: github.event_name == 'pull_request'

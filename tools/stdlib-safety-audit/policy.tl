@@ -17,6 +17,7 @@
     [p (table.lines (io.arg 2))]
     [facts (table.lines (io.arg 1))]
     [ids (index.with-capacity 128)]
+    [safety-by-row (strings.new)]
     [header (strings.get (& p) 0 "")]
     [columns (table.fields (& header))]
     [slots (index.with-capacity 32)]
@@ -40,6 +41,8 @@
           (< (table.lookup (& slots) "owner") 0))
         (io.panic "proof-ledger: missing authority column"))
       (io.print "authority-columns\t{}\n" header)
+      ;; Keep the validated safety field at its authority row index.
+      (strings.push-ref! (&mut safety-by-row) "")
       (for [i (iterator.range 1 (strings.len (& p)))]
         (cost.charge!)
         (let
@@ -58,7 +61,8 @@
                 (string.eq (& safety) "unassessed")))
             (io.eprint "invalid policy row {}\n" id)
             (return 1))
-          (index.insert-ref! (&mut ids) id i)))
+          (index.insert-ref! (&mut ids) id i)
+          (strings.push-ref! (&mut safety-by-row) safety)))
       (for [i (iterator.range 0 (strings.len (& facts)))]
         (cost.charge!)
         (let
@@ -76,11 +80,10 @@
                 (io.print "missing-policy\t{}\n" line)
                 (let
                   [row (strings.get (& p) hit "")]
-                  [policy-fields (table.fields (& row))]
                   (io.print "authority\t{}\n" row)
                   (io.print
                     "{}\t{}\n"
                     line
-                    (strings.get (& policy-fields) safety-col ""))))))))
+                    (strings.get (& safety-by-row) hit ""))))))))
       (cost.report "policy" (* 96 1048576))
       0)))

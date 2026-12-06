@@ -23,12 +23,9 @@
 ;# An EOF at a frame boundary maps to Stale. Truncated frames map to Corrupt.
 ;#
 ;# Key comments are length-checked then discarded. The snapshot contains only
-;# canonical public key blobs and the common credential metadata. Ed25519 and
-;# RSA-SHA2-256 signatures are verified against the selected key and exact
-;# preimage before admission. RSA-SHA2-512 is unavailable until the crypto
-;# library exposes `crypto_rsa_verify.verify-pkcs1-sha512` over a checked RSA
-;# key, exact message bytes, and exact modulus-width signature, returning a
-;# typed verification result. Frame buffers with
+;# canonical public key blobs and the common credential metadata. Ed25519,
+;# RSA-SHA2-256 and RSA-SHA2-512 signatures are verified against the selected
+;# key and exact preimage before admission. Frame buffers with
 ;# preimages, comments or signatures are wiped before leaving their scope.
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_ed25519 as ed)
@@ -176,7 +173,13 @@
               [(RsaVerifyOk) true]
               [_ false])]
           [_ false])]
-      [(RsaSha512) false])))
+      [(RsaSha512)
+        (match public
+          [(RsaKey pk)
+            (match (rsav.verify-pkcs1-sha512 (& (deref pk)) preimage signature)
+              [(RsaVerifyOk) true]
+              [_ false])]
+          [_ false])])))
 
 ;: The exact canonical key and signature width for a backend identity slot.
 (defstruct AgentKey
@@ -337,7 +340,7 @@
                   [algorithms : credentials.Algorithms
                     (match parsed.key
                       [(Ed25519 _) (One Ed25519)]
-                      [_ (One RsaSha256)])]
+                      [_ (Two RsaSha512 RsaSha256)])]
                   (when (= width 0) (continue))
                   (when (duplicate-key? context blob) (return (Failed Corrupt)))
                   (match (credentials.admit-identity!
@@ -480,12 +483,12 @@
                       (buf.as-bytes (& normalized))
                       sink)))]))]))))
 
-;: Agent signing flags, or -1 when local verification is unavailable.
+;: RFC 9987 signing flags for the selected algorithm.
 (define (sign-flags [algorithm : (& credentials.SignatureAlgorithm)]) : i64
   (match algorithm
     [(Ed25519) 0]
     [(RsaSha256) 2]
-    [(RsaSha512) -1]))
+    [(RsaSha512) 4]))
 
 ;: Sign the exact supplied bytes for a previously admitted key.
 (define (agent-sign!
@@ -505,7 +508,6 @@
     [payload
       (+ 13 (+ (array-ref items source).blob.len (buf.bytes-length preimage)))]
     [header (zero-buffer 4)]
-    (when (< flags 0) (return (Failed Unsupported)))
     (when (> payload frame-max) (return (Failed ResourceLimit)))
     (match (credentials.signing-checkpoint!
       sink

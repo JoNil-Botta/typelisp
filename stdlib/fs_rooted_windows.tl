@@ -1222,7 +1222,8 @@
       [name : (MutPtr u16)]
       [length : u16]
       [depth : i64]
-      [budget : (&mut i64)]) : Status
+      [budget : (&mut i64)]
+      [top : bool]) : Status
       (with
         ([entry
             (unsafe
@@ -1247,7 +1248,22 @@
                   [result : Outcome
                     (win32-outcome (io.io-win-get-last-error) IoFailure)]
                   (return (Status result (close-directory! (&mut entry))))))
-              ;; A reparse point, including a volume mount, is a leaf.
+              ;; The top of a removal must be a plain directory.
+              (when
+                (and
+                  top
+                  (!=
+                    (bit-and info.attributes (cast 0x410 : u32))
+                    (cast 0x10 : u32)))
+                (return
+                  (Status
+                    (if (=
+                      (bit-and info.attributes (cast 0x400 : u32))
+                      (cast 0 : u32))
+                      WrongKind
+                      UnsafeResolution)
+                    (close-directory! (&mut entry)))))
+              ;; Below it, a reparse point, including a volume mount, is a leaf.
               (when
                 (=
                   (bit-and info.attributes (cast 0x410 : u32))
@@ -1277,58 +1293,16 @@
     (match (wide-name name true 255)
       [(Rejected reason) (Status reason Closed)]
       [(Encoded units)
-        (with
-          ([entry
-              (unsafe
-                (open-mutation-entry
-                  parent
-                  (__tl_array-data units)
-                  (cast (* 2 (array-length units)) : u16)
-                  directory-tree-access))
-              drop-directory])
-          (let
-            [opened : Status (directory-status (& entry))]
-            (unless (ok-outcome? opened.operation) (return opened))
-            (unsafe
-              (let
-                [handle : i64 (deref entry.state).handle]
-                [info : AttributeTag
-                  (AttributeTag (cast 0 : u32) (cast 0 : u32))]
-                [budget : i64 262144]
-                (when
-                  (=
-                    (query-tag
-                      handle
-                      (cast 9 : i32)
-                      (ptr-cast (ptr-addr-of info) : (MutPtr u8))
-                      (cast 8 : u32))
-                    0)
-                  (let
-                    [result : Outcome
-                      (win32-outcome (io.io-win-get-last-error) IoFailure)]
-                    (return (Status result (close-directory! (&mut entry))))))
-                (unless
-                  (=
-                    (bit-and info.attributes (cast 0x410 : u32))
-                    (cast 0x10 : u32))
-                  (return
-                    (Status
-                      (if (=
-                        (bit-and info.attributes (cast 0x400 : u32))
-                        (cast 0 : u32))
-                        WrongKind
-                        UnsafeResolution)
-                      (close-directory! (&mut entry)))))
-                (let
-                  [cleared : Status
-                    (clear-owned-directory (& entry) depth (&mut budget))]
-                  (if (status-success? cleared)
-                    (remove-open-entry! (&mut entry))
-                    (let
-                      [closed : Outcome (close-directory! (&mut entry))]
-                      (if (ok-outcome? closed)
-                        cleared
-                        (Status cleared.operation closed)))))))))])))
+        (let
+          [budget : i64 262144]
+          (unsafe
+            (remove-tree-entry!
+              parent
+              (__tl_array-data units)
+              (cast (* 2 (array-length units)) : u16)
+              depth
+              (&mut budget)
+              true)))])))
 
 (cfg
   windows
@@ -1408,7 +1382,8 @@
                               name
                               (cast length : u16)
                               (- depth 1)
-                              budget))]
+                              budget
+                              false))]
                         (unless (status-success? removed) (return removed))
                         (set! removed-any true))))
                   (when (= next 0) (break))

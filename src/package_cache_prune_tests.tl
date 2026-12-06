@@ -1,5 +1,6 @@
 ;; package_cache_prune_tests.tl - Dry-run determinism, lease skips, journal
 ;; recovery at every fault point, purge ownership and restore refusal.
+(import package_cache_core as cache)
 (import package_cache_prune as prune)
 (import stdlib.byte_buf)
 (import stdlib.fs)
@@ -283,3 +284,112 @@
         (not
           (prune.run (& root) (Purge (string.copy (& token))) prune.never-fails).ok)
         "purged token is unknown"))))
+
+;; A distinct slot name for each index below 256.
+(define (numbered-slot [index : i64]) : String
+  (let
+    [digits : String "0123456789abcdef"]
+    (str_cat.str-cat
+      (string.substring (& digits) (/ index 16) 1)
+      (string.substring (& digits) (% index 16) 1)
+      (string.substring (& (slot "0")) 0 62))))
+
+(test
+  package-cache-prune-claims-a-token-for-every-candidate
+  (let
+    [count : i64 70]
+    [slots : names.Vec (names.new)]
+    [_
+      (for [index (iterator.range 0 count)]
+        (names.push-ref! (&mut slots) (numbered-slot index)))]
+    [root : String (fixture "prune-many" (& slots))]
+    [applied : prune.Report
+      (prune.run (& root) (Apply (names.new)) prune.never-fails)]
+    [pruned : i64 0]
+    [at : i64 0]
+    (test.assert-true applied.ok "every candidate pruned")
+    (while (>= at 0)
+      (when
+        (string.is-string-prefix-at (& applied.text) "pruned " at)
+        (set! pruned (+ pruned 1)))
+      (let
+        [end : i64 (string.index-of-byte (& applied.text) at (cast '\n' : u8))]
+        (set!
+          at
+          (if (< end 0)
+            -1
+            (+ end 1)))))
+    (test.assert-true (= pruned count) "one pruned row per candidate")
+    (match (fs.try-read-dir (& (fs.path-join (& root) "prune")))
+      [(OkIoStringVector tokens)
+        (test.assert-true (= tokens.items.len count) "one record per candidate")]
+      [(ErrIoStringVector error) (io.panic (io.error-message error))])))
+
+(test
+  package-cache-prune-recovers-an-interrupted-restore
+  (let
+    [slots : names.Vec (names.new)]
+    [_ (names.push-ref! (&mut slots) (slot "f"))]
+    [root : String (fixture "prune-restore-fault" (& slots))]
+    [git : String (fs.path-join (& root) "git")]
+    [entry : String (fs.path-join (& git) (& (slot "f")))]
+    [pruned : prune.Report
+      (prune.run (& root) (Apply (names.new)) prune.never-fails)]
+    [token : String (first-token (& pruned.text))]
+    [record : String
+      (fs.path-join (& (fs.path-join (& root) "prune")) (& token))]
+    ;; Restore renamed the generation back to its slot, then stopped before
+    ;; it forgot the quarantined record.
+    [_
+      (ok!
+        (fs.try-rename
+          (&
+            (fs.path-join
+              (& git)
+              (& (prune.generation-name (& (slot "f")) (& token)))))
+          (& entry))
+        "restore rename")]
+    [purged : prune.Report
+      (prune.run (& root) (Purge (string.copy (& token))) prune.never-fails)]
+    (test.assert-true
+      (and
+        (not purged.ok)
+        (string.contains (& purged.text) "unknown prune token"))
+      "purge of a restored entry refused")
+    (test.assert-true (exists? (& entry)) "restored entry stays live")
+    (test.assert-true (not (exists? (& record))) "stale record forgotten")
+    (test.assert-true
+      (not
+        (prune.run (& root) (Restore (string.copy (& token))) prune.never-fails).ok)
+      "restore of a forgotten token refused")))
+
+(test
+  package-cache-pin-holds-one-lease-per-entry
+  (let
+    [slots : names.Vec (names.new)]
+    [_ (names.push-ref! (&mut slots) (slot "9"))]
+    [root : String (fixture "prune-pin" (& slots))]
+    [entry : String
+      (fs.path-join (& (fs.path-join (& root) "git")) (& (slot "9")))]
+    (test.assert-true
+      (not (cache.package-cache-entry-pinned? (& entry)))
+      "unpinned")
+    (test.assert-string-eq
+      (cache.package-cache-pin-entry! (& entry))
+      ""
+      "pinned")
+    (test.assert-true
+      (cache.package-cache-entry-pinned? (& entry))
+      "pin recorded")
+    (test.assert-string-eq
+      (cache.package-cache-pin-entry! (& entry))
+      ""
+      "repinned")
+    (let
+      [held : prune.Report
+        (prune.run (& root) (Apply (names.new)) prune.never-fails)]
+      (test.assert-true
+        (string.contains
+          (& held.text)
+          (& (str_cat.str-cat "skipped " (slot "9") " in-use\n")))
+        "the one pin still guards the entry"))))

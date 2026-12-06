@@ -10460,6 +10460,712 @@
         (return 23)))
     42))
 
+;; --- c179: phi_pre, typed-struct-field non-overlay alias, and load sink -----
+(define (opt-c179-count-loads [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [count : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                  [(Load _ _ _) (+= count 1)]
+                  [_ unit]))]))])
+    count))
+
+(define (opt-c179-count-muls [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [count : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block _ instrs)
+              (for [ii (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                  [(BinOp _ (Mul) _ _ _) (+= count 1)]
+                  [_ unit]))]))])
+    count))
+
+(define (opt-c179-count-block-phis
+  [blocks : (& ir.CompilerIrBlockList)]
+  [label-name : String]) : i64
+  (let
+    [want : i64 (ir.compiler-ir-label label-name)]
+    [count : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block lbl instrs)
+              (when
+                (= lbl want)
+                (for [ii (iterator.range 0 instrs.len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                    [(Phi _ _ _) (+= count 1)]
+                    [_ unit])))]))])
+    count))
+
+(define (opt-c179-count-block-loads
+  [blocks : (& ir.CompilerIrBlockList)]
+  [label-name : String]) : i64
+  (let
+    [want : i64 (ir.compiler-ir-label label-name)]
+    [count : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [bi (iterator.range 0 seq.len)]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block lbl instrs)
+              (when
+                (= lbl want)
+                (for [ii (iterator.range 0 instrs.len)]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                    [(Load _ _ _) (+= count 1)]
+                    [_ unit])))]))])
+    count))
+
+(define (opt-c179-run-phi-pre
+  [params-text : String]
+  [frame : i64]
+  [blocks-text : String]) : ir.CompilerIrBlockList
+  (let
+    [blocks : ir.CompilerIrBlockList (irt.blocks blocks-text)]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "c179_phi_pre")
+        (irt.params params-text)
+        (I64)
+        frame
+        blocks
+        Ordinary
+        false)]
+    [ctx : opt.OptCfgContext
+      (opt.opt-cfg-context-build-borrowed
+        (& (opt.opt-function-blocks (& func))))]
+    [verified? : bool
+      (opt.opt-verify-ok?
+        (& (opt.opt-verify-function-with-context (& func) (& ctx))))]
+    [_v : unit (test.assert-true verified? "phi_pre fixture must verify")]
+    (match (opt.opt-phi-pre-function-with-context-result
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& ctx)
+      verified?
+      (& func))
+      [(Result out-fn _)
+        (let
+          [out-blocks : ir.CompilerIrBlockList
+            (ir.clone-compiler-ir-block-list
+              (& (opt.opt-function-blocks (& out-fn))))]
+          [out-ctx : opt.OptCfgContext
+            (opt.opt-cfg-context-build-borrowed (& out-blocks))]
+          (test.assert-true
+            (opt.opt-verify-ok?
+              (& (opt.opt-verify-function-with-context (& out-fn) (& out-ctx))))
+            "phi_pre output must verify")
+          out-blocks)])))
+
+(define (opt-c179-run-gvn
+  [params : ir.CompilerIrParamSeq]
+  [frame : i64]
+  [blocks-text : String]) : ir.CompilerIrBlockList
+  (let
+    [blocks : ir.CompilerIrBlockList (irt.blocks blocks-text)]
+    [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& blocks))]
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "c179_gvn")
+        params
+        (I64)
+        frame
+        blocks
+        Ordinary
+        false)]
+    [verified? : bool
+      (opt.opt-verify-ok?
+        (& (opt.opt-verify-function-with-context (& func) (& ctx))))]
+    [profile : profile_state.CompilerProfileMetrics
+      (profile_state.compiler-profile-state-metrics
+        (profile_state.compiler-profile-state-new))]
+    [call-memory : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
+    [cells : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
+    [_v : unit (test.assert-true verified? "gvn fixture must verify")]
+    (match func
+      [(Function _ p _ _ b _ _)
+        (opt.opt-function-addr-taken-install! frame (& b))
+        (match (opt.opt-dom-load-cse-blocks
+          profile
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& ctx)
+          (& p)
+          (& call-memory)
+          (& cells)
+          verified?
+          frame
+          b)
+          [(Result out _ _) out])])))
+
+(define (opt-c179-install-struct-masks!) : unit
+  (let
+    [index : ir.CompilerIrRepresentationIndex
+      (ir.compiler-ir-representation-index-empty)]
+    [globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    (ir.compiler-ir-representation-index-set-stable-mask!
+      (&mut index)
+      (ast.ast-nominal-name-id-key (ci.intern "C179Counts"))
+      3)
+    (ir.compiler-ir-representation-index-set-stable-mask!
+      (&mut index)
+      (ast.ast-nominal-name-id-key (ci.intern "C179Small"))
+      1)
+    (ir.compiler-ir-representation-index-set-stable-mask!
+      (&mut index)
+      (ast.ast-nominal-name-id-key (ci.intern "C179HalfStable"))
+      1)
+    (ir.compiler-ir-representation-index-set-stable-mask!
+      (&mut index)
+      (ast.ast-nominal-name-id-key (ci.intern "C179TagEnum"))
+      1)
+    (opt.opt-licm-deref-program-facts!
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& globals)
+      index)))
+
+(test
+  c179-phi-pre-stride-add-join-loop
+  ;; 1c + 1a + 1b: sift-down diamond with right evaluated before left, empty
+  ;; forwarding block `fwd`, missing edge `only_left`, and loop header `hdr`
+  ;; whose back-edge carries the companion pointer phi from `join`.
+  (let
+    [out : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, n=%1:i64, start=%2:i64, key=%3:i64"
+        40
+        "entry:
+           %4 = mul %2, 56 : i64
+           %5 = gep %0, %4 : u8
+           jump hdr
+         hdr:
+           %6 = phi [%2, entry], [%16, swap] : i64
+           %7 = shl %6, 1 : i64
+           %8 = add %7, 1 : i64
+           %9 = ge %8, %1 : i64
+           branch %9, done, cmp_bounds
+         cmp_bounds:
+           %10 = add %8, 1 : i64
+           %11 = lt %10, %1 : i64
+           branch %11, both, only_left
+         both:
+           %12 = mul %10, 56 : i64
+           %13 = gep %0, %12 : u8
+           %14 = mul %8, 56 : i64
+           %15 = gep %0, %14 : u8
+           %20 = load %13 : i64
+           %21 = load %15 : i64
+           %22 = lt %20, %21 : i64
+           branch %22, right_win, left_win
+         right_win:
+           jump join
+         left_win:
+           jump fwd
+         only_left:
+           jump fwd
+         fwd:
+           jump join
+         join:
+           %16 = phi [%8, fwd], [%10, right_win] : i64
+           %17 = mul %16, 56 : i64
+           %18 = gep %0, %17 : u8
+           %19 = load %18 : i64
+           %23 = lt %19, %3 : i64
+           branch %23, swap, done
+         swap:
+           %24 = mul %6, 56 : i64
+           %25 = gep %0, %24 : u8
+           copy_bytes %25, %18, 56
+           jump hdr
+         done:
+           return %6")]
+    ;; Forwarding block `fwd` gets companion ptr+load sub-phis, `join` gets
+    ;; companion ptr+load phis (3 total), `hdr` gets pure-address `cur_ptr` phi
+    ;; (2 total), and `join` no longer executes a load.
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& out) "fwd")
+      2
+      "phi_pre forwarding block gets ptr+load sub-phis")
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& out) "join")
+      3
+      "phi_pre join gets companion ptr+load phis")
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& out) "hdr")
+      2
+      "phi_pre loop header gets pure-address loop phi")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& out) "join")
+      0
+      "phi_pre eliminates join reload")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& out) "only_left")
+      1
+      "phi_pre materializes load on missing edge")))
+
+(test
+  c179-phi-pre-soundness-guards
+  ;; Guard 1: NEVER speculate a Load past an uncovered BoundsCheck.
+  (let
+    [uncovered-bc : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, len=%1:i64, a=%2:i64, b=%3:i64, c=%4:bool"
+        20
+        "entry:
+           branch %4, left, right
+         left:
+           %5 = mul %2, 56 : i64
+           %6 = gep %0, %5 : u8
+           %7 = load %6 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %8 = phi [%2, left], [%3, right] : i64
+           bounds_check %8, %1 message \"bc_ok\"
+           %9 = mul %8, 56 : i64
+           %10 = gep %0, %9 : u8
+           %11 = load %10 : i64
+           return %11")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& uncovered-bc) "right")
+      0
+      "phi_pre must not speculate load past uncovered bounds_check")
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& uncovered-bc) "join")
+      1
+      "phi_pre keeps load in join when bounds_check is uncovered"))
+  ;; Guard 2: store barrier on covered predecessor blocks Load PRE.
+  (let
+    [store-clobber : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, dst=%1:(MutPtr u8), a=%2:i64, b=%3:i64, c=%4:bool"
+        20
+        "entry:
+           branch %4, left, right
+         left:
+           %5 = mul %2, 56 : i64
+           %6 = gep %0, %5 : u8
+           %7 = load %6 : i64
+           store_ptr %1, %7 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %8 = phi [%2, left], [%3, right] : i64
+           %9 = mul %8, 56 : i64
+           %10 = gep %0, %9 : u8
+           %11 = load %10 : i64
+           return %11")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-loads (& store-clobber) "join")
+      1
+      "phi_pre must not reuse load clobbered by intervening store"))
+  ;; Guard 3: >1 missing edge refuses rewrite.
+  (let
+    [two-missing : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, d=%3:i64, tag=%4:i64"
+        20
+        "entry:
+           switch %4 base 0 [0:e0, 1:e1] default e2
+         e0:
+           %5 = mul %1, 56 : i64
+           %6 = gep %0, %5 : u8
+           %7 = load %6 : i64
+           jump join
+         e1:
+           jump join
+         e2:
+           jump join
+         join:
+           %8 = phi [%1, e0], [%2, e1], [%3, e2] : i64
+           %9 = mul %8, 56 : i64
+           %10 = gep %0, %9 : u8
+           %11 = load %10 : i64
+           return %11")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& two-missing) "join")
+      1
+      "phi_pre refuses when more than one incoming edge is missing"))
+  ;; Guard 4: >8 active live GP values at join refuses rewrite.
+  (let
+    [high-pressure : ir.CompilerIrBlockList
+      (opt-c179-run-phi-pre
+        "base=%0:u64, a=%1:i64, b=%2:i64, p3=%3:i64, p4=%4:i64, p5=%5:i64, p6=%6:i64, p7=%7:i64, p8=%8:i64, p9=%9:i64, c=%10:bool"
+        30
+        "entry:
+           branch %10, left, right
+         left:
+           %11 = mul %1, 56 : i64
+           %12 = gep %0, %11 : u8
+           %13 = load %12 : i64
+           jump join
+         right:
+           jump join
+         join:
+           %14 = phi [%1, left], [%2, right] : i64
+           %15 = mul %14, 56 : i64
+           %16 = gep %0, %15 : u8
+           %17 = load %16 : i64
+           %18 = add %17, %3 : i64
+           %19 = add %18, %4 : i64
+           %20 = add %19, %5 : i64
+           %21 = add %20, %6 : i64
+           %22 = add %21, %7 : i64
+           %23 = add %22, %8 : i64
+           %24 = add %23, %9 : i64
+           return %24")]
+    (test.assert-i64-eq
+      (opt-c179-count-block-phis (& high-pressure) "join")
+      1
+      "phi_pre refuses when active live GP pressure exceeds 8")))
+
+(test
+  c179-load-cse-typed-struct-non-overlay
+  (opt-c179-install-struct-masks!)
+  ;; Positive 1: i32 Slice store inside a loop (with hoisted `word s, 0` and
+  ;; hoisted `gep c, 8`) preserves 8B `i64` field at stable slot of `&mut Struct`.
+  (let
+    [pos-loop : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179Counts), n=%2:i64")
+        24
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = gep %1, 8 : u8
+           jump loop
+         loop:
+           %5 = phi [0, entry], [%11, loop] : i64
+           %6 = load %4 : i64
+           %7 = gep %3, %5 : i32
+           store_ptr %7, %6 : i32
+           %8 = load %4 : i64
+           %9 = add %6, %8 : i64
+           %11 = add %5, 1 : i64
+           %12 = lt %11, %2 : i64
+           branch %12, loop, exit
+         exit:
+           return %9")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& pos-loop))
+      1
+      "i32 Slice store preserves stable i64 struct field across loop hoisted ptrs"))
+  ;; Positive 2: u16 Slice store preserves f64 struct field at offset 0.
+  (let
+    [pos-u16 : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice u16)), c=%1:(&mut b C179Counts), idx=%2:i64")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = load %1 : f64
+           %5 = gep %3, %2 : u16
+           store_ptr %5, 7 : u16
+           %6 = load %1 : f64
+           %7 = add %4, %6 : f64
+           %8 = bitcast %7 : f64 to i64
+           return %8")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& pos-u16))
+      1
+      "u16 Slice store preserves stable f64 struct field"))
+  ;; Negative 1: u8 Slice store MUST NOT preserve struct field (byte aliasing).
+  (let
+    [neg-u8 : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice u8)), c=%1:(&mut b C179Counts), idx=%2:i64")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = gep %1, 8 : u8
+           %5 = load %4 : i64
+           %6 = gep %3, %2 : u8
+           store_ptr %6, 1 : u8
+           %7 = load %4 : i64
+           %8 = add %5, %7 : i64
+           return %8")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-u8))
+      2
+      "u8 Slice store must invalidate struct i64 field"))
+  ;; Negative 2: aggregate-element Slice (`Slice C179Small`) MUST NOT apply.
+  (let
+    [neg-agg-slice : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice C179Small)), c=%1:(&mut b C179Counts), idx=%2:i64")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = gep %1, 8 : u8
+           %5 = load %4 : i64
+           %6 = gep %3, %2 : i32
+           store_ptr %6, 1 : i32
+           %7 = load %4 : i64
+           %8 = add %5, %7 : i64
+           return %8")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-agg-slice))
+      2
+      "Slice of aggregate element must not trigger scalar-subword non-overlay"))
+  ;; Negative 3: unstable struct slot (mask bit 1 clear) MUST NOT apply.
+  (let
+    [neg-unstable : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179HalfStable), idx=%2:i64")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = gep %1, 8 : u8
+           %5 = load %4 : i64
+           %6 = gep %3, %2 : i32
+           store_ptr %6, 1 : i32
+           %7 = load %4 : i64
+           %8 = add %5, %7 : i64
+           return %8")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-unstable))
+      2
+      "unstable struct word must not survive subword element store"))
+  ;; Negative 4: explicit Enum reference MUST NOT apply even at word 0.
+  (let
+    [pb : ir.CompilerIrParamBuilder
+      (ir.compiler-ir-param-builder-with-capacity 3)]
+    [p0-seq : ir.CompilerIrParamSeq
+      (irt.params "s=%0:(&mut a (Slice i32)), idx=%2:i64")]
+    [enum-ref : ast.AstType
+      (ast.ast-ty-mut-ref 0 (& (ast.AstType.Enum (ci.intern "C179TagEnum"))))]
+    [_p0 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.compiler-ir-param-seq-ref (& p0-seq) 0))]
+    [_p1 : unit
+      (ir.compiler-ir-param-builder-push! (&mut pb) (Param "e" enum-ref 1))]
+    [_p2 : unit
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.compiler-ir-param-seq-ref (& p0-seq) 1))]
+    [neg-enum : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (ir.compiler-ir-param-builder-to-seq pb)
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = load %1 : i64
+           %5 = gep %3, %2 : i32
+           store_ptr %5, 1 : i32
+           %6 = load %1 : i64
+           %7 = add %4, %6 : i64
+           return %7")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-enum))
+      2
+      "Enum reference must never trigger struct non-overlay rule"))
+  ;; Negative 5: raw MutPtr base MUST NOT apply.
+  (let
+    [neg-raw-ptr : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params "s=%0:(&mut a (Slice i32)), p=%1:(MutPtr u8), idx=%2:i64")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = load %1 : i64
+           %5 = gep %3, %2 : i32
+           store_ptr %5, 1 : i32
+           %6 = load %1 : i64
+           %7 = add %4, %6 : i64
+           return %7")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-raw-ptr))
+      2
+      "raw MutPtr must never trigger struct non-overlay rule"))
+  ;; Negative 6: ALIAS-3 — two `Slice i32` params may alias each other.
+  (let
+    [neg-alias3 : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "a=%0:(&mut r (Slice i32)), b=%1:(&mut s (Slice i32)), i=%2:i64, j=%3:i64")
+        16
+        "entry:
+           %4 = word %0, 0 : u64
+           %5 = word %1, 0 : u64
+           %6 = gep %5, %3 : i32
+           %7 = load %6 : i32
+           %8 = gep %4, %2 : i32
+           store_ptr %8, 1 : i32
+           %9 = gep %5, %3 : i32
+           %10 = load %9 : i32
+           %11 = add %7, %10 : i32
+           %12 = cast %11 : i32 to i64
+           return %12")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-alias3))
+      2
+      "ALIAS-3: two Slice i32 params must still invalidate each other"))
+  ;; Negative 7: CopyBytes into Slice i32 MUST invalidate struct field.
+  (let
+    [neg-copy : ir.CompilerIrBlockList
+      (opt-c179-run-gvn
+        (irt.params
+          "s=%0:(&mut a (Slice i32)), c=%1:(&mut b C179Counts), src=%2:(MutPtr u8)")
+        16
+        "entry:
+           %3 = word %0, 0 : u64
+           %4 = gep %1, 8 : u8
+           %5 = load %4 : i64
+           copy_bytes %3, %2, 8
+           %6 = load %4 : i64
+           %7 = add %5, %6 : i64
+           return %7")]
+    (test.assert-i64-eq
+      (opt-c179-count-loads (& neg-copy))
+      2
+      "CopyBytes into Slice i32 must invalidate struct i64 field")))
+
+(test
+  c179-successor-sink-load
+  ;; Positive: load at base+0 sinks past disjoint store at base+8 and
+  ;; bounds_check into single-pred default arm of a switch inside a loop.
+  (let
+    [pos : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_pos"
+        (irt.blocks
+          "entry:
+             jump hdr
+           hdr:
+             %2 = phi [0, entry], [%9, merge] : i64
+             %3 = load %0 : i64
+             %4 = gep %0, 8 : u8
+             store_ptr %4, %2 : i64
+             bounds_check %2, %1 message \"bc_ok\"
+             switch %2 base 0 [0:fast] default cold
+           fast:
+             jump merge
+           cold:
+             %5 = add %3, 1 : i64
+             jump merge
+           merge:
+             %9 = add %2, 1 : i64
+             %10 = lt %9, %1 : i64
+             branch %10, hdr, exit
+           exit:
+             return %9"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view pos)
+        3
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "cold")
+      "load at base+0 sinks past disjoint store at base+8 and bounds_check"))
+  ;; Negative 1: overlapping store at base+0 blocks sinking.
+  (let
+    [neg-overlap : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_overlap"
+        (irt.blocks
+          "entry:
+             %2 = load %0 : i64
+             store_ptr %0, %1 : i64
+             %3 = eq %1, 0 : i64
+             branch %3, fast, cold
+           fast:
+             return 0
+           cold:
+             return %2"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-overlap)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "overlapping same-base store blocks load sink"))
+  ;; Negative 2: store through different base blocks sinking.
+  (let
+    [neg-other-base : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_other_base"
+        (irt.blocks
+          "entry:
+             %2 = load %0 : i64
+             store_ptr %1, 9 : i64
+             %3 = eq %1, 0 : i64
+             branch %3, fast, cold
+           fast:
+             return 0
+           cold:
+             return %2"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-other-base)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "different-base store blocks load sink"))
+  ;; Negative 3: call barrier blocks sinking.
+  (let
+    [neg-call : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_call"
+        (irt.blocks
+          "entry:
+             %2 = load %0 : i64
+             %3 = call helper(%1) : i64
+             %4 = eq %3, 0 : i64
+             branch %4, fast, cold
+           fast:
+             return 0
+           cold:
+             return %2"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-call)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "entry")
+      "call barrier blocks load sink"))
+  ;; Negative 4: never sink load into a deeper loop body.
+  (let
+    [neg-deeper : ir.CompilerIrBlockList
+      (opt-successor-sink-run
+        "c179_sink_load_deeper"
+        (irt.blocks
+          "entry:
+             %2 = load %0 : i64
+             %3 = gt %1, 0 : i64
+             branch %3, pre, exit
+           pre:
+             jump loop
+           loop:
+             %4 = phi [0, pre], [%6, loop] : i64
+             %5 = add %4, %2 : i64
+             %6 = add %4, 1 : i64
+             %7 = lt %6, %1 : i64
+             branch %7, loop, exit
+           exit:
+             return 0"))]
+    (test.assert-i64-eq
+      (opt-successor-sink-def-label
+        (ir.compiler-ir-block-list-view neg-deeper)
+        2
+        (ir.compiler-ir-label-none))
+      (ir.compiler-ir-label "pre")
+      "load may sink to same-depth preheader but never into deeper loop")))
+
 ;; Returns the lhs var id of the `BinOp` whose destination is `dst`, or -1 if it
 ;; is absent or its lhs is not a var. Used to inspect copy-propagation rewrites.
 (define (opt-copy-binop-lhs-var-instr-seq-from
@@ -58665,13 +59371,13 @@ done:
         (& profile-state)
         (opt.opt-load-kinds-empty-with-cap (& profile-state) 1)
         1
-        (OptLoadLocElement true))]
+        (OptLoadLocElement true false))]
     [kinds2 : opt.OptLoadPtrKinds
       (opt.opt-load-kinds-bind
         (& profile-state)
         kinds1
         2
-        (OptLoadLocElement true))]
+        (OptLoadLocElement true false))]
     [field-ok : opt.OptLoadLocKind
       (opt.opt-load-loc-field-checked
         (& profile-state)
@@ -58716,7 +59422,7 @@ done:
             [_ false])]
         [(No) false])
       (match (opt.opt-load-kinds-lookup (& kinds2) 1)
-        [(OptLoadLocElement true) true]
+        [(OptLoadLocElement true false) true]
         [_ false])
       (match (opt.opt-load-kinds-lookup (& kinds2) 2)
         [(OptLoadLocUnknown) true]

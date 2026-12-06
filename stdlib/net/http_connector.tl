@@ -143,12 +143,21 @@
       [(HttpOverallAbsoluteMs ms) (>= ms 0)])))
 
 ;: Add a nonnegative delta to a nonnegative monotonic timestamp without overflow.
+;: Negative inputs are clamped to zero before addition.
 (define (saturating-add-ms [base : i64] [delta : i64]) : i64
   (let
     [limit : i64 9223372036854775807]
-    (if (> delta (- limit base))
+    [safe-base : i64
+      (if (< base 0)
+        0
+        base)]
+    [safe-delta : i64
+      (if (< delta 0)
+        0
+        delta)]
+    (if (> safe-delta (- limit safe-base))
       limit
-      (+ base delta))))
+      (+ safe-base safe-delta))))
 
 ;: Return the earlier of two deadlines (`NoDeadline` is unbounded).
 (define (earlier-deadline [a : net.NetDeadline] [b : net.NetDeadline]) : net.NetDeadline
@@ -343,14 +352,29 @@
             [(HttpBodyTimeout) (TimedOut)]
             [(HttpBodyCancelled) (Canceled)]
             [_ (IoFailed)])]
+        [(HttpExchangeBodyError body-error)
+          (match (& body-error.kind)
+            [(HttpBodyIncomplete signal)
+              (match signal
+                [(HttpBodyTimeout) (TimedOut)]
+                [(HttpBodyCancelled) (Canceled)]
+                [_ (IoFailed)])]
+            [_ (IoFailed)])]
+        [(HttpExchangeSourceError source-error)
+          (match source-error
+            [(HttpBodyCanceled) (Canceled)]
+            [_ (IoFailed)])]
         [_ (IoFailed)])]
     [retry-safety : HttpTransportRetrySafety
       (match (& kind)
         [(Canceled) (HttpRetryNotSafe)]
         [_
-          (match (& error.retry-evidence)
-            [(HttpExchangeNoBytesObserved) (HttpRetryBeforeRequestBytes)]
-            [(HttpExchangeBytesMayBeObserved) (HttpRetryUnknown)])])]
+          (match (& phase)
+            [(HttpPhaseResponseBody) (HttpRetryNotSafe)]
+            [_
+              (match (& error.retry-evidence)
+                [(HttpExchangeNoBytesObserved) (HttpRetryBeforeRequestBytes)]
+                [(HttpExchangeBytesMayBeObserved) (HttpRetryUnknown)])])])]
     (HttpTransportError
       phase
       kind

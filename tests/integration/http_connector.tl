@@ -6,12 +6,14 @@
 (import stdlib.iterator)
 (import stdlib.net)
 (import stdlib.net.http_body_encode as encode)
+(import stdlib.net.http_body_source as source)
 (import stdlib.net.http_connector as connector)
 (import stdlib.net.http_exchange as exchange)
 (import stdlib.net.http_head_codec as head)
 (import stdlib.net.http_redirect as redirect)
 (import stdlib.net.http_trailer_policy as trailer_policy)
 (import stdlib.net.http_types as http)
+(import stdlib.net.resolver)
 (import stdlib.net.resolver_policy as policy)
 (import stdlib.net.resolver_query as query)
 (import stdlib.net.url)
@@ -28,6 +30,7 @@
   (ClockAfterConnect)
   (HttpGetOk)
   (HttpUploadEarlyResponse)
+  (HttpUploadBackpressure)
   (HttpIdleReady)
   (HttpIdleClosed)
   (HttpIdleUnexpectedData)
@@ -65,6 +68,8 @@
   0)
 (define upload-writes-blocked : i64
   0)
+(define backpressure-blocks-remaining : i64
+  0)
 (define fail-next-now : i64
   0)
 (define back-next-now : i64
@@ -89,6 +94,7 @@
   (set! rx-offset 0)
   (set! tx-bytes 0)
   (set! upload-writes-blocked 0)
+  (set! backpressure-blocks-remaining 0)
   (set! fail-next-now 0)
   (set! back-next-now 0))
 
@@ -188,6 +194,13 @@
             "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 4\r\n\r\nstop")
           (set! rx-offset 0)
           (net.NetReply (net.Blocked) buffer 1)]
+        [(and
+          (= scenario (HttpUploadBackpressure))
+          (> tx-bytes 0)
+          (> backpressure-blocks-remaining 0))
+          (-= backpressure-blocks-remaining 1)
+          (+= upload-writes-blocked 1)
+          (net.NetReply (net.Blocked) buffer 1)]
         [else
           (+= tx-bytes buffer.len)
           (net.NetReply (net.Data buffer.len false) buffer 1)])]
@@ -201,7 +214,9 @@
             (>= rx-offset (string.string-length rx-payload)))
           (net.NetReply (net.Blocked) buffer 1)]
         [(and
-            (= scenario (HttpUploadEarlyResponse))
+            (or
+              (= scenario (HttpUploadEarlyResponse))
+              (= scenario (HttpUploadBackpressure)))
             (= (string.string-length rx-payload) 0))
           (net.NetReply (net.Blocked) buffer 1)]
         [(< rx-offset (string.string-length rx-payload))
@@ -385,6 +400,17 @@
       (expect
         (not (connector.phase-deadlines-valid? (& bad-abs)))
         "reject overall abs<0"))
+    (expect
+      (= (connector.saturating-add-ms -1 50) 50)
+      "negative base clamped in saturating-add-ms")
+    (expect
+      (= (connector.saturating-add-ms 50 -1) 50)
+      "negative delta clamped in saturating-add-ms")
+    (expect
+      (=
+        (connector.saturating-add-ms 9223372036854775800 100)
+        9223372036854775807)
+      "positive overflow saturates in saturating-add-ms")
     (let
       [d2
         (connector.HttpPhaseDeadlines
@@ -901,6 +927,114 @@
             (io.panic "early-response upload must close connection")]))]
     [(HttpExchangeHeadFailed _) (io.panic "upload early response failed")]))
 
+(define (drive-upload-backpressure
+  [step : exchange.HttpExchangeHeadStep]
+  [payload : (& str)]
+  [duplex-yields : i64]
+  [min-duplex : i64]) : unit
+  (match step
+    [(HttpExchangeHeadPending interest next)
+      (let
+        [next-duplex
+          (if (= interest (exchange.HttpExchangeDuplex))
+            (+ duplex-yields 1)
+            duplex-yields)]
+        [counts (exchange.exchange-head-counts (& next))]
+        [next-step
+          (cond
+            [(< counts.request-payload-consumed 5)
+              (exchange.exchange-upload-step
+                next
+                (exchange.HttpExchangeContinue)
+                (exchange.HttpExchangeUploadPush
+                  (byte_buf.str-as-bytes payload)))]
+            [(not (exchange.exchange-upload-finish-accepted? (& next)))
+              (let
+                [trailers (http.headers-empty)]
+                (exchange.exchange-upload-step
+                  next
+                  (exchange.HttpExchangeContinue)
+                  (exchange.HttpExchangeUploadFinish (& trailers))))]
+            [else
+              (when
+                (= (string.string-length rx-payload) 0)
+                (set!
+                  rx-payload
+                  "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                (set! rx-offset 0))
+              (exchange.exchange-upload-step
+                next
+                (exchange.HttpExchangeContinue)
+                (exchange.HttpExchangeUploadPoll))])]
+        (drive-upload-backpressure next-step payload next-duplex min-duplex))]
+    [(HttpExchangeInformational _ next)
+      (drive-upload-backpressure
+        (exchange.exchange-head-step next (exchange.HttpExchangeContinue))
+        payload
+        duplex-yields
+        min-duplex)]
+    [(HttpExchangeResponse resp)
+      (expect
+        (= (exchange.exchange-response-head (& resp)).status.code 200)
+        "backpressure upload completed with 200")
+      (expect
+        (>= duplex-yields min-duplex)
+        "backpressure upload yielded HttpExchangeDuplex")
+      (let
+        [res (read-body-string resp)]
+        (expect (string.eq res.text "ok") "backpressure response body")
+        (match res.disposition
+          [(HttpExchangeReusable c) (exchange.exchange-close c)]
+          [(HttpExchangeClosed)
+            (io.panic "completed backpressure upload should be reusable")]))]
+    [(HttpExchangeHeadFailed _)
+      (io.panic "upload under backpressure must not fail")]))
+
+(define (run-upload-backpressure-case
+  [state : (&mut resolver.Resolver)]
+  [u : (& url.HttpUrl)]
+  [io-work : i64]
+  [blocks : i64]
+  [min-duplex : i64]) : unit
+  (reset! (HttpUploadBackpressure))
+  (set! backpressure-blocks-remaining blocks)
+  (match (connector.connect-url!
+    state
+    u
+    (connector.default-connector-config)
+    (caps))
+    [(HttpConnectErr _) (io.panic "connect for backpressure upload failed")]
+    [(HttpConnectOk stream)
+      (let
+        [conn (connector.connected-stream-into-connection stream)]
+        (exchange.exchange-connection-set-limits!
+          (&mut conn)
+          (net.NetLimits (net.Deadline 100000) canceled io-work))
+        (match (exchange.exchange-start-upload
+          conn
+          (http.HttpMethod (byte_buf.from-string "POST"))
+          (http.HttpRequestTarget (byte_buf.from-string "/backpressure"))
+          (host-headers "127.0.0.1:8080")
+          (exchange.default-exchange-limits)
+          (trailer_policy.trailer-policy-empty)
+          (http.HttpRequestBodyFixed 5)
+          (encode.default-request-body-limits))
+          [(HttpExchangeRejected _ c)
+            (exchange.exchange-close c)
+            (io.panic "backpressure upload rejected")]
+          [(HttpExchangeStarted pending)
+            (let
+              [payload : String "abcde"]
+              (drive-upload-backpressure
+                (exchange.HttpExchangeHeadPending
+                  (exchange.HttpExchangeAdvance)
+                  pending)
+                (& payload)
+                0
+                min-duplex))]))])
+  (expect (= upload-writes-blocked blocks) "all backpressure writes observed")
+  (expect (= closes 1) "backpressure upload socket closed cleanly"))
+
 (define (test-exchange-tcp-seam) : unit
   (let
     [state (dns.open "" "nameserver 192.0.2.1\n" 0)]
@@ -1004,6 +1138,90 @@
                   (& payload)
                   false))]))])
     (expect (= closes 1) "upload socket closed cleanly")
+    ;; 2b. Low io-work=2 and sustained backpressure (>10 blocked writes) both
+    ;; yield HttpExchangeDuplex without exhausting or mutating adapter.limits.work.
+    (run-upload-backpressure-case (&mut state) (& u) 2 12 12)
+    (run-upload-backpressure-case (&mut state) (& u) 16 14 7)
+    ;; 2c. Upload probe (HttpExchangeUploadPoll) after limits.deadline expires
+    ;; times out instead of returning HttpExchangeWouldBlock.
+    (reset! (HttpUploadBackpressure))
+    (match (connector.connect-url!
+      (&mut state)
+      (& u)
+      (connector.default-connector-config)
+      (caps))
+      [(HttpConnectErr _) (io.panic "connect for upload poll timeout failed")]
+      [(HttpConnectOk stream)
+        (let
+          [origin (url.http-url-origin (& u))]
+          [conn (connector.connected-stream-into-connection stream)]
+          (exchange.exchange-connection-set-limits!
+            (&mut conn)
+            (net.NetLimits (net.Deadline 150) canceled 16))
+          (match (exchange.exchange-start-upload
+            conn
+            (http.HttpMethod (byte_buf.from-string "POST"))
+            (http.HttpRequestTarget
+              (byte_buf.from-string "/upload-poll-timeout"))
+            (host-headers "127.0.0.1:8080")
+            (exchange.default-exchange-limits)
+            (trailer_policy.trailer-policy-empty)
+            (http.HttpRequestBodyFixed 5)
+            (encode.default-request-body-limits))
+            [(HttpExchangeRejected _ c)
+              (exchange.exchange-close c)
+              (io.panic "upload poll timeout rejected")]
+            [(HttpExchangeStarted pending)
+              (match (exchange.exchange-head-step
+                pending
+                (exchange.HttpExchangeContinue))
+                [(HttpExchangeHeadPending _ next)
+                  (set! tick 150)
+                  (match (exchange.exchange-upload-step
+                    next
+                    (exchange.HttpExchangeContinue)
+                    (exchange.HttpExchangeUploadPoll))
+                    [(HttpExchangeHeadFailed err)
+                      (expect
+                        (= err.phase (exchange.HttpExchangeResponseHead))
+                        "expired upload poll fails in response head")
+                      (match (& err.cause)
+                        [(HttpExchangeTransport (HttpBodyTimeout)) unit]
+                        [_
+                          (io.panic
+                            "expected HttpBodyTimeout on expired upload poll")])
+                      (let
+                        [terr
+                          (connector.transport-error-from-exchange
+                            (& origin)
+                            (& err))]
+                        (expect
+                          (= terr.phase (connector.HttpPhaseResponseHeader))
+                          "upload poll timeout phase")
+                        (expect
+                          (= terr.kind (connector.TimedOut))
+                          "upload poll timeout kind")
+                        (expect
+                          (= terr.retry-safety (connector.HttpRetryUnknown))
+                          "upload poll timeout retry safety"))]
+                    [(HttpExchangeHeadPending _ p)
+                      (exchange.exchange-abandon-head p)
+                      (io.panic "expired upload poll must time out, not block")]
+                    [(HttpExchangeInformational _ p)
+                      (exchange.exchange-abandon-head p)
+                      (io.panic "expected upload poll timeout")]
+                    [(HttpExchangeResponse b)
+                      (exchange.exchange-abandon-body b)
+                      (io.panic "expected upload poll timeout")])]
+                [(HttpExchangeInformational _ p)
+                  (exchange.exchange-abandon-head p)
+                  (io.panic "expected upload request head send")]
+                [(HttpExchangeResponse b)
+                  (exchange.exchange-abandon-body b)
+                  (io.panic "expected upload request head send")]
+                [(HttpExchangeHeadFailed _)
+                  (io.panic "expected upload request head send")])]))])
+    (expect (= closes 1) "expired upload poll closed socket")
     ;; 3. Phase deadline switching with exchange-pending-set-limits! and exchange-body-set-limits!.
     (reset! (HttpReadTimeout))
     (match (connector.connect-url!
@@ -1081,7 +1299,7 @@
                 [(HttpExchangeHeadFailed _)
                   (io.panic "expected request head send to succeed")])]))])
     (expect (= closes 1) "read timeout closed socket")
-    ;; 4. Response-body idle timeout via exchange-body-set-limits!.
+    ;; 4. Response-body idle timeout via exchange-body-set-limits! + transport-error classification.
     (reset! (HttpBodyIdleTimeout))
     (set! rx-payload "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc")
     (match (connector.connect-url!
@@ -1092,6 +1310,7 @@
       [(HttpConnectErr _) (io.panic "connect for body idle timeout failed")]
       [(HttpConnectOk stream)
         (let
+          [origin (url.http-url-origin (& u))]
           [conn (connector.connected-stream-into-connection stream)]
           (match (exchange.exchange-start
             conn
@@ -1126,7 +1345,37 @@
                           "timed out in body")
                         (expect
                           (= last-read-deadline 135)
-                          "body idle deadline applied")]
+                          "body idle deadline applied")
+                        (match (& err.cause)
+                          [(HttpExchangeBodyError body-err)
+                            (match (& body-err.kind)
+                              [(HttpBodyIncomplete (HttpBodyTimeout)) unit]
+                              [_
+                                (io.panic
+                                  "expected HttpBodyIncomplete(HttpBodyTimeout)")])]
+                          [_ (io.panic "expected HttpExchangeBodyError")])
+                        (let
+                          [terr
+                            (connector.transport-error-from-exchange
+                              (& origin)
+                              (& err))]
+                          (expect
+                            (= terr.phase (connector.HttpPhaseResponseBody))
+                            "mapped response body timeout phase")
+                          (expect
+                            (= terr.kind (connector.TimedOut))
+                            "mapped response body timeout kind")
+                          (expect
+                            (string.eq terr.origin "http://127.0.0.1:8080")
+                            "mapped response body timeout origin")
+                          (expect
+                            (= terr.retry-safety (connector.HttpRetryNotSafe))
+                            "response body timeout not retry-safe")
+                          (expect
+                            (=
+                              terr.disposition
+                              (connector.HttpDispositionClosed))
+                            "response body timeout closed disposition"))]
                       [(HttpExchangeBodyPending _ b)
                         (exchange.exchange-abandon-body b)
                         (io.panic "expected body idle timeout")]
@@ -1145,6 +1394,213 @@
                   [(HttpExchangeBodyFailed _)
                     (io.panic "expected initial body bytes")]))]))])
     (expect (= closes 1) "body timeout closed socket")
+    ;; 4b. Response-body cancellation classification via transport-error-from-exchange.
+    (reset! (HttpBodyIdleTimeout))
+    (set! rx-payload "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc")
+    (match (connector.connect-url!
+      (&mut state)
+      (& u)
+      (connector.default-connector-config)
+      (caps))
+      [(HttpConnectErr _) (io.panic "connect for body cancel failed")]
+      [(HttpConnectOk stream)
+        (let
+          [origin (url.http-url-origin (& u))]
+          [conn (connector.connected-stream-into-connection stream)]
+          (match (exchange.exchange-start
+            conn
+            (http.HttpMethod (byte_buf.from-string "GET"))
+            (http.HttpRequestTarget (byte_buf.from-string "/partial-cancel"))
+            (host-headers "127.0.0.1:8080")
+            (exchange.default-exchange-limits)
+            (trailer_policy.trailer-policy-empty))
+            [(HttpExchangeRejected _ c)
+              (exchange.exchange-close c)
+              (io.panic "partial cancel GET rejected")]
+            [(HttpExchangeStarted pending)
+              (let
+                [resp (drive-head-to-response pending)]
+                [buf (byte_buf.from-array (__tl_make-array u8 16))]
+                (match (exchange.exchange-body-step
+                  resp
+                  (exchange.HttpExchangeContinue)
+                  (byte_buf.as-mut-bytes (&mut buf)))
+                  [(HttpExchangeBodyData n next)
+                    (expect (= n 3) "read initial 3 bytes before cancel")
+                    (set! canceled? true)
+                    (match (exchange.exchange-body-step
+                      next
+                      (exchange.HttpExchangeContinue)
+                      (byte_buf.as-mut-bytes (&mut buf)))
+                      [(HttpExchangeBodyFailed err)
+                        (expect
+                          (= err.phase (exchange.HttpExchangeResponseBody))
+                          "canceled in body")
+                        (match (& err.cause)
+                          [(HttpExchangeBodyError body-err)
+                            (match (& body-err.kind)
+                              [(HttpBodyIncomplete (HttpBodyCancelled)) unit]
+                              [_
+                                (io.panic
+                                  "expected HttpBodyIncomplete(HttpBodyCancelled)")])]
+                          [_ (io.panic "expected HttpExchangeBodyError")])
+                        (let
+                          [terr
+                            (connector.transport-error-from-exchange
+                              (& origin)
+                              (& err))]
+                          (expect
+                            (= terr.phase (connector.HttpPhaseResponseBody))
+                            "mapped response body cancel phase")
+                          (expect
+                            (= terr.kind (connector.Canceled))
+                            "mapped response body cancel kind")
+                          (expect
+                            (string.eq terr.origin "http://127.0.0.1:8080")
+                            "mapped response body cancel origin")
+                          (expect
+                            (= terr.retry-safety (connector.HttpRetryNotSafe))
+                            "response body cancel not retry-safe")
+                          (expect
+                            (=
+                              terr.disposition
+                              (connector.HttpDispositionClosed))
+                            "response body cancel closed disposition"))]
+                      [(HttpExchangeBodyPending _ b)
+                        (exchange.exchange-abandon-body b)
+                        (io.panic "expected body cancel")]
+                      [(HttpExchangeBodyData _ b)
+                        (exchange.exchange-abandon-body b)
+                        (io.panic "expected body cancel")]
+                      [(HttpExchangeBodyComplete _ _ _ d)
+                        (exchange.exchange-drop-disposition d)
+                        (io.panic "expected body cancel")])]
+                  [(HttpExchangeBodyPending _ b)
+                    (exchange.exchange-abandon-body b)
+                    (io.panic "expected initial body bytes before cancel")]
+                  [(HttpExchangeBodyComplete _ _ _ d)
+                    (exchange.exchange-drop-disposition d)
+                    (io.panic "expected initial body bytes before cancel")]
+                  [(HttpExchangeBodyFailed _)
+                    (io.panic "expected initial body bytes before cancel")]))]))])
+    (expect (= closes 1) "body cancel closed socket")
+    ;; 4c. Live upload source cancel classification via transport-error-from-exchange.
+    (reset! (HttpUploadBackpressure))
+    (match (connector.connect-url!
+      (&mut state)
+      (& u)
+      (connector.default-connector-config)
+      (caps))
+      [(HttpConnectErr _) (io.panic "connect for source cancel failed")]
+      [(HttpConnectOk stream)
+        (let
+          [origin (url.http-url-origin (& u))]
+          [conn (connector.connected-stream-into-connection stream)]
+          [payload : String "abcde"]
+          (match (source.body-bytes
+            (byte_buf.str-as-bytes (& payload))
+            (source.default-source-limits)
+            (http.HttpHeaderPublic))
+            [(HttpBodySourceReady attempt)
+              (match (exchange.exchange-start-source
+                conn
+                (http.HttpMethod (byte_buf.from-string "POST"))
+                (http.HttpRequestTarget (byte_buf.from-string "/source-cancel"))
+                (host-headers "127.0.0.1:8080")
+                (exchange.default-exchange-limits)
+                (trailer_policy.trailer-policy-empty)
+                (http.HttpRequestBodyFixed 5)
+                (encode.default-request-body-limits)
+                attempt)
+                [(HttpExchangeSourceRejected _ _ c)
+                  (exchange.exchange-close c)
+                  (io.panic "source cancel upload rejected")]
+                [(HttpExchangeSourceStarted pending)
+                  (match (exchange.exchange-source-step
+                    pending
+                    (exchange.HttpExchangeContinue))
+                    [(HttpExchangeSourcePendingStep _ probed)
+                      (match (exchange.exchange-source-step
+                        probed
+                        (exchange.HttpExchangeContinue))
+                        [(HttpExchangeSourcePendingStep _ next)
+                          (match (exchange.exchange-source-step-with-cancellation
+                            next
+                            (exchange.HttpExchangeContinue)
+                            (source.body-cancellation true))
+                            [(HttpExchangeSourceFailed err _)
+                              (expect
+                                (= err.phase (exchange.HttpExchangeRequestBody))
+                                "live source cancel phase")
+                              (match (& err.cause)
+                                [(HttpExchangeSourceError (HttpBodyCanceled))
+                                  unit]
+                                [_
+                                  (io.panic
+                                    "expected HttpExchangeSourceError(HttpBodyCanceled)")])
+                              (let
+                                [terr
+                                  (connector.transport-error-from-exchange
+                                    (& origin)
+                                    (& err))]
+                                (expect
+                                  (=
+                                    terr.phase
+                                    (connector.HttpPhaseRequestWrite))
+                                  "mapped source cancel phase")
+                                (expect
+                                  (= terr.kind (connector.Canceled))
+                                  "mapped source cancel kind")
+                                (expect
+                                  (string.eq
+                                    terr.origin
+                                    "http://127.0.0.1:8080")
+                                  "mapped source cancel origin")
+                                (expect
+                                  (=
+                                    terr.retry-safety
+                                    (connector.HttpRetryNotSafe))
+                                  "source cancel not retry-safe")
+                                (expect
+                                  (=
+                                    terr.disposition
+                                    (connector.HttpDispositionClosed))
+                                  "source cancel closed disposition"))]
+                            [(HttpExchangeSourcePendingStep _ p)
+                              (exchange.exchange-abandon-source p)
+                              (io.panic "expected live source cancel")]
+                            [(HttpExchangeSourceInformational _ p)
+                              (exchange.exchange-abandon-source p)
+                              (io.panic "expected live source cancel")]
+                            [(HttpExchangeSourceResponse b _)
+                              (exchange.exchange-abandon-body b)
+                              (io.panic "expected live source cancel")])]
+                        [(HttpExchangeSourceInformational _ p)
+                          (exchange.exchange-abandon-source p)
+                          (io.panic
+                            "expected upload probe before source cancel")]
+                        [(HttpExchangeSourceResponse b _)
+                          (exchange.exchange-abandon-body b)
+                          (io.panic
+                            "expected upload probe before source cancel")]
+                        [(HttpExchangeSourceFailed _ _)
+                          (io.panic
+                            "expected upload probe before source cancel")])]
+                    [(HttpExchangeSourceInformational _ p)
+                      (exchange.exchange-abandon-source p)
+                      (io.panic
+                        "expected request head send before source cancel")]
+                    [(HttpExchangeSourceResponse b _)
+                      (exchange.exchange-abandon-body b)
+                      (io.panic
+                        "expected request head send before source cancel")]
+                    [(HttpExchangeSourceFailed _ _)
+                      (io.panic
+                        "expected request head send before source cancel")])])]
+            [(HttpBodySourceRejected _ _)
+              (exchange.exchange-close conn)
+              (io.panic "source body-bytes failed")]))])
+    (expect (= closes 1) "source cancel closed socket")
     ;; 5. Zero-progress write rejected by net.tl + strict mapper.
     (reset! (HttpZeroProgressWrite))
     (match (connector.connect-url!

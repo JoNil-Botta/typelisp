@@ -78,11 +78,10 @@
   (read (-> i64 (&mut buffer bytes) HttpExchangeIo) (:opaque))
   (write (-> i64 (& buffer bytes) HttpExchangeIo) (:opaque)))
 
-;: Move-only TCP stream paired with its current phase I/O limits.
+;: Move-only TCP stream paired with its reusable nonblocking probe buffer.
 (defstruct HttpExchangeTcpStream
   (:cleanup close-tcp-stream)
   (stream net.TcpStream (:opaque) (:owned))
-  (limits net.NetLimits (:opaque))
   (probe byte_buf.ByteBuf (:opaque)))
 
 ;: Move-only transport backing an exchange adapter. Extensible for future TLS streams.
@@ -118,7 +117,6 @@
     (ExchangeTcpStream
       (HttpExchangeTcpStream
         stream
-        limits
         (byte_buf.from-array (__tl_make-array u8 1))))
     limits
     (body.HttpBodyPlainTransport)))
@@ -1184,8 +1182,8 @@
   (adapter HttpExchangeAdapter (:owned)))
 
 ;: Offer the receive buffer to the adapter for one bounded read.
-;: During an active upload, TCP streams probe nonblockingly with try-read!
-;: so an early response is observed without blocking request body transmission.
+;: During an active upload, TCP streams probe with a single work unit under the
+;: active limits so cancel, clock, and deadline checks run without waiting.
 (define (exchange-read-once!
   [adapter : HttpExchangeAdapter]
   [receive : (&mut receive HttpExchangeReceive)]
@@ -1203,23 +1201,27 @@
             io
             (HttpExchangeAdapter (ExchangeCallbackStream cb) limits transport)))]
       [(ExchangeTcpStream tcp)
-        (set! tcp.limits limits)
         (let
           [io : HttpExchangeIo
-            (if probe?
-              (if (tcp.limits.canceled)
-                (HttpExchangeTerminal (body.HttpBodyCancelled))
-                (exchange-map-net-io
-                  (net.tcp-stream-try-read! (&mut tcp.stream) buf 0 offered)
-                  offered
-                  true))
+            (if (and probe? (> limits.work 0))
+              (let
+                [probe-limits : net.NetLimits
+                  (net.NetLimits limits.deadline limits.canceled 1)]
+                [result : net.NetIoResult
+                  (net.tcp-stream-read!
+                    (&mut tcp.stream)
+                    buf
+                    0
+                    offered
+                    probe-limits)]
+                (match result.status
+                  [(Err failure)
+                    (match failure.kind
+                      [(WorkExhausted) (HttpExchangeWouldBlock)]
+                      [_ (exchange-map-net-io result offered true)])]
+                  [(Ok) (exchange-map-net-io result offered true)]))
               (exchange-map-net-io
-                (net.tcp-stream-read!
-                  (&mut tcp.stream)
-                  buf
-                  0
-                  offered
-                  tcp.limits)
+                (net.tcp-stream-read! (&mut tcp.stream) buf 0 offered limits)
                 offered
                 true))]
           (HttpExchangeAdapterIo
@@ -1244,16 +1246,16 @@
             io
             (HttpExchangeAdapter (ExchangeCallbackStream cb) limits transport)))]
       [(ExchangeTcpStream tcp)
-        (set! tcp.limits limits)
         (let
           [io : HttpExchangeIo
-            (if (and duplex? (> tcp.limits.work duplex-write-work-slice))
+            (if (and duplex? (> limits.work 0))
               (let
-                [slice-limits : net.NetLimits
-                  (net.NetLimits
-                    tcp.limits.deadline
-                    tcp.limits.canceled
+                [slice-work : i64
+                  (if (< limits.work duplex-write-work-slice)
+                    limits.work
                     duplex-write-work-slice)]
+                [slice-limits : net.NetLimits
+                  (net.NetLimits limits.deadline limits.canceled slice-work)]
                 [result : net.NetIoResult
                   (net.tcp-stream-write!
                     (&mut tcp.stream)
@@ -1264,26 +1266,16 @@
                 (match result.status
                   [(Err failure)
                     (match failure.kind
-                      [(WorkExhausted)
-                        (set!
-                          tcp.limits.work
-                          (- tcp.limits.work duplex-write-work-slice))
-                        (HttpExchangeWouldBlock)]
+                      [(WorkExhausted) (HttpExchangeWouldBlock)]
                       [_ (exchange-map-net-io result offered false)])]
                   [(Ok) (exchange-map-net-io result offered false)]))
               (exchange-map-net-io
-                (net.tcp-stream-write!
-                  (&mut tcp.stream)
-                  view
-                  0
-                  offered
-                  tcp.limits)
+                (net.tcp-stream-write! (&mut tcp.stream) view 0 offered limits)
                 offered
                 false))]
-          [next-limits tcp.limits]
           (HttpExchangeAdapterIo
             io
-            (HttpExchangeAdapter (ExchangeTcpStream tcp) next-limits transport)))])))
+            (HttpExchangeAdapter (ExchangeTcpStream tcp) limits transport)))])))
 
 ;: Construct the decoder selected by the checked head and prepare trailer handling for chunked bodies.
 (define (new-exchange-decoder

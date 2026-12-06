@@ -5,11 +5,12 @@
 (import stdlib.string)
 
 ;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
-(define stdlib-kernel-functions : (Array String 89)
+(define stdlib-kernel-functions : (Array String 96)
   (array
     "AreFileApisANSI"
     "CloseHandle"
     "CompareStringOrdinal"
+    "CreateDirectoryA"
     "CreateDirectoryW"
     "CreateFileA"
     "CreateFileW"
@@ -19,11 +20,14 @@
     "CreateProcessA"
     "CreateSemaphoreA"
     "CreateThread"
+    "DeleteFileA"
     "DeleteFileW"
     "DeleteProcThreadAttributeList"
     "DuplicateHandle"
     "FindClose"
+    "FindFirstFileA"
     "FindFirstFileW"
+    "FindNextFileA"
     "FindNextFileW"
     "FlushFileBuffers"
     "FreeEnvironmentStringsA"
@@ -37,6 +41,7 @@
     "GetEnvironmentStringsA"
     "GetExitCodeProcess"
     "GetFileAttributesA"
+    "GetFileAttributesExA"
     "GetFileAttributesExW"
     "GetFileAttributesW"
     "GetFileInformationByHandle"
@@ -63,6 +68,7 @@
     "LoadLibraryExW"
     "LockFileEx"
     "MapViewOfFile"
+    "MoveFileExA"
     "MoveFileExW"
     "MultiByteToWideChar"
     "OpenProcess"
@@ -71,6 +77,7 @@
     "ReOpenFile"
     "ReadFile"
     "ReleaseSemaphore"
+    "RemoveDirectoryA"
     "RemoveDirectoryW"
     "ResumeThread"
     "RtlCaptureStackBackTrace"

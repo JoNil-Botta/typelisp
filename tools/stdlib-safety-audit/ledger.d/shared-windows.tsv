@@ -11993,6 +11993,7 @@ operation	function:stdlib.io/windows-extended-path	surface:begin
 operation	function:stdlib.io/windows-extended-path	surface:cast
 operation	function:stdlib.io/windows-extended-path	surface:if
 operation	function:stdlib.io/windows-extended-path	surface:int->ptr
+operation	function:stdlib.io/windows-extended-path	surface:not
 operation	function:stdlib.io/windows-extended-path	surface:ptr-cast
 operation	function:stdlib.io/windows-extended-path	surface:return
 operation	function:stdlib.io/windows-extended-path	surface:unsafe
@@ -21800,6 +21801,7 @@ reaches-operation	function:stdlib.fs/file-identity	surface:bit-or
 reaches-operation	function:stdlib.fs/file-identity	surface:cast
 reaches-operation	function:stdlib.fs/file-identity	surface:if
 reaches-operation	function:stdlib.fs/file-identity	surface:int->ptr
+reaches-operation	function:stdlib.fs/file-identity	surface:not
 reaches-operation	function:stdlib.fs/file-identity	surface:ptr-cast
 reaches-operation	function:stdlib.fs/file-identity	surface:ptr-offset
 reaches-operation	function:stdlib.fs/file-identity	surface:return
@@ -21828,6 +21830,7 @@ reaches-operation	function:stdlib.fs/file-identity-from-path	surface:bit-or
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:cast
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:if
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:int->ptr
+reaches-operation	function:stdlib.fs/file-identity-from-path	surface:not
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:ptr-cast
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:ptr-offset
 reaches-operation	function:stdlib.fs/file-identity-from-path	surface:return
@@ -21922,6 +21925,7 @@ reaches-operation	function:stdlib.fs/file-lock-acquire	surface:begin
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:cast
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:if
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:int->ptr
+reaches-operation	function:stdlib.fs/file-lock-acquire	surface:not
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:ptr-cast
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:ptr-offset
 reaches-operation	function:stdlib.fs/file-lock-acquire	surface:return
@@ -21954,6 +21958,7 @@ reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:begin
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:cast
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:if
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:int->ptr
+reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:not
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:ptr-cast
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:ptr-offset
 reaches-operation	function:stdlib.fs/file-lock-open-owned	surface:return
@@ -22123,6 +22128,7 @@ reaches-operation	function:stdlib.fs/fs-windows-atomic-replace	surface:cast
 reaches-operation	function:stdlib.fs/fs-windows-atomic-replace	surface:comptime
 reaches-operation	function:stdlib.fs/fs-windows-atomic-replace	surface:if
 reaches-operation	function:stdlib.fs/fs-windows-atomic-replace	surface:int->ptr
+reaches-operation	function:stdlib.fs/fs-windows-atomic-replace	surface:not
 reaches-operation	function:stdlib.fs/fs-windows-atomic-replace	surface:ptr-cast
 reaches-operation	function:stdlib.fs/fs-windows-atomic-replace	surface:ptr-offset
 reaches-operation	function:stdlib.fs/fs-windows-atomic-replace	surface:ptr-write!
@@ -22209,6 +22215,7 @@ reaches-operation	function:stdlib.fs/fs-windows-mkdir	surface:begin
 reaches-operation	function:stdlib.fs/fs-windows-mkdir	surface:cast
 reaches-operation	function:stdlib.fs/fs-windows-mkdir	surface:if
 reaches-operation	function:stdlib.fs/fs-windows-mkdir	surface:int->ptr
+reaches-operation	function:stdlib.fs/fs-windows-mkdir	surface:not
 reaches-operation	function:stdlib.fs/fs-windows-mkdir	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs/fs-windows-mkdir	surface:ptr-cast
 reaches-operation	function:stdlib.fs/fs-windows-mkdir	surface:return
@@ -22287,6 +22294,7 @@ reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:begin
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:cast
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:if
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:int->ptr
+reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:not
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:ptr-cast
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:ptr-offset
 reaches-operation	function:stdlib.fs/fs-windows-read-dir-status	surface:ptr-read
@@ -22355,6 +22363,7 @@ reaches-operation	function:stdlib.fs/fs-windows-rmdir	surface:begin
 reaches-operation	function:stdlib.fs/fs-windows-rmdir	surface:cast
 reaches-operation	function:stdlib.fs/fs-windows-rmdir	surface:if
 reaches-operation	function:stdlib.fs/fs-windows-rmdir	surface:int->ptr
+reaches-operation	function:stdlib.fs/fs-windows-rmdir	surface:not
 reaches-operation	function:stdlib.fs/fs-windows-rmdir	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs/fs-windows-rmdir	surface:ptr-cast
 reaches-operation	function:stdlib.fs/fs-windows-rmdir	surface:return
@@ -22444,6 +22453,7 @@ reaches-operation	function:stdlib.fs/mkdir-status	surface:begin
 reaches-operation	function:stdlib.fs/mkdir-status	surface:cast
 reaches-operation	function:stdlib.fs/mkdir-status	surface:if
 reaches-operation	function:stdlib.fs/mkdir-status	surface:int->ptr
+reaches-operation	function:stdlib.fs/mkdir-status	surface:not
 reaches-operation	function:stdlib.fs/mkdir-status	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs/mkdir-status	surface:ptr-cast
 reaches-operation	function:stdlib.fs/mkdir-status	surface:ptr-offset
@@ -22474,6 +22484,7 @@ reaches-operation	function:stdlib.fs/mkdir-status-owned	surface:begin
 reaches-operation	function:stdlib.fs/mkdir-status-owned	surface:cast
 reaches-operation	function:stdlib.fs/mkdir-status-owned	surface:if
 reaches-operation	function:stdlib.fs/mkdir-status-owned	surface:int->ptr
+reaches-operation	function:stdlib.fs/mkdir-status-owned	surface:not
 reaches-operation	function:stdlib.fs/mkdir-status-owned	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs/mkdir-status-owned	surface:ptr-cast
 reaches-operation	function:stdlib.fs/mkdir-status-owned	surface:ptr-offset
@@ -22946,6 +22957,7 @@ reaches-operation	function:stdlib.fs/read-dir-status	surface:begin
 reaches-operation	function:stdlib.fs/read-dir-status	surface:cast
 reaches-operation	function:stdlib.fs/read-dir-status	surface:if
 reaches-operation	function:stdlib.fs/read-dir-status	surface:int->ptr
+reaches-operation	function:stdlib.fs/read-dir-status	surface:not
 reaches-operation	function:stdlib.fs/read-dir-status	surface:ptr-cast
 reaches-operation	function:stdlib.fs/read-dir-status	surface:ptr-offset
 reaches-operation	function:stdlib.fs/read-dir-status	surface:ptr-read
@@ -23009,6 +23021,7 @@ reaches-operation	function:stdlib.fs/remove-dir-status	surface:begin
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:cast
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:if
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:int->ptr
+reaches-operation	function:stdlib.fs/remove-dir-status	surface:not
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:ptr-cast
 reaches-operation	function:stdlib.fs/remove-dir-status	surface:ptr-offset
@@ -23039,6 +23052,7 @@ reaches-operation	function:stdlib.fs/remove-dir-status-owned	surface:begin
 reaches-operation	function:stdlib.fs/remove-dir-status-owned	surface:cast
 reaches-operation	function:stdlib.fs/remove-dir-status-owned	surface:if
 reaches-operation	function:stdlib.fs/remove-dir-status-owned	surface:int->ptr
+reaches-operation	function:stdlib.fs/remove-dir-status-owned	surface:not
 reaches-operation	function:stdlib.fs/remove-dir-status-owned	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs/remove-dir-status-owned	surface:ptr-cast
 reaches-operation	function:stdlib.fs/remove-dir-status-owned	surface:ptr-offset
@@ -23553,6 +23567,7 @@ reaches-operation	function:stdlib.fs/try-mkdir	surface:begin
 reaches-operation	function:stdlib.fs/try-mkdir	surface:cast
 reaches-operation	function:stdlib.fs/try-mkdir	surface:if
 reaches-operation	function:stdlib.fs/try-mkdir	surface:int->ptr
+reaches-operation	function:stdlib.fs/try-mkdir	surface:not
 reaches-operation	function:stdlib.fs/try-mkdir	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs/try-mkdir	surface:ptr-cast
 reaches-operation	function:stdlib.fs/try-mkdir	surface:ptr-offset
@@ -23584,6 +23599,7 @@ reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:begin
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:cast
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:if
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:int->ptr
+reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:not
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:ptr-cast
 reaches-operation	function:stdlib.fs/try-mkdir-if-missing	surface:ptr-offset
@@ -23711,6 +23727,7 @@ reaches-operation	function:stdlib.fs/try-remove-dir	surface:begin
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:cast
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:if
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:int->ptr
+reaches-operation	function:stdlib.fs/try-remove-dir	surface:not
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:ptr-cast
 reaches-operation	function:stdlib.fs/try-remove-dir	surface:ptr-offset
@@ -23742,6 +23759,7 @@ reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:begin
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:cast
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:if
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:int->ptr
+reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:not
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:ptr-addr-of
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:ptr-cast
 reaches-operation	function:stdlib.fs/try-remove-dir-if-exists	surface:ptr-offset
@@ -23898,6 +23916,7 @@ reaches-operation	function:stdlib.fs/windows-full-path-units	surface:begin
 reaches-operation	function:stdlib.fs/windows-full-path-units	surface:cast
 reaches-operation	function:stdlib.fs/windows-full-path-units	surface:if
 reaches-operation	function:stdlib.fs/windows-full-path-units	surface:int->ptr
+reaches-operation	function:stdlib.fs/windows-full-path-units	surface:not
 reaches-operation	function:stdlib.fs/windows-full-path-units	surface:ptr-cast
 reaches-operation	function:stdlib.fs/windows-full-path-units	surface:ptr-offset
 reaches-operation	function:stdlib.fs/windows-full-path-units	surface:return
@@ -25891,6 +25910,7 @@ reaches-operation	function:stdlib.io/file-exists-status	surface:begin
 reaches-operation	function:stdlib.io/file-exists-status	surface:cast
 reaches-operation	function:stdlib.io/file-exists-status	surface:if
 reaches-operation	function:stdlib.io/file-exists-status	surface:int->ptr
+reaches-operation	function:stdlib.io/file-exists-status	surface:not
 reaches-operation	function:stdlib.io/file-exists-status	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-exists-status	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-exists-status	surface:ptr-offset
@@ -25920,6 +25940,7 @@ reaches-operation	function:stdlib.io/file-exists?	surface:begin
 reaches-operation	function:stdlib.io/file-exists?	surface:cast
 reaches-operation	function:stdlib.io/file-exists?	surface:if
 reaches-operation	function:stdlib.io/file-exists?	surface:int->ptr
+reaches-operation	function:stdlib.io/file-exists?	surface:not
 reaches-operation	function:stdlib.io/file-exists?	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/file-exists?	surface:ptr-cast
 reaches-operation	function:stdlib.io/file-exists?	surface:ptr-offset
@@ -26685,6 +26706,7 @@ reaches-operation	function:stdlib.io/io-windows-access	surface:begin
 reaches-operation	function:stdlib.io/io-windows-access	surface:cast
 reaches-operation	function:stdlib.io/io-windows-access	surface:if
 reaches-operation	function:stdlib.io/io-windows-access	surface:int->ptr
+reaches-operation	function:stdlib.io/io-windows-access	surface:not
 reaches-operation	function:stdlib.io/io-windows-access	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/io-windows-access	surface:ptr-cast
 reaches-operation	function:stdlib.io/io-windows-access	surface:return
@@ -26902,6 +26924,7 @@ reaches-operation	function:stdlib.io/platform-access	surface:begin
 reaches-operation	function:stdlib.io/platform-access	surface:cast
 reaches-operation	function:stdlib.io/platform-access	surface:if
 reaches-operation	function:stdlib.io/platform-access	surface:int->ptr
+reaches-operation	function:stdlib.io/platform-access	surface:not
 reaches-operation	function:stdlib.io/platform-access	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/platform-access	surface:ptr-cast
 reaches-operation	function:stdlib.io/platform-access	surface:return
@@ -27444,6 +27467,7 @@ reaches-operation	function:stdlib.io/try-file-exists?	surface:begin
 reaches-operation	function:stdlib.io/try-file-exists?	surface:cast
 reaches-operation	function:stdlib.io/try-file-exists?	surface:if
 reaches-operation	function:stdlib.io/try-file-exists?	surface:int->ptr
+reaches-operation	function:stdlib.io/try-file-exists?	surface:not
 reaches-operation	function:stdlib.io/try-file-exists?	surface:ptr-addr-of
 reaches-operation	function:stdlib.io/try-file-exists?	surface:ptr-cast
 reaches-operation	function:stdlib.io/try-file-exists?	surface:ptr-offset
@@ -27576,6 +27600,7 @@ reaches-operation	function:stdlib.io/windows-create-file	surface:begin
 reaches-operation	function:stdlib.io/windows-create-file	surface:cast
 reaches-operation	function:stdlib.io/windows-create-file	surface:if
 reaches-operation	function:stdlib.io/windows-create-file	surface:int->ptr
+reaches-operation	function:stdlib.io/windows-create-file	surface:not
 reaches-operation	function:stdlib.io/windows-create-file	surface:ptr-cast
 reaches-operation	function:stdlib.io/windows-create-file	surface:return
 reaches-operation	function:stdlib.io/windows-create-file	surface:unsafe
@@ -27601,6 +27626,7 @@ reaches-operation	function:stdlib.io/windows-extended-path	surface:begin
 reaches-operation	function:stdlib.io/windows-extended-path	surface:cast
 reaches-operation	function:stdlib.io/windows-extended-path	surface:if
 reaches-operation	function:stdlib.io/windows-extended-path	surface:int->ptr
+reaches-operation	function:stdlib.io/windows-extended-path	surface:not
 reaches-operation	function:stdlib.io/windows-extended-path	surface:ptr-cast
 reaches-operation	function:stdlib.io/windows-extended-path	surface:return
 reaches-operation	function:stdlib.io/windows-extended-path	surface:unsafe
@@ -32707,6 +32733,7 @@ reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:begin
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:cast
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:if
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:int->ptr
+reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:not
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:ptr-addr-of
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/path-exists-owned?	surface:ptr-offset
@@ -32738,6 +32765,7 @@ reaches-operation	function:stdlib.msvc/path-exists?	surface:begin
 reaches-operation	function:stdlib.msvc/path-exists?	surface:cast
 reaches-operation	function:stdlib.msvc/path-exists?	surface:if
 reaches-operation	function:stdlib.msvc/path-exists?	surface:int->ptr
+reaches-operation	function:stdlib.msvc/path-exists?	surface:not
 reaches-operation	function:stdlib.msvc/path-exists?	surface:ptr-addr-of
 reaches-operation	function:stdlib.msvc/path-exists?	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/path-exists?	surface:ptr-offset
@@ -33670,6 +33698,7 @@ reaches-operation	function:stdlib.msvc/test-mkdir	surface:begin
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:cast
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:if
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:int->ptr
+reaches-operation	function:stdlib.msvc/test-mkdir	surface:not
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:ptr-addr-of
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:ptr-cast
 reaches-operation	function:stdlib.msvc/test-mkdir	surface:ptr-offset

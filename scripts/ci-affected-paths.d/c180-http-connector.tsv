@@ -1,0 +1,6 @@
+path	required	advisory	reason
+stdlib/net/http_connector.tl	stage2-stdlib-modules-and-fixtures,stage2-safety-corpus,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Plain HTTP TCP connector, transport identity, phase deadlines, and approved-plan checks.
+tests/integration/http_connector.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Fake-clock and fake-NetAdapter HTTP connector and TCP stream seam tests.
+tests/integration/http_connector_loopback.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Hermetic Linux+Windows loopback TCP HTTP/1.1 connector and stream tests.
+tests/integration/manifest.d/http-connector.manifest	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	HTTP connector integration test manifest fragment.
+tests/safety/manifest.d/http-connector.manifest	stage2-safety-corpus	@corpus	HTTP connector ownership and opaque-construction reject tests.

@@ -1,0 +1,1030 @@
+;# Target-neutral HTTP TCP connector with distinct phase deadlines and
+;# transport identity keys ready for future TLS policies.
+;#
+;# Connect an HTTP origin or URL using `stdlib.net.resolver` under the DNS
+;# deadline and `stdlib.net.connect.connect-addresses!` under the connect
+;# deadline. `https` origins fail closed with `UnsupportedTransport` under
+;# `HttpPlainTcp` with no plaintext fallback and no network I/O.
+;#
+;# Errors carry only bounded categories, phase, retry-safety, socket
+;# disposition, and the canonical origin (`scheme://host:port`). Paths,
+;# queries, headers, and credentials never appear in `HttpTransportError`.
+(import stdlib.arena)
+(import stdlib.byte_buf)
+(import stdlib.iterator)
+(import stdlib.net)
+(import stdlib.net.connect)
+(import stdlib.net.http_auth_wire as wire)
+(import stdlib.net.http_body_decode as body)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_redirect as redirect)
+(import stdlib.net.ip)
+(import stdlib.net.resolver)
+(import stdlib.net.resolver_policy as policy)
+(import stdlib.net.resolver_query as query)
+(import stdlib.net.url)
+(import stdlib.str_cat)
+(import stdlib.string)
+
+;: Transport security policy for opening HTTP connections.
+;: Extensible for TLS trust and SNI policy variants without changing callers.
+(defenum HttpTransportPolicy
+  (HttpPlainTcp))
+
+;: Stable, secret-free policy partition key for pooling and identity checks.
+(define (transport-policy-key [policy : (& HttpTransportPolicy)]) : String
+  (match policy
+    [(HttpPlainTcp) "plain-tcp"]))
+
+;: Wire framing transport implied by a transport policy.
+(define (transport-policy-wire [policy : (& HttpTransportPolicy)]) : body.HttpBodyTransport
+  (match policy
+    [(HttpPlainTcp) (body.HttpBodyPlainTransport)]))
+
+;: Partition key binding a canonical HTTP origin to a transport policy key.
+;: Future TLS policies extend the policy key with trust/SNI identity so pooled
+;: connections never cross origins or transport security profiles.
+(defstruct HttpTransportIdentity
+  (origin-key String (:opaque))
+  (policy-key String (:opaque))
+  (transport body.HttpBodyTransport (:opaque)))
+
+;: Construct a canonical transport identity for an origin and policy.
+(define (transport-identity
+  [origin : (& url.HttpOrigin)]
+  [policy : (& HttpTransportPolicy)]) : HttpTransportIdentity
+  (HttpTransportIdentity
+    (url.http-origin-key origin)
+    (transport-policy-key policy)
+    (transport-policy-wire policy)))
+
+;: Return the canonical origin key (`scheme://host:port`).
+(define (transport-identity-origin-key [identity : (& HttpTransportIdentity)]) : String
+  (string.copy identity.origin-key))
+
+;: Return the stable connector/transport policy key.
+(define (transport-identity-policy-key [identity : (& HttpTransportIdentity)]) : String
+  (string.copy identity.policy-key))
+
+;: Return the combined canonical partition key (`policy-key|origin-key`).
+(define (transport-identity-key [identity : (& HttpTransportIdentity)]) : String
+  (str_cat.str-cat identity.policy-key "|" identity.origin-key))
+
+;: Return the wire transport kind recorded on this identity.
+(define (transport-identity-transport [identity : (& HttpTransportIdentity)]) : body.HttpBodyTransport
+  (match (& identity.transport)
+    [(HttpBodyPlainTransport) (body.HttpBodyPlainTransport)]
+    [(HttpBodyTlsTransport) (body.HttpBodyTlsTransport)]))
+
+;: Clone a transport identity into the active arena.
+(define (clone-transport-identity [identity : (& HttpTransportIdentity)]) : HttpTransportIdentity
+  (HttpTransportIdentity
+    (string.copy identity.origin-key)
+    (string.copy identity.policy-key)
+    (transport-identity-transport identity)))
+
+;: Whether two identities refer to the same canonical origin, policy, and wire transport.
+(define (transport-identity-eq?
+  [left : (& HttpTransportIdentity)]
+  [right : (& HttpTransportIdentity)]) : bool
+  (and
+    (string.eq left.origin-key right.origin-key)
+    (string.eq left.policy-key right.policy-key)
+    (match (& left.transport)
+      [(HttpBodyPlainTransport)
+        (match (& right.transport)
+          [(HttpBodyPlainTransport) true]
+          [_ false])]
+      [(HttpBodyTlsTransport)
+        (match (& right.transport)
+          [(HttpBodyTlsTransport) true]
+          [_ false])])))
+
+;: Optional overall time ceiling across all phases of an operation.
+(defenum HttpOverallDeadline
+  (HttpNoOverallDeadline)
+  (HttpOverallDurationMs i64)
+  (HttpOverallAbsoluteMs i64))
+
+;: Distinct phase budgets in milliseconds plus an optional overall ceiling.
+;: Every phase duration must be strictly positive.
+(defstruct HttpPhaseDeadlines
+  (dns-ms i64)
+  (connect-ms i64)
+  (request-write-ms i64)
+  (response-header-ms i64)
+  (response-body-idle-ms i64)
+  (response-body-overall-ms i64)
+  (overall HttpOverallDeadline))
+
+;: Finite default phase deadlines with no extra overall cap.
+(define (default-phase-deadlines) : HttpPhaseDeadlines
+  (HttpPhaseDeadlines
+    5000
+    10000
+    30000
+    30000
+    30000
+    300000
+    (HttpNoOverallDeadline)))
+
+;: Validate that every phase duration is strictly positive and any overall ceiling is valid.
+(define (phase-deadlines-valid? [deadlines : (& HttpPhaseDeadlines)]) : bool
+  (and
+    (> deadlines.dns-ms 0)
+    (> deadlines.connect-ms 0)
+    (> deadlines.request-write-ms 0)
+    (> deadlines.response-header-ms 0)
+    (> deadlines.response-body-idle-ms 0)
+    (> deadlines.response-body-overall-ms 0)
+    (match (& deadlines.overall)
+      [(HttpNoOverallDeadline) true]
+      [(HttpOverallDurationMs ms) (> ms 0)]
+      [(HttpOverallAbsoluteMs ms) (>= ms 0)])))
+
+;: Add a nonnegative delta to a nonnegative monotonic timestamp without overflow.
+(define (saturating-add-ms [base : i64] [delta : i64]) : i64
+  (let
+    [limit : i64 9223372036854775807]
+    (if (> delta (- limit base))
+      limit
+      (+ base delta))))
+
+;: Return the earlier of two deadlines (`NoDeadline` is unbounded).
+(define (earlier-deadline [a : net.NetDeadline] [b : net.NetDeadline]) : net.NetDeadline
+  (match a
+    [(NoDeadline) b]
+    [(Deadline a-ms)
+      (match b
+        [(NoDeadline) a]
+        [(Deadline b-ms)
+          (if (< a-ms b-ms)
+            a
+            b)])]))
+
+;: Anchor the optional overall ceiling at `started-ms`.
+(define (resolve-overall-deadline
+  [deadlines : (& HttpPhaseDeadlines)]
+  [started-ms : i64]) : net.NetDeadline
+  (match (& deadlines.overall)
+    [(HttpNoOverallDeadline) (net.NoDeadline)]
+    [(HttpOverallDurationMs ms)
+      (net.Deadline (saturating-add-ms started-ms ms))]
+    [(HttpOverallAbsoluteMs ms) (net.Deadline ms)]))
+
+;: Whether `now-ms` has reached or passed `deadline`.
+(define (deadline-expired? [now-ms : i64] [deadline : net.NetDeadline]) : bool
+  (match deadline
+    [(NoDeadline) false]
+    [(Deadline limit-ms) (>= now-ms limit-ms)]))
+
+;: Compute the concrete absolute millisecond deadline for one phase, bounded by `overall`.
+(define (phase-deadline-at
+  [now-ms : i64]
+  [phase-ms : i64]
+  [overall : net.NetDeadline]) : i64
+  (let
+    [phase-end : i64 (saturating-add-ms now-ms phase-ms)]
+    (match overall
+      [(NoDeadline) phase-end]
+      [(Deadline overall-ms)
+        (if (< overall-ms phase-end)
+          overall-ms
+          phase-end)])))
+
+;: Build phase `NetLimits` for sending request head and body bytes.
+(define (request-write-limits
+  [deadlines : (& HttpPhaseDeadlines)]
+  [now-ms : i64]
+  [overall : net.NetDeadline]
+  [canceled : (-> bool)]
+  [work : i64]) : net.NetLimits
+  (net.NetLimits
+    (net.Deadline (phase-deadline-at now-ms deadlines.request-write-ms overall))
+    canceled
+    work))
+
+;: Build phase `NetLimits` for receiving response status and headers.
+(define (response-header-limits
+  [deadlines : (& HttpPhaseDeadlines)]
+  [now-ms : i64]
+  [overall : net.NetDeadline]
+  [canceled : (-> bool)]
+  [work : i64]) : net.NetLimits
+  (net.NetLimits
+    (net.Deadline
+      (phase-deadline-at now-ms deadlines.response-header-ms overall))
+    canceled
+    work))
+
+;: Compute the overall response-body deadline anchored when body streaming begins.
+(define (response-body-overall-deadline
+  [deadlines : (& HttpPhaseDeadlines)]
+  [body-started-ms : i64]
+  [overall : net.NetDeadline]) : i64
+  (phase-deadline-at body-started-ms deadlines.response-body-overall-ms overall))
+
+;: Build phase `NetLimits` for the next response-body read, applying the
+;: response-body idle timeout, the response-body overall cap, and any overall cap.
+(define (response-body-step-limits
+  [deadlines : (& HttpPhaseDeadlines)]
+  [now-ms : i64]
+  [body-overall-ms : i64]
+  [overall : net.NetDeadline]
+  [canceled : (-> bool)]
+  [work : i64]) : net.NetLimits
+  (let
+    [body-cap : net.NetDeadline
+      (earlier-deadline (net.Deadline body-overall-ms) overall)]
+    (net.NetLimits
+      (net.Deadline
+        (phase-deadline-at now-ms deadlines.response-body-idle-ms body-cap))
+      canceled
+      work)))
+
+;: Configuration for resolving and connecting HTTP origins.
+(defstruct HttpConnectorConfig
+  (policy HttpTransportPolicy)
+  (family policy.FamilyPolicy)
+  (deadlines HttpPhaseDeadlines)
+  (address-cap i64)
+  (dns-work i64)
+  (connect-work i64)
+  (io-work i64))
+
+;: Plain-TCP defaults: IPv6-then-IPv4, standard phase deadlines, up to 8 addresses.
+(define (default-connector-config) : HttpConnectorConfig
+  (HttpConnectorConfig
+    (HttpPlainTcp)
+    (policy.V6ThenV4)
+    (default-phase-deadlines)
+    8
+    64
+    1024
+    1024))
+
+;: Validate connector bounds before performing DNS or socket work.
+(define (connector-config-valid? [config : (& HttpConnectorConfig)]) : bool
+  (and
+    (phase-deadlines-valid? (& config.deadlines))
+    (> config.address-cap 0)
+    (>= config.dns-work 0)
+    (> config.connect-work 0)
+    (> config.io-work 0)))
+
+;: Stage of connection establishment or transport I/O where a failure occurred.
+(defenum HttpTransportPhase
+  (HttpPhaseConfig)
+  (HttpPhasePolicy)
+  (HttpPhaseDns)
+  (HttpPhaseConnect)
+  (HttpPhaseRequestWrite)
+  (HttpPhaseResponseHeader)
+  (HttpPhaseResponseBody)
+  (HttpPhaseIdleProbe))
+
+;: Secret-free failure category. Never carries paths, queries, headers, or credentials.
+(defenum HttpTransportErrorKind
+  (InvalidConfig)
+  (UnapprovedTarget)
+  (UnsupportedTransport)
+  (DnsInvalidName)
+  (DnsNotFound)
+  (DnsNoData)
+  (DnsFailed)
+  (ConnectRefused)
+  (ConnectUnreachable)
+  (ConnectFailed)
+  (AddressCapReached)
+  (TimedOut)
+  (Canceled)
+  (ClockUnavailable)
+  (WorkExhausted)
+  (TransportUnavailable)
+  (IdleClosed)
+  (IdleUnexpectedData)
+  (IoFailed))
+
+;: Whether the failed operation is known not to have transmitted request bytes.
+(defenum HttpTransportRetrySafety
+  (HttpRetryBeforeRequestBytes)
+  (HttpRetryNotSafe)
+  (HttpRetryUnknown))
+
+;: Socket disposition recorded when a transport error occurred.
+(defenum HttpTransportDisposition
+  (HttpDispositionNotOpened)
+  (HttpDispositionClosed))
+
+;: Secret-free transport failure carrying only phase, kind, canonical origin,
+;: retry-safety, and socket disposition.
+(defstruct HttpTransportError
+  (phase HttpTransportPhase)
+  (kind HttpTransportErrorKind)
+  (origin String)
+  (retry-safety HttpTransportRetrySafety)
+  (disposition HttpTransportDisposition))
+
+;: Translate an exchange failure into a secret-free transport error for a canonical origin.
+(define (transport-error-from-exchange
+  [origin : (& url.HttpOrigin)]
+  [error : (& exchange.HttpExchangeError)]) : HttpTransportError
+  (let
+    [phase : HttpTransportPhase
+      (match (& error.phase)
+        [(or (HttpExchangeRequestHead) (HttpExchangeRequestBody))
+          (HttpPhaseRequestWrite)]
+        [(HttpExchangeResponseHead) (HttpPhaseResponseHeader)]
+        [(HttpExchangeResponseBody) (HttpPhaseResponseBody)])]
+    [kind : HttpTransportErrorKind
+      (match (& error.cause)
+        [(HttpExchangeTransport signal)
+          (match signal
+            [(HttpBodyTimeout) (TimedOut)]
+            [(HttpBodyCancelled) (Canceled)]
+            [_ (IoFailed)])]
+        [_ (IoFailed)])]
+    [retry-safety : HttpTransportRetrySafety
+      (match (& kind)
+        [(Canceled) (HttpRetryNotSafe)]
+        [_
+          (match (& error.retry-evidence)
+            [(HttpExchangeNoBytesObserved) (HttpRetryBeforeRequestBytes)]
+            [(HttpExchangeBytesMayBeObserved) (HttpRetryUnknown)])])]
+    (HttpTransportError
+      phase
+      kind
+      (url.http-origin-key origin)
+      retry-safety
+      (HttpDispositionClosed))))
+
+;: Monotonic millisecond timestamps recorded while establishing a connection.
+(defstruct HttpConnectTimestamps
+  (started-ms i64)
+  (dns-completed-ms i64)
+  (connected-ms i64)
+  (overall-deadline net.NetDeadline))
+
+;: Move-only owner of a newly connected HTTP transport and its attested metadata.
+(defstruct HttpConnectedStream
+  (:cleanup close-connected-stream)
+  (connection exchange.HttpExchangeConnection (:opaque) (:owned))
+  (peer net.SocketAddr (:opaque))
+  (origin url.HttpOrigin (:opaque))
+  (identity HttpTransportIdentity (:opaque))
+  (timestamps HttpConnectTimestamps (:opaque)))
+
+;: Result of connecting to an HTTP origin.
+(defenum HttpConnectResult
+  (:cleanup drop-connect-result)
+  (HttpConnectOk HttpConnectedStream (:owned))
+  (HttpConnectErr HttpTransportError))
+
+;: Copy a borrowed HTTP origin into the active arena.
+(define (copy-origin [origin : (& url.HttpOrigin)]) : url.HttpOrigin
+  (url.HttpOrigin
+    (url.http-scheme-copy (& origin.scheme))
+    (url.url-host-copy (& origin.host))
+    origin.port))
+
+;: Copy a borrowed socket address into a detached value.
+(define (copy-socket-addr [peer : (& net.SocketAddr)]) : net.SocketAddr
+  (match peer
+    [(V4 v4)
+      (net.V4
+        (net.SocketAddrV4 (ip.Ipv4Addr (ip.ipv4-octets (& v4.address))) v4.port))]
+    [(V6 v6)
+      (net.V6
+        (net.SocketAddrV6
+          (ip.Ipv6Addr (ip.ipv6-octets (& v6.address)))
+          v6.port
+          v6.scope-id))]))
+
+;: Copy a borrowed deadline into a detached value.
+(define (copy-deadline [deadline : (& net.NetDeadline)]) : net.NetDeadline
+  (match deadline
+    [(NoDeadline) (net.NoDeadline)]
+    [(Deadline ms) (net.Deadline ms)]))
+
+;: Return the concrete peer socket address reached by this connection.
+(define (connected-stream-peer [stream : (& HttpConnectedStream)]) : net.SocketAddr
+  (copy-socket-addr (& stream.peer)))
+
+;: Borrow the canonical HTTP origin attested by this connected stream.
+(define (connected-stream-origin [stream : (& s HttpConnectedStream)]) : (&
+    s
+    url.HttpOrigin)
+  (& stream.origin))
+
+;: Borrow the transport identity attested by this connected stream.
+(define (connected-stream-identity [stream : (& s HttpConnectedStream)]) : (&
+    s
+    HttpTransportIdentity)
+  (& stream.identity))
+
+;: Return the connection establishment timestamps and overall deadline.
+(define (connected-stream-timestamps [stream : (& HttpConnectedStream)]) : HttpConnectTimestamps
+  (HttpConnectTimestamps
+    stream.timestamps.started-ms
+    stream.timestamps.dns-completed-ms
+    stream.timestamps.connected-ms
+    (copy-deadline (& stream.timestamps.overall-deadline))))
+
+;: Return the wire transport kind of the connected stream.
+(define (connected-stream-transport [stream : (& HttpConnectedStream)]) : body.HttpBodyTransport
+  (exchange.exchange-connection-transport (& stream.connection)))
+
+;: Update the phase I/O limits on the underlying connection before starting an exchange.
+(define (connected-stream-set-limits!
+  [stream : (&mut HttpConnectedStream)]
+  [limits : net.NetLimits]) : unit
+  (exchange.exchange-connection-set-limits! (&mut stream.connection) limits))
+
+;: Consume the connected stream wrapper and transfer ownership of its idle connection.
+(define (connected-stream-into-connection [stream : HttpConnectedStream]) : exchange.HttpExchangeConnection
+  stream.connection)
+
+;: Check that a request target is a valid non-empty origin-form path[?query]
+;: containing only visible ASCII bytes and never a `#` fragment delimiter.
+(define (origin-form-target-valid? [target : (& bytes)]) : bool
+  (let
+    [n : i64 (byte_buf.bytes-length target)]
+    (when (or (<= n 0) (!= (byte_buf.bytes-ref target 0) 47)) (return false))
+    (for [index (iterator.range 0 n)]
+      (let
+        [b : i64 (cast (byte_buf.bytes-ref target index) : i64)]
+        (when (or (< b 33) (> b 126) (= b 35)) (return false))))
+    true))
+
+;: Verify that a #7183 redirect plan carries an intact approval matching its
+;: public origin and request target.
+(define (redirect-plan-origin-valid? [plan : (& redirect.HttpRedirectExchange)]) : bool
+  (wire.approved-redirect? plan))
+
+;: Verify that a connected stream's attested origin and transport policy match.
+(define (connected-stream-matches-origin?
+  [stream : (& HttpConnectedStream)]
+  [origin : (& url.HttpOrigin)]
+  [policy : (& HttpTransportPolicy)]) : bool
+  (let
+    [expected : HttpTransportIdentity (transport-identity origin policy)]
+    (transport-identity-eq? (& stream.identity) (& expected))))
+
+;: Verify that a connected stream matches an approved #7183 redirect plan.
+(define (connected-stream-matches-redirect?
+  [stream : (& HttpConnectedStream)]
+  [plan : (& redirect.HttpRedirectExchange)]
+  [policy : (& HttpTransportPolicy)]) : bool
+  (and
+    (redirect-plan-origin-valid? plan)
+    (connected-stream-matches-origin? stream (& plan.origin) policy)))
+
+;: Verify that a connected stream matches a #7339 origin-auth target `(origin, target)`.
+(define (connected-stream-matches-auth-target?
+  [stream : (& HttpConnectedStream)]
+  [origin : (& url.HttpOrigin)]
+  [target : (& bytes)]
+  [policy : (& HttpTransportPolicy)]) : bool
+  (and
+    (origin-form-target-valid? target)
+    (connected-stream-matches-origin? stream origin policy)))
+
+;: Format the canonical URL identity attestation (`origin-key + target`) matching
+;: `url.http-url-identity-key` and `exchange.prepared-destination-matches?`.
+;: Returns `""` when `target` is not valid origin-form.
+(define (connected-stream-destination-key
+  [stream : (& HttpConnectedStream)]
+  [target : (& bytes)]) : String
+  (if (origin-form-target-valid? target)
+    (str_cat.str-cat
+      (transport-identity-origin-key (& stream.identity))
+      (byte_buf.bytes-to-string target))
+    ""))
+
+;: Verify that a connected stream and origin-form target match a prepared exchange.
+(define (connected-stream-matches-prepared?
+  [stream : (& HttpConnectedStream)]
+  [prepared : (& exchange.HttpPreparedExchange)]
+  [target : (& bytes)]) : bool
+  (let
+    [destination : String (connected-stream-destination-key stream target)]
+    (and
+      (> (string.string-length destination) 0)
+      (exchange.prepared-destination-matches? prepared (& destination)))))
+
+;: Translate a resolver failure under the DNS budget into a secret-free transport error.
+(define (dns-transport-error
+  [error : resolver.ResolveError]
+  [budget : (& query.QueryBudget)]
+  [origin-key : String]) : HttpTransportError
+  (match (& error)
+    [(InvalidName _)
+      (HttpTransportError
+        (HttpPhaseDns)
+        (DnsInvalidName)
+        origin-key
+        (HttpRetryNotSafe)
+        (HttpDispositionNotOpened))]
+    [(NotFound)
+      (HttpTransportError
+        (HttpPhaseDns)
+        (DnsNotFound)
+        origin-key
+        (HttpRetryBeforeRequestBytes)
+        (HttpDispositionNotOpened))]
+    [(NoData)
+      (HttpTransportError
+        (HttpPhaseDns)
+        (DnsNoData)
+        origin-key
+        (HttpRetryBeforeRequestBytes)
+        (HttpDispositionNotOpened))]
+    [(Canceled)
+      (HttpTransportError
+        (HttpPhaseDns)
+        (Canceled)
+        origin-key
+        (HttpRetryNotSafe)
+        (HttpDispositionNotOpened))]
+    [(ClockUnavailable)
+      (HttpTransportError
+        (HttpPhaseDns)
+        (ClockUnavailable)
+        origin-key
+        (HttpRetryBeforeRequestBytes)
+        (HttpDispositionNotOpened))]
+    [(Timeout)
+      (HttpTransportError
+        (HttpPhaseDns)
+        (TimedOut)
+        origin-key
+        (HttpRetryBeforeRequestBytes)
+        (HttpDispositionNotOpened))]
+    [(LimitExceeded)
+      (HttpTransportError
+        (HttpPhaseDns)
+        (if budget.exchange-denied?
+          (WorkExhausted)
+          (DnsFailed))
+        origin-key
+        (HttpRetryBeforeRequestBytes)
+        (HttpDispositionNotOpened))]
+    [(TransportUnavailable _)
+      (HttpTransportError
+        (HttpPhaseDns)
+        (TransportUnavailable)
+        origin-key
+        (HttpRetryBeforeRequestBytes)
+        (HttpDispositionNotOpened))]
+    [(InvalidRequest)
+      (HttpTransportError
+        (HttpPhaseConfig)
+        (InvalidConfig)
+        origin-key
+        (HttpRetryNotSafe)
+        (HttpDispositionNotOpened))]
+    [_
+      (HttpTransportError
+        (HttpPhaseDns)
+        (DnsFailed)
+        origin-key
+        (HttpRetryBeforeRequestBytes)
+        (HttpDispositionNotOpened))]))
+
+;: Translate a clock/cancellation stop during DNS planning.
+(define (dns-clock-error [error : query.QueryError] [origin-key : String]) : HttpTransportError
+  (match error.kind
+    [(Canceled)
+      (HttpTransportError
+        (HttpPhaseDns)
+        (Canceled)
+        origin-key
+        (HttpRetryNotSafe)
+        (HttpDispositionNotOpened))]
+    [(DeadlineExpired)
+      (HttpTransportError
+        (HttpPhaseDns)
+        (TimedOut)
+        origin-key
+        (HttpRetryBeforeRequestBytes)
+        (HttpDispositionNotOpened))]
+    [_
+      (HttpTransportError
+        (HttpPhaseDns)
+        (ClockUnavailable)
+        origin-key
+        (HttpRetryBeforeRequestBytes)
+        (HttpDispositionNotOpened))]))
+
+;: Map the last destination socket error category into a bounded connect error kind.
+(define (connect-socket-kind [last : (& connect.Category)]) : HttpTransportErrorKind
+  (match last
+    [(Failed kind)
+      (match kind
+        [(ConnectionRefused) (ConnectRefused)]
+        [(NetworkUnreachable) (ConnectUnreachable)]
+        [(TimedOut) (TimedOut)]
+        [(or (Unavailable) (UnsupportedTarget) (UnsupportedAddressFamily)
+             (UnsupportedCapability))
+          (TransportUnavailable)]
+        [_ (ConnectFailed)])]
+    [(None) (ConnectFailed)]))
+
+;: Translate a `connect.connect-addresses!` stop into a secret-free transport error.
+(define (connect-transport-error
+  [failure : connect.Failure]
+  [attempts : (& connect.Attempts)]
+  [origin-key : String]) : HttpTransportError
+  (let
+    [disposition : HttpTransportDisposition
+      (if (> attempts.count 0)
+        (HttpDispositionClosed)
+        (HttpDispositionNotOpened))]
+    (match (& failure)
+      [(InvalidRequest)
+        (HttpTransportError
+          (HttpPhaseConfig)
+          (InvalidConfig)
+          origin-key
+          (HttpRetryNotSafe)
+          disposition)]
+      [(Canceled)
+        (HttpTransportError
+          (HttpPhaseConnect)
+          (Canceled)
+          origin-key
+          (HttpRetryNotSafe)
+          disposition)]
+      [(TimedOut)
+        (HttpTransportError
+          (HttpPhaseConnect)
+          (TimedOut)
+          origin-key
+          (HttpRetryBeforeRequestBytes)
+          disposition)]
+      [(ClockUnavailable)
+        (HttpTransportError
+          (HttpPhaseConnect)
+          (ClockUnavailable)
+          origin-key
+          (HttpRetryBeforeRequestBytes)
+          disposition)]
+      [(WorkExhausted)
+        (HttpTransportError
+          (HttpPhaseConnect)
+          (WorkExhausted)
+          origin-key
+          (HttpRetryBeforeRequestBytes)
+          disposition)]
+      [(AddressCap)
+        (HttpTransportError
+          (HttpPhaseConnect)
+          (AddressCapReached)
+          origin-key
+          (HttpRetryBeforeRequestBytes)
+          disposition)]
+      [(ConnectFailed)
+        (HttpTransportError
+          (HttpPhaseConnect)
+          (connect-socket-kind (& attempts.last))
+          origin-key
+          (HttpRetryBeforeRequestBytes)
+          disposition)]
+      [(Dns _)
+        (HttpTransportError
+          (HttpPhaseDns)
+          (DnsFailed)
+          origin-key
+          (HttpRetryBeforeRequestBytes)
+          disposition)])))
+
+;: Roll back a newly connected TCP stream when post-connect checks stop publication.
+(define (rollback-connected
+  [stream : net.TcpStream]
+  [kind : HttpTransportErrorKind]
+  [retry-safety : HttpTransportRetrySafety]
+  [origin-key : String]) : HttpConnectResult
+  (net.cleanup-tcp-stream stream)
+  (HttpConnectErr
+    (HttpTransportError
+      (HttpPhaseConnect)
+      kind
+      origin-key
+      retry-safety
+      (HttpDispositionClosed))))
+
+;: Result of preparing a detached resolver plan for an `HttpOrigin` host.
+(defenum OriginPlanResult
+  (OriginPlanReady resolver.PreparedPlan)
+  (OriginPlanErr HttpTransportError))
+
+;: Prepare a detached resolver plan for an `HttpOrigin` host, handling IPv4/IPv6
+;: literals directly and parsing host names in a temporary scratch arena.
+(define (prepare-origin-plan
+  [state : (& resolver.Resolver)]
+  [host : (& url.UrlHost)]
+  [family : policy.FamilyPolicy]
+  [budget : (&mut query.QueryBudget)]
+  [origin-key : String]) : OriginPlanResult
+  (with
+    ([scratch (arena.make) arena.destroy-safe!])
+    (let
+      [parsed : policy.Host
+        (match host
+          [(UrlHostIpv4 addr) (policy.Literal (ip.V4 addr))]
+          [(UrlHostIpv6 addr) (policy.Literal (ip.V6 addr))]
+          [(UrlHostName name) (in-arena scratch (policy.parse-host name))])]
+      (match (& parsed)
+        [(BadName _)
+          (return
+            (OriginPlanErr
+              (HttpTransportError
+                (HttpPhaseDns)
+                (DnsInvalidName)
+                origin-key
+                (HttpRetryNotSafe)
+                (HttpDispositionNotOpened))))]
+        [_ unit])
+      (match (query.clock-check budget budget.deadline)
+        [(Stopped error)
+          (return (OriginPlanErr (dns-clock-error error origin-key)))]
+        [_ unit])
+      (OriginPlanReady
+        (with-escape
+          scratch
+          (resolver.prepare-host-plan state (& parsed) family))))))
+
+;: Resolve and connect to a canonical HTTP origin under distinct DNS and connect
+;: deadlines. Rejects `https` fail-closed with `UnsupportedTransport` under `HttpPlainTcp`.
+(define (connect-origin!
+  [state : (&mut resolver.Resolver)]
+  [origin : (& url.HttpOrigin)]
+  [config : HttpConnectorConfig]
+  [cap : query.Capabilities]) : HttpConnectResult
+  (let
+    [origin-key : String (url.http-origin-key origin)]
+    (when
+      (or
+        (not (connector-config-valid? (& config)))
+        (< origin.port 1)
+        (> origin.port 65535))
+      (return
+        (HttpConnectErr
+          (HttpTransportError
+            (HttpPhaseConfig)
+            (InvalidConfig)
+            origin-key
+            (HttpRetryNotSafe)
+            (HttpDispositionNotOpened)))))
+    (match (& origin.scheme)
+      [(HttpSchemeHttps)
+        (match (& config.policy)
+          [(HttpPlainTcp)
+            (return
+              (HttpConnectErr
+                (HttpTransportError
+                  (HttpPhasePolicy)
+                  (UnsupportedTransport)
+                  origin-key
+                  (HttpRetryNotSafe)
+                  (HttpDispositionNotOpened))))])]
+      [(HttpSchemeHttp) unit])
+    (when
+      (cap.canceled)
+      (return
+        (HttpConnectErr
+          (HttpTransportError
+            (HttpPhaseDns)
+            (Canceled)
+            origin-key
+            (HttpRetryNotSafe)
+            (HttpDispositionNotOpened)))))
+    (let
+      [started-ms : i64 (cap.transport.now-ms cap.transport.context)]
+      (when
+        (< started-ms 0)
+        (return
+          (HttpConnectErr
+            (HttpTransportError
+              (HttpPhaseDns)
+              (ClockUnavailable)
+              origin-key
+              (HttpRetryBeforeRequestBytes)
+              (HttpDispositionNotOpened)))))
+      (let
+        [overall-deadline : net.NetDeadline
+          (resolve-overall-deadline (& config.deadlines) started-ms)]
+        (when
+          (deadline-expired? started-ms overall-deadline)
+          (return
+            (HttpConnectErr
+              (HttpTransportError
+                (HttpPhaseDns)
+                (TimedOut)
+                origin-key
+                (HttpRetryBeforeRequestBytes)
+                (HttpDispositionNotOpened)))))
+        (let
+          [dns-deadline : i64
+            (phase-deadline-at
+              started-ms
+              config.deadlines.dns-ms
+              overall-deadline)]
+          [dns-budget : query.QueryBudget
+            (query.new-budget
+              (query.connected-runtime cap)
+              dns-deadline
+              config.dns-work)]
+          (set! dns-budget.last-now started-ms)
+          (let
+            [plan : resolver.PreparedPlan
+              (match (prepare-origin-plan
+                state
+                (& origin.host)
+                config.family
+                (&mut dns-budget)
+                (string.copy origin-key))
+                [(OriginPlanReady prepared) prepared]
+                [(OriginPlanErr error) (return (HttpConnectErr error))])]
+            [addresses : policy.Addresses
+              (match (resolver.finish-plan! state plan (&mut dns-budget))
+                [(Resolved answers) answers]
+                [(ResolveFailed error)
+                  (return
+                    (HttpConnectErr
+                      (dns-transport-error error (& dns-budget) origin-key)))])]
+            (when
+              (cap.canceled)
+              (return
+                (HttpConnectErr
+                  (HttpTransportError
+                    (HttpPhaseConnect)
+                    (Canceled)
+                    origin-key
+                    (HttpRetryNotSafe)
+                    (HttpDispositionNotOpened)))))
+            (let
+              [dns-completed-ms : i64
+                (cap.transport.now-ms cap.transport.context)]
+              (when
+                (or
+                  (< dns-completed-ms 0)
+                  (< dns-completed-ms dns-budget.last-now))
+                (return
+                  (HttpConnectErr
+                    (HttpTransportError
+                      (HttpPhaseConnect)
+                      (ClockUnavailable)
+                      origin-key
+                      (HttpRetryBeforeRequestBytes)
+                      (HttpDispositionNotOpened)))))
+              (when
+                (deadline-expired? dns-completed-ms overall-deadline)
+                (return
+                  (HttpConnectErr
+                    (HttpTransportError
+                      (HttpPhaseConnect)
+                      (TimedOut)
+                      origin-key
+                      (HttpRetryBeforeRequestBytes)
+                      (HttpDispositionNotOpened)))))
+              (let
+                [connect-deadline : i64
+                  (phase-deadline-at
+                    dns-completed-ms
+                    config.deadlines.connect-ms
+                    overall-deadline)]
+                [connect-budget : query.QueryBudget
+                  (query.new-budget
+                    (query.connected-runtime cap)
+                    connect-deadline
+                    config.connect-work)]
+                (when
+                  (>= dns-completed-ms connect-deadline)
+                  (return
+                    (HttpConnectErr
+                      (HttpTransportError
+                        (HttpPhaseConnect)
+                        (TimedOut)
+                        origin-key
+                        (HttpRetryBeforeRequestBytes)
+                        (HttpDispositionNotOpened)))))
+                (set! connect-budget.last-now dns-completed-ms)
+                (match (connect.connect-addresses!
+                  (& addresses)
+                  (cast origin.port : u16)
+                  config.address-cap
+                  cap
+                  (&mut connect-budget))
+                  [(Stopped failure attempts)
+                    (HttpConnectErr
+                      (connect-transport-error failure (& attempts) origin-key))]
+                  [(Connected stream peer)
+                    (when
+                      (cap.canceled)
+                      (return
+                        (rollback-connected
+                          stream
+                          (Canceled)
+                          (HttpRetryNotSafe)
+                          origin-key)))
+                    (let
+                      [connected-ms : i64
+                        (cap.transport.now-ms cap.transport.context)]
+                      (when
+                        (or
+                          (< connected-ms 0)
+                          (< connected-ms connect-budget.last-now))
+                        (return
+                          (rollback-connected
+                            stream
+                            (ClockUnavailable)
+                            (HttpRetryBeforeRequestBytes)
+                            origin-key)))
+                      (when
+                        (>= connected-ms connect-deadline)
+                        (return
+                          (rollback-connected
+                            stream
+                            (TimedOut)
+                            (HttpRetryBeforeRequestBytes)
+                            origin-key)))
+                      (let
+                        [initial-limits : net.NetLimits
+                          (request-write-limits
+                            (& config.deadlines)
+                            connected-ms
+                            overall-deadline
+                            cap.canceled
+                            config.io-work)]
+                        [connection : exchange.HttpExchangeConnection
+                          (exchange.exchange-open
+                            (exchange.exchange-tcp-adapter
+                              stream
+                              initial-limits))]
+                        [identity : HttpTransportIdentity
+                          (transport-identity origin (& config.policy))]
+                        [timestamps : HttpConnectTimestamps
+                          (HttpConnectTimestamps
+                            started-ms
+                            dns-completed-ms
+                            connected-ms
+                            overall-deadline)]
+                        (HttpConnectOk
+                          (HttpConnectedStream
+                            connection
+                            peer
+                            (copy-origin origin)
+                            identity
+                            timestamps))))])))))))))
+
+;: Resolve and connect to the canonical origin of a parsed `HttpUrl`.
+(define (connect-url!
+  [state : (&mut resolver.Resolver)]
+  [destination : (& url.HttpUrl)]
+  [config : HttpConnectorConfig]
+  [cap : query.Capabilities]) : HttpConnectResult
+  (let
+    [origin : url.HttpOrigin (url.http-url-origin destination)]
+    (connect-origin! state (& origin) config cap)))
+
+;: Verify an approved #7183 `HttpRedirectExchange` plan and connect to its origin.
+;: Tampered or mismatched plans fail closed with `UnapprovedTarget` before I/O.
+(define (connect-redirect-plan!
+  [state : (&mut resolver.Resolver)]
+  [plan : (& redirect.HttpRedirectExchange)]
+  [config : HttpConnectorConfig]
+  [cap : query.Capabilities]) : HttpConnectResult
+  (unless
+    (redirect-plan-origin-valid? plan)
+    (let
+      [origin : url.HttpOrigin (url.http-url-origin (& plan.request.url))]
+      (return
+        (HttpConnectErr
+          (HttpTransportError
+            (HttpPhasePolicy)
+            (UnapprovedTarget)
+            (url.http-origin-key (& origin))
+            (HttpRetryNotSafe)
+            (HttpDispositionNotOpened))))))
+  (connect-origin! state (& plan.origin) config cap))
+
+;: Verify a #7339 origin-auth `(origin, target)` pair and connect to its origin.
+;: Malformed or non-origin-form targets fail closed with `UnapprovedTarget` before I/O.
+(define (connect-auth-target!
+  [state : (&mut resolver.Resolver)]
+  [origin : (& url.HttpOrigin)]
+  [target : (& bytes)]
+  [config : HttpConnectorConfig]
+  [cap : query.Capabilities]) : HttpConnectResult
+  (unless
+    (origin-form-target-valid? target)
+    (return
+      (HttpConnectErr
+        (HttpTransportError
+          (HttpPhasePolicy)
+          (UnapprovedTarget)
+          (url.http-origin-key origin)
+          (HttpRetryNotSafe)
+          (HttpDispositionNotOpened)))))
+  (connect-origin! state origin config cap))

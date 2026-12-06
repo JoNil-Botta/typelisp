@@ -42,6 +42,7 @@
 ;# the error retains those exact bytes for explicit inspection.
 (import stdlib.byte_buf)
 (import stdlib.iterator)
+(import stdlib.net)
 (import stdlib.net.http_redirect as redirect)
 (import stdlib.net.url)
 (import stdlib.string)
@@ -70,12 +71,31 @@
 (define (close-transport [handle : HttpExchangeClose]) : unit
   (handle.callback handle.context))
 
+;: Move-only callback stream backed by caller-supplied transport callbacks.
+(defstruct HttpExchangeCallbackStream
+  (:cleanup close-callback-stream)
+  (handle HttpExchangeClose (:opaque) (:cleanup close-transport))
+  (read (-> i64 (&mut buffer bytes) HttpExchangeIo) (:opaque))
+  (write (-> i64 (& buffer bytes) HttpExchangeIo) (:opaque)))
+
+;: Move-only TCP stream paired with its current phase I/O limits.
+(defstruct HttpExchangeTcpStream
+  (:cleanup close-tcp-stream)
+  (stream net.TcpStream (:opaque) (:owned))
+  (limits net.NetLimits (:opaque))
+  (probe byte_buf.ByteBuf (:opaque)))
+
+;: Move-only transport backing an exchange adapter. Extensible for future TLS streams.
+(defenum HttpExchangeStream
+  (:cleanup close-exchange-stream)
+  (ExchangeCallbackStream HttpExchangeCallbackStream (:owned))
+  (ExchangeTcpStream HttpExchangeTcpStream (:owned)))
+
 ;: Move-only owner of a connected transport.
 (defstruct HttpExchangeAdapter
   (:cleanup close-adapter)
-  (handle HttpExchangeClose (:opaque) (:cleanup close-transport))
-  (read (-> i64 (&mut buffer bytes) HttpExchangeIo) (:opaque))
-  (write (-> i64 (& buffer bytes) HttpExchangeIo) (:opaque))
+  (stream HttpExchangeStream (:opaque) (:owned))
+  (limits net.NetLimits (:opaque))
   (transport body.HttpBodyTransport (:opaque)))
 
 ;: Adopt an exclusively owned context once. Callbacks are finite and retain no
@@ -86,12 +106,118 @@
   [write : (-> i64 (& buffer bytes) HttpExchangeIo)]
   [close : (-> i64 unit)]
   [transport : body.HttpBodyTransport]) : HttpExchangeAdapter
-  (HttpExchangeAdapter (HttpExchangeClose context close) read write transport))
+  (HttpExchangeAdapter
+    (ExchangeCallbackStream
+      (HttpExchangeCallbackStream (HttpExchangeClose context close) read write))
+    (net.default-limits)
+    transport))
+
+;: Adopt a connected TCP stream with its initial phase I/O limits.
+(define (exchange-tcp-adapter [stream : net.TcpStream] [limits : net.NetLimits]) : HttpExchangeAdapter
+  (HttpExchangeAdapter
+    (ExchangeTcpStream
+      (HttpExchangeTcpStream
+        stream
+        limits
+        (byte_buf.from-array (__tl_make-array u8 1))))
+    limits
+    (body.HttpBodyPlainTransport)))
 
 ;: Exclusive idle transport, either newly opened or returned by completion.
 (defstruct HttpExchangeConnection
   (:cleanup exchange-close)
   (adapter HttpExchangeAdapter (:opaque) (:owned)))
+
+;: Outcome of a nonblocking idle-socket check before reusing a connection.
+;: Only Ready returns the live connection; Closed and UnexpectedData close it.
+(defenum HttpExchangeIdleProbe
+  (:cleanup exchange-drop-idle-probe)
+  (HttpExchangeIdleReady HttpExchangeConnection (:owned))
+  (HttpExchangeIdleClosed)
+  (HttpExchangeIdleUnexpectedData))
+
+;: Update the phase I/O limits on a TCP-backed adapter. Callback adapters ignore limits.
+(define (adapter-set-limits!
+  [adapter : (&mut HttpExchangeAdapter)]
+  [limits : net.NetLimits]) : unit
+  (set! adapter.limits limits))
+
+;: Update the phase I/O limits on an idle connection.
+(define (exchange-connection-set-limits!
+  [connection : (&mut HttpExchangeConnection)]
+  [limits : net.NetLimits]) : unit
+  (adapter-set-limits! (&mut connection.adapter) limits))
+
+;: Inspect the wire transport kind of an idle connection.
+(define (exchange-connection-transport
+  [connection : (& HttpExchangeConnection)]) : body.HttpBodyTransport
+  (match (& connection.adapter.transport)
+    [(HttpBodyPlainTransport) (body.HttpBodyPlainTransport)]
+    [(HttpBodyTlsTransport) (body.HttpBodyTlsTransport)]))
+
+;: Probe an idle connection without consuming buffered bytes.
+;: TCP streams use nonblocking MSG_PEEK; callback adapters report ready.
+;: Closed or unexpected-data connections are closed before returning.
+(define (exchange-connection-probe-idle! [connection : HttpExchangeConnection]) : HttpExchangeIdleProbe
+  (let
+    [adapter connection.adapter]
+    [limits adapter.limits]
+    [transport adapter.transport]
+    (match adapter.stream
+      [(ExchangeCallbackStream cb)
+        (HttpExchangeIdleReady
+          (HttpExchangeConnection
+            (HttpExchangeAdapter (ExchangeCallbackStream cb) limits transport)))]
+      [(ExchangeTcpStream tcp)
+        (let
+          [kind : i64 1]
+          [attempt : i64 0]
+          [done : bool false]
+          (while (and (not done) (< attempt 4))
+            (let
+              [result : net.NetIoResult
+                (net.tcp-stream-try-peek!
+                  (&mut tcp.stream)
+                  (byte_buf.as-mut-bytes (&mut tcp.probe))
+                  0
+                  1)]
+              (match result.status
+                [(Ok)
+                  (set!
+                    kind
+                    (cond
+                      [(and
+                          result.eof?
+                          (= result.count 0)
+                          (not result.truncated?))
+                        1]
+                      [(and
+                          (not result.eof?)
+                          (not result.truncated?)
+                          (= result.count 1))
+                        2]
+                      [else 1]))
+                  (set! done true)]
+                [(Err failure)
+                  (match failure.kind
+                    [(WouldBlock)
+                      (set! kind 0)
+                      (set! done true)]
+                    [(Interrupted) (+= attempt 1)]
+                    [_
+                      (set! kind 1)
+                      (set! done true)])])))
+          (cond
+            [(= kind 0)
+              (HttpExchangeIdleReady
+                (HttpExchangeConnection
+                  (HttpExchangeAdapter (ExchangeTcpStream tcp) limits transport)))]
+            [(= kind 2)
+              (close-tcp-stream tcp)
+              (HttpExchangeIdleUnexpectedData)]
+            [else
+              (close-tcp-stream tcp)
+              (HttpExchangeIdleClosed)]))])))
 
 ;: Bound each transport operation, the number of informational heads, and each response framing stage.
 (defstruct HttpExchangeLimits
@@ -273,6 +399,12 @@
   (:cleanup exchange-abandon-head)
   (cursor HttpExchangeHeadCursor (:opaque) (:owned)))
 
+;: Update the phase I/O limits on an active head or upload exchange.
+(define (exchange-pending-set-limits!
+  [pending : (&mut HttpExchangePending)]
+  [limits : net.NetLimits]) : unit
+  (adapter-set-limits! (&mut pending.cursor.connection.adapter) limits))
+
 ;: Own the checked final head, buffered input and decoder until completion or failure.
 (defstruct HttpExchangeBodyCursor
   (:cleanup close-body-cursor)
@@ -291,6 +423,12 @@
 (defstruct HttpExchangeBody
   (:cleanup exchange-abandon-body)
   (cursor HttpExchangeBodyCursor (:opaque) (:owned)))
+
+;: Update the phase I/O limits on an open response body stream.
+(define (exchange-body-set-limits!
+  [stream : (&mut HttpExchangeBody)]
+  [limits : net.NetLimits]) : unit
+  (adapter-set-limits! (&mut stream.cursor.connection.adapter) limits))
 
 ;: Borrow the final checked head before or during body streaming.
 (define (exchange-response-head [response : (& HttpExchangeBody)]) : (&
@@ -369,6 +507,12 @@
   (:cleanup exchange-abandon-source)
   (pending HttpExchangePending (:opaque) (:owned))
   (driver (HttpExchangeSourceDriver input) (:opaque) (:owned)))
+
+;: Update the phase I/O limits on a source-driven exchange.
+(define (exchange-source-set-limits!
+  [pending : (&mut (HttpExchangeSourcePending input))]
+  [limits : net.NetLimits]) : unit
+  (exchange-pending-set-limits! (&mut pending.pending) limits))
 
 ;: On preflight rejection the source is closed and the idle connection is returned.
 (defenum HttpExchangeSourceStart
@@ -988,17 +1132,158 @@
     [(HttpExchangeTimeout) (body.HttpBodyTimeout)]
     [(HttpExchangeContinue) (body.HttpBodyIoFailure)]))
 
-;: Offer the receive buffer to the adapter for one bounded read.
-(define (exchange-read-once!
-  [adapter : (& HttpExchangeAdapter)]
-  [receive : (&mut HttpExchangeReceive)]) : HttpExchangeIo
-  (adapter.read
-    adapter.handle.context
-    (byte_buf.as-mut-bytes (&mut receive.storage))))
-
 ;: Check that the adapter returned a positive count within the offered range.
 (define (valid-progress? [count : i64] [offered : i64]) : bool
   (and (> count 0) (<= count offered)))
+
+;: Translate a portable socket error kind into an exchange I/O outcome.
+(define (net-error-to-exchange-io [kind : net.NetErrorKind]) : HttpExchangeIo
+  (match kind
+    [(WouldBlock) (HttpExchangeWouldBlock)]
+    [(Interrupted) (HttpExchangeWouldBlock)]
+    [(TimedOut) (HttpExchangeTerminal (body.HttpBodyTimeout))]
+    [(Canceled) (HttpExchangeTerminal (body.HttpBodyCancelled))]
+    [(or (ConnectionReset) (BrokenPipe) (PeerClosed))
+      (HttpExchangeTerminal (body.HttpBodyReset))]
+    [_ (HttpExchangeTerminal (body.HttpBodyIoFailure))]))
+
+;: Strictly map a socket I/O result for an offered byte view.
+;: Zero, negative, out-of-range, truncated, or invalid EOF progress is rejected.
+(define (exchange-map-net-io
+  [result : net.NetIoResult]
+  [offered : i64]
+  [reading? : bool]) : HttpExchangeIo
+  (match result.status
+    [(Err failure) (net-error-to-exchange-io failure.kind)]
+    [(Ok)
+      (cond
+        [(and reading? result.eof?)
+          (if (and (= result.count 0) (not result.truncated?))
+            (HttpExchangeTerminal (body.HttpBodyOrderlyEof))
+            (HttpExchangeTerminal (body.HttpBodyIoFailure)))]
+        [(or result.eof? result.truncated?)
+          (HttpExchangeTerminal (body.HttpBodyIoFailure))]
+        [(valid-progress? result.count offered)
+          (HttpExchangeProgress result.count)]
+        [else (HttpExchangeTerminal (body.HttpBodyIoFailure))])]))
+
+;: Maximum socket work units per duplex upload write slice before yielding to response probing.
+(define duplex-write-work-slice : i64
+  3)
+
+;: Whether an upload body is still actively being transmitted on this exchange.
+(define (upload-active? [state : (& HttpExchangeUploadState)]) : bool
+  (match state
+    [(ExchangeUploading _) true]
+    [_ false]))
+
+;: Pair one transport I/O result with the moved-back adapter owner.
+(defstruct HttpExchangeAdapterIo
+  (:cleanup close-adapter-io)
+  (io HttpExchangeIo)
+  (adapter HttpExchangeAdapter (:owned)))
+
+;: Offer the receive buffer to the adapter for one bounded read.
+;: During an active upload, TCP streams probe nonblockingly with try-read!
+;: so an early response is observed without blocking request body transmission.
+(define (exchange-read-once!
+  [adapter : HttpExchangeAdapter]
+  [receive : (&mut receive HttpExchangeReceive)]
+  [probe? : bool]) : HttpExchangeAdapterIo
+  (let
+    [buf (byte_buf.as-mut-bytes (&mut receive.storage))]
+    [offered : i64 (byte_buf.bytes-mut-length buf)]
+    [limits adapter.limits]
+    [transport adapter.transport]
+    (match adapter.stream
+      [(ExchangeCallbackStream cb)
+        (let
+          [io (cb.read cb.handle.context buf)]
+          (HttpExchangeAdapterIo
+            io
+            (HttpExchangeAdapter (ExchangeCallbackStream cb) limits transport)))]
+      [(ExchangeTcpStream tcp)
+        (set! tcp.limits limits)
+        (let
+          [io : HttpExchangeIo
+            (if probe?
+              (if (tcp.limits.canceled)
+                (HttpExchangeTerminal (body.HttpBodyCancelled))
+                (exchange-map-net-io
+                  (net.tcp-stream-try-read! (&mut tcp.stream) buf 0 offered)
+                  offered
+                  true))
+              (exchange-map-net-io
+                (net.tcp-stream-read!
+                  (&mut tcp.stream)
+                  buf
+                  0
+                  offered
+                  tcp.limits)
+                offered
+                true))]
+          (HttpExchangeAdapterIo
+            io
+            (HttpExchangeAdapter (ExchangeTcpStream tcp) limits transport)))])))
+
+;: Write one bounded segment to the adapter. Upload writes use a short duplex
+;: slice so full send buffers yield HttpExchangeDuplex and allow early-response probing.
+(define (exchange-write-once!
+  [adapter : HttpExchangeAdapter]
+  [view : (& bytes)]
+  [duplex? : bool]) : HttpExchangeAdapterIo
+  (let
+    [offered : i64 (byte_buf.bytes-length view)]
+    [limits adapter.limits]
+    [transport adapter.transport]
+    (match adapter.stream
+      [(ExchangeCallbackStream cb)
+        (let
+          [io (cb.write cb.handle.context view)]
+          (HttpExchangeAdapterIo
+            io
+            (HttpExchangeAdapter (ExchangeCallbackStream cb) limits transport)))]
+      [(ExchangeTcpStream tcp)
+        (set! tcp.limits limits)
+        (let
+          [io : HttpExchangeIo
+            (if (and duplex? (> tcp.limits.work duplex-write-work-slice))
+              (let
+                [slice-limits : net.NetLimits
+                  (net.NetLimits
+                    tcp.limits.deadline
+                    tcp.limits.canceled
+                    duplex-write-work-slice)]
+                [result : net.NetIoResult
+                  (net.tcp-stream-write!
+                    (&mut tcp.stream)
+                    view
+                    0
+                    offered
+                    slice-limits)]
+                (match result.status
+                  [(Err failure)
+                    (match failure.kind
+                      [(WorkExhausted)
+                        (set!
+                          tcp.limits.work
+                          (- tcp.limits.work duplex-write-work-slice))
+                        (HttpExchangeWouldBlock)]
+                      [_ (exchange-map-net-io result offered false)])]
+                  [(Ok) (exchange-map-net-io result offered false)]))
+              (exchange-map-net-io
+                (net.tcp-stream-write!
+                  (&mut tcp.stream)
+                  view
+                  0
+                  offered
+                  tcp.limits)
+                offered
+                false))]
+          [next-limits tcp.limits]
+          (HttpExchangeAdapterIo
+            io
+            (HttpExchangeAdapter (ExchangeTcpStream tcp) next-limits transport)))])))
 
 ;: Construct the decoder selected by the checked head and prepare trailer handling for chunked bodies.
 (define (new-exchange-decoder
@@ -1141,14 +1426,30 @@
     [offset : i64 pending.counts.request-head-accepted]
     [remaining : i64 (- (byte_buf.len (& request)) offset)]
     [offered : i64 (math.i64-min remaining pending.limits.io-bytes)]
-    [adapter : (& pending HttpExchangeAdapter) (& pending.connection.adapter)]
-    [io
-      (adapter.write
-        adapter.handle.context
+    [io-step
+      (exchange-write-once!
+        pending.connection.adapter
         (byte_buf.bytes-slice-view
           (byte_buf.as-bytes (& request))
           offset
-          offered))]
+          offered)
+        false)]
+    [io io-step.io]
+    [pending
+      (HttpExchangeHeadCursor
+        pending.identity
+        pending.request-plan
+        (HttpExchangeConnection io-step.adapter)
+        pending.state
+        pending.upload
+        pending.probe-upload
+        pending.receive
+        pending.limits
+        pending.method
+        pending.trailer-policy
+        pending.close-requested
+        pending.informational
+        pending.counts)]
     (match io
       [(HttpExchangeTerminal signal)
         (fail-head pending phase (HttpExchangeTransport signal) false)]
@@ -1316,6 +1617,27 @@
           remaining))
       rules)))
 
+;: Finalize one upload step after staging or writing its current frame.
+(define (finish-upload-step
+  [pending : HttpExchangeHeadCursor]
+  [upload : HttpExchangeUpload]
+  [interest : HttpExchangeInterest]) : HttpExchangeHeadStep
+  (when
+    (= upload.offset upload.frame.len)
+    (source.body-wipe! (byte_buf.as-mut-bytes (&mut upload.frame)))
+    (set! upload.offset 0)
+    (set! upload.frame.len 0))
+  (set!
+    pending.upload.state
+    (if (and
+      (= upload.frame.len 0)
+      (match (& upload.encoder.state)
+        [(HttpRequestBodyComplete) true]
+        [_ false]))
+      (ExchangeUploadComplete)
+      (ExchangeUploading upload)))
+  (HttpExchangeHeadPending interest (HttpExchangePending pending)))
+
 ;: Offer one bounded segment and count its intersection with the payload interval.
 (define (send-upload-step
   [pending : HttpExchangeHeadCursor]
@@ -1323,7 +1645,6 @@
   [input : (HttpExchangeDriveInput step input)]) : HttpExchangeHeadStep
   (let
     [phase : HttpExchangePhase (HttpExchangeRequestBody)]
-    [interest : HttpExchangeInterest (HttpExchangeAdvance)]
     (set! pending.probe-upload true)
     (if (< upload.offset upload.frame.len)
       (let
@@ -1331,45 +1652,62 @@
           (math.i64-min
             (- upload.frame.len upload.offset)
             pending.limits.io-bytes)]
-        [adapter : (& pending HttpExchangeAdapter)
-          (& pending.connection.adapter)]
-        (match (adapter.write
-          adapter.handle.context
-          (byte_buf.bytes-slice-view
-            (byte_buf.as-bytes (& upload.frame))
-            upload.offset
-            offered))
+        [io-step
+          (exchange-write-once!
+            pending.connection.adapter
+            (byte_buf.bytes-slice-view
+              (byte_buf.as-bytes (& upload.frame))
+              upload.offset
+              offered)
+            true)]
+        [io io-step.io]
+        [next-pending
+          (HttpExchangeHeadCursor
+            pending.identity
+            pending.request-plan
+            (HttpExchangeConnection io-step.adapter)
+            pending.state
+            pending.upload
+            pending.probe-upload
+            pending.receive
+            pending.limits
+            pending.method
+            pending.trailer-policy
+            pending.close-requested
+            pending.informational
+            pending.counts)]
+        (match io
           [(HttpExchangeTerminal signal)
             (wipe-upload-buffer upload.frame)
-            (return
-              (fail-head pending phase (HttpExchangeTransport signal) false))]
-          [(HttpExchangeWouldBlock) (set! interest (HttpExchangeDuplex))]
+            (fail-head next-pending phase (HttpExchangeTransport signal) false)]
+          [(HttpExchangeWouldBlock)
+            (finish-upload-step next-pending upload (HttpExchangeDuplex))]
           [(HttpExchangeProgress count)
-            (unless
-              (valid-progress? count offered)
-              (wipe-upload-buffer upload.frame)
-              (return
+            (if (not (valid-progress? count offered))
+              (begin
+                (wipe-upload-buffer upload.frame)
                 (fail-head
-                  pending
+                  next-pending
                   phase
                   (HttpExchangeInvalidIoCount count offered)
-                  true)))
-            (let
-              [payload-offset : i64 (- upload.offset upload.payload-start)]
-              [accepted : i64
-                (-
-                  (math.i64-clamp
-                    (+ payload-offset count)
-                    0
-                    upload.payload-length)
-                  (math.i64-clamp payload-offset 0 upload.payload-length))]
-              (set! upload.offset (+ upload.offset count))
-              (set!
-                pending.counts.request-body-accepted
-                (+ pending.counts.request-body-accepted count))
-              (set!
-                pending.counts.request-payload-accepted
-                (+ pending.counts.request-payload-accepted accepted)))]))
+                  true))
+              (let
+                [payload-offset : i64 (- upload.offset upload.payload-start)]
+                [accepted : i64
+                  (-
+                    (math.i64-clamp
+                      (+ payload-offset count)
+                      0
+                      upload.payload-length)
+                    (math.i64-clamp payload-offset 0 upload.payload-length))]
+                (set! upload.offset (+ upload.offset count))
+                (set!
+                  next-pending.counts.request-body-accepted
+                  (+ next-pending.counts.request-body-accepted count))
+                (set!
+                  next-pending.counts.request-payload-accepted
+                  (+ next-pending.counts.request-payload-accepted accepted))
+                (finish-upload-step next-pending upload (HttpExchangeAdvance))))]))
       (match (match input
         [(ExchangePushed pushed)
           (stage-upload! (&mut upload) pushed (& pending.trailer-policy))]
@@ -1377,106 +1715,115 @@
           (stage-source! (&mut upload) driver (& pending.trailer-policy) cancel)])
         [(ExchangeStageEncoderErr error)
           (wipe-upload-buffer upload.frame)
-          (return
-            (fail-head pending phase (HttpExchangeRequestBodyError error) false))]
+          (fail-head pending phase (HttpExchangeRequestBodyError error) false)]
         [(ExchangeStageSourceErr error)
           (wipe-upload-buffer upload.frame)
-          (return
-            (fail-head pending phase (HttpExchangeSourceError error) false))]
+          (fail-head pending phase (HttpExchangeSourceError error) false)]
         [(ExchangeStageSourceEnd)
           ;; The response probe already allowed staging. Finalize on the
           ;; next step under fresh control, with no intervening I/O.
-          (set! pending.probe-upload false)]
+          (set! pending.probe-upload false)
+          (finish-upload-step pending upload (HttpExchangeAdvance))]
         [(ExchangeStageOk)
           (set!
             pending.counts.request-payload-consumed
-            upload.encoder.progress.payload-bytes)]))
-    (when
-      (= upload.offset upload.frame.len)
-      (source.body-wipe! (byte_buf.as-mut-bytes (&mut upload.frame)))
-      (set! upload.offset 0)
-      (set! upload.frame.len 0))
-    (set!
-      pending.upload.state
-      (if (and
-        (= upload.frame.len 0)
-        (match (& upload.encoder.state)
-          [(HttpRequestBodyComplete) true]
-          [_ false]))
-        (ExchangeUploadComplete)
-        (ExchangeUploading upload)))
-    (HttpExchangeHeadPending interest (HttpExchangePending pending))))
+            upload.encoder.progress.payload-bytes)
+          (finish-upload-step pending upload (HttpExchangeAdvance))]))))
+
+;: Feed buffered bytes to the response-head parser.
+(define (parse-buffered-head
+  [pending : HttpExchangeHeadCursor]
+  [parser : head.HttpResponseParser]) : HttpExchangeHeadStep
+  (let
+    [phase : HttpExchangePhase (HttpExchangeResponseHead)]
+    [available : i64 (- pending.receive.end pending.receive.start)]
+    [result
+      (head.response-parser-feed parser (exchange-suffix (& pending.receive)))]
+    (match result
+      [(HttpResponseFeedNeedInput next consumed)
+        (when
+          (!= consumed available)
+          (return
+            (fail-head pending phase (HttpExchangeInvalidCodecProgress) false)))
+        (set!
+          pending.counts.response-head-consumed
+          (+ pending.counts.response-head-consumed consumed))
+        (set! pending.receive.start pending.receive.end)
+        (set! pending.state (HttpExchangeReceiving next))
+        (HttpExchangeHeadPending
+          (HttpExchangeAdvance)
+          (HttpExchangePending pending))]
+      [(HttpResponseFeedComplete response consumed)
+        (when
+          (not (valid-progress? consumed available))
+          (return
+            (fail-head pending phase (HttpExchangeInvalidCodecProgress) false)))
+        (set! pending.receive.start (+ pending.receive.start consumed))
+        (set!
+          pending.counts.response-head-consumed
+          (+ pending.counts.response-head-consumed consumed))
+        (dispatch-head pending response)]
+      [(HttpResponseFeedErr error consumed)
+        (when
+          (or (< consumed 0) (> consumed available))
+          (return
+            (fail-head pending phase (HttpExchangeInvalidCodecProgress) false)))
+        (set!
+          pending.counts.response-head-consumed
+          (+ pending.counts.response-head-consumed consumed))
+        (fail-head pending phase (HttpExchangeHeadError error) false)])))
 
 ;: Feed available bytes to the head parser and retain the suffix for the next phase.
 (define (receive-head-step
   [pending : HttpExchangeHeadCursor]
   [parser : head.HttpResponseParser]
   [has-input : bool]) : HttpExchangeHeadStep
-  (let
-    [phase : HttpExchangePhase (HttpExchangeResponseHead)]
-    [capacity : i64 pending.limits.io-bytes]
-    (when
-      (= pending.receive.start pending.receive.end)
-      (match (exchange-read-once!
-        (& pending.connection.adapter)
-        (&mut pending.receive))
-        [(HttpExchangeTerminal signal)
-          (return
-            (fail-head pending phase (HttpExchangeTransport signal) false))]
-        [(HttpExchangeWouldBlock)
-          (set! pending.state (HttpExchangeReceiving parser))
-          (return
-            (HttpExchangeHeadPending
-              (head-read-interest! (&mut pending) has-input)
-              (HttpExchangePending pending)))]
-        [(HttpExchangeProgress count)
-          (when
-            (not (valid-progress? count capacity))
-            (return
-              (fail-head
-                pending
-                phase
-                (HttpExchangeInvalidIoCount count capacity)
-                false)))
-          (set! pending.receive.start 0)
-          (set! pending.receive.end count)]))
+  (if (< pending.receive.start pending.receive.end)
+    (parse-buffered-head pending parser)
     (let
-      [available : i64 (- pending.receive.end pending.receive.start)]
-      [result
-        (head.response-parser-feed parser (exchange-suffix (& pending.receive)))]
-      (match result
-        [(HttpResponseFeedNeedInput next consumed)
-          (when
-            (!= consumed available)
-            (return
-              (fail-head pending phase (HttpExchangeInvalidCodecProgress) false)))
-          (set!
-            pending.counts.response-head-consumed
-            (+ pending.counts.response-head-consumed consumed))
-          (set! pending.receive.start pending.receive.end)
-          (set! pending.state (HttpExchangeReceiving next))
-          (HttpExchangeHeadPending
-            (HttpExchangeAdvance)
-            (HttpExchangePending pending))]
-        [(HttpResponseFeedComplete response consumed)
-          (when
-            (not (valid-progress? consumed available))
-            (return
-              (fail-head pending phase (HttpExchangeInvalidCodecProgress) false)))
-          (set! pending.receive.start (+ pending.receive.start consumed))
-          (set!
-            pending.counts.response-head-consumed
-            (+ pending.counts.response-head-consumed consumed))
-          (dispatch-head pending response)]
-        [(HttpResponseFeedErr error consumed)
-          (when
-            (or (< consumed 0) (> consumed available))
-            (return
-              (fail-head pending phase (HttpExchangeInvalidCodecProgress) false)))
-          (set!
-            pending.counts.response-head-consumed
-            (+ pending.counts.response-head-consumed consumed))
-          (fail-head pending phase (HttpExchangeHeadError error) false)]))))
+      [phase : HttpExchangePhase (HttpExchangeResponseHead)]
+      [capacity : i64 pending.limits.io-bytes]
+      [probe? : bool (upload-active? (& pending.upload.state))]
+      [receive : HttpExchangeReceive pending.receive]
+      [io-step
+        (exchange-read-once! pending.connection.adapter (&mut receive) probe?)]
+      [io io-step.io]
+      [next-pending
+        (HttpExchangeHeadCursor
+          pending.identity
+          pending.request-plan
+          (HttpExchangeConnection io-step.adapter)
+          pending.state
+          pending.upload
+          pending.probe-upload
+          receive
+          pending.limits
+          pending.method
+          pending.trailer-policy
+          pending.close-requested
+          pending.informational
+          pending.counts)]
+      (match io
+        [(HttpExchangeTerminal signal)
+          (fail-head next-pending phase (HttpExchangeTransport signal) false)]
+        [(HttpExchangeWouldBlock)
+          (set! next-pending.state (HttpExchangeReceiving parser))
+          (let
+            [interest (head-read-interest! (&mut next-pending) has-input)]
+            (HttpExchangeHeadPending
+              interest
+              (HttpExchangePending next-pending)))]
+        [(HttpExchangeProgress count)
+          (if (not (valid-progress? count capacity))
+            (fail-head
+              next-pending
+              phase
+              (HttpExchangeInvalidIoCount count capacity)
+              false)
+            (begin
+              (set! next-pending.receive.start 0)
+              (set! next-pending.receive.end count)
+              (parse-buffered-head next-pending parser)))]))))
 
 ;: Dispatch a single send or receive step under the caller's deadline and cancellation decision.
 (define (drive-head
@@ -1743,6 +2090,19 @@
         (set! stream.receive.start (+ stream.receive.start consumed))
         (complete-body stream)])))
 
+;: Feed buffered response-body bytes into the active decoder.
+(define (feed-buffered-body
+  [stream : HttpExchangeBodyCursor]
+  [output : (&mut bytes)]
+  [output-capacity : i64]) : HttpExchangeBodyStep
+  (let
+    [available : i64 (- stream.receive.end stream.receive.start)]
+    [offered : i64
+      (if (= output-capacity 0)
+        1
+        (math.i64-min available output-capacity))]
+    (feed-body stream output offered)))
+
 ;: Advance the active decoder using buffered bytes, one bounded read, or a terminal signal.
 (define (drive-body
   [stream : HttpExchangeBodyCursor]
@@ -1771,36 +2131,42 @@
       (and (= output-capacity 0) (not bounded?))
       (return
         (HttpExchangeBodyPending (HttpExchangeOutput) (HttpExchangeBody stream))))
-    (when
-      (= stream.receive.start stream.receive.end)
+    (if (< stream.receive.start stream.receive.end)
+      (feed-buffered-body stream output output-capacity)
       (let
         [capacity : i64 (byte_buf.len (& stream.receive.storage))]
-        (match (exchange-read-once!
-          (& stream.connection.adapter)
-          (&mut stream.receive))
-          [(HttpExchangeTerminal signal) (return (finish-body stream signal))]
+        [receive : HttpExchangeReceive stream.receive]
+        [io-step
+          (exchange-read-once! stream.connection.adapter (&mut receive) false)]
+        [io io-step.io]
+        [next-stream
+          (HttpExchangeBodyCursor
+            stream.identity
+            stream.request-plan
+            stream.source-origin
+            stream.trailer-policy
+            (HttpExchangeConnection io-step.adapter)
+            stream.head
+            stream.decoder
+            receive
+            stream.close-requested
+            stream.counts)]
+        (match io
+          [(HttpExchangeTerminal signal) (finish-body next-stream signal)]
           [(HttpExchangeWouldBlock)
-            (return
-              (HttpExchangeBodyPending
-                (HttpExchangeReadable)
-                (HttpExchangeBody stream)))]
+            (HttpExchangeBodyPending
+              (HttpExchangeReadable)
+              (HttpExchangeBody next-stream))]
           [(HttpExchangeProgress count)
-            (when
-              (not (valid-progress? count capacity))
-              (return
-                (fail-body
-                  stream.connection
-                  (HttpExchangeInvalidIoCount count capacity)
-                  stream.counts)))
-            (set! stream.receive.start 0)
-            (set! stream.receive.end count)])))
-    (let
-      [available : i64 (- stream.receive.end stream.receive.start)]
-      [offered : i64
-        (if (= output-capacity 0)
-          1
-          (math.i64-min available output-capacity))]
-      (feed-body stream output offered))))
+            (if (not (valid-progress? count capacity))
+              (fail-body
+                next-stream.connection
+                (HttpExchangeInvalidIoCount count capacity)
+                next-stream.counts)
+              (begin
+                (set! next-stream.receive.start 0)
+                (set! next-stream.receive.end count)
+                (feed-buffered-body next-stream output output-capacity)))])))))
 
 ;: Fill caller storage with the next representation bytes, or advance framing.
 ;: Interruption after framing completion closes the transport and preserves

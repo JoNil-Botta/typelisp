@@ -31835,14 +31835,16 @@ entry:
             [(Ok negative-asm)
               (and
                 (be_state.backend-and4
-                  (asm-has? byte-asm "    movzbl %r12b, %r12d\n")
+                  (asm-has? byte-asm "    movzbl %r15b, %r12d\n")
                   (asm-lacks?
                     byte-asm
+                    "    movq %r15, %r12\n"
                     "    andq $255, %r12\n"
                     "    andl $255, %r12d\n")
-                  (asm-has? word-asm "    movzwl %r12w, %r12d\n")
+                  (asm-has? word-asm "    movzwl %r15w, %r12d\n")
                   (asm-lacks?
                     word-asm
+                    "    movq %r15, %r12\n"
                     "    andq $65535, %r12\n"
                     "    andl $65535, %r12d\n"))
                 (asm-has? negative-asm "    andl $254, %r12d\n"))]
@@ -52918,6 +52920,26 @@ entry:
         (reg-homes "%0=%r13")
         5)]
     [spilled-base-reuse : be_state.ResultCompilerBackend
+      (let
+        [state : be_state.CompilerBackendState
+          (be_state.compiler-backend-state-new
+            (ci.intern-compat-state-capture-active))]
+        [fn-state : be_state.CompilerBackendFunctionState
+          (be_state.compiler-backend-state-function-state state)]
+        [masks : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+        (for [i (iterator.range 0 6)]
+          (set! (array-ref masks i) -1))
+        (set-scratch-scavenge-ctx-occupied-masks! fn-state masks)
+        (compiler-backend-emit-test-instrs-target-with-backend-state
+          (irt.instrs
+            "%2 = gep %0, %1 : i64
+             %3 = load %2 : i64
+             %4 = mov %3 : i64")
+          (reg-homes "%0=spill:-16 %1=%r8 %3=%r12 %4=%rax")
+          5
+          (be_state.CompilerBackendTarget.Linux)
+          state))]
+    [spilled-base-free-scratch : be_state.ResultCompilerBackend
       (compiler-backend-emit-test-instrs
         (irt.instrs
           "%2 = gep %0, %1 : i64
@@ -52926,13 +52948,25 @@ entry:
         (reg-homes "%0=spill:-16 %1=%r8 %3=%r12 %4=%rax")
         5)]
     [spilled-base-alias-offset : be_state.ResultCompilerBackend
-      (compiler-backend-emit-test-instrs
-        (irt.instrs
-          "%2 = gep %0, %1 : i64
-           %3 = load %2 : i64
-           %4 = mov %3 : i64")
-        (reg-homes "%0=spill:-16 %1=%r12 %3=%r12 %4=%rax")
-        5)]
+      (let
+        [state : be_state.CompilerBackendState
+          (be_state.compiler-backend-state-new
+            (ci.intern-compat-state-capture-active))]
+        [fn-state : be_state.CompilerBackendFunctionState
+          (be_state.compiler-backend-state-function-state state)]
+        [masks : (__tl_dyn-array i64) (__tl_make-array i64 6)]
+        (for [i (iterator.range 0 6)]
+          (set! (array-ref masks i) -1))
+        (set-scratch-scavenge-ctx-occupied-masks! fn-state masks)
+        (compiler-backend-emit-test-instrs-target-with-backend-state
+          (irt.instrs
+            "%2 = gep %0, %1 : i64
+             %3 = load %2 : i64
+             %4 = mov %3 : i64")
+          (reg-homes "%0=spill:-16 %1=%r12 %3=%r12 %4=%rax")
+          5
+          (be_state.CompilerBackendTarget.Linux)
+          state))]
     (test.assert-true
       (asm-ok?
         const-rmw
@@ -52944,7 +52978,12 @@ entry:
         spilled-base-reuse
         (has "    movq -16(%rbp), %r12\n    movq (%r12,%r8,8), %r12\n")
         (lacks "%r10"))
-      "spilled-base dynamic GEP load reuses GP dst-home as base-reg")
+      "spilled-base dynamic GEP load reuses GP dst-home when scratches are exhausted")
+    (test.assert-true
+      (asm-ok?
+        spilled-base-free-scratch
+        (has "    movq -16(%rbp), %r10\n    movq (%r10,%r8,8), %r12\n"))
+      "spilled-base dynamic GEP load keeps %r10 when occupancy tracking is absent")
     (test.assert-true
       (asm-ok? spilled-base-alias-offset (lacks "    movq -16(%rbp), %r12\n"))
       "spilled-base GEP load does not reuse dst-home when dst-home == offset-home")))

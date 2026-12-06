@@ -12307,6 +12307,30 @@
           (compiler_abi.compiler-abi-register-spelling
             (array-ref be_operand.compiler-backend-scavenge-candidate-pool idx)))))))
 
+;; True iff occupancy tracking is active at the current emit point and every
+;; scratch candidate is live or excluded (so scavenging would book an emergency
+;; borrow). Returns false when occupancy tracking is absent, where scavenge
+;; falls back to its default scratch register without an emergency borrow.
+(define (compiler-backend-scratch-exhausted-here?
+  [backend-state : be_state.CompilerBackendState]
+  [exclude1 : (& exclude1 str)]
+  [exclude2 : (& exclude2 str)]) : bool
+  (let
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [point : i64
+      (be_state.compiler-backend-function-state-emission-point function-state)]
+    [occupied-masks : (__tl_dyn-array i64)
+      (be_state.compiler-backend-function-scratch-i64-array
+        function-state
+        be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks)]
+    (and
+      (>= point 0)
+      (> (array-length occupied-masks) 0)
+      (string.eq
+        (compiler-backend-free-scratch-reg-here backend-state exclude1 exclude2)
+        ""))))
+
 ;; When `n = 2^k - 1` with `k >= 3` (e.g. 7, 15, 31, 63, ...), return `(Some k)`
 ;; so constant multiplication can lower to `shlq $k; subq` (2c latency vs 3c
 ;; `imulq`). Factors 1 and 3 are handled earlier (identity / 1-cycle `leaq`).
@@ -18373,12 +18397,13 @@
       (compiler-backend-disp32-displacement offset scale gep-disp)]
     [dst-home : String
       (compiler-backend-var-register-home backend-state assignments dst)]
+    [load-size : i64
+      (be_operand.compiler-backend-type-size type-segment-bases (& load-ty))]
     [can-reuse-dst-base? : bool
       (and
         (not (be_operand.compiler-backend-float-type? (& load-ty)))
-        (<=
-          (be_operand.compiler-backend-type-size type-segment-bases (& load-ty))
-          8)
+        (> load-size 0)
+        (<= load-size 8)
         (not (string.eq dst-home ""))
         (not (be_operand.compiler-backend-string-prefix-at? dst-home "%xmm" 0))
         (not (string.eq dst-home "%rbp")))]
@@ -18424,11 +18449,9 @@
                 ;; base reuse across sibling loads when a free scratch exists).
                 (if (and
                   can-reuse-dst-base?
-                  (string.eq
-                    (compiler-backend-free-scratch-reg-here
-                      backend-state
-                      dst-home
-                      "")
+                  (compiler-backend-scratch-exhausted-here?
+                    backend-state
+                    dst-home
                     ""))
                   (string.copy (& dst-home))
                   (be_operand.compiler-backend-scavenge-reg
@@ -18509,12 +18532,10 @@
               (if (and
                 can-reuse-dst-base?
                 (not (string.eq dst-home offset-home))
-                (string.eq
-                  (compiler-backend-free-scratch-reg-here
-                    backend-state
-                    offset-home
-                    dst-home)
-                  ""))
+                (compiler-backend-scratch-exhausted-here?
+                  backend-state
+                  offset-home
+                  dst-home))
                 (string.copy (& dst-home))
                 (be_operand.compiler-backend-scavenge-reg
                   dst

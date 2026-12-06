@@ -10974,15 +10974,22 @@
   (let
     [session : cis.InternStructuralSessionHandle
       (lower-name-cache-structural-session names)]
-    (if (tc_core.tc-name-qualified-id? session name-id)
-      (lower-name-cache-resolve-logical-id
-        names
-        (tc_core.macro-hygiene-global-source-name-id-or session name-id name-id)
-        -1)
-      (let
-        [key : i64 (lower-module-name-key-id-by-id module-id name-id)]
-        ;; Selected imports are bindings in the cleanup owner's module.
-        (lower-name-cache-lookup-logical-id names key key)))))
+    [source-id : i64
+      (tc_core.macro-hygiene-global-source-name-id-or session name-id name-id)]
+    [hygiene-key-id : i64 (tc_core.tc-env-name-key-id session name-id)]
+    [hygiene-logical-id : i64
+      (if (= hygiene-key-id name-id)
+        -1
+        (lower-name-cache-lookup-logical-id names hygiene-key-id -1))]
+    (cond
+      [(>= hygiene-logical-id 0) hygiene-logical-id]
+      [(tc_core.tc-name-qualified-id? session name-id)
+        (lower-name-cache-resolve-logical-id names source-id -1)]
+      [else
+        (let
+          [key : i64 (lower-module-name-key-id-by-id module-id source-id)]
+          ;; Selected imports are bindings in the cleanup owner's module.
+          (lower-name-cache-lookup-logical-id names key key))])))
 
 (define (lower-reach-struct-field-cleanup-roots
   [all-functions : (& all-functions lower_i64_i64_map.Map)]

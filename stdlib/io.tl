@@ -962,42 +962,38 @@
       (if (string.eq (type-kind rendered-type) "region")
         write-piece
         (comptime.expr-int 0))]
-    (let
-      [fallback : comptime.Expr
-        `(match (stdlib.format.format-dispatch-with-piece-writer
-          ,template
-          (__tl_format_arguments ,@args)
-          0
-          ,write-raw
-          (if ,newline
-            1
-            0)
-          ,writer)
-          [(stdlib.format.FormatOk) unit]
-          [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)])]
-      (if (comptime.expr-string? template)
-        (let
-          [text : String (comptime.expr-string-value template)]
-          (if (= count 0)
-            `(stdlib.format.format-select-plain-template
-              ,template
-              (let
-                [__tl_print_literal : String ,template]
-                (stdlib.io.write-print-piece
-                  ,fd
-                  ,newline
-                  (& __tl_print_literal)))
-              ,fallback)
-            (if (= count 1)
-              (if (string.eq text "{}")
-                `(stdlib.io.print-positional-to-fd
-                  ,fd
-                  ,newline
-                  ,(comptime.expr-list-nth args 0)
-                  ,fallback)
-                fallback)
-              fallback)))
-        fallback))))
+    [fallback : comptime.Expr
+      `(match (stdlib.format.format-dispatch-with-piece-writer
+        ,template
+        (__tl_format_arguments ,@args)
+        0
+        ,write-raw
+        (if ,newline
+          1
+          0)
+        ,writer)
+        [(stdlib.format.FormatOk) unit]
+        [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)])]
+    (if (comptime.expr-string? template)
+      (let
+        [text : String (comptime.expr-string-value template)]
+        (if (= count 0)
+          `(stdlib.format.format-select-plain-template
+            ,template
+            (let
+              [__tl_print_literal : String ,template]
+              (stdlib.io.write-print-piece ,fd ,newline (& __tl_print_literal)))
+            ,fallback)
+          (if (= count 1)
+            (if (string.eq text "{}")
+              `(stdlib.io.print-positional-to-fd
+                ,fd
+                ,newline
+                ,(comptime.expr-list-nth args 0)
+                ,fallback)
+              fallback)
+            fallback)))
+      fallback)))
 
 ;: Format a literal template directly to stdout without a combined String.
 (defmacro (print [template : comptime.Expr] [args : comptime.Expr ...]) : unit

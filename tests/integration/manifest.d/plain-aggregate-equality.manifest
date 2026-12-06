@@ -1,0 +1,2 @@
+# Format: id|host|opt-levels|source|exit|stdout|stderr|source-imports|stdin
+plain_aggregate_equality|all|0,1,2|tests/integration/plain_aggregate_equality.tl|42|-|-|plain_equality_model.tl stdlib/math.tl|-

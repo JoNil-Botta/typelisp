@@ -248,7 +248,10 @@ expect() {
     [[ ${COMPREPLY[*]} == "$expected" ]]
 }
 expect cache ca
-expect 'location status verify --help -h' cache ''
+expect 'location status verify prune restore purge --help -h' cache ''
+expect '--manifest-path --message-format --apply --help -h' cache prune ''
+expect '--manifest-path --message-format' cache prune --apply ''
+expect '' cache restore ''
 expect location cache lo
 expect status cache st
 expect verify cache ve
@@ -270,7 +273,7 @@ case cq-errors
 step no-subcommand
 run cache
 exit 1
-stderr contains cache: expected 'location', 'status' or 'verify'
+stderr contains cache: expected 'location', 'status', 'verify', 'prune', 'restore' or 'purge'
 step unknown-subcommand
 run cache repair --message-format json
 exit 1
@@ -502,3 +505,270 @@ stderr empty
 sh jq -es '([.[] | select(.kind == "cache-reference") | [.dependency,.state,.integrity]] == [["inactive","missing","unverified"],["remote","verified","verified"]]) and .[-1].exit_code == 1' "{{dir}}/mixed" >/dev/null
 test ! -e "{{dir}}/git.log"
 sh rm -rf -- "{{short}}"
+
+# Prune, restore and purge a real verified entry, refs #8343. The probe holds
+# entry leases from other processes: a live holder, a killed parent whose
+# child is still running, and an exclusive holder that a build waits behind.
+case cq-prune
+file p/typelisp.pkg
+(package (name "prune_root") (version "1") (kind bin)
+  (dependencies (remote (github "a/b" (rev "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))))
+end-file
+file p/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 remote.answer)
+end-file
+file p/typelisp.lock
+(typelisp-lock (version "v1")
+  (dependencies
+    (dependency (alias "remote") (url "https://github.com/a/b.git")
+      (pin (rev "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+      (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))))
+end-file
+file surplus.lock
+(typelisp-lock (version "v1")
+  (dependencies
+    (dependency (alias "other_target") (url "https://github.com/a/b.git")
+      (pin (rev "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+      (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    (dependency (alias "remote") (url "https://github.com/a/b.git")
+      (pin (rev "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+      (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))))
+end-file
+file unreferenced.lock
+(typelisp-lock (version "v1")
+  (dependencies
+    (dependency (alias "remote") (url "https://github.com/a/b.git")
+      (pin (rev "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+      (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))))
+end-file
+file dep/typelisp.pkg
+(package (name "prune_dep") (version "1") (kind staticlib))
+end-file
+file dep/src/lib.tl
+(define answer : i64 0)
+end-file
+file -x gitconfig
+[url "{{native-dir}}/dep"]
+    insteadOf = https://github.com/a/b.git
+end-file
+file outside
+outside the cache
+end-file
+# probe hold|parent LEASE READY RELEASE, probe wait READY RELEASE,
+# probe exclusive LEASE READY RELEASE ENTRY, probe remove PARENT NAME.
+file probe.tl
+(import stdlib.byte_buf)
+(import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
+(import stdlib.io)
+(import stdlib.process)
+(import stdlib.str_cat_runtime as str_cat)
+(import stdlib.string)
+(import stdlib.time)
+(define (ready! [path : (& str)]) : unit
+  (io.write-file path (byte_buf.str-as-bytes "ready\n")))
+(define (await [path : (& str)]) : unit
+  (let [tries : i64 0]
+    (while (and (< tries 1200) (not (io.file-exists? (string.copy path))))
+      (match (time.sleep-ms 50) [_ unit])
+      (set! tries (+ tries 1)))))
+(define (main) : i64
+  (let [mode : String (io.arg 1)]
+    (cond
+      [(string.eq (& mode) "wait")
+        (ready! (& (io.arg 2)))
+        (await (& (io.arg 3)))
+        0]
+      [(string.eq (& mode) "remove")
+        (with
+          ([root (rooted.open-root (& (io.arg 2)) rooted.never-cancelled) rooted.drop-directory])
+          (let
+            [status : rooted.Status (rooted.remove-entry-tree! (& root) (& (io.arg 3)))]
+            (match status.operation
+              [(Ok) 0]
+              [(or (UnsafeResolution) (WrongKind)) 10]
+              [_ 11])))]
+      [(string.eq (& mode) "exclusive")
+        (match (fs.file-lock-try-acquire (& (io.arg 2)))
+          [(LockedFsFileTryLock _)
+            (ready! (& (io.arg 3)))
+            (await (& (io.arg 4)))
+            (match (fs.try-rename (& (io.arg 5)) (& (str_cat.str-cat (io.arg 5) ".moved")))
+              [(OkIoUnit) 0]
+              [(ErrIoUnit _) 4])]
+          [_ 3])]
+      [else
+        (match (fs.file-lock-acquire-shared (& (io.arg 2)))
+          [(OkFsFileLock _)
+            (if (string.eq (& mode) "parent")
+              (match (process.start
+                (process.command-with-arg
+                  (process.command-with-arg
+                    (process.command-with-arg
+                      (process.command (io.arg 0) (process.args-single (io.arg 0)))
+                      "wait")
+                    (io.arg 3))
+                  (io.arg 4)))
+                [(OkProcessChild child)
+                  ;; The test kills this parent before cleanup reaps the child.
+                  (with ([owned child process.cleanup-process-child])
+                    (await (& (io.arg 4)))
+                    0)]
+                [_ 5])
+              (begin
+                (ready! (& (io.arg 3)))
+                (await (& (io.arg 4)))
+                0))]
+          [_ 2])])))
+end-file
+sh mkdir -p "{{dir}}/bin" "{{dir}}/prefs/typelisp" "{{root}}/target/exp"
+sh . "{{root}}/scripts/lib-package-lock-test-wait.sh"
+sh CCV_short=$(mktemp -d "{{root}}/target/exp/r.XXXXXX")
+sh jq -n --arg cache "$(cc_native_path "{{short}}")" '{version:1, "cache-dir":$cache}' > "{{dir}}/prefs/typelisp/config.json"
+sh CCV_cfg=$(cc_native_path "{{dir}}/prefs")
+sh git -C "{{dir}}/dep" init -q --object-format=sha1 && git -C "{{dir}}/dep" add typelisp.pkg src
+sh git -C "{{dir}}/dep" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "prune fixture"
+sh CCV_commit=$(git -C "{{dir}}/dep" rev-parse HEAD); sed -i "s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/{{commit}}/g" "{{dir}}/p/typelisp.pkg" "{{dir}}/p/typelisp.lock" "{{dir}}/surplus.lock"
+sh CCV_slot=$(printf 'https://github.com/a/b.git#%s' "{{commit}}" | sha256sum | cut -d ' ' -f1)
+sh cp "{{dir}}/p/typelisp.lock" "{{dir}}/active.lock"
+step fixture
+run build "{{dir}}/probe.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/probe{{exe}}"
+stderr empty
+step populate
+cwd p
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" build --locked --opt-level 0
+stdout contains Built target/dev/prune_root
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache location --message-format json > "{{dir}}/location"
+stderr empty
+sh CCV_croot=$(jq -rs '.[0].root' "{{dir}}/location"); CCV_entry="$CCV_croot/git/{{slot}}"; CCV_lease=$(cc_native_path "$CCV_croot/git/{{slot}}.lease")
+test -f "{{entry}}/typelisp-cache-entry.txt"
+
+step every-lock-row-protects
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune
+stderr empty
+stdout not-contains candidate
+sh cp "{{dir}}/surplus.lock" "{{dir}}/p/typelisp.lock"
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply
+stderr empty
+stdout not-contains candidate
+stdout not-contains pruned
+test -d "{{entry}}"
+
+step dry-run-is-read-only
+sh cp "{{dir}}/unreferenced.lock" "{{dir}}/p/typelisp.lock"
+sh find "{{dir}}/p" "{{croot}}" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort > "{{dir}}/plan.before"
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune > "{{dir}}/plan.1"
+stderr empty
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --message-format json > "{{dir}}/plan.json"
+stderr empty
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune > "{{dir}}/plan.2"
+stderr empty
+sh cmp "{{dir}}/plan.1" "{{dir}}/plan.2" && grep -Fx "candidate git/{{slot}} unreferenced" "{{dir}}/plan.1"
+sh jq -es --arg slot "{{slot}}" '[.[] | select(.kind == "cache-prune") | [.action,.slot,.detail]] == [["candidate",$slot,"unreferenced"]] and .[-1].exit_code == 0' "{{dir}}/plan.json" >/dev/null
+sh find "{{dir}}/p" "{{croot}}" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort > "{{dir}}/plan.after"
+sh cmp "{{dir}}/plan.before" "{{dir}}/plan.after"
+
+step live-reader-is-skipped
+sh "{{dir}}/bin/probe{{exe}}" hold "{{lease}}" "$(cc_native_path "{{dir}}/held")" "$(cc_native_path "{{dir}}/held.go")" > "{{dir}}/hold.out" 2> "{{dir}}/hold.err" & CCV_holder=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/held" ready "{{holder}}" hold
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply
+stderr empty
+stdout contains skipped git/{{slot}} in-use
+test -d "{{entry}}"
+sh : > "{{dir}}/held.go" && wait "{{holder}}"
+
+step killed-parent-child-keeps-lease
+sh "{{dir}}/bin/probe{{exe}}" parent "{{lease}}" "$(cc_native_path "{{dir}}/orphan")" "$(cc_native_path "{{dir}}/orphan.go")" > "{{dir}}/parent.out" 2> "{{dir}}/parent.err" & CCV_parent=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/orphan" ready "{{parent}}" parent
+sh kill -9 "{{parent}}"; wait "{{parent}}" || true
+# Linux children inherit the lease. Windows children of a killed parent do
+# not, so the entry is pruned there; the next step restores it.
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply > "{{dir}}/orphan.prune"
+stderr empty
+sh if [ "{{host-target}}" = linux-x86_64 ]; then grep -Fx "skipped git/{{slot}} in-use" "{{dir}}/orphan.prune" && test -d "{{entry}}"; else grep -F "pruned git/{{slot}} " "{{dir}}/orphan.prune"; fi
+sh : > "{{dir}}/orphan.go"; attempt=0; while [ -d "{{entry}}" ] && ! env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply --manifest-path "{{dir}}/p/typelisp.pkg" | grep -F pruned >/dev/null; do attempt=$((attempt + 1)); [ "$attempt" -lt 100 ] || exit 1; sleep 0.1; done
+sh CCV_token=$(ls "{{croot}}/prune"); test "$(printf '%s\n' "$CCV_token" | wc -l)" = 1
+test ! -e "{{entry}}"
+test -d "{{entry}}.pruned.{{token}}"
+test -f "{{croot}}/prune/{{token}}/record"
+sh ! grep -F 'github' "{{croot}}/prune/{{token}}/record"
+
+step restore-refuses-bad-tokens-and-occupied-slot
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache restore ../1-1
+exit 1
+stdout contains error - invalid prune token
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache restore
+exit 1
+stderr contains cache: expected a prune token
+sh mkdir "{{entry}}" && printf 'newer\n' > "{{entry}}/occupant"
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache restore {{token}}
+exit 1
+stdout contains error - destination occupied
+sh grep -Fx newer "{{entry}}/occupant" && rm -r "{{entry}}"
+test -d "{{entry}}.pruned.{{token}}"
+
+step restore-then-verify
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache restore {{token}}
+stderr empty
+stdout contains restored git/{{slot}} {{token}}
+test ! -e "{{croot}}/prune/{{token}}"
+sh cp "{{dir}}/active.lock" "{{dir}}/p/typelisp.lock"
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache verify
+stderr empty
+
+step waiting-reader-sees-clean-miss
+sh "{{dir}}/bin/probe{{exe}}" exclusive "{{lease}}" "$(cc_native_path "{{dir}}/ex")" "$(cc_native_path "{{dir}}/ex.go")" "$(cc_native_path "{{entry}}")" > "{{dir}}/ex.out" 2> "{{dir}}/ex.err" & CCV_ex=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/ex" ready "{{ex}}" ex
+sh env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0 --message-format json > "{{dir}}/waiting.out" 2> "{{dir}}/waiting.err" & CCV_reader=$!
+sh sleep 1; kill -0 "{{reader}}"
+sh : > "{{dir}}/ex.go"; wait "{{ex}}"; wait "{{reader}}"
+sh jq -es 'any(.[]; .kind == "git-cache" and .outcome == "miss") and any(.[]; .kind == "git-cache" and .outcome == "published") and .[-1].exit_code == 0' "{{dir}}/waiting.out" >/dev/null
+test -f "{{entry}}/typelisp-cache-entry.txt"
+test -d "{{entry}}.moved"
+
+step corrupt-winner-in-use-is-not-moved
+sh printf 'typelisp-package-cache-v1\nurl=%s\ncommit=stale\n' https://github.com/a/b.git > "{{entry}}/typelisp-cache-entry.txt"
+sh "{{dir}}/bin/probe{{exe}}" hold "{{lease}}" "$(cc_native_path "{{dir}}/corrupt-held")" "$(cc_native_path "{{dir}}/corrupt-held.go")" > "{{dir}}/corrupt-hold.out" 2> "{{dir}}/corrupt-hold.err" & CCV_holder=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/corrupt-held" ready "{{holder}}" hold
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
+exit 1
+stderr contains cache entry is corrupt and in use by another process
+sh grep -Fx commit=stale "{{entry}}/typelisp-cache-entry.txt"
+test ! -e "{{entry}}.corrupt.1"
+sh : > "{{dir}}/corrupt-held.go" && wait "{{holder}}"
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0
+stdout contains prune_root
+test -d "{{entry}}.corrupt.1"
+sh ! grep -Fx commit=stale "{{entry}}/typelisp-cache-entry.txt"
+
+step purge-owns-only-the-generation
+sh rm -rf "{{entry}}.moved" "{{entry}}.corrupt.1"; cp "{{dir}}/unreferenced.lock" "{{dir}}/p/typelisp.lock"
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply > "{{dir}}/second.prune"
+stderr empty
+sh CCV_token=$(ls "{{croot}}/prune")
+sh if [ "{{host-target}}" = linux-x86_64 ]; then ln -s "{{dir}}/outside" "{{entry}}.pruned.{{token}}/escape"; fi
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache purge {{token}}
+stderr empty
+stdout contains purged git/{{slot}} {{token}}
+test ! -e "{{entry}}.pruned.{{token}}"
+test ! -e "{{croot}}/prune/{{token}}"
+test -f "{{entry}}.lease"
+test -f "{{dir}}/outside"
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache status
+stderr empty
+stdout not-contains invalid cache slot name
+
+step remove-entry-tree-rejects-links
+sh mkdir -p "{{dir}}/rm/tree/sub" && printf 'x\n' > "{{dir}}/rm/tree/sub/file"
+sh mkdir -p "{{dir}}/outside-dir" && printf 'keep\n' > "{{dir}}/outside-dir/sentinel"
+sh if [ "{{host-target}}" = linux-x86_64 ]; then ln -s "{{dir}}/outside-dir" "{{dir}}/rm/link" && ln -s "{{dir}}/outside" "{{dir}}/rm/tree/escape"; else cmd //c mklink /J "$(cc_native_path "{{dir}}/rm/link")" "$(cc_native_path "{{dir}}/outside-dir")" >/dev/null && cmd //c mklink /J "$(cc_native_path "{{dir}}/rm/tree/escape")" "$(cc_native_path "{{dir}}/outside-dir")" >/dev/null; fi
+exec "{{dir}}/bin/probe{{exe}}" remove "{{native-dir}}/rm" link
+exit 10
+test -f "{{dir}}/outside-dir/sentinel"
+sh test -L "{{dir}}/rm/link" || test -e "{{dir}}/rm/link"
+exec "{{dir}}/bin/probe{{exe}}" remove "{{native-dir}}/rm" tree
+exit 0
+test ! -e "{{dir}}/rm/tree"
+test -f "{{dir}}/outside-dir/sentinel"
+test -f "{{dir}}/outside"

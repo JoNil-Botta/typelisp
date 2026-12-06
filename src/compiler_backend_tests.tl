@@ -25795,12 +25795,14 @@ entry:
         4
         (& params)
         blocks
-        (backend.compiler-backend-function-use-counts
-          4
-          (irt.blocks
-            "entry:
-               %3 = load %2 : i64
-               %2 = addr_of %1")))]
+        (&
+          (backend.compiler-backend-function-use-counts
+            4
+            (&
+              (irt.blocks
+                "entry:
+                   %3 = load %2 : i64
+                   %2 = addr_of %1")))))]
     (test.assert-true
       (< (be_operand.compiler-backend-forwarded-addr-of-src state 2) 0)
       "a parameter use cannot become a later address definition")))
@@ -25914,7 +25916,7 @@ entry:
       (match (be_calls.compiler-backend-phi-copy-list-decision
         state
         assignments
-        (compiler-backend-test-clone-phi-copy-seq (& copies)))
+        copies)
         [(CompilerParallelMoveUnblocked dst) (= dst 4)]
         [_ false])
       "materialization has no source register, so this is not a swap cycle")
@@ -51272,11 +51274,12 @@ entry:
         ".Lswbanchor_ret"
         0
         (ir.compiler-ir-label-none)
-        (compiler-backend-swb-fix-block-list
-          (__tl_make-array
-            (ir.compiler-ir-label "entry")
-            (ir.compiler-ir-label "body")
-            (ir.compiler-ir-label "early")))
+        (&
+          (compiler-backend-swb-fix-block-list
+            (__tl_make-array
+              (ir.compiler-ir-label "entry")
+              (ir.compiler-ir-label "body")
+              (ir.compiler-ir-label "early"))))
         false)]
     [store-framed : backend.CompilerBackendSwbPlan
       (backend.compiler-backend-swb-plan-for
@@ -51285,11 +51288,12 @@ entry:
         ".Lswbanchor_ret"
         0
         (ir.compiler-ir-label-none)
-        (compiler-backend-swb-fix-block-list
-          (__tl_make-array
-            (ir.compiler-ir-label "entry")
-            (ir.compiler-ir-label "body")
-            (ir.compiler-ir-label "early")))
+        (&
+          (compiler-backend-swb-fix-block-list
+            (__tl_make-array
+              (ir.compiler-ir-label "entry")
+              (ir.compiler-ir-label "body")
+              (ir.compiler-ir-label "early"))))
         true)]
     [clean-fpo : backend.CompilerBackendSwbPlan
       (backend.compiler-backend-swb-plan-for
@@ -51298,11 +51302,12 @@ entry:
         ".Lswbanchor_ret"
         0
         (ir.compiler-ir-label-none)
-        (compiler-backend-swb-fix-block-list
-          (__tl_make-array
-            (ir.compiler-ir-label "entry")
-            (ir.compiler-ir-label "body")
-            (ir.compiler-ir-label "early")))
+        (&
+          (compiler-backend-swb-fix-block-list
+            (__tl_make-array
+              (ir.compiler-ir-label "entry")
+              (ir.compiler-ir-label "body")
+              (ir.compiler-ir-label "early"))))
         false)]
     [reload-fpo : backend.CompilerBackendSwbPlan
       (backend.compiler-backend-swb-plan-for
@@ -51311,11 +51316,12 @@ entry:
         ".Lswbanchor_ret"
         0
         (ir.compiler-ir-label-none)
-        (compiler-backend-swb-fix-block-list
-          (__tl_make-array
-            (ir.compiler-ir-label "entry")
-            (ir.compiler-ir-label "body")
-            (ir.compiler-ir-label "early")))
+        (&
+          (compiler-backend-swb-fix-block-list
+            (__tl_make-array
+              (ir.compiler-ir-label "entry")
+              (ir.compiler-ir-label "body")
+              (ir.compiler-ir-label "early"))))
         false)]
     [reload-framed : backend.CompilerBackendSwbPlan
       (backend.compiler-backend-swb-plan-for
@@ -51324,7 +51330,7 @@ entry:
         ".Lswbanchor_ret"
         0
         (ir.compiler-ir-label-none)
-        (compiler-backend-swb-fix-block-list labels)
+        (& (compiler-backend-swb-fix-block-list labels))
         true)]
     (test.assert-true
       (not (ir.compiler-ir-label-some? store-fpo.label))

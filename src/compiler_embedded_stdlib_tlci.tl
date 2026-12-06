@@ -2216,8 +2216,10 @@
 ;; operand-expr-type-kind-eq: the same probe over an Expr operand's
 ;; produced type, so `(match (type-kind (comptime.expr-type v)) ...)`
 ;; dispatches without materializing the type on the value stack. An
-;; untyped Expr operand is a malformed request here; the value-position
-;; expr-type op reports the interpreted diagnostic instead.
+;; untyped Expr operand fails the way the value-position expr-type op does:
+;; it notes a failed operand for the macro walk (#8871) and latches the
+;; untyped diagnostic, which the transformer's next status callback reports.
+;; The probe answers 0 because the data result has no diagnostic channel.
 (define (compiler-comptime-host-callback-operand-expr-type-kind-eq
   [session : i64]
   [arg-a : i64]
@@ -2228,7 +2230,7 @@
     (if (or (host-bad-operand? arg-a) (host-bad-bytes? arg-b _arg-c))
       -3
       (match (& (array-ref compiler-comptime-host-operands arg-a))
-        [(Expr _ ty)
+        [(Expr node ty)
           (let
             [pools : ast.AstNodePoolContext (host-session-pools)]
             [actual-ty : ast.AstType
@@ -2236,7 +2238,20 @@
                 pools
                 (& ty))]
             (if (ctfe_support.ctfe-untyped-expr-type? actual-ty)
-              -3
+              (begin
+                (when
+                  (and
+                    (ctfe_support.ctfe-failed-expr-type? actual-ty)
+                    (>= node 0))
+                  (ctfe_support.ctfe-failed-operand-note-for-state!
+                    (array-ref host-session-macro-state 0)
+                    node
+                    pools))
+                (set!
+                  host-session-status
+                  (host-diagnostic!
+                    (ctfe_support.ctfe-expr-type-untyped-message)))
+                0)
               (if (string.eq
                 (let
                   [host-reflections : ctfe_support.CtfeReflectInfoList

@@ -454,21 +454,23 @@ assert_macro_profile_counts \
 # disjunction, and the fixed-float shape check one more disjunction. Debug
 # builders add three conjunctions for indentation and closing punctuation.
 # `string.parse-i64` adds three conjunctions (digit scan, digit range, and
-# overflow cutoff) and two disjunctions (sign and overflow test).
-CORE_AND_CALLS=91
+# overflow cutoff) and two disjunctions (sign and overflow test). The file
+# registry's handle validity snapshot adds one conjunction that pairs the
+# open/busy state with the token's slot generation.
+CORE_AND_CALLS=92
 if [ "$NL_HOST_OS" = windows ]; then
     # stdlib.io adds one conjunction for the first-writer TLS slot CAS
     # and one for the TlsGetValue error check in every batch entry.
-    CORE_AND_CALLS=93
+    CORE_AND_CALLS=94
 fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/and 2 \
     "$CORE_AND_CALLS" "$CORE_AND_CALLS" "$ROW_COUNT"
-# The file registry adds two handle bounds checks and one open/busy check.
-# The Windows open-error mapping contributes two additional disjunctions.
-CORE_OR_CALLS=27
+# The file registry adds one token slot/generation check and one open/busy
+# check. The Windows open-error mapping contributes two additional disjunctions.
+CORE_OR_CALLS=26
 if [ "$NL_HOST_OS" = windows ]; then
-    CORE_OR_CALLS=29
+    CORE_OR_CALLS=28
 fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/or 2 \

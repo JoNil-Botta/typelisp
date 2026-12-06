@@ -75010,7 +75010,12 @@
   (:cold) : unit
   (ir.compiler-debug-type-graph-push-member!
     (&mut types.graph)
-    (ir.CompilerDebugTypeMember variant name name-id type-id offset)))
+    (ir.CompilerDebugTypeMember
+      variant
+      (string.copy (& name))
+      name-id
+      type-id
+      offset)))
 
 ;; The node id of TY, building it and everything it reaches on first use.
 (define (lower-debug-type-id!
@@ -75295,8 +75300,13 @@
   [ty : ast.AstType]
   [key : String])
   (:cold) : i64
+  ;; Nominal display names and field names are views into intern-owned
+  ;; storage. The debug graph outlives lowering and a reused driver state can
+  ;; release that storage before the backend renders DWARF, so the graph owns
+  ;; copies (members copy theirs in `lower-debug-member!`).
   (let
-    [name : String (tc_core.tc-nominal-name-id-display name-id)]
+    [name : String
+      (string.copy (& (tc_core.tc-nominal-name-id-display name-id)))]
     [id : i64
       (lower-debug-type-push!
         types

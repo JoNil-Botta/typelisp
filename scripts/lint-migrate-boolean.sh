@@ -29,10 +29,10 @@ findings=$1
 regex=$2
 [ -f "$findings" ] || { echo "missing findings file: $findings" >&2; exit 2; }
 
-files=$(awk -v re="$regex" '
+files=$(LINT_MIGRATE_REGEX=$regex awk '
     / noncanonical boolean expression: / {
         split($0, part, ":")
-        if (part[1] ~ re) print part[1]
+        if (part[1] ~ ENVIRON["LINT_MIGRATE_REGEX"]) print part[1]
     }
 ' "$findings" | LC_ALL=C sort -u)
 
@@ -40,7 +40,8 @@ total=0
 for file in $files; do
     [ -f "$file" ] || { echo "skip missing $file" >&2; continue; }
     tmp="$file.lint-migrate.$$"
-    count=$(awk -v target="$file" -v out="$tmp" '
+    final_newline=$(tail -c 1 "$file" | wc -l | tr -d ' ')
+    count=$(awk -v target="$file" -v out="$tmp" -v final_newline="$final_newline" '
         FNR == 1 { fileno++ }
         fileno == 1 {
             if (index($0, target ":") != 1) next
@@ -66,6 +67,8 @@ for file in $files; do
                 while (p <= len) {
                     c = substr(src, p, 1)
                     if (c == "\"") { p = string_end(p); continue }
+                    if (c == "\047" && substr(src, p + 2, 1) == "\047") { p += 3; continue }
+                    if (c == "\047" && substr(src, p + 1, 1) == "\\" && substr(src, p + 3, 1) == "\047") { p += 4; continue }
                     if (c == ";") { while (p <= len && substr(src, p, 1) != "\n") p++; continue }
                     if (c == "(" || c == "[") depth++
                     else if (c == ")" || c == "]") { depth--; if (depth == 0) return p + 1 }
@@ -98,7 +101,7 @@ for file in $files; do
             return substr(src, p, e - p)
         }
         # Try one rewrite at p; sets rep_end/rep_text and returns 1.
-        function rewrite(p,    q, head, inner, op, inner_end, after, c1, c1e, b1, b2, b1e, b2e, close) {
+        function rewrite(p,    q, head, inner, op, inner_end, after, c1, c1e, b1, b2, b1e, b2e, cl) {
             if (substr(src, p, 1) != "(") return 0
             q = p + 1
             head = atom_at(q)
@@ -110,9 +113,9 @@ for file in $files; do
                 if (!is_space(substr(src, inner + 1 + length(op), 1))) return 0
                 inner_end = datum_end(inner)
                 if (inner_end == 0) return 0
-                close = skip_space(inner_end)
-                if (substr(src, close, 1) != ")") return 0
-                rep_end = close + 1
+                cl = skip_space(inner_end)
+                if (substr(src, cl, 1) != ")") return 0
+                rep_end = cl + 1
                 rep_text = "(" (op == "=" ? "!=" : "=") substr(src, inner + 1 + length(op), inner_end - inner - 1 - length(op))
                 return 1
             }
@@ -127,9 +130,9 @@ for file in $files; do
                 b2 = skip_space(b1e)
                 if (b2 == b1e) return 0
                 b2e = datum_end(b2)
-                close = skip_space(b2e)
-                if (substr(src, close, 1) != ")") return 0
-                rep_end = close + 1
+                cl = skip_space(b2e)
+                if (substr(src, cl, 1) != ")") return 0
+                rep_end = cl + 1
                 if (substr(src, b1, b1e - b1) == "true" && substr(src, b2, b2e - b2) == "false")
                     rep_text = substr(src, c1, c1e - c1)
                 else if (substr(src, b1, b1e - b1) == "false" && substr(src, b2, b2e - b2) == "true")
@@ -140,6 +143,9 @@ for file in $files; do
             return 0
         }
         END {
+            len = length(src)
+            # Keep a missing final newline missing.
+            if (!final_newline) src = substr(src, 1, len - 1)
             len = length(src)
             for (i = 1; i <= n; i++) {
                 start[i] = line_start[want_line[i]] + want_col[i] - 1

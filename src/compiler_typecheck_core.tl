@@ -135698,23 +135698,47 @@
     [result : bool (macro-decl-cannot-fire? state expr-bases (& decl))]
     result))
 
-;; Whether the program contains any `(type T)` literal (AstExpr.TypeLiteral). ALL
-;; CTFE reflection/layout queries (ctfe-reflect-resolve-type for a `(type T)`,
-;; and every reflection/layout builtin -- size-of/struct-field-*/enum-variant-*/
-;; ...) take a type-literal argument, and type literals are comptime-only (they
-;; can't appear in runtime code). So a program with no type literal never queries
-;; the CTFE metadata, and `tc-ctfe-env` can hand back an empty env instead of
-;; building the whole-program reflection + layout tables (tens of MB, O(types^2)).
-;; Macro `expr-type` calls also need metadata, but macro expansion tracks those
-;; from defmacro bodies instead of making this whole-program scan normalize every
-;; call head.
-;; Conservative: any unrecognized expression returns `true` (build), so a future
-;; node that could host a type literal is never silently skipped.
-(define (ctfe-node-has-type-literal?
+;; The pre-expansion CTFE prescan records two whole-program facts in the macro
+;; state:
+;; - `ctfe-needs-metadata`: the program contains a `(type T)` literal
+;;   (AstExpr.TypeLiteral). ALL CTFE reflection/layout queries
+;;   (ctfe-reflect-resolve-type for a `(type T)`, and every reflection/layout
+;;   builtin -- size-of/struct-field-*/enum-variant-*/...) take a type-literal
+;;   argument, and type literals are comptime-only (they can't appear in runtime
+;;   code). So a program with no type literal never queries the CTFE metadata,
+;;   and `tc-ctfe-env` can hand back an empty env instead of building the
+;;   whole-program reflection + layout tables (tens of MB, O(types^2)). Macro
+;;   `expr-type` calls also need metadata, but macro expansion tracks those from
+;;   defmacro bodies instead of making this whole-program scan normalize every
+;;   call head.
+;; - module-value reflection: the program calls a module-value query, which
+;;   needs only the compact signature index.
+;; The caller presets each fact it already knows. The walk only ever sets a fact
+;; to true, and every visitor returns true once BOTH facts are decided, so the
+;; walk stops there and never stops while a fact is still open.
+;; Conservative: any unrecognized expression counts as a type literal (build),
+;; so a future node that could host a type literal is never silently skipped.
+(define (ctfe-prescan-decided? [state : TcMacroState]) : bool
+  (and
+    (tc-macro-walk-field state ctfe-needs-metadata)
+    (ctfe_support.ctfe-module-value-reflection-enabled-for-state?
+      (tc-macro-ctfe-state state))))
+
+(define (ctfe-prescan-note-type-literal! [state : TcMacroState]) : bool
+  (tc-macro-walk-set! state ctfe-needs-metadata true)
+  (ctfe-prescan-decided? state))
+
+(define (ctfe-prescan-note-module-value! [state : TcMacroState]) : bool
+  (ctfe_support.ctfe-module-value-reflection-enable-for-state!
+    (tc-macro-ctfe-state state)
+    true)
+  (ctfe-prescan-decided? state))
+
+(define (ctfe-prescan-node!
   [expr-bases : i64]
   [state : TcMacroState]
   [id : i64]) : bool
-  (ctfe-expr-has-type-literal?
+  (ctfe-prescan-expr!
     expr-bases
     state
     (ast.ast-expr-segment-bases-get expr-bases id)))
@@ -135737,86 +135761,74 @@
           (ctfe_support.ctfe-comptime-helper-call-name-id source-id)))]
     [_ false]))
 
-;; Function arguments are eager. Use this at the declaration-list boundary so
-;; an earlier type literal cannot stop the combined metadata/query prescan
-;; before it reaches a later macro body.
-(define (ctfe-reflection-prescan-or [left : bool] [right : bool]) : bool
-  (or left right))
-
-(define (ctfe-exprs-have-type-literal?
+(define (ctfe-prescan-exprs!
   [expr-bases : i64]
   [state : TcMacroState]
   [exprs : ast.AstExprList]) : bool
-  (ctfe-exprs-have-type-literal-at? expr-bases state (& exprs) 0))
+  (ctfe-prescan-exprs-at! expr-bases state (& exprs) 0))
 
-(define (ctfe-exprs-have-type-literal-at?
+(define (ctfe-prescan-exprs-at!
   [expr-bases : i64]
   [state : TcMacroState]
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]) : bool
   (if (>= index exprs.len)
     false
-    (ctfe-reflection-prescan-or
-      (ctfe-node-has-type-literal?
+    (or
+      (ctfe-prescan-node!
         expr-bases
         state
         (ast.ast-expr-list-get exprs index 0))
-      (ctfe-exprs-have-type-literal-at? expr-bases state exprs (+ index 1)))))
+      (ctfe-prescan-exprs-at! expr-bases state exprs (+ index 1)))))
 
-(define (ctfe-arms-have-type-literal?
+(define (ctfe-prescan-arms!
   [expr-bases : i64]
   [state : TcMacroState]
   [arms : ast.AstMatchArmList]) : bool
-  (ctfe-arms-have-type-literal-at? expr-bases state (& arms) 0))
+  (ctfe-prescan-arms-at! expr-bases state (& arms) 0))
 
-(define (ctfe-arms-have-type-literal-at?
+(define (ctfe-prescan-arms-at!
   [expr-bases : i64]
   [state : TcMacroState]
   [arms : (& arms ast.AstMatchArmList)]
   [index : i64]) : bool
   (if (>= index arms.len)
     false
-    (ctfe-reflection-prescan-or
+    (or
       (match (ast.ast-match-arm-list-get
         arms
         index
         (ast.ast-match-arm-fallback))
-        [(Arm _ body-box)
-          (ctfe-node-has-type-literal? expr-bases state body-box)])
-      (ctfe-arms-have-type-literal-at? expr-bases state arms (+ index 1)))))
+        [(Arm _ body-box) (ctfe-prescan-node! expr-bases state body-box)])
+      (ctfe-prescan-arms-at! expr-bases state arms (+ index 1)))))
 
-(define (ctfe-bindings-have-type-literal?
+(define (ctfe-prescan-bindings!
   [expr-bases : i64]
   [state : TcMacroState]
   [bindings : ast.AstLetBindingList]) : bool
-  (ctfe-bindings-have-type-literal-at? expr-bases state (& bindings) 0))
+  (ctfe-prescan-bindings-at! expr-bases state (& bindings) 0))
 
-(define (ctfe-bindings-have-type-literal-at?
+(define (ctfe-prescan-bindings-at!
   [expr-bases : i64]
   [state : TcMacroState]
   [bindings : (& bindings ast.AstLetBindingList)]
   [index : i64]) : bool
   (if (>= index (ast.ast-let-binding-list-len bindings))
     false
-    (ctfe-reflection-prescan-or
+    (or
       (match (ast.ast-let-binding-list-get
         bindings
         index
         (ast.ast-let-binding-fallback))
-        [(Binding _ _ init-box)
-          (ctfe-node-has-type-literal? expr-bases state init-box)])
-      (ctfe-bindings-have-type-literal-at?
-        expr-bases
-        state
-        bindings
-        (+ index 1)))))
+        [(Binding _ _ init-box) (ctfe-prescan-node! expr-bases state init-box)])
+      (ctfe-prescan-bindings-at! expr-bases state bindings (+ index 1)))))
 
-(define (ctfe-expr-has-type-literal?
+(define (ctfe-prescan-expr!
   [expr-bases : i64]
   [state : TcMacroState]
   [expr : ast.AstExpr]) : bool
   (match expr
-    [(TypeLiteral _) true]
+    [(TypeLiteral _) (ctfe-prescan-note-type-literal! state)]
     [(or (Literal _) (Var _) (PtrNull _) (ProgramArgc) (ProgramArgv)
          (ProgramEnvp) (BinaryData _) (SpmdProgramIndex) (SpmdProgramCount))
       false]
@@ -135829,102 +135841,95 @@
          (PtrNullCheck place) (PtrRead place) (PtrCast place _) (PtrToInt place)
          (IntToPtr place _) (StringData place) (ArrayData place) (Xgetbv place)
          (ForeachActive _ place) (LaneValue place))
-      (ctfe-node-has-type-literal? expr-bases state place)]
+      (ctfe-prescan-node! expr-bases state place)]
     [(Call func-box args)
-      (if (ctfe-node-is-module-value-query? expr-bases state func-box)
-        (ctfe_support.ctfe-module-value-reflection-enable-for-state!
-          (tc-macro-ctfe-state state)
-          true)
-        unit)
-      (ctfe-reflection-prescan-or
-        (ctfe-node-has-type-literal? expr-bases state func-box)
-        (ctfe-exprs-have-type-literal? expr-bases state args))]
+      (or
+        (and
+          (ctfe-node-is-module-value-query? expr-bases state func-box)
+          (ctfe-prescan-note-module-value! state))
+        (ctfe-prescan-node! expr-bases state func-box)
+        (ctfe-prescan-exprs! expr-bases state args))]
     [(or (BracketClause items) (Tuple items) (Array items) (DynArray items)
          (Begin items) (Unsafe items) (WithRegion _ items) (WithScratch items)
          (Syscall items))
-      (ctfe-exprs-have-type-literal? expr-bases state items)]
+      (ctfe-prescan-exprs! expr-bases state items)]
     [(or (Binary _ l r) (ArrayRef l r) (Replace l r) (ArrayPush l r)
          (StringRef l r) (StructSet l _ r) (BoxSet l r) (PtrWrite l r)
          (PtrOffset l r) (StringFromBytes l r) (CpuIdEax l r) (CpuIdEbx l r)
          (CpuIdEcx l r) (CpuIdEdx l r))
-      (ctfe-reflection-prescan-or
-        (ctfe-node-has-type-literal? expr-bases state l)
-        (ctfe-node-has-type-literal? expr-bases state r))]
+      (or
+        (ctfe-prescan-node! expr-bases state l)
+        (ctfe-prescan-node! expr-bases state r))]
     [(or (If c t e) (ArraySet c t e) (ArrayTake c t e))
-      (ctfe-reflection-prescan-or
-        (ctfe-node-has-type-literal? expr-bases state c)
-        (ctfe-reflection-prescan-or
-          (ctfe-node-has-type-literal? expr-bases state t)
-          (ctfe-node-has-type-literal? expr-bases state e)))]
+      (or
+        (ctfe-prescan-node! expr-bases state c)
+        (ctfe-prescan-node! expr-bases state t)
+        (ctfe-prescan-node! expr-bases state e))]
     [(Let let-box)
       (match (__tl-box-place let-box)
         [(Let bindings body)
-          (ctfe-reflection-prescan-or
-            (ctfe-bindings-have-type-literal? expr-bases state bindings)
-            (ctfe-node-has-type-literal? expr-bases state body))])]
+          (or
+            (ctfe-prescan-bindings! expr-bases state bindings)
+            (ctfe-prescan-node! expr-bases state body))])]
     [(Lambda lambda-box)
       (match (__tl-box-place lambda-box)
-        [(Lambda _ _ body) (ctfe-node-has-type-literal? expr-bases state body)])]
+        [(Lambda _ _ body) (ctfe-prescan-node! expr-bases state body)])]
     [(or (While c b) (WithEscape c b) (InArena c b))
-      (ctfe-reflection-prescan-or
-        (ctfe-node-has-type-literal? expr-bases state c)
-        (ctfe-exprs-have-type-literal? expr-bases state b))]
+      (or
+        (ctfe-prescan-node! expr-bases state c)
+        (ctfe-prescan-exprs! expr-bases state b))]
     [(Match match-box)
       (match (__tl-box-place match-box)
         [(Match scrut arms)
-          (ctfe-reflection-prescan-or
-            (ctfe-node-has-type-literal? expr-bases state scrut)
-            (ctfe-arms-have-type-literal? expr-bases state arms))])]
+          (or
+            (ctfe-prescan-node! expr-bases state scrut)
+            (ctfe-prescan-arms! expr-bases state arms))])]
     [(Foreach fe-box)
       (match (__tl-box-place fe-box)
         [(Foreach _ _ s e b)
-          (ctfe-reflection-prescan-or
-            (ctfe-node-has-type-literal? expr-bases state s)
-            (ctfe-reflection-prescan-or
-              (ctfe-node-has-type-literal? expr-bases state e)
-              (ctfe-node-has-type-literal? expr-bases state b)))]
+          (or
+            (ctfe-prescan-node! expr-bases state s)
+            (ctfe-prescan-node! expr-bases state e)
+            (ctfe-prescan-node! expr-bases state b))]
         [(Foreach2 _ _ a b _ _ c d body)
-          (ctfe-reflection-prescan-or
-            (ctfe-node-has-type-literal? expr-bases state a)
-            (ctfe-reflection-prescan-or
-              (ctfe-node-has-type-literal? expr-bases state b)
-              (ctfe-reflection-prescan-or
-                (ctfe-node-has-type-literal? expr-bases state c)
-                (ctfe-reflection-prescan-or
-                  (ctfe-node-has-type-literal? expr-bases state d)
-                  (ctfe-node-has-type-literal? expr-bases state body)))))])]
-    [_ true]))
+          (or
+            (ctfe-prescan-node! expr-bases state a)
+            (ctfe-prescan-node! expr-bases state b)
+            (ctfe-prescan-node! expr-bases state c)
+            (ctfe-prescan-node! expr-bases state d)
+            (ctfe-prescan-node! expr-bases state body))])]
+    [_ (ctfe-prescan-note-type-literal! state)]))
 
-(define (ctfe-decl-has-type-literal?
+(define (ctfe-prescan-decl!
   [expr-bases : i64]
   [state : TcMacroState]
   [decl : ast.AstDecl]) : bool
   (match decl
     [(or (Def _ _ _ expr-box) (DefFn _ _ _ _ expr-box _) (Test _ expr-box _ _)
          (DefMacro _ _ _ _ expr-box))
-      (ctfe-node-has-type-literal? expr-bases state expr-box)]
+      (ctfe-prescan-node! expr-bases state expr-box)]
     [(Unsafe inner-box)
-      (ctfe-decl-has-type-literal?
+      (ctfe-prescan-decl!
         expr-bases
         state
         (ast.ast-decl-box-shared-view inner-box))]
     [(ModuleBody _ body-box)
-      (ctfe-program-has-type-literal?
+      (ctfe-prescan-program!
         expr-bases
         state
         (& (ast.ast-decl-list-box-shared-view body-box)))]
     [_ false]))
 
-(define (ctfe-program-has-type-literal?
+(define (ctfe-prescan-program!
   [expr-bases : i64]
   [state : TcMacroState]
   [decls : (& ast.AstDeclList)]) : bool
   (match (ast.ast-decl-list-step decls)
     [(Nil) false]
     [(Cons decl rest)
-      (ctfe-reflection-prescan-or
-        (ctfe-decl-has-type-literal? expr-bases state decl)
-        (ctfe-program-has-type-literal? expr-bases state rest))]))
+      (or
+        (ctfe-prescan-decl! expr-bases state decl)
+        (ctfe-prescan-program! expr-bases state rest))]))
 
 ;; Reflection metadata only needs a refresh when a splice introduces a nominal
 ;; declaration. Keep ordinary expression/function splices on the shared CTFE
@@ -138720,40 +138725,32 @@
           (macro-expand-set-expr-type-macro-names!
             macro-state
             expr-type-macro-names)
-          ;; Scan once for type literals and module-value queries. The latter
-          ;; enables only the compact signature index; it must not force the
-          ;; much larger layout/nominal-reflection metadata build.
+          ;; Only build the (tens-of-MB, O(types^2)) reflection/layout
+          ;; metadata if macros need reflection or the program contains a
+          ;; `(type T)` literal. Module-value queries enable only the compact
+          ;; signature index; they must not force the much larger
+          ;; layout/nominal-reflection metadata build. Surface-summary macro
+          ;; bodies are outside this AST, so conservatively enable the compact
+          ;; index for that imported-summary case. Preset both facts from these
+          ;; flags; the prescan settles the rest and is skipped when both are
+          ;; already decided.
+          (tc-macro-walk-set!
+            macro-state
+            ctfe-needs-metadata
+            (or has-defmacro has-visible-macro-call has-expr-type-macros))
           (ctfe_support.ctfe-module-value-reflection-enable-for-state!
             (tc-macro-ctfe-state macro-state)
-            false)
-          (let
-            [has-type-literal : bool
-              (ctfe-program-has-type-literal?
+            (or
+              has-summary-macro-import
+              (!= (tc-job-state-tli-facts-ptr job-state) 0)))
+          (if (ctfe-prescan-decided? macro-state)
+            unit
+            (begin
+              (ctfe-prescan-program!
                 (ast.ast-node-pool-context-expr-segment-bases (& pools))
                 macro-state
-                decls)]
-            ;; Source macro bodies and ordinary comptime expressions are
-            ;; visited by the combined scan above. Surface-summary macro
-            ;; bodies are outside this AST, so conservatively enable the
-            ;; compact index only for that imported-summary case.
-            (if (or
-              has-summary-macro-import
-              (!= (tc-job-state-tli-facts-ptr job-state) 0))
-              (ctfe_support.ctfe-module-value-reflection-enable-for-state!
-                (tc-macro-ctfe-state macro-state)
-                true)
-              unit)
-            ;; Only build the (tens-of-MB, O(types^2))
-            ;; reflection/layout metadata if the program actually contains
-            ;; a `(type T)` literal or macros need reflection.
-            (tc-macro-walk-set!
-              macro-state
-              ctfe-needs-metadata
-              (or
-                has-defmacro
-                has-visible-macro-call
-                has-type-literal
-                has-expr-type-macros)))
+                decls)
+              unit))
           (if (or has-defmacro has-visible-macro-call program-needs-expansion)
             (let
               [prefix-reserve : i64 1024]

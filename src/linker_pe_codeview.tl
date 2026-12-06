@@ -1,6 +1,8 @@
-;; Oracle reader for the compiler's ordinary AMD64 COFF C13 line stream.
-;; The selected graph and retained COFF bytes come from the same admission.
+;; Oracle reader for the compiler's ordinary AMD64 COFF C13 line stream and
+;; the symbol records of /Z7 C objects. The selected graph and retained COFF
+;; bytes come from the same admission.
 (import linker_archive_core as ar)
+(import linker_pe_codeview_types as cvt)
 (import linker_pe_input as input)
 (import linker_pe_layout as layout)
 (import linker_pe_resolve as resolve)
@@ -11,11 +13,16 @@
 (import stdlib.byte_reader as reader)
 (import stdlib.iterator)
 (import stdlib.format)
+(import stdlib.hashmap)
+(import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String core) as paths)
 (import (vector.vector Contribution core) as contributions)
 (import (vector.vector Line core) as lines)
-(cfg test (import stdlib.string))
+(import (vector.vector Module core) as modules)
+(import (vector.vector Global core) as globals)
+(import (vector.vector i64 core) as ints)
+(import (hashmap.hashmap String i64) as keys)
 (cfg test (import stdlib.test))
 
 (defstruct Contribution
@@ -44,10 +51,38 @@
   (column-start i64)
   (column-end i64))
 
+;; One compiland: an object with line contributions or symbol records.
+;; `symbols-start` and `symbols-end` delimit its records in `symbols`.
+(defstruct Module
+  (origin input.ObjectOrigin)
+  (first-contribution i64)
+  (contribution-end i64)
+  (symbols-start i64)
+  (symbols-end i64))
+
+;; A global symbol record at `start` in `global-records`, hashed by `name`.
+(defstruct Global
+  (name String)
+  (start i64))
+
 (defstruct Projection
   (files paths.Vec)
   (contributions contributions.Vec)
-  (lines lines.Vec))
+  (lines lines.Vec)
+  (modules modules.Vec)
+  (symbols buf.ByteBufBuilder)
+  (globals globals.Vec)
+  (global-records buf.ByteBufBuilder))
+
+(define (projection) : Projection
+  (Projection
+    (paths.new)
+    (contributions.new)
+    (lines.new)
+    (modules.new)
+    (buf.byte-buf-builder-new)
+    (globals.new)
+    (buf.byte-buf-builder-new)))
 
 (defenum ResultProjection
   (Ok Projection)
@@ -138,15 +173,24 @@
             (unless
               (>= size 12)
               (return (Err (error-at c (+ at 4) "short C13 line header"))))]
-          [(skipped? (le.read-u32 raw at)) unit]
+          [(= (le.read-u32 raw at) 0xf1) unit]
+          [(= (le.read-u32 raw at) 0xf6)
+            (return
+              (Err
+                (error-at
+                  c
+                  at
+                  "inlinee lines (C13 subsection 0xf6) are not supported yet; compile without inlining (/Ob0)")))]
+          [(= (le.read-u32 raw at) 0xf5)
+            (return
+              (Err
+                (error-at
+                  c
+                  at
+                  "frame data (C13 subsection 0xf5) is not supported yet")))]
           [else (return (Err (error-at c at "unsupported C13 subsection")))])
         (set! at next)))
     (Ok out)))
-
-;; C compilers emit symbol records and inlinee lines beside the line table.
-;; The PDB does not describe them yet; their fixups are consumed unread.
-(define (skipped? [kind : i64]) : bool
-  (or (= kind 0xf1) (= kind 0xf6)))
 
 (define (checksum-size [kind : i64]) : i64
   (cond
@@ -431,44 +475,412 @@
                 (- out.lines.len first)))))))
     (Ok)))
 
+;; Symbol records (C13 subsection 0xf1) of one object. `object` selects its
+;; type index map; `module` is the index its compiland takes. `open` holds the
+;; positions in `Projection.symbols` of the scopes still open, and `dead` the
+;; depth inside a procedure whose code did not survive GC or COMDAT selection.
+(defstruct Scopes
+  (object i64)
+  (module i64)
+  (start i64)
+  (open ints.Vec)
+  (dead i64))
+
+(define (proc? [kind : i64]) : bool
+  (or (= kind 0x110f) (= kind 0x1110) (= kind 0x1146) (= kind 0x1147)))
+
+;; Procedures, thunks, blocks and separated code open a scope; S_END and
+;; S_PROC_ID_END close it.
+(define (opens-scope? [kind : i64]) : bool
+  (or (proc? kind) (= kind 0x1102) (= kind 0x1103) (= kind 0x1132)))
+
+(define (closes-scope? [kind : i64]) : bool
+  (or (= kind 0x0006) (= kind 0x114f)))
+
+;; S_LDATA32, S_GDATA32, S_LTHREAD32 and S_GTHREAD32.
+(define (data? [kind : i64]) : bool
+  (or (= kind 0x110c) (= kind 0x110d) (= kind 0x1112) (= kind 0x1113)))
+
+;; Kinds that hold no type index and no string table offset.
+(define (plain-symbol? [kind : i64]) : bool
+  (or
+    (closes-scope? kind)
+    (= kind 0x1012)
+    (= kind 0x1019)
+    (= kind 0x1101)
+    (= kind 0x1102)
+    (= kind 0x1103)
+    (= kind 0x1105)
+    (= kind 0x1116)
+    (= kind 0x1124)
+    (= kind 0x1132)
+    (= kind 0x113a)
+    (= kind 0x113c)
+    (= kind 0x113d)
+    (and (>= kind 0x1141) (<= kind 0x1145))
+    (= kind 0x1159)))
+
+;; Rewrites the record's type or id index into the merged streams. As in the
+;; Microsoft linkers, a procedure names its TPI type, not its id, in a PDB.
+(define (symbol-types!
+  [types : (& cvt.Types)]
+  [object : i64]
+  [rec : (&mut (__tl_dyn-array u8))]
+  [kind : i64]) : String
+  (cond
+    [(or (= kind 0x110f) (= kind 0x1110))
+      (cvt.symbol-index! types object rec 28 false)]
+    [(or (= kind 0x1146) (= kind 0x1147))
+      (let
+        [why (cvt.symbol-index! types object rec 28 true)]
+        (when
+          (string.eq (& why) "")
+          (le.set-u32!
+            rec
+            28
+            (cvt.function-type types (le.read-u32 (& (deref rec)) 28)))
+          (le.set-u16!
+            rec
+            2
+            (if (= kind 0x1147)
+              0x1110
+              0x110f)))
+        why)]
+    [(or
+        (data? kind)
+        (= kind 0x1106)
+        (= kind 0x1107)
+        (= kind 0x1108)
+        (= kind 0x113e))
+      (cvt.symbol-index! types object rec 4 false)]
+    [(or (= kind 0x110b) (= kind 0x1111))
+      (cvt.symbol-index! types object rec 8 false)]
+    [(or (= kind 0x1139) (= kind 0x115e))
+      (cvt.symbol-index! types object rec 12 false)]
+    [(= kind 0x114c) (cvt.symbol-index! types object rec 4 true)]
+    [(= kind 0x114f)
+      (le.set-u16! rec 2 0x0006)
+      ""]
+    [(plain-symbol? kind) ""]
+    [(or
+        (= kind 0x114d)
+        (= kind 0x114e)
+        (= kind 0x115a)
+        (= kind 0x115b)
+        (= kind 0x115d)
+        (= kind 0x1168))
+      "inlined-function symbols are not supported yet; compile without inlining (/Ob0)"]
+    [else (format.format "unsupported CodeView symbol kind 0x{:x}" kind)]))
+
+;; The PE section number (from bit 32) and section offset of a fixup's
+;; target, or -1 when the section holding it was collected or discarded. A
+;; symbol defined in this object names its own section, as line blocks do,
+;; even when COMDAT selection kept another copy.
+(define (target-address
+  [c : (& (Container obj))]
+  [g : (& g graph.Graph)]
+  [p : (& p layout.Plan)]
+  [edge : i64]) : i64
+  (let
+    [raw (& c.object.raw)]
+    [id (le.read-u32 raw (+ (record-byte c edge) 4))]
+    [symbol (+ (le.read-u32 raw 8) (* id 18))]
+    [physical (le.read-u16 raw (+ symbol 12))]
+    [section : i64 -1]
+    [value : i64 0]
+    (if (and (> physical 0) (<= physical (le.read-u16 raw 2)))
+      (begin
+        (set! section (+ c.object.first-section (- physical 1)))
+        (set! value (le.read-u32 raw (+ symbol 8))))
+      (let
+        [winner (graph.winner g (array-ref g.edges.slots edge).symbol)]
+        (when
+          (>= winner 0)
+          (set! section (array-ref g.symbols.slots winner).section)
+          (set! value (array-ref g.symbols.slots winner).value))))
+    (when (< section 0) (return -1))
+    (let
+      [owner : (& g graph.LinkSection) (& (array-ref g.sections.slots section))]
+      (unless (and (graph.section-live? g owner) (> owner.class 0)) (return -1))
+      (let
+        [span : (& p layout.Span) (& (array-ref p.sections owner.class))]
+        (if (> span.number 0)
+          (bit-or (shl span.number 32) (+ owner.offset value))
+          -1)))))
+
+;; The fixup at `field` of the record at `at`, as an edge, or -1.
+(define (fixup-at
+  [c : (& (Container obj))]
+  [fixups : (& (__tl_dyn-array i32))]
+  [at : i64]
+  [field : i64]) : i64
+  (let
+    [offset (+ (- at c.start) field)]
+    (if (= (% offset 4) 0)
+      (- (cast (array-ref fixups (/ offset 4)) : i64) 1)
+      -1)))
+
+;; Consumes the fixups of the `length`-byte record at `at`, resolving them into
+;; its copy `rec` unless it is dropped. A fixup reaching a collected section
+;; resolves to zero, as in the Microsoft linkers.
+(define (symbol-fixups!
+  [c : (& (Container obj))]
+  [g : (& g graph.Graph)]
+  [p : (& p layout.Plan)]
+  [at : i64]
+  [length : i64]
+  [fixups : (&mut (__tl_dyn-array i32))]
+  [rec : (&mut (__tl_dyn-array u8))]
+  [keep : bool]) : String
+  (let
+    [base (- at c.start)]
+    (for [word (iterator.range (/ (+ base 3) 4) (/ (+ base length 3) 4))]
+      (let
+        [entry (cast (array-ref (deref fixups) word) : i64)]
+        [field (- (* word 4) base)]
+        (when
+          (> entry 0)
+          (set! (array-ref (deref fixups) word) (cast 0 : i32))
+          (when
+            keep
+            (let
+              [kind (array-ref g.edges.slots (- entry 1)).kind]
+              [address (target-address c g p (- entry 1))]
+              (cond
+                [(and (= kind 11) (<= (+ field 4) length))
+                  (le.set-u32!
+                    rec
+                    field
+                    (if (< address 0)
+                      0
+                      (+
+                        (le.read-u32 (& (deref rec)) field)
+                        (bit-and address 0xffffffff))))]
+                [(and (= kind 10) (<= (+ field 2) length))
+                  (le.set-u16!
+                    rec
+                    field
+                    (if (< address 0)
+                      0
+                      (+ (le.read-u16 (& (deref rec)) field) (shr address 32))))]
+                [else (return "unsupported CodeView symbol fixup")]))))))
+    ""))
+
+;; Appends a global record unless an identical one is already present.
+(define (push-global!
+  [out : (&mut Projection)]
+  [seen : (&mut keys.Map)]
+  [rec : (& (__tl_dyn-array u8))]
+  [name : i64]) : String
+  (let
+    [end
+      (if (< name 0)
+        -1
+        (cvt.name-end rec name))]
+    (when (< end 0) (return "invalid CodeView symbol name"))
+    (let
+      [key (cvt.text rec 0 (array-length rec))]
+      (when
+        (<
+          (keys.lookup-value-or (keys.get-borrowed (& (deref seen)) (& key)) -1)
+          0)
+        (keys.insert-ref! seen key 0)
+        (globals.push-ref!
+          (&mut out.globals)
+          (Global (cvt.text rec name (- (- end name) 1)) out.global-records.len))
+        (buf.byte-buf-builder-append-array-range
+          (&mut out.global-records)
+          rec
+          0
+          (array-length rec)))
+      "")))
+
+;; S_PROCREF or S_LPROCREF for the procedure at module stream `offset`.
+;; Like MSVC, the module field counts from one.
+(define (procref [rec : (& (__tl_dyn-array u8))] [module : i64] [offset : i64]) : (__tl_dyn-array
+    u8)
+  (let
+    [end (cvt.name-end rec 39)]
+    [out (buf.byte-buf-builder-new)]
+    [size
+      (align4
+        (+
+          14
+          (if (< end 0)
+            0
+            (- end 39))))]
+    (le.push-u16! (&mut out) (- size 2))
+    (le.push-u16!
+      (&mut out)
+      (if (= (le.read-u16 rec 2) 0x1110)
+        0x1125
+        0x1127))
+    (le.push-u32! (&mut out) 0)
+    (le.push-u32! (&mut out) offset)
+    (le.push-u16! (&mut out) (+ module 1))
+    (when
+      (>= end 0)
+      (buf.byte-buf-builder-append-array-range (&mut out) rec 39 (- end 39)))
+    (while (< out.len size)
+      (buf.byte-buf-builder-push (&mut out) 0))
+    (buf.byte-buf-builder-to-array (& out))))
+
+;; Rewrites the symbol records of the subsection [at, end) into the module
+;; stream and the global records. Global data, and UDTs and constants outside
+;; any scope, are global records only; procedures add a reference to theirs.
+(define (read-symbols!
+  [c : (& (Container obj))]
+  [g : (& g graph.Graph)]
+  [p : (& p layout.Plan)]
+  [types : (& cvt.Types)]
+  [at : i64]
+  [end : i64]
+  [fixups : (&mut (__tl_dyn-array i32))]
+  [s : (&mut Scopes)]
+  [seen : (&mut keys.Map)]
+  [out : (&mut Projection)]) : graph.Status
+  (let
+    [raw (& c.object.raw)]
+    (while (< at end)
+      (unless
+        (reader.range-present? end at 4)
+        (return (Err (error-at c at "short CodeView symbol record"))))
+      (let
+        [length (+ 2 (le.read-u16 raw at))]
+        [kind (le.read-u16 raw (+ at 2))]
+        [depth s.open.len]
+        [rec (__tl_make-array u8 (align4 length))]
+        [keep (= s.dead 0)]
+        (unless
+          (and
+            (reader.range-present? end at length)
+            (>=
+              length
+              (if (opens-scope? kind)
+                16
+                4)))
+          (return (Err (error-at c at "invalid CodeView symbol record length"))))
+        (cond
+          [(not keep)
+            (when (opens-scope? kind) (+= s.dead 1))
+            (when (closes-scope? kind) (set! s.dead (- s.dead 1)))]
+          [(or (proc? kind) (and (= depth 0) (data? kind)))
+            (let
+              [edge
+                (fixup-at
+                  c
+                  fixups
+                  at
+                  (if (proc? kind)
+                    32
+                    8))]
+              (when
+                (< edge 0)
+                (return
+                  (Err (error-at c at "CodeView symbol has no address fixup"))))
+              (when
+                (< (target-address c g p edge) 0)
+                (set! keep false)
+                (when (proc? kind) (set! s.dead 1))))]
+          [else unit])
+        (buf.byte-buf-builder-copy-array-range-into (&mut rec) 0 raw at length)
+        (le.set-u16! (&mut rec) 0 (- (array-length rec) 2))
+        (let
+          [why (symbol-fixups! c g p at length fixups (&mut rec) keep)]
+          (unless (string.eq (& why) "") (return (Err (error-at c at why)))))
+        (when
+          keep
+          (let
+            [why (symbol-types! types s.object (&mut rec) kind)]
+            [offset (+ 4 (- out.symbols.len s.start))]
+            [global (le.read-u16 (& rec) 2)]
+            [name : i64 -1]
+            [module? true]
+            (unless (string.eq (& why) "") (return (Err (error-at c at why))))
+            (when
+              (closes-scope? kind)
+              (when
+                (= depth 0)
+                (return
+                  (Err (error-at c at "unbalanced CodeView symbol scope"))))
+              (le.set-u32!
+                (&mut out.symbols.slots)
+                (+ (array-ref s.open.slots (- depth 1)) 8)
+                offset)
+              (set! s.open.len (- depth 1)))
+            (when
+              (opens-scope? kind)
+              (le.set-u32!
+                (&mut rec)
+                4
+                (if (= depth 0)
+                  0
+                  (+ 4 (- (array-ref s.open.slots (- depth 1)) s.start))))
+              (ints.push-ref! (&mut s.open) out.symbols.len))
+            (cond
+              [(or (= global 0x110d) (= global 0x1113))
+                (set! module? false)
+                (set! name 14)]
+              [(> depth 0) unit]
+              [(data? global) (set! name 14)]
+              [(= global 0x1107)
+                (set! module? false)
+                (set! name (cvt.after-numeric (& rec) 8))]
+              [(= global 0x1108)
+                (set! module? false)
+                (set! name 8)]
+              [else unit])
+            (when
+              (>= name 0)
+              (let
+                [why (push-global! out seen (& rec) name)]
+                (unless
+                  (string.eq (& why) "")
+                  (return (Err (error-at c at why))))))
+            (when
+              (proc? global)
+              (let
+                [ref (procref (& rec) s.module offset)]
+                [why (push-global! out seen (& ref) 14)]
+                (unless
+                  (string.eq (& why) "")
+                  (return (Err (error-at c at why))))))
+            (when
+              module?
+              (buf.byte-buf-builder-append-array-range
+                (&mut out.symbols)
+                (& rec)
+                0
+                (array-length rec)))))
+        (+= at length)))
+    (Ok)))
+
 (define (read-container!
   [c : (& (Container obj))]
   [g : (& g graph.Graph)]
   [p : (& p layout.Plan)]
+  [types : (& cvt.Types)]
   [t : (& Tables)]
   [files : (&mut files (__tl_dyn-array FileEntry))]
+  [s : (&mut Scopes)]
+  [seen : (&mut keys.Map)]
   [out : (&mut Projection)]) : graph.Status
   (let
     [size (- c.end c.start)]
     [fixups (__tl_make-array i32 (/ (+ size 3) 4))]
-    [skip (__tl_make-array bool (/ (+ size 3) 4))]
     [edge c.first-edge]
     [at (+ c.start 4)]
     [raw (& c.object.raw)]
-    ;; `tables` checked the subsection chain.
-    (while (< at c.end)
-      (let
-        [start (+ at 8)]
-        [end (+ start (le.read-u32 raw (+ at 4)))]
-        (when
-          (skipped? (le.read-u32 raw at))
-          (for [word
-            (iterator.range (/ (- start c.start) 4) (/ (+ (- end c.start) 3) 4))]
-            (set! (array-ref skip word) true)))
-        (set! at (+ start (align4 (- end start))))))
     ;; Reuse the checked edge chain, in reverse physical relocation order.
     (while (>= edge 0)
       (let
         [e : (& g graph.LinkEdge) (& (array-ref g.edges.slots edge))]
         (unless
-          (array-ref skip (/ e.offset 4))
-          (unless
-            (= (% e.offset 4) 0)
-            (return
-              (Err (error-at c (record-byte c edge) "unaligned C13 fixup"))))
-          (set! (array-ref fixups (/ e.offset 4)) (cast (+ edge 1) : i32)))
+          (= (% e.offset 4) 0)
+          (return (Err (error-at c (record-byte c edge) "unaligned C13 fixup"))))
+        (set! (array-ref fixups (/ e.offset 4)) (cast (+ edge 1) : i32))
         (set! edge e.next)))
-    (set! at (+ c.start 4))
+    ;; `tables` checked the subsection chain.
     (while (< at c.end)
       (let
         [size (le.read-u32 raw (+ at 4))]
@@ -479,7 +891,24 @@
             (< t.checksums 0)
             (return (Err (error-at c at "missing C13 checksum table"))))
           (try (read-lines! c g p start (+ start size) (&mut fixups) files out)))
+        (when
+          (= (le.read-u32 raw at) 0xf1)
+          (try
+            (read-symbols!
+              c
+              g
+              p
+              types
+              start
+              (+ start size)
+              (&mut fixups)
+              s
+              seen
+              out)))
         (set! at (+ start (align4 size)))))
+    (when
+      (or (> s.open.len 0) (> s.dead 0))
+      (return (Err (error-at c c.end "unterminated CodeView symbol scope"))))
     (for [i (iterator.range 0 (array-length fixups))]
       (let
         [entry (array-ref fixups i)]
@@ -527,11 +956,16 @@
 
 (define (project-object!
   [object : (& obj resolve.Object)]
+  [index : i64]
   [g : (& g graph.Graph)]
   [p : (& p layout.Plan)]
+  [types : (& cvt.Types)]
+  [seen : (&mut keys.Map)]
   [out : (&mut Projection)]) : graph.Status
   (let
     [sections (le.read-u16 (& object.raw) 2)]
+    [s (Scopes index out.modules.len out.symbols.len (ints.new) 0)]
+    [first out.contributions.len]
     ;; /Gy splits one object's CodeView across associative `.debug$S`
     ;; sections that share its single string and checksum tables.
     [t (Tables -1 -1 -1 -1)]
@@ -577,25 +1011,42 @@
               (& (container object g j))
               g
               p
+              types
               (& t)
               (&mut files)
+              (&mut s)
+              seen
               out)))))
+    (when
+      (or (> out.contributions.len first) (> out.symbols.len s.start))
+      (modules.push-ref!
+        (&mut out.modules)
+        (Module
+          (input.ObjectOrigin
+            (ar.clone-archive-member-id (& object.origin.member))
+            object.origin.payload-offset)
+          first
+          out.contributions.len
+          s.start
+          out.symbols.len)))
     (Ok)))
 
 (define (project
   [inspect : (& inspect resolve.Inspection)]
   [g : (& g graph.Graph)]
-  [p : (& p layout.Plan)]) : ResultProjection
+  [p : (& p layout.Plan)]
+  [types : (& cvt.Types)]) : ResultProjection
   (let
-    ;; Rows, contributions, scanned C13 bytes and copied paths are linear in
-    ;; the admitted inputs, which `input.max-bytes` bounds. The PDB's format
-    ;; limits are checked when its streams are sized.
-    [out (Projection (paths.new) (contributions.new) (lines.new))]
+    ;; Rows, contributions, symbol records, scanned C13 bytes and copied paths
+    ;; are linear in the admitted inputs, which `input.max-bytes` bounds. The
+    ;; PDB's format limits are checked when its streams are sized.
+    [out (projection)]
+    [seen (keys.with-capacity 64)]
     (for [i (iterator.range 0 inspect.objects.len)]
       (let
         [object : (& inspect resolve.Object)
           (& (array-ref inspect.objects.slots i))]
-        (match (project-object! object g p (&mut out))
+        (match (project-object! object i g p types (&mut seen) (&mut out))
           [(Ok) unit]
           [(Err why) (return (Err (msf.failed why)))])))
     (Ok out)))

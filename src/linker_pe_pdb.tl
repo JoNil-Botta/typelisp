@@ -162,22 +162,6 @@
     ;; VC140 feature advertises the IPI stream.
     (stream (& out))))
 
-(define (same-object? [a : (& ar.ArchiveMemberId)] [b : (& ar.ArchiveMemberId)]) : bool
-  (and (= a.archive.input b.archive.input) (= a.ordinal b.ordinal)))
-
-(define (module-end [out : (& out cv.Projection)] [start : i64]) : i64
-  (let
-    [first : (& out cv.Contribution)
-      (& (array-ref out.contributions.slots start))]
-    [end (+ start 1)]
-    (while (and
-      (< end out.contributions.len)
-      (same-object?
-        (& first.origin.member)
-        (& (array-ref out.contributions.slots end).origin.member)))
-      (+= end 1))
-    end))
-
 (define (module-name [member : (& ar.ArchiveMemberId)]) : String
   (if (< member.ordinal 0)
     "primary.obj"
@@ -276,16 +260,21 @@
   [debug : (& debug cv.Projection)]
   [names : (& Names)]
   [image : (& (__tl_dyn-array u8))]
-  [module : i64]
-  [start : i64]
-  [end : i64]) : msf.Stream
+  [module : i64]) : msf.Stream
   (let
+    [m : (& debug cv.Module) (& (array-ref debug.modules.slots module))]
     [out (bytes.byte-buf-builder-new)]
     [checks (bytes.byte-buf-builder-new)]
     [file-count : i64 0]
+    [symbol-bytes (+ 4 (- m.symbols-end m.symbols-start))]
+    ;; C13 symbol signature, then the module's symbol records.
     (le.push-u32! (&mut out) 4)
-    ;; C13 symbol signature with no symbol records.
-    (for [i (iterator.range start end)]
+    (bytes.byte-buf-builder-append-array-range
+      (&mut out)
+      (& debug.symbols.slots)
+      m.symbols-start
+      (- m.symbols-end m.symbols-start))
+    (for [i (iterator.range m.first-contribution m.contribution-end)]
       (let
         [c : (& debug cv.Contribution)
           (& (array-ref debug.contributions.slots i))]
@@ -306,25 +295,35 @@
                 (+= file-count 1)))))
         (push-contribution! (&mut dbi.contributions) c module image)
         (push-lines! (&mut out) debug c (& dbi.checks))))
-    (le.push-u32! (&mut out) 0xf4)
-    (le.push-u32! (&mut out) checks.len)
-    (bytes.byte-buf-builder-append-array-range
-      (&mut out)
-      (& checks.slots)
-      0
-      checks.len)
+    (when
+      (> checks.len 0)
+      (le.push-u32! (&mut out) 0xf4)
+      (le.push-u32! (&mut out) checks.len)
+      (bytes.byte-buf-builder-append-array-range
+        (&mut out)
+        (& checks.slots)
+        0
+        checks.len))
     (let
-      [first : (& debug cv.Contribution)
-        (& (array-ref debug.contributions.slots start))]
-      [name (module-name (& first.origin.member))]
+      [name (module-name (& m.origin.member))]
       (set! (array-ref dbi.file-counts module) file-count)
       (le.push-u32! (&mut dbi.modules) 0)
-      (push-contribution! (&mut dbi.modules) first module image)
+      (if (< m.first-contribution m.contribution-end)
+        (push-contribution!
+          (&mut dbi.modules)
+          (& (array-ref debug.contributions.slots m.first-contribution))
+          module
+          image)
+        ;; A compiland of symbols alone contributes no code.
+        (begin
+          (zeroes! (&mut dbi.modules) 16)
+          (le.push-u32! (&mut dbi.modules) module)
+          (zeroes! (&mut dbi.modules) 8)))
       (le.push-u16! (&mut dbi.modules) 0)
       (le.push-u16! (&mut dbi.modules) (+ first-module-stream module))
-      (le.push-u32! (&mut dbi.modules) 4)
+      (le.push-u32! (&mut dbi.modules) symbol-bytes)
       (le.push-u32! (&mut dbi.modules) 0)
-      (le.push-u32! (&mut dbi.modules) (- out.len 4))
+      (le.push-u32! (&mut dbi.modules) (- out.len symbol-bytes))
       (le.push-u32! (&mut dbi.modules) file-count)
       (zeroes! (&mut dbi.modules) 12)
       (cstring! (&mut dbi.modules) (& name))
@@ -378,7 +377,8 @@
   [dbi : (& dbi Dbi)]
   [names : (& Names)]
   [image : (& (__tl_dyn-array u8))]
-  [sections : i64]) : msf.Stream
+  [sections : i64]
+  [globals? : bool]) : msf.Stream
   (let
     [modules (array-length dbi.file-counts)]
     [out (bytes.byte-buf-builder-new)]
@@ -388,7 +388,11 @@
     (le.push-u32! (&mut out) 0xffffffff)
     (le.push-u32! (&mut out) 19990903)
     (le.push-u32! (&mut out) 1)
-    (le.push-u16! (&mut out) 0xffff)
+    (le.push-u16!
+      (&mut out)
+      (if globals?
+        globals-index
+        0xffff))
     ;; Global symbol hash.
     (le.push-u16! (&mut out) 0x8000)
     ;; New DBI build-number encoding.
@@ -552,36 +556,36 @@
     (for [i (iterator.range lo hi)]
       (set! (array-ref order i) (array-ref scratch i)))))
 
-(define (public-hash [items : (& items publics.Vec)]) : msf.Stream
+;; A GSI hash of `items`: its header, the hash records in bucket order, the
+;; bucket bitmap and the bucket offsets. `order` is left in hash order.
+(define (gsi-hash!
+  [out : (&mut bytes.ByteBufBuilder)]
+  [items : (& items publics.Vec)]
+  [order : (&mut (__tl_dyn-array i64))]
+  [scratch : (&mut (__tl_dyn-array i64))]) : unit
   (let
-    [out (bytes.byte-buf-builder-new)]
+    [start out.len]
     [buckets (bytes.byte-buf-builder-new)]
     [record-bytes (* items.len 8)]
     [bitmap-bytes : i64 516]
-    [order (__tl_make-array i64 items.len)]
-    [scratch (__tl_make-array i64 items.len)]
-    (le.push-u32! (&mut out) 0)
-    ;; Patched with hash substream extent below.
-    (le.push-u32! (&mut out) (* items.len 4))
-    (zeroes! (&mut out) 20)
-    ;; No thunk map or incremental section offsets.
-    (le.push-u32! (&mut out) 0xffffffff)
-    (le.push-u32! (&mut out) 0xf12f091a)
-    (le.push-u32! (&mut out) record-bytes)
-    (le.push-u32! (&mut out) 0)
+    (le.push-u32! out 0xffffffff)
+    (le.push-u32! out 0xf12f091a)
+    (le.push-u32! out record-bytes)
+    (le.push-u32! out 0)
+    ;; Patched with the bitmap and bucket extent below.
     (for [i (iterator.range 0 items.len)]
-      (set! (array-ref order i) i))
-    (sort-public-indices! items (&mut order) (&mut scratch) 0 items.len false)
-    (bytes.byte-buf-builder-reserve (&mut out) (+ record-bytes bitmap-bytes))
+      (set! (array-ref (deref order) i) i))
+    (sort-public-indices! items order scratch 0 items.len false)
+    (bytes.byte-buf-builder-reserve out (+ record-bytes bitmap-bytes))
     (let
       [bitmap (+ out.len record-bytes)]
       [prior : i64 -1]
       (for [i (iterator.range 0 items.len)]
         (let
           [item : (& items Public)
-            (& (array-ref items.slots (array-ref order i)))]
-          (le.push-u32! (&mut out) (+ item.record 1))
-          (le.push-u32! (&mut out) 1)
+            (& (array-ref items.slots (array-ref (deref order) i)))]
+          (le.push-u32! out (+ item.record 1))
+          (le.push-u32! out 1)
           (when
             (!= item.bucket prior)
             (let
@@ -593,14 +597,26 @@
                   (cast (shl 1 (% item.bucket 8)) : u8))))
             (le.push-u32! (&mut buckets) (* 12 i))
             (set! prior item.bucket)))))
-    (zeroes! (&mut out) bitmap-bytes)
+    (zeroes! out bitmap-bytes)
     (bytes.byte-buf-builder-append-array-range
-      (&mut out)
+      out
       (& buckets.slots)
       0
       buckets.len)
+    (le.set-u32! (&mut out.slots) (+ start 12) (+ bitmap-bytes buckets.len))))
+
+(define (public-hash [items : (& items publics.Vec)]) : msf.Stream
+  (let
+    [out (bytes.byte-buf-builder-new)]
+    [order (__tl_make-array i64 items.len)]
+    [scratch (__tl_make-array i64 items.len)]
+    (le.push-u32! (&mut out) 0)
+    ;; Patched with hash substream extent below.
+    (le.push-u32! (&mut out) (* items.len 4))
+    (zeroes! (&mut out) 20)
+    ;; No thunk map or incremental section offsets.
+    (gsi-hash! (&mut out) items (&mut order) (&mut scratch))
     (le.set-u32! (&mut out.slots) 0 (- out.len 28))
-    (le.set-u32! (&mut out.slots) 40 (+ bitmap-bytes buckets.len))
     (sort-public-indices! items (&mut order) (&mut scratch) 0 items.len true)
     (for [i (iterator.range 0 items.len)]
       (le.push-u32!
@@ -608,8 +624,19 @@
         (array-ref items.slots (array-ref order i)).record))
     (stream (& out))))
 
-(define (build-publics!
+(define (global-hash [items : (& items publics.Vec)]) : msf.Stream
+  (let
+    [out (bytes.byte-buf-builder-new)]
+    [order (__tl_make-array i64 items.len)]
+    [scratch (__tl_make-array i64 items.len)]
+    (gsi-hash! (&mut out) items (&mut order) (&mut scratch))
+    (stream (& out))))
+
+;; The symbol record stream holds the public records, then the global records
+;; of the compilands, each indexed by its own hash stream.
+(define (build-symbols!
   [streams : (&mut (__tl_dyn-array msf.Stream))]
+  [debug : (& debug cv.Projection)]
   [g : (& g graph.Graph)]
   [plan : (& plan layout.Plan)]) : Status
   (let
@@ -666,6 +693,30 @@
                       (% (hash-name name) 4096)
                       (bit-or (shl span.number 32) offset)
                       record)))))))))
+    (let
+      [base out.len]
+      [globals (publics.new)]
+      (bytes.byte-buf-builder-append-array-range
+        (&mut out)
+        (& debug.global-records.slots)
+        0
+        debug.global-records.len)
+      (for [i (iterator.range 0 debug.globals.len)]
+        (let
+          [name (& (array-ref debug.globals.slots i).name)]
+          (publics.push-ref!
+            (&mut globals)
+            (Public
+              (string.copy name)
+              (ascii? name)
+              (% (hash-name name) 4096)
+              0
+              (+ base (array-ref debug.globals.slots i).start)))))
+      (set!
+        (array-ref streams globals-index)
+        (if (> globals.len 0)
+          (global-hash (& globals))
+          (msf.Stream.Absent))))
     (set! (array-ref streams symbols-index) (stream (& out)))
     (set! (array-ref streams publics-index) (public-hash (& items)))
     (Ok)))
@@ -698,11 +749,7 @@
   [g : (& graph.Graph)]
   [plan : (& layout.Plan)]) : msf.Packed
   (let
-    [modules : i64 0]
-    [at : i64 0]
-    (while (< at debug.contributions.len)
-      (+= modules 1)
-      (set! at (module-end debug at)))
+    [modules debug.modules.len]
     (when
       (> (+ modules first-module-stream 2) msf.max-streams)
       (return (Err (msf.capacity "PDB modules exceed u16 stream indices"))))
@@ -722,6 +769,8 @@
             (* 48 debug.contributions.len)
             (* 32 debug.files.len)
             (* 160 modules)
+            debug.symbols.len
+            (* 2 debug.global-records.len)
             (* 2 path-bytes))
           (* msf.max-blocks msf.block-bytes))
         (return (Err (msf.capacity "PDB line streams exceed 4 GiB")))))
@@ -762,7 +811,6 @@
           (bytes.byte-buf-builder-new)
           (__tl_make-array i64 modules)
           (__tl_make-array FileSlot debug.files.len))]
-      [start : i64 0]
       (bytes.byte-buf-builder-copy-array-range-into
         (&mut headers)
         0
@@ -770,19 +818,14 @@
         layout.table
         (* 40 sections))
       (for [i (iterator.range 0 modules)]
-        (let
-          [end (module-end debug start)]
-          (set!
-            (array-ref streams (+ first-module-stream i))
-            (build-module! (&mut dbi) debug (& names) image i start end))
-          ;; ModInfo and the DBI file info count each module's files in u16.
-          (when
-            (> (array-ref dbi.file-counts i) 0xffff)
-            (return
-              (Err (msf.capacity "PDB module names more than 65535 files"))))
-          (set! start end)))
-      (try (build-publics! (&mut streams) g plan))
-      (set! (array-ref streams globals-index) (msf.Stream.Absent))
+        (set!
+          (array-ref streams (+ first-module-stream i))
+          (build-module! (&mut dbi) debug (& names) image i))
+        ;; ModInfo and the DBI file info count each module's files in u16.
+        (when
+          (> (array-ref dbi.file-counts i) 0xffff)
+          (return (Err (msf.capacity "PDB module names more than 65535 files")))))
+      (try (build-symbols! (&mut streams) debug g plan))
       (set! (array-ref streams 0) (msf.Stream.Present (__tl_make-array u8 0)))
       (set!
         (array-ref streams 2)
@@ -797,7 +840,9 @@
         (set!
           (array-ref streams ipi-hash)
           (msf.Stream.Present (cvt.hash-bytes (& types.ipi)))))
-      (set! (array-ref streams 3) (dbi-stream (& dbi) (& names) image sections))
+      (set!
+        (array-ref streams 3)
+        (dbi-stream (& dbi) (& names) image sections (> debug.globals.len 0)))
       (set!
         (array-ref streams 4)
         (msf.Stream.Present (cvt.stream-bytes (& types.ipi) ipi-hash)))

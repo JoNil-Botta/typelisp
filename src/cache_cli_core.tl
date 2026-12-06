@@ -5,6 +5,7 @@
 (import compiler_load as load)
 (import package_cache_core as cache)
 (import package_cache_inventory as inventory)
+(import package_cache_prune as prune)
 (import package_lock_core as lock)
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha256)
@@ -20,13 +21,16 @@
 (import (vector.vector lock.PackageLockEntry core) as lock_entries)
 
 (define (cache-cli-options) : String
-  "--manifest-path <path>")
+  "--manifest-path <path> --apply")
 
 (define (cache-command? [name : (& str)]) : bool
   (or
     (string.eq name "location")
     (string.eq name "status")
-    (string.eq name "verify")))
+    (string.eq name "verify")
+    (string.eq name "prune")
+    (string.eq name "restore")
+    (string.eq name "purge")))
 
 (define (cache-query-error [message : (& str)]) : i64
   (events.report-error message)
@@ -477,7 +481,10 @@
         (cache.package-cache-slot-component? (string.substring-view name 0 64)))
       (return false))
     (when
-      (string.eq (string.substring-view name 64 (- length 64)) ".lock")
+      (or
+        (string.eq (string.substring-view name 64 (- length 64)) ".lock")
+        (string.eq (string.substring-view name 64 (- length 64)) ".lease")
+        (prune.generation-name? name))
       (return true))
     (unless
       (and (> length 73) (string.is-string-prefix-at name ".corrupt." 64))
@@ -607,6 +614,131 @@
         0
         1))))
 
+;; Print `action subject detail` rows from a prune report.
+(define (cache-prune-report [report : (& report prune.Report)]) : i64
+  (let
+    [text : (& report str) (& report.text)]
+    [start : i64 0]
+    (while (< start (string.string-length text))
+      (let
+        [end : i64 (string.index-of-byte text start (cast '\n' : u8))]
+        [first : i64 (string.index-of-byte text start (cast ' ' : u8))]
+        [second : i64 (string.index-of-byte text (+ first 1) (cast ' ' : u8))]
+        [action : String (string.substring text start (- first start))]
+        [subject : String
+          (string.substring text (+ first 1) (- second (+ first 1)))]
+        [detail : String
+          (string.substring text (+ second 1) (- end (+ second 1)))]
+        (if (events.machine?)
+          (let
+            [out : events.EventRecord (events.begin-record "cache-prune")]
+            (events.string-field (&mut out) "action" (& action))
+            (events.string-field (&mut out) "slot" (& subject))
+            (cache-text-field (&mut out) "detail" (& detail))
+            (events.finish-record! out))
+          (io.print-format
+            "{} {} {}\n"
+            action
+            (if (string.eq (& subject) "-")
+              subject
+              (cache-display-slot (& subject)))
+            detail))
+        (set! start (+ end 1))))
+    (if report.ok
+      0
+      1)))
+
+;; Prune plans from every declared lock row, never the active view.
+(define (cache-lock-references [path : (& str)]) : names.Vec
+  (let
+    [referenced : names.Vec (names.new)]
+    [entries : lock_entries.Vec
+      (match (lock.package-lock-observe (string.copy path))
+        [(Ok snapshot)
+          (if snapshot.existed
+            (match (lock.package-lock-parse (& snapshot.source))
+              [(Ok parsed) parsed.entries]
+              [(Err _) (lock_entries.new)])
+            (lock_entries.new))]
+        [(Err _) (lock_entries.new)])]
+    [view : (& entries (Slice lock.PackageLockEntry))
+      (lock_entries.view (& entries))]
+    (for [index (iterator.range 0 (array-length view))]
+      (let
+        [entry : (& entries lock.PackageLockEntry) (& (array-ref view index))]
+        [key
+          (cache.PackageCacheKey
+            (string.copy (& entry.url))
+            (string.copy (& entry.commit)))]
+        (names.push-ref!
+          (&mut referenced)
+          (cache.package-cache-entry-component (& key)))))
+    referenced))
+
+(define (cache-lock-readable? [path : (& str)]) : bool
+  (and
+    (string.eq (cache-file-problem path "" "invalid lock") "")
+    (match (lock.package-lock-observe (string.copy path))
+      [(Ok snapshot)
+        (or
+          (not snapshot.existed)
+          (match (lock.package-lock-parse (& snapshot.source))
+            [(Ok _) true]
+            [(Err _) false]))]
+      [(Err _) false])))
+
+;; A dry run reads only. Apply holds the package-lock writer guard while it
+;; rereads the lock and moves entries, so references cannot change meanwhile.
+(define (cache-prune [root : (& str)] [directory : (& str)] [apply : bool]) : i64
+  (let
+    [path : String (build.build-package-lock-path (string.copy directory))]
+    (unless
+      (match (cache-directory root)
+        [(Present) true]
+        [_ false])
+      (return 0))
+    (unless
+      apply
+      (unless
+        (cache-lock-readable? (& path))
+        (return (cache-query-error "cache: cannot read package lock\n")))
+      (return
+        (cache-prune-report
+          (&
+            (prune.plan
+              (& (cache.package-cache-git-dir root))
+              (& (cache-lock-references (& path))))))))
+    (let
+      [guard : String
+        (match (lock.package-lock-transaction-lock-path (& path))
+          [(Ok guard) guard]
+          [(Err message)
+            (return
+              (cache-query-error (& (str_cat.str-cat "cache: " message "\n"))))])]
+      [held : fs.FsFileLock
+        (match (lock.package-edit-acquire (& guard))
+          [(Ok held) held]
+          [(Err message)
+            (return
+              (cache-query-error (& (str_cat.str-cat "cache: " message "\n"))))])]
+      [status : i64
+        (match (lock.package-edit-recover (& guard) directory true)
+          [(Err message)
+            (cache-query-error (& (str_cat.str-cat "cache: " message "\n")))]
+          [(Ok _)
+            (if (cache-lock-readable? (& path))
+              (cache-prune-report
+                (&
+                  (prune.run
+                    root
+                    (Apply (cache-lock-references (& path)))
+                    prune.never-fails)))
+              (cache-query-error "cache: cannot read package lock\n"))])]
+      (match (lock.package-edit-release held)
+        [(Ok _) status]
+        [(Err message)
+          (cache-query-error (& (str_cat.str-cat "cache: " message "\n")))]))))
+
 (define (cache-run-from [start : i64] [count : i64]) : i64
   (let
     [command : String
@@ -616,11 +748,14 @@
     (unless
       (cache-command? (& command))
       (return
-        (cache-query-error "cache: expected 'location', 'status' or 'verify'\n")))
+        (cache-query-error
+          "cache: expected 'location', 'status', 'verify', 'prune', 'restore' or 'purge'\n")))
     (let
       [args : cli.CliArgs
         (cli.cli-args "cache" (cache-cli-options) (+ start 1) count)]
       [selected : String ""]
+      [apply : bool false]
+      [token : String ""]
       (while (cli.cli-args-next! (&mut args))
         (cond
           [(string.eq (& args.name) "--manifest-path")
@@ -635,12 +770,28 @@
                   (cli.cli-args-fail!
                     (&mut args)
                     "cache: --manifest-path requires a path"))))]
+          [(and
+              (string.eq (& args.name) "--apply")
+              (string.eq (& command) "prune"))
+            (set! apply true)]
           [(cli.cli-flag? (& args.arg))
             (cli.cli-args-fail! (&mut args) "cache: unknown option")]
+          [(and
+              (string.eq (& token) "")
+              (or
+                (string.eq (& command) "restore")
+                (string.eq (& command) "purge")))
+            (set! token (string.copy (& args.arg)))]
           [else
             (cli.cli-args-fail!
               (&mut args)
               "cache: unexpected positional argument")]))
+      (when
+        (and
+          (not args.failed)
+          (string.eq (& token) "")
+          (or (string.eq (& command) "restore") (string.eq (& command) "purge")))
+        (cli.cli-args-fail! (&mut args) "cache: expected a prune token"))
       (when
         args.failed
         (return (cache-query-error (& (str_cat.str-cat args.error "\n")))))
@@ -679,9 +830,21 @@
                   (if (string.eq (& configured) "")
                     "default"
                     "configured"))
-                (if (string.eq (& command) "location")
-                  0
-                  (cache-inspect
-                    (& root)
-                    (& (load.compiler-load-dirname (& manifest)))
-                    (string.eq (& command) "verify")))))])))))
+                (cond
+                  [(string.eq (& command) "location") 0]
+                  [(string.eq (& command) "prune")
+                    (cache-prune
+                      (& root)
+                      (& (load.compiler-load-dirname (& manifest)))
+                      apply)]
+                  [(string.eq (& command) "restore")
+                    (cache-prune-report
+                      (& (prune.run (& root) (Restore token) prune.never-fails)))]
+                  [(string.eq (& command) "purge")
+                    (cache-prune-report
+                      (& (prune.run (& root) (Purge token) prune.never-fails)))]
+                  [else
+                    (cache-inspect
+                      (& root)
+                      (& (load.compiler-load-dirname (& manifest)))
+                      (string.eq (& command) "verify"))])))])))))

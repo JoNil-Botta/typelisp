@@ -56,11 +56,11 @@ jobs:
           - lane: windows-1
             os: windows-latest
             timeout_minutes: 120
-            host_checks: false
+            host_checks: true
           - lane: windows-2
             os: windows-latest
             timeout_minutes: 120
-            host_checks: true
+            host_checks: false
     steps:
       - uses: actions/checkout@v4
         with:

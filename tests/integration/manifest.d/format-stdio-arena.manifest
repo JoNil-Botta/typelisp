@@ -1,0 +1,2 @@
+format_stdio_arena|all|-|tests/integration/format_stdio_arena.tl|0|literal {42}:42\nvalue 0007 142\n42\n|-|stdlib/io.tl|stage-stdlib+expected-stderr:err 42:warn 0007 142\n
+format_stdio_arena_embedded|all|0,1,2|tests/integration/format_stdio_arena.tl|0|literal {42}:42\nvalue 0007 142\n42\n|-|-|expected-stderr:err 42:warn 0007 142\n

@@ -880,23 +880,33 @@ fetch_api_case transient-502 pass 5 2 502 3
 fetch_api_case transient-503 pass 5 1 503 2 7
 fetch_api_case non-retryable-404 rejected 5 5 404 1
 fetch_api_case exhausted rejected 3 3 502 3
-# A lane's bootstrap set for its sibling (scripts/lib-ci-bootstrap-transport.sh):
-# the consumer accepts only a stage3 fixpoint whose entry checks out, holds no
-# file outside its SHA256SUMS, has the producer's content digest, and whose
-# stamps are this checkout's HEAD and tree. The digest ignores tar metadata.
+# A lane's slim bootstrap set for its sibling (scripts/lib-ci-bootstrap-transport.sh):
+# the consumer accepts only a slim stage3 fixpoint whose entry checks out, holds no
+# file outside its SHA256SUMS, carries valid sealed-outputs.sha256 matching its
+# carried stdlib.tlci, omits redundant/rebuilt outputs, has the producer's content
+# digest, and whose stamps are this checkout's HEAD and tree. The digest ignores tar metadata.
 (
     . "$ROOT/scripts/lib-ci-local.sh"
     . "$ROOT/scripts/lib-ci-bootstrap-transport.sh"
     t=$work/transport
     git clone -q "$source" "$t/root"
-    mkdir -p "$t/root/target/build-stage0" "$t/root/target/embedded-stdlib-tlci" "$t/workdir/lib" "$t/workdir/stage3-object"
+    mkdir -p "$t/root/target/build-stage0" "$t/root/target/embedded-stdlib-tlci" \
+        "$t/workdir/lib" "$t/workdir/stage2-object" "$t/workdir/stage3-object" \
+        "$t/workdir/stage2-embedded-stdlib"
     printf %s "$commit" > "$t/root/target/build-stage0/git-hash.txt"
     printf %s "$tree" > "$t/root/target/build-stage0/tree-hash.txt"
     printf 'image\n' > "$t/root/target/embedded-stdlib-tlci/stdlib.tlci"
+    printf 'tlch\n' > "$t/root/target/embedded-stdlib-tlci/stdlib.tlci.tlch"
+    printf 'surface\n' > "$t/root/target/embedded-stdlib-tlci/prelude-surface-linux.rodata"
+    printf 'image\n' > "$t/workdir/stage2-embedded-stdlib/stdlib.tlci"
+    printf 'tlch\n' > "$t/workdir/stage2-embedded-stdlib/stdlib.tlci.tlch"
+    printf 'receipt\n' > "$t/workdir/stage2-embedded-stdlib/receipt"
     for f in stage1 stage2 stage3; do printf '#!/bin/sh\n# %s\n' "$f" > "$t/workdir/$f"; chmod +x "$t/workdir/$f"; done
     printf 'fixpoint\n' > "$t/workdir/stage2.s"
     printf 'fixpoint\n' > "$t/workdir/stage3.s"
+    printf 'object\n' > "$t/workdir/stage2-object/compiler.o"
     printf 'object\n' > "$t/workdir/stage3-object/compiler.o"
+    printf 'embedded-strict\n' > "$t/workdir/stage3-route"
     printf 'archive\n' > "$t/workdir/lib/libstd.a"
     unpack_case() {
         if ci_bootstrap_transport_unpack "$t/root" "$t/$1" "$t/$1-out" > "$t/$1.stdout" 2> "$t/$1.stderr"; then
@@ -909,16 +919,67 @@ fetch_api_case exhausted rejected 3 3 502 3
     }
     ci_bootstrap_transport_pack "$t/root" "$t/workdir" "$t/workdir/stage3" "$t/set" > "$t/pack.stdout"
     unpack_case set pass
-    [ "$(cat "$t/set.stdout")" = "$(cat "$t/set/bootstrap-set.sha256")" ] && [ -x "$t/set-out/set/bootstrap-fixpoint/stage3" ] &&
-        cmp -s "$t/set-out/set/bootstrap-fixpoint/stage3.s" "$t/workdir/stage3.s" || cica_fail 'unpacked bootstrap set changed'
-    # A rebuild of the same bytes (other mtimes, another tar) has the digest.
+    [ "$(cat "$t/set.stdout")" = "$(cat "$t/set/bootstrap-set.sha256")" ] &&
+        [ -x "$t/set-out/set/bootstrap-fixpoint/stage1" ] &&
+        [ -x "$t/set-out/set/bootstrap-fixpoint/stage2" ] &&
+        [ -f "$t/set-out/set/bootstrap-fixpoint/stage3-route" ] &&
+        [ -f "$t/set-out/set/bootstrap-fixpoint/stage2-embedded-stdlib/stdlib.tlci" ] &&
+        [ -f "$t/set-out/set/embedded-stdlib-tlci/prelude-surface-linux.rodata" ] &&
+        [ -f "$t/set-out/set/sealed-outputs.sha256" ] || cica_fail 'unpacked slim bootstrap set missing carried files'
+    for omitted in bootstrap-fixpoint/stage2.s bootstrap-fixpoint/stage3.s \
+        bootstrap-fixpoint/stage3 bootstrap-fixpoint/stage2-object bootstrap-fixpoint/stage3-object \
+        embedded-stdlib-tlci/stdlib.tlci; do
+        [ ! -e "$t/set-out/set/$omitted" ] || cica_fail "slim bootstrap set did not omit $omitted"
+    done
+    [ "$(ci_bootstrap_transport_sealed_digest "$t/set-out/set/sealed-outputs.sha256" bootstrap-fixpoint/stage3)" = "$(ci_bootstrap_transport_sha256 "$t/workdir/stage3")" ] &&
+        [ "$(ci_bootstrap_transport_sealed_digest "$t/set-out/set/sealed-outputs.sha256" bootstrap-fixpoint/stage3-object/compiler.o)" = "$(ci_bootstrap_transport_sha256 "$t/workdir/stage3-object/compiler.o")" ] &&
+        [ "$(ci_bootstrap_transport_sealed_digest "$t/set-out/set/sealed-outputs.sha256" bootstrap-fixpoint/stage3.s)" = "$(ci_bootstrap_transport_sha256 "$t/workdir/stage3.s")" ] &&
+        [ "$(ci_bootstrap_transport_sealed_digest "$t/set-out/set/sealed-outputs.sha256" embedded-stdlib-tlci/stdlib.tlci)" = "$(ci_bootstrap_transport_sha256 "$t/root/target/embedded-stdlib-tlci/stdlib.tlci")" ] ||
+        cica_fail 'sealed-outputs.sha256 digests do not match producer outputs'
+    record_result bootstrap-transport-slim-omits-and-seals pass
+    # Slim restore populates the workdir, sealed digests and both handoff path files.
+    mkdir -p "$t/restored-root/target"
+    ci_bootstrap_transport_restore "$t/set-out/set" "$t/restored-root" "$t/restored-root/target/bootstrap-fixpoint" \
+        "$t/restored-s1.path" "$t/restored-s2.path" > "$t/restore.stdout"
+    [ -f "$t/restored-root/target/bootstrap-fixpoint/transported-sealed-outputs.sha256" ] &&
+        [ -f "$t/restored-root/target/embedded-stdlib-tlci/prelude-surface-linux.rodata" ] &&
+        [ ! -e "$t/restored-root/target/embedded-stdlib-tlci/stdlib.tlci" ] &&
+        [ "$(cat "$t/restored-s1.path")" = "$t/restored-root/target/bootstrap-fixpoint/stage1" ] &&
+        [ "$(cat "$t/restored-s2.path")" = "$t/restored-root/target/bootstrap-fixpoint/stage3" ] ||
+        cica_fail 'slim bootstrap restore produced unexpected layout'
+    record_result bootstrap-transport-slim-restore pass
+    # Windows slim set uses stage3.exe and stage3.obj.
+    mkdir -p "$t/win-workdir/lib" "$t/win-workdir/stage2-embedded-stdlib"
+    printf 'image\n' > "$t/win-workdir/stage2-embedded-stdlib/stdlib.tlci"
+    for f in stage1.exe stage2.exe stage3.exe; do printf 'MZ %s\n' "$f" > "$t/win-workdir/$f"; done
+    printf 'fixpoint\n' > "$t/win-workdir/stage2.s"
+    printf 'fixpoint\n' > "$t/win-workdir/stage3.s"
+    printf 'coff\n' > "$t/win-workdir/stage2.obj"
+    printf 'coff\n' > "$t/win-workdir/stage3.obj"
+    printf 'embedded-strict\n' > "$t/win-workdir/stage3-route"
+    printf 'archive\n' > "$t/win-workdir/lib/libstd.lib"
+    ci_bootstrap_transport_pack "$t/root" "$t/win-workdir" "$t/win-workdir/stage3.exe" "$t/win-set" > "$t/win-pack.stdout"
+    unpack_case win-set pass
+    [ ! -e "$t/win-set-out/set/bootstrap-fixpoint/stage3.exe" ] &&
+        [ ! -e "$t/win-set-out/set/bootstrap-fixpoint/stage3.obj" ] &&
+        [ "$(ci_bootstrap_transport_sealed_digest "$t/win-set-out/set/sealed-outputs.sha256" bootstrap-fixpoint/stage3.obj)" = "$(ci_bootstrap_transport_sha256 "$t/win-workdir/stage3.obj")" ] ||
+        cica_fail 'Windows slim bootstrap set layout changed'
+    # A rebuild of the same bytes (other mtimes, another tar) has the same digest.
     set_repack() {
         mkdir -p "$t/$1-src" "$t/$1"
         tar -xf "$t/set/bootstrap-set.tar" -C "$t/$1-src"
     }
+    set_repack_rehash() {
+        (cd "$t/$1-src/set" && find bootstrap-fixpoint build-stage0 embedded-stdlib-tlci converged sealed-outputs.sha256 -type f -print0 |
+            LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+    }
     set_repack_finish() {
         tar -cf "$t/$1/bootstrap-set.tar" -C "$t/$1-src" set
-        cp "$t/set/bootstrap-set.sha256" "$t/$1/bootstrap-set.sha256"
+        if [ "${2:-keep}" = update ]; then
+            ci_bootstrap_transport_set_digest "$t/$1-src/set" > "$t/$1/bootstrap-set.sha256"
+        else
+            cp "$t/set/bootstrap-set.sha256" "$t/$1/bootstrap-set.sha256"
+        fi
     }
     set_repack same-contents
     find "$t/same-contents-src" -exec touch -d '2001-02-03 04:05:06' {} +
@@ -928,9 +989,8 @@ fetch_api_case exhausted rejected 3 3 502 3
     unpack_case same-contents pass
     # A substituted set with a consistent SHA256SUMS fails the producer digest.
     set_repack substituted
-    printf 'other assembly\n' > "$t/substituted-src/set/bootstrap-fixpoint/stage3.s"
-    (cd "$t/substituted-src/set" && find bootstrap-fixpoint build-stage0 embedded-stdlib-tlci converged -type f -print0 |
-        LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+    printf 'other compiler\n' > "$t/substituted-src/set/bootstrap-fixpoint/stage2"
+    set_repack_rehash substituted
     set_repack_finish substituted
     unpack_case substituted rejected "differs from its producer's recorded digest"
     cp -R "$t/set" "$t/tampered-digest"
@@ -939,23 +999,200 @@ fetch_api_case exhausted rejected 3 3 502 3
     # A changed file fails the entry's own SHA256SUMS, and a file it does not
     # list would ride along unbound by the digest.
     set_repack tampered-entry
-    printf 'other assembly\n' > "$t/tampered-entry-src/set/bootstrap-fixpoint/stage3.s"
+    printf 'other compiler\n' > "$t/tampered-entry-src/set/bootstrap-fixpoint/stage2"
     set_repack_finish tampered-entry
     unpack_case tampered-entry rejected 'fails its own SHA256SUMS'
     set_repack unlisted-file
     printf 'planted\n' > "$t/unlisted-file-src/set/bootstrap-fixpoint/lib/planted.a"
     set_repack_finish unlisted-file
     unpack_case unlisted-file rejected 'holds a file outside its SHA256SUMS'
-    # A stage4 fallback is never packed, and a set from another HEAD is refused.
+    # Tampered sealed-outputs.sha256: raw tamper, rehashed tamper, mismatched stdlib
+    # digest, malformed rows, and smuggled omitted files are all rejected.
+    set_repack tampered-sealed-raw
+    sed 's/^[0-9a-f]/0/' "$t/tampered-sealed-raw-src/set/sealed-outputs.sha256" |
+        awk '{ if (NR == 1) $0 = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  bootstrap-fixpoint/stage3"; print }' \
+        > "$t/tampered-sealed-raw.tmp"
+    mv "$t/tampered-sealed-raw.tmp" "$t/tampered-sealed-raw-src/set/sealed-outputs.sha256"
+    set_repack_finish tampered-sealed-raw
+    unpack_case tampered-sealed-raw rejected 'fails its own SHA256SUMS'
+    set_repack tampered-sealed-rehashed
+    awk '{ if (NR == 3) $0 = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  bootstrap-fixpoint/stage3.s"; print }' \
+        "$t/tampered-sealed-rehashed-src/set/sealed-outputs.sha256" > "$t/tampered-sealed-rehashed.tmp"
+    mv "$t/tampered-sealed-rehashed.tmp" "$t/tampered-sealed-rehashed-src/set/sealed-outputs.sha256"
+    set_repack_rehash tampered-sealed-rehashed
+    set_repack_finish tampered-sealed-rehashed
+    unpack_case tampered-sealed-rehashed rejected "differs from its producer's recorded digest"
+    set_repack tampered-sealed-stdlib
+    awk '{ if (NR == 4) $0 = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  embedded-stdlib-tlci/stdlib.tlci"; print }' \
+        "$t/tampered-sealed-stdlib-src/set/sealed-outputs.sha256" > "$t/tampered-sealed-stdlib.tmp"
+    mv "$t/tampered-sealed-stdlib.tmp" "$t/tampered-sealed-stdlib-src/set/sealed-outputs.sha256"
+    set_repack_rehash tampered-sealed-stdlib
+    set_repack_finish tampered-sealed-stdlib update
+    unpack_case tampered-sealed-stdlib rejected 'carried stage2 stdlib.tlci differs from sealed digest'
+    set_repack tampered-sealed-malformed
+    sed '$d' "$t/tampered-sealed-malformed-src/set/sealed-outputs.sha256" > "$t/tampered-sealed-malformed.tmp"
+    mv "$t/tampered-sealed-malformed.tmp" "$t/tampered-sealed-malformed-src/set/sealed-outputs.sha256"
+    set_repack_rehash tampered-sealed-malformed
+    set_repack_finish tampered-sealed-malformed update
+    unpack_case tampered-sealed-malformed rejected 'missing or malformed sealed output digests'
+    set_repack smuggled-omitted-file
+    printf 'smuggled\n' > "$t/smuggled-omitted-file-src/set/bootstrap-fixpoint/stage3.s"
+    set_repack_rehash smuggled-omitted-file
+    set_repack_finish smuggled-omitted-file update
+    unpack_case smuggled-omitted-file rejected 'unexpectedly contains bootstrap-fixpoint/stage3.s'
+    # Producer pack refuses stage4 fallback and mismatched fixpoint/stdlib inputs.
     if ci_bootstrap_transport_pack "$t/root" "$t/workdir" "$t/workdir/stage4" "$t/stage4" > "$t/stage4.stdout"; then
         cica_fail 'a stage4 fallback was packed'
     fi
     grep -q 'stage4 fallback fixpoint is never transported' "$t/stage4.stdout" || cica_fail 'stage4 pack refusal reason changed'
     record_result bootstrap-transport-stage4-not-packed rejected
+    cp -R "$t/workdir" "$t/workdir-bad-asm"
+    printf 'mismatch\n' > "$t/workdir-bad-asm/stage2.s"
+    if ci_bootstrap_transport_pack "$t/root" "$t/workdir-bad-asm" "$t/workdir-bad-asm/stage3" "$t/bad-asm" > "$t/bad-asm.stdout" 2> "$t/bad-asm.stderr"; then
+        cica_fail 'unconverged stage2.s/stage3.s was packed'
+    fi
+    record_result bootstrap-transport-unconverged-asm-not-packed rejected
     printf 'other\n' >> "$t/root/src/main.tl"
     git -C "$t/root" -c user.name=fixture -c user.email=fixture@example.invalid commit -qam other
     cp -R "$t/set" "$t/other-head"
     unpack_case other-head rejected 'built from another HEAD or tree'
+    # Deadlock-free sibling wait decision: strict total order across all 4 lanes
+    # and delta boundary cases. For every delta d, exactly one lane of each host
+    # pair waits and the other builds.
+    expect_wait() {
+        _ew_lane=$1 _ew_status=$2 _ew_delta=$3 _ew_want=$4
+        if ci_bootstrap_transport_should_wait "$_ew_lane" "$_ew_status" "$_ew_delta"; then
+            _ew_got=wait
+        else
+            _ew_got=build
+        fi
+        [ "$_ew_got" = "$_ew_want" ] ||
+            cica_fail "wait decision mismatch for lane=$_ew_lane status=$_ew_status delta=$_ew_delta: got $_ew_got want $_ew_want"
+    }
+    for d in -1000 -360 -181 -180 -179 -1 0 1 179 180 181 360 1000; do
+        neg=$((-d))
+        if [ "$d" -ge 180 ]; then w_fast=wait; else w_fast=build; fi
+        if [ "$neg" -gt -180 ]; then w_slow=wait; else w_slow=build; fi
+        expect_wait linux-1 in_progress "$d" "$w_fast"
+        expect_wait linux-2 in_progress "$neg" "$w_slow"
+        expect_wait windows-2 in_progress "$d" "$w_fast"
+        expect_wait windows-1 in_progress "$neg" "$w_slow"
+        [ "$w_fast" != "$w_slow" ] || cica_fail "wait symmetry violated at delta=$d"
+    done
+    for lane in linux-1 linux-2 windows-1 windows-2; do
+        for status in queued waiting pending completed ''; do
+            expect_wait "$lane" "$status" 0 build
+            expect_wait "$lane" "$status" 500 build
+        done
+        for bad_delta in '' '-' abc '--1' '1-2'; do
+            expect_wait "$lane" in_progress "$bad_delta" build
+        done
+    done
+    [ "$(ci_bootstrap_transport_max_wait_seconds linux-1)" = 480 ] &&
+        [ "$(ci_bootstrap_transport_max_wait_seconds linux-2)" = 480 ] &&
+        [ "$(ci_bootstrap_transport_max_wait_seconds windows-1)" = 600 ] &&
+        [ "$(ci_bootstrap_transport_max_wait_seconds windows-2)" = 600 ] ||
+        cica_fail 'sibling poll cap seconds changed'
+    record_result bootstrap-transport-wait-symmetry pass
+    # End-to-end sibling polling with fake gh and sleep (zero wall-clock wait):
+    # (1) waiting lane downloads when artifact appears on a later poll,
+    # (2) waiting lane exits immediately when sibling finishes without artifact,
+    # (3) builder lane does not wait when delta < 180.
+    poll_bin=$t/poll-bin
+    mkdir -p "$poll_bin"
+    cat > "$poll_bin/gh" <<'EOF'
+#!/usr/bin/env sh
+set -eu
+shift # api
+endpoint=$1
+case "$endpoint" in
+    *"/attempts/"*"/jobs"*)
+        jc=$(cat "$POLL_JOBS_COUNT" 2>/dev/null || printf 0)
+        jc=$((jc + 1))
+        printf '%s\n' "$jc" > "$POLL_JOBS_COUNT"
+        if [ "$jc" -ge "${POLL_COMPLETE_ON_JOB_CALL:-999}" ]; then
+            cat "$POLL_JOBS_DONE"
+        else
+            cat "$POLL_JOBS_ACTIVE"
+        fi
+        ;;
+    *"/artifacts?name="*)
+        ac=$(cat "$POLL_ART_COUNT" 2>/dev/null || printf 0)
+        ac=$((ac + 1))
+        printf '%s\n' "$ac" > "$POLL_ART_COUNT"
+        if [ "$ac" -ge "${POLL_ART_READY_ON:-999}" ]; then
+            printf '4242\n'
+        fi
+        ;;
+    *"/artifacts/4242/zip")
+        cat "$POLL_ZIP"
+        ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x "$poll_bin/gh"
+    cat > "$poll_bin/sleep" <<'EOF'
+#!/usr/bin/env sh
+printf '%s\n' "$1" >> "$POLL_SLEEP_LOG"
+EOF
+    chmod +x "$poll_bin/sleep"
+    cat > "$poll_bin/unzip" <<'EOF'
+#!/usr/bin/env sh
+set -eu
+dest=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -d ]; then dest=$2; shift 2; else shift; fi
+done
+cp "$POLL_SET_TAR" "$dest/bootstrap-set.tar"
+cp "$POLL_SET_SHA" "$dest/bootstrap-set.sha256"
+EOF
+    chmod +x "$poll_bin/unzip"
+    printf 'zip-payload\n' > "$t/fake.zip"
+    run_poll_case() {
+        _rpc_name=$1 _rpc_lane=$2 _rpc_sib=$3 _rpc_my_start=$4 _rpc_sib_start=$5 \
+            _rpc_art_on=$6 _rpc_done_on=$7 _rpc_expect=$8
+        _rpc_dir=$t/poll-$_rpc_name
+        mkdir -p "$_rpc_dir"
+        cica_jq -nS --arg my "CI lane $_rpc_lane" --arg sib "CI lane $_rpc_sib" \
+            --arg mt "$_rpc_my_start" --arg st "$_rpc_sib_start" \
+            '{jobs:[{name:$my,status:"in_progress",started_at:$mt},{name:$sib,status:"in_progress",started_at:$st}]}' \
+            > "$_rpc_dir/jobs-active.json"
+        cica_jq -nS --arg my "CI lane $_rpc_lane" --arg sib "CI lane $_rpc_sib" \
+            --arg mt "$_rpc_my_start" --arg st "$_rpc_sib_start" \
+            '{jobs:[{name:$my,status:"in_progress",started_at:$mt},{name:$sib,status:"completed",started_at:$st}]}' \
+            > "$_rpc_dir/jobs-done.json"
+        : > "$_rpc_dir/sleeps"
+        _rpc_rc=0
+        (
+            PATH="$poll_bin:$PATH"; export PATH
+            GITHUB_REPOSITORY=owner/repo GITHUB_RUN_ID=1234 GITHUB_RUN_ATTEMPT=2
+            TYPELISP_CI_LANE=$_rpc_lane
+            POLL_JOBS_COUNT="$_rpc_dir/jcount" POLL_ART_COUNT="$_rpc_dir/acount"
+            POLL_JOBS_ACTIVE="$_rpc_dir/jobs-active.json" POLL_JOBS_DONE="$_rpc_dir/jobs-done.json"
+            POLL_ART_READY_ON="$_rpc_art_on" POLL_COMPLETE_ON_JOB_CALL="$_rpc_done_on"
+            POLL_ZIP="$t/fake.zip" POLL_SLEEP_LOG="$_rpc_dir/sleeps"
+            POLL_SET_TAR="$t/set/bootstrap-set.tar" POLL_SET_SHA="$t/set/bootstrap-set.sha256"
+            export GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT TYPELISP_CI_LANE \
+                POLL_JOBS_COUNT POLL_ART_COUNT POLL_JOBS_ACTIVE POLL_JOBS_DONE \
+                POLL_ART_READY_ON POLL_COMPLETE_ON_JOB_CALL POLL_ZIP POLL_SLEEP_LOG \
+                POLL_SET_TAR POLL_SET_SHA
+            ci_bootstrap_transport_fetch "$_rpc_dir/import"
+        ) > "$_rpc_dir/stdout" 2> "$_rpc_dir/stderr" || _rpc_rc=$?
+        if [ "$_rpc_expect" = hit ]; then
+            [ "$_rpc_rc" -eq 0 ] || { cat "$_rpc_dir/stdout" "$_rpc_dir/stderr" >&2; cica_fail "poll $_rpc_name missed"; }
+        else
+            [ "$_rpc_rc" -ne 0 ] || cica_fail "poll $_rpc_name unexpectedly hit"
+        fi
+        record_result "bootstrap-transport-poll-$_rpc_name" pass
+    }
+    run_poll_case linux2-waits-and-hits linux-2 linux-1 2026-10-27T00:00:00Z 2026-10-27T00:00:00Z 3 999 hit
+    [ "$(wc -l < "$t/poll-linux2-waits-and-hits/sleeps" | tr -d ' ')" = 2 ] || cica_fail 'linux-2 did not poll twice before hit'
+    run_poll_case windows1-exits-on-sibling-complete windows-1 windows-2 2026-10-27T00:00:00Z 2026-10-27T00:00:00Z 999 2 miss
+    [ "$(wc -l < "$t/poll-windows1-exits-on-sibling-complete/sleeps" | tr -d ' ')" = 4 ] || cica_fail 'windows-1 did not exit on first 60s recheck'
+    run_poll_case linux1-builds-immediately linux-1 linux-2 2026-10-27T00:02:59Z 2026-10-27T00:00:00Z 2 999 miss
+    [ ! -s "$t/poll-linux1-builds-immediately/sleeps" ] || cica_fail 'linux-1 waited despite delta=179'
+    run_poll_case windows2-waits-when-late windows-2 windows-1 2026-10-27T00:03:00Z 2026-10-27T00:00:00Z 2 999 hit
+    [ "$(wc -l < "$t/poll-windows2-waits-when-late/sleeps" | tr -d ' ')" = 1 ] || cica_fail 'windows-2 did not wait at delta=180'
 )
 cica_jq -sS '{schema:4,status:"pass",cases:.}' "$work/results.jsonl" > "$work/self-test.json"
 printf 'ci-compiler-artifact self-tests passed: %s cases\n' "$(jq '.cases|length' "$work/self-test.json")"

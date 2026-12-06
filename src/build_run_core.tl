@@ -2823,11 +2823,7 @@
     [out : process.ProcessStringList
       (source-tool-args-append args "--worker-invocation")]
     (for [index (iterator.range 0 (array-length values))]
-      (set!
-        out
-        (source-tool-args-append
-          out
-          (& (string.copy (& (array-ref values index)))))))
+      (set! out (source-tool-args-append out (& (array-ref values index)))))
     (set!
       out
       (source-tool-worker-append-option
@@ -2941,11 +2937,7 @@
         (string.copy (& tools.origins.crt-linker))
         (string.copy (& tools.origins.archiver)))]
     (for [i (iterator.range 0 (array-length origins))]
-      (set!
-        args
-        (source-tool-args-append
-          args
-          (& (string.copy (& (array-ref origins i))))))))
+      (set! args (source-tool-args-append args (& (array-ref origins i))))))
   (set!
     args
     (source-tool-worker-append-env args "inherited" (& tools.inherited-env)))

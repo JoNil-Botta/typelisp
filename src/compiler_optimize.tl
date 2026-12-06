@@ -23670,9 +23670,9 @@
         (NotObservable "rewrites branch conditions")]
       [(string.eq pass "thread_branch") (NotObservable "retargets jumps")]
       [(string.eq pass "cfg") (Effect)]
-      [(string.eq pass "cast_hoist") (Shared)]
       [(string.eq pass "bit_test") (NotObservable "rewrites bit tests")]
       [(string.eq pass "switch") (Shared)]
+      [(string.eq pass "cast_hoist") (Shared)]
       [(string.eq pass "preheaders")
         (NotObservable "splits edges, moves instructions")]
       [(string.eq pass "rotate_ssa") (Shared)]
@@ -100618,14 +100618,6 @@
                 (opt-pass-ctx (& s))
                 (opt-pass-context-valid? (& s)))))
           s))]
-    [s
-      (opt-stage
-        "cast_hoist"
-        (if (opt-pass-ssa-verified? (& s))
-          (opt-pass-with-ssa-preserving-func
-            (opt-cast-hoist-function (opt-pass-func s))
-            s)
-          s))]
     ;; Ahead of switch formation on purpose: a classifier chain reaches here
     ;; canonicalized (SCCP folded its constant conditions, value numbering
     ;; unified repeated tests, cfg dropped the dead arms) and still spelled as
@@ -100670,11 +100662,19 @@
     ;; rewrite, so a verified input stays verified across the chain. Behind
     ;; `opt-branch-function-rewrite` and in `preheaders` a rejection is an
     ;; internal error naming the pass (#9013); the other passes keep their
-    ;; input. The in-place passes without a post-verify (dead_phi,
+    ;; input. The in-place passes without a post-verify (cast_hoist, dead_phi,
     ;; store_owned_erase, bounds_dom_le, load_combine, the affine fold) must
     ;; preserve verification: a break there surfaces as the next gated pass's
     ;; internal error.
     [verified? : bool (opt-pass-verify-entry! "loop_cluster" (&mut s))]
+    [s
+      (opt-stage
+        "cast_hoist"
+        (if (or verified? (opt-pass-ssa-verified? (& s)))
+          (opt-pass-with-ssa-preserving-func
+            (opt-cast-hoist-function (opt-pass-func s))
+            s)
+          s))]
     [s
       (opt-stage-ssa-loop
         "preheaders"

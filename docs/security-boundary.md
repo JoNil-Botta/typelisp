@@ -4762,9 +4762,9 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
         (NotObservable "rewrites branch conditions")]
       [(string.eq pass "thread_branch") (NotObservable "retargets jumps")]
       [(string.eq pass "cfg") (Effect)]
-      [(string.eq pass "cast_hoist") (Shared)]
       [(string.eq pass "bit_test") (NotObservable "rewrites bit tests")]
       [(string.eq pass "switch") (Shared)]
+      [(string.eq pass "cast_hoist") (Shared)]
       [(string.eq pass "preheaders")
         (NotObservable "splits edges, moves instructions")]
       [(string.eq pass "rotate_ssa") (Shared)]

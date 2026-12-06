@@ -2012,6 +2012,181 @@
           (reg.compiler-reg-call-hole-split-temp-start (& recursive-split))
           (- 0 1))))))
 
+;; In-loop bypassed conditional self-call arm: unlike depth-0 (where a
+;; self-call runs on every non-base activation and would trade entry CSR
+;; push/pop for per-call saves), a depth>=1 bypassed conditional arm holding a
+;; self-call gets the W/2 loop-arm discount (with `cold` still false so CSR
+;; splitting stays refused), enabling memory-class call-hole splitting for
+;; spilled loop residents (e.g. B-tree range scan).
+(cfg
+  test
+  (define (compiler-reg-call-hole-loop-arm-self-call-function) : ir.CompilerIrFunction
+    (irt.func
+      "function @call_hole_loop_arm_self_call(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64) -> i64 vars 12 {
+       entry:
+         %7 = mov %0 : i64
+         %8 = mov 0 : i64
+         jump header
+       header:
+         %9 = phi [%8, entry], [%11, latch] : i64
+         %10 = lt %9, %1 : i64
+         branch %10, body, exit
+       body:
+         branch false, recurse, merge
+       recurse:
+         %7 = call call_hole_loop_arm_self_call(%0, %1, %2, %3, %4, %5, %6) : i64
+         jump merge
+       merge:
+         %11 = add %9, %6 : i64
+         %11 = add %11, %5 : i64
+         %11 = add %11, %4 : i64
+         %11 = add %11, %3 : i64
+         %11 = add %11, %2 : i64
+         %11 = add %11, %0 : i64
+         jump latch
+       latch:
+         jump header
+       exit:
+         %11 = add %7, %6 : i64
+         return %11
+       }")))
+
+(cfg
+  test
+  (define (compiler-reg-call-hole-loop-arm-self-call-ok?) : bool
+    (match (compiler-reg-call-hole-loop-arm-self-call-function)
+      [(Function self-name _ _ _ blocks _ _)
+        (let
+          [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
+          [seq (live.compiler-live-ir-block-list-to-seq (& blocks))]
+          [arms : reg.CompilerRegCallHoleWeights
+            (reg.compiler-reg-call-hole-cold-arm-weights
+              type-segment-bases
+              self-name
+              (& seq))]
+          ;; Block 3 is `recurse` (depth 1, bypassed conditional self-call arm):
+          ;; discounted from 32 to 16, and `cold` stays false so CSR splitting
+          ;; remains refused. Block 2 (`body`, depth 1, non-call) stays 32.
+          (and
+            (= (array-ref arms.weights 2) 32)
+            (= (array-ref arms.weights 3) 16)
+            (not (array-ref arms.cold 3))))])))
+
+;; Unused loop-park carrier pruning: when P3c parks two through-values for a
+;; loop and the replan only uses one freed register in the loop body (leaving
+;; the other register untouched, e.g. dead park in `rx-add-thread`), pruning
+;; compacts `pk` down to the single used slot, remaps masks, and drops sites
+;; whose mask becomes empty. When no parked register is used, it returns 0.
+(cfg
+  test
+  (define (compiler-reg-loop-park-prune-unused-ok?) : bool
+    (match (compiler-reg-loop-park-direct-function)
+      [(Function _ _ _ vars blocks _ _)
+        (let
+          [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
+          [seq : ir.CompilerIrBlockSeq
+            (live.compiler-live-ir-block-list-to-seq (& blocks))]
+          [count : i64 (ir.compiler-ir-block-seq-count seq)]
+          [nest : reg.CompilerRegLoopNest
+            (reg.compiler-reg-loop-nest-build-seq (& seq))]
+          [header : i64 (compiler-reg-loop-park-block-index (& seq) "header")]
+          [pre : i64 (compiler-reg-loop-park-block-index (& seq) "preheader")]
+          [exit : i64 (compiler-reg-loop-park-block-index (& seq) "exit")]
+          ;; var 1 = parked slot 0 (freed %r12, USED by resident var 2 in loop)
+          ;; var 7 = parked slot 1 (freed %r11, UNUSED in loop)
+          [base-asgn : reg.CompilerRegAssignmentTable
+            (reg.compiler-reg-assignment-table-insert
+              (reg.compiler-reg-assignment-table-insert
+                (reg.compiler-reg-assignment-table-make vars)
+                1
+                (Register cabi.compiler-reg-id-r12))
+              7
+              (Register cabi.compiler-reg-id-r11))]
+          [park-asgn : reg.CompilerRegAssignmentTable
+            (reg.compiler-reg-assignment-table-insert
+              (reg.compiler-reg-assignment-table-insert
+                (reg.compiler-reg-assignment-table-insert
+                  (reg.compiler-reg-assignment-table-make vars)
+                  1
+                  (Register cabi.compiler-reg-id-r12))
+                7
+                (Register cabi.compiler-reg-id-r11))
+              2
+              (Register cabi.compiler-reg-id-r12))]
+          [pk : reg.CompilerRegLoopParkPlan
+            (reg.compiler-reg-loop-park-plan-make count vars)]
+          (set! (array-ref pk.loop-header 0) header)
+          (set! (array-ref pk.park-var 0) 1)
+          (set! (array-ref pk.park-carrier 0) vars)
+          (set! (array-ref pk.park-loop 0) 0)
+          (set! (array-ref pk.park-pre 0) pre)
+          (set! (array-ref pk.park-store-at 0) 0)
+          (set! (array-ref pk.park-var 1) 7)
+          (set! (array-ref pk.park-carrier 1) (+ vars 1))
+          (set! (array-ref pk.park-loop 1) 0)
+          (set! (array-ref pk.park-pre 1) pre)
+          (set! (array-ref pk.park-store-at 1) 0)
+          (set! (array-ref pk.pre-mask pre) 3)
+          (set! (array-ref pk.direct-mask exit) 3)
+          ;; Site 0 holds both slots (mask 3 -> compacted to 1);
+          ;; Site 1 holds only slot 1 (mask 2 -> dropped).
+          (set! (array-ref pk.site-from 0) header)
+          (set! (array-ref pk.site-to 0) exit)
+          (set!
+            (array-ref pk.site-kind 0)
+            (reg.compiler-reg-loop-park-site-direct))
+          (set! (array-ref pk.site-mask 0) 3)
+          (set! (array-ref pk.site-from 1) header)
+          (set! (array-ref pk.site-to 1) exit)
+          (set!
+            (array-ref pk.site-kind 1)
+            (reg.compiler-reg-loop-park-site-splice))
+          (set! (array-ref pk.site-mask 1) 2)
+          (set! (array-ref pk.counts 0) 2)
+          (set! (array-ref pk.counts 1) 2)
+          (set! (array-ref pk.counts 2) 1)
+          (let
+            [kept : i64
+              (reg.compiler-reg-loop-park-prune-unused!
+                type-segment-bases
+                Linux
+                (& seq)
+                (& nest)
+                base-asgn
+                park-asgn
+                vars
+                (&mut pk)
+                10)]
+            ;; Also verify full pruning to 0 when resident 2 did not take %r12.
+            [park-unused : reg.CompilerRegAssignmentTable
+              (reg.compiler-reg-assignment-table-insert
+                (reg.compiler-reg-assignment-table-insert
+                  (reg.compiler-reg-assignment-table-make vars)
+                  1
+                  (Register cabi.compiler-reg-id-r12))
+                2
+                (Register cabi.compiler-reg-id-rax))]
+            [kept-zero : i64
+              (reg.compiler-reg-loop-park-prune-unused!
+                type-segment-bases
+                Linux
+                (& seq)
+                (& nest)
+                base-asgn
+                park-unused
+                vars
+                (&mut pk)
+                20)]
+            (and
+              (= kept 1)
+              (= (array-ref pk.park-var 0) 1)
+              (= (array-ref pk.park-carrier 0) vars)
+              (= kept-zero 0)
+              (= (reg.compiler-reg-loop-park-parked-count (& pk)) 0)
+              (= (reg.compiler-reg-loop-park-site-count (& pk)) 0)
+              (= (array-ref pk.pre-mask pre) 0)
+              (= (array-ref pk.direct-mask exit) 0))))])))
+
 ;; --- P3c loop-boundary parking ----------------------------------------------
 ;; Two fixtures carry the whole round.
 ;;
@@ -11616,13 +11791,15 @@
     [coalesce : reg.CompilerRegCoalesceMap
       (let
         [set-empty (live.compiler-live-set-empty)]
+        [guard (reg.compiler-reg-coalesce-crossing-guard-empty)]
         (reg.compiler-reg-coalesce-map-build
           moves
           (& index)
           types
           set-empty
           3
-          (& (__tl_make-array i64 0))))]
+          (& (__tl_make-array i64 0))
+          (&mut guard)))]
     [assignments : reg.CompilerRegAssignmentTable
       (reg.compiler-reg-assignment-table-insert
         (reg.compiler-reg-assignment-table-make 3)
@@ -11664,13 +11841,15 @@
     [coalesce : reg.CompilerRegCoalesceMap
       (let
         [set-empty (live.compiler-live-set-empty)]
+        [guard (reg.compiler-reg-coalesce-crossing-guard-empty)]
         (reg.compiler-reg-coalesce-map-build
           moves
           (& index)
           types
           set-empty
           2
-          (& (__tl_make-array i64 0))))]
+          (& (__tl_make-array i64 0))
+          (&mut guard)))]
     [assignments : reg.CompilerRegAssignmentTable
       (reg.compiler-reg-assignment-table-insert
         (reg.compiler-reg-assignment-table-make 2)
@@ -11711,13 +11890,15 @@
     [coalesce : reg.CompilerRegCoalesceMap
       (let
         [set-empty (live.compiler-live-set-empty)]
+        [guard (reg.compiler-reg-coalesce-crossing-guard-empty)]
         (reg.compiler-reg-coalesce-map-build
           moves
           (& index)
           types
           set-empty
           3
-          (& (__tl_make-array i64 0))))]
+          (& (__tl_make-array i64 0))
+          (&mut guard)))]
     [root-mid : i64
       (reg.compiler-reg-coalesce-map-root-from-parents (& coalesce.parents) 0)]
     [root-hi : i64
@@ -11740,13 +11921,15 @@
     [coalesce : reg.CompilerRegCoalesceMap
       (let
         [set-empty (live.compiler-live-set-empty)]
+        [guard (reg.compiler-reg-coalesce-crossing-guard-empty)]
         (reg.compiler-reg-coalesce-map-build
           moves
           (& index)
           types
           set-empty
           2
-          (& (__tl_make-array i64 0))))]
+          (& (__tl_make-array i64 0))
+          (&mut guard)))]
     [assignments : reg.CompilerRegAssignmentTable
       (reg.compiler-reg-assignment-table-insert
         (reg.compiler-reg-assignment-table-make 2)
@@ -11770,13 +11953,15 @@
     [coalesce : reg.CompilerRegCoalesceMap
       (let
         [set-empty (live.compiler-live-set-empty)]
+        [guard (reg.compiler-reg-coalesce-crossing-guard-empty)]
         (reg.compiler-reg-coalesce-map-build
           moves
           (& index)
           types
           set-empty
           2
-          (& (__tl_make-array i64 0))))]
+          (& (__tl_make-array i64 0))
+          (&mut guard)))]
     [assignments : reg.CompilerRegAssignmentTable
       (reg.compiler-reg-assignment-table-insert
         (reg.compiler-reg-assignment-table-make 2)
@@ -11785,6 +11970,171 @@
     (match (compiler-reg-coalesce-location (& coalesce) assignments (& index) 1)
       [(No) true]
       [(Some _) false])))
+
+;; Crossing-aware pre-alloc coalescing guard:
+;; 1) Under CSR saturation, refuse merging a crossings==0 call-free inner-loop
+;;    web into a crossings>0 outer web, while still coalescing the inner-loop
+;;    web with itself and preserving same-value merges.
+;; 2) When CSRs are not saturated, allow merging the inner-loop web with the
+;;    outer crossing web as usual.
+(cfg
+  test
+  (define (compiler-reg-coalesce-crossing-guard-function) : ir.CompilerIrFunction
+    (irt.func
+      "function @coalesce_crossing_guard(p0=%0:i64, p1=%1:i64, p2=%2:i64, p3=%3:i64, p4=%4:i64, p5=%5:i64, p6=%6:i64) -> i64 vars 12 {
+       entry:
+         %7 = mov %0 : i64
+         %8 = call ext(%0) : i64
+         %8 = add %8, %1 : i64
+         %8 = add %8, %2 : i64
+         %8 = add %8, %3 : i64
+         %8 = add %8, %4 : i64
+         %8 = add %8, %5 : i64
+         %8 = add %8, %6 : i64
+         jump preheader
+       preheader:
+         jump header
+       header:
+         %9 = phi [%7, preheader], [%10, body] : i64
+         %11 = lt %9, %6 : i64
+         branch %11, body, exit
+       body:
+         %10 = add %9, 1 : i64
+         jump header
+       exit:
+         %7 = add %8, %9 : i64
+         return %7
+       }")))
+
+(cfg
+  test
+  (define (compiler-reg-coalesce-crossing-guard-ok?) : bool
+    (let
+      [func : ir.CompilerIrFunction
+        (compiler-reg-coalesce-crossing-guard-function)]
+      [types : reg.CompilerRegVarTypes
+        (compiler-reg-coalesce-test-i64-types 12)]
+      [liveness : live.CompilerFunctionLiveness
+        (live.compiler-live-analyze-function-edge-precise (& func))]
+      [sel : reg.CompilerRegIntervalSelection
+        (reg.compiler-reg-live-interval-selection (& func) (& liveness))]
+      [idx : reg.CompilerRegIntervalIndex
+        (match sel
+          [(Selection _ i) i])]
+      [scan : reg.CompilerRegPlanScan
+        (reg.compiler-reg-plan-scan-function
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& func)
+          false)]
+      [empty-set : live.CompilerLiveI64Set (live.compiler-live-set-empty)]
+      [moves : reg.CompilerRegMoveSeq
+        (let
+          [builder : reg.CompilerRegMoveBuilder
+            (reg.compiler-reg-move-builder-empty)]
+          (reg.compiler-reg-move-list-add! (&mut builder) 7 9 false true)
+          (reg.compiler-reg-move-list-add! (&mut builder) 10 9 false true)
+          (reg.compiler-reg-move-builder-finish builder))]
+      ;; Saturated CSR cap (csr-cap = 5, with 7 live params across the call):
+      ;; inner-loop vars 9 & 10 coalesce with each other, NOT with crossing var 7.
+      [sat-guard : reg.CompilerRegCoalesceCrossingGuard
+        (reg.compiler-reg-coalesce-crossing-guard-build
+          (& func)
+          (& idx)
+          types
+          (& scan.clobber-points)
+          (& empty-set)
+          (& empty-set)
+          (& empty-set)
+          5
+          12)]
+      ;; Unsaturated CSR cap (csr-cap = 16): guard inactive, 7/9/10 all coalesce.
+      [unsat-guard : reg.CompilerRegCoalesceCrossingGuard
+        (reg.compiler-reg-coalesce-crossing-guard-build
+          (& func)
+          (& idx)
+          types
+          (& scan.clobber-points)
+          (& empty-set)
+          (& empty-set)
+          (& empty-set)
+          16
+          12)]
+      ;; Direct synthetic check: same-value pair (7 <-> 9) bypasses crossing guard.
+      [sv-parents : (__tl_dyn-array i64) (__tl_make-array i64 12)]
+      (for [i (iterator.range 0 12)]
+        (set! (array-ref sv-parents i) i))
+      (set! (array-ref sv-parents 9) 7)
+      (let
+        [sat-guard-sv : reg.CompilerRegCoalesceCrossingGuard
+          (reg.compiler-reg-coalesce-crossing-guard-build
+            (& func)
+            (& idx)
+            types
+            (& scan.clobber-points)
+            (& empty-set)
+            (& empty-set)
+            (& empty-set)
+            5
+            12)]
+        [sat-map : reg.CompilerRegCoalesceMap
+          (reg.compiler-reg-coalesce-map-build
+            (& moves)
+            (& idx)
+            types
+            (& empty-set)
+            12
+            (& (__tl_make-array i64 0))
+            (&mut sat-guard))]
+        [unsat-map : reg.CompilerRegCoalesceMap
+          (reg.compiler-reg-coalesce-map-build
+            (& moves)
+            (& idx)
+            types
+            (& empty-set)
+            12
+            (& (__tl_make-array i64 0))
+            (&mut unsat-guard))]
+        [sv-map : reg.CompilerRegCoalesceMap
+          (reg.compiler-reg-coalesce-map-build
+            (& moves)
+            (& idx)
+            types
+            (& empty-set)
+            12
+            (& sv-parents)
+            (&mut sat-guard-sv))]
+        [sat-r7 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& sat-map.parents)
+            7)]
+        [sat-r9 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& sat-map.parents)
+            9)]
+        [sat-r10 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& sat-map.parents)
+            10)]
+        [unsat-r7 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& unsat-map.parents)
+            7)]
+        [unsat-r9 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents
+            (& unsat-map.parents)
+            9)]
+        [sv-r7 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents (& sv-map.parents) 7)]
+        [sv-r9 : i64
+          (reg.compiler-reg-coalesce-map-root-from-parents (& sv-map.parents) 9)]
+        (and
+          ;; Saturated: inner-loop 9 & 10 stay together, kept apart from crossing 7
+          (= sat-r9 sat-r10)
+          (!= sat-r7 sat-r9)
+          ;; Unsaturated: safe coalescing preserved
+          (= unsat-r7 unsat-r9)
+          ;; Same-value pair: bypasses crossing guard
+          (= sv-r7 sv-r9))))))
 
 (define (compiler-reg-single-segment-range?
   [segments : reg.CompilerRegIntervalSeq]
@@ -15019,6 +15369,7 @@
             (&mut (reg.compiler-reg-coalesce-geometry-empty))
             (& intervals)
             (& facts)
+            (&mut (reg.compiler-reg-coalesce-crossing-guard-empty))
             3
             2
             false
@@ -16068,6 +16419,9 @@
     (cfg test (compiler-reg-call-hole-csr-split-ok?) true)
     (cfg test (compiler-reg-call-hole-csr-cost-strict-ok?) true)
     (cfg test (compiler-reg-call-hole-recursive-arm-ok?) true)
+    (cfg test (compiler-reg-call-hole-loop-arm-self-call-ok?) true)
+    (cfg test (compiler-reg-coalesce-crossing-guard-ok?) true)
+    (cfg test (compiler-reg-loop-park-prune-unused-ok?) true)
     (cfg test (compiler-reg-loop-park-detect-ok?) true)
     (cfg test (compiler-reg-loop-park-eligible-ok?) true)
     (cfg test (compiler-reg-loop-park-sites-ok?) true)

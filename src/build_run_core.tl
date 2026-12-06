@@ -1593,20 +1593,25 @@
                 (fs.windows?)
                 (source-tool-package-archive? (& inputs.origins) (& archive))))))))))
 
-;; `<dir>/<name>.lib` in the first search directory that holds it, as
-;; link.exe resolves `name.lib` against /LIBPATH, or "" when none does.
+;; `<name>.lib` in the build's working directory, else `<dir>/<name>.lib` in
+;; the first search directory that holds it, as link.exe resolves `name.lib`
+;; before /LIBPATH; "" when none does.
 (define (source-tool-pe-library-path
   [inputs : (& SourceToolLinkInputs)]
   [name : (& str)]) : String
-  (for [i (iterator.range 0 (process.args-count inputs.search-dirs))]
-    (let
-      [dir : String (process.args-ref inputs.search-dirs i)]
-      [path : String
-        (fs.path-join (& dir) (& (str_cat.str-cat (string.copy name) ".lib")))]
-      (match (fs.try-file-kind (& path))
-        [(OkFsFileKind kind) (when (fs.file-kind-regular? kind) (return path))]
-        [_ unit])))
-  "")
+  (let
+    [file : String (str_cat.str-cat (string.copy name) ".lib")]
+    (for [i (iterator.range -1 (process.args-count inputs.search-dirs))]
+      (let
+        [path : String
+          (if (< i 0)
+            (string.copy (& file))
+            (fs.path-join (& (process.args-ref inputs.search-dirs i)) (& file)))]
+        (match (fs.try-file-kind (& path))
+          [(OkFsFileKind kind)
+            (when (fs.file-kind-regular? kind) (return path))]
+          [_ unit])))
+    ""))
 
 ;; When every native library is a COFF archive in a search directory, the
 ;; internal PE linker reads them ahead of the package archives, in link.exe

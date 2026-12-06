@@ -24,8 +24,26 @@ mkdir -p "$DIR/native" "$DIR/crt" "$DIR/no-tools"
 cc() {
     clang-cl --target=x86_64-pc-windows-msvc /nologo /c /Z7 /O1 /Gy /GS- "$@"
 }
-cc /Zl "$ROOT/tools/pe-static-oracle/z7.c" "/Fo$DIR/native/z7.obj"
-cc "$ROOT/tools/pe-static-oracle/z7.c" "/Fo$DIR/crt/z7.obj"
+# C sources are test input written here: the repository holds no C files.
+cat > "$DIR/z7.c" <<'SRC'
+/* An ordinary C library compiled with clang-cl /Z7. `point` crosses the
+   TPI/IPI merge, `z7_unused` is collected and must leave no debug lines. */
+struct point {
+    int x;
+    int y;
+};
+
+static int z7_sum(const struct point *p) { return p->x + p->y; }
+
+__declspec(noinline) int z7_answer(int k) {
+    struct point p = {k, 2};
+    return z7_sum(&p);
+}
+
+int z7_unused(int z) { return z * 3; }
+SRC
+cc /Zl "$DIR/z7.c" "/Fo$DIR/native/z7.obj"
+cc "$DIR/z7.c" "/Fo$DIR/crt/z7.obj"
 for lib in native crt; do
     (cd "$DIR/$lib" && "$PREFIX"llvm-ar --format=coff rcsD z7.lib z7.obj) ||
         fail "could not archive $lib/z7.obj"
@@ -98,9 +116,11 @@ fi
 [ -s "$DIR/host/app.exe" ] || fail 'the host linker wrote no image'
 
 # An import library is a native library the internal linker reads itself.
+# Like link.exe, it finds user32.lib in the working directory before the
+# empty search directory.
 mkdir -p "$DIR/imp"
-printf 'LIBRARY user32.dll\nEXPORTS\nMessageBeep\n' > "$DIR/imp/user32.def"
-llvm-dlltool -m i386:x86-64 -d "$DIR/imp/user32.def" -l "$DIR/imp/user32.lib" || fail 'llvm-dlltool failed'
+printf 'LIBRARY user32.dll\nEXPORTS\nMessageBeep\n' > "$DIR/user32.def"
+llvm-dlltool -m i386:x86-64 -d "$DIR/user32.def" -l "$DIR/user32.lib" || fail 'llvm-dlltool failed'
 cat > "$DIR/imp.tl" <<'SRC'
 (extern (beep [k : u32]) : i32
   (:symbol "MessageBeep")
@@ -129,16 +149,31 @@ if grep -F 'z7_unused' "$PDB.dump"; then fail 'collected z7_unused is described 
 [ "$(grep -c '^  0001:' "$PDB.dump")" -ge 1 ] || fail 'no C line blocks'
 
 
-# The merged streams equal lld-link's for the same object, hashes included.
-# Only the hash streams' own MSF indices may differ.
+# The merged streams equal lld-link's for the same object, hashes included:
+# the TPI and IPI streams byte for byte except their hash stream's MSF index
+# (bytes 20-21 of the header), which depends on each writer's stream order,
+# and the hash streams byte for byte.
 (cd "$DIR/native" && lld-link /nologo /dll /noentry /nodefaultlib /debug /out:ref.dll /pdb:ref.pdb z7.obj) ||
     fail 'lld-link could not produce the reference PDB'
+export_stream() {
+    llvm-pdbutil export --stream="$2" --out="$3" "$1" >/dev/null || fail "llvm-pdbutil could not export stream $2 of $1"
+}
 for pdb in "$DIR/native/ref.pdb" "$PDB"; do
-    llvm-pdbutil dump --types --ids --type-extras --id-extras "$pdb" 2> "$pdb.stderr" |
-        grep -v 'Hash Stream Index:' > "$pdb.types" || fail "llvm-pdbutil could not read the type streams of $pdb"
+    for stream in 2 4; do
+        export_stream "$pdb" "$stream" "$pdb.$stream"
+        hash=$(od -An -tu2 -j20 -N2 "$pdb.$stream" | tr -d ' ')
+        [ "$hash" != 65535 ] || fail "stream $stream of $pdb has no hash stream"
+        export_stream "$pdb" "$hash" "$pdb.$stream.hash"
+        { head -c 20 "$pdb.$stream"; printf '\000\000'; tail -c +23 "$pdb.$stream"; } > "$pdb.$stream.cmp"
+    done
+    llvm-pdbutil dump --types --ids "$pdb" 2> "$pdb.stderr" > "$pdb.types" ||
+        fail "llvm-pdbutil could not read the type streams of $pdb"
     [ ! -s "$pdb.stderr" ] || { cat "$pdb.stderr" >&2; fail "llvm-pdbutil reported errors for $pdb"; }
 done
-diff "$DIR/native/ref.pdb.types" "$PDB.types" || fail 'merged TPI/IPI streams differ from lld-link'
+for stream in 2 4; do
+    cmp "$DIR/native/ref.pdb.$stream.cmp" "$PDB.$stream.cmp" || fail "stream $stream differs from lld-link"
+    cmp "$DIR/native/ref.pdb.$stream.hash" "$PDB.$stream.hash" || fail "the hash stream of stream $stream differs from lld-link"
+done
 grep -F 'LF_STRUCTURE' "$PDB.types" | grep -F '`point`' >/dev/null || fail 'point is not in the TPI stream'
 grep -F 'name = z7_answer' "$PDB.types" >/dev/null || fail 'z7_answer has no LF_FUNC_ID'
 

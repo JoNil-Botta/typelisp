@@ -52,7 +52,6 @@
         (linker.resolve-image
           object
           (& (process.args-empty))
-          0
           (&mut s)
           (&mut (resolve.inspection false))))]
     [raw (buf.to-array (buf.from-bytes (buf.as-bytes (& verified.bytes))))]
@@ -298,12 +297,7 @@
     (let
       [g
         (try
-          (linker.resolve-graph
-            (io.arg 2)
-            (& libs)
-            0
-            (&mut state)
-            (&mut inspect)))]
+          (linker.resolve-graph (io.arg 2) (& libs) (&mut state) (&mut inspect)))]
       [request : linker.DebugDirectory
         (if pair
           (linker.DebugDirectory.CodeView

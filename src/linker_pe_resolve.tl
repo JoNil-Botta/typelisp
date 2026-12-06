@@ -6,7 +6,6 @@
 (import linker_ar_dialect_reader as index)
 (import linker_coff_import_reader as coff)
 (import linker_pe_input as input)
-(import linker_pdb_msf as msf)
 (import linker_pe_imports as imp)
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
@@ -31,33 +30,14 @@
 
 (defstruct Inspection
   (enabled bool)
-  (objects objects.Vec)
-  ;; The leading archives are the user's native libraries. Input they hold
-  ;; that this linker cannot take is left to a host linker, never an error
-  ;; of the link itself.
-  (natives i64))
+  (objects objects.Vec))
 
 (define (inspection [enabled : bool]) : Inspection
   (Inspection
     enabled
     (if enabled
       (objects.new)
-      (objects.Vec (__tl_make-array Object 0) 0))
-    0))
-
-(define (native? [inspect : (& Inspection)] [origin : (& input.ObjectOrigin)]) : bool
-  (and
-    (>= origin.member.ordinal 0)
-    (< (cast origin.member.archive.input : i64) inspect.natives)))
-
-;; A failure in `object`'s debug input; a native library's defers to a host.
-(define (debug-failure
-  [inspect : (& Inspection)]
-  [origin : (& input.ObjectOrigin)]
-  [message : String]) : msf.Failure
-  (if (native? inspect origin)
-    (msf.unsupported message)
-    (msf.failed message)))
+      (objects.Vec (__tl_make-array Object 0) 0))))
 
 (define (admit!
   [g : (&mut graph.Graph)]
@@ -364,15 +344,7 @@
                       (SymbolHint -1 0 0))]
                   [first g.symbols.len]
                   (if (>= hint.member 0)
-                    (match (extract! g libs s inspect hint)
-                      [(Ok) unit]
-                      [(Err why)
-                        (when
-                          (<
-                            (array-ref libs.members.slots hint.member).file
-                            inspect.natives)
-                          (set! s.needs-host true))
-                        (return (Err why))])
+                    (try (extract! g libs s inspect hint))
                     (if (string.eq (& name) "_tls_index")
                       (let
                         [sec g.sections.len]

@@ -38,21 +38,15 @@
 
 ;; A failed PDB build. `capacity` marks a format limit rather than malformed
 ;; input, so the public route can hand the link to a host linker.
-;; `host` is true when a host linker may still link the inputs: a format
-;; limit was reached, or a user's native library holds input this linker
-;; does not take.
 (defstruct Failure
   (message String)
-  (host bool))
+  (capacity bool))
 
 (define (failed [message : String]) : Failure
   (Failure message false))
 
 (define (capacity [what : (& str)]) : Failure
   (Failure (string.copy what) true))
-
-(define (unsupported [message : String]) : Failure
-  (Failure message true))
 
 ;; Byte of active FPM `fpm` (1 or 2) holding the bit for `block`.
 (define (fpm-byte [fpm : i64] [block : i64]) : i64

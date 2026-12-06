@@ -163,7 +163,7 @@
       (Ok))))
 
 (define (expect-capacity [failure : msf.Failure] [expected : (& str)]) : graph.Status
-  (if (and failure.host (string.eq (& failure.message) expected))
+  (if (and failure.capacity (string.eq (& failure.message) expected))
     (Ok)
     (Err failure.message)))
 

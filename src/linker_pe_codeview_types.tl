@@ -482,9 +482,7 @@
                 (& sec.bytes)
                 (le.read-u32 (& object.raw) (+ 20 (* 40 j) 20)))
                 [(Ok) unit]
-                [(Err why)
-                  (return
-                    (Err (resolve.debug-failure inspect (& object.origin) why)))]))))))
+                [(Err why) (return (Err (msf.failed why)))]))))))
     (Ok types)))
 
 ;; TPI or IPI stream: the header, then the records. `hash` is the stream
@@ -511,7 +509,9 @@
     (le.push-u32! (&mut out) (* 4 n))
     (le.push-u32! (&mut out) (* 4 n))
     (le.push-u32! (&mut out) (* 8 pairs.len))
-    (le.push-u32! (&mut out) (+ (* 4 n) (* 8 pairs.len)))
+    ;; The empty hash adjustment buffer follows the hash values, as LLVM's
+    ;; writer places it.
+    (le.push-u32! (&mut out) (* 4 n))
     (le.push-u32! (&mut out) 0)
     (bytes.byte-buf-builder-append-array-range
       (&mut out)
@@ -520,18 +520,22 @@
       s.records.len)
     (bytes.byte-buf-builder-finish-array (& out))))
 
-;; Records whose offsets begin each 8 KiB of the record bytes.
+;; The first record, and each record whose bytes cross into a later 8 KiB of
+;; the stream, as LLVM's and Microsoft's writers choose them.
 (define (index-pairs [s : (& Stream)]) : ints.Vec
   (let
     [out (ints.new)]
-    [last : i64 -8192]
-    (for [i (iterator.range 0 (count s))]
+    [n (count s)]
+    (for [i (iterator.range 0 n)]
       (let
         [offset (array-ref s.offsets.slots i)]
+        [next
+          (if (< (+ i 1) n)
+            (array-ref s.offsets.slots (+ i 1))
+            s.records.len)]
         (when
-          (>= (- offset last) 8192)
-          (ints.push-ref! (&mut out) i)
-          (set! last offset))))
+          (or (= i 0) (> (/ next 8192) (/ offset 8192)))
+          (ints.push-ref! (&mut out) i))))
     out))
 
 (define (hash-bytes [s : (& Stream)]) : (__tl_dyn-array u8)

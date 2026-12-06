@@ -231,13 +231,11 @@
 (define (resolve-graph
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
-  [natives : i64]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]) : ResultGraph
   (let
     [g (graph.new)]
     [libs (resolve.new)]
-    [_ (set! inspect.natives natives)]
     (graph.add-section!
       (&mut g)
       (graph.LinkSection "" 0 1 0 (__tl_make-array u8 0) -1 -1 0))
@@ -254,11 +252,7 @@
                 -1
                 0
                 "COFF archive exceeds input limit"))))
-        (match (resolve.open! (&mut libs) (& path))
-          [(Ok) unit]
-          [(Err why)
-            (when (< i natives) (set! s.needs-host true))
-            (return (Err why))])))
+        (try (resolve.open! (&mut libs) (& path)))))
     (when
       (> (fs.file-size-status object) input.max-bytes)
       (return (Err "COFF object exceeds input limit")))
@@ -279,13 +273,9 @@
 (define (resolve-image
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
-  [natives : i64]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]) : ResultImage
-  (image!
-    (try (resolve-graph object libraries natives s inspect))
-    s
-    inspect.enabled))
+  (image! (try (resolve-graph object libraries s inspect)) s inspect.enabled))
 
 (defenum ResultLink
   (Linked VerifiedImage)
@@ -301,12 +291,13 @@
     (match (resolve-image
       object
       libraries
-      natives
       (&mut s)
       (&mut (resolve.inspection false)))
       [(Ok image) (Linked image)]
       [(Err message)
-        (if s.needs-host
+        ;; Any input a user's native library brings may still link through
+        ;; the host linker, as it did before the internal linker took it.
+        (if (or s.needs-host (> natives 0))
           (NeedsHost message)
           (Failed message))])))
 
@@ -376,13 +367,12 @@
 (define (resolve-debug-image
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
-  [natives : i64]
   [s : (&mut imp.State)]
   [pdb-name : (& str)]) : ResultDebugImage
   (let
     [inspect (resolve.inspection true)]
     [g
-      (match (resolve-graph object libraries natives s (&mut inspect))
+      (match (resolve-graph object libraries s (&mut inspect))
         [(Ok g) g]
         [(Err message) (return (Err (msf.failed message)))])]
     [request
@@ -402,9 +392,12 @@
   (Failed String))
 
 ;; A host linker can still link past a PDB format limit, as it can resolve an
-;; unsupported import.
-(define (debug-failure [s : (& imp.State)] [failure : msf.Failure]) : ResultDebugLink
-  (if (or s.needs-host failure.host)
+;; unsupported import or take any input of a user's native library.
+(define (debug-failure
+  [s : (& imp.State)]
+  [natives : i64]
+  [failure : msf.Failure]) : ResultDebugLink
+  (if (or s.needs-host failure.capacity (> natives 0))
     (NeedsHost failure.message)
     (Failed failure.message)))
 
@@ -417,9 +410,9 @@
   [pdb-name : (& str)]) : ResultDebugLink
   (let
     [s (imp.new)]
-    (match (resolve-debug-image object libraries natives (&mut s) pdb-name)
+    (match (resolve-debug-image object libraries (&mut s) pdb-name)
       [(Ok pair) (Linked pair)]
-      [(Err failure) (debug-failure (& s) failure)])))
+      [(Err failure) (debug-failure (& s) natives failure)])))
 
 (test
   pdb-capacity-needs-host
@@ -455,13 +448,13 @@
       (& (layout.Plan (make-array layout.Span 11) 0 0 4096 0 0)))
       [(Ok _) (test.assert-true false "over-limit PDB accepted")]
       [(Err failure)
-        (match (debug-failure (& state) failure)
+        (match (debug-failure (& state) 0 failure)
           [(NeedsHost message)
             (test.assert-string-eq
               (& message)
               "PDB modules exceed u16 stream indices"
               "capacity message")]
           [_ (test.assert-true false "PDB capacity did not select the host")])])
-    (match (debug-failure (& state) (msf.failed "invalid C13"))
+    (match (debug-failure (& state) 0 (msf.failed "invalid C13"))
       [(Failed _) unit]
       [_ (test.assert-true false "malformed debug input selected the host")])))

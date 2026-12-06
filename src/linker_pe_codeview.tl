@@ -597,8 +597,7 @@
           (& (array-ref inspect.objects.slots i))]
         (match (project-object! object g p (&mut out))
           [(Ok) unit]
-          [(Err why)
-            (return (Err (resolve.debug-failure inspect (& object.origin) why)))])))
+          [(Err why) (return (Err (msf.failed why)))])))
     (Ok out)))
 
 ;; A C13 table as the compiler writes it for files "a.tl" and "", plus a third

@@ -631,6 +631,8 @@ sh git -C "{{dir}}/dep" init -q --object-format=sha1 && git -C "{{dir}}/dep" add
 sh git -C "{{dir}}/dep" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "prune fixture"
 sh CCV_commit=$(git -C "{{dir}}/dep" rev-parse HEAD); sed -i "s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/{{commit}}/g" "{{dir}}/p/typelisp.pkg" "{{dir}}/p/typelisp.lock" "{{dir}}/surplus.lock"
 sh CCV_slot=$(printf 'https://github.com/a/b.git#%s' "{{commit}}" | sha256sum | cut -d ' ' -f1)
+# Reports name the slot with the host path separator, as `cache status` does.
+sh if [ "{{host-target}}" = linux-x86_64 ]; then CCV_shown="git/{{slot}}"; else CCV_shown="git\\{{slot}}"; fi
 sh cp "{{dir}}/p/typelisp.lock" "{{dir}}/active.lock"
 step fixture
 run build "{{dir}}/probe.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/probe{{exe}}"
@@ -664,7 +666,7 @@ exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune 
 stderr empty
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune > "{{dir}}/plan.2"
 stderr empty
-sh cmp "{{dir}}/plan.1" "{{dir}}/plan.2" && grep -Fx "candidate git/{{slot}} unreferenced" "{{dir}}/plan.1"
+sh cmp "{{dir}}/plan.1" "{{dir}}/plan.2" && grep -Fx "candidate {{shown}} unreferenced" "{{dir}}/plan.1"
 sh jq -es --arg slot "{{slot}}" '[.[] | select(.kind == "cache-prune") | [.action,.slot,.detail]] == [["candidate",$slot,"unreferenced"]] and .[-1].exit_code == 0' "{{dir}}/plan.json" >/dev/null
 sh find "{{dir}}/p" "{{croot}}" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort > "{{dir}}/plan.after"
 sh cmp "{{dir}}/plan.before" "{{dir}}/plan.after"
@@ -674,7 +676,7 @@ sh "{{dir}}/bin/probe{{exe}}" hold "{{lease}}" "$(cc_native_path "{{dir}}/held")
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/held" ready "{{holder}}" hold
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply
 stderr empty
-stdout contains skipped git/{{slot}} in-use
+stdout contains skipped {{shown}} in-use
 test -d "{{entry}}"
 sh : > "{{dir}}/held.go" && wait "{{holder}}"
 
@@ -686,7 +688,7 @@ sh kill -9 "{{parent}}"; wait "{{parent}}" || true
 # not, so the entry is pruned there; the next step restores it.
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply > "{{dir}}/orphan.prune"
 stderr empty
-sh if [ "{{host-target}}" = linux-x86_64 ]; then grep -Fx "skipped git/{{slot}} in-use" "{{dir}}/orphan.prune" && test -d "{{entry}}"; else grep -F "pruned git/{{slot}} " "{{dir}}/orphan.prune"; fi
+sh if [ "{{host-target}}" = linux-x86_64 ]; then grep -Fx "skipped {{shown}} in-use" "{{dir}}/orphan.prune" && test -d "{{entry}}"; else grep -F "pruned {{shown}} " "{{dir}}/orphan.prune"; fi
 sh : > "{{dir}}/orphan.go"; attempt=0; while [ -d "{{entry}}" ] && ! env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache prune --apply --manifest-path "{{dir}}/p/typelisp.pkg" | grep -F pruned >/dev/null; do attempt=$((attempt + 1)); [ "$attempt" -lt 100 ] || exit 1; sleep 0.1; done
 sh CCV_token=$(ls "{{croot}}/prune"); test "$(printf '%s\n' "$CCV_token" | wc -l)" = 1
 test ! -e "{{entry}}"
@@ -711,7 +713,7 @@ test -d "{{entry}}.pruned.{{token}}"
 step restore-then-verify
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache restore {{token}}
 stderr empty
-stdout contains restored git/{{slot}} {{token}}
+stdout contains restored {{shown}} {{token}}
 test ! -e "{{croot}}/prune/{{token}}"
 sh cp "{{dir}}/active.lock" "{{dir}}/p/typelisp.lock"
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache verify
@@ -750,7 +752,7 @@ sh CCV_token=$(ls "{{croot}}/prune")
 sh if [ "{{host-target}}" = linux-x86_64 ]; then ln -s "{{dir}}/outside" "{{entry}}.pruned.{{token}}/escape"; fi
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache purge {{token}}
 stderr empty
-stdout contains purged git/{{slot}} {{token}}
+stdout contains purged {{shown}} {{token}}
 test ! -e "{{entry}}.pruned.{{token}}"
 test ! -e "{{croot}}/prune/{{token}}"
 test -f "{{entry}}.lease"
@@ -762,7 +764,7 @@ stdout not-contains invalid cache slot name
 step remove-entry-tree-rejects-links
 sh mkdir -p "{{dir}}/rm/tree/sub" && printf 'x\n' > "{{dir}}/rm/tree/sub/file"
 sh mkdir -p "{{dir}}/outside-dir" && printf 'keep\n' > "{{dir}}/outside-dir/sentinel"
-sh if [ "{{host-target}}" = linux-x86_64 ]; then ln -s "{{dir}}/outside-dir" "{{dir}}/rm/link" && ln -s "{{dir}}/outside" "{{dir}}/rm/tree/escape"; else cmd //c mklink /J "$(cc_native_path "{{dir}}/rm/link")" "$(cc_native_path "{{dir}}/outside-dir")" >/dev/null && cmd //c mklink /J "$(cc_native_path "{{dir}}/rm/tree/escape")" "$(cc_native_path "{{dir}}/outside-dir")" >/dev/null; fi
+sh if [ "{{host-target}}" = linux-x86_64 ]; then ln -s "{{dir}}/outside-dir" "{{dir}}/rm/link" && ln -s "{{dir}}/outside" "{{dir}}/rm/tree/escape"; else MSYS2_ARG_CONV_EXCL='*' cmd.exe /c mklink /J "$(cygpath -w "{{dir}}/rm/link")" "$(cygpath -w "{{dir}}/outside-dir")" >/dev/null && MSYS2_ARG_CONV_EXCL='*' cmd.exe /c mklink /J "$(cygpath -w "{{dir}}/rm/tree/escape")" "$(cygpath -w "{{dir}}/outside-dir")" >/dev/null; fi
 exec "{{dir}}/bin/probe{{exe}}" remove "{{native-dir}}/rm" link
 exit 10
 test -f "{{dir}}/outside-dir/sentinel"

@@ -182,6 +182,7 @@ coverage	enum:stdlib.fs/FsWindowsNtCreateResult	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileIdentity	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileKind	unreviewed
 coverage	enum:stdlib.fs/ResultFsFileLock	unreviewed
+coverage	enum:stdlib.fs/ResultFsFileTryLock	unreviewed
 coverage	enum:stdlib.fs/ResultFsMetadata	unreviewed
 coverage	enum:stdlib.fs/ResultIoStringVector	unreviewed
 coverage	enum:stdlib.fs_rooted/Outcome	unreviewed
@@ -484,6 +485,10 @@ coverage	function:stdlib.format/formatter-writer	unreviewed
 coverage	function:stdlib.fs/file-kind-directory?	unreviewed
 coverage	function:stdlib.fs/file-kind-other?	unreviewed
 coverage	function:stdlib.fs/file-kind-regular?	unreviewed
+coverage	function:stdlib.fs/file-lock-acquire-shared	unreviewed
+coverage	function:stdlib.fs/file-lock-open-mode	unreviewed
+coverage	function:stdlib.fs/file-lock-try-acquire	unreviewed
+coverage	function:stdlib.fs/file-lock-try-acquire-mode	unreviewed
 coverage	function:stdlib.fs/fs-windows-error-status	unreviewed
 coverage	function:stdlib.fs/fs-windows-file-kind-from-attributes	unreviewed
 coverage	function:stdlib.fs/fs-windows-nonzero-status	unreviewed
@@ -1605,6 +1610,7 @@ coverage	value:stdlib.format_writer_core/format-writer-registry-lock	unreviewed
 coverage	value:stdlib.format_writer_core/format-writer-registry-max-generation	unreviewed
 coverage	value:stdlib.format_writer_core/format-writer-registry-next	unreviewed
 coverage	value:stdlib.format_writer_core/invalid-context-status	unreviewed
+coverage	value:stdlib.fs/file-lock-busy-status	unreviewed
 coverage	value:stdlib.fs/fs-current-dir-initial-capacity	unreviewed
 coverage	value:stdlib.fs/fs-current-dir-max-capacity	unreviewed
 coverage	value:stdlib.fs/fs-file-kind-directory-code	unreviewed

@@ -268,7 +268,8 @@
         (cast rc : i64))]
     (cond
       [(and (= rc -1) (not truncated?)) (net.Failed (core.wsa-error code))]
-      [(or (< count 0) (> count capacity)) (core.corrupt)]
+      [(< count 0) (core.corrupt)]
+      [(> count capacity) (net.MetadataFailure 0 false)]
       [(not from?) (net.Data count truncated?)]
       [else
         (match (core.decode name size family)

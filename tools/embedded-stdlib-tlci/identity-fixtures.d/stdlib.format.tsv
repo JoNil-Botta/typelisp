@@ -59,3 +59,4 @@ stdlib.format/format-stream-default-for-writer!	16	fixed	expr	tests/integration/
 stdlib.format/format-dispatch-with-piece-writer	6	fixed	expr	tests/integration/format_stdio_scoped_dispatch.tl	ok	default	assembly
 stdlib.format/format-prepare-stream-plan!	3	variadic	expr	tests/integration/format_stdio_scoped_dispatch.tl	ok	default	assembly
 stdlib.format/format-writer-hook-probe	1	fixed	expr	tests/integration/format_stdio_scoped_dispatch.tl	ok	default	assembly
+stdlib.format/debug-leaf-render	3	fixed	expr	tests/integration/format_stdio_scoped_debug.tl	ok	default	assembly

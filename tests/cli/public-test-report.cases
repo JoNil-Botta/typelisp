@@ -1,0 +1,46 @@
+# Test result sinks: schema-1 NDJSON events and JUnit XML built from one
+# owned result per case (#7259). Durations are normalized; every other byte
+# must match the goldens in tests/fixtures/test-report for --jobs 1 and 4.
+do none
+target -
+opt -
+
+case report-sinks
+cwd .
+sh cp "{{root}}/tests/fixtures/test-report/report.tl" "{{dir}}/report.tl"
+exec "{{compiler}}" test report.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --message-format json --junit j1.xml --jobs 1 > "{{dir}}/ev1"
+exit 1
+stderr contains FAILED fail-case report.tl:22
+stderr contains TypeLisp tests: 2 passed; 2 failed; 1 ignored; 1 slow-skipped; 8 total
+exec "{{compiler}}" test report.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --message-format json --junit j4.xml --jobs 4 > "{{dir}}/ev4"
+exit 1
+sh for n in 1 4; do jq -e -s 'all(.[]; .schema_version == 1) and .[-1].kind == "command-status" and .[-1].command == "test" and .[-1].exit_code == 1' "{{dir}}/ev$n" >/dev/null || exit 1; jq -c 'select(.kind | startswith("test-")) | del(.duration_ms)' "{{dir}}/ev$n" > "{{dir}}/events$n" || exit 1; sed -E 's/time="[0-9]+\.[0-9]{3}"/time="0.000"/g' "{{dir}}/j$n.xml" > "{{dir}}/junit$n" || exit 1; done
+sh cmp "{{dir}}/events1" "{{dir}}/events4" && cmp "{{dir}}/junit1" "{{dir}}/junit4"
+sh cmp "{{root}}/tests/fixtures/test-report/report.events.jsonl" "{{dir}}/events1"
+sh cmp "{{root}}/tests/fixtures/test-report/report.junit.xml" "{{dir}}/junit1"
+sh ! ls "{{dir}}" | grep -q '\.tmp-'
+
+case report-fail-fast
+cwd .
+sh cp "{{root}}/tests/fixtures/test-report/report.tl" "{{dir}}/report.tl"
+run test report.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --fail-fast --junit ff.xml --jobs 1
+exit 1
+stderr contains TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 4 not-run
+sh sed -E 's/time="[0-9]+\.[0-9]{3}"/time="0.000"/g' "{{dir}}/ff.xml" | cmp "{{root}}/tests/fixtures/test-report/report-fail-fast.junit.xml" -
+
+case report-publication-failures
+cwd .
+file broken.tl
+(test broken (missing-function))
+end-file
+sh cp "{{root}}/tests/fixtures/test-report/report.tl" "{{dir}}/report.tl"
+run test report.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --junit missing/report.xml
+exit 1
+stderr contains test: failed to write JUnit report missing/report.xml
+sh test ! -e "{{dir}}/missing"
+run test broken.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --junit broken.xml
+exit 2
+sh cmp "{{root}}/tests/fixtures/test-report/command-failure.junit.xml" "{{dir}}/broken.xml"
+run test report.tl --junit a.xml --junit b.xml --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stderr contains test: duplicate --junit

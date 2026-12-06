@@ -6,6 +6,9 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.process)
+(import stdlib.process_runtime)
+(import stdlib.iterator)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as tltest_name_map)
 (import stdlib.vector)
@@ -2791,3 +2794,478 @@
   test-cli-staging-rejection-cleans-earlier-and-rejected-artifacts
   (tltest-check-stage-cleanup (tltest.TlTestStageLimits 2 7 1))
   (tltest-check-stage-cleanup (tltest.TlTestStageLimits 3 6 1)))
+
+;; A small XML 1.0 well-formedness check for the JUnit writer. The
+;; repository has no independent XML parser, so this checks what the writer
+;; must guarantee: valid UTF-8 of XML Char scalars, an optional declaration,
+;; one balanced root element, double-quoted attributes without raw `<`, and
+;; no raw `<` or bare `&` in text.
+(define (tltest-xml-name-char? [c : char]) : bool
+  (or
+    (and (>= c 'a') (<= c 'z'))
+    (and (>= c 'A') (<= c 'Z'))
+    (and (>= c '0') (<= c '9'))
+    (= c '-')
+    (= c '_')
+    (= c '.')
+    (= c ':')))
+
+(define (tltest-xml-space? [c : char]) : bool
+  (or (= c ' ') (= c '\n') (= c '\t') (= c '\r')))
+
+;; Index after the reference that starts at `&`, or -1.
+(define (tltest-xml-reference-end [text : (& str)] [index : i64]) : i64
+  (let
+    [length : i64 (string.string-length text)]
+    [end : i64 (+ index 1)]
+    (while (and (< end length) (not (= (string.string-ref text end) ';')))
+      (+= end 1))
+    (if (>= end length)
+      -1
+      (let
+        [name : String (string.substring text (+ index 1) (- end (+ index 1)))]
+        [size : i64 (string.string-length (& name))]
+        (cond
+          [(or
+              (string.eq (& name) "amp")
+              (string.eq (& name) "lt")
+              (string.eq (& name) "gt")
+              (string.eq (& name) "quot")
+              (string.eq (& name) "apos"))
+            (+ end 1)]
+          [(and (> size 1) (= (string.string-ref (& name) 0) '#'))
+            (let
+              [value : i64 0]
+              (for [digit (iterator.range 1 size)]
+                (let
+                  [c : char (string.string-ref (& name) digit)]
+                  (if (and (>= c '0') (<= c '9') (< value 0x110000))
+                    (set!
+                      value
+                      (+ (* value 10) (- (cast c : i64) (cast '0' : i64))))
+                    (return -1))))
+              (if (tltest.tltest-xml-char? value)
+                (+ end 1)
+                -1))]
+          [else -1])))))
+
+(define (tltest-xml-name-end [text : (& str)] [index : i64]) : i64
+  (let
+    [length : i64 (string.string-length text)]
+    [end : i64 index]
+    (while (and
+      (< end length)
+      (tltest-xml-name-char? (string.string-ref text end)))
+      (+= end 1))
+    end))
+
+(define (tltest-xml-skip-space [text : (& str)] [index : i64]) : i64
+  (let
+    [length : i64 (string.string-length text)]
+    [end : i64 index]
+    (while (and (< end length) (tltest-xml-space? (string.string-ref text end)))
+      (+= end 1))
+    end))
+
+;; Index after a start tag's `>` (or `/>`), -1 when malformed. `self-closed`
+;; reports whether the tag ended with `/>`.
+(define (tltest-xml-start-tag-end
+  [text : (& str)]
+  [index : i64]
+  [self-closed : (&mut bool)]) : i64
+  (let
+    [length : i64 (string.string-length text)]
+    [at : i64 (tltest-xml-name-end text (+ index 1))]
+    (when (= at (+ index 1)) (return -1))
+    (while (< at length)
+      (let
+        [after-space : i64 (tltest-xml-skip-space text at)]
+        (when (>= after-space length) (return -1))
+        (let
+          [c : char (string.string-ref text after-space)]
+          (cond
+            [(= c '>')
+              (set! (deref self-closed) false)
+              (return (+ after-space 1))]
+            [(= c '/')
+              (if (and
+                (< (+ after-space 1) length)
+                (= (string.string-ref text (+ after-space 1)) '>'))
+                (begin
+                  (set! (deref self-closed) true)
+                  (return (+ after-space 2)))
+                (return -1))]
+            [(= after-space at) (return -1)]
+            [else
+              (let
+                [name-end : i64 (tltest-xml-name-end text after-space)]
+                (when
+                  (or
+                    (= name-end after-space)
+                    (>= (+ name-end 1) length)
+                    (not (= (string.string-ref text name-end) '='))
+                    (not (= (string.string-ref text (+ name-end 1)) '"')))
+                  (return -1))
+                (set! at (+ name-end 2))
+                (while (and
+                  (< at length)
+                  (not (= (string.string-ref text at) '"')))
+                  (let
+                    [v : char (string.string-ref text at)]
+                    (cond
+                      [(= v '<') (return -1)]
+                      [(= v '&')
+                        (let
+                          [next : i64 (tltest-xml-reference-end text at)]
+                          (when (< next 0) (return -1))
+                          (set! at next))]
+                      [else (+= at 1)])))
+                (when (>= at length) (return -1))
+                (+= at 1))]))))
+    -1))
+
+(define (tltest-xml-slice-eq?
+  [text : (& str)]
+  [start : i64]
+  [end : i64]
+  [expected : (& str)]) : bool
+  (let
+    [slice : String (string.substring text start (- end start))]
+    (string.eq (& slice) expected)))
+
+(define (tltest-xml-well-formed? [text : (& str)]) : bool
+  (unless (tltest.tltest-xml-text? text) (return false))
+  (let
+    [length : i64 (string.string-length text)]
+    [index : i64 0]
+    [stack : (__tl_dyn-array String) (__tl_make-array String 64)]
+    [depth : i64 0]
+    [roots : i64 0]
+    (when
+      (and (> length 5) (tltest-xml-slice-eq? text 0 5 "<?xml"))
+      (while (and
+        (< (+ index 1) length)
+        (not
+          (and
+            (= (string.string-ref text index) '?')
+            (= (string.string-ref text (+ index 1)) '>'))))
+        (+= index 1))
+      (when (>= (+ index 1) length) (return false))
+      (+= index 2))
+    (while (< index length)
+      (let
+        [c : char (string.string-ref text index)]
+        (cond
+          [(= c '<')
+            (if (and
+              (< (+ index 1) length)
+              (= (string.string-ref text (+ index 1)) '/'))
+              (let
+                [name-end : i64 (tltest-xml-name-end text (+ index 2))]
+                (when
+                  (or
+                    (= depth 0)
+                    (>= name-end length)
+                    (not (= (string.string-ref text name-end) '>'))
+                    (not
+                      (tltest-xml-slice-eq?
+                        text
+                        (+ index 2)
+                        name-end
+                        (& (array-ref stack (- depth 1))))))
+                  (return false))
+                (-= depth 1)
+                (set! index (+ name-end 1)))
+              (let
+                [self-closed : bool false]
+                [end : i64
+                  (tltest-xml-start-tag-end text index (&mut self-closed))]
+                (when
+                  (or (< end 0) (and (= depth 0) (> roots 0)) (>= depth 64))
+                  (return false))
+                (when (= depth 0) (+= roots 1))
+                (unless
+                  self-closed
+                  (set!
+                    (array-ref stack depth)
+                    (string.substring
+                      text
+                      (+ index 1)
+                      (- (tltest-xml-name-end text (+ index 1)) (+ index 1))))
+                  (+= depth 1))
+                (set! index end)))]
+          [(= c '&')
+            (let
+              [next : i64 (tltest-xml-reference-end text index)]
+              (when (< next 0) (return false))
+              (set! index next))]
+          [(and (= depth 0) (not (tltest-xml-space? c))) (return false)]
+          [else (+= index 1)])))
+    (and (= depth 0) (= roots 1))))
+
+(define (tltest-bytes-text [values : (& (Slice i64))]) : String
+  (let
+    [bytes : (__tl_dyn-array u8) (__tl_make-array u8 (length values))]
+    (for [index (iterator.range 0 (length values))]
+      (set! (array-ref bytes index) (cast (array-ref values index) : u8)))
+    (byte_buf.to-string (byte_buf.from-array bytes))))
+
+(define (tltest-captured [stdout : String] [stderr : String]) : process.ProcessCapturedOutput
+  (let
+    [out-length : i64 (string.string-length (& stdout))]
+    [err-length : i64 (string.string-length (& stderr))]
+    (process.ProcessCapturedOutput
+      0
+      (process_runtime.ProcessCapturePrefix
+        (byte_buf.from-string stdout)
+        out-length
+        out-length
+        false)
+      (process_runtime.ProcessCapturePrefix
+        (byte_buf.from-string stderr)
+        err-length
+        err-length
+        false))))
+
+(test
+  test-cli-xml-checker-rejects-malformed-documents
+  (let
+    [nul-document : String
+      (str_cat.str-cat "<a>" (tltest-bytes-text (& (array 0 65))) "</a>")]
+    (unless
+      (and
+        (tltest-xml-well-formed?
+          "<?xml version=\"1.0\"?>\n<a x=\"1&amp;\"><b/>t &#13;</a>\n")
+        (not (tltest-xml-well-formed? "<a><b></a></b>"))
+        (not (tltest-xml-well-formed? "<a x=1/>"))
+        (not (tltest-xml-well-formed? "<a>x & y</a>"))
+        (not (tltest-xml-well-formed? "<a>x < y</a>"))
+        (not (tltest-xml-well-formed? "<a x=\"<\"/>"))
+        (not (tltest-xml-well-formed? "<a/><b/>"))
+        (not (tltest-xml-well-formed? "<a>&#0;</a>"))
+        (not (tltest-xml-well-formed? (& nul-document))))
+      (io.panic "test: XML checker accepted or rejected the wrong document"))))
+
+;; Hostile names, assertion text and output: markup, quotes, newlines, CR,
+;; NUL and invalid UTF-8. Text that XML cannot carry exactly is base64.
+(define tltest-hostile-case-golden : String
+  "    <testcase classname=\"a&amp;b.tl\" name=\"n&lt;&quot;&amp;'&gt;\" file=\"p.tl\" line=\"7\" time=\"1.234\">
+      <properties>
+        <property name=\"typelisp.ordinal\" value=\"3\"/>
+        <property name=\"typelisp.status\" value=\"fail\"/>
+        <property name=\"typelisp.exit-code\" value=\"1\"/>
+        <property name=\"typelisp.system-out.encoding\" value=\"base64\"/>
+      </properties>
+      <failure type=\"fail\" message=\"x&#10;y\">assert &lt;a&gt; &amp; &quot;b&quot;&#13;
+</failure>
+      <system-out>QQD/Qg==</system-out>
+      <system-err>line1
+line2 &lt;&amp;&gt;
+</system-err>
+    </testcase>
+")
+
+(define (tltest-hostile-report) : tltest.TlTestCaseReport
+  (let
+    [report : tltest.TlTestCaseReport
+      (tltest.tltest-integration-case-report "n<\"&'>" (Fail) "x\ny")]
+    (set! report.path "p.tl")
+    (set! report.line 7)
+    (set! report.detail "assert <a> & \"b\"\r\n")
+    (set! report.assertion true)
+    (set! report.exit-code 1)
+    (set! report.duration-ms 1234)
+    (tltest.tltest-captured-case-report
+      report
+      (tltest-captured
+        (tltest-bytes-text (& (array 65 0 255 66)))
+        "line1\nline2 <&>\n"))))
+
+(test
+  test-cli-junit-escapes-hostile-case
+  (let
+    [report : tltest.TlTestCaseReport (tltest-hostile-report)]
+    [text : String (tltest.tltest-junit-case-xml 3 "a&b.tl" (& report))]
+    (unless
+      (string.eq (& text) (& tltest-hostile-case-golden))
+      (io.print-error text)
+      (io.panic "test: hostile JUnit case differs from its golden"))))
+
+(define tltest-statuses-golden : String
+  "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<testsuites name=\"typelisp\" tests=\"6\" failures=\"0\" errors=\"2\" skipped=\"2\" time=\"0.045\">
+  <testsuite name=\"s.tl\" tests=\"6\" failures=\"0\" errors=\"2\" skipped=\"2\" time=\"0.045\">
+    <properties>
+      <property name=\"typelisp.seed\" value=\"42\"/>
+    </properties>
+    <testcase classname=\"s.tl\" name=\"ok\" file=\"s.tl\" time=\"0.005\">
+      <properties>
+        <property name=\"typelisp.ordinal\" value=\"0\"/>
+        <property name=\"typelisp.status\" value=\"pass\"/>
+      </properties>
+    </testcase>
+    <testcase classname=\"s.tl\" name=\"expected\" file=\"s.tl\" time=\"0.010\">
+      <properties>
+        <property name=\"typelisp.ordinal\" value=\"1\"/>
+        <property name=\"typelisp.status\" value=\"should-fail\"/>
+      </properties>
+    </testcase>
+    <testcase classname=\"s.tl\" name=\"skip\" file=\"s.tl\" time=\"0.000\">
+      <properties>
+        <property name=\"typelisp.ordinal\" value=\"2\"/>
+        <property name=\"typelisp.status\" value=\"ignored\"/>
+      </properties>
+      <skipped message=\"flaky &lt;host&gt;\"/>
+    </testcase>
+    <testcase classname=\"s.tl\" name=\"slow\" file=\"s.tl\" time=\"0.030\">
+      <properties>
+        <property name=\"typelisp.ordinal\" value=\"3\"/>
+        <property name=\"typelisp.status\" value=\"timeout\"/>
+      </properties>
+      <error type=\"timeout\" message=\"timed out after 30 ms\"/>
+    </testcase>
+    <testcase classname=\"s.tl\" name=\"crash\" file=\"s.tl\" time=\"0.000\">
+      <properties>
+        <property name=\"typelisp.ordinal\" value=\"4\"/>
+        <property name=\"typelisp.status\" value=\"crash\"/>
+        <property name=\"typelisp.exit-code\" value=\"3\"/>
+        <property name=\"typelisp.system-err.encoding\" value=\"base64\"/>
+      </properties>
+      <error type=\"crash\" message=\"missing or invalid completion (exit 3)\"/>
+      <system-err>AA==</system-err>
+    </testcase>
+    <testcase classname=\"s.tl\" name=\"later\" file=\"s.tl\" time=\"0.000\">
+      <properties>
+        <property name=\"typelisp.ordinal\" value=\"5\"/>
+        <property name=\"typelisp.status\" value=\"not-run\"/>
+      </properties>
+      <skipped message=\"fail-fast\"/>
+    </testcase>
+  </testsuite>
+</testsuites>
+")
+
+(define (tltest-status-report
+  [name : (& str)]
+  [status : tltest.TlTestStatus]
+  [reason : (& str)]
+  [duration : i64]) : tltest.TlTestCaseReport
+  (let
+    [report : tltest.TlTestCaseReport
+      (tltest.tltest-integration-case-report name status (string.copy reason))]
+    (set! report.path "s.tl")
+    (set! report.duration-ms duration)
+    report))
+
+(define (tltest-add-case
+  [counts : (&mut tltest.TlTestStatusCounts)]
+  [cases : String]
+  [ordinal : i64]
+  [report : tltest.TlTestCaseReport]) : String
+  (tltest.tltest-status-counts-add! counts (& report))
+  (str_cat.str-cat
+    cases
+    (tltest.tltest-junit-case-xml ordinal "s.tl" (& report))))
+
+(test
+  test-cli-junit-document-maps-every-status
+  (let
+    [crash : tltest.TlTestCaseReport
+      (tltest-status-report
+        "crash"
+        (Crash)
+        "missing or invalid completion (exit 3)"
+        -1)]
+    [counts : tltest.TlTestStatusCounts (tltest.tltest-status-counts-new)]
+    [cases : String ""]
+    (set! crash.exit-code 3)
+    (set!
+      crash
+      (tltest.tltest-captured-case-report
+        crash
+        (tltest-captured "" (tltest-bytes-text (& (array 0))))))
+    (set!
+      cases
+      (tltest-add-case
+        (&mut counts)
+        cases
+        0
+        (tltest-status-report "ok" (Pass) "" 5)))
+    (set!
+      cases
+      (tltest-add-case
+        (&mut counts)
+        cases
+        1
+        (tltest-status-report "expected" (ShouldFail) "" 10)))
+    (set!
+      cases
+      (tltest-add-case
+        (&mut counts)
+        cases
+        2
+        (tltest-status-report "skip" (Ignored) "flaky <host>" -1)))
+    (set!
+      cases
+      (tltest-add-case
+        (&mut counts)
+        cases
+        3
+        (tltest-status-report "slow" (Timeout) "timed out after 30 ms" 30)))
+    (set! cases (tltest-add-case (&mut counts) cases 4 crash))
+    (set!
+      cases
+      (tltest-add-case
+        (&mut counts)
+        cases
+        5
+        (tltest-status-report "later" (NotRun) "fail-fast" -1)))
+    (let
+      [document : String
+        (tltest.tltest-junit-document
+          (& counts)
+          (& (tltest.tltest-junit-suite-xml "s.tl" (& counts) "42" (& cases))))]
+      (unless
+        (string.eq (& document) (& tltest-statuses-golden))
+        (io.print-error document)
+        (io.panic "test: JUnit status document differs from its golden"))
+      (let
+        [hostile : String
+          (str_cat.str-cat
+            "<x>\n"
+            (string.copy (& tltest-hostile-case-golden))
+            "</x>\n")]
+        (unless
+          (and
+            (tltest-xml-well-formed? (& document))
+            (tltest-xml-well-formed? (& hostile)))
+          (io.panic "test: JUnit golden is not well-formed XML"))))))
+
+(test
+  test-cli-junit-command-failure-report-is-well-formed
+  (let
+    [document : String (tltest.tltest-junit-command-failure 1)]
+    (unless
+      (tltest-xml-well-formed? (& document))
+      (io.panic "test: command-failure JUnit report is not well-formed XML"))))
+
+;; The public transcript goldens (tests/cli/public-test-report.cases) are
+;; checked here with the same well-formedness rules.
+(include-str tltest-report-junit-golden "../tests/fixtures/test-report/report.junit.xml")
+(include-str tltest-report-fail-fast-golden "../tests/fixtures/test-report/report-fail-fast.junit.xml")
+(include-str tltest-command-failure-golden "../tests/fixtures/test-report/command-failure.junit.xml")
+
+(define (tltest-command-failure-golden-matches?) : bool
+  (let
+    [document : String (tltest.tltest-junit-command-failure 2)]
+    (string.eq (& tltest-command-failure-golden) (& document))))
+
+(test
+  test-cli-junit-transcript-goldens-are-well-formed
+  (unless
+    (and
+      (tltest-xml-well-formed? (& tltest-report-junit-golden))
+      (tltest-xml-well-formed? (& tltest-report-fail-fast-golden))
+      (tltest-xml-well-formed? (& tltest-command-failure-golden))
+      (tltest-command-failure-golden-matches?))
+    (io.panic "test: a JUnit transcript golden is not well-formed XML")))

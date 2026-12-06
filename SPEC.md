@@ -5877,8 +5877,8 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
 
 | Operator | Signature | Description |
 |----------|-----------|-------------|
-| `=` | integer integer → bool | Equality |
-| `!=` | integer integer → bool | Inequality |
+| `=` | T T → bool | Equality for supported operands |
+| `!=` | T T → bool | Inequality for supported operands |
 | `<` | integer integer → bool | Less than |
 | `<=` | integer integer → bool | Less than or equal |
 | `>` | integer integer → bool | Greater than |
@@ -5893,6 +5893,25 @@ do (§5.3). Short-circuiting forms evaluate only their selected operands:
   equal; infinities follow their numeric ordering. Each operand is evaluated
   exactly once. Floating exception flags and signaling-NaN payload/quieting
   behavior are outside this comparison contract.
+- Both equality operators require matching operand types. For aggregates,
+  built-in equality is available only in the following two cases.
+- Cleanup-free structs, tuples, fixed arrays and enums with visible
+  representation compare by value when their leaves are integers, `bool`,
+  `char`, `unit`, `f32` or `f64`. Both operators evaluate the left operand once
+  before the right operand and compare the values at those points. Equality
+  compares corresponding fields or elements recursively. Enum tags must match,
+  and only the active variant's payload participates. Padding is ignored.
+  Floating-point leaves follow the rules above. `!=` negates the equality result.
+- For a cleanup-owning struct or enum with nonzero storage, `=` and `!=`
+  compare storage identity. Each operand must be a named local or parameter,
+  or a dereference of a named local or parameter holding a checked reference.
+  Two places compare equal exactly when they designate the same live owner.
+  Comparison reads no fields and transfers no cleanup obligation. These
+  operators grant no additional access to opaque names or representations.
+- Other struct, enum, tuple and array types have no built-in value equality.
+  This includes composites containing cleanup owners and aggregates with
+  unsupported leaves. Use a module's explicit equality operation for content
+  comparison, including the owner-side hooks described in §7.6.
 - String equality uses `(string-eq s1 s2)` or `(string=? s1 s2)`.
 - The operands of `=` and `!=` cannot be bare `str`, `bytes`, or `Slice`
   referents, including through region wrappers or when obtained by dereference.
@@ -9930,7 +9949,10 @@ errors. Invalid receive metadata can leave a committed payload prefix, reported
 with its count/truncation and no partially decoded peer. Construction and accept
 publish complete ownership/metadata together or clean up the unpublished owner.
 
-DNS, TLS, HTTP, async scheduling, public readiness polling, Unix-domain sockets,
+Native DNS resolution lives in separate modules. See
+[resolving and connecting to a host](docs/net.md#resolving-and-connecting-to-a-host)
+for address ordering, port application and sequential TCP connection attempts.
+TLS, HTTP, async scheduling, public readiness polling, Unix-domain sockets,
 named pipes and platform host-call implementations are separate modules.
 
 ## 7. Memory model

@@ -59,7 +59,7 @@
     [exponent (put (put (put (buf.new) 1) 0) 1)]
     [modulus
       (vector-bytes
-        "v+oCw2bu30QKPJ+HWPYyJiIUMrDN9DcylTIp/Oj1vYnWc/+WIuCyNVHS5xpAyVu/LmyQVpyCz5GFKg/KcOXATYlcR3XLUD8mJW/03cmiUy0qY50m2w/WIUrhzNY8W3nEJrhxx5yKpauc+DrvbOg8yzHPfT65zG5H8FCa+Aaha1syOJXhX8+EOY8pdk8FzZWRDz0q1R+9tUXrDOT3UBAaoLY7Dk9WgeGBHOIFkjGj17Gqd7AxXOIRGuLKGEuyGa4vK8yMH8gd07VoFCg8MnzXnQz5jjhEXBEOp7SPVMMj/WXlRHrjijZIDNbG04SGF4Xo7Mi9Q0ekLXteBhH1QPfeHQ==")]
+        "t95ZJhhSL0r8GdZHf7YZMtzKjXg5Nw04VTGTWfbL3HsZSkg7FEpEoYwT6FY6VThiGzL39T2v6AaB0E9iVaBHCN7xvy5GzXcyfZoBXy7Z+cFAtHWASBXDUlxAFlfLbgEUTjXas4E139FD6i3adPoucP2Kdm4+KcOQzTfbtr+pxEqLXAphh6pKhTnvj21bP6HDoJvCUN/HPG0mEd9aF8WwBt3QXqQl7cP2UI9yFCD3l2tKiqIyigyfar992k9QdfUqbfLV0oV9zOf5WBuC/0wjEgd/5v4XoiMTm2HiXZoONR796PjSoZHio3AbTl5G0SZNR/e0X5/GsAbGU38u8Iuw/w==")]
     (match (key.encode-rsa
       (buf.as-bytes (& exponent))
       (buf.as-bytes (& modulus))
@@ -102,7 +102,7 @@
   (buf.append-string (put (buf.from-string "session") 0) "exact"))
 
 (define (short-preimage) : buf.ByteBuf
-  (buf.append-string (preimage) "/121"))
+  (buf.append-string (preimage) "/237"))
 
 (define (signature-ed) : buf.ByteBuf
   (vector-bytes
@@ -110,11 +110,30 @@
 
 (define (signature-rsa) : buf.ByteBuf
   (vector-bytes
-    "k3jNQ9huXuosKZhTEUIe+dbiX7xmAiMYkGhmNmSypcO27xpnFzwUgSUjghH+VaXNT14kROUOaeUMwGTYJVOIjghAvz7Rl6Gfhkn13/OgrEcr/1eKYpAYeyIPb0LaYkNXuyUcnY8K0+94ZNzXi/4pqbcWTsKYqAcTHCsz+zBtaCbPzle9uJxw49J4/MjisLDoywlLFLhy7Up6UXofAoag/u4iIoaZEJ0YrG0BFIc8i6zXW5+LxEhUhSWLzPU9bvIcbo5vhQgH04FfiJS4FDckvcZJwuZ2Pm9gpOY0o6PTUIrKRp2CQB+NNOiMxuXUc4IWzTCh9EkVdNj6VN8bFSclZg=="))
+    "Q4mNO4PpIAFk0RzBVG9n6MYN3CL8Ib4U23OwAclotBSZQpCPQBcmMH72X4rly7P0Gf++scVBddYOTwriGHHv8l7OeWVZtBOIkftY7FMtLKAMaCR0s+iHWydxw4r0CogUlnxxaDhwI5hQTlwRqJ63Oc6GCVabx6wZFnAz6CXis0CjnSoEQ8BUgF8n5EJ2bdslNqoPZA11+hRwi3d6ESpT+Jh++gADFvGPoUqHlMHbpurAZvitDED5OnT2faF9Ax7CBmqYIJStBNbt0l/+fxaioK22Un6HqjbZXhpzSekdkZx4XlsPtcFNgQ2UXApvjFnFRPca2J7P3TySHllsyU1q9w=="))
 
 (define (signature-rsa-padded) : buf.ByteBuf
   (vector-bytes
-    "AEeMl1OCJT/LtrFPCqR4S6rRlLmzCt3vKnKzLQtgXAsJBadu8LVb0i48CSdOBtigH+GWa7KH1iERKzR61usP9w8c4WpSXL+FLBDBebKrPVxtV1w5ejZL1lXf6UoPQuXUR3VLNpO/J/Gk4eLXD/GReOwFleE0/tTNu06l3A9j9lEbB1rPGeEHGXsMT/ko29ursfw5hZyJXI0yrYblwbdKVYT8jcs+BecLaoleRHxq4o1CpmqALqJdT7qTuiU87BhjjKPtHo7G2rYp6UvNXUbcYWGMTaTLM89wKzn4e6MpYM3OfhtwNFeAd+G/P5mlZMzfck0LV1OncA5DtEpZzC3GaA=="))
+    "AKrUcd3PX6VctNU6u4tj4051vkJJGSXAC1Xc3cYYIu+Vx6XHrp9jP1g0wG3+Xnf1A/THidnECWlcZ487mi6imFVBU29imqSDLURvFN7rcGwshsymRKre90E+dHvX3vmyLeh8UQ+sA3Qb8dA+hkfh/qhymODld1XXoBwcD9M8FRcTgZ4dbBaXXGd9u5k/j5DQDwtlL0HMbUA9aOVWYHgCk0Uj+zngdzFtyZpNiNzRF6PxFEqscl1JGDzDnlgYzOhi5FqTdFVWOnM7nqaQbswTDZkSv39SOMXgnEa02LNp0IVYQqcfgvWaaSXr5658SmLEyM+53Zy6Cu4Ke8P742PLdg=="))
+
+;: Message whose SHA-512 signature starts with a zero octet.
+(define (short-sha512-preimage) : buf.ByteBuf
+  (buf.append-string (preimage) "/101"))
+
+;: Full-width SHA-512 signature for the binary preimage.
+(define (signature-sha512) : buf.ByteBuf
+  (vector-bytes
+    "LC+rRJTZ/bkvVljz3nm5hFJFl8Rr3pbzqWd0NDXrrbdpx6QaTlNCCoDaxupK6reyom5DXU/cro/TddzvHuRC+//OPn+oxRz7WhYTjesUIvZlK97FRUvUJG8UnFYjRXyeGt3XHx0PRKF59h2c2CA3XkuN22MCKgHq6ED9AGZy9kcs9xlEWZ7UckR5G+pyCsBk3tq6XdMS7a5Q/SJ/ntC11QHnwH1+QD9QoVR+ScJ93UpsPUmiDwukgF2X+jBhMgiDI7syKz0C1iFObO1YvrTShSUls5UROoS9T1XnMp4AUxYyz85luU7v2A6LSHlEjS0aAymZ5iJcW7hDDeqkRVM06A=="))
+
+;: Canonical full-width signature for the short-response case.
+(define (signature-sha512-padded) : buf.ByteBuf
+  (vector-bytes
+    "AOM32qZ8UVkAOMBEc4jQG3JVRb/VfEmiNb3UCrpjXfMyooOaLIZfqrXOYlLbIUjPrnt2H8AmDw0Ckfav+YWHS+Qsl2zPExHhXYcbstABSiw+ob5jmYHRhEunExEmLQchwA53FGKI7vVE4SL5tPFDchVAjilPkaT2RmWOAo2uwW6nJgrxe0WQU95fAKSCWUpSAS6S0bf0iENk9vb2CKc1Qij1nIOkKwd37AEaK8e4D1HaL0tOKvd3Uf7XEA1euS7wwpJmoAzEGz/q52eSmgQF3dGbwDMurVmrcK+rdmlEo5uDajOlcKwr7Zf52Gkxi78qPJONBeOWcLA5bFSqtTzPQA=="))
+
+;: Correct SHA-512 signature for the same bytes under a different key.
+(define (wrong-signature-sha512) : buf.ByteBuf
+  (vector-bytes
+    "fgHNKLXVYGpjrnVUIlpsfKO0XzKahRklKg6mmO9vIYALjrYnkUu6vdkQkpNwzu/w/Or2lDBf8iyJNOIhZW29H3q66FJ6rxuaeNnwviiGZUxdx1mC9Jgu4s1w+8mUmVu2vRkeqlah/2pWf1cyaNFcxl2PENUSNFfMjhZUs/V2+9JS4XQqNBZmAIp/sJJ7aRWEWAZus9oqCsvBLFGjHs7+vE/WwtGYb2InhU5DnP5TaC2vgDq39Hn/8QAwfUMlCeBZd10huX75w9BFrxWUE2YCaGZL6UfngN0EDR7oalnqQQ+E8BW2NAtSkQV9tjM11GpeNquw9/3oyM5AyA/vP13FYQ=="))
 
 (define (wrong-signature-ed) : buf.ByteBuf
   (vector-bytes
@@ -127,13 +146,11 @@
 (define (append [out : buf.ByteBuf] [part : buf.ByteBuf]) : buf.ByteBuf
   (buf.append-bytes out (buf.as-bytes (& part))))
 
-(define (rsa-short-frame) : buf.ByteBuf
-  (let
-    [padded (signature-rsa-padded)]
-    ;; Omit the leading zero octet, as allowed by RFC 8332.
-    (signed-frame
-      "rsa-sha2-256"
-      (buf.bytes-slice-view (buf.as-bytes (& padded)) 1 255))))
+;: Omit the single leading zero octet, as allowed by RFC 8332.
+(define (rsa-short-frame [algorithm : (& str)] [padded : buf.ByteBuf]) : buf.ByteBuf
+  (signed-frame
+    algorithm
+    (buf.bytes-slice-view (buf.as-bytes (& padded)) 1 255)))
 
 (define (script [both-keys : bool]) : buf.ByteBuf
   (let
@@ -141,11 +158,19 @@
     [rsa (signature-rsa)]
     [reply (signed-frame "ssh-ed25519" (buf.as-bytes (& ed)))]
     (if both-keys
-      (append
-        (append
-          (append (identities) reply)
-          (signed-frame "rsa-sha2-256" (buf.as-bytes (& rsa))))
-        (rsa-short-frame))
+      (let
+        [out (append (identities) reply)]
+        [sha512 (signature-sha512)]
+        (set!
+          out
+          (append out (signed-frame "rsa-sha2-256" (buf.as-bytes (& rsa)))))
+        (set!
+          out
+          (append out (rsa-short-frame "rsa-sha2-256" (signature-rsa-padded))))
+        (set!
+          out
+          (append out (signed-frame "rsa-sha2-512" (buf.as-bytes (& sha512)))))
+        (append out (rsa-short-frame "rsa-sha2-512" (signature-sha512-padded))))
       (append
         (frame
           (& (offer (wire.push-uint32 (put (buf.new) 12) 1) (& (public-ed)))))
@@ -170,9 +195,12 @@
         (frame (& (put (buf.new) 11)))
         (sign-request (& (public-ed)) 0 (preimage)))]
     (if both-keys
-      (append
-        (append out (sign-request (& (public-rsa)) 2 (preimage)))
-        (sign-request (& (public-rsa)) 2 (short-preimage)))
+      (let
+        [key (public-rsa)]
+        (set! out (append out (sign-request (& key) 2 (preimage))))
+        (set! out (append out (sign-request (& key) 2 (short-preimage))))
+        (set! out (append out (sign-request (& key) 4 (preimage))))
+        (append out (sign-request (& key) 4 (short-sha512-preimage))))
       out)))
 
 (define (checked-signature
@@ -248,15 +276,10 @@
                 [rsa (credentials.identity-token (& (array-ref items 1)))]
                 [exact (signature-rsa)]
                 [normalized (signature-rsa-padded)]
+                [sha512 (signature-sha512)]
+                [normalized512 (signature-sha512-padded)]
+                [short512 (short-sha512-preimage)]
                 [short-input (short-preimage)]
-                (sign-failure
-                  (agent.sign!
-                    (&mut provider)
-                    rsa
-                    RsaSha512
-                    (buf.as-bytes (& input))
-                    (&mut call))
-                  "unsupported")
                 (checked-signature
                   (agent.sign!
                     (&mut provider)
@@ -272,7 +295,23 @@
                     RsaSha256
                     (buf.as-bytes (& short-input))
                     (&mut call))
-                  (buf.as-bytes (& normalized)))))
+                  (buf.as-bytes (& normalized)))
+                (checked-signature
+                  (agent.sign!
+                    (&mut provider)
+                    rsa
+                    RsaSha512
+                    (buf.as-bytes (& input))
+                    (&mut call))
+                  (buf.as-bytes (& sha512)))
+                (checked-signature
+                  (agent.sign!
+                    (&mut provider)
+                    rsa
+                    RsaSha512
+                    (buf.as-bytes (& short512))
+                    (&mut call))
+                  (buf.as-bytes (& normalized512)))))
             (check (agent.close! (&mut provider)) "done")
             (sign-failure
               (agent.sign!
@@ -291,7 +330,7 @@
 (define rx : buf.ByteBuf
   (buf.new))
 (define tx : buf.ByteBuf
-  (agent.zero-buffer 1024))
+  (agent.zero-buffer 2048))
 (define tx-count : i64
   0)
 (define cursor : i64
@@ -455,7 +494,7 @@
         (credentials.same-preimage?
           (buf.bytes-slice-view (buf.as-bytes (& tx)) 0 tx-count)
           (buf.as-bytes (& expected)))
-        "exact Ed25519 and RSA requests, with no request for SHA-512"))))
+        "exact Ed25519 and both RSA-SHA2 requests"))))
 
 (test
   agent-mixed-identities
@@ -652,6 +691,29 @@
       1
       RsaSha256
       wrong-preimage)))
+
+;: Reject a scripted response to a SHA-512 request and retire the provider.
+(define (expect-sha512-failure
+  [algorithm : (& str)]
+  [signature : buf.ByteBuf]
+  [message : buf.ByteBuf]) : unit
+  (verify-sign-failure
+    (signed-frame algorithm (buf.as-bytes (& signature)))
+    "internal-corrupt"
+    1
+    RsaSha512
+    message))
+
+(test
+  agent-sha512-rejections
+  (expect-sha512-failure "rsa-sha2-512" (wrong-signature-sha512) (preimage))
+  (expect-sha512-failure "rsa-sha2-512" (signature-sha512) (short-preimage))
+  (expect-sha512-failure "rsa-sha2-256" (signature-sha512) (preimage))
+  (expect-sha512-failure "ssh-rsa" (signature-sha512) (preimage))
+  (expect-sha512-failure "rsa-sha2-512" (signature-rsa) (preimage))
+  (expect-sha512-failure "rsa-sha2-512" (buf.new) (preimage))
+  (expect-sha512-failure "rsa-sha2-512" (agent.zero-buffer 1) (preimage))
+  (expect-sha512-failure "rsa-sha2-512" (agent.zero-buffer 257) (preimage)))
 
 (test
   agent-invalid-signatures
@@ -970,6 +1032,7 @@
       [rsa (public-rsa)]
       [ed-signature (signature-ed)]
       [rsa-signature (signature-rsa)]
+      [sha512 (signature-sha512)]
       (expect-request
         server
         (frame (& (put (buf.new) 11)))
@@ -988,7 +1051,17 @@
       (expect-request
         server
         (sign-request (& rsa) 2 (short-preimage))
-        (rsa-short-frame)
+        (rsa-short-frame "rsa-sha2-256" (signature-rsa-padded))
+        0)
+      (expect-request
+        server
+        (sign-request (& rsa) 4 (preimage))
+        (signed-frame "rsa-sha2-512" (buf.as-bytes (& sha512)))
+        0)
+      (expect-request
+        server
+        (sign-request (& rsa) 4 (short-sha512-preimage))
+        (rsa-short-frame "rsa-sha2-512" (signature-sha512-padded))
         0)
       0)))
 

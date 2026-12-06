@@ -834,16 +834,29 @@
 ;; Archive symbol mangling matching `compiler-backend-user-symbol-uncached`
 ;; without pulling backend state into the frontend/loader import graph.
 ;; 0: a byte kept as is; 1: a path separator; 2: a byte spelled by escape.
+(define (make-tli-hydrate-symbol-byte-table) : (Array u8 256)
+  (let
+    [classes : (Array u8 256) (make-array u8 256)]
+    (for [c (iterator.range 0 256)]
+      (set!
+        (array-ref classes c)
+        (cond
+          [(or
+              (and (>= c 97) (<= c 122))
+              (and (>= c 65) (<= c 90))
+              (and (>= c 48) (<= c 57))
+              (= c 95))
+            (cast 0 : u8)]
+          [(or (= c 47) (= c 92) (= c 58) (= c 46)) (cast 1 : u8)]
+          [else (cast 2 : u8)])))
+    classes))
+
+;; Byte class for archive mangling: 0 safe, 1 separator, 2 escaped.
+(define tli-hydrate-symbol-byte-table : (Array u8 256)
+  (make-tli-hydrate-symbol-byte-table))
+
 (define (tli-hydrate-symbol-byte-class [c : i64]) : i64
-  (cond
-    [(or
-        (and (>= c 97) (<= c 122))
-        (and (>= c 65) (<= c 90))
-        (and (>= c 48) (<= c 57))
-        (= c 95))
-      0]
-    [(or (= c 47) (= c 92) (= c 58) (= c 46)) 1]
-    [else 2]))
+  (cast (array-ref tli-hydrate-symbol-byte-table c) : i64))
 
 (define (tli-hydrate-symbol-byte-at [src : (Ptr u8)] [idx : i64]) : i64
   (cast
@@ -981,13 +994,21 @@
               (set! pending-separator false))
             (+= i 1)
             ;; The rest of a safe run changes no state; copy it with the run.
-            (while (and
-              (< i n)
-              (=
-                (tli-hydrate-symbol-byte-class
-                  (tli-hydrate-symbol-byte-at src i))
-                0))
-              (+= i 1))]
+            (unsafe
+              (let
+                [classes : (Ptr u8)
+                  (ptr-cast
+                    (__tl_array-data tli-hydrate-symbol-byte-table)
+                    : (Ptr u8))]
+                (while (and
+                  (< i n)
+                  (=
+                    (ptr-read
+                      (ptr-offset
+                        classes
+                        (cast (ptr-read (ptr-offset src i)) : i64)))
+                    (cast 0 : u8)))
+                  (+= i 1))))]
           [else
             (when
               (> i run-start)

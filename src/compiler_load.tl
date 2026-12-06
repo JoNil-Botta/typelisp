@@ -2797,9 +2797,17 @@
         tli-pkg-hits
         (compiler-load-session-state-dependency-tlci-force-source? (& state))))))
 
+;; Environment, cwd and argv as the process saw them at startup. Probing them
+;; walks native-tool bindings, so the startup sessions and the compile command
+;; share this one snapshot instead of each probing again.
+(define compiler-load-process-invocation-paths : cli_option.CompilerInvocationPaths
+  (cli_option.compiler-invocation-paths))
 (define compiler-load-default-session-state : (__tl_dyn-array
     CompilerLoadSessionState)
-  (__tl_make-array (compiler-load-standalone-session-state-new)))
+  (__tl_make-array
+    (compiler-load-session-state-new-with-paths
+      true
+      (& compiler-load-process-invocation-paths))))
 
 ;; Install the process-lifetime compatibility default session. Only this module
 ;; writes its globals; test harnesses swap the default through this function.
@@ -2810,7 +2818,9 @@
 ;; Serial/test compatibility selector. Production call sites are migrated to
 ;; explicit state APIs incrementally; do not add new compile-job dependencies.
 (define compiler-load-active-session-state : CompilerLoadSessionState
-  (compiler-load-standalone-session-state-new))
+  (compiler-load-session-state-new-with-paths
+    true
+    (& compiler-load-process-invocation-paths)))
 
 ;; Serial compatibility adapters intentionally share this process-lifetime
 ;; state through a visibly unsafe shallow read.

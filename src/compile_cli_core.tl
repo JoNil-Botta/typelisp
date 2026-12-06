@@ -120,7 +120,8 @@
     false
     false
     false
-    (cli_option.compiler-invocation-paths)
+    (cli_option.clone-compiler-invocation-paths
+      (& load.compiler-load-process-invocation-paths))
     (compile-cli-shared-object-requested?)))
 
 (defenum CompileCliConfig

@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-no-libc.sh	no-libc-dependency-guard	-	Host freestanding ABI and import verifier.
+tests/no-libc/windows_socket_core_injected.tl	no-libc-dependency-guard	@corpus	Direct COFF and injected checked socket core fixture.

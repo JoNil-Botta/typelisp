@@ -154,18 +154,19 @@
         (or (< ms 1) (> ms 100))
         (return (net.Failed (net.error (net.InvalidRange)))))
       (let
-        [fds : ws.WinsockFdSet (ws.WinsockFdSet 1 (make-array u64 64))]
+        [fds : ws.WinsockFdSet (ws.WinsockFdSet 1 0 (make-array u64 64))]
         [except-set : ws.WinsockFdSet
           (ws.WinsockFdSet
             (if exception?
               1
               0)
+            0
             (make-array u64 64))]
         [timeout : ws.WinsockTimeval
           (ws.WinsockTimeval 0 (cast (* ms 1000) : i32))]
         [none : (MutPtr ws.WinsockFdSet) (ptr-null : (MutPtr ws.WinsockFdSet))]
         (set! (array-ref fds.sockets 0) socket)
-        (set! (array-ref except-set.sockets 0) socket)
+        (when exception? (set! (array-ref except-set.sockets 0) socket))
         (let
           [p : (MutPtr ws.WinsockFdSet)
             (unsafe
@@ -281,6 +282,45 @@
   (unsafe
     (extern (handle-information [socket : u64] [flags : (MutPtr u32)]) : i32 (:symbol "GetHandleInformation"))))
 
+;: Per-operation kernel boundary. Only the private unsafe dispatch can inject it.
+(cfg
+  windows
+  (defenum HandleInformation
+    (NativeHandleInformation)
+    (InjectedHandleInformation (-> u64 (MutPtr u32) i32) (-> u32))))
+
+;: Sample the last error before returning to setup or running rollback.
+(cfg
+  windows
+  (unsafe
+    (define (verify-noninheritance [kernel : HandleInformation] [socket : u64]) : net.NetStatus
+      (let
+        [flags : u32 0]
+        [rc : i32
+          (match kernel
+            [(NativeHandleInformation)
+              (unsafe
+                (handle-information socket (ptr-addr-of flags)))]
+            [(InjectedHandleInformation info _)
+              (info
+                socket
+                (unsafe
+                  (ptr-addr-of flags)))])]
+        (cond
+          [(= rc 0)
+            (let
+              [code : u32
+                (match kernel
+                  [(NativeHandleInformation) (ws.winsock-get-last-error)]
+                  [(InjectedHandleInformation _ last-error) (last-error)])]
+              (net.Err
+                (net.NetError
+                  (net.Unavailable)
+                  (net.WindowsKernel)
+                  (cast code : i64))))]
+          [(!= (bit-and flags 1) 0) (net.Err (net.error (net.Unavailable)))]
+          [else (net.Ok)])))))
+
 ;: Construction and close are terminal even when the host reports interruption.
 (cfg
   windows
@@ -306,32 +346,18 @@
 (cfg
   windows
   (unsafe
-    (define (prepare-socket
+    (define (prepare-socket-with
       [host : net.NetAdapter]
+      [kernel : HandleInformation]
       [table : ws.WinsockTable]
       [socket : u64]
       [req : net.NetRequest]
       [calls : (&mut i64)]) : net.NetStatus
       (try (setup-limit host req (deref calls)))
-      (let
-        [flags : u32 0]
-        (set! (deref calls) (+ (deref calls) 1))
-        (when
-          (=
-            (unsafe
-              (handle-information socket (ptr-addr-of flags)))
-            0)
-          (let
-            [code : u32 (ws.winsock-get-last-error)]
-            (return
-              (net.Err
-                (net.NetError
-                  (net.Unavailable)
-                  (net.WindowsKernel)
-                  (cast code : i64))))))
-        (when
-          (!= (bit-and flags 1) 0)
-          (return (net.Err (net.error (net.Unavailable))))))
+      (set! (deref calls) (+ (deref calls) 1))
+      (try
+        (unsafe
+          (verify-noninheritance kernel socket)))
       (try (setup-limit host req (deref calls)))
       (set! (deref calls) (+ 1 (deref calls)))
       (let
@@ -352,6 +378,24 @@
                   (net.WindowsWsa)
                   (cast (cast code : u32) : i64))))]
           [else (net.Err (net.error (net.AdapterCorrupt)))])))))
+
+(cfg
+  windows
+  (unsafe
+    (define (prepare-socket
+      [host : net.NetAdapter]
+      [table : ws.WinsockTable]
+      [socket : u64]
+      [req : net.NetRequest]
+      [calls : (&mut i64)]) : net.NetStatus
+      (unsafe
+        (prepare-socket-with
+          host
+          (NativeHandleInformation)
+          table
+          socket
+          req
+          calls)))))
 
 ;: Each live kernel socket owns a count until its final release. These cells
 ;: outlive the creating slot, which can be reused while a duplicate is live.

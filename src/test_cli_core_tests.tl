@@ -3085,7 +3085,7 @@ line2 &lt;&amp;&gt;
   test-cli-junit-escapes-hostile-case
   (let
     [report : tltest.TlTestCaseReport (tltest-hostile-report)]
-    [text : String (tltest.tltest-junit-case-xml 3 "a&b.tl" (& report))]
+    [text : String (tltest.tltest-junit-case-xml 3 "a&b.tl" (& report) true)]
     (unless
       (string.eq (& text) (& tltest-hostile-case-golden))
       (io.print-error text)
@@ -3165,7 +3165,7 @@ line2 &lt;&amp;&gt;
   (tltest.tltest-status-counts-add! counts (& report))
   (str_cat.str-cat
     cases
-    (tltest.tltest-junit-case-xml ordinal "s.tl" (& report))))
+    (tltest.tltest-junit-case-xml ordinal "s.tl" (& report) true)))
 
 (test
   test-cli-junit-document-maps-every-status

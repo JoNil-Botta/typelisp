@@ -4449,11 +4449,16 @@ seconds with millisecond precision. Text that XML 1.0 cannot carry exactly
 `system-err`, or the failure body RFC 4648 base64, and a
 `typelisp.system-out.encoding`, `typelisp.system-err.encoding`, or
 `typelisp.failure.encoding` property is set to `base64`. Attribute values
-replace such characters with U+FFFD. The report is written to a sibling
-temporary file and atomically renamed over the path. A write or rename
-failure removes the temporary and fails the command. A command that fails
-before any case is discovered still writes a valid report with one `error`
-case.
+replace such characters with U+FFFD. `system-out` and `system-err` appear
+only for cases whose output the effective `--show-output` policy shows
+(failed cases by default), so the report never retains passing cases'
+output. The report is written to a sibling temporary file and atomically
+renamed over the path. A write or rename failure removes the temporary and
+fails the command. The report is published after every other part of the
+command, including the event stream, has finished; a command that exits
+nonzero without a failed case, including one that fails before any case is
+discovered, adds one `error` case named `typelisp test` carrying the exit
+status.
 
 `--isolation in-process` runs all selected tests from a source in a single
 child. A hard failure ends that source's run. This mode uses the suite

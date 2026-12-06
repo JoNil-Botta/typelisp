@@ -7,9 +7,6 @@
         <property name="typelisp.status" value="pass"/>
         <property name="typelisp.exit-code" value="0"/>
       </properties>
-      <system-out>plain &lt;&amp;&quot;&gt; out
-line2
-</system-out>
     </testcase>
     <testcase classname="report.tl" name="fail-case" file="report.tl" line="22" time="0.000">
       <properties>
@@ -25,11 +22,7 @@ line2
         <property name="typelisp.ordinal" value="2"/>
         <property name="typelisp.status" value="should-fail"/>
         <property name="typelisp.exit-code" value="1"/>
-        <property name="typelisp.system-out.encoding" value="base64"/>
-        <property name="typelisp.system-err.encoding" value="base64"/>
       </properties>
-      <system-out>QQD/Qgo=</system-out>
-      <system-err>ZXJyDQoB</system-err>
     </testcase>
     <testcase classname="report.tl" name="skipped" file="report.tl" line="31" time="0.000">
       <properties>

@@ -19,6 +19,9 @@ sh cmp "{{dir}}/events1" "{{dir}}/events4" && cmp "{{dir}}/junit1" "{{dir}}/juni
 sh cmp "{{root}}/tests/fixtures/test-report/report.events.jsonl" "{{dir}}/events1"
 sh cmp "{{root}}/tests/fixtures/test-report/report.junit.xml" "{{dir}}/junit1"
 sh ! ls "{{dir}}" | grep -q '\.tmp-'
+exec "{{compiler}}" test report.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --show-output all --junit all.xml --jobs 4
+exit 1
+sh grep -q '<system-out>QQD/Qgo=</system-out>' "{{dir}}/all.xml" && grep -q '<system-err>ZXJyDQoB</system-err>' "{{dir}}/all.xml" && grep -q 'name="typelisp.system-out.encoding" value="base64"' "{{dir}}/all.xml"
 
 case report-fail-fast
 cwd .
@@ -44,3 +47,41 @@ sh cmp "{{root}}/tests/fixtures/test-report/command-failure.junit.xml" "{{dir}}/
 run test report.tl --junit a.xml --junit b.xml --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains test: duplicate --junit
+
+# In-process fail-fast: the halted source keeps its ignored case as ignored
+# and records the halt cause for the selected case it never ran, so the
+# human, JSON, and JUnit counts agree.
+case report-in-process-fail-fast
+cwd .
+file a.tl
+(import stdlib.test)
+
+(test a-fails (test.assert-i64-eq 1 2 "a differs"))
+end-file
+file b.tl
+(test b-pass unit)
+
+(test b-skipped (:ignore "later") unit)
+end-file
+file sources.txt
+a.tl
+b.tl
+end-file
+run test --batch sources.txt --target {{host-target}} --stdlib-root "{{root}}/stdlib" --isolation in-process --fail-fast
+exit 1
+stderr contains TypeLisp tests: 0 passed; 0 failed; 1 ignored; 0 slow-skipped; 2 total
+exec "{{compiler}}" test --batch sources.txt --target {{host-target}} --stdlib-root "{{root}}/stdlib" --isolation in-process --fail-fast --message-format json --junit r.xml > "{{dir}}/ev"
+exit 1
+sh jq -e -s '[.[] | select(.kind == "test-summary" and .suite == null)] | length == 1 and .[0].fail == 1 and .[0].ignored == 1 and .[0].not_run == 1 and .[0].total == 3' "{{dir}}/ev" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "test-result" and .name == "b-pass")][0] | .status == "not-run" and .message == "fail-fast"' "{{dir}}/ev" >/dev/null
+sh grep -q '<testsuites name="typelisp" tests="3" failures="1" errors="0" skipped="2"' "{{dir}}/r.xml" && grep -q 'name="typelisp.status" value="ignored"' "{{dir}}/r.xml"
+
+# A command that fails after its cases pass (here, writing events to a closed
+# pipe) must not commit a report that looks successful.
+case report-failed-event-stream
+cwd .
+file ok.tl
+(test ok-case unit)
+end-file
+sh cd "{{dir}}" && { sleep 1; "{{compiler}}" test ok.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --message-format json --junit r.xml 2>/dev/null; echo $? > "{{dir}}/status"; } | true; test "$(cat "{{dir}}/status")" -ne 0
+sh grep -q 'errors="1"' "{{dir}}/r.xml" && grep -q '<testcase classname="typelisp test" name="typelisp test"' "{{dir}}/r.xml"

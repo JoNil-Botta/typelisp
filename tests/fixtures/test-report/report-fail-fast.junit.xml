@@ -7,9 +7,6 @@
         <property name="typelisp.status" value="pass"/>
         <property name="typelisp.exit-code" value="0"/>
       </properties>
-      <system-out>plain &lt;&amp;&quot;&gt; out
-line2
-</system-out>
     </testcase>
     <testcase classname="report.tl" name="fail-case" file="report.tl" line="22" time="0.000">
       <properties>

@@ -3699,7 +3699,7 @@
     [(NotRun) "not-run"]))
 
 ;; Statuses that fail the run and count toward --fail-fast.
-(define (tltest-status-failed? [status : TlTestStatus]) : bool
+(define (tltest-status-failed? [status : (& TlTestStatus)]) : bool
   (match status
     [(or (Fail) (Crash) (Timeout) (SpawnError)) true]
     [_ false]))
@@ -4002,11 +4002,18 @@
 (define (tltest-junit-case-xml
   [ordinal : i64]
   [suite : (& str)]
-  [report : (& TlTestCaseReport)]) : String
+  [report : (& TlTestCaseReport)]
+  [output? : bool]) : String
   (let
     [out : buf.ByteBufBuilder (buf.byte-buf-builder-with-capacity 512)]
-    [stdout : String (tltest-report-stream-text report true)]
-    [stderr : String (tltest-report-stream-text report false)]
+    [stdout : String
+      (if output?
+        (tltest-report-stream-text report true)
+        "")]
+    [stderr : String
+      (if output?
+        (tltest-report-stream-text report false)
+        "")]
     [outcome : String
       (match report.status
         [(Fail) "failure"]
@@ -4124,15 +4131,13 @@
     "time"
     (& (tltest-junit-seconds counts.duration-ms))))
 
-;; `<testsuite>` around the already rendered cases of one source.
-(define (tltest-junit-suite-xml
+;; The `<testsuite>` start tag and properties of one source.
+(define (tltest-junit-suite-open
   [suite : (& str)]
   [counts : (& TlTestStatusCounts)]
-  [seed : (& str)]
-  [cases : (& str)]) : String
+  [seed : (& str)]) : String
   (let
-    [out : buf.ByteBufBuilder
-      (buf.byte-buf-builder-with-capacity (+ (string.string-length cases) 256))]
+    [out : buf.ByteBufBuilder (buf.byte-buf-builder-with-capacity 256)]
     (buf.byte-buf-builder-append-string (&mut out) "  <testsuite")
     (tltest-xml-attribute (&mut out) "name" suite)
     (tltest-junit-count-attributes (&mut out) counts)
@@ -4142,24 +4147,43 @@
       (buf.byte-buf-builder-append-string (&mut out) "    <properties>\n")
       (tltest-xml-property (&mut out) "      " "typelisp.seed" seed)
       (buf.byte-buf-builder-append-string (&mut out) "    </properties>\n"))
-    (buf.byte-buf-builder-append-string (&mut out) (string.copy cases))
-    (buf.byte-buf-builder-append-string (&mut out) "  </testsuite>\n")
     (buf.byte-buf-builder-finish-string (& out))))
 
-(define (tltest-junit-document
-  [counts : (& TlTestStatusCounts)]
-  [suites : (& str)]) : String
+(define tltest-junit-suite-close : String
+  "  </testsuite>\n")
+
+;; The XML declaration and the `<testsuites>` start tag with command totals.
+(define (tltest-junit-document-open [counts : (& TlTestStatusCounts)]) : String
   (let
-    [out : buf.ByteBufBuilder
-      (buf.byte-buf-builder-with-capacity (+ (string.string-length suites) 256))]
+    [out : buf.ByteBufBuilder (buf.byte-buf-builder-with-capacity 256)]
     (buf.byte-buf-builder-append-string
       (&mut out)
       "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"typelisp\"")
     (tltest-junit-count-attributes (&mut out) counts)
     (buf.byte-buf-builder-append-string (&mut out) ">\n")
-    (buf.byte-buf-builder-append-string (&mut out) (string.copy suites))
-    (buf.byte-buf-builder-append-string (&mut out) "</testsuites>\n")
     (buf.byte-buf-builder-finish-string (& out))))
+
+(define tltest-junit-document-close : String
+  "</testsuites>\n")
+
+;; One whole suite or document as a string, for small reports and tests.
+(define (tltest-junit-suite-xml
+  [suite : (& str)]
+  [counts : (& TlTestStatusCounts)]
+  [seed : (& str)]
+  [cases : (& str)]) : String
+  (str_cat.str-cat
+    (tltest-junit-suite-open suite counts seed)
+    (string.copy cases)
+    (string.copy (& tltest-junit-suite-close))))
+
+(define (tltest-junit-document
+  [counts : (& TlTestStatusCounts)]
+  [suites : (& str)]) : String
+  (str_cat.str-cat
+    (tltest-junit-document-open counts)
+    (string.copy suites)
+    (string.copy (& tltest-junit-document-close))))
 
 ;; Command-wide report state. Results reach it in selection-ordinal order
 ;; whatever order children finish in. Rendered JUnit suites live in a
@@ -4168,6 +4192,9 @@
 (defstruct TlTestReporter
   (events bool)
   (junit-path String)
+  ;; JUnit keeps captured streams only for cases this policy shows, so
+  ;; passing cases' output is never retained.
+  (output-policy TestOutputPolicy)
   (owner i64)
   (suites buf.ByteBufBuilder)
   (cases buf.ByteBufBuilder)
@@ -4185,6 +4212,7 @@
   (TlTestReporter
     false
     ""
+    (Failures)
     0
     (buf.byte-buf-builder-new)
     (buf.byte-buf-builder-new)
@@ -4208,13 +4236,20 @@
   (unsafe
     (arena.from-raw-handle tltest-reporter.owner)))
 
-(define (tltest-reporter-open! [junit-path : (& str)]) : unit
+(define (tltest-reporter-open! [settings : (& settings TestExecutionSettings)]) : unit
   (when
-    (or (events.enabled?) (> (string.string-length junit-path) 0))
+    (or (events.enabled?) (> (string.string-length (& settings.junit)) 0))
     (let
       [handle : i64 (arena.raw-handle (arena.make))]
+      [junit-path : (& settings str) (& settings.junit)]
       (set! tltest-reporter.owner handle)
       (set! tltest-reporter.events (events.enabled?))
+      (set!
+        tltest-reporter.output-policy
+        (match (& settings.output-policy)
+          [(Failures) (Failures)]
+          [(All) (All)]
+          [(None) (None)]))
       (in-arena
         (tltest-reporter-arena)
         (set! tltest-reporter.junit-path (string.copy junit-path))
@@ -4403,7 +4438,14 @@
         (tltest-reporter-junit?)
         (let
           [text : String
-            (tltest-junit-case-xml ordinal (& tltest-reporter.suite) report)]
+            (tltest-junit-case-xml
+              ordinal
+              (& tltest-reporter.suite)
+              report
+              (match (& tltest-reporter.output-policy)
+                [(Failures) (tltest-status-failed? (& report.status))]
+                [(All) true]
+                [(None) false]))]
           (in-arena
             (tltest-reporter-arena)
             (buf.byte-buf-builder-append-string
@@ -4437,9 +4479,21 @@
 
 ;; Close one source. Cases a path never reported (an early return) become
 ;; not-run so every discovered case has exactly one result.
+;; A case the run never reached: selected cases are not-run with `reason`,
+;; ignored and slow cases keep their skip status.
+(define (tltest-unreached-case-report
+  [test : (& InlineTest)]
+  [reason : (& str)]) : TlTestCaseReport
+  (match test
+    [(Case _ _ _ _ _ _ _ _ _ (Run) _ _)
+      (tltest-case-report test (NotRun) (string.copy reason))]
+    [_ (tltest-skip-case-report test)]))
+
+;; `reason` is the cause recorded for selected cases that never ran.
 (define (tltest-report-suite-end!
   [tests : (& (__tl_dyn-array InlineTest))]
-  [integration? : bool]) : unit
+  [integration? : bool]
+  [reason : (& str)]) : unit
   (when
     (and (tltest-reporter-active?) tltest-reporter.suite-open)
     (let
@@ -4454,11 +4508,10 @@
               (tltest-integration-case-report
                 (& tltest-reporter.suite)
                 (NotRun)
-                "not reached")
-              (tltest-case-report
+                (string.copy reason))
+              (tltest-unreached-case-report
                 (& (array-ref tests tltest-reporter.suite-reported))
-                (NotRun)
-                "not reached"))]
+                reason))]
           (tltest-report-case! (& report)))))
     (when
       tltest-reporter.events
@@ -4468,53 +4521,90 @@
     (when
       (tltest-reporter-junit?)
       (let
-        [cases : String
-          (buf.byte-buf-builder-to-string (& tltest-reporter.cases))]
-        [text : String
-          (tltest-junit-suite-xml
+        [open : String
+          (tltest-junit-suite-open
             (& tltest-reporter.suite)
             (& tltest-reporter.suite-counts)
-            (& tltest-reporter.seed)
-            (& cases))]
+            (& tltest-reporter.seed))]
         (in-arena
           (tltest-reporter-arena)
           (buf.byte-buf-builder-append-string
             (&mut tltest-reporter.suites)
-            text))))
+            open)
+          (buf.byte-buf-builder-append-array-range
+            (&mut tltest-reporter.suites)
+            (& tltest-reporter.cases.slots)
+            0
+            tltest-reporter.cases.len)
+          (buf.byte-buf-builder-append-string
+            (&mut tltest-reporter.suites)
+            (string.copy (& tltest-junit-suite-close))))
+        (set! tltest-reporter.cases.len 0)))
     (set! tltest-reporter.suite-open false)))
+
+;; A failed command with no failed case still reports an error case, so a
+;; report never looks successful for a nonzero exit.
+(define (tltest-command-failure-report [status : i64] [started? : bool]) : TlTestCaseReport
+  (TlTestCaseReport
+    "typelisp test"
+    ""
+    0
+    (SpawnError)
+    (str_cat.str-cat
+      (if started?
+        "typelisp test failed (exit status "
+        "typelisp test failed before running tests (exit status ")
+      (string.int->string status)
+      ")")
+    ""
+    false
+    status
+    -1
+    (NoOutput)))
+
+;; `<testsuite>` holding only the command-failure case.
+(define (tltest-junit-command-failure-suite
+  [report : (& TlTestCaseReport)]
+  [ordinal : i64]) : String
+  (let
+    [counts : TlTestStatusCounts (tltest-status-counts-new)]
+    (tltest-status-counts-add! (&mut counts) report)
+    (tltest-junit-suite-xml
+      "typelisp test"
+      (& counts)
+      ""
+      (& (tltest-junit-case-xml ordinal "typelisp test" report false)))))
 
 ;; A command that fails before discovery still publishes a valid report.
 (define (tltest-junit-command-failure [status : i64]) : String
   (let
-    [report : TlTestCaseReport
-      (TlTestCaseReport
-        "typelisp test"
-        ""
-        0
-        (SpawnError)
-        (str_cat.str-cat
-          "typelisp test failed before running tests (exit status "
-          (string.int->string status)
-          ")")
-        ""
-        false
-        status
-        -1
-        (NoOutput))]
+    [report : TlTestCaseReport (tltest-command-failure-report status false)]
     [counts : TlTestStatusCounts (tltest-status-counts-new)]
     (tltest-status-counts-add! (&mut counts) (& report))
     (tltest-junit-document
       (& counts)
-      (&
-        (tltest-junit-suite-xml
-          "typelisp test"
-          (& counts)
-          ""
-          (& (tltest-junit-case-xml 0 "typelisp test" (& report))))))))
+      (& (tltest-junit-command-failure-suite (& report) 0)))))
+
+;; Write the document as its header, the rendered suites and the footer.
+(define (tltest-junit-write
+  [path : (& str)]
+  [header : (& str)]
+  [suites : (& bytes)]
+  [footer : (& str)]) : io.ResultIoUnit
+  (match (io.try-write-file path (byte_buf.str-as-bytes header))
+    [(OkIoUnit)
+      (match (io.try-append-file path suites)
+        [(OkIoUnit) (io.try-append-file path (byte_buf.str-as-bytes footer))]
+        [(ErrIoUnit error) (ErrIoUnit error)])]
+    [(ErrIoUnit error) (ErrIoUnit error)]))
 
 ;; Publish the JUnit file through a sibling temporary and an atomic replace.
 ;; A failed write or rename removes the temporary and fails the command.
-(define (tltest-junit-publish [path : (& str)] [document : (& str)]) : bool
+(define (tltest-junit-publish
+  [path : (& str)]
+  [header : (& str)]
+  [suites : (& bytes)]
+  [footer : (& str)]) : bool
   (let
     [temporary : String
       (str_cat.str-cat
@@ -4522,7 +4612,7 @@
         ".tmp-"
         (string.int->string (fs.process-id)))]
     [failure : String
-      (match (io.try-write-file (& temporary) (byte_buf.str-as-bytes document))
+      (match (tltest-junit-write (& temporary) header suites footer)
         [(ErrIoUnit error) (io.error-message error)]
         [(OkIoUnit)
           (match (fs.try-atomic-replace (& temporary) path)
@@ -4542,34 +4632,72 @@
             "\n"))
         false))))
 
+(define (tltest-reporter-failed-cases) : i64
+  (+
+    tltest-reporter.counts.fail
+    tltest-reporter.counts.crash
+    tltest-reporter.counts.timeout
+    tltest-reporter.counts.spawn-error))
+
 ;; Emit the overall summary, publish the JUnit report, and release the
-;; reporter arena. Returns the command status.
-(define (tltest-reporter-finish! [status : i64]) : i64
+;; reporter arena. A failed event stream fails the command before the report
+;; is published. Returns the command status.
+(define (tltest-reporter-finish! [command-status : i64]) : i64
   (if (tltest-reporter-active?)
     (let
-      [result : i64 status]
+      [status : i64 command-status]
       (when
         (and tltest-reporter.events tltest-reporter.started)
         (tltest-summary-event! "" (& tltest-reporter.counts)))
+      (when (and (= status 0) (!= events.event-write-status 0)) (set! status 1))
       (when
         (tltest-reporter-junit?)
-        (let
-          [document : String
-            (if (and (not tltest-reporter.started) (!= status 0))
-              (tltest-junit-command-failure status)
-              (tltest-junit-document
-                (& tltest-reporter.counts)
-                (& (buf.byte-buf-builder-to-string (& tltest-reporter.suites)))))]
-          (unless
-            (tltest-junit-publish (& tltest-reporter.junit-path) (& document))
-            (set! result 1))))
+        (unless
+          (if tltest-reporter.started
+            (begin
+              (when
+                (and (!= status 0) (= (tltest-reporter-failed-cases) 0))
+                (let
+                  [report : TlTestCaseReport
+                    (tltest-command-failure-report status true)]
+                  [suite : String
+                    (tltest-junit-command-failure-suite
+                      (& report)
+                      tltest-reporter.next)]
+                  (tltest-status-counts-add!
+                    (&mut tltest-reporter.counts)
+                    (& report))
+                  (in-arena
+                    (tltest-reporter-arena)
+                    (buf.byte-buf-builder-append-string
+                      (&mut tltest-reporter.suites)
+                      suite))))
+              (tltest-junit-publish
+                (& tltest-reporter.junit-path)
+                (& (tltest-junit-document-open (& tltest-reporter.counts)))
+                (__tl_bytes-view
+                  tltest-reporter.suites.slots
+                  0
+                  tltest-reporter.suites.len)
+                (& tltest-junit-document-close)))
+            (let
+              [document : String
+                (if (= status 0)
+                  (tltest-junit-document (& tltest-reporter.counts) "")
+                  (tltest-junit-command-failure status))]
+              (tltest-junit-publish
+                (& tltest-reporter.junit-path)
+                (& document)
+                (byte_buf.str-as-bytes "")
+                "")))
+          (set! status 1)))
       (let
         [owner : arena.Arena (tltest-reporter-arena)]
         (set! tltest-reporter.owner 0)
         (unsafe
           (arena.destroy owner)))
-      result)
-    status))
+      status)
+    command-status))
 
 (define (tltest-print-case-failure [test : (& InlineTest)] [reason : String])
   (:cold) : unit
@@ -4706,7 +4834,9 @@
     (tltest-print-case-report
       test
       (& report)
-      (tltest-show-case-output? settings (tltest-status-failed? report.status))
+      (tltest-show-case-output?
+        settings
+        (tltest-status-failed? (& report.status)))
       write-status)
     (tltest-report-case! (& report))
     report.status))
@@ -5754,7 +5884,7 @@
                       settings
                       (&mut queue.write-status)))]
                 (when
-                  (tltest-status-failed? result)
+                  (tltest-status-failed? (& result))
                   (set! queue.failed-wave true))
                 (tltest-count-case! totals result))]
             [(Running child channel)
@@ -8137,7 +8267,12 @@
               invocation)
             0)
           (+= failed-files 1))
-        (tltest-report-suite-end! tests false)))
+        (tltest-report-suite-end!
+          tests
+          false
+          (if invocation.execution.halted
+            "fail-fast"
+            "not reached"))))
     (cli_option.cli-tool-write-report
       (tltest-batch-run-summary-line file-count total-tests failed-files))
     (if (= failed-files 0)
@@ -8677,7 +8812,12 @@
         stage
         settings
         limits)]
-    (tltest-report-suite-end! (& group.tests) group.integration)
+    (tltest-report-suite-end!
+      (& group.tests)
+      group.integration
+      (if settings.halted
+        "fail-fast"
+        "not reached"))
     status))
 
 (define (tltest-run-staged
@@ -8876,7 +9016,7 @@
     (match (tltest-config-from start count (&mut invocation))
       [(Ok config)
         (set! invocation.compiler.paths.debug-info invocation.compiler.debug)
-        (tltest-reporter-open! (& invocation.execution.junit))
+        (tltest-reporter-open! (& invocation.execution))
         (tltest-reporter-finish!
           (compiler_load.compiler-command-session-finish
             (compiler_load.compiler-command-session-enter

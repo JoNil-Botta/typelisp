@@ -35,13 +35,13 @@ native_path() {
 # C sources are test input written here: the repository holds no C files.
 cat > "$DIR/z7.c" <<'SRC'
 /* An ordinary C library compiled with clang-cl /Z7. `point` crosses the
-   TPI/IPI merge, `z7_unused` is collected and must leave no debug lines. */
+   TPI/IPI merge, `z7_unused` is collected and must leave no debug record. */
 struct point {
     int x;
     int y;
 };
 
-static int z7_sum(const struct point *p) { return p->x + p->y; }
+Z7_SUM int z7_sum(const struct point *p) { return p->x + p->y; }
 
 __declspec(noinline) int z7_answer(int k) {
     struct point p = {k, 2};
@@ -50,9 +50,13 @@ __declspec(noinline) int z7_answer(int k) {
 
 int z7_unused(int z) { return z * 3; }
 SRC
-cc -Zl "$DIR/z7.c" -o "$DIR/native/z7.obj"
-cc "$DIR/z7.c" -o "$DIR/crt/z7.obj"
-for lib in native crt; do
+# An inlined z7_sum would need inlinee lines, which are left to the host
+# linker; the `inline` library below checks that.
+cc -Zl "-DZ7_SUM=static __declspec(noinline)" "$DIR/z7.c" -o "$DIR/native/z7.obj"
+cc "-DZ7_SUM=static __declspec(noinline)" "$DIR/z7.c" -o "$DIR/crt/z7.obj"
+mkdir -p "$DIR/inline"
+cc -Zl -DZ7_SUM=static "$DIR/z7.c" -o "$DIR/inline/z7.obj"
+for lib in native crt inline; do
     write_coff_archive "$PREFIX" "$DIR/$lib" z7.lib z7.obj || fail "could not archive $lib/z7.obj"
 done
 
@@ -64,6 +68,7 @@ cat > "$DIR/app.tl" <<'SRC'
 (define (main) : i64 (cast (z7-answer 40) : i64))
 SRC
 sed 's/"native"/"crt"/' "$DIR/app.tl" > "$DIR/crt.tl"
+sed 's/"native"/"inline"/' "$DIR/app.tl" > "$DIR/inline.tl"
 
 build() {
     out=$1
@@ -90,6 +95,13 @@ grep -F '/DEFAULTLIB:libcmt.lib names a library that is not on the link' "$DIR/c
     { cat "$DIR/c.events" >&2; fail 'missing /DEFAULTLIB diagnostic'; }
 grep -F 'Windows host linker selected for' "$DIR/c.events" >/dev/null ||
     { cat "$DIR/c.events" >&2; fail '/DEFAULTLIB did not defer to the host linker'; }
+# Inlinee lines are not merged yet: the inlining library is left to the host
+# linker with that reason, never linked without them.
+mkdir -p "$DIR/n"
+if build n/app.exe inline.tl --debug; then fail 'an inlining /Z7 library linked without its inlinee lines'; fi
+grep -F 'inlinee lines (C13 subsection 0xf6) are not supported yet' "$DIR/n.events" >/dev/null &&
+    grep -F 'Windows host linker selected for' "$DIR/n.events" >/dev/null ||
+    { cat "$DIR/n.events" >&2; fail 'the inlining library did not defer to the host linker'; }
 # With a host linker, the same build still links: lld-link finds the default
 # library through LIB, which the internal linker never searches.
 mkdir -p "$DIR/host" "$DIR/stub"
@@ -157,9 +169,24 @@ if [ "$status" != 0 ] || [ -s "$PDB.stderr" ]; then
     fail "llvm-pdbutil exited $status for $PDB"
 fi
 grep -F 'z7.c' "$PDB.dump" >/dev/null || fail "$PDB lacks z7.c"
-# Types and ids belong to the object; no line, symbol or public may describe
-# the collected function.
+# Types and ids belong to the object; no line, symbol, global or public may
+# describe the collected function.
 if grep -F 'z7_unused' "$PDB.dump"; then fail 'collected z7_unused is described in the PDB'; fi
+# Module symbols outside lld-link's own `* Linker *` module, and globals, are
+# as many as lld-link writes for the same object with the same GC root.
+(cd "$DIR/native" && lld-link -nologo -dll -noentry -nodefaultlib -debug -opt:ref -export:z7_answer \
+    -out:gc.dll -pdb:gc.pdb z7.obj) || fail 'lld-link could not produce the reference symbols'
+counts() {
+    llvm-pdbutil dump --symbols --globals "$1" | awk '
+        /^ +Global Symbols/ { section = "globals" }
+        /^ +Symbols *$/ { section = "symbols" }
+        section == "symbols" && /^ *Mod [0-9]+ \|/ { linker = index($0, "`* Linker *`") > 0 }
+        /^ *[0-9]+ \| S_/ { if (section == "globals") globals++; else if (section == "symbols" && !linker) symbols++ }
+        END { print symbols + 0, globals + 0 }'
+}
+expected=$(counts "$DIR/native/gc.pdb")
+actual=$(counts "$PDB")
+[ "$expected" = "$actual" ] || fail "symbol and global counts $actual differ from lld-link's $expected"
 [ "$(grep -c '^  0001:' "$PDB.dump")" -ge 1 ] || fail 'no C line blocks'
 
 
@@ -193,10 +220,19 @@ grep -F 'name = z7_answer' "$PDB.types" >/dev/null || fail 'z7_answer has no LF_
 
 # Find z7_answer through the publics, then resolve it from the image alone.
 set -- $(awk '
-    index($0, "`z7_answer`") { found = 1; next }
+    /^ +Public Symbols/ { publics = 1 }
+    publics && index($0, "`z7_answer`") { found = 1; next }
     found && /addr = / { sub(/^.*addr = /, ""); split($0, at, ":"); print at[1] + 0, at[2]; exit }
 ' "$PDB.dump")
 [ "$#" -eq 2 ] || fail 'z7_answer has no public address'
+# Its procedure record has that address and its TPI function type.
+awk '
+    /S_GPROC32 .*`z7_answer`/ { found = 1; next }
+    found { print; if (++lines == 2) exit }
+' "$PDB.dump" > "$DIR/a/proc"
+grep -F "$(printf 'addr = %04d:%s' "$1" "$2")" "$DIR/a/proc" >/dev/null &&
+    grep -F '(int (int))' "$DIR/a/proc" >/dev/null ||
+    { cat "$DIR/a/proc" >&2; fail 'the S_GPROC32 of z7_answer has the wrong address or type'; }
 llvm-readobj --sections "$DIR/a/app.exe" > "$DIR/a/sections"
 address=$(awk -v number="$1" -v offset="$2" '
     function hex(s,  n,i) {
@@ -210,9 +246,9 @@ address=$(awk -v number="$1" -v offset="$2" '
 ' "$DIR/a/sections")
 (cd "$DIR/a" && llvm-symbolizer --relative-address --obj=app.exe "$address") > "$DIR/a/location" ||
     fail "llvm-symbolizer failed at $address"
-# At /O1 the entry address carries the `return` line.
-{ grep -Fx 'z7_answer' "$DIR/a/location" && grep -F 'z7.c:12:' "$DIR/a/location"; } >/dev/null ||
-    { cat "$DIR/a/location" >&2; fail "z7_answer at $address does not resolve to z7_answer at z7.c:12"; }
+# z7_answer sets up a frame for its call, so its entry carries its first line.
+{ grep -Fx 'z7_answer' "$DIR/a/location" && grep -F 'z7.c:10:' "$DIR/a/location"; } >/dev/null ||
+    { cat "$DIR/a/location" >&2; fail "z7_answer at $address does not resolve to z7_answer at z7.c:10"; }
 
 # /Zi objects name a compiler PDB instead of embedding their types.
 clang --target=x86_64-pc-windows-msvc -c "$ROOT/tools/pe-static-oracle/typeserver.S" -o "$DIR/typeserver.obj"

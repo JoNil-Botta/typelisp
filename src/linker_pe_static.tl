@@ -24,9 +24,8 @@
 (cfg test (import stdlib.test))
 (cfg test (import linker_archive_core as archive))
 (cfg test (import stdlib.vector))
-(cfg test (import (vector.vector String core) as paths))
 (cfg test (import (vector.vector cv.Contribution core) as contributions))
-(cfg test (import (vector.vector cv.Line core) as lines))
+(cfg test (import (vector.vector cv.Module core) as compilands))
 
 (defstruct Tls
   (directory i64)
@@ -333,7 +332,7 @@
   (Ok DebugInfo)
   (Err msf.Failure))
 
-;; Pack the selected image's C13 lines and merged CodeView types into a PDB. A reserved CodeView
+;; Pack the selected image's C13 lines, symbols and merged CodeView types into a PDB. A reserved CodeView
 ;; directory receives the matching RSDS record in the image bytes.
 (define (debug-info!
   [image : (&mut VerifiedImage)]
@@ -342,16 +341,17 @@
   (match (& image.selection)
     [(Selected selected)
       (let
+        [types
+          (match (cvt.merge inspect (& (deref selected).graph))
+            [(Ok types) types]
+            [(Err failure) (return (Err failure))])]
         [lines
           (match (cv.project
             inspect
             (& (deref selected).graph)
-            (& (deref selected).plan))
+            (& (deref selected).plan)
+            (& types))
             [(Ok lines) lines]
-            [(Err failure) (return (Err failure))])]
-        [types
-          (match (cvt.merge inspect (& (deref selected).graph))
-            [(Ok types) types]
             [(Err failure) (return (Err failure))])]
         [raw
           (buf.from-array
@@ -459,7 +459,7 @@
   ;; indices can name reaches the PDB builder's stream check.
   (let
     [modules (- msf.max-streams (- pdb.first-module-stream 1))]
-    [debug (cv.Projection (paths.new) (contributions.new) (lines.new))]
+    [debug (cv.projection)]
     [state (imp.new)]
     (for [i (iterator.range 0 modules)]
       (contributions.push-ref!
@@ -477,6 +477,16 @@
           1
           0
           1
+          0
+          0))
+      (compilands.push-ref!
+        (&mut debug.modules)
+        (cv.Module
+          (input.ObjectOrigin
+            (archive.ArchiveMemberId (archive.ArchiveIdentity 0 0) i 0)
+            0)
+          i
+          (+ i 1)
           0
           0)))
     (match (pdb.build

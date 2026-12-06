@@ -1157,7 +1157,7 @@
         "E0801"
         "link"
         "undefined native symbol"
-        "static ELF and PE symbol resolution")]
+        "static ELF symbol resolution")]
     [(LinkDuplicateSymbol)
       (CompilerCommandDiagnosticCode
         "E0802"

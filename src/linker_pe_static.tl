@@ -383,8 +383,10 @@
   (let
     [inspect (resolve.inspection true)]
     [g (graph.new)]
+    ;; Public --debug never gains a host fallback from a graph limit, so a
+    ;; resolution failure stays a hard internal failure here.
     (match (resolve-graph! object libraries s (&mut inspect) (&mut g))
-      [(Err message) (return (Err (graph.failed (& g) message)))]
+      [(Err message) (return (Err (unclassified message)))]
       [(Ok) unit])
     (let
       [request

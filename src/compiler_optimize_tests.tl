@@ -1,6 +1,7 @@
 ;; compiler_optimize_tests.tl - Selfhost optimizer fixtures split from production.
 (import stdlib.iterator)
 (import compiler_optimize as opt)
+(import compiler_opt_ipa_pack as opt_ipa_pack)
 (import compiler_opt_level as opt_level)
 (import cli_option_core as cli_option)
 (import compiler_optimize.opt-natural-loop-work-empty-slots)
@@ -26999,6 +27000,119 @@
     (unsafe
       (ast.ast-node-pool-context-install! saved))))
 
+(define (compiler-optimize-tailrec-phi-return-self-test) : i64
+  (let
+    [name : i64 (opt-test-symbol "phi_rec")]
+    [func : ir.CompilerIrFunction
+      (Function
+        name
+        (irt.params "k=%0:i64, n=%1:i64, acc=%2:i64")
+        (I64)
+        8
+        (irt.blocks
+          "entry:
+             %3 = eq %1, 0 : i64
+             branch %3, base, rec
+           base:
+             jump merge
+           rec:
+             %4 = sub %1, 1 : i64
+             %5 = add %2, %0 : i64
+             %6 = call phi_rec(%0, %4, %5) : i64
+             jump merge
+           merge:
+             %7 = phi [%2, base], [%6, rec] : i64
+             return %7")
+        Ordinary
+        false)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [rewritten : ir.CompilerIrFunction (opt.opt-tailrec-function bases func)]
+    [ssa-fn : ir.CompilerIrFunction
+      (opt.opt-ssa-construct-function bases (& rewritten))]
+    [rblocks : ir.CompilerIrBlockList (opt.opt-function-blocks ssa-fn)]
+    (cond
+      [(not
+          (=
+            (opt-count-tail-call-blocks
+              (ir.compiler-ir-block-list-view rblocks))
+            0))
+        1]
+      [(not
+          (opt-rotate-ssa-test-single-jump-to?
+            rblocks
+            (ir.compiler-ir-label "entry__ssa_entry")
+            (ir.compiler-ir-label "entry")))
+        2]
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& ssa-fn))))) 3]
+      [else 42])))
+
+(define (compiler-optimize-ipa-arg-pack-self-test) : i64
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    [rec-name : i64 (opt-test-symbol "pack_rec_worker")]
+    [rec-fn : ir.CompilerIrFunction
+      (Function
+        rec-name
+        (irt.params
+          "a0=%0:i64, a1=%1:i64, a2=%2:i64, a3=%3:i64, a4=%4:i64, a5=%5:i64, n=%6:i64, acc=%7:i64")
+        (I64)
+        20
+        (irt.blocks
+          "entry:
+             %8 = eq %6, 0 : i64
+             branch %8, done, step
+           done:
+             return %7
+           step:
+             %9 = add %0, %1 : i64
+             %10 = add %2, %3 : i64
+             %11 = add %4, %5 : i64
+             %12 = add %7, %9 : i64
+             %13 = add %12, %10 : i64
+             %14 = add %13, %11 : i64
+             %15 = sub %6, 1 : i64
+             %16 = call pack_rec_worker(%0, %1, %2, %3, %4, %5, %15, %14) : i64
+             %17 = sub %6, 2 : i64
+             %18 = call pack_rec_worker(%0, %1, %2, %3, %4, %5, %17, %16) : i64
+             %19 = add %16, %18 : i64
+             return %19")
+        Ordinary
+        false)]
+    [fb : ir.CompilerIrFunctionBuilder
+      (ir.compiler-ir-function-builder-with-capacity 1)]
+    [_push : unit (ir.compiler-ir-function-builder-push! (&mut fb) rec-fn)]
+    [fns : ir.CompilerIrFunctionSeq (ir.compiler-ir-function-builder-to-seq fb)]
+    [empty-globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    [empty-externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    [packed : ir.CompilerIrFunctionSeq
+      (opt_ipa_pack.opt-ipa-arg-pack-program
+        pools
+        bases
+        (& empty-globals)
+        (& empty-externs)
+        fns
+        false
+        false)]
+    [new-bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+    (cond
+      [(!= packed.len 2) 1]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                new-bases
+                (ir.compiler-ir-function-seq-borrow (& packed) 0)))))
+        2]
+      [(not
+          (opt.opt-verify-ok?
+            (&
+              (opt.opt-verify-final-function-with-bases
+                new-bases
+                (ir.compiler-ir-function-seq-borrow (& packed) 1)))))
+        3]
+      [else 42])))
+
 (define (compiler-optimize-tailrec-self-test) : i64
   (let
     [rewritten : ir.CompilerIrFunction
@@ -27048,6 +27162,8 @@
             collision-out))
         10]
       [(not (= (compiler-optimize-tailrec-frame-self-test) 42)) 11]
+      [(not (= (compiler-optimize-tailrec-phi-return-self-test) 42)) 12]
+      [(not (= (compiler-optimize-ipa-arg-pack-self-test) 42)) 13]
       [else 42])))
 
 (define (opt-count-phi-instr-seq-from

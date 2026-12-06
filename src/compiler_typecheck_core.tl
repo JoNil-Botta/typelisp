@@ -127203,12 +127203,15 @@
                           (macro-diagnostic-site-span "" span))))]
                   [(No) (Err diag)])
                 ;; A spanned evaluation or fuel failure is in the macro's body.
+                ;; Without an invocation path the call-site frame is pathless
+                ;; and would take the filled path, so leave both pathless then.
                 (let
                   [code : String
                     (cdiag.compiler-diagnostic-code-or-empty diagnostic)]
                   [path-id : i64
                     (if (and
                       (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
+                      (not (string.eq (macro-invocation-path ctx) ""))
                       (or
                         (string.eq (& code) "E0506")
                         (string.eq (& code) "E0507")))

@@ -8192,11 +8192,11 @@ high:
         "    movq %rdx, %rdi\n"
         0)]
     [swap-copy-pos : i64
-      (backend.compiler-backend-string-find-from (& swap-asm) "0(%rsp)" 0)]
-    [swap-mov-rdi-pos : i64
+      (backend.compiler-backend-string-find-from (& swap-asm) "16(%rsp)" 0)]
+    [swap-clobber-r9-pos : i64
       (backend.compiler-backend-string-find-from
         (& swap-asm)
-        "    movq %rsi, %rdi\n"
+        "    movq %rsi, %r9\n"
         0)]
     (and
       ;; Case 1: arg 0 in %rdx must not trigger GP-only parallel move.
@@ -8218,13 +8218,12 @@ high:
         "    movups %xmm15, 0(%rsp)\n"
         "    movq 16(%r9), %xmm15\n"
         "    movq %xmm15, 16(%rsp)\n"
-        "    movq %rsi, %rdi\n")
-      (asm-lacks?
-        (& swap-asm)
-        "    movq %rsi, %rdi\n    movq %rdi, %rsi\n"
-        "    movq %r9, %rsi\n")
+        "    movq %rsi, %r9\n"
+        "    movq %rdi, %rsi\n"
+        "    movq %r9, %rdi\n")
+      (asm-lacks? (& swap-asm) "    movq %rsi, %rdi\n" "    movq %r9, %rsi\n")
       (>= swap-copy-pos 0)
-      (> swap-mov-rdi-pos swap-copy-pos)
+      (> swap-clobber-r9-pos swap-copy-pos)
       ;; Case 3: arg 1 pointer home in %rdi must be copied before arg 0 writes %rdi.
       (asm-has?
         (& ptr-clobber-asm)

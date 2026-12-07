@@ -331,6 +331,32 @@
     (compiler-diagnostic-source-line-is? "x\n\n\ny" 3 "")
     (compiler-diagnostic-source-line-is? "x\n\n\ny" 4 "y")))
 
+;; The caret sits under the reported byte column as the line is drawn: tabs
+;; before it are copied, and a multi-byte UTF-8 character takes one space.
+(define (compiler-diagnostic-source-caret-padding-ok?
+  [source : String]
+  [col : i64]
+  [expected : String]) : bool
+  (compiler-diagnostic-string-eq?
+    (cdiag.compiler-diagnostic-render-source
+      (cdiag.compiler-diagnostic-from-span
+        "pad.tl"
+        (token.SourceSpan 2 col 2 col)
+        "lexer: unexpected character")
+      source)
+    expected))
+
+(define (compiler-diagnostic-source-caret-alignment-ok?) : bool
+  (and
+    (compiler-diagnostic-source-caret-padding-ok?
+      "(a)\n\t\t(define x : i64 $)\n"
+      19
+      "error: lexer: unexpected character\n  --> pad.tl:2:19\n   |\n 2 | \t\t(define x : i64 $)\n   | \t\t                ^\n")
+    (compiler-diagnostic-source-caret-padding-ok?
+      "(a)\n(define s : String \"héllo\" $)\n"
+      29
+      "error: lexer: unexpected character\n  --> pad.tl:2:29\n   |\n 2 | (define s : String \"héllo\" $)\n   |                            ^\n")))
+
 ;; A secondary label on a line before the primary one, and on the primary's
 ;; own line, both quote the right source line from the one index.
 (define (compiler-diagnostic-source-render-earlier-secondary-ok?) : bool
@@ -1053,6 +1079,7 @@
       (unless (compiler-diagnostic-source-render-secondary-ok?) (return 4))
       unit)
     (unless (compiler-diagnostic-source-index-ok?) (return 4))
+    (unless (compiler-diagnostic-source-caret-alignment-ok?) (return 4))
     (unless
       (compiler-diagnostic-source-render-earlier-secondary-ok?)
       (return 4))

@@ -2453,6 +2453,27 @@
     (- col 1)
     0))
 
+;; The caret line's lead-in up to 1-based byte column `col` of `line-text`,
+;; drawn as the terminal draws the line: a tab stays a tab and each UTF-8
+;; character is one space (continuation bytes add none). Columns past the end
+;; of the line are one space each. Reported columns stay byte columns.
+(define (compiler-diagnostic-caret-padding [line-text : (& str)] [col : i64])
+  (:cold) : String
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    [length : i64 (string.string-length line-text)]
+    (for [idx (iterator.range 0 (compiler-diagnostic-column-padding col))]
+      (if (< idx length)
+        (let
+          [byte : i64
+            (bit-and (cast (string.string-ref line-text idx) : i64) 255)]
+          (cond
+            [(= byte 9) (text_buf.append! out "\t")]
+            [(= (bit-and byte 192) 128) unit]
+            [else (text_buf.append! out " ")]))
+        (text_buf.append! out " ")))
+    (text_buf.render out)))
+
 (define (compiler-diagnostic-span-width
   [span : (& span CompilerDiagnosticSpan)]) : i64
   (if (=
@@ -2595,10 +2616,9 @@
         [gutter : String (compiler-diagnostic-line-gutter line)]
         [blank : String (compiler-diagnostic-blank-gutter line)]
         [padding : String
-          (compiler-diagnostic-repeat
-            " "
-            (compiler-diagnostic-column-padding
-              (compiler-diagnostic-span-start-col span)))]
+          (compiler-diagnostic-caret-padding
+            (& line-text)
+            (compiler-diagnostic-span-start-col span))]
         [underline : String
           (compiler-diagnostic-repeat "^" (compiler-diagnostic-span-width span))]
         (str_cat.str-cat

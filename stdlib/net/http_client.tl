@@ -1,0 +1,623 @@
+;# Public streaming HTTP/1.1 client over plain TCP.
+;#
+;# A response is a move-only stream. Each `response-read!` consumes the
+;# response and returns either the next bytes with the same response, the
+;# completion, or a failure. Only a fully read body can return its connection
+;# to the pool. `response-abandon!`, dropping a response, a framing or limit
+;# error, a timeout, and cancellation close the connection instead. For an
+;# explicitly bounded whole-body read see `stdlib.net.http_collect` (#7343).
+;#
+;# `client-send!` drives a request to its final response. Each approved
+;# redirect is a fresh exchange on a connection keyed by its own origin; the
+;# previous response is abandoned first. Cross-origin redirects drop
+;# credentials, cookies and other origin-scoped fields, downgrades are
+;# rejected, and a body is replayed only from an `HttpBodyFactory`. A
+;# one-shot body cannot follow a 307/308. Stale pooled connections are
+;# retried at most once per exchange and only for replayable bodies. Every
+;# phase has a finite deadline, and `query.Capabilities.canceled` cancels
+;# work in progress.
+;#
+;# Only `http` URLs are supported. An `https` origin, initially or after a
+;# redirect, returns `ClientUnsupportedTransport` and is never sent in
+;# plaintext. Errors carry categories and canonical origins only.
+;#
+;# ```typelisp
+;# (import stdlib.net.http_client as client)
+;# (import stdlib.net.resolver_query as query)
+;#
+;# ;; Own the response, read it into one reused buffer, and stop only at
+;# ;; completion: only a fully read response returns its connection.
+;# (define (drain
+;#   [http : (&mut client.HttpClient)]
+;#   [response : client.HttpClientResponse]
+;#   [scratch : (&mut bytes)]
+;#   [total : i64]
+;#   [cap : query.Capabilities]) : i64
+;#   (match (client.response-read! http response scratch cap)
+;#     [(ClientReadData count next) (drain http next scratch (+ total count) cap)]
+;#     [(ClientReadComplete _) total]
+;#     [(ClientReadFailed _) -1]))
+;#
+;# (define (main) : i64
+;#   (match (client.client-new (client.default-client-config))
+;#     [(HttpClientReady http) (client.client-close http) 0]
+;#     [(HttpClientRejected _) 1]))
+;# ```
+(import stdlib.byte_buf)
+(import stdlib.iterator)
+(import stdlib.net.http_body_decode as body)
+(import stdlib.net.http_body_encode as encode)
+(import stdlib.net.http_body_source as source)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_pool as pool)
+(import stdlib.net.http_redirect as redirect)
+(import stdlib.net.http_redirect_chain as chain)
+(import stdlib.net.http_trailer_policy as trailer_policy)
+(import stdlib.net.http_types as http)
+(import stdlib.net.resolver)
+(import stdlib.net.resolver_query as query)
+(import stdlib.net.url)
+
+;: Pool, connector deadlines, redirect policy, upload limits and the
+;: response trailer policy of one client.
+(defstruct HttpClientConfig
+  (pool pool.HttpPoolConfig)
+  (redirect redirect.HttpRedirectPolicy)
+  (upload encode.HttpRequestBodyLimits)
+  (trailers trailer_policy.HttpTrailerPolicy))
+
+;: Bounded pooling over plain TCP, at most 20 safe-method redirects, default
+;: upload limits and no accepted response trailers.
+(define (default-client-config) : HttpClientConfig
+  (HttpClientConfig
+    (pool.default-pool-config)
+    (redirect.default-redirect-policy)
+    (encode.default-request-body-limits)
+    (trailer_policy.trailer-policy-empty)))
+
+;: The configuration section rejected before any network work.
+(defenum HttpClientConfigError
+  (ClientInvalidPool)
+  (ClientInvalidRedirect)
+  (ClientInvalidUpload)
+  (ClientInvalidTrailers))
+
+;: A validated client and its connection pool. Closing it closes every idle
+;: connection once.
+(defstruct HttpClient
+  (:cleanup client-close)
+  (redirect redirect.HttpRedirectPolicy (:opaque))
+  (limits exchange.HttpExchangeLimits (:opaque))
+  (upload encode.HttpRequestBodyLimits (:opaque))
+  (trailers trailer_policy.HttpTrailerPolicy (:opaque))
+  (pool pool.HttpPool (:opaque) (:owned)))
+
+;: A new client, or the first invalid configuration section.
+(defenum HttpClientNew
+  (:cleanup drop-client-new)
+  (:must-use)
+  (HttpClientReady HttpClient (:owned))
+  (HttpClientRejected HttpClientConfigError))
+
+;: Validate every section of `config`, then create an empty pool.
+(define (client-new [config : HttpClientConfig]) : HttpClientNew
+  (cond
+    [(not (redirect.redirect-policy-valid? (& config.redirect)))
+      (HttpClientRejected (ClientInvalidRedirect))]
+    [(not (encode.request-body-limits-valid? (& config.upload)))
+      (HttpClientRejected (ClientInvalidUpload))]
+    [(not (trailer_policy.trailer-policy-valid? (& config.trailers)))
+      (HttpClientRejected (ClientInvalidTrailers))]
+    [else
+      (let
+        [limits : exchange.HttpExchangeLimits
+          (pool.copy-exchange-limits (& config.pool.exchange))]
+        (match (pool.pool-new config.pool)
+          [(HttpPoolOk owned)
+            (HttpClientReady
+              (HttpClient
+                config.redirect
+                limits
+                config.upload
+                config.trailers
+                owned))]
+          [(HttpPoolErr _) (HttpClientRejected (ClientInvalidPool))]))]))
+
+;: Snapshot the pool counters of this client.
+(define (client-pool-stats [client : (& HttpClient)]) : pool.HttpPoolStats
+  (pool.pool-stats (& client.pool)))
+
+;: A checked request with its URL, method, ordered fields and body framing.
+(defstruct HttpClientRequest
+  (request redirect.HttpRedirectRequest (:opaque)))
+
+;: Why a request was rejected before any network work. `Authorization` is
+;: reserved for the dedicated origin-authentication path and is rejected.
+(defenum HttpClientRequestError
+  (ClientRequestRejected exchange.HttpExchangeRejection)
+  (ClientRequestInvalidFields))
+
+;: A checked request or its rejection.
+(defenum HttpClientRequestResult
+  (:must-use)
+  (HttpClientRequestOk HttpClientRequest)
+  (HttpClientRequestRejected HttpClientRequestError))
+
+;: The exchange mode that validates `intent` with the client's upload limits.
+(define (request-mode
+  [intent : http.HttpRequestBodyIntent]
+  [upload : encode.HttpRequestBodyLimits]) : exchange.HttpExchangeRequestMode
+  (match intent
+    [(HttpRequestBodyNone) (exchange.ExchangeBodyless)]
+    [(HttpRequestBodyFixed 0) (exchange.ExchangeEmptyFixed)]
+    [_ (exchange.ExchangeUpload intent upload)]))
+
+;: Check a request head under this client's exchange limits. The client
+;: generates `Host` from `destination`; `headers` must not contain it. A field
+;: marked `HttpHeaderSensitive`, a cookie, or a conditional field stays with
+;: its origin on redirect. `intent` must match the body passed to
+;: `client-send!`.
+(define (client-request
+  [client : (& HttpClient)]
+  [method : http.HttpMethod]
+  [destination : url.HttpUrl]
+  [headers : (& http.HttpHeaders)]
+  [intent : http.HttpRequestBodyIntent]) : HttpClientRequestResult
+  (let
+    [count : i64 (+ (http.headers-len headers) 1)]
+    [fields : http.HttpHeaders
+      (http.headers-append
+        (http.headers-empty)
+        (redirect.redirect-generated-field
+          "host"
+          (redirect.redirect-host-value (& destination))))]
+    [sources : (__tl_dyn-array redirect.HttpRedirectProvenance)
+      (__tl_make-array redirect.HttpRedirectProvenance count)]
+    (set!
+      (array-ref sources 0)
+      (redirect.HttpRedirectProvenance
+        (redirect.HttpRedirectGenerated)
+        false
+        false))
+    (for [index (iterator.range 1 count)]
+      (http.headers-push!
+        (&mut fields)
+        (http.clone-http-header-field (http.headers-ref headers (- index 1))))
+      (set!
+        (array-ref sources index)
+        (redirect.HttpRedirectProvenance
+          (redirect.HttpRedirectCaller)
+          false
+          false)))
+    (match (exchange.prepare-url-request
+      (http.HttpMethod (byte_buf.from-bytes (http.method-bytes (& method))))
+      (& destination)
+      (http.clone-http-headers (& fields))
+      (pool.copy-exchange-limits (& client.limits))
+      (trailer_policy.clone-http-trailer-policy (& client.trailers))
+      (request-mode intent (pool.copy-upload-limits (& client.upload))))
+      [(HttpPreparationRejected reason)
+        (HttpClientRequestRejected (ClientRequestRejected reason))]
+      [(HttpPrepared prepared)
+        (match (redirect.redirect-request
+          destination
+          method
+          (http.clone-http-request-body-plan
+            (exchange.prepared-request-plan (& prepared)))
+          fields
+          (slice-view (& sources) 0 count))
+          [(HttpRedirectRequestOk request)
+            (HttpClientRequestOk (HttpClientRequest request))]
+          [(HttpRedirectProvenanceMismatch)
+            (HttpClientRequestRejected (ClientRequestInvalidFields))])])))
+
+;: Finite per-category counts of one logical request. Redirects never reset
+;: the stale-connection retry count and the reverse.
+(defstruct HttpClientProgress
+  (redirects i64)
+  (stale-retries i64))
+
+;: Terminal failure categories. No variant carries a URL path, query, header
+;: value, credential or peer-supplied text.
+(defenum HttpClientFailure
+  (ClientUnsupportedTransport String)
+  (ClientInvalidBody)
+  (ClientRedirectFailed redirect.HttpRedirectError)
+  (ClientPoolFailed pool.HttpPoolError))
+
+;: A redacted failure and the counts reached before it.
+(defstruct HttpClientError
+  (failure HttpClientFailure)
+  (progress HttpClientProgress))
+
+;: A stable reason token for logs and diagnostics.
+(define (client-error-reason [error : (& HttpClientError)]) : String
+  (match (& error.failure)
+    [(ClientUnsupportedTransport _) "unsupported-transport"]
+    [(ClientInvalidBody) "invalid-body"]
+    [(ClientRedirectFailed reason)
+      (match reason
+        [(HttpRedirectInvalidLimits) "redirect-invalid-limits"]
+        [(HttpRedirectInvalidRequest) "redirect-invalid-request"]
+        [(HttpRedirectLimitReached) "redirect-limit-reached"]
+        [(HttpRedirectMultipleLocations) "redirect-multiple-locations"]
+        [(HttpRedirectInvalidLocation _) "redirect-invalid-location"]
+        [(HttpRedirectDowngrade) "redirect-downgrade"]
+        [(HttpRedirectLoop) "redirect-loop"]
+        [(HttpRedirectReplayRequired) "redirect-replay-required"]
+        [(HttpRedirectInvalidHead _) "redirect-invalid-head"])]
+    [(ClientPoolFailed failure)
+      (match failure
+        [(PoolTransportError transport)
+          (match transport.phase
+            [(HttpPhaseConfig) "config"]
+            [(HttpPhasePolicy) "policy"]
+            [(HttpPhaseDns) "dns"]
+            [(HttpPhaseConnect) "connect"]
+            [(HttpPhaseRequestWrite) "request-write"]
+            [(HttpPhaseResponseHeader) "response-head"]
+            [(HttpPhaseResponseBody) "response-body"]
+            [(HttpPhaseIdleProbe) "idle-probe"])]
+        [(PoolExhausted _) "pool-exhausted"]
+        [(ProxyUnsupported _) "proxy-unsupported"]
+        [(PoolExchangeRejected _ _) "request-rejected"]
+        [(PoolProtocolError _ _) "protocol"]
+        [(PoolBodyFactoryError _ _) "body-factory"]
+        [(PoolBodyLimitExceeded _ _) "body-limit"])]))
+
+;: Classify a pool failure. Transport selection is the one seam where #7184
+;: adds verified TLS; until then `https` fails closed with its origin only.
+(define (pool-failure [failure : pool.HttpPoolError]) : HttpClientFailure
+  (match failure
+    [(PoolTransportError transport)
+      (match transport.kind
+        [(UnsupportedTransport) (ClientUnsupportedTransport transport.origin)]
+        [_ (ClientPoolFailed (pool.PoolTransportError transport))])]
+    [_ (ClientPoolFailed failure)]))
+
+;: Move-only streaming response. Dropping it closes its connection.
+(defstruct HttpClientResponse
+  (:cleanup close-client-response)
+  (progress HttpClientProgress (:opaque))
+  (inner pool.HttpPooledResponse (:opaque) (:owned)))
+
+;: Borrow the checked final response head.
+(define (response-head [response : (& r HttpClientResponse)]) : (&
+    r
+    http.HttpResponseHead)
+  (pool.pooled-response-head (& response.inner)))
+
+;: Redirect and stale-retry counts used to reach this response.
+(define (response-progress [response : (& HttpClientResponse)]) : HttpClientProgress
+  (HttpClientProgress
+    response.progress.redirects
+    response.progress.stale-retries))
+
+;: Whether the final exchange reused a pooled connection.
+(define (response-reused? [response : (& HttpClientResponse)]) : bool
+  (pool.pooled-response-reused? (& response.inner)))
+
+;: Borrow the canonical origin that served this response.
+(define (response-origin [response : (& r HttpClientResponse)]) : (&
+    r
+    url.HttpOrigin)
+  (pool.pooled-response-origin (& response.inner)))
+
+;: Body completion with its trailers, and whether the connection was pooled.
+(defstruct HttpClientCompletion
+  (head http.HttpResponseHead)
+  (completion body.HttpBodyCompletion)
+  (progress HttpClientProgress)
+  (pooled? bool))
+
+;: Bytes read with the continuing response, completion, or a failure.
+(defenum HttpClientRead
+  (:cleanup drop-client-read)
+  (:must-use)
+  (ClientReadData i64 HttpClientResponse (:owned))
+  (ClientReadComplete HttpClientCompletion)
+  (ClientReadFailed HttpClientError))
+
+;: Read up to `output`'s length of decoded body bytes. Data may be zero bytes
+;: when the transport is not ready. Completion pools the connection when it
+;: is reusable.
+(define (response-read!
+  [client : (&mut HttpClient)]
+  [response : HttpClientResponse]
+  [output : (&mut bytes)]
+  [cap : query.Capabilities]) : HttpClientRead
+  (let
+    [progress : HttpClientProgress response.progress]
+    (match (pool.pool-response-read!
+      (&mut client.pool)
+      response.inner
+      output
+      cap)
+      [(PoolBodyData count next)
+        (ClientReadData count (HttpClientResponse progress next))]
+      [(PoolBodyComplete head completion _ pooled?)
+        (ClientReadComplete
+          (HttpClientCompletion head completion progress pooled?))]
+      [(PoolBodyFailed failure)
+        (ClientReadFailed (HttpClientError (pool-failure failure) progress))])))
+
+;: Close the response without reading the rest. Its connection is never pooled.
+(define (response-abandon!
+  [client : (&mut HttpClient)]
+  [response : HttpClientResponse]) : unit
+  (pool.pool-response-abandon! (&mut client.pool) response.inner))
+
+;: A final response or a terminal failure.
+(defenum HttpClientResult
+  (:cleanup drop-client-result)
+  (:must-use)
+  (HttpClientOk HttpClientResponse (:owned))
+  (HttpClientFailed HttpClientError))
+
+;: The request body owner. Build `ClientOneShot` from a fresh source and
+;: `source.body-one-shot` of its descriptor, and `ClientReplayable` from the
+;: factory and capability of `source.HttpBodyFactoryReady`. Only a replayable
+;: body can be resent after a 307/308 or a stale pooled connection.
+(defenum HttpClientBody
+  (:lifetimes input)
+  (:cleanup drop-client-body)
+  (ClientNoBody)
+  (ClientOneShot
+    (source.HttpBodySource input)
+    (:owned)
+    (source.HttpBodyCapability input))
+  (ClientReplayable
+    (source.HttpBodyFactory input)
+    (:owned)
+    (source.HttpBodyCapability input)))
+
+;: One exchange's response with the body owner kept for later redirects.
+(defenum SendOutcome
+  (:lifetimes input)
+  (:cleanup drop-send-outcome)
+  (Sent pool.HttpPooledResponse (:owned) (chain.ChainBodyInput input) (:owned))
+  (SendFailed HttpClientFailure (chain.ChainBodyInput input) (:owned)))
+
+;: Copy the request method for a pool call.
+(define (copy-method [request : (& redirect.HttpRedirectRequest)]) : http.HttpMethod
+  (http.HttpMethod (byte_buf.from-bytes (http.method-bytes (& request.method)))))
+
+;: Copy the checked request fields for a pool call.
+(define (copy-fields [request : (& redirect.HttpRedirectRequest)]) : http.HttpHeaders
+  (http.clone-http-headers (redirect.redirect-request-headers request)))
+
+;: Send the first exchange. A one-shot source is spent; a factory is kept
+;: for replay.
+(define (send-initial!
+  [client : (&mut HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [request : (& redirect.HttpRedirectRequest)]
+  [body : (HttpClientBody input)]
+  [cap : query.Capabilities]) : (SendOutcome input)
+  (match body
+    [(ClientNoBody)
+      (let
+        [empty : byte_buf.ByteBuf (byte_buf.new)]
+        [sent : pool.HttpPoolRequestResult
+          (match (& request.body-plan)
+            [(HttpRequestPlanFixed 0)
+              (pool.pool-request-bytes!
+                (&mut client.pool)
+                state
+                (copy-method request)
+                (& request.url)
+                (copy-fields request)
+                (byte_buf.as-bytes (& empty))
+                false
+                (pool.copy-upload-limits (& client.upload))
+                (trailer_policy.clone-http-trailer-policy (& client.trailers))
+                cap)]
+            [_
+              (pool.pool-request!
+                (&mut client.pool)
+                state
+                (copy-method request)
+                (& request.url)
+                (copy-fields request)
+                (trailer_policy.clone-http-trailer-policy (& client.trailers))
+                cap)])]
+        (match sent
+          [(PoolResponseOk response) (Sent response (chain.ChainNoSource))]
+          [(PoolResponseErr failure)
+            (SendFailed (pool-failure failure) (chain.ChainNoSource))]))]
+    [(ClientOneShot attempt capability)
+      (match (pool.pool-request-source!
+        (&mut client.pool)
+        state
+        (copy-method request)
+        (& request.url)
+        (copy-fields request)
+        (redirect.body-intent (& request.body-plan))
+        (pool.copy-upload-limits (& client.upload))
+        (trailer_policy.clone-http-trailer-policy (& client.trailers))
+        attempt
+        (& capability)
+        cap)
+        [(PoolSourceResponseOk response _)
+          (Sent response (chain.ChainNoSource))]
+        [(PoolSourceResponseErr failure _)
+          (SendFailed (pool-failure failure) (chain.ChainNoSource))])]
+    [(ClientReplayable factory capability)
+      (match (pool.pool-request-factory!
+        (&mut client.pool)
+        state
+        (copy-method request)
+        (& request.url)
+        (copy-fields request)
+        (redirect.body-intent (& request.body-plan))
+        (pool.copy-upload-limits (& client.upload))
+        (trailer_policy.clone-http-trailer-policy (& client.trailers))
+        factory
+        (& capability)
+        cap)
+        [(PoolFactoryResponseOk response kept _)
+          (Sent response (chain.ChainFactory kept capability))]
+        [(PoolFactoryResponseErr failure kept _)
+          (SendFailed
+            (pool-failure failure)
+            (chain.ChainFactory kept capability))])]))
+
+;: Send one approved redirect plan as a fresh exchange. Only the factory
+;: whose token the planner approved can replay the body.
+(define (send-redirect!
+  [client : (&mut HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [plan : (& redirect.HttpRedirectExchange)]
+  [owner : (chain.ChainBodyInput input)]
+  [cap : query.Capabilities]) : (SendOutcome input)
+  (match (& plan.body-action)
+    [(HttpRedirectBodyReplay _)
+      (match owner
+        [(ChainFactory factory capability)
+          (match (pool.pool-request-redirect-factory!
+            (&mut client.pool)
+            state
+            plan
+            (pool.copy-upload-limits (& client.upload))
+            (trailer_policy.clone-http-trailer-policy (& client.trailers))
+            factory
+            (& capability)
+            cap)
+            [(PoolFactoryResponseOk response kept _)
+              (Sent response (chain.ChainFactory kept capability))]
+            [(PoolFactoryResponseErr failure kept _)
+              (SendFailed
+                (pool-failure failure)
+                (chain.ChainFactory kept capability))])]
+        [(ChainOneShot attempt)
+          (SendFailed (ClientInvalidBody) (chain.ChainOneShot attempt))]
+        [(ChainNoSource) (SendFailed (ClientInvalidBody) (chain.ChainNoSource))])]
+    [_
+      (match (pool.pool-request-redirect!
+        (&mut client.pool)
+        state
+        plan
+        (trailer_policy.clone-http-trailer-policy (& client.trailers))
+        cap)
+        [(PoolResponseOk response) (Sent response owner)]
+        [(PoolResponseErr failure) (SendFailed (pool-failure failure) owner)])]))
+
+;: Count a transparent stale-connection retry of this exchange.
+(define (add-stale
+  [progress : HttpClientProgress]
+  [response : (& pool.HttpPooledResponse)]) : HttpClientProgress
+  (if (pool.pooled-response-retried? response)
+    (HttpClientProgress progress.redirects (+ progress.stale-retries 1))
+    progress))
+
+;: Close the body owner and report a terminal failure.
+(define (fail
+  [owner : (chain.ChainBodyInput input)]
+  [failure : HttpClientFailure]
+  [progress : HttpClientProgress]) : HttpClientResult
+  (chain.retire-body owner)
+  (HttpClientFailed (HttpClientError failure progress)))
+
+;: Follow approved redirects from `response` until a final response.
+;: A 401 is returned to the caller. The #7339 origin-authentication retry
+;: will consume it here as one more fresh exchange with its own counter.
+(define (settle!
+  [client : (&mut HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [request : redirect.HttpRedirectRequest]
+  [owner : (chain.ChainBodyInput input)]
+  [response : pool.HttpPooledResponse]
+  [history : redirect.HttpRedirectHistory]
+  [before : HttpClientProgress]
+  [cap : query.Capabilities]) : HttpClientResult
+  (let
+    [progress : HttpClientProgress (add-stale before (& response))]
+    [decision : redirect.HttpRedirectResult
+      (chain.plan-owner-follow
+        (& owner)
+        (& request)
+        (pool.pooled-response-head (& response))
+        (exchange.response-source-origin
+          (pool.pooled-response-body (& response)))
+        (& client.redirect)
+        (& history))]
+    (match decision
+      [(HttpDoNotRedirect _)
+        (chain.retire-body owner)
+        (HttpClientOk (HttpClientResponse progress response))]
+      [(HttpRedirectRejected reason)
+        (pool.pool-response-abandon! (&mut client.pool) response)
+        (fail owner (ClientRedirectFailed reason) progress)]
+      [(HttpRedirectFreshExchange plan)
+        (pool.pool-response-abandon! (&mut client.pool) response)
+        (let
+          [followed : HttpClientProgress
+            (HttpClientProgress
+              (redirect.redirect-count (& plan.history))
+              progress.stale-retries)]
+          (match (send-redirect! client state (& plan) owner cap)
+            [(SendFailed failure kept) (fail kept failure followed)]
+            [(Sent next kept)
+              (settle!
+                client
+                state
+                plan.request
+                kept
+                next
+                plan.history
+                followed
+                cap)]))])))
+
+;: Check the body owner's capability against the checked request framing.
+(define (body-matches-plan?
+  [body : (& (HttpClientBody input))]
+  [plan : (& http.HttpRequestBodyPlan)]) : bool
+  (match body
+    [(ClientNoBody)
+      (match plan
+        [(HttpRequestPlanNone) true]
+        [(HttpRequestPlanFixed 0) true]
+        [_ false])]
+    [(ClientOneShot _ capability)
+      (redirect.capability-matches-plan? capability plan)]
+    [(ClientReplayable _ capability)
+      (redirect.capability-matches-plan? capability plan)]))
+
+;: Close a body owner that was never sent.
+(define (retire-client-body [body : (HttpClientBody input)]) : unit
+  (match body
+    [(ClientNoBody) unit]
+    [(ClientOneShot attempt _)
+      (source.body-close attempt)
+      unit]
+    [(ClientReplayable factory _)
+      (source.body-factory-close factory)
+      unit]))
+
+;: Send `request` with its body owner and return the first final response.
+;: The body must match the request framing before any network work.
+(define (client-send!
+  [client : (&mut HttpClient)]
+  [state : (&mut resolver.Resolver)]
+  [request : HttpClientRequest]
+  [body : (HttpClientBody input)]
+  [cap : query.Capabilities]) : HttpClientResult
+  (let
+    [current : redirect.HttpRedirectRequest request.request]
+    [start : HttpClientProgress (HttpClientProgress 0 0)]
+    (unless
+      (body-matches-plan? (& body) (& current.body-plan))
+      (retire-client-body body)
+      (return (HttpClientFailed (HttpClientError (ClientInvalidBody) start))))
+    (match (send-initial! client state (& current) body cap)
+      [(SendFailed failure kept) (fail kept failure start)]
+      [(Sent response kept)
+        (settle!
+          client
+          state
+          current
+          kept
+          response
+          (redirect.redirect-history-empty)
+          start
+          cap)])))

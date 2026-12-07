@@ -2,6 +2,7 @@
 (import cli_event_core as events)
 (import compiler_driver_core)
 (import build_run_core)
+(import package_dep_core)
 
 ;; lint_driver_core.tl - Driver logic for the selfhost `typelisp lint` tool:
 ;; load a TypeLisp source, run the lint_core rules over its program, and
@@ -4452,7 +4453,7 @@
           baseline-options))]))
 
 (define (selfhost-lint-package-sources
-  [source-set : (& package_source_core.PackageSourceSet)]
+  [source-set : package_source_core.PackageSourceSet]
   [cli-options : cli_option.CliCompileOptions]
   [flags : lint_config.LintCompatibility]
   [flat-output : bool]
@@ -4500,9 +4501,18 @@
         (& source-set.manifest-path)
         (& options))
       (return 1))
+    ;; Lint analyzes test material and repository test roots, so it resolves
+    ;; package imports in the test-validation view for the requested target.
+    (set!
+      source-set.manifest.deps
+      (build_run_core.source-tool-package-deps-view
+        (& source-set.manifest.deps)
+        (package_dep_core.PackageDepContext.TestContext)
+        (target_cfg.clone-compiler-target-cfg (& options.target))))
     (match (build_run_core.source-tool-build-package-deps-only!
       (& source-set.manifest-path)
       (target_cfg.clone-compiler-target-cfg (& options.target))
+      (package_dep_core.PackageDepContext.TestContext)
       (& cli-options)
       (& source-set.manifest))
       [(Ok) unit]
@@ -4526,13 +4536,13 @@
           (FileContext))]
       [sources : lint_svec.Vec (lint_svec.clone-vec (& source-set.sources))]
       [package-roots : lint_svec.Vec
-        (selfhost-lint-package-import-roots source-set (& stdlib-roots))]
+        (selfhost-lint-package-import-roots (& source-set) (& stdlib-roots))]
       [dead-decls : SelfhostLintDeadDecls
         (if (lint_policy.lint-policy-rule-enabled?
           (& invocation.policy)
           "dead-code")
           (match (selfhost-lint-package-dead-sources
-            source-set
+            (& source-set)
             (& stdlib-roots)
             (& invocation))
             [(Ok dead-sources)

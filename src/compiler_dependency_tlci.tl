@@ -448,7 +448,7 @@
         (let
           [sub-deps : load.CompilerPkgDepList
             (load.compiler-pkg-deps-list
-              (owned_view.compiler-owned-shared-view source-set.manifest.deps))]
+              (load.compiler-pkg-deps-normal (& source-set.manifest.deps)))]
           (for [i
             (iterator.range 0 (load.compiler-pkg-dep-list-count (& sub-deps)))]
             (compiler-dependency-tlci-prepare-dep-transitive!

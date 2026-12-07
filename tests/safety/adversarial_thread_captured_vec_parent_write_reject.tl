@@ -1,5 +1,6 @@
 ;; A task moves its captured atomic-arena vector; the parent may not write it concurrently.
 (import stdlib.thread)
+(import stdlib.io)
 (import stdlib.iterator)
 (import (thread.handle i64) as ti)
 
@@ -9,7 +10,7 @@
 (define (ok [r : ti.SpawnResult]) : ti.Handle
   (match r
     [(ti.I64SpawnOk h) h]
-    [(ti.I64SpawnErr _) (ti.Handle 0 "")]))
+    [(ti.I64SpawnErr _) (io.panic "spawn failed")]))
 
 (import stdlib.arena)
 (import stdlib.vector)

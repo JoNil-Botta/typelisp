@@ -6,7 +6,6 @@
 (import stdlib.io)
 (import stdlib.fs)
 (import stdlib.string_utf8 as utf8)
-(import stdlib.json)
 (cfg windows (import stdlib.fs_rooted_windows as win))
 (cfg (not windows) (import stdlib.fs_rooted_linux as linuxfs))
 (import stdlib.str_cat)
@@ -533,15 +532,37 @@ PERFORMANCE OF THIS SOFTWARE.
             (= (io.write-string-fd-status handle contents) 0)))]
       (and (scaffold-close handle) written))))
 
-(define (scaffold-preview [path : (& str)] [kind : (& str)] [name : (& str)]) : unit
+;; Event paths are relative to the package root and always use `/`.
+(define (scaffold-preview
+  [path : (& str)]
+  [item : (& ScaffoldItem)]
+  [name : (& str)]) : unit
   (if (events.enabled?)
     (let
       [out : events.EventRecord (events.begin-record "scaffold-plan")]
       (events.string-field (&mut out) "package" name)
-      (events.string-field (&mut out) "artifact_kind" kind)
-      (events.cache-path-field (&mut out) "path" path)
+      (events.string-field (&mut out) "artifact_kind" (& item.kind))
+      (events.string-field (&mut out) "path" (& item.relative))
       (events.finish-record! out))
     (events.write-report (& (str_cat.str-cat "would create " path "\n")))))
+
+(define (scaffold-artifact!
+  [item : (& ScaffoldItem)]
+  [name : (& str)]
+  [created : bool]) : unit
+  (when
+    (events.enabled?)
+    (events.finish-record!
+      (events.artifact-record-with-state
+        name
+        ""
+        ""
+        (& item.kind)
+        (& item.relative)
+        false
+        (if created
+          "created"
+          "skipped")))))
 
 (define (scaffold-root-state [root : (& str)] [is-init : bool]) : i64
   (match (fs.try-file-kind-no-follow root)
@@ -670,34 +691,24 @@ PERFORMANCE OF THIS SOFTWARE.
           (string.eq item.relative "")
           (let
             [path (str_cat.str-cat root "/" item.relative)]
-            (unless
-              (match (json.parse-string
-                (& (events.quoted-cache-path (& path)))
-                0)
-                [(OkJsonParseString decoded _) (string.eq decoded (& path))]
-                [_ false])
-              (scaffold-failure
-                "destination cannot be represented in path events")
-              (return 2))
-            (let
-              [state (scaffold-probe (& path) item options.resume)]
-              (when (< state 0) (return 1))
+            [state (scaffold-probe (& path) item options.resume)]
+            (when (< state 0) (return 1))
+            (when
+              (= state 1)
+              (set! (array-ref reuse i) true)
               (when
-                (= state 1)
-                (set! (array-ref reuse i) true)
-                (when
-                  (string.eq item.kind "directory")
-                  (unless
-                    (scaffold-bind!
-                      dirs
-                      (+ i 1)
-                      (& item.relative)
-                      (scaffold-child
-                        (scaffold-parent-handle dirs (& item.relative))
-                        (& (fs.basename (& item.relative)))
-                        true
-                        false))
-                    (return (scaffold-interrupted (& path)))))))))))
+                (string.eq item.kind "directory")
+                (unless
+                  (scaffold-bind!
+                    dirs
+                    (+ i 1)
+                    (& item.relative)
+                    (scaffold-child
+                      (scaffold-parent-handle dirs (& item.relative))
+                      (& (fs.basename (& item.relative)))
+                      true
+                      false))
+                  (return (scaffold-interrupted (& path))))))))))
     (when
       (and (= root-state 0) (not options.dry-run))
       (unless
@@ -711,15 +722,19 @@ PERFORMANCE OF THIS SOFTWARE.
         (when
           (= i (- (length items) 1))
           (unless (scaffold-check-bindings dirs root) (return 1)))
+        (when
+          (and
+            (array-ref reuse i)
+            (not options.dry-run)
+            (not (string.eq item.kind "directory")))
+          (scaffold-artifact! item (& options.name) false))
         (unless
           (or (string.eq item.relative "") (array-ref reuse i))
           (let
             [path (str_cat.str-cat root "/" item.relative)]
             [dir? (string.eq item.kind "directory")]
             (if options.dry-run
-              (unless
-                dir?
-                (scaffold-preview (& path) (& item.kind) (& options.name)))
+              (unless dir? (scaffold-preview (& path) item (& options.name)))
               (let
                 [parent-fd (scaffold-parent-handle dirs (& item.relative))]
                 [name (fs.basename (& item.relative))]
@@ -738,13 +753,7 @@ PERFORMANCE OF THIS SOFTWARE.
                     (when
                       (= i (- (length items) 1))
                       (unless (scaffold-check-bindings dirs root) (return 1)))
-                    (events.artifact!
-                      (& options.name)
-                      ""
-                      ""
-                      (& item.kind)
-                      (& path)
-                      true)))))))))
+                    (scaffold-artifact! item (& options.name) true)))))))))
     (unless
       options.dry-run
       (events.write-report

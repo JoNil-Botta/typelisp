@@ -2,7 +2,8 @@
 ;; literal, binding or assignment rounds to binary32, f32 arithmetic rounds
 ;; each result, and float -> integer casts truncate toward zero before the
 ;; target range applies (#10942). A literal under an f32 context (annotation,
-;; typed binding, f32 peer operand, if/let tail) is f32 at every operation. Each comptime fold is compared with the same
+;; typed binding, f32 peer operand, if/let tail, or the f32 slot a comptime
+;; form fills) is f32 at every operation. Each comptime fold is compared with the same
 ;; operation on runtime globals (integer folds are compared as i64); main
 ;; returns the number of the first mismatching check, or 0.
 (define ga : f32
@@ -25,6 +26,8 @@
   1.00000001)
 (define gone : f32
   1.0)
+(define gz : f32
+  0.0)
 
 (define (main) : i64
   (let
@@ -64,6 +67,35 @@
             (- 1.00000001 1.0)
             0.5)
           : f32))]
+    [c-direct : f32 (comptime (- 1.00000001 1.0))]
+    [c-left-peer : f32 (comptime (+ (- 1.00000001 1.0) (ann 0.0 : f32)))]
+    [r-left-peer : f32 (+ (- 1.00000001 1.0) gz)]
+    [c-if-left : f32
+      (comptime
+        (+
+          (if true
+            (- 1.00000001 1.0)
+            0.5)
+          (ann 0.0 : f32)))]
+    [r-if-left : f32
+      (+
+        (if true
+          (- 1.00000001 1.0)
+          0.5)
+        gz)]
+    [c-if-sum : f32
+      (comptime
+        (+
+          (if true
+            0.5
+            0.25)
+          (ann 0.25 : f32)))]
+    [r-if-sum : f32
+      (+
+        (if true
+          0.5
+          0.25)
+        gz)]
     [c-let-tail : f32
       (comptime
         (ann
@@ -88,4 +120,8 @@
       [(!= c-peer r-diff) 14]
       [(!= c-if-tail r-diff) 15]
       [(!= c-let-tail r-diff) 16]
+      [(!= c-direct r-diff) 17]
+      [(!= c-left-peer r-left-peer) 18]
+      [(!= c-if-left r-if-left) 19]
+      [(!= c-if-sum (+ r-if-sum (ann 0.25 : f32))) 20]
       [else 0])))

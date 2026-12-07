@@ -787,6 +787,24 @@
         (ast.ast-node-push
           (Binary (Div) (ast.ast-node-push (Binary (Mul) big big)) big))
         (ast.ty-node-push (& (F32))))]
+    [bare-left-peer : i64
+      (ast.ast-node-push
+        (Binary (Add) (ast.ast-node-push (Literal (Float "0.1"))) zero-f32))]
+    [k-id : i64 (ctfe.ctfe-materialize-generated-name-id "k")]
+    [untyped-var-peer : i64
+      (ast.ast-expr-let
+        (ast.ast-let-binding-cons
+          (&
+            (ast.ast-let-binding-id
+              k-id
+              (No)
+              (ast.ast-node-push (Literal (Float "0.5")))))
+          (& (ast.ast-let-binding-list-new)))
+        (ast.ast-node-push
+          (Binary (Add) (ast.ast-node-push (Var k-id)) zero-f32)))]
+    [tree-lt-peer : i64
+      (ast.ast-node-push (Binary (Lt) near-one-diff zero-f32))]
+    [huge : i64 (ast.ast-node-push (Literal (Float "1e40")))]
     [peer-eq : i64
       (ast.ast-node-push
         (Binary (Eq) tenth-f32 (ast.ast-node-push (Literal (Float "0.1")))))]
@@ -795,7 +813,39 @@
       (compiler-ctfe-eval-f32-ok? diff-f32 env 0.0)
       (compiler-ctfe-eval-f64-ok? typed-let-diff env 0.0)
       (compiler-ctfe-eval-f32-ok? peer-diff env 0.0)
-      (compiler-ctfe-eval-f32-ok? peer-diff-left env 0.0)
+      (compiler-ctfe-eval-f32-ok? bare-left-peer env 0.10000000149011612)
+      ;; The checker retypes only a bare literal on the left; any other f64
+      ;; operand of an f32 one is a type mismatch, as at runtime.
+      (compiler-ctfe-eval-error-ok?
+        peer-diff-left
+        env
+        "binary operation in comptime requires matching operand types")
+      (compiler-ctfe-eval-error-ok?
+        untyped-var-peer
+        env
+        "binary operation in comptime requires matching operand types")
+      (compiler-ctfe-eval-error-ok?
+        tree-lt-peer
+        env
+        "binary operation in comptime requires matching operand types")
+      ;; A comptime body evaluated in its f32 context.
+      (match (ctfe.compiler-ctfe-eval-at-type
+        (& (ctfe.ctfe-ast-get env near-one-diff))
+        env
+        (ctfe.ctfe-fuel-limit)
+        (& (F32)))
+        [(Ok (F32 actual) _) (= actual 0.0)]
+        [_ false])
+      (match (ctfe.compiler-ctfe-eval-at-type
+        (& (ctfe.ctfe-ast-get env huge))
+        env
+        (ctfe.ctfe-fuel-limit)
+        (& (F32)))
+        [(Err diag)
+          (string.eq
+            (cdiag.compiler-diagnostic-message (__tl-box-place diag))
+            "comptime: non-finite f32 result is not supported")]
+        [(Ok _ _) false])
       (compiler-ctfe-eval-f32-ok? if-diff-f32 env 0.0)
       (compiler-ctfe-eval-bool-ok? peer-eq env true)
       (compiler-ctfe-eval-error-ok?

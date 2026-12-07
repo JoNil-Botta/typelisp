@@ -8,9 +8,26 @@
 (import stdlib.thread)
 (import stdlib.vector)
 (import (vector.vector String) as words)
-(import (vector.vector thread.ThreadString core) as workers)
 (cfg windows (import stdlib.process_runtime as runtime))
 (cfg windows (import stdlib.time))
+
+(defenum MaybeWorker
+  (Empty)
+  (Live thread.ThreadString))
+
+(define (cleanup-maybe-worker [slot : MaybeWorker]) : unit
+  (match slot
+    [(MaybeWorker.Empty) unit]
+    [(MaybeWorker.Live handle)
+      (match (thread.join-string handle)
+        [(thread.ThreadStringJoinOk _) unit]
+        [(thread.ThreadStringJoinErr _) unit])]))
+
+(defstruct WorkerHandle
+  (:cleanup cleanup-worker-handle)
+  (slot MaybeWorker (:cleanup cleanup-maybe-worker)))
+
+(import (vector.vector WorkerHandle) as workers)
 
 (define launch-failed : i64
   -1)
@@ -288,24 +305,36 @@
         (lambda () : String
           (work)))
         [(thread.ThreadStringSpawnOk handle)
-          (workers.push-ref! (&mut handles) handle)]
+          (workers.push-ref!
+            (&mut handles)
+            (WorkerHandle (MaybeWorker.Live handle)))]
         [(thread.ThreadStringSpawnErr message)
           (io.eprintln "ci-gate-runner: {}" (& message))
           (set! ok false)
           (set! count 1)]))
     (unless (string.eq (work) "ok") (set! ok false))
-    (let
-      [index : i64 0]
-      (while (< index (workers.len (& handles)))
-        (match (thread.join-string
-          (unsafe
-            (ptr-read (ptr-offset (__tl_array-data handles.slots) index))))
-          [(thread.ThreadStringJoinOk result)
-            (unless (string.eq (& result) "ok") (set! ok false))]
-          [(thread.ThreadStringJoinErr message)
-            (io.eprintln "ci-gate-runner: {}" (& message))
-            (set! ok false)])
-        (set! index (+ index 1))))
+    (with
+      ([iter (workers.into-iterator handles) workers.cleanup-into-iter])
+      (let
+        [done : bool false]
+        (while (not done)
+          (match (workers.into-next (&mut iter))
+            [(workers.IntoNext.Done) (set! done true)]
+            [(workers.IntoNext.Item item)
+              (let
+                [taken : MaybeWorker (replace! item.slot (MaybeWorker.Empty))]
+                (cleanup-worker-handle item)
+                (match taken
+                  [(MaybeWorker.Live handle)
+                    (match (thread.join-string handle)
+                      [(thread.ThreadStringJoinOk result)
+                        (unless (string.eq (& result) "ok") (set! ok false))]
+                      [(thread.ThreadStringJoinErr message)
+                        (io.eprintln "ci-gate-runner: {}" (& message))
+                        (set! ok false)])]
+                  [(MaybeWorker.Empty)
+                    (io.eprintln "ci-gate-runner: missing worker handle")
+                    (set! ok false)]))]))))
     ok))
 
 ;; Win64 structures below use their documented sizes and alignment. Restrict

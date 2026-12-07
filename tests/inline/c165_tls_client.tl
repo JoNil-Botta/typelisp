@@ -790,7 +790,7 @@
     (> (array-length chain.entries) 0)
     "verifier received a leaf")
   (test.assert-true (!= code -999) "verifier called before frame accepted")
-  (verify.Rejected code))
+  (verify.Rejected code (verify.MalformedChain)))
 
 (define (start-bounded
   [auth : tls.Authentication]

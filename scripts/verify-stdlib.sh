@@ -231,6 +231,7 @@ net/tls_client.tl
 net/tls_client_hello.tl
 net/tls_client_keys.tl
 net/tls_client_verify.tl
+net/tls_stream.tl
 net/tls_transcript.tl
 net/tls_wire.tl
 tls_record.tl
@@ -400,6 +401,7 @@ stdlib/tests/net_owner_api.tl|42|-|-|-
 stdlib/tests/net_tls_wire_api.tl|42|-|-|-
 stdlib/tests/net_tls_transcript_api.tl|42|-|-|-
 stdlib/tests/net_tls_transcript_parity.tl|42|-|-|-
+stdlib/tests/net_tls_stream_api.tl|42|-|-|-
 stdlib/tests/net_tls_wire_encode_reject.tl|134|-|printf:tl: array index out of bounds\n|-
 stdlib/tests/net_url_api.tl|42|-|-|-
 stdlib/tests/ssh_private_key_format_api.tl|42|-|-|-

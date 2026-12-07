@@ -281,6 +281,7 @@
     [(Sha256) (git.Sha256)]))
 
 (defenum CheckedObject
+  (:must-use)
   (Verified String)
   (Invalid ErrorClass))
 

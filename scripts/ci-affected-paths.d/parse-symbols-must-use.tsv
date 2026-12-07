@@ -1,0 +1,3 @@
+path	required	advisory	reason
+src/compiler_parse_core.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains marked parser must-use results.
+src/compiler_symbols.tl	stage2-must-use-metadata-and-abi-codegen	@compiler	Contains marked symbol and registry must-use results.

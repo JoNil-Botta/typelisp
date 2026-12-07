@@ -60,10 +60,10 @@ function bound(label, d) {
     if (report) print "# " label " depth " d
 }
 BEGIN {
-    m="_tl_crypto_ed25519_"
+    m="_tl_crypto_ed25519_stdlib_crypto_ed25519_"
     f="_tl_stdlib_crypto_curve25519_field_stdlib_crypto_curve25519_field_"
     scrub="_tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang"
-    callback=".L_tl_fn_entry___tl_lambda_crypto_ed25519_u2etl_colon_colonfixed_base_bang_0"
+    callback=".L_tl_fn_entry___tl_lambda_crypto_ed25519_u2etl_colon_colonstdlib_u2ecrypto_ed25519_slashfixed_base_bang_0"
     split("sign signer_from_seed signer_from_openssh expand_seed hash_scalar_bang", names, " ")
     for (i in names) tail[m names[i]]
     adapter[f "with_secret_field_wide_bang"]
@@ -111,7 +111,7 @@ END {
     bound("fixed-base callback", 8+depth(callback))
     # The verify public adapter holds a faulted candidate S (wiped as secret)
     # in its callback frame and scrubs it from the same frame.
-    bound("equation callback", 8+depth(".L_tl_fn_entry_crypto_ed25519_u2etl_colon_colonequation_callback"))
+    bound("equation callback", 8+depth(".L_tl_fn_entry_crypto_ed25519_u2etl_colon_colonstdlib_u2ecrypto_ed25519_slashequation_callback"))
     # The SHA-512 trees over the prefix and the seed, the reductions of r and
     # the fixed-base adapter retire inside their owners.
     bound("hash-scalar tree", owned(m "hash_scalar_bang"))

@@ -17,21 +17,39 @@
     [n : i64]) : unit (:symbol "tl_memcpy")))
 
 ;: Resolve an arena handle to the owner-root handle stored in its header,
-;: preserving zero for the null handle.
-(define (text-buf-family-arena-owner-root [handle : i64]) : i64
-  (if (= handle 0)
-    0
-    (let
-      [root : i64
-        (unsafe
-          (ptr-read (ptr-offset (int->ptr handle : (Ptr i64)) 5)))]
-      (if (= root 0)
-        handle
-        root))))
+;: preserving zero for the null handle. `handle` must be zero or a live arena
+;: handle, such as `tls-current-arena` returns: its header is read directly.
+(unsafe
+  (define (text-buf-family-arena-owner-root [handle : i64]) : i64
+    (if (= handle 0)
+      0
+      (let
+        [root : i64
+          (unsafe
+            (ptr-read (ptr-offset (int->ptr handle : (Ptr i64)) 5)))]
+        (if (= root 0)
+          handle
+          root)))))
 
 ;: Return the in-memory byte stride of String slots used by generated stores.
 (define (text-buf-family-string-stride) : i64
   (comptime (size-of (type String))))
+
+;: Existing runtime abort ABI: writes the message to stderr and exits 134
+;: without reaching stdlib.io's descriptor writer.
+(extern (text-buf-family-abort [message : String]) : never (:symbol "tl_abort_string"))
+
+;: Abort for a dense chunk count beyond its store's slots. Shared and cold so
+;: each generated check stays one call.
+(define (text-buf-family-count-overrun)
+  (:cold) : never
+  (text-buf-family-abort "text-buf: chunk count exceeds its store\n"))
+
+;: Abort for a length that does not match the chunks' text. Shared and cold
+;: like `text-buf-family-count-overrun`.
+(define (text-buf-family-length-mismatch)
+  (:cold) : never
+  (text-buf-family-abort "text-buf: length does not match its chunks\n"))
 
 ;; The remaining `box-get` spellings in this file occur only inside checked-in
 ;; quasiquoted AST templates. The published seed must be able to parse those
@@ -97,13 +115,7 @@
           "len"
           `(+ ,visible-count 1))
         ,store)
-      (,commit-slow
-        ,store
-        ,visible-count
-        ,entry
-        capacity
-        current-head
-        prefix-available?))))
+      (,commit-slow ,store ,visible-count ,entry capacity))))
 
 ;: Emit the complete owned TextBuf family.
 ;:
@@ -113,9 +125,9 @@
   `(begin
     (defstruct TextBufStringStore
       (slots (__tl_dyn-array String))
-      (len i64)
-      (owner-root i64)
-      (owner-head i64))
+      (len i64 (:opaque))
+      (owner-root i64 (:opaque))
+      (owner-head i64 (:opaque)))
     (defenum TextBufChunkList
       (TextBufChunkNil)
       (TextBufChunkInline String)
@@ -133,7 +145,9 @@
           (box (TextBufStringStore (__tl_make-array String 32) 0 0 0))]
         [current-head : i64 (tls-current-arena)]
         [current-owner-root : i64
-          (stdlib.text_buf_family.text-buf-family-arena-owner-root current-head)]
+          (unsafe
+            (stdlib.text_buf_family.text-buf-family-arena-owner-root
+              current-head))]
         ,(comptime.expr-struct-set
           `(box-get store)
           "owner-root"
@@ -174,14 +188,28 @@
     ;: Allocation, growth, and prefix memcpy are cold.  The same-head commit
     ;: macro above keeps the common direct-write case inline; the generated
     ;: slow helper below reaches this routine only after that check fails.
+    ;: The new store is owned by the active arena.
     (define (text-buf-store-copy-and-commit
       [store : (Box TextBufStringStore)]
       [visible-count : i64]
       [entry : String]
-      [capacity : i64]
-      [current-owner-root : i64]
-      [current-head : i64]) : (Box TextBufStringStore)
+      [capacity : i64]) : (Box TextBufStringStore)
       (let
+        [current-head : i64 (tls-current-arena)]
+        [current-owner-root : i64
+          (unsafe
+            (stdlib.text_buf_family.text-buf-family-arena-owner-root
+              current-head))]
+        ;; The chunk list's count is caller data: bound the prefix copy by the
+        ;; store's own slots.
+        [_
+          (if (or
+            (< visible-count 0)
+            (>
+              visible-count
+              (stdlib.text_buf.text-buf-store-capacity (& (box-get store)))))
+            (stdlib.text_buf_family.text-buf-family-count-overrun)
+            unit)]
         [next-count : i64 (stdlib.checked_size.add visible-count 1)]
         [new-capacity : i64
           (if (< visible-count capacity)
@@ -221,18 +249,23 @@
         new-store))
     ;: Recover same-owner-root prefix reuse on the cold path, then delegate
     ;: capacity growth and prefix copying to text-buf-store-copy-and-commit.
+    ;: The count is checked against the store, and the arena is the active one.
     (define (text-buf-store-commit-slow
       [store : (Box TextBufStringStore)]
       [visible-count : i64]
       [entry : String]
-      [capacity : i64]
-      [current-head : i64]
-      [prefix-available? : bool]) : (Box TextBufStringStore)
+      [capacity : i64]) : (Box TextBufStringStore)
       (let
+        [current-head : i64 (tls-current-arena)]
         [current-owner-root : i64
-          (stdlib.text_buf_family.text-buf-family-arena-owner-root current-head)]
+          (unsafe
+            (stdlib.text_buf_family.text-buf-family-arena-owner-root
+              current-head))]
         (if (and
-          prefix-available?
+          (= visible-count ,(comptime.expr-struct-get `(box-get store) "len"))
+          (<
+            visible-count
+            (stdlib.text_buf.text-buf-store-capacity (& (box-get store))))
           (not (= current-head 0))
           (not (= current-owner-root 0))
           (=
@@ -256,9 +289,7 @@
             store
             visible-count
             entry
-            capacity
-            current-owner-root
-            current-head))))
+            capacity))))
     (define (text-buf-empty-chunks) : TextBufChunkList
       (TextBufChunkNil))
     (define (empty) : TextBuf
@@ -428,19 +459,22 @@
           unit)))
     (define (render-small-chunk-limit) : i64
       16)
+    ;: Copy `chunks` backwards so they end at `dst + pos`, and return the
+    ;: start of the copied text. A chunk that would start before `dst`
+    ;: panics before it is written, so a forged length cannot underflow.
     (unsafe
       (define (fill-rev-into
         [chunks : TextBufChunkList]
         [dst : (MutPtr u8)]
-        [pos : i64]) : unit
+        [pos : i64]) : i64
         (let
           [small-limit : i64 (stdlib.text_buf.render-small-chunk-limit)]
           (match chunks
-            [(TextBufChunkNil) unit]
+            [(TextBufChunkNil) pos]
             [(TextBufChunkInline chunk)
               (let
                 [clen : i64 (string-length (& chunk))]
-                [start : i64 (- pos clen)]
+                [start : i64 (stdlib.text_buf.text-buf-render-start pos clen)]
                 (if (<= clen small-limit)
                   (let
                     [src : (Ptr u8)
@@ -455,7 +489,8 @@
                       (set! index (+ index 1)))
                     unit)
                   (unsafe
-                    (stdlib.text_buf.copy-chunk-into (& chunk) dst start))))]
+                    (stdlib.text_buf.copy-chunk-into (& chunk) dst start)))
+                start)]
             [(TextBufChunkDense store visible-count)
               (let
                 [slots (& ,(comptime.expr-struct-get `(box-get store) "slots"))]
@@ -466,7 +501,8 @@
                   (let
                     [chunk (& (array-ref slots cursor))]
                     [clen : i64 (string-length chunk)]
-                    [start : i64 (- out-pos clen)]
+                    [start : i64
+                      (stdlib.text_buf.text-buf-render-start out-pos clen)]
                     (if (<= clen small-limit)
                       (let
                         [src : (Ptr u8)
@@ -484,7 +520,15 @@
                         (stdlib.text_buf.copy-chunk-into chunk dst start)))
                     (set! out-pos start)
                     (set! cursor (- cursor 1))))
-                unit)]))))
+                out-pos)]))))
+    ;: Start of a `clen`-byte chunk that ends at `pos`; panics when the chunk
+    ;: does not fit, as for a length smaller than the chunks' text.
+    (define (text-buf-render-start [pos : i64] [clen : i64]) : i64
+      (if (> clen pos)
+        (stdlib.text_buf_family.text-buf-family-length-mismatch)
+        (- pos clen)))
+    ;: Render `chunks` into exactly `total` bytes. The total is caller data:
+    ;: the copy is bounded by it and must fill it exactly.
     (define (render-chunks [chunks : TextBufChunkList] [total : i64]) : String
       (if (= total 0)
         ""
@@ -493,10 +537,13 @@
           [dst : (MutPtr u8)
             (unsafe
               (__tl_array-data out))]
-          (unsafe
-            (stdlib.text_buf.fill-rev-into chunks dst total))
-          (unsafe
-            (string-from-bytes (ptr-cast dst : (Ptr u8)) total)))))
+          (if (=
+            (unsafe
+              (stdlib.text_buf.fill-rev-into chunks dst total))
+            0)
+            (unsafe
+              (string-from-bytes (ptr-cast dst : (Ptr u8)) total))
+            (stdlib.text_buf_family.text-buf-family-length-mismatch)))))
     (define (render [buf : TextBuf]) : String
       (stdlib.text_buf.render-chunks buf.chunks buf.len))
     (define (batched-write-threshold) : i64

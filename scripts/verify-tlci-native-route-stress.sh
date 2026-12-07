@@ -449,28 +449,30 @@ assert_macro_profile_counts \
 # comparison that `string.eq` and `string.is-string-prefix-at` both expand adds
 # two more conjunctions to each, and the prefix check's range test one more
 # disjunction, in imported stdlib source. The text-buffer family's file write
-# path contributes three conjunctions. The formatter's public-options
+# path contributes three conjunctions, and its dense-store same-owner test one
+# more. The formatter's public-options
 # validation (negative width or precision) adds one conjunction and one
 # disjunction, and the fixed-float shape check one more disjunction. Debug
 # builders add three conjunctions for indentation and closing punctuation.
 # `string.parse-i64` adds three conjunctions (digit scan, digit range, and
 # overflow cutoff) and two disjunctions (sign and overflow test).
-CORE_AND_CALLS=91
+CORE_AND_CALLS=92
 if [ "$NL_HOST_OS" = windows ]; then
     # stdlib.io adds one conjunction for the first-writer TLS slot CAS
     # and one for the TlsGetValue error check in every batch entry.
-    CORE_AND_CALLS=93
+    CORE_AND_CALLS=94
 fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/and 2 \
     "$CORE_AND_CALLS" "$CORE_AND_CALLS" "$ROW_COUNT"
-# The file registry adds one token slot/generation check. The Windows
+# The file registry adds one token slot/generation check, and the text-buffer
+# store commit its dense chunk-count bound. The Windows
 # open-error mapping contributes two additional disjunctions, and the
 # extended-length path helper three more: the `\\?\`/`\\.\` prefix test, the
 # already-extended early return, and the access-probe failure test.
-CORE_OR_CALLS=25
+CORE_OR_CALLS=26
 if [ "$NL_HOST_OS" = windows ]; then
-    CORE_OR_CALLS=30
+    CORE_OR_CALLS=31
 fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/or 2 \

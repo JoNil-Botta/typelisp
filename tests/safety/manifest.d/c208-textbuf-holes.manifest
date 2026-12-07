@@ -1,0 +1,15 @@
+# TextBuf family invariants that safe code could forge (#10958, #10948, #10883).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c208_text_buf_arena_owner_root_safe_reject|check-fail|tests/safety/c208_text_buf_arena_owner_root_safe_reject.tl|-|text_buf_family/text-buf-family-arena-owner-root requires unsafe context
+c208_text_buf_store_owner_head_forge_reject|check-fail|tests/safety/c208_text_buf_store_owner_head_forge_reject.tl|-|cannot access a private field of stdlib.text_buf/TextBufStringStore with an opaque field outside its module family
+c208_text_buf_store_construct_reject|check-fail|tests/safety/c208_text_buf_store_construct_reject.tl|-|cannot construct stdlib.text_buf/TextBufStringStore with an opaque field outside its module family
+c208_text_buf_dense_count_forge_trap|run-trap|tests/safety/c208_text_buf_dense_count_forge_trap.tl|134|text-buf: chunk count exceeds its store
+c208_text_buf_commit_slow_forged_count_trap|run-trap|tests/safety/c208_text_buf_commit_slow_forged_count_trap.tl|134|text-buf: chunk count exceeds its store
+c208_text_buf_len_forge_render_trap|run-trap|tests/safety/c208_text_buf_len_forge_render_trap.tl|134|text-buf: length does not match its chunks
+c208_text_buf_len_forge_long_render_trap|run-trap|tests/safety/c208_text_buf_len_forge_long_render_trap.tl|134|text-buf: length does not match its chunks
+c208_text_buf_borrowed_total_forge_render_trap|run-trap|tests/safety/c208_text_buf_borrowed_total_forge_render_trap.tl|134|text-buf: length does not match its chunks
+c208_text_buf_borrowed_append_length_overflow_trap|run-trap|tests/safety/c208_text_buf_borrowed_append_length_overflow_trap.tl|134|size: arithmetic overflow
+c208_text_buf_borrowed_append_char_length_overflow_trap|run-trap|tests/safety/c208_text_buf_borrowed_append_char_length_overflow_trap.tl|134|size: arithmetic overflow
+c208_text_buf_borrowed_append_owned_length_overflow_trap|run-trap|tests/safety/c208_text_buf_borrowed_append_owned_length_overflow_trap.tl|134|size: arithmetic overflow
+c208_text_buf_borrowed_append_buffer_length_overflow_trap|run-trap|tests/safety/c208_text_buf_borrowed_append_buffer_length_overflow_trap.tl|134|size: arithmetic overflow

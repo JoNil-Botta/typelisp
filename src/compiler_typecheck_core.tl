@@ -116429,7 +116429,10 @@
   (let
     [cached : i64 (macro-alias-cache-get state current-module-id qualifier-id)]
     (cond
-      [(or (= cached -3) (= cached -2) (= cached qualifier-id))
+      [(or
+          (= cached -3)
+          (= cached -2)
+          (and (>= cached 0) (= cached qualifier-id)))
         (match (tc-lazy-import-stub-target-indexed-for-state
           state
           current-module-id

@@ -1,2 +1,2 @@
 suites	instruction-main,realistic-kernel
-benchmark/c-scalar/ownership_worklist_dfa	218183838
+benchmark/c-scalar/ownership_worklist_dfa	219934045

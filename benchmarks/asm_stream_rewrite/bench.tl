@@ -298,15 +298,6 @@
         (set! i (+ i 1)))
       (set! buf.len (+ off n)))))
 
-(define (asm-buf-append-int! [buf : (&mut buf AsmBuf)] [val : i64]) : unit
-  (if (< val 0)
-    (begin
-      (asm-buf-reserve! buf (+ buf.len 1))
-      (set! (array-ref buf.slots buf.len) (cast 45 : u8))
-      (set! buf.len (+ buf.len 1))
-      (asm-buf-append-uint! buf (- 0 val)))
-    (asm-buf-append-uint! buf val)))
-
 (define (asm-buf-append-reg! [buf : (&mut buf AsmBuf)] [reg : i64]) : unit
   (let
     [name : String (asr-reg-name reg)]

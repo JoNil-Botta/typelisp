@@ -104,7 +104,8 @@ static void *dfa_arena_alloc_zeroed(DfaBumpArena *a, size_t bytes) {
     uint8_t *ptr = a->base + start;
     if (start < a->high_water) {
         memset(ptr, 0, aligned);
-    } else {
+    }
+    if (end > a->high_water) {
         a->high_water = end;
     }
     return ptr;

@@ -2923,8 +2923,9 @@
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (let
     [sectioned? : bool
-      (be_state.compiler-backend-state-library-object?
-        program-index.backend-state)]
+      (be_state.compiler-backend-state-function-sections?
+        program-index.backend-state
+        target)]
     [current-rodata? : bool absolute]
     [out : text_buf.TextBuf
       (if sectioned?

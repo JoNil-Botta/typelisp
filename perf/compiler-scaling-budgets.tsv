@@ -7,7 +7,7 @@
 # A row whose growth is not linear names the issue that owns the defect; the PR
 # that fixes it refreshes the row. Refresh with --update-budgets and review the
 # diff: a changed number needs its measured cause in the PR.
-decls	check	250	500	1000	188129	995	-
+decls	check	250	500	1000	166188	1001	-
 decls	opt1	250	500	1000	316971	932	-
 decls	opt2	125	250	500	532312	997	-
 cfg	check	250	500	1000	330733	1116	-

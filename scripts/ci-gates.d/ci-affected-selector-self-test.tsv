@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+ci-affected-selector-self-test	1125	linux	ci-affected selector self-test	-	-	256	-	scripts/ci-affected.sh --self-test	linux-1	-	compiler,stdlib,corpus,docs	Audits the required-gate map, the corpora and docs inventories it follows, and the Windows checkout bytes.

@@ -176,8 +176,8 @@
   (or (= c ' ') (= c '\t') (= c '\n') (= c '\r')))
 
 ;; Return the end index (exclusive) of the digit run that starts at `start` in
-;; `src`. `n` is the source length. The bounds check is kept outside the
-;; `string-ref` (boolean `and` is not a short-circuit guard in lowered code).
+;; `src`. `n` is the source length. The bounds check is a separate `if`, though
+;; `and` would also guard it: `and`/`or` short-circuit (SPEC §5).
 (define (scan-int-end [src : (& src str)] [start : i64] [n : i64]) : i64
   (let
     [j : i64 start]
@@ -452,32 +452,19 @@
       end)))
 
 ;; A `:` starts a colon-prefixed metadata/keyword symbol only when it is the
-;; first non-space token in a list, such as `(:symbol ...)` or `(:link ...)`.
-;; In annotation positions (`x:i64`, `x :i64`, `) :unit`) it remains a
-;; standalone `:` delimiter.
-(define (colon-symbol-head? [src : (& src str)] [start : i64]) : bool
-  (let
-    [j : i64 (- start 1)]
-    [keep : bool true]
-    [result : bool true]
-    (while keep
-      (if (< j 0)
-        (set! keep false)
-        (let
-          [c : char (__tl_string_ref src j)]
-          (if (is-space c)
-            (-= j 1)
-            (begin
-              (set! result (= c '('))
-              (set! keep false))))))
-    result))
-
-(define (colon-token-end [src : (& src str)] [start : i64] [n : i64]) : i64
+;; first token in a list, such as `(:symbol ...)` or `(:link ...)`, or the
+;; first token of the source; `list-head?` says so from the tokens already
+;; lexed, so a comment between the `(` and the `:` changes nothing. In
+;; annotation positions (`x:i64`, `x :i64`, `) :unit`) it remains a standalone
+;; `:` delimiter.
+(define (colon-token-end
+  [src : (& src str)]
+  [start : i64]
+  [n : i64]
+  [list-head? : bool]) : i64
   (let
     [end : i64 (scan-symbol-end src start n)]
-    (if (or
-      (colon-symbol-head? src start)
-      (symbol-slice-eq? src start end ":as"))
+    (if (or list-head? (symbol-slice-eq? src start end ":as"))
       end
       (+ start 1))))
 
@@ -614,6 +601,18 @@
           n
           (+ start offset))))))
 
+;; An editor's UTF-8 byte order mark (EF BB BF) at the start of a file is
+;; invisible in the rendered line, so name it instead of the bare byte.
+(define (unexpected-character-message [src : (& src str)] [i : i64] [n : i64]) : String
+  (if (and
+    (= i 0)
+    (>= n 3)
+    (= (bit-and (cast (__tl_string_ref src 0) : i64) 255) 239)
+    (= (bit-and (cast (__tl_string_ref src 1) : i64) 255) 187)
+    (= (bit-and (cast (__tl_string_ref src 2) : i64) 255) 191))
+    "lexer: UTF-8 byte order mark is not allowed; save the file without it"
+    "lexer: unexpected character"))
+
 ;; Return an empty string when a character literal has a closing `'` at `idx`,
 ;; otherwise return the recoverable lexer diagnostic.
 (define (char-close-error [src : (& src str)] [idx : i64] [n : i64]) : String
@@ -653,6 +652,13 @@
                 [(Err message) (Err message)])
               (Err "lexer: unterminated character literal")))]
         [(or (= payload '\'') (= payload '\n') (= payload '\r')) (No)]
+        ;; A `char` is one byte, so a multi-byte UTF-8 character such as
+        ;; `'é'` cannot be one; a single raw byte (`'<FF>'`) still is.
+        [(and
+            (>= (bit-and (cast payload : i64) 255) 128)
+            (not (and (< (+ i 2) n) (= (__tl_string_ref src (+ i 2)) '\''))))
+          (Err
+            "lexer: character literal must be a single byte; a multi-byte UTF-8 character needs a string")]
         [else
           (if (< (+ i 2) n)
             (if (= (__tl_string_ref src (+ i 2)) '\'')
@@ -681,6 +687,28 @@
         (+= next-col 1)))
     (Position next-line next-col)))
 
+;; The position just after the last non-whitespace byte, given `line`/`col`
+;; at `n`: an end-of-input diagnostic points after the last token or comment,
+;; not at the line after a trailing newline.
+(define (content-end-position
+  [src : (& src str)]
+  [n : i64]
+  [line : i64]
+  [col : i64]) : LexPosition
+  (let
+    [end : i64 n]
+    [breaks : i64 0]
+    (while (and (> end 0) (is-space (__tl_string_ref src (- end 1))))
+      (-= end 1)
+      (when (= (__tl_string_ref src end) '\n') (+= breaks 1)))
+    (if (= breaks 0)
+      (Position line (- col (- n end)))
+      (let
+        [start : i64 end]
+        (while (and (> start 0) (!= (__tl_string_ref src (- start 1)) '\n'))
+          (-= start 1))
+        (Position (- line breaks) (+ 1 (- end start)))))))
+
 ;; Scan `src` into the shared spanned-token buffer, growing it on demand.
 ;; `limit` mirrors the global buffer capacity and is refreshed whenever it moves;
 ;; the guard at the top of the loop reserves room for this iteration's token AND
@@ -699,6 +727,9 @@
       (unsafe
         (ptr-cast (__tl_array-data fast-symbol-start-table) : (Ptr u8)))]
     [count : i64 0]
+    ;; The token count just after the latest `(`: a token written at this
+    ;; count is the first one in that list (or in the source, at 0).
+    [list-head-count : i64 0]
     [line : i64 1]
     [col : i64 1]
     [ok : bool true]
@@ -763,6 +794,7 @@
                   (ptr-offset buf-data count)
                   (token.SpannedToken LParen (cast line : i32) (cast col : i32))))
               (+= count 1)
+              (set! list-head-count count)
               (+= i 1)
               (+= col 1)]
             [(= c ')')
@@ -815,7 +847,7 @@
                 (set! i end))]
             [(= c ':')
               (let
-                [end : i64 (colon-token-end src i n)]
+                [end : i64 (colon-token-end src i n (= count list-head-count))]
                 (if (> end (+ i 1))
                   (begin
                     (unsafe
@@ -1020,7 +1052,7 @@
                 (set! i end))]
             [else
               (set! ok false)
-              (set! message "lexer: unexpected character")
+              (set! message (unexpected-character-message src i n))
               (set! err-pos i)])))
       (if ok
         (begin
@@ -1033,10 +1065,15 @@
                 (ptr-cast
                   (__tl_array-data lex-spanned-token-buffer)
                   : (MutPtr token.SpannedToken)))))
-          (unsafe
-            (ptr-write!
-              (ptr-offset buf-data count)
-              (token.SpannedToken End (cast line : i32) (cast col : i32))))
+          (match (content-end-position src n line col)
+            [(Position end-line end-col)
+              (unsafe
+                (ptr-write!
+                  (ptr-offset buf-data count)
+                  (token.SpannedToken
+                    End
+                    (cast end-line : i32)
+                    (cast end-col : i32))))])
           (Ok count))
         (Err (source-error-at src err-pos message))))))
 

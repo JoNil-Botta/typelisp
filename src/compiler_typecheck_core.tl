@@ -7719,6 +7719,118 @@
       prefix
       sink)))
 
+(defenum TcSelectedFormPlace
+  (Ok typed.TypedTypeId typed.TypedOriginId typed.TypedOccurrenceId)
+  (Exit i64)
+  (Err typed.TypedError))
+
+(define (tc-selected-form-place!
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : (& id typed.TypedPlaceId)]
+  [indices : (& indices (__tl_dyn-array typed.TypedOccurrenceId))]
+  [syntax : typed.TypedSyntax]
+  [source : (& source ownership.OwnershipSource)]) : TcSelectedFormPlace
+  (match (tc-selected-place-exit! store lease indices)
+    [(TcSelectedIndexCut.Err error) (TcSelectedFormPlace.Err error)]
+    [(TcSelectedIndexCut.Ok cut)
+      (if (> cut 0)
+        (TcSelectedFormPlace.Exit cut)
+        (let
+          [type-id : typed.TypedTypeId
+            (match (typed.typed-place-get!
+              store
+              lease
+              (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
+              [(typed.TypedPlaceView.Ok row)
+                (typed.TypedTypeId
+                  (typed.typed-handle-copy (& row.type.handle)))]
+              [(typed.TypedPlaceView.Err error)
+                (return (TcSelectedFormPlace.Err error))])]
+          [origin : typed.TypedOriginId
+            (match (typed.typed-origin-add!
+              store
+              lease
+              (ownership.ownership-source-copy source))
+              [(typed.TypedOriginResult.Ok value) value]
+              [(typed.TypedOriginResult.Err error)
+                (return (TcSelectedFormPlace.Err error))])]
+          (match (typed.typed-occurrence-add!
+            store
+            lease
+            type-id
+            syntax
+            origin
+            (typed.TypedOperation.FormPlace
+              (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
+            indices)
+            [(typed.TypedOccurrenceResult.Ok value)
+              (TcSelectedFormPlace.Ok type-id origin value)]
+            [(typed.TypedOccurrenceResult.Err error)
+              (TcSelectedFormPlace.Err error)])))]))
+
+(define (tc-selected-publish-formed-place
+  [result : ResultTcType]
+  [id : typed.TypedPlaceId]
+  [indices : (__tl_dyn-array typed.TypedOccurrenceId)]
+  [syntax : typed.TypedSyntax]
+  [source : ownership.OwnershipSource]
+  [operation : typed.TypedOperation]
+  [second-child : TcSelectedOccurrence]
+  [check-valid-source? : bool]
+  [sink : (TcSelectedSink store lease intern bind)]) : (TcSelectedResult
+    store
+    lease
+    intern
+    bind)
+  (match sink
+    [(TcSelectedSink.Query)
+      (tc-selected-unrepresented result TcSelectedSink.Query)]
+    [(TcSelectedSink.Capture store lease bindings)
+      (if (and
+        check-valid-source?
+        (not (ownership.ownership-source-valid? (& source))))
+        (tc-selected-unrepresented
+          result
+          (TcSelectedSink.Capture store lease bindings))
+        (match (tc-selected-form-place!
+          store
+          lease
+          (& id)
+          (& indices)
+          (tc-global-shared-view syntax)
+          (& source))
+          [(TcSelectedFormPlace.Err error)
+            (tc-selected-failed error store lease bindings)]
+          [(TcSelectedFormPlace.Exit cut)
+            (tc-selected-place-exit-publish
+              result
+              syntax
+              source
+              (& indices)
+              cut
+              (TcSelectedSink.Capture store lease bindings))]
+          [(TcSelectedFormPlace.Ok _ _ formation)
+            (let
+              [children : (__tl_dyn-array typed.TypedOccurrenceId)
+                (match second-child
+                  [(TcSelectedOccurrence.Selected child)
+                    (let
+                      [items : (__tl_dyn-array typed.TypedOccurrenceId)
+                        (__tl_make-array typed.TypedOccurrenceId 2)]
+                      (set! (array-ref items 0) formation)
+                      (set! (array-ref items 1) child)
+                      items)]
+                  [(TcSelectedOccurrence.Unrepresented)
+                    (__tl_make-array formation)])]
+              (tc-selected-publish
+                result
+                syntax
+                source
+                operation
+                children
+                (TcSelectedSink.Capture store lease bindings)))]))]))
+
 (define (tc-selected-publish-borrow
   [ty : ast.AstType]
   [mutable : bool]
@@ -7731,67 +7843,16 @@
     lease
     intern
     bind)
-  (match sink
-    [(TcSelectedSink.Query)
-      (tc-selected-unrepresented (ResultTcType.Ok ty) TcSelectedSink.Query)]
-    [(TcSelectedSink.Capture store lease bindings)
-      (if (not (ownership.ownership-source-valid? (& source)))
-        (tc-selected-unrepresented
-          (ResultTcType.Ok ty)
-          (TcSelectedSink.Capture store lease bindings))
-        (let
-          [_exit : unit
-            (match (tc-selected-place-exit! store lease (& indices))
-              [(TcSelectedIndexCut.Err error)
-                (return (tc-selected-failed error store lease bindings))]
-              [(TcSelectedIndexCut.Ok cut)
-                (when
-                  (> cut 0)
-                  (return
-                    (tc-selected-place-exit-publish
-                      (ResultTcType.Ok ty)
-                      syntax
-                      source
-                      (& indices)
-                      cut
-                      (TcSelectedSink.Capture store lease bindings))))])]
-          [type-id : typed.TypedTypeId
-            (match (typed.typed-place-get! store lease id)
-              [(typed.TypedPlaceView.Ok row)
-                (typed.TypedTypeId
-                  (typed.typed-handle-copy (& row.type.handle)))]
-              [(typed.TypedPlaceView.Err error)
-                (return (tc-selected-failed error store lease bindings))])]
-          [origin : typed.TypedOriginId
-            (match (typed.typed-origin-add!
-              store
-              lease
-              (tc-global-shared-view source))
-              [(typed.TypedOriginResult.Ok value) value]
-              [(typed.TypedOriginResult.Err error)
-                (return (tc-selected-failed error store lease bindings))])]
-          [formation : typed.TypedOccurrenceId
-            (match (typed.typed-occurrence-add!
-              store
-              lease
-              type-id
-              syntax
-              origin
-              (typed.TypedOperation.FormPlace id)
-              (& indices))
-              [(typed.TypedOccurrenceResult.Ok value) value]
-              [(typed.TypedOccurrenceResult.Err error)
-                (return (tc-selected-failed error store lease bindings))])]
-          [children : (__tl_dyn-array typed.TypedOccurrenceId)
-            (__tl_make-array typed.TypedOccurrenceId 1)]
-          (set! (array-ref children 0) formation)
-          (tc-selected-publish
-            (ResultTcType.Ok ty)
-            syntax
-            source
-            (typed.TypedOperation.Borrow mutable)
-            children
-            (TcSelectedSink.Capture store lease bindings))))]))
+  (tc-selected-publish-formed-place
+    (ResultTcType.Ok ty)
+    id
+    indices
+    syntax
+    source
+    (typed.TypedOperation.Borrow mutable)
+    TcSelectedOccurrence.Unrepresented
+    true
+    sink))
 
 ;; A top-level `(&mut place)` call argument, possibly spanned, typed under the
 ;; call-argument policy inside its own selected attempt. Returns No for any
@@ -7993,31 +8054,13 @@
   [kind : typed.TypedPattern]
   [children : (__tl_dyn-array typed.TypedOccurrenceId)]
   [source : (& source ownership.OwnershipSource)]) : TcSelectedPatternResult
-  (let
-    [type-id : typed.TypedTypeId
-      (match (typed.typed-type-add! store lease ty)
-        [(typed.TypedTypeIdResult.Ok id) id]
-        [(typed.TypedTypeIdResult.Err error)
-          (return (TcSelectedPatternResult.Err (tc-selected-error error)))])]
-    [origin : typed.TypedOriginId
-      (match (typed.typed-origin-add!
-        store
-        lease
-        (ownership.ownership-source-copy source))
-        [(typed.TypedOriginResult.Ok id) id]
-        [(typed.TypedOriginResult.Err error)
-          (return (TcSelectedPatternResult.Err (tc-selected-error error)))])]
-    (match (typed.typed-occurrence-add!
-      store
-      lease
-      type-id
-      typed.TypedSyntax.Generated
-      origin
-      (typed.TypedOperation.Pattern kind)
-      (& children))
-      [(typed.TypedOccurrenceResult.Ok id) (TcSelectedPatternResult.Ok id)]
-      [(typed.TypedOccurrenceResult.Err error)
-        (TcSelectedPatternResult.Err (tc-selected-error error))])))
+  (tc-selected-op!
+    store
+    lease
+    ty
+    (typed.TypedOperation.Pattern kind)
+    children
+    source))
 
 ;; The formation of a pattern position (no position in a borrowed match).
 (define (tc-selected-position-children!
@@ -14097,66 +14140,26 @@
   [ty : ast.AstType]
   [binder : typed.TypedBinderId]
   [source : (& source ownership.OwnershipSource)]) : TcSelectedPatternResult
-  (let
-    [type-id : typed.TypedTypeId
-      (match (typed.typed-type-add! store lease ty)
-        [(typed.TypedTypeIdResult.Ok id) id]
-        [(typed.TypedTypeIdResult.Err error)
-          (return (TcSelectedPatternResult.Err (tc-selected-error error)))])]
-    [origin : typed.TypedOriginId
-      (match (typed.typed-origin-add!
-        store
-        lease
-        (ownership.ownership-source-copy source))
-        [(typed.TypedOriginResult.Ok id) id]
-        [(typed.TypedOriginResult.Err error)
-          (return (TcSelectedPatternResult.Err (tc-selected-error error)))])]
-    [empty : (__tl_dyn-array typed.TypedOccurrenceId)
-      (tc-selected-no-occurrences)]
-    (match (typed.typed-occurrence-add!
-      store
-      lease
-      type-id
-      typed.TypedSyntax.Generated
-      origin
-      (typed.TypedOperation.Read binder)
-      (& empty))
-      [(typed.TypedOccurrenceResult.Ok id) (TcSelectedPatternResult.Ok id)]
-      [(typed.TypedOccurrenceResult.Err error)
-        (TcSelectedPatternResult.Err (tc-selected-error error))])))
+  (tc-selected-op!
+    store
+    lease
+    ty
+    (typed.TypedOperation.Read binder)
+    (tc-selected-no-occurrences)
+    source))
 
 ;; A `unit` value the producer introduces (no source occurrence).
 (define (tc-selected-unit-literal!
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [source : (& source ownership.OwnershipSource)]) : TcSelectedPatternResult
-  (let
-    [type-id : typed.TypedTypeId
-      (match (typed.typed-type-add! store lease ast.AstType.Unit)
-        [(typed.TypedTypeIdResult.Ok id) id]
-        [(typed.TypedTypeIdResult.Err error)
-          (return (TcSelectedPatternResult.Err (tc-selected-error error)))])]
-    [origin : typed.TypedOriginId
-      (match (typed.typed-origin-add!
-        store
-        lease
-        (ownership.ownership-source-copy source))
-        [(typed.TypedOriginResult.Ok id) id]
-        [(typed.TypedOriginResult.Err error)
-          (return (TcSelectedPatternResult.Err (tc-selected-error error)))])]
-    [empty : (__tl_dyn-array typed.TypedOccurrenceId)
-      (tc-selected-no-occurrences)]
-    (match (typed.typed-occurrence-add!
-      store
-      lease
-      type-id
-      typed.TypedSyntax.Generated
-      origin
-      (typed.TypedOperation.Literal ast.AstLiteral.Unit)
-      (& empty))
-      [(typed.TypedOccurrenceResult.Ok id) (TcSelectedPatternResult.Ok id)]
-      [(typed.TypedOccurrenceResult.Err error)
-        (TcSelectedPatternResult.Err (tc-selected-error error))])))
+  (tc-selected-op!
+    store
+    lease
+    ast.AstType.Unit
+    (typed.TypedOperation.Literal ast.AstLiteral.Unit)
+    (tc-selected-no-occurrences)
+    source))
 
 ;; `(Variant binder)` (or `(Variant)` without a payload) at the binder place.
 (define (tc-selected-try-pattern!
@@ -24541,76 +24544,54 @@
         (tc-selected-error typed.TypedError.Query)
         TcSelectedSink.Query)]
     [(TcSelectedSink.Capture store lease bindings)
-      (let
-        [_exit : unit
-          (match (tc-selected-place-exit! store lease (& indices))
-            [(TcSelectedIndexCut.Err error)
-              (return (tc-selected-failed error store lease bindings))]
-            [(TcSelectedIndexCut.Ok cut)
-              (when
-                (> cut 0)
-                (return
-                  (tc-selected-place-exit-publish
-                    (ResultTcType.Ok (tc-global-shared-view type))
-                    (tc-global-shared-view syntax)
-                    (tc-global-shared-view source)
-                    (& indices)
-                    cut
-                    (TcSelectedSink.Capture store lease bindings))))])]
-        [type-id : typed.TypedTypeId
-          (match (typed.typed-place-get! store lease id)
-            [(typed.TypedPlaceView.Ok row)
-              ;; A fresh value: the row lives in store storage that the
-              ;; following additions may grow and move.
-              (typed.TypedTypeId (typed.typed-handle-copy (& row.type.handle)))]
-            [(typed.TypedPlaceView.Err error)
-              (return (tc-selected-failed error store lease bindings))])]
-        [origin : typed.TypedOriginId
-          (match (typed.typed-origin-add! store lease source)
-            [(typed.TypedOriginResult.Ok value) value]
-            [(typed.TypedOriginResult.Err error)
-              (return (tc-selected-failed error store lease bindings))])]
-        [formation : typed.TypedOccurrenceId
-          (match (typed.typed-occurrence-add!
-            store
-            lease
-            type-id
+      (match (tc-selected-form-place!
+        store
+        lease
+        (& id)
+        (& indices)
+        (tc-global-shared-view syntax)
+        (& source))
+        [(TcSelectedFormPlace.Err error)
+          (tc-selected-failed error store lease bindings)]
+        [(TcSelectedFormPlace.Exit cut)
+          (tc-selected-place-exit-publish
+            (ResultTcType.Ok type)
             syntax
-            origin
-            (typed.TypedOperation.FormPlace id)
-            (& indices))
-            [(typed.TypedOccurrenceResult.Ok value) value]
-            [(typed.TypedOccurrenceResult.Err error)
-              (return (tc-selected-failed error store lease bindings))])]
-        [_charged : unit
-          (match (typed.typed-charge!
-            store
-            lease
-            (comptime (size-of (type typed.TypedOccurrenceId))))
-            [(typed.TypedResult.Ok _) unit]
-            [(typed.TypedResult.Err error)
-              (return (tc-selected-failed error store lease bindings))])]
-        [children : (__tl_dyn-array typed.TypedOccurrenceId)
-          (__tl_make-array formation)]
-        [operation : typed.TypedOperation
-          (if (tc-type-copyable? ctx (tc-global-shared-view type))
-            (typed.TypedOperation.CopyPlace id)
-            (typed.TypedOperation.MovePlace id))]
-        (match (typed.typed-occurrence-add!
-          store
-          lease
-          type-id
-          syntax
-          origin
-          operation
-          (& children))
-          [(typed.TypedOccurrenceResult.Ok value)
-            (TcSelectedResult.Ok
-              type
-              (TcSelectedOccurrence.Selected value)
-              (TcSelectedSink.Capture store lease bindings))]
-          [(typed.TypedOccurrenceResult.Err error)
-            (tc-selected-failed error store lease bindings)]))]))
+            source
+            (& indices)
+            cut
+            (TcSelectedSink.Capture store lease bindings))]
+        [(TcSelectedFormPlace.Ok type-id origin formation)
+          (let
+            [_charged : unit
+              (match (typed.typed-charge!
+                store
+                lease
+                (comptime (size-of (type typed.TypedOccurrenceId))))
+                [(typed.TypedResult.Ok _) unit]
+                [(typed.TypedResult.Err error)
+                  (return (tc-selected-failed error store lease bindings))])]
+            [children : (__tl_dyn-array typed.TypedOccurrenceId)
+              (__tl_make-array formation)]
+            [operation : typed.TypedOperation
+              (if (tc-type-copyable? ctx (tc-global-shared-view type))
+                (typed.TypedOperation.CopyPlace id)
+                (typed.TypedOperation.MovePlace id))]
+            (match (typed.typed-occurrence-add!
+              store
+              lease
+              type-id
+              syntax
+              origin
+              operation
+              (& children))
+              [(typed.TypedOccurrenceResult.Ok value)
+                (TcSelectedResult.Ok
+                  type
+                  (TcSelectedOccurrence.Selected value)
+                  (TcSelectedSink.Capture store lease bindings))]
+              [(typed.TypedOccurrenceResult.Err error)
+                (tc-selected-failed error store lease bindings)]))])]))
 
 ;; `(set! receiver.field value)`: the legacy field-mutation checks, in its order,
 ;; with the value inferred once against the field type; then the field place
@@ -24852,84 +24833,27 @@
     intern
     bind)
   (match place
-    [(TcSelectedPlace.Unrepresented)
-      (tc-selected-unrepresented (tc-global-shared-view result) sink)]
+    [(TcSelectedPlace.Unrepresented) (tc-selected-unrepresented result sink)]
     [(TcSelectedPlace.Selected id indices)
       (match value
         [(TcSelectedOccurrence.Unrepresented)
-          (tc-selected-unrepresented (tc-global-shared-view result) sink)]
+          (tc-selected-unrepresented result sink)]
         [(TcSelectedOccurrence.Selected child)
-          (match sink
-            [(TcSelectedSink.Query)
-              (tc-selected-unrepresented
-                (tc-global-shared-view result)
-                TcSelectedSink.Query)]
-            [(TcSelectedSink.Capture store lease bindings)
-              (if (not (ownership.ownership-source-valid? (& source)))
-                (tc-selected-unrepresented
-                  (tc-global-shared-view result)
-                  (TcSelectedSink.Capture store lease bindings))
-                (let
-                  [_exit : unit
-                    (match (tc-selected-place-exit! store lease (& indices))
-                      [(TcSelectedIndexCut.Err error)
-                        (return (tc-selected-failed error store lease bindings))]
-                      [(TcSelectedIndexCut.Ok cut)
-                        (when
-                          (> cut 0)
-                          (return
-                            (tc-selected-place-exit-publish
-                              (tc-global-shared-view result)
-                              (tc-global-shared-view syntax)
-                              (tc-global-shared-view source)
-                              (& indices)
-                              cut
-                              (TcSelectedSink.Capture store lease bindings))))])]
-                  [type-id : typed.TypedTypeId
-                    (match (typed.typed-place-get! store lease id)
-                      [(typed.TypedPlaceView.Ok row)
-                        (typed.TypedTypeId
-                          (typed.typed-handle-copy (& row.type.handle)))]
-                      [(typed.TypedPlaceView.Err error)
-                        (return (tc-selected-failed error store lease bindings))])]
-                  [origin : typed.TypedOriginId
-                    (match (typed.typed-origin-add!
-                      store
-                      lease
-                      (tc-global-shared-view source))
-                      [(typed.TypedOriginResult.Ok value) value]
-                      [(typed.TypedOriginResult.Err error)
-                        (return (tc-selected-failed error store lease bindings))])]
-                  [formation : typed.TypedOccurrenceId
-                    (match (typed.typed-occurrence-add!
-                      store
-                      lease
-                      type-id
-                      (tc-global-shared-view syntax)
-                      origin
-                      (typed.TypedOperation.FormPlace
-                        (typed.TypedPlaceId
-                          (typed.typed-handle-copy (& id.handle))))
-                      (& indices))
-                      [(typed.TypedOccurrenceResult.Ok value) value]
-                      [(typed.TypedOccurrenceResult.Err error)
-                        (return (tc-selected-failed error store lease bindings))])]
-                  (tc-selected-publish
-                    (tc-global-shared-view result)
-                    syntax
-                    source
-                    (if replace?
-                      (typed.TypedOperation.ReplacePlace
-                        (typed.TypedPlaceId
-                          (typed.typed-handle-copy (& id.handle))))
-                      (typed.TypedOperation.AssignPlace id))
-                    (let
-                      [children : (__tl_dyn-array typed.TypedOccurrenceId)
-                        (__tl_make-array typed.TypedOccurrenceId 2)]
-                      (set! (array-ref children 0) formation)
-                      (set! (array-ref children 1) child)
-                      children)
-                    (TcSelectedSink.Capture store lease bindings))))])])]))
+          (let
+            [op-id : typed.TypedPlaceId
+              (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle)))]
+            (tc-selected-publish-formed-place
+              result
+              id
+              indices
+              syntax
+              source
+              (if replace?
+                (typed.TypedOperation.ReplacePlace op-id)
+                (typed.TypedOperation.AssignPlace op-id))
+              (TcSelectedOccurrence.Selected child)
+              true
+              sink))])]))
 
 (define (tc-infer-selected-tuple-ref
   [ctx : TcContext]
@@ -74545,62 +74469,16 @@
     lease
     intern
     bind)
-  (match sink
-    [(TcSelectedSink.Query)
-      (tc-selected-unrepresented (ResultTcType.Ok ty) TcSelectedSink.Query)]
-    [(TcSelectedSink.Capture store lease bindings)
-      (let
-        [_exit : unit
-          (match (tc-selected-place-exit! store lease (& indices))
-            [(TcSelectedIndexCut.Err error)
-              (return (tc-selected-failed error store lease bindings))]
-            [(TcSelectedIndexCut.Ok cut)
-              (when
-                (> cut 0)
-                (return
-                  (tc-selected-place-exit-publish
-                    (ResultTcType.Ok (tc-global-shared-view ty))
-                    typed.TypedSyntax.Generated
-                    (tc-global-shared-view source)
-                    (& indices)
-                    cut
-                    (TcSelectedSink.Capture store lease bindings))))])]
-        [type-id : typed.TypedTypeId
-          (match (typed.typed-place-get! store lease id)
-            [(typed.TypedPlaceView.Ok row)
-              (typed.TypedTypeId (typed.typed-handle-copy (& row.type.handle)))]
-            [(typed.TypedPlaceView.Err error)
-              (return (tc-selected-failed error store lease bindings))])]
-        [origin : typed.TypedOriginId
-          (match (typed.typed-origin-add!
-            store
-            lease
-            (tc-global-shared-view source))
-            [(typed.TypedOriginResult.Ok value) value]
-            [(typed.TypedOriginResult.Err error)
-              (return (tc-selected-failed error store lease bindings))])]
-        [formation : typed.TypedOccurrenceId
-          (match (typed.typed-occurrence-add!
-            store
-            lease
-            type-id
-            typed.TypedSyntax.Generated
-            origin
-            (typed.TypedOperation.FormPlace id)
-            (& indices))
-            [(typed.TypedOccurrenceResult.Ok value) value]
-            [(typed.TypedOccurrenceResult.Err error)
-              (return (tc-selected-failed error store lease bindings))])]
-        [children : (__tl_dyn-array typed.TypedOccurrenceId)
-          (__tl_make-array typed.TypedOccurrenceId 1)]
-        (set! (array-ref children 0) formation)
-        (tc-selected-publish
-          (ResultTcType.Ok ty)
-          typed.TypedSyntax.Generated
-          source
-          (typed.TypedOperation.Primitive (typed.TypedPrimitive.Builtin code 1))
-          children
-          (TcSelectedSink.Capture store lease bindings)))]))
+  (tc-selected-publish-formed-place
+    (ResultTcType.Ok ty)
+    id
+    indices
+    typed.TypedSyntax.Generated
+    source
+    (typed.TypedOperation.Primitive (typed.TypedPrimitive.Builtin code 1))
+    TcSelectedOccurrence.Unrepresented
+    false
+    sink))
 
 (define (tc-infer-selected-let-at
   [ctx : TcContext]
@@ -125203,6 +125081,39 @@
     (when env-ready? (ctfe_support.ctfe-env-release-bindings-to! (& env) mark))
     result))
 
+(define (macro-eval-transformer-interpreted-value
+  [ctx : TcContext]
+  [fallback-module : String]
+  [fallback-module-id : i64]
+  [declaration-id : i64]
+  [macro-name-id : i64]
+  [macro-name : String]
+  [params : (& ast.AstMacroParamList)]
+  [body : ast.AstExpr]
+  [depth : i64]
+  [expanded-args : ast.AstExprList]
+  [env : ctfe_support.CtfeEnv]
+  [invocation-span : TcMaybeAstSourceSpan]) : ResultMacroValue
+  (match (macro-eval-transformer-interpreted-with-env
+    ctx
+    fallback-module-id
+    declaration-id
+    macro-name-id
+    macro-name
+    params
+    body
+    depth
+    (macro-binding-prefix-transformer?
+      ctx
+      fallback-module
+      fallback-module-id
+      params)
+    expanded-args
+    env
+    invocation-span)
+    [(Ok value _) (Ok value)]
+    [(Err diag) (Err diag)]))
+
 (define (macro-eval-transformer-expanded-in-env
   [ctx : TcContext]
   [decls : ast.AstDeclList]
@@ -125235,8 +125146,9 @@
     [(Value value) (Ok value)]
     [(Err diag) (Err diag)]
     [(PreparedEnv env)
-      (match (macro-eval-transformer-interpreted-with-env
+      (macro-eval-transformer-interpreted-value
         ctx
+        fallback-module
         fallback-module-id
         declaration-id
         macro-name-id
@@ -125244,16 +125156,9 @@
         (& params)
         body
         depth
-        (macro-binding-prefix-transformer?
-          ctx
-          fallback-module
-          fallback-module-id
-          (& params))
         expanded-args
         env
-        (macro-transformer-call-span (& call-expr)))
-        [(Ok value _) (Ok value)]
-        [(Err diag) (Err diag)])]
+        (macro-transformer-call-span (& call-expr)))]
     [(BoundFallback)
       (let
         [invocation-span : TcMaybeAstSourceSpan
@@ -125271,8 +125176,9 @@
               (tc-global-shared-view params)
               (tc-global-shared-view expanded-args)
               call-expr))]
-        (match (macro-eval-transformer-interpreted-with-env
+        (macro-eval-transformer-interpreted-value
           ctx
+          fallback-module
           fallback-module-id
           declaration-id
           macro-name-id
@@ -125280,16 +125186,9 @@
           (& params)
           body
           depth
-          (macro-binding-prefix-transformer?
-            ctx
-            fallback-module
-            fallback-module-id
-            (& params))
           expanded-args
           env
-          invocation-span)
-          [(Ok value _) (Ok value)]
-          [(Err diag) (Err diag)]))]
+          invocation-span))]
     [(No)
       (match (macro-eval-transformer-expanded-with-env
         ctx

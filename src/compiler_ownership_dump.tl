@@ -134,6 +134,21 @@
         (ownership-dump-place (& place)))]
     [(own.OwnershipOperation.Unsupported _) "unsupported"]))
 
+(define (ownership-dump-return-operands
+  [prefix : String]
+  [operands : (& operands own.OwnershipPlaceIds)]) : String
+  (let
+    [out : text_buf.TextBuf (text_buf.append (text_buf.empty) prefix)]
+    [i : i64 0]
+    (while (< i (array-length operands.items))
+      (text_buf.append!
+        out
+        (str_cat.str-cat
+          " "
+          (ownership-dump-place (& (array-ref operands.items i)))))
+      (set! i (+ i 1)))
+    (text_buf.render out)))
+
 (define (ownership-dump-terminator [term : (& term own.OwnershipTerminator)]) : String
   (match term
     [(own.OwnershipTerminator.Goto target)
@@ -147,30 +162,9 @@
         " "
         (ownership-dump-block (& no)))]
     [(own.OwnershipTerminator.Return operands)
-      (let
-        [out : text_buf.TextBuf (text_buf.append (text_buf.empty) "return")]
-        [i : i64 0]
-        (while (< i (array-length operands.items))
-          (text_buf.append!
-            out
-            (str_cat.str-cat
-              " "
-              (ownership-dump-place (& (array-ref operands.items i)))))
-          (set! i (+ i 1)))
-        (text_buf.render out))]
+      (ownership-dump-return-operands "return" operands)]
     [(own.OwnershipTerminator.ReturnOwned operands)
-      (let
-        [out : text_buf.TextBuf
-          (text_buf.append (text_buf.empty) "return-owned")]
-        [i : i64 0]
-        (while (< i (array-length operands.items))
-          (text_buf.append!
-            out
-            (str_cat.str-cat
-              " "
-              (ownership-dump-place (& (array-ref operands.items i)))))
-          (set! i (+ i 1)))
-        (text_buf.render out))]
+      (ownership-dump-return-operands "return-owned" operands)]
     [(own.OwnershipTerminator.Abort) "abort"]
     [(own.OwnershipTerminator.Unsupported _) "unsupported"]))
 

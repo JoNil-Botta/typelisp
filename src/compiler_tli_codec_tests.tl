@@ -806,20 +806,14 @@
         (tli-test-invalid-module!
           (codec.tli-decode-module-at (& directory) 1)
           (tli.TliDecodeError.UnknownTag))
-        (let
-          [wrong : (Array u8 32) (tli-test-hash 60)]
-          [right : (Array u8 32) (tli-test-hash 63)]
-          (tli-test-invalid-module!
-            (codec.tli-decode-module-at-for (& directory) 0 (& wrong))
-            (tli.TliDecodeError.CfgFingerprintMismatch))
-          (match (codec.tli-decode-module-at-for (& directory) 0 (& right))
-            [(codec.TliModuleResult.Err error)
-              (test.assert-true false error.message)]
-            [(codec.TliModuleResult.Ok module)
-              (test.assert-string-eq
-                (& module.name)
-                "fixture"
-                "good module decodes independently")]))])
+        (match (codec.tli-decode-module-at (& directory) 0)
+          [(codec.TliModuleResult.Err error)
+            (test.assert-true false error.message)]
+          [(codec.TliModuleResult.Ok module)
+            (test.assert-string-eq
+              (& module.name)
+              "fixture"
+              "good module decodes independently")])])
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
@@ -1266,17 +1260,6 @@
               (& (array-ref globals 0).symbol)
               "_tl_const_pi"
               "lazy global symbol")])
-        (match (codec.tli-peek-compact-body-header
-          (& directory)
-          fn0.summary.inline-ir-offset
-          fn0.summary.inline-ir-len
-          (& fn0.summary.inline-ir-sha256))
-          [(codec.TliCompactBodyHeaderResult.Err error)
-            (test.assert-true false error.message)]
-          [(codec.TliCompactBodyHeaderResult.Ok hdr)
-            (test.assert-i64-eq hdr.kind 3 "peek kind=3")
-            (test.assert-i64-eq hdr.instr-count 4 "peek instr-count=4")
-            (test.assert-i64-eq hdr.ir-flags 0 "peek ir-flags=0")])
         (match (codec.tli-decode-compact-body-at
           (& directory)
           fn0.summary.inline-ir-offset

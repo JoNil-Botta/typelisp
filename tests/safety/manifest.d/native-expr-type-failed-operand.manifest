@@ -1,0 +1,4 @@
+# Safety corpus cases: a native expr-type kind probe on an ill-typed operand reports the operand's error.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+native_expr_type_failed_operand_reject|check-fail|tests/safety/native_expr_type_failed_operand_reject.tl|tests/safety/native_expr_type_failed_operand_reject.tl:9:17|error[E0209]: typecheck: ptr->int requires unsafe context

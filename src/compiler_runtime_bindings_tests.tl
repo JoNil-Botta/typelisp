@@ -1,6 +1,7 @@
 ;; compiler_runtime_bindings_tests.tl - The runtime binding table against its
 ;; producers and native Win64 relocations.
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.test)
@@ -10,6 +11,103 @@
 (import compiler_backend_runtime_common as runtime_common)
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
+
+;; --- table schema validation (test-only; table lives in compiler_runtime_bindings) ---
+(define (runtime-binding-compiler-owned? [name : (& name str)]) : bool
+  (or
+    (and
+      (>= (string.string-length name) 3)
+      (string.eq (string.substring name 0 3) "tl_"))
+    (and
+      (>= (string.string-length name) 4)
+      (string.eq (string.substring name 0 4) "_tl_"))))
+
+(define (runtime-binding-row-error
+  [text : (& text str)]
+  [start : i64]
+  [end : i64]) : String
+  (let
+    [fields : i64 1]
+    [target : String (bindings.compiler-runtime-binding-field text start end 0)]
+    [name : String (bindings.compiler-runtime-binding-field text start end 1)]
+    [kind : String (bindings.compiler-runtime-binding-field text start end 2)]
+    [provider : String
+      (bindings.compiler-runtime-binding-field text start end 3)]
+    [feature : String
+      (bindings.compiler-runtime-binding-field text start end 4)]
+    [plen : i64 (string.string-length (& provider))]
+    (for [index (iterator.range start end)]
+      (when (= (string.char-at text index) '\t') (+= fields 1)))
+    (cond
+      [(!= fields 5) "expected 5 tab-separated fields"]
+      [(not
+          (or
+            (string.eq (& target) "windows-x86_64")
+            (string.eq (& target) "linux-x86_64")))
+        "unknown target"]
+      [(= (string.string-length (& name)) 0) "empty name"]
+      [(runtime-binding-compiler-owned? (& name))
+        (str_cat.str-cat "compiler-owned runtime name " name)]
+      [(not (or (string.eq kind "function") (string.eq kind "data")))
+        "unknown kind"]
+      [(not
+          (if (string.eq (& target) "windows-x86_64")
+            (and
+              (> plen 4)
+              (string.eq (string.substring (& provider) (- plen 4) 4) ".lib"))
+            (string.eq (& provider) "-")))
+        "unknown provider"]
+      [(not
+          (or
+            (string.eq feature "always")
+            (string.eq feature "startup-profile")
+            (string.eq feature "abi-fixture")))
+        "unknown feature"]
+      [else ""])))
+
+(define (runtime-bindings-error [text : (& text str)]) : String
+  (let
+    [length : i64 (string.string-length text)]
+    [start : i64 0]
+    [row : i64 1]
+    (while (< start length)
+      (let
+        [end : i64 (bindings.compiler-runtime-binding-line-end text start)]
+        [reason : String
+          (if (= end start)
+            "empty row"
+            (runtime-binding-row-error text start end))]
+        [target : String
+          (bindings.compiler-runtime-binding-field text start end 0)]
+        [name : String
+          (bindings.compiler-runtime-binding-field text start end 1)]
+        (when
+          (> (string.string-length (& reason)) 0)
+          (return (str_cat.str-cat "row " (string.int->string row) ": " reason)))
+        (let
+          [prev : i64 0]
+          (while (< prev start)
+            (let
+              [pend : i64
+                (bindings.compiler-runtime-binding-line-end text prev)]
+              (when
+                (and
+                  (string.eq
+                    (bindings.compiler-runtime-binding-field text prev pend 0)
+                    (& target))
+                  (string.eq
+                    (bindings.compiler-runtime-binding-field text prev pend 1)
+                    (& name)))
+                (return
+                  (str_cat.str-cat
+                    "row "
+                    (string.int->string row)
+                    ": duplicate binding "
+                    name)))
+              (set! prev (+ pend 1)))))
+        (set! start (+ end 1))
+        (+= row 1)))
+    ""))
 
 ;; The COFF batch ABI fixture calls NtCreateFile.
 (define (runtime-bindings-test-fixture-externs) : String
@@ -135,9 +233,7 @@
 ;; A name the compiler's own program output defines: `main`, or a TypeLisp
 ;; runtime label.
 (define (runtime-bindings-test-program-name? [name : (& name str)]) : bool
-  (or
-    (string.eq name "main")
-    (bindings.compiler-runtime-binding-compiler-owned? name)))
+  (or (string.eq name "main") (runtime-binding-compiler-owned? name)))
 
 ;; Every external name runtime assembly `text` uses: its `.extern` declarations
 ;; and the calls and jumps to names it does not define.
@@ -236,14 +332,13 @@
     out))
 
 (define (runtime-bindings-test-error [text : (& text str)]) : String
-  (bindings.compiler-runtime-bindings-error text))
+  (runtime-bindings-error text))
 
 (test
   runtime-bindings-table-valid
   (test.assert-true
     (string.eq
-      (bindings.compiler-runtime-bindings-error
-        (& bindings.compiler-runtime-bindings-text))
+      (runtime-bindings-error (& bindings.compiler-runtime-bindings-text))
       "")
     "the shipped binding table validates"))
 

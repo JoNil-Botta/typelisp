@@ -1,6 +1,7 @@
 (import native_tool_config_core as native_tools)
 (import package_lock_core as package_edit)
 (import package_profile_core as pkg_profile)
+(import package_dep_core)
 (import compiler_target_cfg_core as target_cfg)
 (import cli_option_core as cli_option)
 
@@ -2797,9 +2798,17 @@
         tli-pkg-hits
         (compiler-load-session-state-dependency-tlci-force-source? (& state))))))
 
+;; Environment, cwd and argv as the process saw them at startup. Probing them
+;; walks native-tool bindings, so the startup sessions and the compile command
+;; share this one snapshot instead of each probing again.
+(define compiler-load-process-invocation-paths : cli_option.CompilerInvocationPaths
+  (cli_option.compiler-invocation-paths))
 (define compiler-load-default-session-state : (__tl_dyn-array
     CompilerLoadSessionState)
-  (__tl_make-array (compiler-load-standalone-session-state-new)))
+  (__tl_make-array
+    (compiler-load-session-state-new-with-paths
+      true
+      (& compiler-load-process-invocation-paths))))
 
 ;; Install the process-lifetime compatibility default session. Only this module
 ;; writes its globals; test harnesses swap the default through this function.
@@ -2810,7 +2819,9 @@
 ;; Serial/test compatibility selector. Production call sites are migrated to
 ;; explicit state APIs incrementally; do not add new compile-job dependencies.
 (define compiler-load-active-session-state : CompilerLoadSessionState
-  (compiler-load-standalone-session-state-new))
+  (compiler-load-session-state-new-with-paths
+    true
+    (& compiler-load-process-invocation-paths)))
 
 ;; Serial compatibility adapters intentionally share this process-lifetime
 ;; state through a visibly unsafe shallow read.
@@ -16269,10 +16280,12 @@
 ;: into a structured value. Reuses the selfhost reader (`lex` + `result`)
 ;: instead of a
 ;: bespoke manifest tokenizer.
-;: A parsed dependency: an import alias and its package-root path.
+;: A parsed dependency: an import alias, its package-root path, and its
+;: activation by dependency context and target.
 (defstruct CompilerPkgDep
   (alias String)
-  (path String))
+  (path String)
+  (activation package_dep_core.PackageDepActivation))
 
 (clone_gen.gen-clone CompilerPkgDep)
 
@@ -16792,9 +16805,25 @@
     [(CompilerPkgKindLib)
       (let
         [deps : (& manifest CompilerPkgDepList) (& manifest.deps.ordered)]
-        (if (= (compiler-pkg-dep-list-count deps) 0)
-          (NoDependency)
-          (Dependency (compiler-pkg-dep-list-at deps 0))))]))
+        (for [index (iterator.range 0 (compiler-pkg-dep-list-count deps))]
+          (let
+            [dep : CompilerPkgDep (compiler-pkg-dep-list-at deps index)]
+            (unless dep.activation.test-only (return (Dependency dep)))))
+        (NoDependency))]))
+
+;: The normal declarations of an acquired package. Its test-only
+;: declarations belong to its own validation and never reach a consumer.
+(define (compiler-pkg-deps-normal [deps : (& CompilerPkgDeps)]) : CompilerPkgDeps
+  (let
+    [out : CompilerPkgDepList (compiler-pkg-dep-list-empty)]
+    (for [index
+      (iterator.range 0 (compiler-pkg-dep-list-count (& deps.ordered)))]
+      (let
+        [dep : CompilerPkgDep (compiler-pkg-dep-list-at (& deps.ordered) index)]
+        (unless
+          dep.activation.test-only
+          (set! out (compiler-pkg-dep-list-push (& out) dep)))))
+    (CompilerPkgDeps out)))
 
 ;: Explain the dependency-free library invariant and its supported
 ;: composition/native-link alternatives.
@@ -16830,7 +16859,10 @@
   [tail : (& CompilerPkgDeps)]) : CompilerPkgDeps
   (CompilerPkgDeps
     (compiler-pkg-dep-list-cons
-      (CompilerPkgDep alias path)
+      (CompilerPkgDep
+        alias
+        path
+        (package_dep_core.package-dep-activation-default))
       (&
         (compiler-pkg-deps-list
           (owned_view.compiler-owned-reference-shared-view tail))))))
@@ -17105,10 +17137,29 @@
           [(List (slice (Sym alias _) & values) _)
             (let
               [name : String (compiler-load-manifest-owned-syntax-text alias)]
+              [source-count : i64
+                (if (> (length values) 0)
+                  1
+                  0)]
               [dep-path : String
                 (match (compiler-load-manifest-dependency-value
-                  values
+                  (slice-view values 0 source-count)
                   (string.copy (& name)))
+                  [(Ok value) value]
+                  [(Err message)
+                    (return
+                      (Err
+                        (compiler-load-manifest-setting-error
+                          path
+                          entry
+                          message)))])]
+              [activation : package_dep_core.PackageDepActivation
+                (match (package_dep_core.package-dep-parse-activation
+                  (& name)
+                  (slice-view
+                    values
+                    source-count
+                    (- (length values) source-count)))
                   [(Ok value) value]
                   [(Err message)
                     (return
@@ -17144,7 +17195,7 @@
                 out.ordered
                 (compiler-pkg-dep-list-push
                   (& out.ordered)
-                  (CompilerPkgDep name dep-path))))]
+                  (CompilerPkgDep name dep-path activation))))]
           [(List (slice _ & _) _)
             (return
               (Err

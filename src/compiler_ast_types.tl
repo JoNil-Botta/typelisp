@@ -1534,11 +1534,12 @@
   [record : Expr]) : Expr
   `(let
     [record-value : AstExprCanonicalSpanRecord ,record]
-    (ast-expr-packed-span-record-set!
+    (ast-expr-packed-span-record-store!
       ,table
       ,index
-      (unsafe
-        (ptr-cast (ptr-addr-of record-value) : (Ptr AstExprCanonicalSpanRecord))))))
+      record-value.semantic-node
+      record-value.owner-node
+      record-value.span)))
 
 (define (ast-expr-respan-record-get [table : i64] [index : i64]) : AstExprReSpan
   (let
@@ -1555,48 +1556,67 @@
   [record : Expr]) : Expr
   `(let
     [record-value : AstExprReSpan ,record]
-    (ast-expr-packed-span-record-set!
+    (ast-expr-packed-span-record-store!
       ,table
       ,index
-      (unsafe
-        (ptr-cast (ptr-addr-of record-value) : (Ptr AstExprCanonicalSpanRecord))))))
+      record-value.view-node
+      record-value.semantic-node
+      record-value.span)))
 
-;; Logical setters own the complete 24-byte record while these private writers
-;; consume its bytes synchronously. Neither writer retains the input pointer.
-(define (ast-expr-packed-span-record-set!
-  [table : i64]
-  [index : i64]
-  [record-data : (Ptr AstExprCanonicalSpanRecord)]) : unit
-  (let
-    [address : i64 (ast-expr-packed-span-record-address table index)]
-    [data : (Ptr i32)
-      (unsafe
-        (ptr-cast record-data : (Ptr i32)))]
-    [coordinates : i64
+;; Logical setters pass the record's two i32 ids (in field order) and its span.
+;; A compact row is written inline, ids in the first word with the first id in
+;; bits 0-31; a wide span, or a row that held one, takes the overflow writer,
+;; which consumes a temporary record synchronously and never retains it.
+(defmacro (ast-expr-packed-span-record-store!
+  [table : Expr]
+  [index : Expr]
+  [first-id : Expr]
+  [second-id : Expr]
+  [span : Expr]) : Expr
+  `(let
+    [store-table : i64 ,table]
+    [store-index : i64 ,index]
+    [store-first : i32 ,first-id]
+    [store-second : i32 ,second-id]
+    [store-span : AstSourceSpan ,span]
+    [store-address : i64
+      (ast-expr-packed-span-record-address store-table store-index)]
+    [store-coordinates : i64
       (ast-source-span-pack
-        (unsafe
-          (ptr-read (ptr-offset data 2)))
-        (unsafe
-          (ptr-read (ptr-offset data 3)))
-        (unsafe
-          (ptr-read (ptr-offset data 4)))
-        (unsafe
-          (ptr-read (ptr-offset data 5))))]
-    [compact? : bool (not (= coordinates ast-expr-span-packed-escape-tag))]
-    [old-tag : i64
+        store-span.start-line
+        store-span.start-col
+        store-span.end-line
+        store-span.end-col)]
+    [store-compact? : bool
+      (not (= store-coordinates ast-expr-span-packed-escape-tag))]
+    [store-old-tag : i64
       (cast
         (unsafe
-          (ptr-read (ptr-offset (int->ptr address : (Ptr u8)) 8)))
+          (ptr-read (ptr-offset (int->ptr store-address : (Ptr u8)) 8)))
         : i64)]
-    (if (or (not compact?) (= old-tag ast-expr-span-packed-escape-tag))
-      (ast-expr-span-record-overflow-write! table index record-data compact?)
+    (if (or
+      (not store-compact?)
+      (= store-old-tag ast-expr-span-packed-escape-tag))
+      (let
+        [store-record : AstExprCanonicalSpanRecord
+          (AstExprCanonicalSpanRecord store-first store-second store-span)]
+        (ast-expr-span-record-overflow-write!
+          store-table
+          store-index
+          (unsafe
+            (ptr-cast
+              (ptr-addr-of store-record)
+              : (Ptr AstExprCanonicalSpanRecord)))
+          store-compact?))
       (unsafe
         (ptr-write!
-          (int->ptr address : (MutPtr i64))
-          (ptr-read (ptr-cast record-data : (Ptr i64))))
+          (int->ptr store-address : (MutPtr i64))
+          (bit-or
+            (bit-and (cast store-first : i64) 4294967295)
+            (shl (cast store-second : i64) 32)))
         (ptr-write!
-          (ptr-offset (int->ptr address : (MutPtr i64)) 1)
-          coordinates)))))
+          (ptr-offset (int->ptr store-address : (MutPtr i64)) 1)
+          store-coordinates)))))
 
 ;; Wide writes reuse their existing slot. On a compact transition, recycle it
 ;; and clear the tag before retrying: the valid input then takes the hot path,
@@ -1628,7 +1648,16 @@
         (ast-expr-span-table-word-set! table free-index old-slot)
         (unsafe
           (ptr-write! (ptr-offset (int->ptr address : (MutPtr i64)) 1) 0))
-        (ast-expr-packed-span-record-set! table index record-data))
+        (let
+          [record : AstExprCanonicalSpanRecord
+            (unsafe
+              (ptr-read record-data))]
+          (ast-expr-packed-span-record-store!
+            table
+            index
+            record.semantic-node
+            record.owner-node
+            record.span)))
       (let
         [free : i64 (ast-expr-span-table-word table free-index)]
         [slot : i64
@@ -1844,23 +1873,34 @@
           (int->ptr (+ biased-base (* id ast-expr-span-slot-bytes)) : (Ptr i32))))
       : i64)))
 
+;: Store span slot `id` inline. The per-push span paths use this directly;
+;: every other writer goes through `ast-expr-span-slot-set-in-bases!`.
+(defmacro (ast-expr-span-slot-store!
+  [segment-bases : Expr]
+  [id : Expr]
+  [value : Expr]) : Expr
+  `(let
+    [slot-bases : i64 ,segment-bases]
+    [slot-id : i64 ,id]
+    [slot-value : i64 ,value]
+    [slot-biased-base : i64
+      (unsafe
+        (ptr-read
+          (ptr-offset
+            (int->ptr slot-bases : (Ptr i64))
+            (shr slot-id ast-expr-node-pool-segment-shift))))]
+    (unsafe
+      (ptr-write!
+        (int->ptr
+          (+ slot-biased-base (* slot-id ast-expr-span-slot-bytes))
+          : (MutPtr i32))
+        (cast slot-value : i32)))))
+
 (define (ast-expr-span-slot-set-in-bases!
   [segment-bases : i64]
   [id : i64]
   [value : i64]) : unit
-  (let
-    [biased-base : i64
-      (unsafe
-        (ptr-read
-          (ptr-offset
-            (int->ptr segment-bases : (Ptr i64))
-            (shr id ast-expr-node-pool-segment-shift))))]
-    (unsafe
-      (ptr-write!
-        (int->ptr
-          (+ biased-base (* id ast-expr-span-slot-bytes))
-          : (MutPtr i32))
-        (cast value : i32)))))
+  (ast-expr-span-slot-store! segment-bases id value))
 
 ;; --- node row strides: the single source of truth ---
 ;; `size-of` on an enum type value reports the handle width, not the compiler's
@@ -2342,26 +2382,58 @@
     [(Spanned inner span)
       (let
         [span-pool-len : i64 ,pool-len]
+        [inner-in-range? : bool (and (>= inner 0) (< inner span-pool-len))]
         [inner-slot : i64
-          (if (or (< inner 0) (>= inner span-pool-len))
-            0
-            (ast-expr-span-slot-get-from-bases ,span-slots inner))]
-        [stored-semantic : i64
-          (ast-expr-semantic-node-from-span-slot
-            inner-slot
-            ,canonical-records
-            (ast-expr-span-table-count ,canonical-records)
-            ,respan-records
-            (ast-expr-span-table-count ,respan-records))]
+          (if inner-in-range?
+            (ast-expr-span-slot-get-from-bases ,span-slots inner)
+            0)]
+        ;; The common push wraps a fresh semantic row: no slot yet and not a
+        ;; wrapper itself. Its tag word settles that without the sidecar or
+        ;; the wrapper walk, which would both return `inner` unchanged.
+        [fresh-semantic? : bool
+          (and
+            inner-in-range?
+            (= inner-slot 0)
+            (let
+              [inner-tag : i64
+                (unsafe
+                  (ptr-read
+                    (int->ptr
+                      (+
+                        (ptr-read
+                          (ptr-offset
+                            (int->ptr ,seg-bases : (Ptr i64))
+                            (shr inner ast-expr-node-pool-segment-shift)))
+                        (* inner (ast-expr-node-bytes)))
+                      : (Ptr i64))))]
+              (not
+                (or
+                  (= inner-tag ast-expr-spanned-storage-tag)
+                  (= inner-tag ast-expr-macro-expansion-storage-tag)))))]
         [semantic : i64
-          (if (>= stored-semantic 0)
-            stored-semantic
-            (ast-expr-semantic-node-from-bases ,seg-bases span-pool-len inner))]
+          (if fresh-semantic?
+            inner
+            (let
+              [stored-semantic : i64
+                (ast-expr-semantic-node-from-span-slot
+                  inner-slot
+                  ,canonical-records
+                  (ast-expr-span-table-count ,canonical-records)
+                  ,respan-records
+                  (ast-expr-span-table-count ,respan-records))]
+              (if (>= stored-semantic 0)
+                stored-semantic
+                (ast-expr-semantic-node-from-bases
+                  ,seg-bases
+                  span-pool-len
+                  inner))))]
         (if (< semantic 0)
           unit
           (let
             [slot : i64
-              (ast-expr-span-slot-get-from-bases ,span-slots semantic)]
+              (if (= semantic inner)
+                inner-slot
+                (ast-expr-span-slot-get-from-bases ,span-slots semantic))]
             ;; Invalid slots cannot address a record outside the shared extent.
             (if (or
               (<= slot 0)
@@ -2382,11 +2454,8 @@
                     (cast ,id : i32)
                     span))
                 (ast-expr-span-table-set-count! ,canonical-records (+ index 1))
-                (ast-expr-span-slot-set-in-bases!
-                  ,span-slots
-                  semantic
-                  (+ index 1))
-                (ast-expr-span-slot-set-in-bases! ,span-slots ,id (+ index 1)))
+                (ast-expr-span-slot-store! ,span-slots semantic (+ index 1))
+                (ast-expr-span-slot-store! ,span-slots ,id (+ index 1)))
               (let
                 [canonical-index : i64 (- slot 1)]
                 [canonical : AstExprCanonicalSpanRecord
@@ -2398,7 +2467,7 @@
                   (= canonical.span.start-col span.start-col)
                   (= canonical.span.end-line span.end-line)
                   (= canonical.span.end-col span.end-col))
-                  (ast-expr-span-slot-set-in-bases! ,span-slots ,id slot)
+                  (ast-expr-span-slot-store! ,span-slots ,id slot)
                   (let
                     [index : i64 (ast-expr-span-table-count ,respan-records)]
                     (when
@@ -2415,7 +2484,7 @@
                         (cast semantic : i32)
                         span))
                     (ast-expr-span-table-set-count! ,respan-records (+ index 1))
-                    (ast-expr-span-slot-set-in-bases!
+                    (ast-expr-span-slot-store!
                       ,span-slots
                       ,id
                       (- 0 (+ index 1))))))))))]
@@ -2433,7 +2502,7 @@
             (ast-expr-span-table-count ,canonical-records)
             ,respan-records
             (ast-expr-span-table-count ,respan-records))]
-        (ast-expr-span-slot-set-in-bases!
+        (ast-expr-span-slot-store!
           ,span-slots
           ,id
           (if (< semantic 0)
@@ -5064,10 +5133,7 @@
           (= (comptime (size-of (type String))) 16)
           (ptr-write! (ptr-offset dest 4) (ptr-read (ptr-offset source 4))))
         (set! (deref cell).count (+ id 1))
-        (ast-expr-span-slot-set-in-bases!
-          (deref cell).span-slot-segment-bases
-          id
-          0))
+        (ast-expr-span-slot-store! (deref cell).span-slot-segment-bases id 0))
       (when
         (or
           (= storage-tag ast-expr-spanned-storage-tag)

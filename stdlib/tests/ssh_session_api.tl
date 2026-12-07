@@ -427,13 +427,13 @@
       (advance
         (make-phase 2)
         (channel (ssh.RequestReply false))
-        (ssh.SendClose 3))]
-    [r (finish s (channel (ssh.PeerClose)) (ssh.Idle))]
+        (ssh.SendExec 3 "cmd"))]
+    (set! s (advance s (channel (ssh.RequestReply true)) (ssh.Idle)))
     (test.assert-true
-      (match r.reason
-        [(ssh.EnvRefused) true]
+      (match (ssh.phase (& s))
+        [(ssh.Running) true]
         [_ false])
-      "env refusal"))
+      "env refusal continues to exec on the same channel"))
   (let
     [s (advance (make-phase 3) (output (ssh.Stdout) "pre") (ssh.Idle))]
     [dest (buf.from-string "...")]
@@ -865,7 +865,7 @@
   (let
     [s
       (advance
-        (make-phase 2)
+        (make-phase 3)
         (channel (ssh.RequestReply false))
         (ssh.SendClose 3))]
     (set! s (advance s (ssh.Cancel) (ssh.Idle)))
@@ -873,7 +873,7 @@
       [r (finish s (channel (ssh.PeerClose)) (ssh.Idle))]
       (test.assert-true
         (match r.reason
-          [(ssh.EnvRefused) true]
+          [(ssh.ExecRefused) true]
           [_ false])
         "cancel preserves first refusal"))))
 

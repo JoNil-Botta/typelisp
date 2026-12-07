@@ -76,7 +76,8 @@
 
 ;; The marker and projected byte count are compiler-owned, before either view.
 ;; A seed that predates source views emits the compile projection alone;
-;; this can still build a successor, and carries no canonical source.
+;; this can still build a successor, and carries no canonical source. The
+;; count may be followed by `:` and the original source's fingerprint.
 (define (compiler-embedded-stdlib-view-boundary [text : (& str)]) : i64
   (let
     [prefix : String (compiler-embedded-stdlib-view-prefix)]
@@ -86,11 +87,12 @@
       -1
       (let
         [count : i64 0]
+        [digits-end : i64 (compiler-embedded-stdlib-view-count-end text end)]
         (when
-          (or (<= end start) (> (- end start) 8))
+          (or (<= digits-end start) (> (- digits-end start) 8))
           (abort.compiler-abort
             "tl: invalid embedded stdlib source view header\n"))
-        (for [i (iterator.range start end)]
+        (for [i (iterator.range start digits-end)]
           (let
             [digit : i64 (- (cast (string.string-ref text i) : i64) 48)]
             (when
@@ -100,8 +102,118 @@
             (set! count (+ (* count 10) digit))))
         (+ end 1 count)))))
 
+;; The end of the header's projected byte count: the `:` before the recorded
+;; fingerprint, or the header's line break `end` when none is recorded.
+(define (compiler-embedded-stdlib-view-count-end [text : (& str)] [end : i64]) : i64
+  (let
+    [start : i64 (string.string-length (compiler-embedded-stdlib-view-prefix))]
+    [colon : i64 (string.index-of-byte text start (cast 58 : u8))]
+    (if (and (>= colon 0) (< colon end))
+      colon
+      end)))
+
+;; The fingerprint of `src` a source-view header records: its byte length and
+;; two independent 64-bit hashes of its bytes, read a word at a time.
+(define (compiler-embedded-stdlib-source-fingerprint [src : (& src str)]) : String
+  (let
+    [n : i64 (string-length src)]
+    [words : i64 (shr n 3)]
+    [prime1 : u64 (cast -7046029288634856825 : u64)]
+    [prime2 : u64 (cast -4417276706812531889 : u64)]
+    [prime3 : u64 (cast 1609587929392839161 : u64)]
+    [prime4 : u64 (cast -8796714831421723037 : u64)]
+    [a : u64 prime3]
+    [b : u64 prime4]
+    [i : i64 0]
+    (while (< i words)
+      (let
+        [word : u64
+          (unsafe
+            (ptr-read (ptr-offset (ptr-cast (string-data src) : (Ptr u64)) i)))]
+        (set!
+          a
+          (* (compiler-embedded-stdlib-rotl (+ a (* word prime2)) 31) prime1))
+        (set!
+          b
+          (+
+            (* (compiler-embedded-stdlib-rotl (bit-xor b word) 27) prime1)
+            prime4)))
+      (+= i 1))
+    (set! i (shl words 3))
+    (while (< i n)
+      (let
+        [byte : u64 (cast (__tl_string_ref src i) : u64)]
+        (set!
+          a
+          (*
+            (compiler-embedded-stdlib-rotl (bit-xor a (* byte prime3)) 11)
+            prime1))
+        (set!
+          b
+          (* (compiler-embedded-stdlib-rotl (+ b (* byte prime1)) 23) prime2)))
+      (+= i 1))
+    (str_cat.str-cat
+      (string.int->string n)
+      ":"
+      (string.int->string
+        (cast
+          (compiler-embedded-stdlib-avalanche (bit-xor a (cast n : u64)))
+          : i64))
+      ":"
+      (string.int->string
+        (cast (compiler-embedded-stdlib-avalanche (+ b (cast n : u64))) : i64)))))
+
+(define (compiler-embedded-stdlib-rotl [value : u64] [count : i64]) : u64
+  (bit-or (shl value count) (shr value (- 64 count))))
+
+;; The xxHash64 final avalanche: every input bit reaches every output bit.
+(define (compiler-embedded-stdlib-avalanche [value : u64]) : u64
+  (let
+    [x1 : u64
+      (* (bit-xor value (shr value 33)) (cast -4417276706812531889 : u64))]
+    [x2 : u64 (* (bit-xor x1 (shr x1 29)) (cast 1609587929392839161 : u64))]
+    (bit-xor x2 (shr x2 32))))
+
+;: The fingerprint a source-view `header` records for its original source,
+;: or "" when it records none.
+(define (compiler-embedded-stdlib-header-fingerprint [header : (& str)]) : String
+  (let
+    [end : i64 (string.index-of-byte header 0 (cast 10 : u8))]
+    [count-end : i64
+      (if (< end 0)
+        -1
+        (compiler-embedded-stdlib-view-count-end header end))]
+    (if (and
+      (string.is-string-prefix-at
+        header
+        (compiler-embedded-stdlib-view-prefix)
+        0)
+      (>= count-end 0)
+      (< count-end end))
+      (string.substring header (+ count-end 1) (- (- end count-end) 1))
+      "")))
+
+;: Whether `src` is byte for byte the source the embedded module `suffix` was
+;: built from, by the fingerprint its frame header records, decoding nothing
+;: past that header. False when the frame records no fingerprint.
+(define (compiler-embedded-stdlib-source-matches-recorded?
+  [suffix : String]
+  [src : (& src str)]) : bool
+  (match (payload.compiler-embedded-stdlib-payload-lookup suffix)
+    [(CompilerEmbeddedStdlibPayloadNone) false]
+    [(CompilerEmbeddedStdlibPayloadSome compressed)
+      (let
+        [recorded : String
+          (compiler-embedded-stdlib-header-fingerprint
+            (& (compiler-embedded-stdlib-frame-header (& compressed))))]
+        (and
+          (> (string.string-length (& recorded)) 0)
+          (string.eq
+            (& recorded)
+            (& (compiler-embedded-stdlib-source-fingerprint src)))))]))
+
 (define (compiler-embedded-stdlib-prefix-size) : i64
-  (+ (string.string-length (compiler-embedded-stdlib-view-prefix)) 9))
+  (+ (string.string-length (compiler-embedded-stdlib-view-prefix)) 60))
 
 ;; Records after the projection are (projected offset, byte length), two
 ;; little-endian u32 fields, followed by that many original source bytes.
@@ -142,62 +254,61 @@
     (text_buf.append! out (string.substring text copied (- boundary copied)))
     (text_buf.render out)))
 
+;; The decoded start of the frame `compressed`, long enough to hold its
+;; whole source-view header.
+(define (compiler-embedded-stdlib-frame-header
+  [compressed : (& compressed (__tl_dyn-array u8))]) : String
+  (compiler-embedded-stdlib-dictionary-ensure!)
+  (match (lzss.compiler-lzss-decode-frame-prefix
+    compressed
+    (& (array-ref compiler-embedded-stdlib-dictionary 0))
+    (compiler-embedded-stdlib-source-limit)
+    (compiler-embedded-stdlib-prefix-size))
+    [(Ok prefix) (compiler-embedded-stdlib-bytes->string (& prefix))]
+    [(Err _)
+      (abort.compiler-abort "tl: invalid embedded stdlib source payload\n")
+      ""]))
+
 (define (compiler-embedded-stdlib-source-view
   [compressed : (& compressed (__tl_dyn-array u8))]
   [canonical? : bool]) : CompilerEmbeddedStdlibSource
-  (compiler-embedded-stdlib-dictionary-ensure!)
   (let
     [limit : i64 (compiler-embedded-stdlib-source-limit)]
-    [prefix-bytes : lzss.CompilerLzssBytes
+    [header : String (compiler-embedded-stdlib-frame-header compressed)]
+    [boundary : i64 (compiler-embedded-stdlib-view-boundary (& header))]
+    (when
+      (and canonical? (< boundary 0))
+      (return (CompilerEmbeddedStdlibNoSource)))
+    (match (if (or canonical? (< boundary 0))
+      (lzss.compiler-lzss-decode
+        compressed
+        (& (array-ref compiler-embedded-stdlib-dictionary 0))
+        limit)
       (lzss.compiler-lzss-decode-frame-prefix
         compressed
         (& (array-ref compiler-embedded-stdlib-dictionary 0))
         limit
-        (compiler-embedded-stdlib-prefix-size))]
-    (match prefix-bytes
-      [(Ok prefix)
+        boundary))
+      [(Ok bytes)
         (let
-          [header : String (compiler-embedded-stdlib-bytes->string (& prefix))]
-          [boundary : i64 (compiler-embedded-stdlib-view-boundary (& header))]
+          [text : String (compiler-embedded-stdlib-bytes->string (& bytes))]
+          [size : i64 (string.string-length (& text))]
           (when
-            (and canonical? (< boundary 0))
-            (return (CompilerEmbeddedStdlibNoSource)))
-          (match (if (or canonical? (< boundary 0))
-            (lzss.compiler-lzss-decode
-              compressed
-              (& (array-ref compiler-embedded-stdlib-dictionary 0))
-              limit)
-            (lzss.compiler-lzss-decode-frame-prefix
-              compressed
-              (& (array-ref compiler-embedded-stdlib-dictionary 0))
-              limit
-              boundary))
-            [(Ok bytes)
+            (> boundary size)
+            (abort.compiler-abort "tl: truncated embedded stdlib source view\n"))
+          (CompilerEmbeddedStdlibSomeSource
+            (if (< boundary 0)
+              text
               (let
-                [text : String
-                  (compiler-embedded-stdlib-bytes->string (& bytes))]
-                [size : i64 (string.string-length (& text))]
-                (when
-                  (> boundary size)
-                  (abort.compiler-abort
-                    "tl: truncated embedded stdlib source view\n"))
-                (CompilerEmbeddedStdlibSomeSource
-                  (if (< boundary 0)
-                    text
-                    (let
-                      [start : i64
-                        (+ (string.index-of-byte (& header) 0 (cast 10 : u8)) 1)]
-                      (if canonical?
-                        (compiler-embedded-stdlib-restore-source
-                          (& bytes)
-                          (& text)
-                          start
-                          boundary)
-                        (string.substring (& text) start (- boundary start)))))))]
-            [(Err _)
-              (abort.compiler-abort
-                "tl: invalid embedded stdlib source payload\n")
-              (CompilerEmbeddedStdlibNoSource)]))]
+                [start : i64
+                  (+ (string.index-of-byte (& header) 0 (cast 10 : u8)) 1)]
+                (if canonical?
+                  (compiler-embedded-stdlib-restore-source
+                    (& bytes)
+                    (& text)
+                    start
+                    boundary)
+                  (string.substring (& text) start (- boundary start)))))))]
       [(Err _)
         (abort.compiler-abort "tl: invalid embedded stdlib source payload\n")
         (CompilerEmbeddedStdlibNoSource)])))
@@ -498,11 +609,14 @@
 ;; the lexer's scanners reject, or one whose brackets do not balance, is
 ;; returned unchanged.
 (define (compiler-embedded-stdlib-pack-source
+  [src : (& src str)]
   [projection : String]
   [patch : String]) : String
   (str_cat.str-cat
     (compiler-embedded-stdlib-view-prefix)
     (string.int->string (string.string-length (& projection)))
+    ":"
+    (compiler-embedded-stdlib-source-fingerprint src)
     "\n"
     projection
     patch))
@@ -514,7 +628,7 @@
   (match (compiler-embedded-stdlib-inline-test-ranges (& src))
     [(Unscannable)
       (if pack?
-        (compiler-embedded-stdlib-pack-source src "")
+        (compiler-embedded-stdlib-pack-source (& src) (string.copy (& src)) "")
         src)]
     [(Ranges ranges count)
       (let
@@ -548,6 +662,7 @@
           [projection : String (text_buf.render out)]
           (if pack?
             (compiler-embedded-stdlib-pack-source
+              (& src)
               projection
               (bytes.byte-buf-builder-finish-string (& patch)))
             projection)))]))

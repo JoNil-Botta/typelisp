@@ -264,6 +264,7 @@ file dispatch.tl
 (import cli_option_core as cli)
 (import compiler_load as load)
 (import user_config_core as user)
+(import package_dep_core)
 (import stdlib.byte_buf)
 (import stdlib.io)
 
@@ -277,7 +278,7 @@ file dispatch.tl
       [(Err _) 1]
       [(Ok manifest)
         (io.write-file (& (user.user-config-path)) (byte_buf.str-as-bytes "invalid"))
-        (match (build.source-tool-build-package-deps-only! (& path) Linux (& options) (& manifest))
+        (match (build.source-tool-build-package-deps-only! (& path) Linux (package_dep_core.PackageDepContext.NormalContext) (& options) (& manifest))
           [(Ok) 0]
           [(Err failure) (build.source-tool-report-dependency-worker-failure failure)])])))
 end-file

@@ -455,7 +455,7 @@
 
 (define (binding-namespace-selected? [mask : i64] [tag : i64])
   (:cold) : bool
-  (not (= (bit-and mask tag) 0)))
+  (!= (bit-and mask tag) 0))
 
 (define (visible-binding-fallback)
   (:cold) : CompilerSemanticVisibleBinding
@@ -1425,7 +1425,7 @@
     [col : i64 1]
     (while (and
       (> line-start 0)
-      (not (= (string.string-ref source (- line-start 1)) '\n')))
+      (!= (string.string-ref source (- line-start 1)) '\n'))
       (-= line-start 1))
     (for [cursor (iterator.range line-start limit)]
       (+= col (utf16-units-for-byte (string.string-ref source cursor))))
@@ -1498,7 +1498,7 @@
   (cond
     [(and
         (<= (+ start 2) limit)
-        (not (= (string.string-ref source (+ start 1)) '\\'))
+        (!= (string.string-ref source (+ start 1)) '\\')
         (= (string.string-ref source (+ start 2)) '\''))
       (+ start 2)]
     [(and
@@ -1546,7 +1546,7 @@
           [(= current ';')
             (while (and
               (< cursor bounded-limit)
-              (not (= (string.string-ref source cursor) '\n')))
+              (!= (string.string-ref source cursor) '\n'))
               (+= cursor 1))
             (+= cursor 1)]
           [(= current '"')
@@ -1589,7 +1589,7 @@
           [(= current ';')
             (while (and
               (<= cursor limit)
-              (not (= (string.string-ref source cursor) '\n')))
+              (!= (string.string-ref source cursor) '\n'))
               (+= cursor 1))
             (+= cursor 1)]
           [(= current '"')
@@ -1872,9 +1872,7 @@
   (:cold) : i64
   (let
     [cursor : i64 position]
-    (while (and
-      (> cursor 0)
-      (not (= (string.string-ref source (- cursor 1)) '\n')))
+    (while (and (> cursor 0) (!= (string.string-ref source (- cursor 1)) '\n'))
       (-= cursor 1))
     cursor))
 
@@ -1913,7 +1911,7 @@
       unit)
     (let
       [end : i64 cursor]
-      (while (and (< end len) (not (= (string.string-ref source end) '\n')))
+      (while (and (< end len) (!= (string.string-ref source end) '\n'))
         (+= end 1))
       (string.substring source cursor (- end cursor)))))
 

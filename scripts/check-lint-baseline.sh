@@ -158,11 +158,15 @@ echo '(define (main) : i64 0)' > "$dir/src/input.tl"
 lint --baseline "$base"
 has 'new=0 matched-debt=0 stale=2'
 
-# A failed semantic check cannot publish a partial artifact.
-cp "$base" "$case_dir/before"
-echo '(define (main) : i64 missing-binding)' > "$dir/src/input.tl"
-expect_status 1 --generate-baseline "$base"
-cmp "$case_dir/before" "$base"
+# A failed semantic check is tolerated as with --check, never silently: the
+# syntax findings still publish and match, and the skipped file is counted.
+echo '(define (main [unused : i64]) : i64 missing-binding)' > "$dir/src/input.tl"
+lint --generate-baseline "$base"
+has 'semantic-skipped src/input.tl'
+has 'semantic-skipped=1'
+grep -F '"rule":"unused-variable"' "$base" >/dev/null
+lint --baseline "$base" --baseline-ratchet stale
+has 'new=0 matched-debt=1 stale=0 ambiguous-or-unbaselineable=0 semantic-skipped=1'
 
 # Bounded anchors that exceed the token limit cannot consume debt.
 {
@@ -194,6 +198,36 @@ mv "$dir/src/moved" "$dir/src/input.tl"
 lint --baseline "$base"
 has 'ambiguous-or-unbaselineable=1'
 expect_status 1 --generate-baseline "$base"
+
+# The repository baseline unions a Linux and a Windows pass (check-tl-lint.sh).
+# Each host matches its own rows and reports the other host's rows as stale,
+# which the lint gates tolerate: only new or unbaselineable findings fail them.
+. "$ROOT/scripts/lib-lint-baseline.sh"
+linux_target="--target linux-x86_64 --cfg linux --cfg unix --cfg target-linux --cfg os-linux"
+windows_target="--target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows"
+cat > "$dir/src/input.tl" <<'TL'
+(cfg windows (define (flag [f : i64]) : bool (not (= f 0))))
+(cfg (not windows) (define (flag [f : i64]) : bool (not (= f 1))))
+(define (shared [f : i64]) : bool (not (= f 2)))
+TL
+# shellcheck disable=SC2086 # the target options are deliberately split
+lint $linux_target --generate-baseline "$case_dir/linux.jsonl"
+# shellcheck disable=SC2086
+lint $windows_target --generate-baseline "$case_dir/windows.jsonl"
+test "$(grep -c '"occurrence"' "$case_dir/linux.jsonl")" -eq 2
+test "$(grep -c '"occurrence"' "$case_dir/windows.jsonl")" -eq 2
+lint_baseline_union "$base" "$case_dir/windows.jsonl" "$case_dir/linux.jsonl"
+test "$(grep -c '"occurrence"' "$base")" -eq 3
+lint_baseline_union "$case_dir/reunion.jsonl" "$base" "$case_dir/linux.jsonl"
+cmp "$base" "$case_dir/reunion.jsonl"
+for target in "$linux_target" "$windows_target" ""; do
+    # shellcheck disable=SC2086
+    expect_status 0 $target --baseline "$base"
+    has 'new=0 matched-debt=2 stale=1'
+    lint_baseline_clean "$log"
+    # shellcheck disable=SC2086
+    expect_status 1 $target --baseline "$base" --baseline-ratchet stale
+done
 
 echo '(package (name "fixture") (version "0.1.0") (kind "bin"))' > "$dir/typelisp.pkg"
 echo '(define (main) : i64 0)' > "$dir/src/input.tl"

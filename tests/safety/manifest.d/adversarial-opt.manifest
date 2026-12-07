@@ -1,0 +1,65 @@
+# Safety corpus cases: #7063 optimizer red-team controls. Integer-width handling (casts into compares,
+# matches, shifts, bit ops, min/max, constant division, wrap, extensions through phis), alias-aware
+# LICM/GVN and loop idioms that behave identically at --opt-level 0/1/2/s, and SPMD forms in every backend mode.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+adversarial_opt_licm_guarded_div|run-exit|tests/safety/adversarial_opt_licm_guarded_div.tl|16|-
+adversarial_opt_licm_guarded_shift|run-exit|tests/safety/adversarial_opt_licm_guarded_shift.tl|29|-
+adversarial_opt_zero_trip_rem|run-exit|tests/safety/adversarial_opt_zero_trip_rem.tl|6|-
+adversarial_opt_copy_overlap_fwd|run-exit|tests/safety/adversarial_opt_copy_overlap_fwd.tl|84|-
+adversarial_opt_copy_overlap_shift|run-exit|tests/safety/adversarial_opt_copy_overlap_shift.tl|113|-
+adversarial_opt_fill_narrow_i16|run-exit|tests/safety/adversarial_opt_fill_narrow_i16.tl|42|-
+adversarial_opt_load_combine_sext|run-exit|tests/safety/adversarial_opt_load_combine_sext.tl|42|-
+adversarial_opt_lftr_narrow_wrap|run-exit|tests/safety/adversarial_opt_lftr_narrow_wrap.tl|254|-
+adversarial_opt_global_reload_after_call|run-exit|tests/safety/adversarial_opt_global_reload_after_call.tl|15|-
+adversarial_opt_mut_ref_reload|run-exit|tests/safety/adversarial_opt_mut_ref_reload.tl|51|-
+adversarial_opt_array_alias_index|run-exit|tests/safety/adversarial_opt_array_alias_index.tl|108|-
+adversarial_opt_licm_aliased_array_store|run-exit|tests/safety/adversarial_opt_licm_aliased_array_store.tl|4|-
+adversarial_opt_struct_field_mut_wrap|run-exit|tests/safety/adversarial_opt_struct_field_mut_wrap.tl|137|-
+adversarial_opt_narrow_index_bounds|run-exit|tests/safety/adversarial_opt_narrow_index_bounds.tl|83|-
+adversarial_opt_strength_mul_u8|run-exit|tests/safety/adversarial_opt_strength_mul_u8.tl|150|-
+adversarial_opt_unswitch_u16|run-exit|tests/safety/adversarial_opt_unswitch_u16.tl|128|-
+adversarial_opt_phi_sext_zext|run-exit|tests/safety/adversarial_opt_phi_sext_zext.tl|1|-
+adversarial_opt_flag_exit_i32|run-exit|tests/safety/adversarial_opt_flag_exit_i32.tl|133|-
+adversarial_opt_rem_pow2_signed_loop|run-exit|tests/safety/adversarial_opt_rem_pow2_signed_loop.tl|181|-
+adversarial_opt_shr_cast_cmp_fold|run-exit|tests/safety/adversarial_opt_shr_cast_cmp_fold.tl|7|-
+adversarial_opt_mixed_sign_const_fold|run-exit|tests/safety/adversarial_opt_mixed_sign_const_fold.tl|14|-
+adversarial_opt_gvn_u8_i8_same_source|run-exit|tests/safety/adversarial_opt_gvn_u8_i8_same_source.tl|1|-
+adversarial_opt_gvn_u16_i16_compare|run-exit|tests/safety/adversarial_opt_gvn_u16_i16_compare.tl|212|-
+adversarial_opt_bit_length_loops|run-exit|tests/safety/adversarial_opt_bit_length_loops.tl|168|-
+adversarial_opt_sccp_narrow_phi|run-exit|tests/safety/adversarial_opt_sccp_narrow_phi.tl|45|-
+adversarial_opt_divrem_neg_divisor_var|run-exit|tests/safety/adversarial_opt_divrem_neg_divisor_var.tl|160|-
+adversarial_opt_udiv_magic_u32|run-exit|tests/safety/adversarial_opt_udiv_magic_u32.tl|126|-
+adversarial_opt_narrow_counter_exit|run-exit|tests/safety/adversarial_opt_narrow_counter_exit.tl|68|-
+adversarial_opt_narrow_index_neg_trap|run-trap|tests/safety/adversarial_opt_narrow_index_neg_trap.tl|134|array index out of bounds: index=-128 length=256
+adversarial_opt_bitops_widths|run-exit|tests/safety/adversarial_opt_bitops_widths.tl|42|-
+adversarial_opt_cast_cmp_i32_src|run-exit|tests/safety/adversarial_opt_cast_cmp_i32_src.tl|42|-
+adversarial_opt_cast_cmp_i64_src|run-exit|tests/safety/adversarial_opt_cast_cmp_i64_src.tl|42|-
+adversarial_opt_cast_cmp_u16_widen|run-exit|tests/safety/adversarial_opt_cast_cmp_u16_widen.tl|42|-
+adversarial_opt_divrem_const_i16|run-exit|tests/safety/adversarial_opt_divrem_const_i16.tl|42|-
+adversarial_opt_divrem_const_i32|run-exit|tests/safety/adversarial_opt_divrem_const_i32.tl|42|-
+adversarial_opt_divrem_const_i64|run-exit|tests/safety/adversarial_opt_divrem_const_i64.tl|42|-
+adversarial_opt_divrem_const_i8|run-exit|tests/safety/adversarial_opt_divrem_const_i8.tl|42|-
+adversarial_opt_divrem_const_u16|run-exit|tests/safety/adversarial_opt_divrem_const_u16.tl|42|-
+adversarial_opt_divrem_const_u32|run-exit|tests/safety/adversarial_opt_divrem_const_u32.tl|42|-
+adversarial_opt_divrem_const_u64|run-exit|tests/safety/adversarial_opt_divrem_const_u64.tl|42|-
+adversarial_opt_divrem_const_u8|run-exit|tests/safety/adversarial_opt_divrem_const_u8.tl|42|-
+adversarial_opt_double_cast_ext|run-exit|tests/safety/adversarial_opt_double_cast_ext.tl|42|-
+adversarial_opt_match_dense_i16|run-exit|tests/safety/adversarial_opt_match_dense_i16.tl|42|-
+adversarial_opt_match_dense_i32|run-exit|tests/safety/adversarial_opt_match_dense_i32.tl|42|-
+adversarial_opt_match_dense_i8|run-exit|tests/safety/adversarial_opt_match_dense_i8.tl|42|-
+adversarial_opt_match_dense_u32|run-exit|tests/safety/adversarial_opt_match_dense_u32.tl|42|-
+adversarial_opt_match_dense_u8|run-exit|tests/safety/adversarial_opt_match_dense_u8.tl|42|-
+adversarial_opt_match_sparse_cast|run-exit|tests/safety/adversarial_opt_match_sparse_cast.tl|42|-
+adversarial_opt_minmax_select|run-exit|tests/safety/adversarial_opt_minmax_select.tl|42|-
+adversarial_opt_mixed_sign_cmp|run-exit|tests/safety/adversarial_opt_mixed_sign_cmp.tl|42|-
+adversarial_opt_shift_widths|run-exit|tests/safety/adversarial_opt_shift_widths.tl|42|-
+adversarial_opt_wrap_loop_carried|run-exit|tests/safety/adversarial_opt_wrap_loop_carried.tl|42|-
+adversarial_opt_array_copy_then_store|run-exit|tests/safety/adversarial_opt_array_copy_then_store.tl|91|-
+adversarial_opt_array_copy_from_mut_ref|run-exit|tests/safety/adversarial_opt_array_copy_from_mut_ref.tl|245|-
+adversarial_opt_global_array_reload_after_call|run-exit|tests/safety/adversarial_opt_global_array_reload_after_call.tl|177|-
+adversarial_opt_spmd_index_cast_u8|run-exit|tests/safety/adversarial_opt_spmd_index_cast_u8.tl|137|-
+adversarial_opt_spmd_reduce_i32_wrap_tails|run-exit|tests/safety/adversarial_opt_spmd_reduce_i32_wrap_tails.tl|42|-
+adversarial_opt_spmd_reduce_max_offsets|run-exit|tests/safety/adversarial_opt_spmd_reduce_max_offsets.tl|242|-
+adversarial_opt_spmd_scan_compact_tails|run-exit|tests/safety/adversarial_opt_spmd_scan_compact_tails.tl|180|-
+adversarial_opt_spmd_reduce_live_arrays|run-exit|tests/safety/adversarial_opt_spmd_reduce_live_arrays.tl|182|-

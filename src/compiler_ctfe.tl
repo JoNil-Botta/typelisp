@@ -3228,6 +3228,35 @@
       (cdiag.compiler-diagnostic-code-category
         (& (cdiag.compiler-diagnostic-code-or-empty (& diag)))))))
 
+;; A failure raised at a node without a span of its own (fuel exhausted in a
+;; `while` body, a `comptime-error` call) is still at `1:1` with no path when
+;; it leaves the innermost spanned node around it: locate it there. The native
+;; TLCI route records the same innermost span at its failing host callback.
+;; Refs #10871, #7946.
+(define (ctfe-diagnostic-fill-span
+  [diag : (Box cdiag.CompilerDiagnostic)]
+  [span : ast.AstSourceSpan])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (let
+    [primary : cdiag.CompilerDiagnosticSpan
+      (cdiag.compiler-diagnostic-primary-span (& (__tl-box-place diag)))]
+    (if (and
+      (string.eq (& primary.path) "")
+      (= primary.start-line 1)
+      (= primary.start-col 1)
+      (= primary.end-line 1)
+      (= primary.end-col 1))
+      (box
+        (cdiag.compiler-diagnostic-with-primary-span
+          (& (__tl-box-place diag))
+          (cdiag.CompilerDiagnosticSpan
+            ""
+            (ast.ast-source-span-start-line span)
+            (ast.ast-source-span-start-col span)
+            (ast.ast-source-span-end-line span)
+            (ast.ast-source-span-end-col span))))
+      diag)))
+
 (define (ctfe-evaluation-error [expr : (& ast.AstExpr)] [message : String])
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (box (ctfe-diagnostic-at-expr (ComptimeEvaluation) expr message)))
@@ -5060,8 +5089,15 @@
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (match expr
-    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _)
-         (Comptime inner-box))
+    [(Spanned inner-box span)
+      (match (ctfe-eval-expected
+        (& (ctfe-ast-get env inner-box))
+        env
+        fuel
+        expected)
+        [(Ok value next-fuel) (Ok value next-fuel)]
+        [(Err diag) (Err (ctfe-diagnostic-fill-span diag span))])]
+    [(or (MacroExpansion inner-box _ _) (Comptime inner-box))
       (ctfe-eval-expected (& (ctfe-ast-get env inner-box)) env fuel expected)]
     [(Ann inner-box ty-id)
       (let

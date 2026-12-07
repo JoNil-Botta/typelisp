@@ -121737,13 +121737,27 @@
                 expanded-args))
             (let
               [diagnostic (& (deref diag))]
+              [code : String
+                (cdiag.compiler-diagnostic-code-or-empty diagnostic)]
               ;; CTFE uses a pathless point at 1:1 for an unspanned failure.
-              (if (and
-                (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
-                (= (cdiag.compiler-diagnostic-line diagnostic) 1)
-                (= (cdiag.compiler-diagnostic-col diagnostic) 1)
-                (= (cdiag.compiler-diagnostic-end-line diagnostic) 1)
-                (= (cdiag.compiler-diagnostic-end-col diagnostic) 1))
+              [span-less? : bool
+                (and
+                  (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
+                  (= (cdiag.compiler-diagnostic-line diagnostic) 1)
+                  (= (cdiag.compiler-diagnostic-col diagnostic) 1)
+                  (= (cdiag.compiler-diagnostic-end-line diagnostic) 1)
+                  (= (cdiag.compiler-diagnostic-end-col diagnostic) 1))]
+              ;; A failure in a stdlib macro's body is reported where the
+              ;; macro was invoked, as an external crate's macro is in Rust; a
+              ;; user or package macro's is reported in its own body.
+              ;; Refs #7946.
+              [stdlib-body? : bool
+                (and
+                  (not span-less?)
+                  (ctfe_support.ctfe-string-prefix?
+                    (& (macro-decl-module-display fallback-module-id))
+                    "stdlib."))]
+              (if (or span-less? stdlib-body?)
                 (match invocation-span
                   [(Some span)
                     (Err
@@ -121751,18 +121765,25 @@
                         (cdiag.compiler-diagnostic-with-primary-span
                           diagnostic
                           (macro-diagnostic-site-span "" span))))]
-                  [(No) (Err diag)])
-                ;; A spanned evaluation or fuel failure is in the macro's body.
+                  [(No)
+                    (if span-less?
+                      (Err diag)
+                      (Err
+                        (box
+                          (cdiag.compiler-diagnostic-with-primary-span
+                            diagnostic
+                            (cdiag.CompilerDiagnosticSpan "" 1 1 1 1)))))])
+                ;; A spanned evaluation, fuel or `comptime-error` failure is
+                ;; in the macro's body.
                 ;; Without an invocation path the call-site frame is pathless
                 ;; and would take the filled path, so leave both pathless then.
                 (let
-                  [code : String
-                    (cdiag.compiler-diagnostic-code-or-empty diagnostic)]
                   [path-id : i64
                     (if (and
                       (string.eq (cdiag.compiler-diagnostic-path diagnostic) "")
                       (not (string.eq (macro-invocation-path ctx) ""))
                       (or
+                        (string.eq (& code) "E0505")
                         (string.eq (& code) "E0506")
                         (string.eq (& code) "E0507")))
                       (macro-definition-path-id
@@ -121825,6 +121846,76 @@
     (begin
       (cfg compile-profile (counters.bump! compiler-tc-walk-operand-captures))
       bind-result)))
+
+;; Pause the macro profile for a native failure's interpreted re-run, which is
+;; not a dispatch, and answer whether it was recording.
+(cfg
+  compile-profile
+  (define (macro-native-rerun-profile-pause!) : bool
+    (let
+      [active : bool compiler-tc-macro-profile-active]
+      (set! compiler-tc-macro-profile-active false)
+      active)))
+
+(cfg
+  (not compile-profile)
+  (define (macro-native-rerun-profile-pause!) : bool
+    false))
+
+;; Native image code carries no source spans. A native failure is re-run on the
+;; interpreter, on the failure path only, and takes the interpreter's location
+;; when that run fails with the same code, so both routes attribute alike. A
+;; re-run that succeeds or fails differently leaves the native diagnostic. The
+;; re-run is not a dispatch, so the macro profile records only the native one.
+;; Refs #10871.
+(define (macro-native-error-located
+  [ctx : TcContext]
+  [fallback-module : String]
+  [fallback-module-id : i64]
+  [declaration-id : i64]
+  [macro-name-id : i64]
+  [macro-name : String]
+  [params : ast.AstMacroParamList]
+  [body : ast.AstExpr]
+  [depth : i64]
+  [expanded-args : ast.AstExprList]
+  [env : ctfe_support.CtfeEnv]
+  [invocation-span : TcMaybeAstSourceSpan]
+  [native : (Box cdiag.CompilerDiagnostic)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (let
+    ;; lint-allow: unused-variable -- used by compile-profile builds.
+    [profiling : bool (macro-native-rerun-profile-pause!)]
+    [rerun : ResultMacroValueEnv
+      (macro-eval-transformer-interpreted-with-env
+        ctx
+        fallback-module-id
+        declaration-id
+        macro-name-id
+        macro-name
+        (& params)
+        body
+        depth
+        (macro-binding-prefix-transformer?
+          ctx
+          fallback-module
+          fallback-module-id
+          (& params))
+        expanded-args
+        env
+        invocation-span)]
+    (cfg compile-profile (set! compiler-tc-macro-profile-active profiling))
+    (match rerun
+      [(Err located)
+        (if (string.eq
+          (& (cdiag.compiler-diagnostic-code-or-empty (& (deref native))))
+          (cdiag.compiler-diagnostic-code-or-empty (& (deref located))))
+          (box
+            (cdiag.compiler-diagnostic-with-primary-span
+              (& (deref native))
+              (cdiag.compiler-diagnostic-primary-span (& (deref located)))))
+          native)]
+      [(Ok _ _) native])))
 
 ;; Run a macro transformer via CTFE. Module/declaration macro expansion also
 ;; needs the bound CTFE environment while normalizing generated import operands.
@@ -121909,9 +122000,23 @@
               (compiler-tc-macro-profile-finish
                 (tc-context-macro-state ctx)
                 (ci.intern-composite-pair-id fallback-module-id macro-name-id)
+                (string.copy (& macro-name))
+                (ast.clone-ast-expr-list (& expanded-args))))
+            (Err
+              (macro-native-error-located
+                ctx
+                fallback-module
+                fallback-module-id
+                declaration-id
+                macro-name-id
                 macro-name
-                expanded-args))
-            (Err (box diag)))]
+                params
+                body
+                depth
+                expanded-args
+                env
+                invocation-span
+                (box diag))))]
         [(or (No) (Shell))
           (macro-note-stdlib-tlci-route
             (tc-context-macro-state ctx)
@@ -122051,7 +122156,38 @@
     (tc-global-shared-view expanded-args)
     (tc-global-shared-view call-expr))
     [(Value value) (Ok value)]
-    [(Err diag) (Err diag)]
+    [(Err diag)
+      (let
+        [invocation-span : TcMaybeAstSourceSpan
+          (macro-transformer-call-span (& call-expr))]
+        (match (macro-bind-transformer-expanded-profiled
+          ctx
+          decls
+          (string.copy (& fallback-module))
+          fallback-module-id
+          type-env
+          macro-name-id
+          (string.copy (& macro-name))
+          (ast.clone-ast-macro-param-list (& params))
+          (ast.clone-ast-expr-list (& expanded-args))
+          call-expr)
+          [(Ok env)
+            (Err
+              (macro-native-error-located
+                ctx
+                fallback-module
+                fallback-module-id
+                declaration-id
+                macro-name-id
+                macro-name
+                params
+                body
+                depth
+                expanded-args
+                env
+                invocation-span
+                diag))]
+          [(Err _) (Err diag)]))]
     [(PreparedEnv env)
       (macro-eval-transformer-interpreted-value
         ctx

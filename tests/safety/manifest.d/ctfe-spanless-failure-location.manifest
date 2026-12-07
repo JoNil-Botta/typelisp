@@ -1,0 +1,6 @@
+# #10871: a span-less CTFE fuel failure is located at the innermost spanned form around it.
+ctfe_spanless_fuel_location|check-fail|tests/safety/ctfe_spanless_fuel_reject.tl|tests/safety/ctfe_spanless_fuel_reject.tl:5:12|tests/safety/ctfe_spanless_fuel_reject.tl:10:4
+# #7946: `comptime-error` during macro expansion is located at the call in the defining file; one reached through a CTFE helper function is located at the helper call in the macro body.
+ctfe_comptime_error_local_location|check-fail|tests/safety/ctfe_comptime_error_local_reject.tl|tests/safety/ctfe_comptime_error_local_reject.tl:6:3|tests/safety/ctfe_comptime_error_local_reject.tl:10:6
+ctfe_comptime_error_helper_location|check-fail|tests/safety/ctfe_comptime_error_helper_reject.tl|tests/safety/ctfe_comptime_error_helper_reject.tl:9:3|tests/safety/ctfe_comptime_error_helper_reject.tl:13:6
+ctfe_comptime_error_imported_location|check-fail|tests/safety/ctfe_comptime_error_imported_reject.tl|tests/safety/ctfe_comptime_error_imported_mod.tl:5:3|tests/safety/ctfe_comptime_error_imported_reject.tl:7:6

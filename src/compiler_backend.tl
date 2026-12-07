@@ -19126,7 +19126,8 @@
             (+= j 1)))])))
 
 ;; Pass 2: count qualifying gep-index uses per candidate and track the last
-;; folded gep position; a disqualifying gep-index use kills the candidate.
+;; folded gep position; a disqualifying same-block gep-index use kills the
+;; candidate (cross-block gep uses stay intact for multi-use fold-and-sink).
 (define (compiler-backend-gep-fold-scan-geps
   [type-segment-bases : i64]
   [barr : (& barr (__tl_dyn-array compiler_ir_types.CompilerIrBlock))]
@@ -19151,7 +19152,8 @@
                     (if (and
                       (>= ov 0)
                       (< ov (array-length cand-base))
-                      (>= (array-ref cand-base ov) 0))
+                      (>= (array-ref cand-base ov) 0)
+                      (= (array-ref cand-block ov) b))
                       (let
                         [scale : i64
                           (be_operand.compiler-backend-type-size
@@ -19159,7 +19161,6 @@
                             elem-ty)]
                         [bdisp : i64 (* (array-ref cand-k ov) scale)]
                         (if (and
-                          (= (array-ref cand-block ov) b)
                           (> j (array-ref cand-pos ov))
                           (>= gdst 0)
                           (< gdst (array-length defs))
@@ -19178,7 +19179,7 @@
                             (if (> j (array-ref gep-last ov))
                               (set! (array-ref gep-last ov) j)
                               unit))
-                          ;; disqualifying gep-index use: kill the candidate.
+                          ;; disqualifying same-block gep-index use: kill candidate.
                           (set! (array-ref cand-base ov) (- 0 1)))
                         unit)
                       unit)]
@@ -19205,13 +19206,179 @@
         (+= j 1)))
     found))
 
-;; Pass 3: totality (every use is a folded gep index), no def of the base
-;; inside the (add, last-gep] segment, the base is not address-taken (a store
-;; or call through its address redefines it without a direct def), and the
-;; base is not itself an elided candidate (two rounds cover the
-;; parallel-offset shape; deeper chains conservatively keep their adds).
-;; The address-taken scan walks every instruction, so it runs only after the
-;; cheap direct-def checks leave at least one candidate.
+(define (compiler-backend-gep-fold-instr-uses-var?
+  [instr : (& compiler_ir_types.CompilerIrInstr)]
+  [var : i64]
+  [ids : (&mut ids compiler_ir_types.CompilerIrIdList)]) : bool
+  (let
+    [short : compiler_ir_types.CompilerIrShortVarUses
+      (compiler-backend-instr-short-uses instr)]
+    (if short.fits?
+      (or (= short.first var) (= short.second var))
+      (begin
+        (set! ids.len 0)
+        (compiler_ir_types.compiler-ir-instr-use-var-ids-into! instr ids)
+        (let
+          [k : i64 0]
+          [found : bool false]
+          (while (and (< k ids.len) (not found))
+            (if (= (array-ref ids.slots k) var)
+              (set! found true)
+              (+= k 1)))
+          found)))))
+
+;; True when `instr` uses `var` in any operand position other than a `Gep`'s
+;; offset (a `Gep` using `var` as its base pointer counts as a non-offset use).
+(define (compiler-backend-gep-fold-instr-non-gep-offset-uses-var?
+  [instr : (& compiler_ir_types.CompilerIrInstr)]
+  [var : i64]
+  [ids : (&mut ids compiler_ir_types.CompilerIrIdList)]) : bool
+  (match instr
+    [(Gep _ ptr _ _)
+      (match (& ptr)
+        [(Var v) (= v var)]
+        [_ false])]
+    [_ (compiler-backend-gep-fold-instr-uses-var? instr var ids)]))
+
+(define (compiler-backend-gep-fold-instr-call-or-term?
+  [instr : (& compiler_ir_types.CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
+         (Syscall _ _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Jump _)
+         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _) (Return _)
+         (TailCall _ _ _) (TailCallIndirect _ _ _))
+      true]
+    [_ false]))
+
+;; Destination var when `instr` is a producer that pairs with an adjacent
+;; consumer (gep+load/store, load+alu/cmp, cmp+branch), or -1.
+(define (compiler-backend-gep-fold-fusion-producer-dst
+  [instr : (& compiler_ir_types.CompilerIrInstr)]) : i64
+  (match instr
+    [(Gep dst _ _ _) dst]
+    [(Load dst _ _) dst]
+    [(BinOp dst op _ _ _)
+      (match (& op)
+        [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge) (BitTestEq) (BitTestNe)) dst]
+        [_ (- 0 1)])]
+    [_ (- 0 1)]))
+
+;; Multi-use fold-and-sink placement for `ov = add/sub base, k` at `pos`:
+;; returns the instruction index immediately before which the offset op can
+;; safely and profitably sink (breaking `base`/`ov` interference without
+;; extending `base`'s live range), or -1 if ineligible.
+(define (compiler-backend-gep-fold-find-sink-pos
+  [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]
+  [ov : i64]
+  [base : i64]
+  [pos : i64]
+  [last-gep : i64]
+  [ids : (&mut ids compiler_ir_types.CompilerIrIdList)]) : i64
+  (let
+    [n : i64 instrs.len]
+    (if (<= n (+ pos 2))
+      (- 0 1)
+      (let
+        [early-use : bool false]
+        [j : i64 0]
+        ;; No non-Phi instruction at j <= pos may use `ov` (Phi inputs run on
+        ;; incoming edges, i.e. at block exit on backedges).
+        (while (and (<= j pos) (not early-use))
+          (match (& (array-ref instrs.slots j))
+            [(Phi _ _ _) unit]
+            [_
+              (when
+                (compiler-backend-gep-fold-instr-uses-var?
+                  (& (array-ref instrs.slots j))
+                  ov
+                  ids)
+                (set! early-use true))])
+          (+= j 1))
+        (if early-use
+          (- 0 1)
+          (let
+            [first-other : i64 (- 0 1)]
+            [k : i64 (+ pos 1)]
+            (while (and (< k n) (< first-other 0))
+              (when
+                (compiler-backend-gep-fold-instr-non-gep-offset-uses-var?
+                  (& (array-ref instrs.slots k))
+                  ov
+                  ids)
+                (set! first-other k))
+              (+= k 1))
+            (let
+              [sink-pos : i64 first-other]
+              ;; Never split an adjacent fusion pair (gep/load/cmp -> consumer).
+              (let
+                [adjusting : bool (> sink-pos (+ pos 1))]
+                (while adjusting
+                  (let
+                    [prev-dst : i64
+                      (compiler-backend-gep-fold-fusion-producer-dst
+                        (& (array-ref instrs.slots (- sink-pos 1))))]
+                    (if (and
+                      (>= prev-dst 0)
+                      (compiler-backend-gep-fold-instr-uses-var?
+                        (& (array-ref instrs.slots sink-pos))
+                        prev-dst
+                        ids))
+                      (begin
+                        (set! sink-pos (- sink-pos 1))
+                        (when (<= sink-pos (+ pos 1)) (set! adjusting false)))
+                      (set! adjusting false)))))
+              (if (or (<= sink-pos (+ pos 1)) (<= sink-pos last-gep))
+                (- 0 1)
+                (let
+                  [safe : bool true]
+                  [base-used-before : bool false]
+                  [m : i64 (+ pos 1)]
+                  (while (and (< m sink-pos) safe)
+                    (if (or
+                      (=
+                        (compiler_ir_types.compiler-ir-instr-dst
+                          (& (array-ref instrs.slots m)))
+                        base)
+                      (compiler-backend-gep-fold-instr-call-or-term?
+                        (& (array-ref instrs.slots m))))
+                      (set! safe false)
+                      (when
+                        (and
+                          (not base-used-before)
+                          (compiler-backend-gep-fold-instr-uses-var?
+                            (& (array-ref instrs.slots m))
+                            base
+                            ids))
+                        (set! base-used-before true)))
+                    (+= m 1))
+                  (if (or (not safe) (not base-used-before))
+                    (- 0 1)
+                    (let
+                      [base-used-after : bool false]
+                      [r : i64 sink-pos]
+                      (while (and (< r n) (not base-used-after))
+                        (match (& (array-ref instrs.slots r))
+                          [(Phi _ _ _) unit]
+                          [_
+                            (when
+                              (compiler-backend-gep-fold-instr-uses-var?
+                                (& (array-ref instrs.slots r))
+                                base
+                                ids)
+                              (set! base-used-after true))])
+                        (+= r 1))
+                      (if base-used-after
+                        (- 0 1)
+                        sink-pos))))))))))))
+
+;; Pass 3: elide mode (every use is a folded gep index) or multi-use
+;; fold-and-sink mode (all folded geps strictly before sink-pos, base live
+;; across (pos, sink-pos) and dead at [sink-pos, n), no base redef or call in
+;; between); neither base nor ov is address-taken, and base is not itself a
+;; folded/sunk candidate (two rounds cover the parallel-offset shape; deeper
+;; chains conservatively keep their adds). The address-taken scan walks every
+;; instruction, so it runs only after the cheap checks leave a candidate.
 (define (compiler-backend-gep-fold-validate
   [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
   [barr : (& (__tl_dyn-array compiler_ir_types.CompilerIrBlock))]
@@ -19220,22 +19387,45 @@
   [cand-block : (& cand-block (__tl_dyn-array i64))]
   [cand-pos : (__tl_dyn-array i64)]
   [gep-uses : (__tl_dyn-array i64)]
-  [gep-last : (__tl_dyn-array i64)]) : unit
+  [gep-last : (__tl_dyn-array i64)]
+  [cand-sink-pos : (&mut cand-sink-pos (__tl_dyn-array i64))]) : unit
   (let
+    [ids : compiler_ir_types.CompilerIrIdList
+      (compiler_ir_types.compiler-ir-id-list-new)]
     [v : i64 0]
     (while (< v (array-length cand-base))
       (if (>= (array-ref cand-base v) 0)
-        (if (or
-          (= (array-ref gep-uses v) 0)
-          (not (= (array-ref uses v) (array-ref gep-uses v)))
-          (compiler-backend-gep-fold-segment-defines?
-            (compiler-backend-gep-fold-block-instrs
-              (& (array-ref barr (array-ref cand-block v))))
-            (array-ref cand-pos v)
-            (array-ref gep-last v)
-            (array-ref cand-base v)))
-          (set! (array-ref cand-base v) (- 0 1))
-          unit)
+        (let
+          [gu : i64 (array-ref gep-uses v)]
+          [u : i64 (array-ref uses v)]
+          (cond
+            [(= gu 0) (set! (array-ref cand-base v) (- 0 1))]
+            [(= u gu)
+              ;; Elide mode: every use is a folded gep offset.
+              (when
+                (compiler-backend-gep-fold-segment-defines?
+                  (compiler-backend-gep-fold-block-instrs
+                    (& (array-ref barr (array-ref cand-block v))))
+                  (array-ref cand-pos v)
+                  (array-ref gep-last v)
+                  (array-ref cand-base v))
+                (set! (array-ref cand-base v) (- 0 1)))]
+            [(> u gu)
+              ;; Multi-use fold-and-sink mode.
+              (let
+                [sink-pos : i64
+                  (compiler-backend-gep-fold-find-sink-pos
+                    (compiler-backend-gep-fold-block-instrs
+                      (& (array-ref barr (array-ref cand-block v))))
+                    v
+                    (array-ref cand-base v)
+                    (array-ref cand-pos v)
+                    (array-ref gep-last v)
+                    (&mut ids))]
+                (if (>= sink-pos 0)
+                  (set! (array-ref cand-sink-pos v) sink-pos)
+                  (set! (array-ref cand-base v) (- 0 1))))]
+            [else (set! (array-ref cand-base v) (- 0 1))]))
         unit)
       (+= v 1)))
   (if (compiler-backend-gep-fold-any-valid? cand-base)
@@ -19249,10 +19439,14 @@
       [v : i64 0]
       (while (< v (array-length cand-base))
         (if (>= (array-ref cand-base v) 0)
-          (if (compiler_liveness.compiler-live-set-contains?
-            (& address-taken)
-            (array-ref cand-base v))
-            (set! (array-ref cand-base v) (- 0 1))
+          (if (or
+            (compiler_liveness.compiler-live-set-contains?
+              (& address-taken)
+              (array-ref cand-base v))
+            (compiler_liveness.compiler-live-set-contains? (& address-taken) v))
+            (begin
+              (set! (array-ref cand-base v) (- 0 1))
+              (set! (array-ref cand-sink-pos v) (- 0 1)))
             unit)
           unit)
         (+= v 1)))
@@ -19267,7 +19461,9 @@
             (if (and
               (< bv (array-length cand-base))
               (>= (array-ref cand-base bv) 0))
-              (set! (array-ref cand-base v) (- 0 1))
+              (begin
+                (set! (array-ref cand-base v) (- 0 1))
+                (set! (array-ref cand-sink-pos v) (- 0 1)))
               unit))
           unit)
         (+= v 1)))))
@@ -19285,8 +19481,9 @@
         (+= v 1)))
     found))
 
-;; Pass 4: rebuild each block with elided adds deleted and folded geps
-;; retargeted to the base var; fill the dst -> byte-displacement table.
+;; Pass 4: rebuild each block with elided adds deleted, sunk adds moved to
+;; immediately before their sink-pos, and folded geps retargeted to the base
+;; var; fill the dst -> byte-displacement table.
 (define (compiler-backend-gep-fold-record-ordinal!
   [cursor-cell : (&mut cursor-cell (__tl_dyn-array i64))]
   [disp : i64]
@@ -19311,6 +19508,7 @@
   [cand-base : (& cand-base (__tl_dyn-array i64))]
   [cand-k : (& cand-k (__tl_dyn-array i64))]
   [cand-block : (& cand-block (__tl_dyn-array i64))]
+  [cand-sink-pos : (& cand-sink-pos (__tl_dyn-array i64))]
   [cursor-cell : (&mut cursor-cell (__tl_dyn-array i64))]
   [disp-table : (&mut disp-table (__tl_dyn-array i64))]
   [kind-table : (&mut kind-table (__tl_dyn-array i64))]
@@ -19318,84 +19516,131 @@
   (let
     [n : i64 instrs.len]
     [slots : (__tl_dyn-array compiler_ir_types.CompilerIrInstr) instrs.slots]
-    [out : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
-      (__tl_make-array compiler_ir_types.CompilerIrInstr n)]
-    [w : i64 0]
+    [sunk-count : i64 0]
     (for [j (iterator.range 0 n)]
-      (match (owned_view.compiler-owned-element-view slots j)
+      (match (& (array-ref slots j))
         [(BinOp dst _ _ _ _)
-          (unless
+          (when
             (and
               (>= dst 0)
               (< dst (array-length cand-base))
-              (>= (array-ref cand-base dst) 0))
-            ;; elided offset add: drop it.
+              (>= (array-ref cand-base dst) 0)
+              (= (array-ref cand-block dst) block-ord)
+              (>= (array-ref cand-sink-pos dst) 0))
+            (+= sunk-count 1))]
+        [_ unit]))
+    (let
+      [sunk-from : (__tl_dyn-array i64) (__tl_make-array i64 sunk-count)]
+      [sunk-to : (__tl_dyn-array i64) (__tl_make-array i64 sunk-count)]
+      [out : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
+        (__tl_make-array compiler_ir_types.CompilerIrInstr n)]
+      [w : i64 0]
+      (when
+        (> sunk-count 0)
+        (let
+          [si : i64 0]
+          (for [j (iterator.range 0 n)]
+            (match (& (array-ref slots j))
+              [(BinOp dst _ _ _ _)
+                (when
+                  (and
+                    (>= dst 0)
+                    (< dst (array-length cand-base))
+                    (>= (array-ref cand-base dst) 0)
+                    (= (array-ref cand-block dst) block-ord)
+                    (>= (array-ref cand-sink-pos dst) 0))
+                  (set! (array-ref sunk-from si) j)
+                  (set! (array-ref sunk-to si) (array-ref cand-sink-pos dst))
+                  (+= si 1))]
+              [_ unit]))))
+      (for [j (iterator.range 0 n)]
+        (when
+          (> sunk-count 0)
+          (for [s (iterator.range 0 sunk-count)]
+            (when
+              (= (array-ref sunk-to s) j)
+              (set!
+                (array-ref out w)
+                (owned_view.compiler-owned-element-view
+                  slots
+                  (array-ref sunk-from s)))
+              (+= w 1))))
+        (match (owned_view.compiler-owned-element-view slots j)
+          [(BinOp dst _ _ _ _)
+            (unless
+              (and
+                (>= dst 0)
+                (< dst (array-length cand-base))
+                (>= (array-ref cand-base dst) 0))
+              ;; elided or sunk offset add: drop at original position.
+              (set!
+                (array-ref out w)
+                (owned_view.compiler-owned-element-view slots j))
+              (+= w 1))]
+          [(Gep gdst base offset elem-ty)
+            (let
+              [scale : i64
+                (be_operand.compiler-backend-type-size
+                  type-segment-bases
+                  elem-ty)]
+              (match (& offset)
+                [(Var ov)
+                  (if (and
+                    (>= ov 0)
+                    (< ov (array-length cand-base))
+                    (>= (array-ref cand-base ov) 0)
+                    (= (array-ref cand-block ov) block-ord))
+                    (begin
+                      ;; folded: post-rewrite offset stays a Var (the base
+                      ;; counter), so the recorded kind is 1.
+                      (compiler-backend-gep-fold-record-ordinal!
+                        cursor-cell
+                        (* (array-ref cand-k ov) scale)
+                        1
+                        scale
+                        disp-table
+                        kind-table
+                        scale-table)
+                      (set!
+                        (array-ref out w)
+                        (compiler_ir_types.CompilerIrInstr.Gep
+                          gdst
+                          base
+                          (Var (array-ref cand-base ov))
+                          elem-ty))
+                      (+= w 1))
+                    (begin
+                      (compiler-backend-gep-fold-record-ordinal!
+                        cursor-cell
+                        0
+                        1
+                        scale
+                        disp-table
+                        kind-table
+                        scale-table)
+                      (set!
+                        (array-ref out w)
+                        (owned_view.compiler-owned-element-view slots j))
+                      (+= w 1)))]
+                [_
+                  (compiler-backend-gep-fold-record-ordinal!
+                    cursor-cell
+                    0
+                    (compiler-backend-gep-fold-offset-kind offset)
+                    scale
+                    disp-table
+                    kind-table
+                    scale-table)
+                  (set!
+                    (array-ref out w)
+                    (owned_view.compiler-owned-element-view slots j))
+                  (+= w 1)]))]
+          [_
             (set!
               (array-ref out w)
               (owned_view.compiler-owned-element-view slots j))
-            (+= w 1))]
-        [(Gep gdst base offset elem-ty)
-          (let
-            [scale : i64
-              (be_operand.compiler-backend-type-size type-segment-bases elem-ty)]
-            (match (& offset)
-              [(Var ov)
-                (if (and
-                  (>= ov 0)
-                  (< ov (array-length cand-base))
-                  (>= (array-ref cand-base ov) 0)
-                  (= (array-ref cand-block ov) block-ord))
-                  (begin
-                    ;; folded: post-rewrite offset stays a Var (the base
-                    ;; counter), so the recorded kind is 1.
-                    (compiler-backend-gep-fold-record-ordinal!
-                      cursor-cell
-                      (* (array-ref cand-k ov) scale)
-                      1
-                      scale
-                      disp-table
-                      kind-table
-                      scale-table)
-                    (set!
-                      (array-ref out w)
-                      (compiler_ir_types.CompilerIrInstr.Gep
-                        gdst
-                        base
-                        (Var (array-ref cand-base ov))
-                        elem-ty))
-                    (+= w 1))
-                  (begin
-                    (compiler-backend-gep-fold-record-ordinal!
-                      cursor-cell
-                      0
-                      1
-                      scale
-                      disp-table
-                      kind-table
-                      scale-table)
-                    (set!
-                      (array-ref out w)
-                      (owned_view.compiler-owned-element-view slots j))
-                    (+= w 1)))]
-              [_
-                (compiler-backend-gep-fold-record-ordinal!
-                  cursor-cell
-                  0
-                  (compiler-backend-gep-fold-offset-kind offset)
-                  scale
-                  disp-table
-                  kind-table
-                  scale-table)
-                (set!
-                  (array-ref out w)
-                  (owned_view.compiler-owned-element-view slots j))
-                (+= w 1)]))]
-        [_
-          (set!
-            (array-ref out w)
-            (owned_view.compiler-owned-element-view slots j))
-          (+= w 1)]))
-    (compiler_ir_types.CompilerIrInstrSeq out w)))
+            (+= w 1)]))
+      (compiler_ir_types.CompilerIrInstrSeq out w))))
 
 (define (compiler-backend-gep-fold-rewrite-blocks
   [type-segment-bases : i64]
@@ -19403,6 +19648,7 @@
   [cand-base : (__tl_dyn-array i64)]
   [cand-k : (__tl_dyn-array i64)]
   [cand-block : (__tl_dyn-array i64)]
+  [cand-sink-pos : (__tl_dyn-array i64)]
   [disp-table : (&mut disp-table (__tl_dyn-array i64))]
   [kind-table : (&mut kind-table (__tl_dyn-array i64))]
   [scale-table : (&mut scale-table (__tl_dyn-array i64))]) : compiler_ir_types.CompilerIrBlockList
@@ -19425,6 +19671,7 @@
                 cand-base
                 cand-k
                 cand-block
+                cand-sink-pos
                 (&mut cursor-cell)
                 disp-table
                 kind-table
@@ -19489,9 +19736,11 @@
       [cand-pos : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [gep-uses : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       [gep-last : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+      [cand-sink-pos : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
       (compiler-backend-gep-fold-count-defs (&mut defs) (& barr))
       (for [v (iterator.range 0 vars)]
-        (set! (array-ref cand-base v) (- 0 1)))
+        (set! (array-ref cand-base v) (- 0 1))
+        (set! (array-ref cand-sink-pos v) (- 0 1)))
       (compiler-backend-gep-fold-scan-adds
         (& barr)
         defs
@@ -19517,7 +19766,8 @@
         (& cand-block)
         cand-pos
         gep-uses
-        gep-last)
+        gep-last
+        (&mut cand-sink-pos))
       (if (compiler-backend-gep-fold-any-valid? cand-base)
         (let
           [gep-count : i64 (compiler-backend-gep-fold-count-geps (& barr))]
@@ -19531,6 +19781,7 @@
               cand-base
               cand-k
               cand-block
+              cand-sink-pos
               (&mut disp-table)
               (&mut kind-table)
               (&mut scale-table))]

@@ -221,6 +221,23 @@
             options)]
         (close-directory (&mut dir) index children)))))
 
+;; Stage every planned entry under `dir`, which stands for the plan root.
+(define (stage-root
+  [dir : (& rooted.Directory)]
+  [checked : (& checked plan.Plan)]
+  [lookup : (-> String i64 plan.SourceResult)]
+  [cancel : (-> bool)]
+  [options : (& Options)]) : Step
+  (stage-children
+    dir
+    -1
+    (plan.plan-usage checked).entries
+    checked
+    lookup
+    (native-digest (plan.object-format (plan.plan-root checked)))
+    cancel
+    options))
+
 ;; Open the caller's existing unique stage and borrow the plan inventory only
 ;; after every operation and close succeeds. The caller owns stage cleanup.
 ;; The root owner and digest live in the caller's active arena; each entry
@@ -240,16 +257,27 @@
         (rooted.ok? status.operation)
         (return (Err (Filesystem -1 (OpenRoot) status))))
       (let
-        [children
-          (stage-children
-            (& dir)
-            -1
-            (plan.plan-usage checked).entries
-            checked
-            lookup
-            (native-digest (plan.object-format (plan.plan-root checked)))
-            cancel
-            (& options))]
+        [children (stage-root (& dir) checked lookup cancel (& options))]
         (try (close-directory (&mut dir) -1 children)))))
+  (when (cancel) (return (Err (Cancelled (plan.plan-usage checked).entries))))
+  (Ok (plan.inventory-bytes checked)))
+
+;; Stage into the caller's retained, exclusively created stage owner instead
+;; of reopening a path, so the directory later published through this same
+;; owner is the one written here. The caller keeps the owner open and closes,
+;; publishes or removes it.
+(define (materialize-into
+  [checked : (& checked plan.Plan)]
+  [stage : (& rooted.Directory)]
+  [lookup : (-> String i64 plan.SourceResult)]
+  [cancel : (-> bool)]
+  [options : Options]) : (Result checked)
+  (when (cancel) (return (Err (Cancelled -1))))
+  (let
+    [status (rooted.directory-status stage)]
+    (unless
+      (rooted.ok? status.operation)
+      (return (Err (Filesystem -1 (OpenRoot) status)))))
+  (try (stage-root stage checked lookup cancel (& options)))
   (when (cancel) (return (Err (Cancelled (plan.plan-usage checked).entries))))
   (Ok (plan.inventory-bytes checked)))

@@ -1,8 +1,8 @@
-;# Strict public RSA/SHA-256 signature verification (RFC 8017).
+;# Strict public RSA signature verification (RFC 8017).
 ;#
 ;# This protocol-neutral module accepts checked public keys from
 ;# `crypto_rsa_core` and exact message bytes. It hashes a message once, then
-;# checks the complete PKCS#1 v1.5 or fixed SHA-256/MGF1-SHA-256/32-byte-salt
+;# checks the complete PKCS#1 v1.5 (SHA-256 or SHA-512) or fixed SHA-256/MGF1-SHA-256/32-byte-salt
 ;# PSS encoding. It has no private-key, signing, ASN.1-policy, or TLS surface.
 ;# MGF1 and encoded-message helpers are RSA-internal. All operands are public;
 ;# these operations make no secret constant-time claim.
@@ -11,6 +11,7 @@
 (import stdlib.byte_buf)
 (import stdlib.crypto_rsa_core as rsa)
 (import stdlib.crypto_sha256 as sha)
+(import stdlib.crypto_sha512 as sha512)
 
 ;: Stable verification outcomes. Encoding failures deliberately share one
 ;: non-secret category; callers must not infer partial acceptance from it.
@@ -18,7 +19,8 @@
   (RsaVerifyOk)
   (RsaVerifyInvalidSignature)
   (RsaVerifyCoreFailure rsa.RsaCoreError)
-  (RsaVerifyHashFailure sha.Sha256Error))
+  (RsaVerifyHashFailure sha.Sha256Error)
+  (RsaVerifySha512HashFailure sha512.Sha512Error))
 
 ;: Internal bounded MGF1 result.
 (defenum RsaMgf1Result
@@ -49,13 +51,37 @@
     0x04
     0x20))
 
-;: Check the full deterministic EMSA-PKCS1-v1_5-SHA256 encoding.
-(define (rsa-pkcs1-sha256-encoding-valid?
+;: SHA-512 DigestInfo DER prefix with the required explicit NULL.
+(define rsa-sha512-digest-info-prefix : (Array u8 19)
+  (array
+    0x30
+    0x51
+    0x30
+    0x0d
+    0x06
+    0x09
+    0x60
+    0x86
+    0x48
+    0x01
+    0x65
+    0x03
+    0x04
+    0x02
+    0x03
+    0x05
+    0x00
+    0x04
+    0x40))
+
+;: Check the full deterministic EMSA-PKCS1-v1_5 encoding for a fixed DigestInfo prefix and digest.
+(define (rsa-pkcs1-encoding-valid?
   [encoded : (& encoded bytes)]
-  [digest : (& digest sha.Sha256Digest)]) : bool
+  [prefix : (& (Array u8 19))]
+  [digest : (& (Slice u8))]) : bool
   (let
     [width : i64 (byte_buf.bytes-length encoded)]
-    [digest-info-length : i64 51]
+    [digest-info-length : i64 (+ 19 (length digest))]
     (if (< width (+ digest-info-length 11))
       false
       (let
@@ -76,19 +102,41 @@
         (while (< index 19)
           (if (!=
             (byte_buf.bytes-ref encoded (+ prefix-start index))
-            (array-ref rsa-sha256-digest-info-prefix index))
+            (array-ref prefix index))
             (set! valid false)
             unit)
           (set! index (+ index 1)))
         (set! index 0)
-        (while (< index 32)
+        (while (< index (length digest))
           (if (!=
             (byte_buf.bytes-ref encoded (+ (+ prefix-start 19) index))
-            (sha.digest-byte digest index))
+            (array-ref digest index))
             (set! valid false)
             unit)
           (set! index (+ index 1)))
         valid))))
+
+;: Check the deterministic SHA-256 DigestInfo against the exact encoded block.
+(define (rsa-pkcs1-sha256-encoding-valid?
+  [encoded : (& encoded bytes)]
+  [digest : (& digest sha.Sha256Digest)]) : bool
+  (let
+    [octets (sha.digest-bytes digest)]
+    (rsa-pkcs1-encoding-valid?
+      encoded
+      (& rsa-sha256-digest-info-prefix)
+      (& octets))))
+
+;: Check the deterministic SHA-512 DigestInfo against the exact encoded block.
+(define (rsa-pkcs1-sha512-encoding-valid?
+  [encoded : (& encoded bytes)]
+  [digest : (& digest sha512.Sha512Digest)]) : bool
+  (let
+    [octets (sha512.digest-bytes digest)]
+    (rsa-pkcs1-encoding-valid?
+      encoded
+      (& rsa-sha512-digest-info-prefix)
+      (& octets))))
 
 ;: RFC 8017 MGF1's 2^32-counter domain, before the smaller RSA scratch cap.
 (define (rsa-mgf1-sha256-domain-valid? [mask-length : i64]) : bool
@@ -294,6 +342,24 @@
         [(Sha256FinalizeErr error) (RsaVerifyHashFailure error)]
         [(Sha256FinalizeOk digest)
           (if (rsa-pkcs1-sha256-encoding-valid?
+            (byte_buf.as-bytes (& encoded))
+            (& digest))
+            (RsaVerifyOk)
+            (RsaVerifyInvalidSignature))])]))
+
+;: Verify an exact message and modulus-width RSASSA-PKCS1-v1_5/SHA-512
+;: signature. TLS/X.509/SSH policy admission belongs to their adapters.
+(define (verify-pkcs1-sha512
+  [key : (& key rsa.RsaPublicKey)]
+  [message : (& message bytes)]
+  [signature : (& signature bytes)]) : RsaVerifyResult
+  (match (rsa.public-exponentiate key signature)
+    [(ErrRsaPublicBytes error) (RsaVerifyCoreFailure error)]
+    [(OkRsaPublicBytes encoded)
+      (match (sha512.digest message)
+        [(Sha512FinalizeErr error) (RsaVerifySha512HashFailure error)]
+        [(Sha512FinalizeOk digest)
+          (if (rsa-pkcs1-sha512-encoding-valid?
             (byte_buf.as-bytes (& encoded))
             (& digest))
             (RsaVerifyOk)

@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="typelisp" tests="8" failures="1" errors="2" skipped="2" time="0.000">
+  <testsuite name="report.tl" tests="8" failures="1" errors="2" skipped="2" time="0.000">
+    <testcase classname="report.tl" name="pass-case" file="report.tl" line="18" time="0.000">
+      <properties>
+        <property name="typelisp.ordinal" value="0"/>
+        <property name="typelisp.status" value="pass"/>
+        <property name="typelisp.exit-code" value="0"/>
+      </properties>
+    </testcase>
+    <testcase classname="report.tl" name="fail-case" file="report.tl" line="22" time="0.000">
+      <properties>
+        <property name="typelisp.ordinal" value="1"/>
+        <property name="typelisp.status" value="fail"/>
+        <property name="typelisp.exit-code" value="1"/>
+      </properties>
+      <failure type="fail" message="assertion failed">values &lt;differ&gt; &amp; &quot;quoted&quot;: expected 2, found 1
+</failure>
+    </testcase>
+    <testcase classname="report.tl" name="hostile-output" file="report.tl" line="24" time="0.000">
+      <properties>
+        <property name="typelisp.ordinal" value="2"/>
+        <property name="typelisp.status" value="should-fail"/>
+        <property name="typelisp.exit-code" value="1"/>
+      </properties>
+    </testcase>
+    <testcase classname="report.tl" name="skipped" file="report.tl" line="31" time="0.000">
+      <properties>
+        <property name="typelisp.ordinal" value="3"/>
+        <property name="typelisp.status" value="ignored"/>
+      </properties>
+      <skipped message="flaky &lt;host&gt; &amp; &quot;quoted&quot;"/>
+    </testcase>
+    <testcase classname="report.tl" name="slow-case" file="report.tl" line="33" time="0.000">
+      <properties>
+        <property name="typelisp.ordinal" value="4"/>
+        <property name="typelisp.status" value="slow-skipped"/>
+      </properties>
+      <skipped message="slow"/>
+    </testcase>
+    <testcase classname="report.tl" name="crash" file="report.tl" line="35" time="0.000">
+      <properties>
+        <property name="typelisp.ordinal" value="5"/>
+        <property name="typelisp.status" value="crash"/>
+        <property name="typelisp.exit-code" value="3"/>
+      </properties>
+      <error type="crash" message="missing or invalid completion (exit 3)"/>
+      <system-out>before exit
+</system-out>
+    </testcase>
+    <testcase classname="report.tl" name="hang" file="report.tl" line="40" time="0.000">
+      <properties>
+        <property name="typelisp.ordinal" value="6"/>
+        <property name="typelisp.status" value="timeout"/>
+      </properties>
+      <error type="timeout" message="timed out after 300 ms"/>
+    </testcase>
+    <testcase classname="report.tl" name="last-pass" file="report.tl" line="46" time="0.000">
+      <properties>
+        <property name="typelisp.ordinal" value="7"/>
+        <property name="typelisp.status" value="pass"/>
+        <property name="typelisp.exit-code" value="0"/>
+      </properties>
+    </testcase>
+  </testsuite>
+</testsuites>

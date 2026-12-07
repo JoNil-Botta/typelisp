@@ -16394,15 +16394,57 @@ f:
       (str_cat.str-cat
         ".section .text,\"xr\",one_only,a\n.globl a\na:\n"
         plain-body
-        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_0:\n    .byte 1, 4, 1, 0\n    .byte 4, 66    # UWOP_ALLOC_SMALL 40\n    .byte 0, 0\n    .popsection\n"
-        "    .pushsection .pdata,\"dr\",associative,a\n    .rva a, .L_tl_seh_end_0, .L_tl_xdata_0\n    .popsection\n"
+        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\",discard,__tl_xdata_0104010004420000\n    .globl __tl_xdata_0104010004420000\n    .p2align 2\n__tl_xdata_0104010004420000:\n    .byte 1, 4, 1, 0\n    .byte 4, 66    # UWOP_ALLOC_SMALL 40\n    .byte 0, 0\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\",associative,a\n    .rva a, .L_tl_seh_end_0, __tl_xdata_0104010004420000\n    .popsection\n"
         ".section .text,\"xr\",one_only,b\n.globl b\nb:\n"
         plain-body
-        ".L_tl_seh_end_1:\n    .pushsection .pdata,\"dr\",associative,b\n    .rva b, .L_tl_seh_end_1, .L_tl_xdata_0\n    .popsection\n"
+        ".L_tl_seh_end_1:\n    .pushsection .pdata,\"dr\",associative,b\n    .rva b, .L_tl_seh_end_1, __tl_xdata_0104010004420000\n    .popsection\n"
         "    .text\nc:\n"
         plain-body
-        ".L_tl_seh_end_2:\n    .pushsection .pdata,\"dr\"\n    .rva c, .L_tl_seh_end_2, .L_tl_xdata_0\n    .popsection\n")
-      "COMDAT functions get associative .pdata rows; plain .text keeps a plain row")
+        ".L_tl_seh_end_2:\n    .pushsection .pdata,\"dr\"\n    .rva c, .L_tl_seh_end_2, __tl_xdata_0104010004420000\n    .popsection\n")
+      "COMDAT functions get associative .pdata rows and a record named by its bytes; plain .text keeps a plain row")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  coff-function-section-budget
+  (let
+    [limit : i64 be_state.compiler-backend-coff-function-section-limit]
+    [windows : be_state.CompilerBackendTarget
+      (be_state.CompilerBackendTarget.Windows)]
+    [state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    ;; Every function and its closure entry at their worst case, with the
+    ;; reserve, fit one regular COFF object.
+    (test.assert-true
+      (<=
+        (+
+          1024
+          (*
+            limit
+            (+
+              be_state.compiler-backend-coff-sections-per-function
+              be_state.compiler-backend-coff-sections-per-closure-entry)))
+        32767)
+      "the budget's worst case fits a regular COFF object")
+    (be_state.compiler-backend-state-set-function-sections! state limit)
+    (test.assert-true
+      (be_state.compiler-backend-state-function-sections? state windows)
+      "a program at the budget gets per-function COMDATs")
+    (test.assert-false
+      (be_state.compiler-backend-state-function-sections?
+        state
+        (be_state.CompilerBackendTarget.Linux))
+      "an ELF program keeps one .text")
+    (be_state.compiler-backend-state-set-function-sections! state (+ limit 1))
+    (test.assert-false
+      (be_state.compiler-backend-state-function-sections? state windows)
+      "a program over the budget keeps one .text")
+    (be_state.compiler-backend-state-set-closed-executable! state true)
+    (be_state.compiler-backend-state-set-function-sections! state 1)
+    (test.assert-false
+      (be_state.compiler-backend-state-function-sections? state windows)
+      "a closed image keeps one .text")
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
@@ -32478,14 +32520,23 @@ entry:
       (test.assert-true
         (asm-has?
           asm
-          "    .pushsection .rdata$TLAS,\"dr\"\n"
-          "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n"
+          "    .ifndef \\path\n    .pushsection .rdata,\"dr\"\n\\path:\n    .asciz \"\\text\"\n    .popsection\n    .endif\n"
+          "    .pushsection .rdata$TLAS,\"dr\",associative,\\fn\n"
           "    cmpq $1, %rcx\n    jne 8f\n    movl 4(%r10), %ecx\n    leaq 4(%r10,%rcx), %r10\n"
           "    .section .text\n.L_tl_abort_\\kind:\n    jmp tl_site_\\kind\n"
           "    movq %rax, (%rcx)\n"
           "    movq %r10, 8(%rcx)\n")
-        "COFF abort rows and skippable paths share .rdata$TLAS")]
-    [(Err _) (test.assert-true false "COFF abort-row source emits")]))
+        "COFF function rows follow their COMDAT and pool their paths in .rdata")]
+    [(Err _) (test.assert-true false "COFF abort-row source emits")])
+  (test.assert-true
+    (asm-has?
+      (be_scalar.compiler-backend-abort-table-prefix
+        (be_state.CompilerBackendTarget.Windows)
+        false
+        false)
+      "    .pushsection .rdata$TLAS,\"dr\"\n"
+      "    .ifndef \\path\n    .long 1, 9f - .\n\\path:\n    .asciz \"\\text\"\n    .balign 4\n9:\n")
+    "an unsectioned COFF object keeps rows and skippable paths in one .rdata$TLAS"))
 
 (define (compiler-backend-scalar-div-mod-ok?) : bool
   (match (backend.compiler-backend-emit-source
@@ -48565,15 +48616,16 @@ entry:
   [symbol : String]
   [record : String]) : bool
   (let
-    [row : i64
-      (backend.compiler-backend-string-find-from
-        asm
-        (& (str_cat.str-cat "    .rva " symbol ", "))
-        0)]
+    [prefix : String (str_cat.str-cat "    .rva " symbol ", ")]
+    [row : i64 (backend.compiler-backend-string-find-from asm (& prefix) 0)]
+    ;; The row's third operand names its record, local or named by its bytes.
     [label : i64
       (if (< row 0)
         -1
-        (backend.compiler-backend-string-find-from asm ", .L_tl_xdata_" row))]
+        (backend.compiler-backend-string-find-from
+          asm
+          ", "
+          (+ row (string.string-length (& prefix)))))]
     [line-end : i64
       (if (< label 0)
         -1

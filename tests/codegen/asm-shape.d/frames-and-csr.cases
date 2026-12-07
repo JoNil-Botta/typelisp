@@ -128,7 +128,7 @@ in fn tl_dfb_abort_only$typelisp
 match call ((\.L_tl_abort_)?tl_oob_abort|tl_abort_thunk\.o\.)
 match ^[[:space:]]+subq \$[0-9]+, %rsp$
 metric call-alignment:pushes = ok
-capture abort_unwind ^[[:space:]]+\.rva tl_dfb_abort_only[$]typelisp, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
+capture abort_unwind ^[[:space:]]+\.rva tl_dfb_abort_only[$]typelisp, \.L_tl_seh_end_[0-9]+, (__tl_xdata_[0-9a-f]+)$
 in asm
 narrow ranges:^{{abort_unwind}}:$~^[[:space:]]+\.popsection$
 match # UWOP_ALLOC_(SMALL|LARGE) [0-9]+$
@@ -136,7 +136,7 @@ in fn _tl_dead_frame_boundary_dfb_returning
 contains call _tl_dead_frame_boundary_dfb_probe
 metric call-alignment:pushes = ok
 in asm
-match ^[[:space:]]+\.rva _tl_dead_frame_boundary_dfb_returning, \.L_tl_seh_end_[0-9]+, \.L_tl_xdata_[0-9]+$
+match ^[[:space:]]+\.rva _tl_dead_frame_boundary_dfb_returning, \.L_tl_seh_end_[0-9]+, __tl_xdata_[0-9a-f]+$
 count = 0 ^[[:space:]]+\.rva tl_dfb_forward[$]typelisp[,]
 
 # Red zone: a call-free leaf with a small frame uses the 128 bytes below %rsp

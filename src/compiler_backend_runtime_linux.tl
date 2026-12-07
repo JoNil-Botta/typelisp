@@ -722,6 +722,43 @@ tl_thread_local_word_addr:
     ret
     .size tl_thread_local_word_addr, . - tl_thread_local_word_addr
 
+    .globl tl_linux_clone
+    .type tl_linux_clone,@function
+tl_linux_clone:
+    cmpq $48, %rsi
+    jb .L_tl_linux_clone_einval
+    testq %rcx, %rcx
+    jz .L_tl_linux_clone_einval
+    andq $-16, %rsi
+    subq $32, %rsi
+    movq 0(%rcx), %r8
+    movq 8(%rcx), %r9
+    movq %r8, 0(%rsi)
+    movq %r9, 8(%rsi)
+    movq %rdx, 16(%rsi)
+    movq %rdx, %r10
+    xorq %rdx, %rdx
+    xorq %r8, %r8
+    movq $56, %rax
+    syscall
+    testq %rax, %rax
+    jnz .L_tl_linux_clone_parent
+    xorq %rbp, %rbp
+    pop %rax
+    pop %rdi
+    pop %rsi
+    addq $8, %rsp
+    call *%rax
+    movq %rax, %rdi
+    movq $60, %rax
+    syscall
+    ud2
+.L_tl_linux_clone_einval:
+    movq $-22, %rax
+.L_tl_linux_clone_parent:
+    ret
+    .size tl_linux_clone, . - tl_linux_clone
+
 "
     (runtime_common.compiler-backend-runtime-arena-basic-functions
       "%rdi"

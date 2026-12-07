@@ -4,7 +4,7 @@ args --no-entry --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
 target linux-x86_64 windows-x86_64
 opt 1 2
 repeatable
-in fn _tl___tl_lambda_crypto_x25519_derive_bang_0
+in fn _tl___tl_lambda_crypto_x25519_stdlib_crypto_x25519_derive_bang_0
 contains $254,
 match ^[[:space:]]+call .*crypto_curve25519_field_invert_or_zero_bang$
 in fn _tl_stdlib_crypto_curve25519_field_stdlib_crypto_curve25519_field_with_secret_field_quad_bang
@@ -13,20 +13,20 @@ after ^[[:space:]]+movl [$]80, %e(si|dx)$
 next-line ^[[:space:]]+call .*crypto_secret_wipe_words_bang$
 after ^[[:space:]]+movl [$]170, %e(si|dx)$
 next-line ^[[:space:]]+call .*crypto_secret_wipe_words_bang$
-in fn _tl___tl_lambda_crypto_x25519_generate_from_0
+in fn _tl___tl_lambda_crypto_x25519_stdlib_crypto_x25519_generate_from_0
 match ^[[:space:]]+call .*crypto_random_fill_random(_with)?_bang$
 count = 1 call .*crypto_x25519_clamp_bang
 after ^[[:space:]]+movl [$]4, %e(si|dx)$
 next-line ^[[:space:]]+call .*crypto_secret_wipe_words_bang$
-in fn _tl_crypto_x25519_generate_from
+in fn _tl_crypto_x25519_stdlib_crypto_x25519_generate_from
 contains crypto_stack_scrub_tree_bang
-in fn _tl___tl_lambda_crypto_x25519_agree_0
-narrow ranges:^[[:space:]]+call _tl_crypto_x25519_derive_bang$~^[[:space:]]+call .*crypto_secret_difference_bits$
+in fn _tl___tl_lambda_crypto_x25519_stdlib_crypto_x25519_agree_0
+narrow ranges:^[[:space:]]+call _tl_crypto_x25519_stdlib_crypto_x25519_derive_bang$~^[[:space:]]+call .*crypto_secret_difference_bits$
 after ^[[:space:]]+movl [$]32, %(edx|r8d)$
 next-line ^[[:space:]]+call .*crypto_secret_difference_bits$
-in fn _tl_crypto_x25519_agree
+in fn _tl_crypto_x25519_stdlib_crypto_x25519_agree
 contains crypto_stack_scrub_tree_bang
-in fn _tl_crypto_x25519_write_secret_bang
+in fn _tl_crypto_x25519_stdlib_crypto_x25519_write_secret_bang
 contains crypto_stack_scrub_tree_bang
 exec sh "{{root}}/tests/public-tools/x25519-flow.sh" "{{dir}}/out.s" "{{target}}" "{{dir}}" "{{opt}}"
 exit 0

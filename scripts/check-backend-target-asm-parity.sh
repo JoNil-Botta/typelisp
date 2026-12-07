@@ -342,6 +342,21 @@ normalize_asm() {
         {
             line = trim($0)
 
+            # Object-format symbol metadata, not body code: Win64 unwind
+            # (`.seh_*`, or its lowered end label and pushed `.xdata`/`.pdata`
+            # records) has no ELF spelling. A pushed record is skipped whole,
+            # before any function-boundary check: a COMDAT `.xdata` record
+            # carries its own `.globl`, which names the record, not a function.
+            if (in_unwind) {
+                if (line == ".popsection") in_unwind = 0
+                next
+            }
+            if (line ~ /^\.pushsection[ \t]+\.(xdata|pdata),/) {
+                in_unwind = 1
+                if (!active) entry_align = 0
+                next
+            }
+
             # Function entry alignment (runtime_prune.function-entry-align)
             # sits right before the `.globl` of the function it aligns. ELF
             # program text has no section switch between functions, so the
@@ -349,7 +364,7 @@ normalize_asm() {
             # section first, so it follows the switch. Attach it to the
             # function whose `.globl` follows on both targets. Any other use
             # of the line is compared as body code.
-            if (line == ".p2align 4" && !in_unwind) {
+            if (line == ".p2align 4") {
                 if (active) {
                     flush_held_align()
                     held_align = 1
@@ -389,20 +404,11 @@ normalize_asm() {
                 next
             }
 
-            # Object-format symbol metadata, not body code: Win64 unwind
-            # (`.seh_*`, or its lowered end label and pushed `.xdata`/`.pdata`
-            # records) has no ELF spelling, and the ELF symbol type/size
-            # (`.type NAME,@function` / `.size NAME, . - NAME`) has no COFF
-            # spelling. Neither contributes a byte to .text, so neither belongs
-            # in a target-to-target body comparison.
-            if (in_unwind) {
-                if (line == ".popsection") in_unwind = 0
-                next
-            }
-            if (line ~ /^\.pushsection[ \t]+\.(xdata|pdata),/) {
-                in_unwind = 1
-                next
-            }
+            # The rest of the Win64 unwind (`.seh_*`, or the lowered end
+            # label) and the ELF symbol type/size (`.type NAME,@function` /
+            # `.size NAME, . - NAME`) have no spelling on the other target.
+            # Neither contributes a byte to .text, so neither belongs in a
+            # target-to-target body comparison.
             if (line ~ /^\.L_tl_seh_end_[0-9]+:$/) {
                 next
             }
@@ -721,8 +727,67 @@ expected_target_asm_mismatch() {
     return 1
 }
 
+# A COFF program compiled against the prebuilt stdlib (the Windows host's own
+# target) holds only the user's functions, so the first one with a given
+# unwind shape publishes its `.xdata` record in a `discard` COMDAT whose
+# `.globl` sits inside the pushed section. The normalizer must skip that
+# record whole and still reach the next function's entry label.
+check_split_unwind_fixture() {
+    _suf_dir="$WORKDIR/split-unwind-fixture"
+    mkdir -p "$_suf_dir"
+    cat > "$_suf_dir/in.s" <<'EOF'
+.section .text,"xr",one_only,first
+.globl first
+first:
+    subq $88, %rsp
+.Lf1_entry:
+    movq %rcx, 8(%rsp)
+    addq $88, %rsp
+    ret
+.L_tl_seh_end_1:
+    .pushsection .xdata,"dr",discard,__tl_xdata_0104010004a20000
+    .globl __tl_xdata_0104010004a20000
+    .p2align 2
+__tl_xdata_0104010004a20000:
+    .byte 1, 4, 1, 0
+    .byte 4, 162    # UWOP_ALLOC_SMALL 88
+    .byte 0, 0
+    .popsection
+    .pushsection .pdata,"dr",associative,first
+    .rva first, .L_tl_seh_end_1, __tl_xdata_0104010004a20000
+    .popsection
+
+.section .text,"xr",one_only,second
+.globl second
+second:
+    subq $136, %rsp
+.Lf2_entry:
+    movq %rcx, 16(%rsp)
+    addq $136, %rsp
+    ret
+.L_tl_seh_end_2:
+    .pushsection .pdata,"dr",associative,second
+    .rva second, .L_tl_seh_end_2, __tl_xdata_0107020007011100
+    .popsection
+EOF
+    printf '%s\n' "FUNC first" ENTRY "movq %rcx, SLOT0(%rsp)" FRAME_TEARDOWN ret \
+        "FUNC second" ENTRY "movq %rcx, SLOT0(%rsp)" FRAME_TEARDOWN ret \
+        > "$_suf_dir/expected.norm"
+    if ! normalize_asm "$_suf_dir/in.s" "$_suf_dir/out.norm" first,second \
+            windows-x86_64 0 split_unwind_fixture ||
+            ! cmp -s "$_suf_dir/expected.norm" "$_suf_dir/out.norm"; then
+        echo "split-unwind fixture: a COMDAT .xdata record's .globl ended normalization early" >&2
+        diff -u "$_suf_dir/expected.norm" "$_suf_dir/out.norm" >&2 || true
+        return 1
+    fi
+}
+
 rm -rf "$LINUX_ASM_DIR" "$WINDOWS_ASM_DIR" "$LINUX_NORM_DIR" "$WINDOWS_NORM_DIR"
 mkdir -p "$LINUX_ASM_DIR" "$WINDOWS_ASM_DIR" "$LINUX_NORM_DIR" "$WINDOWS_NORM_DIR"
+
+if ! check_split_unwind_fixture; then
+    exit 1
+fi
 
 compile_all "$LINUX_ASM_DIR" linux-x86_64
 compile_all "$WINDOWS_ASM_DIR" windows-x86_64

@@ -4792,10 +4792,10 @@
             (= cls compiler-backend-group-word-class-f32)
             (= cls compiler-backend-group-word-class-f64)
             (and
-              (not (= dest compiler_abi.compiler-reg-id-invalid))
+              (!= dest compiler_abi.compiler-reg-id-invalid)
               (compiler_abi.compiler-abi-xmm-register-id? dest))
             (and
-              (not (= src compiler_abi.compiler-reg-id-invalid))
+              (!= src compiler_abi.compiler-reg-id-invalid)
               (compiler_abi.compiler-abi-xmm-register-id? src)))
           (set! has-group-or-xmm? true))))
     (for [i (iterator.range 0 plan.word-count)]
@@ -4807,19 +4807,18 @@
           [(= cls compiler-backend-group-word-class-sysv-mem)
             (when has-group-or-xmm? (set! reg-stack-or-mem? true))
             (when
-              (not (= src compiler_abi.compiler-reg-id-invalid))
+              (!= src compiler_abi.compiler-reg-id-invalid)
               (when
                 (or
                   (= src compiler_abi.compiler-reg-id-r10)
                   (= src compiler_abi.compiler-reg-id-r11)
                   (and
                     seen-stack?
-                    (not
-                      (=
-                        (bit-and
-                          stage-bit
-                          (be_operand.compiler-backend-scavenge-reg-id-bit src))
-                        0))))
+                    (!=
+                      (bit-and
+                        stage-bit
+                        (be_operand.compiler-backend-scavenge-reg-id-bit src))
+                      0)))
                 (set! reg-stack-or-mem? true))
               (for [j (iterator.range 0 i)]
                 (when
@@ -5048,7 +5047,7 @@
                           (=
                             (array-ref plan.classes j)
                             compiler-backend-group-word-class-sysv-mem)
-                          (not (= j-src compiler_abi.compiler-reg-id-invalid)))
+                          (!= j-src compiler_abi.compiler-reg-id-invalid))
                         (set!
                           gp-exclude
                           (bit-or

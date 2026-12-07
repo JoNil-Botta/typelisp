@@ -113411,13 +113411,13 @@
         (let
           [reached : i64 1]
           [expanded : i64 0]
-          (while (not (= reached expanded))
+          (while (!= reached expanded)
             (for [bi (iterator.range 0 count)]
               (let
                 [bit : i64 (shl 1 bi)]
                 (when
                   (and
-                    (not (= (bit-and reached bit) 0))
+                    (!= (bit-and reached bit) 0)
                     (= (bit-and expanded bit) 0))
                   (set! expanded (bit-or expanded bit))
                   (match (ir.compiler-ir-block-seq-borrow seq bi)

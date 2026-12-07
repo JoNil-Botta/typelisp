@@ -8063,6 +8063,195 @@ high:
       (asm-has? param-text "    movq %rdi, %r13\n" "    leaq 16(%rbp), %r12\n")
       (asm-lacks? param-text "movq 16(%rbp),"))))
 
+;; Regression (#10914): Linux SysV private by-memory aggregates
+;; (`__tl_internal_abi_mem_s<N>__...`) must never enter the GP-only parallel
+;; move path when an argument register conflicts, and any real register hazard
+;; (cross-swap around the memory arg, or an earlier arg dest clobbering the
+;; memory arg's pointer home) must resolve through the group call plan. On
+;; Win64, the same transport stays a GP pointer argument.
+(define (compiler-backend-private-memory-call-hazards-ok?) : bool
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [memory24 : ast.AstType
+      (Struct (ir.compiler-ir-symbol "__tl_internal_abi_mem_s24__transport"))]
+    [types : ast.AstTypeList
+      (ast.ast-type-cons
+        (& (I64))
+        (&
+          (ast.ast-type-cons
+            (& memory24)
+            (& (ast.ast-type-cons (& (I64)) (& (ast.ast-type-list-new)))))))]
+    [args-imm : ir.CompilerIrCallArgs
+      (ir.compiler-ir-call-args-from-seq
+        (&
+          (ir.compiler-ir-value-seq-prepend
+            (& (Var 0))
+            (&
+              (ir.compiler-ir-value-seq-prepend
+                (& (Var 1))
+                (&
+                  (ir.compiler-ir-value-seq-prepend
+                    (& (I64 -1))
+                    (& (ir.compiler-ir-value-seq-empty)))))))))]
+    [args-swap : ir.CompilerIrCallArgs
+      (ir.compiler-ir-call-args-from-seq
+        (&
+          (ir.compiler-ir-value-seq-prepend
+            (& (Var 0))
+            (&
+              (ir.compiler-ir-value-seq-prepend
+                (& (Var 1))
+                (&
+                  (ir.compiler-ir-value-seq-prepend
+                    (& (Var 2))
+                    (& (ir.compiler-ir-value-seq-empty)))))))))]
+    [diag : cdiag.CompilerDiagnostic (cdiag.compiler-diagnostic-at-start "" "")]
+    [index : be_state.CompilerBackendProgramIndex
+      (compiler-backend-program-index-build
+        bases
+        (ir.compiler-ir-function-seq-empty)
+        (ir.compiler-ir-extern-seq-empty))]
+    [rdx-conflict-asm : String
+      (match (be_calls.compiler-backend-emit-call-args
+        bases
+        be_state.CompilerBackendTarget.Linux
+        (Internal)
+        (reg-homes "%0=%rdx %1=%r9")
+        (& args-imm)
+        (& types)
+        false
+        0
+        0
+        0
+        0
+        0
+        (& diag)
+        index
+        2
+        index.backend-state)
+        [(Ok text) text]
+        [(Err _) ""])]
+    [swap-asm : String
+      (match (be_calls.compiler-backend-emit-call-args
+        bases
+        be_state.CompilerBackendTarget.Linux
+        (Internal)
+        (reg-homes "%0=%rsi %1=%r9 %2=%rdi")
+        (& args-swap)
+        (& types)
+        false
+        0
+        0
+        0
+        0
+        0
+        (& diag)
+        index
+        3
+        index.backend-state)
+        [(Ok text) text]
+        [(Err _) ""])]
+    [ptr-clobber-asm : String
+      (match (be_calls.compiler-backend-emit-call-args
+        bases
+        be_state.CompilerBackendTarget.Linux
+        (Internal)
+        (reg-homes "%0=%rdx %1=%rdi")
+        (& args-imm)
+        (& types)
+        false
+        0
+        0
+        0
+        0
+        0
+        (& diag)
+        index
+        2
+        index.backend-state)
+        [(Ok text) text]
+        [(Err _) ""])]
+    [win64-asm : String
+      (match (be_calls.compiler-backend-emit-call-args
+        bases
+        be_state.CompilerBackendTarget.Windows
+        (Internal)
+        (reg-homes "%0=%r8 %1=%r9")
+        (& args-imm)
+        (& types)
+        false
+        0
+        0
+        0
+        0
+        0
+        (& diag)
+        index
+        2
+        index.backend-state)
+        [(Ok text) text]
+        [(Err _) ""])]
+    [ptr-copy-pos : i64
+      (backend.compiler-backend-string-find-from
+        (& ptr-clobber-asm)
+        "0(%rsp)"
+        0)]
+    [ptr-mov-rdi-pos : i64
+      (backend.compiler-backend-string-find-from
+        (& ptr-clobber-asm)
+        "    movq %rdx, %rdi\n"
+        0)]
+    [swap-copy-pos : i64
+      (backend.compiler-backend-string-find-from (& swap-asm) "0(%rsp)" 0)]
+    [swap-mov-rdi-pos : i64
+      (backend.compiler-backend-string-find-from
+        (& swap-asm)
+        "    movq %rsi, %rdi\n"
+        0)]
+    (and
+      ;; Case 1: arg 0 in %rdx must not trigger GP-only parallel move.
+      (asm-has?
+        (& rdx-conflict-asm)
+        "    movq %rdx, %rdi\n"
+        "    movq %r9, %r10\n"
+        "0(%rsp)\n"
+        "16(%rsp)\n"
+        "    movq $-1, %rsi\n")
+      (asm-lacks?
+        (& rdx-conflict-asm)
+        "    movq %r9, %rsi\n"
+        "    movq $-1, %rdx\n")
+      ;; Case 2: %rsi <-> %rdi cross-swap around 24B SysV memory arg.
+      (asm-has?
+        (& swap-asm)
+        "    movq %r9, %r10\n"
+        "    movups %xmm15, 0(%rsp)\n"
+        "    movq %xmm15, 16(%rsp)\n"
+        "    movq %rsi, %rdi\n")
+      (asm-lacks?
+        (& swap-asm)
+        "    movq %rsi, %rdi\n    movq %rdi, %rsi\n"
+        "    movq %r9, %rsi\n")
+      (>= swap-copy-pos 0)
+      (> swap-mov-rdi-pos swap-copy-pos)
+      ;; Case 3: arg 1 pointer home in %rdi must be copied before arg 0 writes %rdi.
+      (asm-has?
+        (& ptr-clobber-asm)
+        "    movq %rdi, %r10\n"
+        "    movups %xmm15, 0(%rsp)\n"
+        "    movq %xmm15, 16(%rsp)\n"
+        "    movq %rdx, %rdi\n"
+        "    movq $-1, %rsi\n")
+      (>= ptr-copy-pos 0)
+      (> ptr-mov-rdi-pos ptr-copy-pos)
+      ;; Case 4: Win64 parity (24B transport stays a GP pointer arg).
+      (asm-has?
+        (& win64-asm)
+        "    movq %r8, %rcx\n"
+        "    movq %r9, %rdx\n"
+        "    movq $-1, %r8\n")
+      (asm-lacks? (& win64-asm) "0(%rsp)"))))
+
 ;; Region- and Invalidate-wrapped scalars keep their inner type's signedness
 ;; in every backend classifier (#9688). Source cannot spell an Invalidate
 ;; scalar (SPEC 3.3), so the private pool below builds both wrappers directly,
@@ -43402,6 +43591,7 @@ b_keep:
         (compiler-backend-ir-owned-private-abi-ok?)
         (compiler-backend-private-abi-signature-seeding-ok?)
         (compiler-backend-private-memory-transport-ok?)
+        (compiler-backend-private-memory-call-hazards-ok?)
         (compiler-backend-slice-reference-abi-classifiers-ok?)
         (compiler-backend-branded-arena-abi-ok?)
         (compiler-backend-slice-reference-abi-registers-ok?)

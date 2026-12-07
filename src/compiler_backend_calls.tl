@@ -1590,6 +1590,7 @@
         (compiler-backend-call-args-group-parallel-eligible?
           type-segment-bases
           target
+          convention
           args
           types
           false
@@ -3148,6 +3149,7 @@
       (compiler-backend-types-all-gp-int?
         type-segment-bases
         target
+        convention
         types
         c-abi?
         program-index))))
@@ -3155,6 +3157,7 @@
 (define (compiler-backend-types-all-gp-int-from?
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
   [types : (& types compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -3170,28 +3173,40 @@
             (compiler_ast_types.ast-type-id-fallback)))]
       (when
         (or
-          (be_operand.compiler-backend-float-type? ty)
+          (be_operand.compiler-backend-float-type? (& ty))
           (be_facts.compiler-backend-group-type?
             type-segment-bases
             program-index
-            ty)
+            (& ty))
           (compiler-backend-c-memory-aggregate-type?
             type-segment-bases
             target
             c-abi?
-            ty))
+            (& ty))
+          (and
+            (not c-abi?)
+            (be_state.compiler-backend-target-sysv-aggregates?
+              target
+              convention)
+            (>
+              (be_facts.compiler-backend-abi-memory-size-ref
+                type-segment-bases
+                (& ty))
+              0)))
         (return false))))
   true)
 
 (define (compiler-backend-types-all-gp-int?
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
   [types : (& types compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
   [program-index : be_state.CompilerBackendProgramIndex]) : bool
   (compiler-backend-types-all-gp-int-from?
     type-segment-bases
     target
+    convention
     (& types)
     c-abi?
     program-index
@@ -3680,6 +3695,7 @@
       (compiler-backend-types-all-gp-int?
         type-segment-bases
         target
+        convention
         types
         c-abi?
         program-index))))
@@ -4399,6 +4415,7 @@
 (define (compiler-backend-call-args-group-parallel-eligible?
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
   [args : (& args compiler_ir_types.CompilerIrCallArgs)]
   [types : (& types compiler_ast_types.AstTypeList)]
   [c-abi? : bool]
@@ -4406,6 +4423,7 @@
   (let
     [count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
     [has-group? : bool false]
+    [has-private-mem? : bool false]
     [ok : bool true]
     [index : i64 0]
     (while (and ok (< index count))
@@ -4422,16 +4440,28 @@
             type-segment-bases
             target
             c-abi?
-            ty)]
+            (& ty))]
+        [private-mem? : bool
+          (and
+            (not c-abi?)
+            (be_state.compiler-backend-target-sysv-aggregates?
+              target
+              convention)
+            (>
+              (be_facts.compiler-backend-abi-memory-size-ref
+                type-segment-bases
+                (& ty))
+              0))]
         (cond
           [mem-agg? (set! ok false)]
+          [private-mem? (set! has-private-mem? true)]
           [is-group?
             (match (be_facts.compiler-backend-call-arg-at args index)
               [(Var _) (set! has-group? true)]
               [_ (set! ok false)])]
           [else unit]))
       (set! index (+ index 1)))
-    (and ok has-group?)))
+    (and ok (or has-group? has-private-mem?))))
 
 (define (compiler-backend-group-word-source-reg
   [backend-state : be_state.CompilerBackendState]
@@ -4750,9 +4780,28 @@
   (let
     [reg-stack-or-mem? : bool false]
     [seen-stack? : bool false]
+    [has-group-or-xmm? : bool false]
     [stage-bit : i64
       (be_scalar.compiler-backend-stack-call-arg-stage-peek-bit backend-state)]
     [xmm15-id : i64 (+ compiler_abi.compiler-reg-id-xmm-base 15)]
+    (for [i (iterator.range 0 plan.word-count)]
+      (let
+        [cls : i64 (array-ref plan.classes i)]
+        [sub : i64 (array-ref plan.sub-indices i)]
+        [dest : i64 (array-ref plan.dests i)]
+        [src : i64 (array-ref plan.sources i)]
+        (when
+          (or
+            (>= sub 0)
+            (= cls compiler-backend-group-word-class-f32)
+            (= cls compiler-backend-group-word-class-f64)
+            (and
+              (not (= dest compiler_abi.compiler-reg-id-invalid))
+              (compiler_abi.compiler-abi-xmm-register-id? dest))
+            (and
+              (not (= src compiler_abi.compiler-reg-id-invalid))
+              (compiler_abi.compiler-abi-xmm-register-id? src)))
+          (set! has-group-or-xmm? true))))
     (for [i (iterator.range 0 plan.word-count)]
       (let
         [cls : i64 (array-ref plan.classes i)]
@@ -4760,7 +4809,26 @@
         [src : i64 (array-ref plan.sources i)]
         (cond
           [(= cls compiler-backend-group-word-class-sysv-mem)
-            (set! reg-stack-or-mem? true)]
+            (when has-group-or-xmm? (set! reg-stack-or-mem? true))
+            (when
+              (not (= src compiler_abi.compiler-reg-id-invalid))
+              (when
+                (or
+                  (= src compiler_abi.compiler-reg-id-r10)
+                  (= src compiler_abi.compiler-reg-id-r11)
+                  (and
+                    seen-stack?
+                    (not
+                      (=
+                        (bit-and
+                          stage-bit
+                          (be_operand.compiler-backend-scavenge-reg-id-bit src))
+                        0))))
+                (set! reg-stack-or-mem? true))
+              (for [j (iterator.range 0 i)]
+                (when
+                  (= (array-ref plan.dests j) src)
+                  (set! reg-stack-or-mem? true))))]
           [(not (= src compiler_abi.compiler-reg-id-invalid))
             (when
               (or
@@ -5214,6 +5282,7 @@
           (compiler-backend-call-args-group-parallel-eligible?
             type-segment-bases
             target
+            convention
             args
             types
             c-abi?

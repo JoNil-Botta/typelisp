@@ -2489,9 +2489,24 @@ st_e2e_listed_gap() {
         "$(ls "$(_selg_out first)/listed" | paste -sd ' ' -)" \
         "$(printf '%s\n' "$ST_SET_C1" "$_selg_c2" | sort | paste -sd ' ' -)"
 
+    # An artifact the walk rejects (another run attempt produced it) carries
+    # none of its listed entries.
+    _selg_art=$ST_E2E/listed-art/id-9052
+    cp "$_selg_art/producer.tsv" "$ST_E2E/listed-producer.tsv"
+    awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "run.attempt" { $2 = 2 } { print }' \
+        "$ST_E2E/listed-producer.tsv" > "$_selg_art/producer.tsv"
+    _selg_list "$ST_SET_C1" "$_selg_c2" "$_selg_c3" "$_selg_c4" "$_selg_c5"
+    st_eq "listed: a rejected artifact's listed entries are not carried" \
+        "$(_selg_run rejected "$_selg_c6" 906 | cut -d ' ' -f1-2) $(_selg_measured rejected)" \
+        "0 ok $_selg_c2 $_selg_c3"
+    cp "$ST_E2E/listed-producer.tsv" "$_selg_art/producer.tsv"
+
+    _selg_list "$ST_SET_C1" "$_selg_c2" "$_selg_c3" "$_selg_c4"
     st_eq "listed: the next run resumes and completes the account" \
         "$(_selg_run second "$_selg_c6" 906)" "0 ok yes clean 7"
     st_eq "listed: the next run measures only what remains" "$(_selg_measured second)" "$_selg_c3"
+    st_succeeds "listed: a carried entry keeps its M(p) record" \
+        cmp "$(_selg_out first)/listed/$_selg_c2/parent.tsv" "$(_selg_out second)/listed/$_selg_c2/parent.tsv"
     st_eq "listed: every merge is accounted in order" \
         "$(awk -F '\t' '$1 == "entry" { print $2 }' "$(_selg_out second)/account.tsv" | paste -sd ' ' -)" \
         "$ST_SET_C0 $ST_SET_C1 $_selg_c2 $_selg_c3 $_selg_c4 $_selg_c5 $_selg_c6"

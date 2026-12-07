@@ -1554,11 +1554,11 @@ sc_ledger_listed_measure() {
 
 # sc_ledger_listed_entries PLAN HEAD WORK OUT
 #   Each `listed` merge of the plan, oldest first, gets its entry: carried from
-#   the newest walked ledger artifact that uploaded it, or rebuilt here. M(m) is
-#   m's own verified reference, else the boundary its child's entry measured,
-#   else measured on this runner; M(m^1) is the previous merge's record, else
-#   m^1's reference, else measured. Attribution, comparability and the step
-#   follow the ordinary entry. Every listed entry is uploaded to OUT/listed so
+#   the newest accepted ledger artifact of the walk that uploaded it, with its
+#   M(p) record, or rebuilt here. M(m) is m's own verified reference, else the
+#   boundary its child's entry measured, else measured on this runner; M(m^1)
+#   is the previous merge's record, else m^1's reference, else measured.
+#   Attribution, comparability and the step follow the ordinary entry. Every listed entry is uploaded to OUT/listed so
 #   the next run carries it. Prints a problem; returns 1 on API errors, 2 on
 #   invalid evidence and 3 when the measurement budget ran out.
 sc_ledger_listed_entries() (
@@ -1574,7 +1574,9 @@ sc_ledger_listed_entries() (
         }
     _slle_runner=$_slle_work/runner.tsv
     awk -F '\t' '$1 == "gap" || $1 == "listed" { print $1 " " $2 }' "$_slle_plan" > "$_slle_work/order"
-    _slle_walked=$(cut -f1 "$_slle_out/walk.tsv")
+    # Only artifacts the walk accepted (their producer is this commit's run
+    # attempt) can carry a listed entry.
+    _slle_walked=$(awk -F '\t' '$4 == "present" { print $1 }' "$_slle_out/walk.tsv")
     _slle_prev=
     _slle_prev_landed=
     while read -r _slle_kind _slle_m; do
@@ -1601,6 +1603,9 @@ sc_ledger_listed_entries() (
                 [ "$(sc_record_get "$_slle_c/landed.tsv" ir_count)" = "$(sc_record_get "$_slle_c/entry.tsv" m_commit)" ]; then
                 cp "$_slle_c/entry.tsv" "$_slle_d/entry.tsv" &&
                     cp "$_slle_c/landed.tsv" "$_slle_in/landed.tsv" || return 2
+                if [ -f "$_slle_c/parent.tsv" ]; then
+                    cp "$_slle_c/parent.tsv" "$_slle_in/parent.tsv" || return 2
+                fi
                 _slle_carried=$_slle_x
                 break
             fi

@@ -47986,16 +47986,25 @@ exit:
     "an outer-loop-defined addend, a family of Adds sharing one base and one addend, and a base loaded in the landing block all split; one access does not pay for a surviving addend"))
 
 ;; --- invariant-offset Gep splitting: a refused preheader is not fatal --------
-;; Two candidate loops. `rem` comes first in block order and its header phi takes
-;; DIFFERENT values from its two outside predecessors, so
-;; `opt-loop-preheaders-header-reason` cannot fold them into one preheader
-;; and synthesis refuses -- the shape every unrolled loop's REMAINDER header has
-;; (the unroll guard supplies 0, the unroll body supplies the counter). `loopb`
+;; Two candidate loops. `rem` is the entry block itself (so it has no outside
+;; predecessor and preheader synthesis refuses with `no-outside`). `loopb`
 ;; behind it is an ordinary preheaderless candidate. Ending the synthesis round
 ;; at `rem` left `loopb` without a preheader and the pass rewrote nothing.
+;; A second test below covers the distinct-outside-header-phi remainder shape,
+;; which now synthesizes its own preheader with a preheader phi and splits too.
 (define (opt-gep-starved-test-rem-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%10 = phi [0, apre1], [%2, apre2], [%13, rem] : i64
+     %11 = add %3, %10 : i64
+     %12 = gep %0, %11 : i64
+     %14 = load %12 : i64
+     %13 = add %10, 1 : i64
+     %15 = lt %13, %2 : bool
+     branch %15, rem, bguard"))
+
+(define (opt-gep-starved-test-entry-rem-instrs) : ir.CompilerIrInstrSeq
+  (irt.instrs
+    "%10 = phi [%13, rem] : i64
      %11 = add %3, %10 : i64
      %12 = gep %0, %11 : i64
      %14 = load %12 : i64
@@ -48015,6 +48024,21 @@ exit:
 
 (define (opt-gep-starved-test-jump-to-rem) : ir.CompilerIrInstrSeq
   (irt.instrs "jump rem"))
+
+(define (opt-gep-starved-test-entry-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks-with-tail
+    (irt.blocks "exit:
+                   return 0")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "rem")
+      (opt-gep-starved-test-entry-rem-instrs))
+    (irt.block
+      "bguard:
+         %6 = lt 0, %2 : bool
+         branch %6, loopb, exit")
+    (ir.CompilerIrBlock.Block
+      (ir.compiler-ir-label "loopb")
+      (opt-gep-starved-test-loopb-instrs))))
 
 (define (opt-gep-starved-test-blocks) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
@@ -48047,7 +48071,7 @@ exit:
       (opt-gep-nested-test-params)
       (I64)
       32
-      (opt-gep-starved-test-blocks)
+      (opt-gep-starved-test-entry-blocks)
       Ordinary
       false)))
 
@@ -48059,9 +48083,8 @@ exit:
     [loopb-label : i64 (ir.compiler-ir-label "loopb")]
     [rem-label : i64 (ir.compiler-ir-label "rem")]
     (cond
-      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& split))))) 1]
-      ;; the second loop got its preheader even though the first refused one
-      [(not (= (ir.compiler-ir-block-list-count blocks) 8)) 2]
+      ;; the second loop got its preheader even though the entry-header loop refused one
+      [(not (= (ir.compiler-ir-block-list-count blocks) 5)) 2]
       [(not (= (opt-gep-offset-test-geps-in blocks pre-label) 1)) 3]
       [(not
           (opt.opt-value-eq
@@ -48074,7 +48097,7 @@ exit:
             (& (opt-gep-nested-test-gep-offset-in blocks loopb-label 0))
             (& (Var 20))))
         6]
-      ;; the refused loop is left exactly as it was
+      ;; the refused entry-header loop is left untouched
       [(not (= (opt-gep-offset-test-geps-in blocks rem-label) 1)) 7]
       [(not
           (opt.opt-value-eq
@@ -48090,6 +48113,39 @@ exit:
     (compiler-optimize-gep-offset-starved-self-test)
     42
     "a loop whose preheader cannot be synthesized only skips itself: later candidate loops still get theirs and split"))
+
+(test
+  gep-offset-synthesizes-distinct-header-phi-preheader
+  (let
+    [split : ir.CompilerIrFunction
+      (opt-gep-offset-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (Function
+          (opt-test-symbol "gep_offset_distinct_phi")
+          (opt-gep-nested-test-params)
+          (I64)
+          32
+          (opt-gep-starved-test-blocks)
+          Ordinary
+          false))]
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& split))]
+    [rem-pre : i64 (ir.compiler-ir-label "rem__preheader")]
+    [loopb-pre : i64 (ir.compiler-ir-label "loopb__preheader")]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& split))))
+      "gep_offset with distinct-outside-header-phi preheader synthesis verifies")
+    (test.assert-i64-eq
+      (ir.compiler-ir-block-list-count blocks)
+      9
+      "both rem and loopb synthesize preheaders")
+    (test.assert-i64-eq
+      (opt-gep-offset-test-geps-in blocks rem-pre)
+      1
+      "rem splits its invariant GEP into its synthesized preheader")
+    (test.assert-i64-eq
+      (opt-gep-offset-test-geps-in blocks loopb-pre)
+      1
+      "loopb splits its invariant GEP into its synthesized preheader")))
 
 ;; #9510: the loop's Add feeds only a Gep AFTER the loop. `after?` places that
 ;; Gep's base in the exit block, where the preheader cannot read it, so the pass
@@ -53629,6 +53685,309 @@ exit:
     100
     "a store through one checked-reference root is observed through another"))
 
+;; --- noreturn / trap-only read-only mod-ref & non-speculative LICM -----------
+;; A non-returning trap helper (`: never`, e.g. `tl_oob_abort` with TLI flag
+;; bit 8 set) has no returning path, so any external `unknown` write summary it
+;; carries in a `.tli` bundle must not poison callers such as
+;; `substring-bounds-check`. Callers whose only side effect is a guarded trap
+;; summarize as memory-clean (unlocking LICM on descriptor headers and marking
+;; loops read-only) while the guarded trap call itself never hoists past its
+;; guard.
+(test
+  mod-ref-noreturn-trap-only-readonly-and-no-speculative-hoist
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [globals : ir.CompilerIrGlobalSeq (ir.compiler-ir-global-seq-empty)]
+    [externs : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    [oob : i64 cbi.compiler-builtin-id-tl-oob-abort]
+    [ext-trap : i64 (opt-test-symbol "c193_ext_noreturn_trap")]
+    [ext-check : i64 (opt-test-symbol "c193_ext_trap_only_check")]
+    [entries : (__tl_dyn-array opt.OptExternalFnSummary)
+      (__tl_make-array opt.OptExternalFnSummary 3)]
+    ;; Seed `tl_oob_abort` and a custom noreturn extern with `ef = 8` (noreturn)
+    ;; and `cm = unknown`, mirroring a `.tli` summary built before the `: never`
+    ;; rule, plus an out-of-line trap-only check (`ef = 0`, `cm = 0`).
+    [_e0 : unit
+      (set!
+        (array-ref entries 0)
+        (opt.OptExternalFnSummary
+          oob
+          8
+          (opt.opt-call-memory-unknown-bit)
+          0
+          0
+          (__tl_make-array i64 0)))]
+    [_e1 : unit
+      (set!
+        (array-ref entries 1)
+        (opt.OptExternalFnSummary
+          ext-trap
+          8
+          (opt.opt-call-memory-unknown-bit)
+          0
+          0
+          (__tl_make-array i64 0)))]
+    [_e2 : unit
+      (set!
+        (array-ref entries 2)
+        (opt.OptExternalFnSummary
+          ext-check
+          0
+          0
+          (opt.opt-direct-call-clean-bits 0)
+          0
+          (__tl_make-array i64 0)))]
+    [ext-summaries (opt.OptExternalSummaries entries)]
+    [check-sym : i64 (opt-test-symbol "c193_bounds_check_helper")]
+    [local-never-sym : i64 (opt-test-symbol "c193_local_never_abort")]
+    [local-caller-sym : i64 (opt-test-symbol "c193_calls_local_never")]
+    [gen-oob-sym : i64 (opt-test-symbol "c193_gen_extern_tl_oob_abort")]
+    [gen-oob-caller-sym : i64 (opt-test-symbol "c193_calls_gen_oob_never")]
+    [check-fn : ir.CompilerIrFunction
+      (Function
+        check-sym
+        (irt.params "p=%0:u64, idx=%1:i64")
+        (Unit)
+        8
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (irt.instrs
+              "%2 = gep %0, 1 : i64
+               %3 = load %2 : i64
+               %4 = gt %1, %3 : bool
+               branch %4, trap, ok"))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (opt-test-instrs (ir.CompilerIrInstr.Call 5 oob (Nil) (Never))))
+          (Block (ir.compiler-ir-label "ok") (irt.instrs "return")))
+        Ordinary
+        false)]
+    [local-never-fn : ir.CompilerIrFunction
+      (Function
+        local-never-sym
+        (ir.compiler-ir-param-seq-empty)
+        (Never)
+        4
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (opt-test-instrs
+              (ir.CompilerIrInstr.Store
+                (opt-test-symbol "c193_diag_g")
+                (I64 1)
+                (I64))
+              (ir.CompilerIrInstr.Call 1 ext-trap (Nil) (Never)))))
+        Ordinary
+        false)]
+    [local-caller-fn : ir.CompilerIrFunction
+      (Function
+        local-caller-sym
+        (irt.params "c=%0:bool")
+        (Unit)
+        4
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (irt.instrs "branch %0, trap, ok"))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (opt-test-instrs
+              (ir.CompilerIrInstr.Call 1 local-never-sym (Nil) (Never))))
+          (Block (ir.compiler-ir-label "ok") (irt.instrs "return")))
+        Ordinary
+        false)]
+    [gen-oob-caller-fn : ir.CompilerIrFunction
+      (Function
+        gen-oob-caller-sym
+        (irt.params "c=%0:bool")
+        (Unit)
+        4
+        (ir.compiler-ir-blocks
+          (Block
+            (ir.compiler-ir-label "entry")
+            (irt.instrs "branch %0, trap, ok"))
+          (Block
+            (ir.compiler-ir-label "trap")
+            (opt-test-instrs
+              (ir.CompilerIrInstr.Call 1 gen-oob-sym (Nil) (Never))))
+          (Block (ir.compiler-ir-label "ok") (irt.instrs "return")))
+        Ordinary
+        false)]
+    [fn-seq : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& check-fn)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& local-never-fn)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& local-caller-fn)
+                (&
+                  (ir.compiler-ir-function-seq-prepend
+                    (& gen-oob-caller-fn)
+                    (& (ir.compiler-ir-function-seq-empty)))))))))]
+    (opt.opt-external-summaries-install!
+      (& globals)
+      (& externs)
+      (& ext-summaries))
+    (let
+      [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+      [call-memory : opt_i64_i64_map.Map
+        (opt.opt-call-memory-build bases (& fn-seq) 16)]
+      [clean : opt_i64_i64_map.Map
+        (opt.opt-direct-call-clean-map (& fn-seq) (& call-memory) 16)]
+      ;; Guarded-trap loop: descriptor length load in header, guarded call to
+      ;; `check-sym` inside `body` (only executed when `%1` is true). LICM must
+      ;; hoist the header load out of the loop while keeping the guarded call
+      ;; inside `trap_guard`, never hoisting it into `entry`.
+      [loop-blocks : ir.CompilerIrBlockList
+        (ir.compiler-ir-blocks
+          (Block (ir.compiler-ir-label "entry") (irt.instrs "jump header"))
+          (Block
+            (ir.compiler-ir-label "header")
+            (irt.instrs
+              "%3 = phi [0, entry], [%9, next] : i64
+               %4 = gep %0, 1 : i64
+               %5 = load %4 : i64
+               %6 = lt %3, %5 : bool
+               branch %6, body, exit"))
+          (Block
+            (ir.compiler-ir-label "body")
+            (irt.instrs "branch %1, trap_guard, next"))
+          (Block
+            (ir.compiler-ir-label "trap_guard")
+            (opt-test-instrs
+              (ir.CompilerIrInstr.Call
+                7
+                check-sym
+                (Two (box (ir.CompilerIrCallArgsTwo (Var 0) (Var 3))))
+                (Unit))
+              (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "next"))))
+          (Block
+            (ir.compiler-ir-label "next")
+            (irt.instrs "%9 = add %3, 1 : i64
+               jump header"))
+          (Block (ir.compiler-ir-label "exit") (irt.instrs "return %3")))]
+      [loop-fn : ir.CompilerIrFunction
+        (Function
+          (opt-test-symbol "c193_licm_trap_helper_loop")
+          (irt.params "arr=%0:(__tl_dyn-array i64), cond=%1:bool")
+          (I64)
+          12
+          loop-blocks
+          Ordinary
+          false)]
+      [opt-fn : ir.CompilerIrFunction
+        (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
+          bases
+          (& (opt.opt-cfg-context-build (opt.opt-function-blocks (& loop-fn))))
+          false
+          (& clean)
+          (& (opt_i64_i64_map.with-capacity 1))
+          (& (opt.opt-global-cell-summary-empty))
+          true
+          (& loop-fn))
+          [(Result next _) next])]
+      [opt-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& opt-fn))]
+      [entry-has-load? : bool
+        (match (opt.opt-cfg-find-block
+          (& opt-blocks)
+          (ir.compiler-ir-label "entry"))
+          [(Some (Block _ instrs))
+            (let
+              [found : bool false]
+              (for [i (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                  [(Load 5 _ _) (set! found true)]
+                  [_ unit]))
+              found)]
+          [(No) false])]
+      [entry-has-call? : bool
+        (match (opt.opt-cfg-find-block
+          (& opt-blocks)
+          (ir.compiler-ir-label "entry"))
+          [(Some (Block _ instrs))
+            (let
+              [found : bool false]
+              (for [i (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                  [(Call _ _ _ _) (set! found true)]
+                  [_ unit]))
+              found)]
+          [(No) false])]
+      [guard-has-call? : bool
+        (match (opt.opt-cfg-find-block
+          (& opt-blocks)
+          (ir.compiler-ir-label "trap_guard"))
+          [(Some (Block _ instrs))
+            (let
+              [found : bool false]
+              (for [i (iterator.range 0 instrs.len)]
+                (match (ir.compiler-ir-instr-seq-borrow instrs i)
+                  [(Call _ callee _ _)
+                    (when (= callee check-sym) (set! found true))]
+                  [_ unit]))
+              found)]
+          [(No) false])]
+      [readonly? : bool
+        (opt.opt-loop-call-readonly?
+          (& call-memory)
+          (& (__tl_make-array bool 0))
+          (ir.compiler-ir-block-list-view (& opt-blocks)))]
+      (test.assert-i64-eq
+        (opt_i64_i64_map.get-value-or
+          (& call-memory)
+          (ir.compiler-ir-symbol-id check-sym)
+          -1)
+        0
+        "trap-only helper calling seeded noreturn tl_oob_abort summarizes as call-memory 0")
+      (test.assert-i64-eq
+        (opt_i64_i64_map.get-value-or
+          (& call-memory)
+          (ir.compiler-ir-symbol-id local-never-sym)
+          -1)
+        0
+        "local : never function summarizes as call-memory 0 on the returning path")
+      (test.assert-i64-eq
+        (opt_i64_i64_map.get-value-or
+          (& call-memory)
+          (ir.compiler-ir-symbol-id local-caller-sym)
+          -1)
+        0
+        "caller whose only side effect is a local : never call summarizes as call-memory 0")
+      (test.assert-i64-eq
+        (opt_i64_i64_map.get-value-or
+          (& call-memory)
+          (ir.compiler-ir-symbol-id gen-oob-caller-sym)
+          -1)
+        0
+        "caller of an unsummarized non-builtin : never extern summarizes as call-memory 0")
+      (test.assert-true
+        (opt.opt-direct-call-memory-clean? (& clean) check-sym)
+        "trap-only bounds-check helper earns direct-call-clean memory-clean bit")
+      (test.assert-true
+        (opt.opt-direct-call-noreturn? ext-trap)
+        "external noreturn summary stays classified as ControlFlow")
+      (test.assert-true
+        (match (opt.opt-external-direct-call-effect ext-check)
+          [(MemoryRead) true]
+          [_ false])
+        "external call-memory-0 trap-only helper without indirect calls classifies as MemoryRead")
+      (test.assert-true
+        (opt.opt-verify-ok? (& (opt.opt-verify-function (& opt-fn))))
+        "LICM output after unlocking trap-only helper verifies")
+      (test.assert-true
+        entry-has-load?
+        "descriptor length load hoists into preheader across trap-only bounds-check call")
+      (test.assert-true
+        (and (not entry-has-call?) guard-has-call?)
+        "guarded trap-only call stays behind its guard and never speculatively hoists")
+      (test.assert-true
+        readonly?
+        "loop calling trap-only bounds-check helper is classified read-only"))
+    (opt.opt-external-summaries-clear!)))
+
 ;; --- ALIAS-3: the typed-word rule --------------------------------------------
 ;;
 ;; The shape the memory-root census is made of, in the smallest program that
@@ -54651,12 +55010,13 @@ exit:
          pre-two:
            jump loop
          loop:
-           %0 = phi [1, pre-one], [2, pre-two] : i64
+           %0 = phi [1, pre-one], [2, pre-two], [%1, body] : i64
            branch true, body, exit
          body:
+           %1 = add %0, 1 : i64
            jump loop
          exit:
-           return 0")]
+           return %0")]
     [conflict-reason : i64
       (opt.opt-loop-preheaders-header-reason
         (& conflict-input)
@@ -54664,9 +55024,39 @@ exit:
         (opt-preheader-two-entry-outside))]
     [conflict-blocks : ir.CompilerIrBlockList
       (opt.opt-loop-preheaders-blocks (& conflict-input))]
+    [conflict-fn : ir.CompilerIrFunction
+      (opt.opt-loop-preheaders-function
+        (&
+          (Function
+            (opt-test-symbol "preheader_conflict_phi")
+            (ir.compiler-ir-param-seq-empty)
+            (I64)
+            4
+            (irt.blocks
+              "entry:
+                 branch true, pre-one, pre-two
+               pre-one:
+                 jump loop
+               pre-two:
+                 jump loop
+               loop:
+                 %0 = phi [1, pre-one], [2, pre-two], [%1, body] : i64
+                 branch true, body, exit
+               body:
+                 %1 = add %0, 1 : i64
+                 jump loop
+               exit:
+                 return %0")
+            Ordinary
+            false)))]
+    [conflict-pre-count : i64
+      (match (opt.opt-cfg-find-block
+        (& conflict-blocks)
+        (ir.compiler-ir-label "loop__preheader"))
+        [(Some (Block _ instrs)) (ir.compiler-ir-instr-seq-count (& instrs))]
+        [(No) -1])]
     ;; The same shape with the two values EQUAL: the outside edges collapse and
-    ;; the pass takes it, which is what makes the clause above about the values
-    ;; and not about the predecessor count.
+    ;; no preheader phi is emitted (just `jump loop`).
     [agree-input : ir.CompilerIrBlockList
       (irt.blocks
         "entry:
@@ -54689,6 +55079,12 @@ exit:
         (opt-preheader-two-entry-outside))]
     [agree-blocks : ir.CompilerIrBlockList
       (opt.opt-loop-preheaders-blocks (& agree-input))]
+    [agree-pre-count : i64
+      (match (opt.opt-cfg-find-block
+        (& agree-blocks)
+        (ir.compiler-ir-label "loop__preheader"))
+        [(Some (Block _ instrs)) (ir.compiler-ir-instr-seq-count (& instrs))]
+        [(No) -1])]
     ;; A loop that already owns a safe preheader must come back untouched.
     [safe-input : ir.CompilerIrBlockList (opt-preheader-safe-blocks)]
     [safe-block-count : i64 (ir.compiler-ir-block-list-count safe-input)]
@@ -54705,14 +55101,21 @@ exit:
             (ir.compiler-ir-label "loop__preheader")))
         1]
       [(not (opt-preheader-loop-has-preheader? guard-blocks "loop" "body")) 2]
-      ;; The disagreeing header phi is refused, and by THAT clause.
-      [(not (= conflict-reason (opt.opt-preheader-reason-header-phi))) 3]
-      [(opt.opt-cfg-block-exists?
-          conflict-blocks
-          (ir.compiler-ir-label "loop__preheader"))
+      ;; The disagreeing header phi is admitted, synthesizes a preheader phi +
+      ;; jump, updates frame, and passes SSA verification.
+      [(not (= conflict-reason (opt.opt-preheader-reason-ok))) 3]
+      [(not
+          (opt.opt-cfg-block-exists?
+            conflict-blocks
+            (ir.compiler-ir-label "loop__preheader")))
         4]
-      [(opt-preheader-loop-has-preheader? conflict-blocks "loop" "body") 5]
-      ;; The agreeing header phi is admitted, and by the `ok` clause.
+      [(not (opt-preheader-loop-has-preheader? conflict-blocks "loop" "body"))
+        5]
+      [(not (= conflict-pre-count 2)) 12]
+      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& conflict-fn)))))
+        13]
+      [(not (= (opt.opt-function-frame (& conflict-fn)) 5)) 14]
+      ;; The agreeing header phi is admitted without emitting a preheader phi.
       [(not (= agree-reason (opt.opt-preheader-reason-ok))) 6]
       [(not
           (opt.opt-cfg-block-exists?
@@ -54720,6 +55123,7 @@ exit:
             (ir.compiler-ir-label "loop__preheader")))
         7]
       [(not (opt-preheader-loop-has-preheader? agree-blocks "loop" "body")) 8]
+      [(not (= agree-pre-count 1)) 15]
       ;; The loop that already owns one is left alone: no block added, no
       ;; instruction added, and no synthesized label anywhere.
       [(not (= (ir.compiler-ir-block-list-count safe-blocks) safe-block-count))
@@ -54735,6 +55139,171 @@ exit:
           (ir.compiler-ir-label "loop__preheader"))
         11]
       [else 42])))
+
+(test
+  preheader-synthesis-distinct-outside-header-phis
+  (let
+    [input : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "preheader_multi_phi")
+        (irt.params "a=%0:i64, b=%1:i64, c=%2:bool")
+        (I64)
+        10
+        (irt.blocks
+          "entry:
+             branch %2, left, right
+           left:
+             jump loop
+           right:
+             jump loop
+           loop:
+             %3 = phi [%0, left], [%1, right], [%6, body] : i64
+             %4 = phi [10, left], [10, right], [%7, body] : i64
+             %5 = phi [0, left], [5, right], [%8, body] : i64
+             branch %2, body, exit
+           body:
+             %6 = add %3, 1 : i64
+             %7 = add %4, 2 : i64
+             %8 = add %5, 3 : i64
+             jump loop
+           exit:
+             %9 = add %3, %5 : i64
+             return %9")
+        Ordinary
+        false)]
+    [out : ir.CompilerIrFunction (opt.opt-loop-preheaders-function (& input))]
+    [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out))]
+    [pre-label : i64 (ir.compiler-ir-label "loop__preheader")]
+    [loop-label : i64 (ir.compiler-ir-label "loop")]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "synthesized preheader with mixed agreeing and disagreeing header phis verifies")
+    (test.assert-i64-eq
+      (opt.opt-function-frame (& out))
+      12
+      "only the two disagreeing header phis allocate fresh preheader phi vars")
+    (test.assert-true
+      (opt-preheader-loop-has-preheader?
+        (opt.opt-function-blocks (& out))
+        "loop"
+        "body")
+      "synthesized block is recognized as the loop's safe preheader")
+    (match (opt.opt-cfg-find-block (& blocks) pre-label)
+      [(Some (Block _ instrs))
+        (test.assert-i64-eq
+          instrs.len
+          3
+          "preheader holds two synthesized phis followed by jump loop")
+        (test.assert-true
+          (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+            [(Phi 10 inputs _) (= inputs.len 2)]
+            [_ false])
+          "first preheader phi merges left and right edges into %10")
+        (test.assert-true
+          (match (ir.compiler-ir-instr-seq-borrow instrs 1)
+            [(Phi 11 inputs _) (= inputs.len 2)]
+            [_ false])
+          "second preheader phi merges left and right edges into %11")
+        (test.assert-true
+          (match (ir.compiler-ir-instr-seq-borrow instrs 2)
+            [(Jump target) (= target loop-label)]
+            [_ false])
+          "preheader terminates with unconditional jump to loop header")]
+      [(No) (test.assert-true false "loop__preheader block must exist")])
+    (match (opt.opt-cfg-find-block (& blocks) loop-label)
+      [(Some (Block _ instrs))
+        (test.assert-true
+          (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+            [(Phi 3 inputs _)
+              (let
+                [first (ir.compiler-ir-phi-input-seq-borrow inputs 0)]
+                (and
+                  (= inputs.len 2)
+                  (= first.label pre-label)
+                  (opt.opt-value-eq (& first.value) (& (Var 10)))))]
+            [_ false])
+          "first header phi reads %10 from loop__preheader plus backedge")
+        (test.assert-true
+          (match (ir.compiler-ir-instr-seq-borrow instrs 1)
+            [(Phi 4 inputs _)
+              (let
+                [first (ir.compiler-ir-phi-input-seq-borrow inputs 0)]
+                (and
+                  (= inputs.len 2)
+                  (= first.label pre-label)
+                  (opt.opt-value-eq (& first.value) (& (I64 10)))))]
+            [_ false])
+          "agreeing header phi reads constant 10 directly from loop__preheader")]
+      [(No) (test.assert-true false "loop header block must exist")])))
+
+(test
+  preheader-synthesis-refuses-remainder-and-simd-tail-header-phis
+  (let
+    [tail-fn : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "preheader_simd_tail")
+        (irt.params "a=%0:i64, b=%1:i64, c=%2:bool")
+        (I64)
+        8
+        (irt.blocks
+          "entry:
+             branch %2, left, right
+           left:
+             jump foreach_tail_header.1
+           right:
+             jump foreach_tail_header.1
+           foreach_tail_header.1:
+             %3 = phi [%0, left], [%1, right], [%4, tail_body] : i64
+             branch %2, tail_body, exit
+           tail_body:
+             %4 = add %3, 1 : i64
+             jump foreach_tail_header.1
+           exit:
+             return %3")
+        Ordinary
+        false)]
+    [rem-fn : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "preheader_unroll_rem")
+        (irt.params "a=%0:i64, b=%1:i64, c=%2:bool")
+        (I64)
+        8
+        (irt.blocks
+          "entry:
+             branch %2, loop__unroll_body, right
+           loop__unroll_body:
+             jump loop
+           right:
+             jump loop
+           loop:
+             %3 = phi [%0, loop__unroll_body], [%1, right], [%4, body] : i64
+             branch %2, body, exit
+           body:
+             %4 = add %3, 1 : i64
+             jump loop
+           exit:
+             return %3")
+        Ordinary
+        false)]
+    [tail-out : ir.CompilerIrFunction
+      (opt.opt-loop-preheaders-function (& tail-fn))]
+    [rem-out : ir.CompilerIrFunction
+      (opt.opt-loop-preheaders-function (& rem-fn))]
+    [tail-blocks : ir.CompilerIrBlockList
+      (opt.opt-function-blocks (& tail-out))]
+    [rem-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& rem-out))]
+    (test.assert-true
+      (not
+        (opt.opt-cfg-block-exists?
+          (& tail-blocks)
+          (ir.compiler-ir-label "foreach_tail_header.1__preheader")))
+      "SPMD scalar tail loop with distinct outside header phis is left unsplit")
+    (test.assert-true
+      (not
+        (opt.opt-cfg-block-exists?
+          (& rem-blocks)
+          (ir.compiler-ir-label "loop__preheader")))
+      "already-unrolled remainder loop with distinct outside header phis is left unsplit")))
 
 ;; --- BCE-3 follow-up: the versioner reports a finished loop as finished ------
 ;;
@@ -77971,8 +78540,8 @@ done:
                    %7 = eq %0, 12 : i64
                    branch %7, hit, miss")))
 
-;; Same six links, but the third one also stores: the path the rewrite would
-;; replace is no longer side-effect free.
+;; Same six links, but the fourth one also stores: neither the 3-link prefix
+;; before it nor the 3-link suffix starting at it reaches the 4-link floor.
 (define (opt-bit-test-impure-blocks) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks-with-tail
     (opt-bit-test-arms)
@@ -77986,11 +78555,11 @@ done:
            branch %3, hit, l2")
     (irt.block
       "l2:
-             store_ptr %1, 7 : i64
              %4 = eq %0, 10 : i64
              branch %4, hit, l3")
     (irt.block
       "l3:
+               store_ptr %1, 7 : i64
                %5 = eq %0, 13 : i64
                branch %5, hit, l4")
     (irt.block
@@ -78002,9 +78571,9 @@ done:
                    %7 = eq %0, 12 : i64
                    branch %7, hit, miss")))
 
-;; Six links whose union spans 100: no six of them share a 64-wide window.
+;; Six links spaced by 30: no four of them share a 64-wide window.
 (define (opt-bit-test-wide-blocks) : ir.CompilerIrBlockList
-  (opt-bit-test-equality-chain (__tl_make-array 0 10 20 30 40 100)))
+  (opt-bit-test-equality-chain (__tl_make-array 0 30 60 90 120 150)))
 
 ;; Two links: shorter than the profitability floor.
 (define (opt-bit-test-short-blocks) : ir.CompilerIrBlockList
@@ -78257,6 +78826,64 @@ done:
   (when (opt-bit-test-changed? (opt-bit-test-short-blocks)) (return 4))
   (when (opt-bit-test-changed? (opt-bit-test-unsigned-blocks)) (return 5))
   42)
+
+(test
+  bit-test-four-link-floor-admits-four-and-five-refuses-three
+  (let
+    [four-chain : ir.CompilerIrBlockList
+      (opt-bit-test-equality-chain (__tl_make-array 10 12 17 25))]
+    [four-blocks : ir.CompilerIrBlockList
+      (opt-bit-test-result-blocks
+        (opt-bit-test-equality-chain (__tl_make-array 10 12 17 25)))]
+    [five-chain : ir.CompilerIrBlockList
+      (opt-bit-test-equality-chain (__tl_make-array 3 7 11 15 20))]
+    [three-chain : ir.CompilerIrBlockList
+      (opt-bit-test-equality-chain (__tl_make-array 10 12 17))]
+    [live-head-four : ir.CompilerIrBlockList
+      (irt.blocks
+        "c0:
+           %2 = eq %0, 113 : i64
+           branch %2, hit, c1
+         c1:
+           %3 = eq %0, 108 : i64
+           branch %3, hit, c2
+         c2:
+           %4 = eq %0, 119 : i64
+           branch %4, hit, c3
+         c3:
+           %5 = eq %0, 98 : i64
+           branch %5, hit, miss
+         hit:
+           branch %2, hit_q, hit_other
+         hit_q:
+           return 2
+         hit_other:
+           return 1
+         miss:
+           return 0")]
+    (test.assert-true
+      (opt-bit-test-changed? four-chain)
+      "a four-link equality chain collapses to a bitmask test")
+    (test.assert-true
+      (opt-bit-test-result-verified?
+        (opt-bit-test-equality-chain (__tl_make-array 10 12 17 25)))
+      "rewritten four-link equality chain verifies")
+    (test.assert-true
+      (opt-bit-test-shape-ok? (& four-blocks) 10 15 32901)
+      "four-link chain [10,12,17,25] produces base 10, width 15, mask 32901")
+    (test.assert-true
+      (opt-bit-test-changed? five-chain)
+      "a five-link equality chain collapses to a bitmask test")
+    (test.assert-true
+      (opt-bit-test-result-verified?
+        (opt-bit-test-equality-chain (__tl_make-array 3 7 11 15 20)))
+      "rewritten five-link equality chain verifies")
+    (test.assert-true
+      (not (opt-bit-test-changed? three-chain))
+      "a three-link equality chain remains below the four-link floor")
+    (test.assert-true
+      (not (opt-bit-test-changed? live-head-four))
+      "a four-link chain whose head compare is live outside the branch only retires three compares and stays a chain")))
 
 ;; --- bit_test: a two-sided range pair -> one unsigned range compare ----------
 ;;

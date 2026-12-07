@@ -753,13 +753,13 @@
 
 (define (compiler-registries-identity
   [registries : (& registries CompilerRegistries)]) : i64
-  (match (compiler-registries-reference-shared-view registries)
+  (match registries
     [(CompilerRegistries _ _ identity) identity]))
 
 (define (compiler-symbols-lookup-value-id
   [symbols : (& symbols CompilerSymbols)]
   [name-id : i64]) : option_i64.Option
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values _ _ _ _ _)
       (match (compiler-symbol-map-lookup-id
         (& values)
@@ -773,7 +773,7 @@
 (define (compiler-symbols-lookup-type-id
   [symbols : (& symbols CompilerSymbols)]
   [name-id : i64]) : option_i64.Option
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols _ types _ _ _ _)
       (compiler-symbol-map-lookup-id
         (& types)
@@ -810,7 +810,7 @@
 (define (compiler-symbols-lookup-macro-id
   [symbols : (& symbols CompilerSymbols)]
   [name-id : i64]) : option_i64.Option
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols _ _ macros _ _ _)
       (compiler-symbol-map-lookup-id
         (& macros)
@@ -826,7 +826,7 @@
   [symbols : (& symbols CompilerSymbols)]
   [name-id : i64]
   [fallback : i64]) : i64
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values _ _ _ _ _)
       (let
         [handle : i64
@@ -849,7 +849,7 @@
   [symbols : (& symbols CompilerSymbols)]
   [name-id : i64]
   [fallback : i64]) : i64
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols _ types _ _ _ _)
       (let
         [handle : i64
@@ -871,7 +871,7 @@
     [(CompilerSymbols _ _ _ _ owner-module-ids _) owner-module-ids]))
 
 (define (compiler-symbols-decl-count [symbols : (& symbols CompilerSymbols)]) : i64
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols _ _ _ _ _ decl-count) decl-count]))
 
 (define (compiler-symbols-growth-capacity [capacity : i64] [required : i64]) : i64
@@ -1623,7 +1623,7 @@
   [symbols : (& symbols CompilerSymbols)]
   [module-id : i64]
   [name-id : i64]) : option_i64.Option
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values _ _ _ _ _)
       (compiler-symbol-map-lookup-id
         (& values)
@@ -1633,7 +1633,7 @@
   [symbols : (& symbols CompilerSymbols)]
   [module-id : i64]
   [name-id : i64]) : option_i64.Option
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols _ types _ _ _ _)
       (compiler-symbol-map-lookup-id
         (& types)
@@ -1643,7 +1643,7 @@
   [symbols : (& symbols CompilerSymbols)]
   [module-id : i64]
   [name-id : i64]) : option_i64.Option
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols _ _ macros _ _ _)
       (compiler-symbol-map-lookup-id
         (& macros)
@@ -1654,7 +1654,7 @@
   [module-id : i64]
   [name-id : i64]
   [fallback : i64]) : i64
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols values _ _ _ _ _)
       (let
         [handle : i64
@@ -1670,7 +1670,7 @@
   [module-id : i64]
   [name-id : i64]
   [fallback : i64]) : i64
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols _ types _ _ _ _)
       (let
         [handle : i64
@@ -1686,7 +1686,7 @@
   [module-id : i64]
   [name-id : i64]
   [fallback : i64]) : i64
-  (match (compiler-symbols-reference-shared-view symbols)
+  (match symbols
     [(CompilerSymbols _ _ macros _ _ _)
       (let
         [handle : i64
@@ -3508,7 +3508,7 @@
 (define (compiler-registries-lookup-variant-id
   [registries : (& registries CompilerRegistries)]
   [name-id : i64]) : option_i64.Option
-  (match (compiler-registries-reference-shared-view registries)
+  (match registries
     [(CompilerRegistries variants _ _)
       (match (compiler-symbol-map-lookup-id
         (& variants)
@@ -3522,7 +3522,7 @@
 (define (compiler-registries-lookup-variant-key-id
   [registries : (& registries CompilerRegistries)]
   [key-id : i64]) : option_i64.Option
-  (match (compiler-registries-reference-shared-view registries)
+  (match registries
     [(CompilerRegistries variants _ _)
       (compiler-symbol-map-lookup-id (& variants) key-id)]))
 
@@ -3530,7 +3530,7 @@
   [registries : (& registries CompilerRegistries)]
   [struct-name-id : i64]
   [field-name-id : i64]) : option_i64.Option
-  (match (compiler-registries-reference-shared-view registries)
+  (match registries
     [(CompilerRegistries _ fields _)
       (compiler-symbol-map-lookup-id
         (& fields)
@@ -3540,7 +3540,7 @@
   [registries : (& registries CompilerRegistries)]
   [name-id : i64]
   [fallback : i64]) : i64
-  (match (compiler-registries-reference-shared-view registries)
+  (match registries
     [(CompilerRegistries variants _ _)
       (let
         [handle : i64
@@ -3563,7 +3563,7 @@
   [registries : (& registries CompilerRegistries)]
   [key-id : i64]
   [fallback : i64]) : i64
-  (match (compiler-registries-reference-shared-view registries)
+  (match registries
     [(CompilerRegistries variants _ _)
       (let
         [handle : i64
@@ -3577,7 +3577,7 @@
   [struct-name-id : i64]
   [field-name-id : i64]
   [fallback : i64]) : i64
-  (match (compiler-registries-reference-shared-view registries)
+  (match registries
     [(CompilerRegistries _ fields _)
       (let
         [handle : i64

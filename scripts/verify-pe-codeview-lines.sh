@@ -484,7 +484,7 @@ cmp "$RUN/comdat.exe" "$RUN/cv-release.exe"
 reject "$((cv_raw + 8))" '\377\377\377\377' "$((cv_raw + 8))" 'C13 subsection extent or alignment'
 reject "$((cv_raw + 34))" '\001' "$((cv_raw + 34))" 'nonzero C13 subsection padding'
 reject "$((cv_raw + 44))" '\002' "$((cv_raw + 44))" 'invalid C13 filename offset'
-reject "$((cv_raw + 48))" '\001' "$((cv_raw + 48))" 'expected C13 checksum kind none'
+reject "$((cv_raw + 48))" '\001' "$((cv_raw + 48))" 'unsupported C13 checksum entry'
 reject "$line" '\001' "$line" 'nonzero C13 SECREL addend'
 reject "$((line + 4))" '\001' "$((line + 4))" 'nonzero C13 SECTION addend'
 reject "$((line + 6))" '\002' "$((line + 6))" 'unsupported C13 line flags'

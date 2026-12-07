@@ -2853,7 +2853,8 @@
           out)))
     out))
 
-(define (lint-program-has-unused-unsafe-candidate? [program : ast.AstProgram]) : bool
+(define (lint-program-has-unused-unsafe-candidate?
+  [program : (& program ast.AstProgram)]) : bool
   (lint-unsafe-program-has-candidate? program))
 
 (defstruct LintUnusedUnsafeExactName
@@ -3869,10 +3870,13 @@
             (&mut scope)))))
     out))
 
-(define (lint-unsafe-program-has-candidate? [program : ast.AstProgram]) : bool
+(define (lint-unsafe-program-has-candidate?
+  [program : (& program ast.AstProgram)]) : bool
   (match program
     [(Program decls)
-      (__tl-project-field (lint-unsafe-scan-decl-list (deref decls)) candidate)]))
+      (__tl-project-field
+        (lint-unsafe-scan-decl-list (& (deref decls)))
+        candidate)]))
 
 ;: Whether a declaration in module `target-module-id` of `decls` calls a
 ;: catalogued bare stdlib.string helper its module's globals do not shadow.

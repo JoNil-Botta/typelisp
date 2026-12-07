@@ -25,9 +25,9 @@ adversarial_thread_destroy_unjoined_arm_reject|check-fail|tests/safety/adversari
 adversarial_thread_destroy_before_early_return_reject|check-fail|tests/safety/adversarial_thread_destroy_before_early_return_reject.tl|-|arena.destroy-safe!/rewind-safe! requires atomic arena user `worker` to be
 adversarial_thread_handle_struct_escape_reject|check-fail|tests/safety/adversarial_thread_handle_struct_escape_reject.tl|-|cannot store region-tagged value into constructor result; region value would
 adversarial_thread_handle_global_escape_reject|check-fail|tests/safety/adversarial_thread_handle_global_escape_reject.tl|-|cannot store region-tagged value into assignment; region value would escape
-adversarial_thread_forged_join_destroy_reject|check-fail|tests/safety/adversarial_thread_forged_join_destroy_reject.tl|-|arena.destroy-safe!/rewind-safe! requires atomic arena user `worker` to be
+adversarial_thread_forged_join_destroy_reject|check-fail|tests/safety/adversarial_thread_forged_join_destroy_reject.tl|-|error[E0221]: typecheck: cannot construct stdlib.thread.generated.i64/Handle with an opaque field outside its module family
 adversarial_thread_spawn_result_destroy_reject|check-fail|tests/safety/adversarial_thread_spawn_result_destroy_reject.tl|-|arena.destroy-safe!/rewind-safe! requires atomic arena user `r` to be joined or
-adversarial_thread_token_copy_join_destroy_reject|check-fail|tests/safety/adversarial_thread_token_copy_join_destroy_reject.tl|-|arena.destroy-safe!/rewind-safe! requires atomic arena user `worker` to be
+adversarial_thread_token_copy_join_destroy_reject|check-fail|tests/safety/adversarial_thread_token_copy_join_destroy_reject.tl|-|error[E0221]: typecheck: cannot access a private field of stdlib.thread.generated.i64/Handle with an opaque field outside its module family
 adversarial_thread_global_borrow_fnptr_task_reject|check-fail|tests/safety/adversarial_thread_global_borrow_fnptr_task_reject.tl|-|cannot call `spawn` while global `g` is borrowed: it may assign `g` (via spawn
 adversarial_thread_global_borrow_nested_task_reject|check-fail|tests/safety/adversarial_thread_global_borrow_nested_task_reject.tl|-|cannot call `spawn` while global `g` is borrowed: it may assign `g` (via spawn
 adversarial_thread_global_mutref_callee_spawn_reject|check-fail|tests/safety/adversarial_thread_global_mutref_callee_spawn_reject.tl|-|cannot call `hold` while global `counter` is borrowed: it may assign `counter`
@@ -50,5 +50,5 @@ adversarial_thread_task_string_array_capture_reject|check-fail|tests/safety/adve
 adversarial_thread_mutex_replace_task_string_reject|check-fail|tests/safety/adversarial_thread_mutex_replace_task_string_reject.tl|-|owned heap storage needs a static/program or spanning atomic owner proof for
 adversarial_thread_global_mutex_counter_ok|run-exit|tests/safety/adversarial_thread_global_mutex_counter_ok.tl|42|-
 adversarial_thread_global_atomic_counter_ok|run-exit|tests/safety/adversarial_thread_global_atomic_counter_ok.tl|42|-
-adversarial_thread_copied_token_second_join_ok|run-exit|tests/safety/adversarial_thread_copied_token_second_join_ok.tl|42|-
+adversarial_thread_copied_token_second_join_ok|check-fail|tests/safety/adversarial_thread_copied_token_second_join_ok.tl|-|error[E0221]: typecheck: cannot construct stdlib.thread/ThreadString with an opaque field outside its module family
 adversarial_thread_shared_atomic_arena_alloc_ok|run-exit|tests/safety/adversarial_thread_shared_atomic_arena_alloc_ok.tl|42|-

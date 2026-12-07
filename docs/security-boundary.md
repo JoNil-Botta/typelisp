@@ -4639,9 +4639,12 @@ The native producer and host consume the same callback collector. Imports bind b
 | `expr-continue` | `compiler-comptime-host-callback-expr-continue` |
 | `run-ops` | `compiler-comptime-host-callback-run-ops` |
 | `expr-comptime` | `compiler-comptime-host-callback-expr-comptime` |
+| `expr-scoped-list` | `compiler-comptime-host-callback-expr-scoped-list` |
+| `expr-binder-node` | `compiler-comptime-host-callback-expr-binder-node` |
+| `expr-with-resource` | `compiler-comptime-host-callback-expr-with-resource` |
 | `borrowed-owner-hook` | `compiler-comptime-host-callback-borrowed-owner-hook` |
 
-Named callbacks: 187. The separate abort slot is at byte offset 56.
+Named callbacks: 190. The separate abort slot is at byte offset 56.
 
 ## Compiler and backend assumptions
 

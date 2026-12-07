@@ -562,16 +562,16 @@
       (compiler-typecheck-with-alloc-string-helper-source
         "(define (use [text : String]) : i64 (__tl_string_length text))
 (define (main) : i64
-  (with-arena phase (use (string.int->string 42))))")
+  (with-arena phase (let [text : String (string.int->string 42)] (with-arena inner (use text)))))")
       "error[E0205]: typecheck: cannot pass region-tagged value to function parameter; region value would escape
-  --> :13:26
+  --> :13:89
    |
-13 |   (with-arena phase (use (string.int->string 42))))
-   |                          ^^^^^^^^^^^^^^^^^^^^^^
-  --> :13:26
+13 |   (with-arena phase (let [text : String (string.int->string 42)] (with-arena inner (use text)))))
+   |                                                                                         ^
+  --> :13:89
    |
-13 |   (with-arena phase (use (string.int->string 42))))
-   |                          ^^^^^^^^^^^^^^^^^^^^^^ this argument carries an arena region that the parameter does not accept
+13 |   (with-arena phase (let [text : String (string.int->string 42)] (with-arena inner (use text)))))
+   |                                                                                         ^ this argument carries an arena region that the parameter does not accept
    = help: pass an owned clone, keep the call inside the value's arena/scope, or use with-escape to clone out a supported arena result before passing it
 ")
     (compiler-typecheck-rendered-error-ok?
@@ -4072,7 +4072,7 @@
   (with-arena r
     (let
       [s : String (string.int->string 41)]
-      (sink s))))")
+      (with-arena inner (sink s)))))")
       "typecheck: cannot pass region-tagged value to function parameter; region value would escape")
     (compiler-typecheck-error-ok?
       (compiler-typecheck-with-alloc-string-helper-source

@@ -55,13 +55,14 @@
   (unsafe
     (define (configure
       [host : net.NetAdapter]
+      [kernel : core.HandleInformation]
       [table : ws.WinsockTable]
       [socket : u64]
       [req : net.NetRequest]
       [calls : (&mut i64)]) : net.NetStatus
       (try
         (unsafe
-          (core.prepare-socket host table socket req calls)))
+          (core.prepare-socket-with host kernel table socket req calls)))
       (let
         [family : i64 (net.address-family req.address)]
         [name : core.Name (core.encode req.address)]
@@ -115,6 +116,7 @@
   (unsafe
     (define (create-socket
       [host : net.NetAdapter]
+      [kernel : core.HandleInformation]
       [req : net.NetRequest]
       [calls : (&mut i64)]
       [table : ws.WinsockTable]
@@ -145,7 +147,7 @@
             (let
               [result : net.NetStatus
                 (unsafe
-                  (configure host table socket req calls))]
+                  (configure host kernel table socket req calls))]
               (match result
                 [(Err e)
                   (unsafe
@@ -161,6 +163,7 @@
   (unsafe
     (define (create
       [host : net.NetAdapter]
+      [kernel : core.HandleInformation]
       [req : net.NetRequest]
       [calls : (&mut i64)]) : net.NetStep
       ;; Direct dispatch also requires a prepared adapter. A published table
@@ -201,7 +204,14 @@
                             (unsafe
                               (core.duplicate req.token lease home table)))
                           (unsafe
-                            (create-socket host req calls table lease home)))])])])]
+                            (create-socket
+                              host
+                              kernel
+                              req
+                              calls
+                              table
+                              lease
+                              home)))])])])]
           (match step
             [(Created _) unit]
             [_
@@ -372,6 +382,7 @@
   (unsafe
     (define (operate
       [host : net.NetAdapter]
+      [kernel : core.HandleInformation]
       [refs : (MutPtr i64)]
       [socket : u64]
       [family : i64]
@@ -411,7 +422,7 @@
             (socket-name table socket family req))]
         [(Accept)
           (unsafe
-            (tcp.accept-one host table socket family req calls))]
+            (tcp.accept-one host kernel table socket family req calls))]
         [(or (Read) (Peek) (Write))
           (unsafe
             (tcp.transfer table socket req.operation buffer))]
@@ -461,8 +472,9 @@
 (cfg
   windows
   (unsafe
-    (define (dispatch-step
+    (define (dispatch-step-with
       [host : net.NetAdapter]
+      [kernel : core.HandleInformation]
       [req : net.NetRequest]
       [buffer : (&mut buf.ByteBuf)]
       [calls : (&mut i64)]) : net.NetStep
@@ -504,7 +516,7 @@
           (when (!= req.token -1) (return (core.corrupt)))
           (return
             (unsafe
-              (create host req calls)))]
+              (create host kernel req calls)))]
         [(Duplicate)
           (match (unsafe
             (core.lock-token req.token))
@@ -514,7 +526,7 @@
                 (core.unlock p))])
           (return
             (unsafe
-              (create host req calls)))]
+              (create host kernel req calls)))]
         [_ unit])
       (match (unsafe
         (core.lock-token req.token))
@@ -529,6 +541,7 @@
                   (unsafe
                     (operate
                       host
+                      kernel
                       owner.refs
                       owner.socket
                       owner.family
@@ -539,6 +552,22 @@
             (unsafe
               (core.unlock p))
             step)]))))
+
+(cfg
+  windows
+  (unsafe
+    (define (dispatch-step
+      [host : net.NetAdapter]
+      [req : net.NetRequest]
+      [buffer : (&mut buf.ByteBuf)]
+      [calls : (&mut i64)]) : net.NetStep
+      (unsafe
+        (dispatch-step-with
+          host
+          (core.NativeHandleInformation)
+          req
+          buffer
+          calls)))))
 
 ;: Validate capability context and hand back the original transfer storage.
 (define (dispatch

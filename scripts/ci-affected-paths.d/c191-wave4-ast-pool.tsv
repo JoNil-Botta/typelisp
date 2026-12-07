@@ -1,0 +1,2 @@
+path	required	advisory	reason
+benchmarks/ast_pool_typecheck/*	linux-instruction-count-baseline,stage2-benchmark-comparison-correctness,stage2-optimization-corpus-correctness,stage2-optimization-corpus-opt2-runtime-correctness	-	C191 Wave 4 realistic-kernel benchmark pair in instruction-main.

@@ -19780,6 +19780,351 @@
           (= s-os.loop-instrs 0)
           (= s-os.max-loop-depth 0))))))
 
+(define (opt-inline-hot-d0-test-summary
+  [name : i64]
+  [instrs : i64]
+  [calls : i64]
+  [non-trap-calls : i64]
+  [acyclic? : bool]) : opt.OptInlineCalleeSummary
+  (opt.OptInlineCalleeSummary
+    0
+    name
+    2
+    6
+    instrs
+    6
+    1
+    calls
+    non-trap-calls
+    false
+    false
+    acyclic?
+    (if acyclic?
+      0
+      24)
+    (if acyclic?
+      0
+      1)
+    (if acyclic?
+      0
+      1)
+    false
+    false
+    false
+    0
+    false
+    4
+    0
+    0
+    0
+    false
+    false
+    false))
+
+(define (opt-inline-static-budget-cand
+  [callee : i64]
+  [idx : i64]
+  [label-base : i64]
+  [acyclic? : bool]
+  [depth : i64]
+  [freq : i64]
+  [penalty : i64]
+  [instrs : i64]
+  [blocks : i64]
+  [live : i64]
+  [has-alloc? : bool]) : opt.OptInlineStaticCandidate
+  (opt.OptInlineStaticCandidate
+    0
+    callee
+    idx
+    (+ label-base idx)
+    idx
+    false
+    acyclic?
+    depth
+    freq
+    (- 1000 idx)
+    500
+    0
+    penalty
+    instrs
+    blocks
+    4
+    live
+    0
+    (= depth 0)
+    false
+    has-alloc?))
+
+(test
+  inline-hot-d0-admit-tiers
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    [s-trap-leaf80 : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 80 1 0 true)]
+    [s-leaf81 : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 81 0 0 true)]
+    [s-leaf128 : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 128 0 0 true)]
+    [s-leaf129 : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 129 0 0 true)]
+    [s-loop80 : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 80 0 0 false)]
+    [s-loop81 : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 81 0 0 false)]
+    [s-1call : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 16 1 1 true)]
+    (opt.opt-inline-callee-summaries-reset!)
+    (test.assert-true
+      (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-trap-leaf80))
+      "acyclic trap-only leaf <=80 instrs admits at freq 256")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 255 (& s-trap-leaf80)))
+      "acyclic leaf refuses at freq 255")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 1 256 (& s-trap-leaf80)))
+      "hot-d0 gate only applies at site-depth 0")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-leaf81)))
+      "81-instr acyclic leaf refuses at freq 256")
+    (test.assert-true
+      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-leaf128))
+      "acyclic leaf <=128 instrs admits at freq 1024")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-leaf128)))
+      "128-instr acyclic leaf refuses at freq 1023")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-leaf129)))
+      "129-instr acyclic leaf refuses at freq 1024")
+    (test.assert-true
+      (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-loop80))
+      "ultra-hot loop-bearing leaf <=80 instrs admits at freq 65536")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 65535 (& s-loop80)))
+      "loop-bearing leaf refuses at freq 65535")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-loop81)))
+      "81-instr loop-bearing leaf refuses at freq 65536")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-1call)))
+      "non-trap call-carrying callee is refused at hot-d0")))
+
+(test
+  inline-static-hot-loop-and-site-budgets
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    [dup0 : (__tl_dyn-array opt.OptInlineStaticCandidate)
+      (__tl_make-array opt.OptInlineStaticCandidate 3)]
+    [dup-pen : (__tl_dyn-array opt.OptInlineStaticCandidate)
+      (__tl_make-array opt.OptInlineStaticCandidate 3)]
+    [heavy-hot : (__tl_dyn-array opt.OptInlineStaticCandidate)
+      (__tl_make-array opt.OptInlineStaticCandidate 2)]
+    [heavy-warm : (__tl_dyn-array opt.OptInlineStaticCandidate)
+      (__tl_make-array opt.OptInlineStaticCandidate 2)]
+    [hot-leaves : (__tl_dyn-array opt.OptInlineStaticCandidate)
+      (__tl_make-array opt.OptInlineStaticCandidate 30)]
+    (for [i (iterator.range 0 3)]
+      (set!
+        (array-ref dup0 i)
+        (opt-inline-static-budget-cand a i 100 false 1 512 0 80 20 7 false))
+      (set!
+        (array-ref dup-pen i)
+        (opt-inline-static-budget-cand a i 200 false 1 512 2 80 20 11 false)))
+    (for [i (iterator.range 0 2)]
+      (set!
+        (array-ref heavy-hot i)
+        (opt-inline-static-budget-cand a i 300 false 1 512 12 231 34 21 true))
+      (set!
+        (array-ref heavy-warm i)
+        (opt-inline-static-budget-cand a i 400 false 1 64 12 231 34 21 true)))
+    (for [i (iterator.range 0 30)]
+      (set!
+        (array-ref hot-leaves i)
+        (opt-inline-static-budget-cand a i 500 true 0 4096 0 25 2 7 false)))
+    (opt.opt-inline-callee-summaries-reset!)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-instrs true)
+      1600
+      "compact specializing max-caller-instrs is 1600")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-instrs false)
+      960
+      "compact non-specializing max-caller-instrs remains 960")
+    (opt.opt-inline-static-caller-begin!)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-select-candidates! (&mut dup0) 3 10 0)
+      3
+      "gen-1 penalty-0 freq>=512 loop callee <=80 instrs admits 3 copies")
+    (opt.opt-inline-static-caller-begin!)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-select-candidates! (&mut dup-pen) 3 10 0)
+      2
+      "penalty>0 loop callee stays capped at 2 copies")
+    (opt.opt-inline-static-caller-begin!)
+    (opt.opt-inline-static-generation-begin!)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-select-candidates! (&mut dup0) 3 10 0)
+      2
+      "gen-2 loop callee stays capped at 2 copies even with penalty 0")
+    (opt.opt-inline-static-caller-begin!)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-select-candidates! (&mut heavy-hot) 2 10 0)
+      2
+      "freq>=512 heavy/has-alloc loop callee admits 2 copies")
+    (opt.opt-inline-static-caller-begin!)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-select-candidates! (&mut heavy-warm) 2 10 0)
+      1
+      "freq<512 heavy/has-alloc loop callee stays capped at 1 copy")
+    (opt.opt-inline-static-caller-begin!)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-select-candidates! (&mut hot-leaves) 30 10 0)
+      30
+      "hot tiny call-free acyclic leaves use extended 36-site caller cap")
+    (opt.opt-inline-static-caller-begin!)))
+
+(test
+  inline-hot-d0-trap-leaf-and-tail-only-e2e
+  (let
+    [tail-wrap : ir.CompilerIrFunction
+      (irt.func
+        "function @hot_d0_tail_wrap(a=%0:i64, b=%1:i64) -> i64 vars 8 {
+         entry:
+           %2 = add %0, 1 : i64
+           %3 = gt %2, %1 : bool
+           branch %3, t1, t2
+         t1:
+           %4 = add %2, %1 : i64
+           jump done
+         t2:
+           %5 = sub %1, %2 : i64
+           jump done
+         done:
+           %6 = phi [%4, t1], [%5, t2] : i64
+           tailcall ext_hot_d0_sink(%6, %0) : i64
+         }")]
+    [trap-leaf : ir.CompilerIrFunction
+      (irt.func
+        "function @hot_d0_trap_leaf(a=%0:i64, b=%1:i64) -> i64 vars 16 {
+         entry:
+           %2 = lt %0, 0 : bool
+           branch %2, bad, ok
+         bad:
+           %3 = call tl_oob_abort(%0, %1) : i64
+           return %3
+         ok:
+           %4 = add %0, %1 : i64
+           %5 = mul %4, 3 : i64
+           %6 = sub %5, %0 : i64
+           %7 = add %6, %1 : i64
+           %8 = mul %7, 5 : i64
+           %9 = sub %8, %1 : i64
+           %10 = add %9, %0 : i64
+           %11 = sub %10, %1 : i64
+           %12 = add %11, %4 : i64
+           %13 = add %12, %5 : i64
+           %14 = add %13, %6 : i64
+           return %14
+         }")]
+    [mid-helper : ir.CompilerIrFunction
+      (irt.func
+        "function @hot_d0_mid(flag=%0:i64, a=%1:i64, b=%2:i64) -> i64 vars 10 {
+         entry:
+           %3 = eq %0, 0 : bool
+           branch %3, arm0, arm1
+         arm0:
+           %4 = add %1, %2 : i64
+           %8 = gt %4, 0 : bool
+           branch %8, arm0a, arm0b
+         arm0a:
+           %5 = call hot_d0_trap_leaf(%1, %2) : i64
+           return %5
+         arm0b:
+           %6 = call ext_hot_d0_other(%1, %2) : i64
+           return %6
+         arm1:
+           %7 = call ext_hot_d0_other(%2, %1) : i64
+           return %7
+         }")]
+    [other-user : ir.CompilerIrFunction
+      (irt.func
+        "function @hot_d0_other(a=%0:i64, b=%1:i64) -> i64 vars 6 {
+         entry:
+           %2 = call hot_d0_trap_leaf(%0, %1) : i64
+           %3 = call hot_d0_tail_wrap(%2, %1) : i64
+           return %3
+         }")]
+    [driver : ir.CompilerIrFunction
+      (irt.func
+        "function @hot_d0_driver(n=%0:i64, m=%1:i64, k=%2:i64) -> i64 vars 18 {
+         entry:
+           %3 = mov 0 : i64
+           jump l1
+         l1:
+           %4 = phi [%3, entry], [%14, l1_latch] : i64
+           %5 = phi [%3, entry], [%12, l1_latch] : i64
+           %6 = lt %4, %0 : bool
+           branch %6, l2, done
+         l2:
+           %7 = phi [%3, l1], [%15, l2_latch] : i64
+           %8 = phi [%5, l1], [%12, l2_latch] : i64
+           jump l3
+         l3:
+           %9 = phi [%3, l2], [%16, l3_latch] : i64
+           %10 = phi [%8, l2], [%12, l3_latch] : i64
+           %11 = call hot_d0_mid(%9, %10, %4) : i64
+           %12 = call hot_d0_tail_wrap(%11, %7) : i64
+           jump l3_latch
+         l3_latch:
+           %16 = add %9, 1 : i64
+           %17 = lt %16, %2 : bool
+           branch %17, l3, l2_latch
+         l2_latch:
+           %15 = add %7, 1 : i64
+           %13 = lt %15, %1 : bool
+           branch %13, l2, l1_latch
+         l1_latch:
+           %14 = add %4, 1 : i64
+           jump l1
+         done:
+           return %5
+         }")]
+    [fns : ir.CompilerIrFunctionSeq
+      (ir.compiler-ir-function-seq-prepend
+        (& driver)
+        (&
+          (ir.compiler-ir-function-seq-prepend
+            (& other-user)
+            (&
+              (ir.compiler-ir-function-seq-prepend
+                (& mid-helper)
+                (&
+                  (ir.compiler-ir-function-seq-prepend
+                    (& trap-leaf)
+                    (&
+                      (ir.compiler-ir-function-seq-prepend
+                        (& tail-wrap)
+                        (& (ir.compiler-ir-function-seq-empty)))))))))))]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [_arm : unit (opt.opt-inline-checked-set-active! true)]
+    [out : ir.CompilerIrFunctionSeq
+      (opt-test-inline-program-functions bases fns 2)]
+    [_disarm : unit (opt.opt-inline-checked-set-active! false)]
+    (test.assert-i64-eq
+      (opt-count-direct-call-name-function-seq
+        out
+        "hot_d0_mid"
+        "hot_d0_trap_leaf")
+      0
+      "hot depth-0 multi-ref trap-only leaf in nested branch is inlined")
+    (test.assert-i64-eq
+      (opt-count-direct-call-name-function-seq
+        out
+        "hot_d0_driver"
+        "hot_d0_tail_wrap")
+      0
+      "multi-ref acyclic 1-call tail-only helper is inlined into hot loop")))
+
 ;; Order-independence unit test: runs the full static inliner on a multi-function
 ;; program containing multiple callers, shared call-carrying & leaf callees,
 ;; tied-score candidates, and a mutual-recursion SCC under three shuffled

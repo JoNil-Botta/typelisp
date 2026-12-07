@@ -400,7 +400,7 @@
         (benchmark-input-origins)
         cfg.strip-debug)
         [(Linked) (Ok)]
-        [(or (Capacity reason) (Failed reason)) (Err reason)])))
+        [(Failed failure) (Err failure.message)])))
   (when
     (and
       (= cfg.inputs.len 2)
@@ -414,7 +414,7 @@
         (benchmark-input-origins)
         cfg.strip-debug)
         [(Linked) (Ok)]
-        [(or (Capacity reason) (Failed reason)) (Err reason)])))
+        [(Failed failure) (Err failure.message)])))
   (let
     [g : graph.Graph (graph.new)]
     [groups : names.Map (names.with-capacity 64)]

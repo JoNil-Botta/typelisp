@@ -1,0 +1,6 @@
+path	required	advisory	reason
+stdlib/net/http_pool.tl	stage2-stdlib-modules-and-fixtures,stage2-safety-corpus,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Bounded HTTP/1.1 connection pool, phase-deadline exchange driver, stale-connection retry, and 407 rejection.
+tests/integration/http_pool.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Fake-clock and fake-NetAdapter HTTP connection pool and phase-deadline exchange tests.
+tests/integration/http_pool_loopback.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Hermetic Linux+Windows loopback TCP HTTP/1.1 connection pool tests.
+tests/integration/manifest.d/http-pool.manifest	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	HTTP pool integration test manifest fragment.
+tests/safety/manifest.d/http-pool.manifest	stage2-safety-corpus	@corpus	HTTP pool ownership and opaque-construction reject tests.

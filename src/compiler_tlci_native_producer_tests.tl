@@ -461,26 +461,40 @@
     (producer.embedded-native-full-blocker-report-set! saved)))
 
 (test
-  native-resource-template-shapes
+  native-scoped-template-shapes
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [saved : bool producer.embedded-native-full-blocker-report-enabled]
-    (producer-template-source! "(with ([x 2 drop]) x)" 1 "template-node:with" 0)
+    [native : (__tl_dyn-array String)
+      (__tl_make-array
+        "(with ([x 2 drop]) x)"
+        "(with ([x 2 drop] [y 3 drop]) (+ x y))"
+        "(with ([x 2 drop]) x 3)"
+        "(with ([x 2 drop]) ,@values)"
+        "(in-arena scope (+ 1 1))"
+        "(with-arena r 1)"
+        "(with-scratch 1)"
+        "(with-escape scope 1)"
+        "(foreach ([i : i64 0 3]) i)"
+        "(foreach ([y : i64 0 2] [x : i64 0 3]) (+ x y))"
+        "(foreach ([i : i64 0 3]) (foreach-active [lane : i64] (lane-value i)))"
+        "(spmd-reduce max ([i : i64 0 3]) 0 i)"
+        "(spmd-scan sum ([i : i64 0 3] [prefix : i64 0]) (+ i 1) prefix)"
+        "(spmd-compact ([i : i64 0 4] [slot : i64 0]) (= i 1) slot)"
+        "(spmd-broadcast 1 0)"
+        "(spmd-shuffle 1 0)")]
+    (for [template (& native)]
+      (producer-template-source!
+        (string.copy template)
+        1
+        "template-node:with"
+        0))
+    ;; An unsupported child still names its own kind.
     (producer-template-source!
-      "(with ([x 2 drop] [y 3 drop]) (+ x y))"
+      "(with ([x 2 drop]) (try 1))"
       0
-      "template-node:with"
-      0)
-    (producer-template-source!
-      "(with ([x 2 drop]) x 3)"
-      0
-      "template-node:with"
-      0)
-    (producer-template-source!
-      "(with ([x 2 drop]) ,@values)"
-      0
-      "template-node:with"
-      0)
+      "template-node:try"
+      1)
     (producer.embedded-native-full-blocker-report-set! saved)))
 
 ;; The batch tokens of `line`, or "none" when it is not batchable.

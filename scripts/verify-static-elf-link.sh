@@ -260,7 +260,7 @@ cat > "$RUN/missing.tl" <<'TL'
 TL
 capture "$RUN/missing" denied "$TL" build "$RUN/missing.tl" -o "$RUN/repeat"
 test "$(cat "$RUN/missing.status")" != 0
-grep -q 'undefined reference to missing_static_link_definition' "$RUN/missing.err"
+grep -q '^error\[E0801\]: undefined reference to missing_static_link_definition$' "$RUN/missing.err"
 cmp "$RUN/argv.bin" "$RUN/repeat"
 test ! -e "$ELF_DENIED"
 

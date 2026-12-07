@@ -4372,7 +4372,8 @@
 (defstruct CompilerDriverCheckedLowerHandoff
   (dest-pools compiler_ast_types.AstNodePoolContext)
   (entry-arena i64)
-  (source-pools-arena i64))
+  (source-pools-arena i64)
+  (frontend-arena i64))
 
 (defstruct CompilerDriverCheckedLowerResult
   (lowered compiler_lower.ResultCompilerLower)
@@ -4434,7 +4435,8 @@
       (CompilerDriverCheckedLowerHandoff
         dest-pools
         entry-arena
-        source-pools-arena))))
+        source-pools-arena
+        frontend-arena))))
 
 (define (compiler-driver-state-finish-checked-lower!
   [state : (& CompilerDriverState)]
@@ -4458,6 +4460,11 @@
     [frontend-released? : bool
       (compiler_lower.compiler-lower-checked-frontend-released?
         (compiler-driver-state-owned-lower-state state))]
+    ;; Lowering reports the frontend released after any macro rollover, even
+    ;; when the driver installed none (opt0). Only an installed frontend has a
+    ;; separate return owner; otherwise the entry arena is the caller's (#9171).
+    [return-to-frontend-owner? : bool
+      (and frontend-released? (not (= handoff.frontend-arena 0)))]
     [result-pools : compiler_ast_types.AstNodePoolContext
       (if dest-committed?
         (compiler_lower.compiler-lower-checked-dest-pools-current
@@ -4477,7 +4484,7 @@
       (if release-source-pools?
         (unsafe
           (arena.tl_arena_set
-            (if frontend-released?
+            (if return-to-frontend-owner?
               compiler-driver-pending-frontend-return-arena
               (if (and dest-committed? (= entry-arena source-pools-arena))
                 (compiler_ast_types.ast-node-pool-context-base-arena

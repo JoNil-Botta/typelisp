@@ -1948,6 +1948,29 @@
   [name-case : bool]
   [noncanonical-boolean-expression : bool]
   [identical-if-branches : bool]) : lint_core.LintFindings
+  (selfhost-lint-source-with-roots-and-cfg-and-policy
+    path
+    source
+    stdlib-roots
+    cfgs
+    (&
+      (selfhost-lint-compatibility-policy
+        deprecated-string-concat
+        redundant-function-name
+        redundant-begin
+        prefer-dotted-field
+        name-case
+        noncanonical-boolean-expression
+        identical-if-branches))))
+
+;: Source-mode lint collection under a resolved policy: only the collectors
+;: `policy` enables run, and `unused-unsafe` is gated as `typelisp lint` gates it.
+(define (selfhost-lint-source-with-roots-and-cfg-and-policy
+  [path : (& str)]
+  [source : String]
+  [stdlib-roots : (& lint_svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [policy : (& lint_policy.LintPolicyResolution)]) : lint_core.LintFindings
   ;; LSP/source-mode callers commonly run in a destroyable request arena.
   ;; Never let a prior request's compact cache survive into the next one;
   ;; explicit file/package batches reset once in their outer batch arena.
@@ -1969,23 +1992,17 @@
                 (owned_view.compiler-owned-shared-view program)
                 stdlib-roots
                 cfgs
-                (&
-                  (selfhost-lint-compatibility-policy
-                    deprecated-string-concat
-                    redundant-function-name
-                    redundant-begin
-                    prefer-dotted-field
-                    name-case
-                    noncanonical-boolean-expression
-                    identical-if-branches)))]
+                policy)]
             (selfhost-lint-findings-append
               ordinary
-              (selfhost-lint-source-unused-unsafe-findings
-                path
-                source
-                program
-                stdlib-roots
-                cfgs)))]
+              (if (lint_policy.lint-policy-rule-enabled? policy "unused-unsafe")
+                (selfhost-lint-source-unused-unsafe-findings
+                  path
+                  source
+                  program
+                  stdlib-roots
+                  cfgs)
+                (lint_core.lint-findings-empty))))]
         [(Err _) (lint_core.lint-findings-empty)])]
     ;; Preserve diagnostic counters, but leave no cache pointer into the
     ;; caller's request arena after returning its findings.

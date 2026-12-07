@@ -130,6 +130,16 @@
         binding.value
         (SymI64Env e.store-address binding.parent 0)))))
 
+;; The head binding without building a view or its rest environment. An empty
+;; environment yields `(SymI64Binding missing-key 0 -1)`.
+(define (sym-i64-head-binding-or [e : (& e SymI64Env)] [missing-key : i64]) : SymI64Binding
+  (if (< e.head 0)
+    (SymI64Binding missing-key 0 -1)
+    (let
+      [store : SymI64Store (sym-i64-store-read e.store-address)]
+      (unsafe
+        (ptr-read (ptr-offset (sym-i64-store-bindings (& store)) e.head))))))
+
 ; Store mutation checks every appended index against array capacity. Lookups
 ; then follow only those stored head/parent indices, so their raw reads retain
 ; the same bounds invariant without paying a dynamic check on every parent hop.

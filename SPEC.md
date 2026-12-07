@@ -4432,6 +4432,36 @@ Package integration programs run through the same scheduler and are subject
 to the case deadline, `--suite-timeout-ms`, and the 1 MiB capture limits.
 `--verbose` reports the effective job count and staging usage.
 
+Every selected case yields one result with status `pass`, `fail`,
+`should-fail`, `ignored`, `slow-skipped`, `crash` (the child ended without a
+completion record), `timeout`, `spawn-error` (the runner could not start or
+observe the child), or `not-run` (fail-fast, suite budget, or an earlier
+failure of the source). The human output, `--message-format json`, and
+`--junit` read that same result. With `--message-format json`, stdout carries
+the schema-1 test records described in `docs/cli-events.md`; human progress
+and the children's streams go to stderr. `--junit <path>` additionally writes
+a JUnit XML report: one `testsuite` per source and one `testcase` per
+discovered case in selection order, so the report and the event order do not
+depend on `--jobs` or completion order. `failure` marks `fail`; `error`
+marks `crash`, `timeout`, and `spawn-error`; `skipped` marks `ignored`,
+`slow-skipped`, and `not-run`. A `should-fail` case passes. Each case carries
+`typelisp.ordinal` and `typelisp.status` properties. Times are decimal
+seconds with millisecond precision. Text that XML 1.0 cannot carry exactly
+(invalid UTF-8, NUL, other control characters) makes `system-out`,
+`system-err`, or the failure body RFC 4648 base64, and a
+`typelisp.system-out.encoding`, `typelisp.system-err.encoding`, or
+`typelisp.failure.encoding` property is set to `base64`. Attribute values
+replace such characters with U+FFFD. `system-out` and `system-err` appear
+only for cases whose output the effective `--show-output` policy shows
+(failed cases by default), so the report never retains passing cases'
+output. The report is written to a sibling temporary file and atomically
+renamed over the path. A write or rename failure removes the temporary and
+fails the command. The report is published after every other part of the
+command, including the event stream, has finished; a command that exits
+nonzero without a failed case, including one that fails before any case is
+discovered, adds one `error` case named `typelisp test` carrying the exit
+status.
+
 `--isolation in-process` runs all selected tests from a source in a single
 child. A hard failure ends that source's run. This mode uses the suite
 deadline and reports captured streams for the source together. Per-case
@@ -4530,10 +4560,40 @@ Example:
   `(alias "relative/or/absolute/path")`, or a GitHub shorthand source,
   `(alias (github "owner/repo" (rev "0123456789abcdef0123456789abcdef01234567")))`. A `staticlib` package must
   not declare normal TypeLisp package dependencies. Its manifest is rejected
-  at the first dependency alias, before any path or Git source is resolved,
-  fetched, built, or loaded. The diagnostic names the library and alias and
-  directs the author to declare the dependency in the consuming executable,
-  remove or combine the library dependency, or use `link` for native inputs.
+  at the first normal dependency alias, before any path or Git source is
+  resolved, fetched, built, or loaded. The diagnostic names the library and
+  alias and directs the author to declare the dependency in the consuming
+  executable, remove or combine the library dependency, or use `link` for
+  native inputs.
+- A dependency source may be followed by at most one `(context test)` and at
+  most one non-empty `(targets target...)` qualifier, in either order:
+  `(kit "../kit" (context test))`,
+  `(io "../io" (targets linux-x86_64))`. Omitting both is the canonical
+  normal, all-target dependency. `test` is the only context; `(context
+  normal)` and a `targets` list naming both `linux-x86_64` and
+  `windows-x86_64` spell the default and are rejected as non-canonical, as are
+  repeated qualifiers or targets, unknown contexts, targets or qualifiers, and
+  an empty target list. An alias still names exactly one source. Targets are
+  TypeLisp targets selected by `--target` or the manifest, never the host.
+  Test activation is unrelated to `cfg test` and to the `dev` profile, which
+  never activates dependencies. Native `link` scopes are separate.
+- Commands select their active direct dependencies from the declarations
+  before any path, lock, cache, or Git work. A dependency whose target does
+  not match the requested target, or a test-only dependency outside test
+  material, is never resolved, fetched, built, cataloged, or linked. The
+  normal view holds normal dependencies; the test view adds test-only ones.
+  Production emission (`build`/`run` objects, archives, public `tli`/`tlci`,
+  catalogs, link inputs, and artifact freshness) and plain `doc` use the
+  normal view. `test`, `test --check`, and `doc --test` use the test view.
+  `check` checks the entry against the normal view and inline tests and
+  doctests against the test view. `build` validates the root's inline tests
+  and doctests against the test view, so it also builds test-only
+  dependencies, but they never enter the root's production artifacts.
+  `lint` resolves package imports in the test view. Package workers receive
+  the exact active dependencies with their activation and the selected
+  context. A `staticlib` may declare test-only dependencies for its own
+  validation as a command root; when another package acquires it, those
+  declarations are ignored and its test material is not validated there.
 - GitHub shorthand also accepts `github.com/owner/repo` addresses. It requires
   exactly one non-empty `rev`, `tag`, or `branch` string pin. A `rev` must be
   a full lowercase hexadecimal object ID (40 digits for SHA-1, or 64 for
@@ -4549,7 +4609,11 @@ Example:
   resolved commits are recorded as deterministic lock entries. `--locked`
   requires matching lock entries and never rewrites `typelisp.lock`; missing,
   stale, or extra lock entries fail. `--update-lock` refreshes remote pins and
-  rewrites `typelisp.lock`.
+  rewrites `typelisp.lock`. Only active remote dependencies are resolved. A
+  lock entry of a declared remote dependency that the command does not
+  activate is kept unchanged when it still matches its declaration, and
+  `--locked` accepts it without fetching or checking the cache; it does not
+  require one. A stale entry for an inactive dependency is an extra entry.
 - `typelisp.lock` is a deterministic v1 S-expression lockfile for resolved
   remote package pins:
 
@@ -11075,7 +11139,7 @@ Selected Command Forms:
   typelisp run <file.tl> [--cfg <name>...] [-- <args>...]
   typelisp run [--manifest-path <typelisp.pkg>] [--profile dev|release] [--locked|--update-lock] [--cfg <name>...] [-- <args>...]
   typelisp fmt [<file.tl>...] [--check]
-  typelisp lint [<file.tl>...] [--check] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case]
+  typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--target <target>] [--cfg <name>...]
   typelisp test [<file.tl>] [--check]
   typelisp inspect <file.tlci>
 ```
@@ -11247,6 +11311,17 @@ whose body forms must each be `unit`, it reports only when the forms the
 splice exposes are syntactically `unit`), and
 `--prefer-dotted-field` is a deprecated no-op retained for CLI compatibility
 now that dotted field projection is the only public spelling.
+Default `warn` rules include `covered-match-arm` (an arm that earlier arms
+together already cover, from the checked typecheck's enum facts),
+`noncanonical-boolean-expression` (`(not (= a b))`, `(not (!= a b))`,
+`(if c true false)` and `(if c false true)` written with the core operators,
+with an evaluation-preserving machine-applicable replacement unless the
+replaced text holds a comment), and `identical-if-branches` (an `if` whose
+branches are structurally identical; no edit, because the condition is still
+evaluated). Each is suppressible with `;; lint-allow: <rule-id>` or a project
+`(lint (rule <rule-id> allow))`. `lint --baseline <file>` grandfathers
+recorded findings by a portable identity; the repository's own gate keeps its
+remaining debt in `scripts/typelisp-source-lint-baseline.jsonl`.
 `--name-case` enables four independently suppressible rules:
 `global-name-case` for kebab-case top-level values,
 `function-name-case` for kebab-case functions, dispatch functions, and macros,
@@ -11268,8 +11343,7 @@ built-in, project, target/profile, CLI, module/item, then local. Within one
 layer, group assignments are applied before individual-rule assignments, and
 an effective `forbid` cannot be lowered. The staged CLI switches above map to
 at-least-`warn` policy floors (`--name-case` maps to all four name-case rules),
-while `--check` remains the separate compatibility enforcement switch. Project
-configuration syntax for these typed inputs is not yet enabled.
+while `--check` remains the separate compatibility enforcement switch.
 
 `test` runs inline `(test ...)` declarations. `test --check` type-checks the
 generated inline test harnesses without assembling or running them, and

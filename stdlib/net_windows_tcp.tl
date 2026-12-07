@@ -64,6 +64,7 @@
   (unsafe
     (define (accept-one
       [host : net.NetAdapter]
+      [kernel : core.HandleInformation]
       [table : ws.WinsockTable]
       [listener : u64]
       [family : i64]
@@ -94,7 +95,7 @@
             (let
               [prepared
                 (unsafe
-                  (core.prepare-socket host table socket req calls))]
+                  (core.prepare-socket-with host kernel table socket req calls))]
               (match prepared
                 [(Err e)
                   (unsafe

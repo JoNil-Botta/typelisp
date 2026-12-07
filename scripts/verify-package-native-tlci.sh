@@ -10,7 +10,8 @@ set -eu
 # consumers must both preserve its direct-call gate and reject effect-erasing
 # function-value materialization. Another Decls macro splices the consumer's
 # `in-arena` body into its output, so a scoped form crosses the declaration-output
-# conversion on the native route too (#7918). The supplied compiler
+# conversion on the native route too (#7918). The Module and Decls templates
+# also carry a resource scope and an `in-arena` form themselves (#8547). The supplied compiler
 # must carry compile-profile and dependency-tlci-verification.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -63,6 +64,7 @@ UNSAFE_DIRECT_NATIVE_OUT="$WORKDIR/unsafe-direct-native.out"
 UNSAFE_DIRECT_NATIVE_ERR="$WORKDIR/unsafe-direct-native.err"
 UNSAFE_DIRECT_SOURCE_OUT="$WORKDIR/unsafe-direct-source.out"
 UNSAFE_DIRECT_SOURCE_ERR="$WORKDIR/unsafe-direct-source.err"
+CLEANUP_CONSUMER="$WORKDIR/package-cleanup-consumer"
 TRANSITION="$WORKDIR/transition"
 TRANSITION_PRODUCER="$TRANSITION/producer"
 TRANSITION_CONSUMER="$TRANSITION/consumer"
@@ -146,6 +148,7 @@ write_unsafe_value_consumer() {
     cat > "$UNSAFE_CONSUMER/src/main.tl" <<'EOF'
 (module spmd_unsafe_consumer)
 
+(import stdlib.arena)
 (import fixture.src.lib as fixture)
 
 (fixture.package-decls)
@@ -163,6 +166,7 @@ write_unsafe_direct_consumer() {
     cat > "$UNSAFE_CONSUMER/src/main.tl" <<'EOF'
 (module spmd_unsafe_consumer)
 
+(import stdlib.arena)
 (import fixture.src.lib as fixture)
 
 (fixture.package-decls)
@@ -208,6 +212,78 @@ run_transition_value() {
         fail "$label transition consumer wrote stderr"
 }
 
+reset_cleanup_consumer_target() {
+    case "$CLEANUP_CONSUMER/target" in
+        "$WORKDIR"/package-cleanup-consumer/target) ;;
+        *) fail "refusing unsafe cleanup consumer target cleanup" ;;
+    esac
+    rm -rf "$CLEANUP_CONSUMER/target"
+}
+
+# A dependency Decls macro declares a struct, its type-level cleanup function
+# and a helper. Before #10508 the field hook was never rooted and the output
+# aborted lowering; the cleanup name was also unbound at the use site.
+write_cleanup_helper_consumer() {
+    cat > "$CLEANUP_CONSUMER/src/main.tl" <<'EOF'
+(module spmd_cleanup_consumer)
+
+(import fixture.src.lib as fixture)
+
+(fixture.package-cleanup-decls)
+
+(define (main) : i64
+  (drop-package-cleanup (PackageCleanup 42))
+  fixture.package-cleanup-total)
+EOF
+}
+
+write_cleanup_visible_consumer() {
+    cat > "$CLEANUP_CONSUMER/src/main.tl" <<'EOF'
+(module spmd_cleanup_consumer)
+
+(import fixture.src.lib as fixture)
+
+(fixture.package-cleanup-decls)
+
+(define (main) : i64
+  (close-package-cleanup (PackageCleanup 42))
+  fixture.package-cleanup-total)
+EOF
+}
+
+# The helper consumer must run; the direct-call consumer is only checked,
+# because a direct call to a type-level cleanup from a non-root module does
+# not link yet (#10831).
+expect_cleanup_consumer() {
+    label=$1
+    reset_cleanup_consumer_target
+    write_cleanup_helper_consumer
+    set +e
+    "$COMPILER" run \
+        --manifest-path "$CLEANUP_CONSUMER/typelisp.pkg" \
+        --target "$NL_BOOTSTRAP_TARGET" \
+        --backend-mode scalar \
+        --opt-level 0 > "$WORKDIR/cleanup-$label.out" \
+        2> "$WORKDIR/cleanup-$label.err"
+    status=$?
+    set -e
+    [ "$status" -eq 42 ] || {
+        cat "$WORKDIR/cleanup-$label.out" >&2
+        cat "$WORKDIR/cleanup-$label.err" >&2
+        fail "$label cleanup consumer exited $status, expected 42"
+    }
+    reset_cleanup_consumer_target
+    write_cleanup_visible_consumer
+    if ! "$COMPILER" check \
+        --manifest-path "$CLEANUP_CONSUMER/typelisp.pkg" \
+        --target "$NL_BOOTSTRAP_TARGET" > "$WORKDIR/cleanup-visible-$label.out" \
+        2> "$WORKDIR/cleanup-visible-$label.err"; then
+        cat "$WORKDIR/cleanup-visible-$label.out" >&2
+        cat "$WORKDIR/cleanup-visible-$label.err" >&2
+        fail "$label cleanup consumer could not name the declared cleanup"
+    fi
+}
+
 inspect_field() {
     field=$1
     file=$2
@@ -223,6 +299,7 @@ mkdir -p "$WORKDIR"
 
 mkdir -p \
     "$UNSAFE_CONSUMER/src" \
+    "$CLEANUP_CONSUMER/src" \
     "$TRANSITION_PRODUCER/src" \
     "$TRANSITION_CONSUMER/src"
 cat > "$UNSAFE_CONSUMER/typelisp.pkg" <<'EOF'
@@ -234,6 +311,14 @@ cat > "$UNSAFE_CONSUMER/typelisp.pkg" <<'EOF'
     (fixture "../../../../tests/spmd/package_callable")))
 EOF
 write_unsafe_value_consumer
+cat > "$CLEANUP_CONSUMER/typelisp.pkg" <<'EOF'
+(package
+  (name "spmd_cleanup_consumer")
+  (version "0.1.0")
+  (kind "bin")
+  (dependencies
+    (fixture "../../../../tests/spmd/package_callable")))
+EOF
 cat > "$TRANSITION_MANIFEST" <<'EOF'
 (package
   (name "rebuild_fixture")
@@ -353,6 +438,10 @@ expect_unsafe_direct_success \
     "$UNSAFE_DIRECT_NATIVE_ERR"
 assert_profile_eq dependency_tlci_native_decls_results 1 "$UNSAFE_DIRECT_NATIVE_ERR"
 
+echo "[package-native-tlci] trusted native cleanup declarations"
+expect_cleanup_consumer native
+assert_profile_eq dependency_tlci_native_decls_results 1 "$WORKDIR/cleanup-native.err"
+
 case "$CONSUMER/target" in
     "$ROOT"/tests/spmd/package_consumer/target) ;;
     *) fail "refusing unsafe consumer target cleanup" ;;
@@ -378,6 +467,11 @@ expect_unsafe_direct_success \
     "$UNSAFE_DIRECT_SOURCE_ERR"
 assert_profile_eq dependency_tlci_native_decls_results 0 "$UNSAFE_DIRECT_SOURCE_ERR"
 assert_profile_eq dependency_tlci_interpreted_fallbacks 1 "$UNSAFE_DIRECT_SOURCE_ERR"
+
+echo "[package-native-tlci] forced-source cleanup declarations"
+expect_cleanup_consumer source
+assert_profile_eq dependency_tlci_native_decls_results 0 "$WORKDIR/cleanup-source.err"
+assert_profile_eq dependency_tlci_interpreted_fallbacks 1 "$WORKDIR/cleanup-source.err"
 
 echo "[package-native-tlci] forced-source dependency build"
 if ! "$COMPILER" build \
@@ -627,3 +721,88 @@ if grep -F 'dependency-tlci-verification|phase=prepared|' "$cache_fixture/change
 fi
 cmp "$cache_tlci" "$cache_fixture/before.tlci" >/dev/null ||
     fail "corruption changed the retained dependency image"
+
+# Quasiquote templates with scoped, resource, loop and SPMD forms: each case
+# must dispatch natively, exit 42 on both routes, and emit the same consumer
+# assembly as the forced-source route (#8547).
+echo "[package-native-tlci] quasiquote template parity"
+QUASIQUOTE="$WORKDIR/quasiquote"
+rm -rf "$QUASIQUOTE"
+mkdir -p "$QUASIQUOTE"
+cp -R "$ROOT/tests/tlci/quasiquote/producer" "$QUASIQUOTE/producer"
+cp -R "$ROOT/tests/tlci/quasiquote/consumer" "$QUASIQUOTE/consumer"
+if ! "$COMPILER" run "$ROOT/tests/tlci/quasiquote/verify.tl" \
+    --target "$NL_BOOTSTRAP_TARGET" \
+    --stdlib-root stdlib \
+    -- "$COMPILER" "$QUASIQUOTE" \
+    > "$QUASIQUOTE/verify.out" 2> "$QUASIQUOTE/verify.err"; then
+    cat "$QUASIQUOTE/verify.out" >&2
+    cat "$QUASIQUOTE/verify.err" >&2
+    fail "quasiquote template parity failed"
+fi
+
+# The two routes name the consumer's symbols differently (a package-qualified,
+# byte-escaped mangling on the forced-source route), number lifted functions,
+# function-local labels and Windows SEH unwind labels per job, spell the
+# producer's abort-site path differently (absolute against package-relative;
+# the line and column rows still compare), and the native route keeps an
+# unreferenced consumer function the source route drops. A Windows job emits
+# each distinct `.xdata` unwind record once, beside the first function with
+# that frame shape, so a body skips that block; its `.pdata` row still
+# compares. Compare every consumer and lifted function both routes emit,
+# after normalizing exactly those names; `main` must be among them.
+compare_consumer_functions() {
+    awk '
+        function normalize(line,    out, token) {
+            gsub(/_tl___tl_package_quasiquote_5fconsumer_2fsrc_2fmain_2etl_3a_3a/, "C.", line)
+            gsub(/_tl_quasiquote_consumer_src_main_/, "C.", line)
+            gsub(/\.Lf[0-9]+_/, ".Lf_", line)
+            gsub(/_tl_f[0-9]+/, "_tl_f", line)
+            gsub(/\.L_tl_seh_end_[0-9]+/, ".L_tl_seh_end_", line)
+            gsub(/\.L_tl_xdata_[0-9]+/, ".L_tl_xdata_", line)
+            gsub(/\.L_tl_abort_path_[^,]*, "[^"]*"/, "PATH", line)
+            out = ""
+            while (match(line, /C\.[A-Za-z0-9_]+/)) {
+                token = substr(line, RSTART, RLENGTH)
+                gsub(/_2d|_2e|_2f|_5f/, "_", token)
+                out = out substr(line, 1, RSTART - 1) token
+                line = substr(line, RSTART + RLENGTH)
+            }
+            return out line
+        }
+        FNR == 1 { side = (side == "" ? "native" : "source") }
+        /^[ \t]*\.pushsection[ \t]+\.xdata,/ { xdata = 1; next }
+        xdata { if ($0 ~ /^[ \t]*\.popsection/) xdata = 0; next }
+        /^[^ \t.][^ ]*:$/ {
+            name = normalize(substr($0, 1, length($0) - 1))
+            keep = (name == "main" || name == "_tl_f" || index(name, "C.") == 1)
+            if (keep) seen[side, name] = 1
+            next
+        }
+        /^[^ \t]/ && !/^\.L/ { keep = 0 }
+        /^[ \t]*\.(globl|type|section)[ \t]/ { keep = 0 }
+        keep { body[side, name] = body[side, name] normalize($0) "\n" }
+        END {
+            if (!seen["native", "main"] || !seen["source", "main"]) {
+                print "main is missing"; exit 1
+            }
+            status = 0
+            for (key in seen) {
+                split(key, part, SUBSEP)
+                if (part[1] == "native" && seen["source", part[2]] &&
+                    body["native", part[2]] != body["source", part[2]]) {
+                    print part[2]; status = 1
+                }
+            }
+            exit status
+        }' "$1" "$2"
+}
+
+for native_asm in "$QUASIQUOTE"/*.native.s; do
+    case_name=$(basename "$native_asm" .native.s)
+    compare_consumer_functions "$native_asm" "$QUASIQUOTE/$case_name.source.s" \
+        > "$QUASIQUOTE/$case_name.diff" ||
+        fail "quasiquote $case_name consumer functions differ: $(cat "$QUASIQUOTE/$case_name.diff")"
+done
+[ "$(ls "$QUASIQUOTE"/*.native.s | wc -l)" -eq 21 ] ||
+    fail "quasiquote template parity did not save every case's assembly"

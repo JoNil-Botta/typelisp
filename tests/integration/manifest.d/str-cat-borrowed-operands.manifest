@@ -1,0 +1,4 @@
+# Native integration cases: str-cat with borrowed (& str), String, literal and arena-owned operands (#9161).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+str_cat_borrowed_operands|all|0,1,2|tests/integration/str_cat_borrowed_operands.tl|42|hello, world\nworld\nworld3 3/world world43/ <world53> world,3,6world [world37world] 3\nworld9world:9:world\n10131903\n|-|stdlib/format.tl stdlib/io.tl stdlib/str_cat_runtime.tl stdlib/string.tl|stage-stdlib

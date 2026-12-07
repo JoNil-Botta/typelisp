@@ -270,6 +270,24 @@ emit_src_core_tli() {
 # while the other source units retain their existing opt-in rule scope.
 # Compiler importers outside src/ need the same import root and target as their builds.
 LINT_CHUNK_DIR="$WORKDIR/chunks"
+# Deterministic lint debt (docs/lint-baselines.md). A chunk whose files have no
+# baseline rows keeps the all-findings --check contract. A chunk with debt
+# checks against its own rows and fails on any new or unbaselineable finding.
+# TYPELISP_LINT_BASELINE_GENERATE=1 regenerates the artifact from this source
+# set instead of checking it.
+. "$ROOT/scripts/lib-lint-baseline.sh"
+LINT_BASELINE_GENERATE=${TYPELISP_LINT_BASELINE_GENERATE:-0}
+case "$LINT_BASELINE_GENERATE" in
+    0 | 1) ;;
+    *)
+        echo "invalid TYPELISP_LINT_BASELINE_GENERATE: $LINT_BASELINE_GENERATE (expected 0 or 1)" >&2
+        exit 2
+        ;;
+esac
+if [ "$LINT_BASELINE_GENERATE" -eq 1 ] && [ "$TL_LINT_SCOPED" -eq 1 ]; then
+    echo "TYPELISP_LINT_BASELINE_GENERATE=1 needs the full source set" >&2
+    exit 2
+fi
 rm -rf "$LINT_CHUNK_DIR"
 mkdir -p "$LINT_CHUNK_DIR"
 LINT_INLINE_TEST_FILES="$WORKDIR/inline-test-files.txt"
@@ -436,6 +454,51 @@ LC_ALL=C sort -t '|' -k2,2nr -k1,1 "$LINT_POOL_TEST_QUEUE" >> "$LINT_POOL_QUEUE"
 cat "$LINT_POOL_LARGE_QUEUE" "$LINT_POOL_SRC_QUEUE" >> "$LINT_POOL_QUEUE"
 cat "$LINT_POOL_OTHER_QUEUE" >> "$LINT_POOL_QUEUE"
 
+case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) LINT_OTHER_TARGET=linux ;;
+    *) LINT_OTHER_TARGET=windows ;;
+esac
+
+# lint_chunk_pass TARGET BASELINE OUT ERR ARG...: lint one chunk for TARGET
+# (host, windows or linux) in the current baseline mode.
+lint_chunk_pass() {
+    _pass_target=$1
+    _pass_baseline=$2
+    _pass_out=$3
+    _pass_err=$4
+    shift 4
+    case "$_pass_target" in
+        # Host-target interfaces cannot be used for a cross-target lint.
+        windows) set -- --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows "$@" ;;
+        linux) set -- --target linux-x86_64 --cfg linux --cfg unix --cfg target-linux --cfg os-linux "$@" ;;
+        *)
+            if [ -n "$SRC_CORE_TLI" ] &&
+                { [ "$_src_rules" -eq 1 ] || [ -f "$_lint_chunk.compiler" ]; }; then
+                if [ -f "$_lint_chunk.test-tli" ]; then
+                    set -- --extra-tli "$SRC_CORE_TEST_TLI" "$@"
+                fi
+                set -- --extra-tli "$SRC_CORE_TLI" "$@"
+            fi
+            ;;
+    esac
+    if [ "$LINT_BASELINE_GENERATE" -eq 1 ]; then
+        set -- --generate-baseline "$_pass_baseline" --baseline-root . --baseline-package typelisp "$@"
+    elif lint_baseline_select "$_lint_chunk" "$_pass_baseline"; then
+        set -- --baseline "$_pass_baseline" --baseline-root . --baseline-package typelisp "$@"
+    else
+        set -- --check "$@"
+    fi
+    _pass_status=0
+    ci_timing_run "$_chunk_id" lint \
+        "$COMPILER" lint --format flat --redundant-function-name "$@" \
+            > "$_pass_out" 2> "$_pass_err" || _pass_status=$?
+    if [ "$_pass_status" -eq 0 ] && [ -f "$_pass_baseline" ] &&
+        [ "$LINT_BASELINE_GENERATE" -eq 0 ]; then
+        lint_baseline_clean "$_pass_out" || _pass_status=1
+    fi
+    return "$_pass_status"
+}
+
 bounded_pool_run_job() {
     _chunk_id=$1
     if [ "$_chunk_id" = compiler-interface ]; then
@@ -473,26 +536,30 @@ bounded_pool_run_job() {
     elif [ -f "$_lint_chunk.compiler" ]; then
         set -- --stdlib-root "$ROOT/src" "$@"
     fi
-    if [ -f "$_lint_chunk.windows" ]; then
-        # Host-target interfaces cannot be used for a cross-target lint.
-        set -- --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows "$@"
-    elif [ -n "$SRC_CORE_TLI" ] &&
-        { [ "$_src_rules" -eq 1 ] || [ -f "$_lint_chunk.compiler" ]; }; then
-        if [ -f "$_lint_chunk.test-tli" ]; then
-            set -- --extra-tli "$SRC_CORE_TEST_TLI" "$@"
-        fi
-        set -- --extra-tli "$SRC_CORE_TLI" "$@"
-    fi
     if [ "$NAME_CASE_CURRENT" -eq 1 ]; then
         set -- --name-case "$@"
     fi
     if [ "$_test_cfg" -eq 1 ]; then
         set -- --cfg test "$@"
     fi
+    _chunk_baseline="$LINT_CHUNK_DIR/$_chunk_id.jsonl"
     _chunk_status=0
-    ci_timing_run "$_chunk_id" lint \
-        "$COMPILER" lint --format flat --check --redundant-function-name "$@" \
-            > "$_chunk_out" 2> "$_chunk_err" || _chunk_status=$?
+    if [ -f "$_lint_chunk.windows" ]; then
+        lint_chunk_pass windows "$_chunk_baseline" "$_chunk_out" "$_chunk_err" "$@" || _chunk_status=$?
+    else
+        lint_chunk_pass host "$_chunk_baseline" "$_chunk_out" "$_chunk_err" "$@" || _chunk_status=$?
+        # The baseline records the debt of both CI hosts: a second pass lints
+        # the other target's cfg declarations and the artifacts are unioned.
+        if [ "$LINT_BASELINE_GENERATE" -eq 1 ] && [ "$_chunk_status" -eq 0 ]; then
+            lint_chunk_pass "$LINT_OTHER_TARGET" "$_chunk_baseline.other" \
+                "$_chunk_out.other" "$_chunk_err.other" "$@" || _chunk_status=$?
+            cat "$_chunk_err.other" >> "$_chunk_err"
+            [ "$_chunk_status" -ne 0 ] ||
+                lint_baseline_union "$_chunk_baseline" "$_chunk_baseline" "$_chunk_baseline.other" ||
+                _chunk_status=1
+            rm -f "$_chunk_baseline.other"
+        fi
+    fi
     printf '%s\n' "$_chunk_status" > "$_chunk_status_file"
     # Always return 0 so every chunk runs and all findings across the corpus are collected.
     return 0
@@ -503,10 +570,18 @@ bounded_pool_start "$LINT_POOL_DIR" "$LINT_WORKERS"
 bounded_pool_join "$LINT_POOL_DIR" || exit 1
 
 lint_status=0
+LINT_BASELINE_NEW="$WORKDIR/baseline.new"
+: > "$LINT_BASELINE_NEW"
 for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
     [ -f "$lint_chunk" ] || continue
     chunk_id=$(basename "$lint_chunk" .txt)
-    [ ! -s "$LINT_CHUNK_DIR/$chunk_id.stdout" ] || cat "$LINT_CHUNK_DIR/$chunk_id.stdout" >> "$STDOUT"
+    if [ -f "$LINT_CHUNK_DIR/$chunk_id.jsonl" ]; then
+        # Baseline-mode output also prints matched debt; keep only its
+        # unmatched rows (the diagnostics stay in the chunk stdout).
+        grep -E '^(new|ambiguous-or-unbaselineable) ' "$LINT_CHUNK_DIR/$chunk_id.stdout" >> "$LINT_BASELINE_NEW" || true
+    else
+        [ ! -s "$LINT_CHUNK_DIR/$chunk_id.stdout" ] || cat "$LINT_CHUNK_DIR/$chunk_id.stdout" >> "$STDOUT"
+    fi
     [ ! -s "$LINT_CHUNK_DIR/$chunk_id.stderr" ] || cat "$LINT_CHUNK_DIR/$chunk_id.stderr" >> "$STDERR"
     read -r chunk_status < "$LINT_CHUNK_DIR/$chunk_id.status"
     if [ "$chunk_status" -ne 0 ]; then
@@ -515,16 +590,22 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
 done
 
 if [ "$lint_status" -ne 0 ]; then
-    if [ ! -s "$STDERR" ] && grep -q '^lint: [1-9][0-9]* finding(s)$' "$STDOUT"; then
-        awk '
+    if [ ! -s "$STDERR" ]; then
+        : > "$ACTUAL"
+        [ ! -s "$STDOUT" ] || awk '
             /^--- / { next }
             /^lint: [0-9][0-9]* finding\(s\)$/ { next }
             NF { print }
         ' "$STDOUT" | LC_ALL=C sort > "$ACTUAL"
 
-        if [ -s "$ACTUAL" ]; then
+        if [ -s "$ACTUAL" ] || [ -s "$LINT_BASELINE_NEW" ]; then
             echo "TypeLisp lint found finding(s):" >&2
-            cat "$ACTUAL" >&2
+            [ ! -s "$ACTUAL" ] || cat "$ACTUAL" >&2
+            if [ -s "$LINT_BASELINE_NEW" ]; then
+                echo "Finding(s) not covered by $LINT_BASELINE (diagnostics in $LINT_CHUNK_DIR/*.stdout):" >&2
+                cat "$LINT_BASELINE_NEW" >&2
+            fi
+            echo "Fix or lint-allow new findings; regenerate the baseline (TYPELISP_LINT_BASELINE_GENERATE=1) only to record existing debt." >&2
             exit 1
         fi
     fi
@@ -541,7 +622,22 @@ if [ "$lint_status" -ne 0 ]; then
     exit 1
 fi
 
-echo "TypeLisp lint check passed for $count file(s); 0 finding(s)."
+if [ "$LINT_BASELINE_GENERATE" -eq 1 ]; then
+    # Each source belongs to one chunk, so a stable byte sort on the path
+    # field restores the canonical artifact order.
+    LINT_BASELINE_STAGED="$WORKDIR/baseline.jsonl"
+    printf '{"version":1,"package":"typelisp"}\n' > "$LINT_BASELINE_STAGED"
+    for chunk_baseline in "$LINT_CHUNK_DIR"/lint.*.jsonl; do
+        [ -f "$chunk_baseline" ] || continue
+        tail -n +2 "$chunk_baseline"
+    done | LC_ALL=C sort -s -t '"' -k4,4 >> "$LINT_BASELINE_STAGED"
+    mv "$LINT_BASELINE_STAGED" "$LINT_BASELINE"
+    echo "TypeLisp lint baseline regenerated: $(($(wc -l < "$LINT_BASELINE") - 1)) row(s) in $LINT_BASELINE."
+    exit 0
+fi
+debt=$(cat "$LINT_CHUNK_DIR"/lint.*.stdout 2>/dev/null | grep -c '^matched-debt ' || true)
+skipped=$(cat "$LINT_CHUNK_DIR"/lint.*.stdout 2>/dev/null | grep -c '^semantic-skipped ' || true)
+echo "TypeLisp lint check passed for $count file(s); 0 new finding(s); $debt baselined finding(s); $skipped baseline-checked file(s) skipped semantic findings after a typecheck failure, as --check does."
 
 if [ "$TL_LINT_SCOPED" -eq 1 ] && [ "$src_concat_count" -eq 0 ]; then
     exit 0

@@ -2216,8 +2216,10 @@
 ;; operand-expr-type-kind-eq: the same probe over an Expr operand's
 ;; produced type, so `(match (type-kind (comptime.expr-type v)) ...)`
 ;; dispatches without materializing the type on the value stack. An
-;; untyped Expr operand is a malformed request here; the value-position
-;; expr-type op reports the interpreted diagnostic instead.
+;; untyped Expr operand fails the way the value-position expr-type op does:
+;; it notes a failed operand for the macro walk (#8871) and latches the
+;; untyped diagnostic, which the transformer's next status callback reports.
+;; The probe answers 0 because the data result has no diagnostic channel.
 (define (compiler-comptime-host-callback-operand-expr-type-kind-eq
   [session : i64]
   [arg-a : i64]
@@ -2228,7 +2230,7 @@
     (if (or (host-bad-operand? arg-a) (host-bad-bytes? arg-b _arg-c))
       -3
       (match (& (array-ref compiler-comptime-host-operands arg-a))
-        [(Expr _ ty)
+        [(Expr node ty)
           (let
             [pools : ast.AstNodePoolContext (host-session-pools)]
             [actual-ty : ast.AstType
@@ -2236,7 +2238,20 @@
                 pools
                 (& ty))]
             (if (ctfe_support.ctfe-untyped-expr-type? actual-ty)
-              -3
+              (begin
+                (when
+                  (and
+                    (ctfe_support.ctfe-failed-expr-type? actual-ty)
+                    (>= node 0))
+                  (ctfe_support.ctfe-failed-operand-note-for-state!
+                    (array-ref host-session-macro-state 0)
+                    node
+                    pools))
+                (set!
+                  host-session-status
+                  (host-diagnostic!
+                    (ctfe_support.ctfe-expr-type-untyped-message)))
+                0)
               (if (string.eq
                 (let
                   [host-reflections : ctfe_support.CtfeReflectInfoList
@@ -3646,6 +3661,40 @@
               (ast.ast-expr-let-with-pools (host-session-pools) items body-node))]
           [_ tlci.tlci-host-callback-status-bad-request])))))
 
+;; Compiled templates carry binder names as `<flag>:<name>\n` payload records.
+;; The flag of the record at `start`: 0 or 1, or -1 when it is neither.
+(define (host-payload-record-flag [payload : (& payload str)] [start : i64]) : i64
+  (let
+    [flag : i64 (- (cast (string.string-ref payload start) : i64) 48)]
+    (if (or (< flag 0) (> flag 1))
+      -1
+      flag)))
+
+;; The newline ending the record at `start`, or -1 when the record is
+;; malformed: a 0/1 flag, a colon, and a non-empty name.
+(define (host-payload-record-end [payload : (& payload str)] [start : i64]) : i64
+  (let
+    [length : i64 (string.string-length payload)]
+    [end : i64 (+ start 2)]
+    (while (and (< end length) (not (= (string.string-ref payload end) '\n')))
+      (+= end 1))
+    (if (or
+      (>= end length)
+      (= end (+ start 2))
+      (not (= (string.string-ref payload (+ start 1)) ':'))
+      (< (host-payload-record-flag payload start) 0))
+      -1
+      end)))
+
+;; The record's name, marked as template source like an interpreted quote's
+;; binder.
+(define (host-payload-record-name-id
+  [payload : (& payload str)]
+  [start : i64]
+  [end : i64]) : i64
+  (compiler-comptime-host-template-source-id
+    (ci.intern-source-slice payload (+ start 2) (- end (+ start 2)))))
+
 ;; Reconstruct a quasiquoted lambda. `arg-c` encodes parameter-count * 2 plus
 ;; one when an explicit return annotation is present. Parameter types, then
 ;; the optional return type, then the body are on the value stack. `arg-a` /
@@ -3671,36 +3720,17 @@
     [maybe-ret : ast.AstMaybeType (No)]
     (while (and valid (< index param-count))
       (let
-        [name-start : i64 (+ start 2)]
-        [end : i64 name-start]
-        [flags : i64
-          (if (< start payload-len)
-            (- (cast (string.string-ref payload start) : i64) 48)
-            -1)]
-        (while (and
-          (< end payload-len)
-          (not (= (string.string-ref payload end) '\n')))
-          (+= end 1))
-        (if (or
-          (< flags 0)
-          (> flags 1)
-          (>= (+ start 1) payload-len)
-          (not (= (string.string-ref payload (+ start 1)) ':'))
-          (= end name-start)
-          (>= end payload-len))
+        [end : i64 (host-payload-record-end (& payload) start)]
+        (if (< end 0)
           (set! valid false)
           (match (& (array-ref compiler-comptime-host-stack (+ base index)))
             [(Type ty)
               (ast.ast-param-list-push
                 (&mut params)
                 (ast.AstParam.Param
-                  (compiler-comptime-host-template-source-id
-                    (ci.intern-source-slice
-                      payload
-                      name-start
-                      (- end name-start)))
+                  (host-payload-record-name-id (& payload) start end)
                   (ast.clone-ast-type ty)
-                  (= flags 1)))]
+                  (= (host-payload-record-flag (& payload) start) 1)))]
             [_ (set! valid false)]))
         (set! start (+ end 1))
         (+= index 1)))
@@ -3746,6 +3776,318 @@
         has-ret?
         (unsafe
           (string-from-bytes (int->ptr arg-a : (Ptr u8)) arg-b))))))
+
+;; expr-scoped-list: the scoped form `a` around the ExprList on the stack top,
+;; under its head expression for `in-arena` (0) and `with-escape` (1). A
+;; `with-arena` (3) region is the payload's one record; `with-scratch` is 2. A
+;; produced scratch or escape form is expanded again for its clone-out step, as
+;; after the interpreted quote.
+(define (compiler-comptime-host-callback-expr-scoped-list
+  [session : i64]
+  [arg-a : i64]
+  [arg-b : i64]
+  [arg-c : i64]) : i64
+  (host-status-callback
+    session
+    (let
+      [head? : bool (or (= arg-a 0) (= arg-a 1))]
+      [count : i64
+        (if head?
+          2
+          1)]
+      (if (host-or
+        (< arg-a 0)
+        (> arg-a 3)
+        (host-bad-bytes? arg-b arg-c)
+        (< compiler-comptime-host-stack-len count))
+        tlci.tlci-host-callback-status-bad-request
+        (let
+          [payload : String
+            (unsafe
+              (string-from-bytes (int->ptr arg-b : (Ptr u8)) arg-c))]
+          [region-end : i64
+            (if (= arg-a 3)
+              (host-payload-record-end (& payload) 0)
+              -1)]
+          [head : i64
+            (if head?
+              (host-stack-node 2)
+              -1)]
+          (match (host-value-expr-list
+            (&
+              (array-ref
+                compiler-comptime-host-stack
+                (- compiler-comptime-host-stack-len 1))))
+            [(Some items)
+              (if (or
+                (and head? (< head 0))
+                (and
+                  (= arg-a 3)
+                  (or (< region-end 0) (not (= (+ region-end 1) arg-c)))))
+                tlci.tlci-host-callback-status-bad-request
+                (begin
+                  (when
+                    (or (= arg-a 1) (= arg-a 2))
+                    (ctfe_support.ctfe-result-may-contain-macro-note-for-state!
+                      (host-session-macro-state-value)))
+                  (host-replace-expr!
+                    count
+                    (ast.ast-node-pool-context-expr-push
+                      (host-session-pools)
+                      (match arg-a
+                        [0 (ast.AstExpr.InArena head items)]
+                        [1 (ast.AstExpr.WithEscape head items)]
+                        [2 (ast.AstExpr.WithScratch items)]
+                        [_
+                          (ast.AstExpr.WithRegion
+                            (host-payload-record-name-id
+                              (& payload)
+                              0
+                              region-end)
+                            items)])))))]
+            [(None) tlci.tlci-host-callback-status-bad-request]))))))
+
+;; The binder form `form` with placeholder children: its binder names are
+;; `first` and `second`, and `op` is its reduce operator ordinal.
+(define (host-binder-skeleton
+  [form : i64]
+  [op : i64]
+  [first : i64]
+  [second : i64]) : ast.AstExpr
+  (let
+    [reduce-op : ast.AstReduceOp
+      (match op
+        [0 (ast.AstReduceOp.Sum)]
+        [1 (ast.AstReduceOp.Min)]
+        [2 (ast.AstReduceOp.Max)]
+        [3 (ast.AstReduceOp.All)]
+        [_ (ast.AstReduceOp.Any)])]
+    (match form
+      [0
+        (ast.AstExpr.Foreach
+          (box (ast.AstForeach.Foreach first (ast.AstType.I64) -1 -1 -1)))]
+      [1
+        (ast.AstExpr.Foreach
+          (box
+            (ast.AstForeach.Foreach2
+              first
+              (ast.AstType.I64)
+              -1
+              -1
+              second
+              (ast.AstType.I64)
+              -1
+              -1
+              -1)))]
+      [2 (ast.AstExpr.ForeachActive first -1)]
+      [3 (ast.AstExpr.LaneValue -1)]
+      [4
+        (ast.AstExpr.SpmdReduce
+          (box
+            (ast.AstSpmdReduce.Reduce
+              reduce-op
+              first
+              (ast.AstType.I64)
+              -1
+              -1
+              -1
+              -1)))]
+      [5
+        (ast.AstExpr.SpmdScan
+          (box
+            (ast.AstSpmdScan.Scan
+              reduce-op
+              first
+              (ast.AstType.I64)
+              -1
+              -1
+              second
+              (ast.AstType.I64)
+              -1
+              -1
+              -1)))]
+      [6
+        (ast.AstExpr.SpmdCompact
+          (box
+            (ast.AstSpmdCompact.Compact
+              first
+              (ast.AstType.I64)
+              -1
+              -1
+              second
+              (ast.AstType.I64)
+              -1
+              -1
+              -1)))]
+      [7 (ast.AstExpr.SpmdBroadcast -1 -1)]
+      [_ (ast.AstExpr.SpmdShuffle -1 -1)])))
+
+;; expr-binder-node: pop the children of binder form `a / 8` in payload order
+;; and push the node, with the binder names of the `b`/`c` records.
+(define (compiler-comptime-host-callback-expr-binder-node
+  [session : i64]
+  [arg-a : i64]
+  [arg-b : i64]
+  [arg-c : i64]) : i64
+  (host-status-callback
+    session
+    (let
+      [form : i64 (/ arg-a 8)]
+      [op : i64 (- arg-a (* form 8))]
+      [name-count : i64
+        (match form
+          [(or 1 5 6) 2]
+          [(or 0 2 4) 1]
+          [_ 0])]
+      (if (host-or
+        (< arg-a 0)
+        (> form 8)
+        (> op 4)
+        (host-bad-bytes? arg-b arg-c))
+        tlci.tlci-host-callback-status-bad-request
+        (let
+          [payload : String
+            (unsafe
+              (string-from-bytes (int->ptr arg-b : (Ptr u8)) arg-c))]
+          [first-end : i64
+            (if (> name-count 0)
+              (host-payload-record-end (& payload) 0)
+              -1)]
+          [second-end : i64
+            (if (and (> name-count 1) (>= first-end 0))
+              (host-payload-record-end (& payload) (+ first-end 1))
+              -1)]
+          [end : i64
+            (match name-count
+              [0 -1]
+              [1 first-end]
+              [_ second-end])]
+          [first : i64
+            (if (>= first-end 0)
+              (host-payload-record-name-id (& payload) 0 first-end)
+              -1)]
+          [second : i64
+            (if (>= second-end 0)
+              (host-payload-record-name-id
+                (& payload)
+                (+ first-end 1)
+                second-end)
+              -1)]
+          [children : ast.AstExprChildList
+            (ast.ast-expr-children (host-binder-skeleton form op first second))]
+          [base : i64 (- compiler-comptime-host-stack-len children.len)]
+          [valid : bool
+            (and
+              (= (+ end 1) arg-c)
+              (or (= name-count 0) (>= end 0))
+              (>= base 0))]
+          [index : i64 0]
+          (while (and valid (< index children.len))
+            (let
+              [slot : i64 (+ base index)]
+              (match (ast.ast-expr-child-list-get
+                (& children)
+                index
+                (ast.ast-expr-child-fallback))
+                [(ast.AstExprChild.Expr _)
+                  (let
+                    [node : i64
+                      (host-value-node
+                        (& (array-ref compiler-comptime-host-stack slot)))]
+                    (if (< node 0)
+                      (set! valid false)
+                      (ast.ast-expr-child-list-set!
+                        (&mut children)
+                        index
+                        (ast.AstExprChild.Expr node))))]
+                [(ast.AstExprChild.Type _)
+                  (match (& (array-ref compiler-comptime-host-stack slot))
+                    [(Type ty)
+                      (ast.ast-expr-child-list-set!
+                        (&mut children)
+                        index
+                        (ast.AstExprChild.Type (ast.clone-ast-type ty)))]
+                    [_ (set! valid false)])]
+                [_ (set! valid false)])
+              (+= index 1)))
+          (if (not valid)
+            tlci.tlci-host-callback-status-bad-request
+            (begin
+              (set! compiler-comptime-host-stack-len base)
+              (host-push-expr!
+                (ast.ast-node-pool-context-expr-push
+                  (host-session-pools)
+                  (ast.ast-expr-with-children-from!
+                    (host-binder-skeleton form op first second)
+                    (&mut children)
+                    0))))))))))
+
+;; expr-with-resource: pop `a` init/cleanup pairs, then the body ExprList, and
+;; push the resource scope binding each record's name with its move-aware
+;; flag.
+(define (compiler-comptime-host-callback-expr-with-resource
+  [session : i64]
+  [arg-a : i64]
+  [arg-b : i64]
+  [arg-c : i64]) : i64
+  (host-status-callback
+    session
+    (if (host-or
+      (< arg-a 0)
+      (host-bad-bytes? arg-b arg-c)
+      (< compiler-comptime-host-stack-len (+ (* arg-a 2) 1)))
+      tlci.tlci-host-callback-status-bad-request
+      (let
+        [payload : String
+          (unsafe
+            (string-from-bytes (int->ptr arg-b : (Ptr u8)) arg-c))]
+        [base : i64 (- compiler-comptime-host-stack-len (+ (* arg-a 2) 1))]
+        [bindings : ast.AstResourceBindingList
+          (ast.ast-resource-binding-list-with-capacity arg-a)]
+        [valid : bool true]
+        [start : i64 0]
+        [index : i64 0]
+        (while (and valid (< index arg-a))
+          (let
+            [end : i64 (host-payload-record-end (& payload) start)]
+            [init-node : i64
+              (host-value-node
+                (&
+                  (array-ref compiler-comptime-host-stack (+ base (* index 2)))))]
+            [cleanup-node : i64
+              (host-value-node
+                (&
+                  (array-ref
+                    compiler-comptime-host-stack
+                    (+ base (* index 2) 1))))]
+            (if (or (< end 0) (< init-node 0) (< cleanup-node 0))
+              (set! valid false)
+              (begin
+                (ast.ast-resource-binding-list-push
+                  (&mut bindings)
+                  (ast.AstResourceBinding.Binding
+                    (host-payload-record-name-id (& payload) start end)
+                    init-node
+                    cleanup-node
+                    (= (host-payload-record-flag (& payload) start) 1)))
+                (set! start (+ end 1))))
+            (+= index 1)))
+        (match (host-value-expr-list
+          (&
+            (array-ref
+              compiler-comptime-host-stack
+              (- compiler-comptime-host-stack-len 1))))
+          [(Some body)
+            (if (or (not valid) (not (= start arg-c)))
+              tlci.tlci-host-callback-status-bad-request
+              (begin
+                (set! compiler-comptime-host-stack-len base)
+                (host-push-expr!
+                  (ast.ast-node-pool-context-expr-push
+                    (host-session-pools)
+                    (ast.AstExpr.WithResource
+                      (box (ast.AstWithResource.WithResource bindings body)))))))]
+          [(None) tlci.tlci-host-callback-status-bad-request])))))
 
 ;; expr-lambda1: pop a hygienic parameter name, its reflected type, and an
 ;; already assembled body, then push one inferred-result lambda expression.

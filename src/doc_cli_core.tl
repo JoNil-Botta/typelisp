@@ -2,6 +2,7 @@
 (import compiler_driver_core as driver)
 (import native_tool_config_core as native_tools)
 (import build_run_core)
+(import package_dep_core)
 (import build_cli_core)
 (import compiler_backend_state as be_state)
 (import package_profile_core as pkg_profile)
@@ -1013,14 +1014,22 @@
         (& (compiler_load.compiler-load-dirname (string.copy (& path))))
         (& (build_cli_core.build-package-link-owner (& manifest.name) (& path)))
         target)]
+    ;; Doctests compile in the test-validation context.
     [declared-deps : compiler_load.CompilerPkgDeps
-      (compiler_load.clone-compiler-pkg-deps (& manifest.deps))]
+      (build_run_core.source-tool-package-deps-view
+        (& manifest.deps)
+        (package_dep_core.PackageDepContext.TestContext)
+        (build_run_core.source-tool-backend-target-cfg
+          (be_state.clone-compiler-backend-target (& target))))]
     [resolved
       (match (build_cli_core.build-package-resolve-manifest-deps
         paths
         (string.copy (& path))
         manifest
-        (build_cli_core.BuildPackageLockPolicy.Default))
+        (build_cli_core.BuildPackageLockPolicy.Default)
+        (package_dep_core.PackageDepContext.TestContext)
+        (build_run_core.source-tool-backend-target-cfg
+          (be_state.clone-compiler-backend-target (& target))))
         [(Ok value) value]
         [(Err failure) (return (Err failure))])]
     [graph
@@ -1039,6 +1048,7 @@
     [dep-inputs
       (match (build_cli_core.build-package-graph-link-inputs
         paths.force-dependency-source
+        false
         graph.order
         profile
         target)
@@ -1092,6 +1102,7 @@
     (match (build_run_core.source-tool-build-package-deps-only!
       (& source-set.manifest-path)
       (target_cfg.clone-compiler-target-cfg (& options.target))
+      (package_dep_core.PackageDepContext.TestContext)
       (& cli-options)
       (& source-set.manifest))
       [(Err failure)

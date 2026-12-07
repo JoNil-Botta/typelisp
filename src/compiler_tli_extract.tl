@@ -117,9 +117,14 @@
         (tli-extract-name (array-ref items.slots index))))
     out))
 
+(defstruct TliExtractRoots
+  (:lifetimes s m o)
+  (sources (& s (__tl_dyn-array TliSource)))
+  (root-type-slots (& m str_map.Map))
+  (root-origins (& o (__tl_dyn-array i64))))
+
 (define (tli-extract-nominal-name
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
+  [roots : (& (TliExtractRoots s m o))]
   [id : i64])
   (:cold) : String
   (let
@@ -128,17 +133,16 @@
       raw
       (let
         [slot : i64
-          (str_map.get-value-or root-type-slots (string.copy (& raw)) -1)]
-        (if (and (>= slot 0) (< slot (array-length sources)))
+          (str_map.get-value-or roots.root-type-slots (string.copy (& raw)) -1)]
+        (if (and (>= slot 0) (< slot (array-length roots.sources)))
           (symbols.compiler-symbol-module-key
-            (string.copy (& (array-ref sources slot).module-name))
+            (string.copy (& (array-ref roots.sources slot).module-name))
             raw)
           raw)))))
 
 (define (tli-extract-types-in
   [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
+  [roots : (& (TliExtractRoots s m o))]
   [items : (& ast.AstTypeList)])
   (:cold) : (__tl_dyn-array tli.TliType)
   (let
@@ -146,29 +150,19 @@
     (for [index (iterator.range 0 items.len)]
       (set!
         (array-ref out index)
-        (tli-extract-child-in
-          ctx
-          sources
-          root-type-slots
-          (array-ref items.slots index))))
+        (tli-extract-child-in ctx roots (array-ref items.slots index))))
     out))
 
 (define (tli-extract-child-in
   [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
+  [roots : (& (TliExtractRoots s m o))]
   [id : i64])
   (:cold) : tli.TliType
-  (tli-extract-type-in
-    ctx
-    sources
-    root-type-slots
-    (tc.tc-context-type-get ctx id)))
+  (tli-extract-type-in ctx roots (tc.tc-context-type-get ctx id)))
 
 (define (tli-extract-type-in
   [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
+  [roots : (& (TliExtractRoots s m o))]
   [ty : ast.AstType])
   (:cold) : tli.TliType
   (match (tc.tc-resolve-type ctx ty)
@@ -192,79 +186,57 @@
     [(Expr) (tli.TliType.Expr)]
     [(ExprList) (tli.TliType.ExprList)]
     [(DynArray elem)
-      (tli.TliType.DynArray
-        (box (tli-extract-child-in ctx sources root-type-slots elem)))]
-    [(Box elem)
-      (tli.TliType.Box
-        (box (tli-extract-child-in ctx sources root-type-slots elem)))]
-    [(Ptr elem)
-      (tli.TliType.Ptr
-        (box (tli-extract-child-in ctx sources root-type-slots elem)))]
+      (tli.TliType.DynArray (box (tli-extract-child-in ctx roots elem)))]
+    [(Box elem) (tli.TliType.Box (box (tli-extract-child-in ctx roots elem)))]
+    [(Ptr elem) (tli.TliType.Ptr (box (tli-extract-child-in ctx roots elem)))]
     [(MutPtr elem)
-      (tli.TliType.MutPtr
-        (box (tli-extract-child-in ctx sources root-type-slots elem)))]
+      (tli.TliType.MutPtr (box (tli-extract-child-in ctx roots elem)))]
     [(Slice elem)
-      (tli.TliType.Slice
-        (box (tli-extract-child-in ctx sources root-type-slots elem)))]
+      (tli.TliType.Slice (box (tli-extract-child-in ctx roots elem)))]
     [(Region life inner)
       (tli.TliType.Region
         (tli-extract-name life)
-        (box (tli-extract-child-in ctx sources root-type-slots inner)))]
+        (box (tli-extract-child-in ctx roots inner)))]
     [(Ref life inner)
       (tli.TliType.Ref
         (tli-extract-name life)
-        (box (tli-extract-child-in ctx sources root-type-slots inner)))]
+        (box (tli-extract-child-in ctx roots inner)))]
     [(MutRef life inner)
       (tli.TliType.MutRef
         (tli-extract-name life)
-        (box (tli-extract-child-in ctx sources root-type-slots inner)))]
+        (box (tli-extract-child-in ctx roots inner)))]
     [(Invalidate life inner)
       (tli.TliType.Invalidate
         (tli-extract-name life)
-        (box (tli-extract-child-in ctx sources root-type-slots inner)))]
-    [(Enum nominal)
-      (tli.TliType.Enum
-        (tli-extract-nominal-name sources root-type-slots nominal))]
+        (box (tli-extract-child-in ctx roots inner)))]
+    [(Enum nominal) (tli.TliType.Enum (tli-extract-nominal-name roots nominal))]
     [(EnumArgs nominal lives)
       (tli.TliType.EnumArgs
-        (tli-extract-nominal-name sources root-type-slots nominal)
+        (tli-extract-nominal-name roots nominal)
         (tli-extract-lifetimes (& (__tl-box-place lives))))]
     [(Struct nominal)
-      (tli.TliType.Struct
-        (tli-extract-nominal-name sources root-type-slots nominal))]
+      (tli.TliType.Struct (tli-extract-nominal-name roots nominal))]
     [(StructArgs nominal lives)
       (tli.TliType.StructArgs
-        (tli-extract-nominal-name sources root-type-slots nominal)
+        (tli-extract-nominal-name roots nominal)
         (tli-extract-lifetimes (& (__tl-box-place lives))))]
-    [(Var nominal)
-      (tli.TliType.Var
-        (tli-extract-nominal-name sources root-type-slots nominal))]
+    [(Var nominal) (tli.TliType.Var (tli-extract-nominal-name roots nominal))]
     [(VarArgs nominal lives)
       (tli.TliType.VarArgs
-        (tli-extract-nominal-name sources root-type-slots nominal)
+        (tli-extract-nominal-name roots nominal)
         (tli-extract-lifetimes (& (__tl-box-place lives))))]
     [(Func params ret)
       (tli.TliType.Func
-        (tli-extract-types-in
-          ctx
-          sources
-          root-type-slots
-          (& (__tl-box-place params)))
-        (box (tli-extract-child-in ctx sources root-type-slots ret)))]
+        (tli-extract-types-in ctx roots (& (__tl-box-place params)))
+        (box (tli-extract-child-in ctx roots ret)))]
     [(Tuple items)
       (tli.TliType.Tuple
-        (tli-extract-types-in
-          ctx
-          sources
-          root-type-slots
-          (& (__tl-box-place items))))]
+        (tli-extract-types-in ctx roots (& (__tl-box-place items))))]
     [(Array elem count)
-      (tli.TliType.Array
-        (box (tli-extract-child-in ctx sources root-type-slots elem))
-        count)]
+      (tli.TliType.Array (box (tli-extract-child-in ctx roots elem)) count)]
     [(CFunc signature mode)
       (tli.TliType.CFunc
-        (box (tli-extract-child-in ctx sources root-type-slots signature))
+        (box (tli-extract-child-in ctx roots signature))
         (ast.ast-c-function-mode-key mode))]))
 
 (define (tli-extract-type [ctx : tc.TcContext] [ty : ast.AstType])
@@ -272,7 +244,10 @@
   (let
     [empty-sources : (__tl_dyn-array TliSource) (__tl_make-array TliSource 0)]
     [empty-roots : str_map.Map (str_map.with-capacity 4)]
-    (tli-extract-type-in ctx (& empty-sources) (& empty-roots) ty)))
+    [empty-origins : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [roots
+      (TliExtractRoots (& empty-sources) (& empty-roots) (& empty-origins))]
+    (tli-extract-type-in ctx (& roots) ty)))
 
 ;; Stdlib-only SPMD bodies name no package-local type root.
 (define (tli-extract-child [ctx : tc.TcContext] [id : i64])
@@ -331,12 +306,10 @@
 
 (define (tli-extract-fields
   [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
-  [root-origins : (& root-origins (__tl_dyn-array i64))]
+  [roots : (& (TliExtractRoots s m o))]
   [items : (& ast.AstFieldDefList)]
   [offsets : (& tc.TcInlineFieldLayoutList)]
-  [aligns : (& ast.AstFieldAligns)])
+  [repr : (& ast.AstStructRepr)])
   (:cold) : tli.TliTypeBody
   (let
     [out : (__tl_dyn-array tli.TliField)
@@ -355,20 +328,23 @@
                     [(Field _ _ n) n])
                   0)]
               [alignment : i64
-                (if (< index (array-length aligns.slots))
-                  (array-ref aligns.slots index)
-                  0)]
+                (match repr
+                  [(Default) 0]
+                  [(C _ aligns)
+                    (if (< index (array-length aligns.slots))
+                      (array-ref aligns.slots index)
+                      0)])]
               (set!
                 (array-ref out index)
                 (tli.TliField
                   (intern.intern-syntax-id-text name)
-                  (tli-extract-type-in ctx sources root-type-slots ty)
+                  (tli-extract-type-in ctx roots ty)
                   (match cleanup
                     [(Fn fn-name)
                       (tli-extract-cleanup-symbol
                         ctx
-                        sources
-                        root-origins
+                        roots.sources
+                        roots.root-origins
                         fn-name)]
                     [(Owned) (tli.TliCleanup.Owned)]
                     [(No) (tli.TliCleanup.No)])
@@ -379,9 +355,7 @@
 
 (define (tli-extract-variants
   [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
-  [root-origins : (& root-origins (__tl_dyn-array i64))]
+  [roots : (& (TliExtractRoots s m o))]
   [items : (& ast.AstVariantDefList)])
   (:cold) : tli.TliTypeBody
   (let
@@ -397,18 +371,14 @@
               (set!
                 (array-ref payloads slot)
                 (tli.TliPayload
-                  (tli-extract-child-in
-                    ctx
-                    sources
-                    root-type-slots
-                    (array-ref items.slots slot))
+                  (tli-extract-child-in ctx roots (array-ref items.slots slot))
                   (if (< slot cleanups.len)
                     (match (& (array-ref cleanups.slots slot))
                       [(Fn fn-name)
                         (tli-extract-cleanup-symbol
                           ctx
-                          sources
-                          root-origins
+                          roots.sources
+                          roots.root-origins
                           fn-name)]
                       [(Owned) (tli.TliCleanup.Owned)]
                       [(No) (tli.TliCleanup.No)])
@@ -584,12 +554,48 @@
     (tli-extract-lifetimes lifetimes)
     body))
 
+(define (tli-extract-aggregate-cleanup
+  [module-name : (& str)]
+  [fn-name : intern.InternSyntaxId])
+  (:cold) : tli.TliCleanup
+  (tli.TliCleanup.Fn
+    (tc.macro-tlci-catalog-identity
+      (string.copy module-name)
+      (tli-extract-name (intern.intern-syntax-id-value fn-name)))))
+
+(define (tli-extract-aggregate-layout
+  [ctx : tc.TcContext]
+  [name : i64]
+  [flags : i64]
+  [is-struct : bool])
+  (:cold) : tc.TcInlineAggregateLayout
+  (let
+    [id : i64
+      (ast.ast-nominal-name-id-key
+        (symbols.compiler-symbol-module-key-id-by-id
+          (tc.tc-context-module-id ctx)
+          name))]
+    (match (tc.tc-inline-aggregate-layout-for-id ctx id)
+      [(Ok info) info]
+      [(Err message)
+        (if (!= (bit-and flags 4) 0)
+          (if is-struct
+            (tc.TcInlineAggregateLayout.Struct
+              0
+              0
+              (tc.TcInlineFieldLayoutList
+                (__tl_make-array tc.TcInlineFieldLayout 0)))
+            (tc.TcInlineAggregateLayout.Enum
+              0
+              0
+              (tc.TcInlineVariantLayoutList
+                (__tl_make-array tc.TcInlineVariantLayout 0))))
+          (io.panic message))])))
+
 (define (tli-extract-struct!
   [out : (&mut types.Vec)]
   [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
-  [root-origins : (& root-origins (__tl_dyn-array i64))]
+  [roots : (& (TliExtractRoots s m o))]
   [module-name : String]
   [name : i64]
   [flags : i64]
@@ -599,22 +605,8 @@
   [fields : (& ast.AstFieldDefList)])
   (:cold) : unit
   (let
-    [id : i64
-      (ast.ast-nominal-name-id-key
-        (symbols.compiler-symbol-module-key-id-by-id
-          (tc.tc-context-module-id ctx)
-          name))]
     [layout : tc.TcInlineAggregateLayout
-      (match (tc.tc-inline-aggregate-layout-for-id ctx id)
-        [(Ok info) info]
-        [(Err message)
-          (if (!= (bit-and flags 4) 0)
-            (tc.TcInlineAggregateLayout.Struct
-              0
-              0
-              (tc.TcInlineFieldLayoutList
-                (__tl_make-array tc.TcInlineFieldLayout 0)))
-            (io.panic message))])]
+      (tli-extract-aggregate-layout ctx name flags true)]
     (match (& layout)
       [(Struct size alignment offsets)
         (let
@@ -622,96 +614,15 @@
             (match cleanup
               [(No) (tli.TliCleanup.No)]
               [(Fn fn-name)
-                (tli.TliCleanup.Fn
-                  (tc.macro-tlci-catalog-identity
-                    (string.copy (& module-name))
-                    (tli-extract-name (intern.intern-syntax-id-value fn-name))))])]
-          (match repr
-            [(Default)
-              (types.push-ref!
-                out
-                (tli-extract-type-row
-                  module-name
-                  name
-                  flags
-                  lifetimes
-                  cleanup-row
-                  size
-                  alignment
-                  0
-                  0
-                  (tli-extract-fields
-                    ctx
-                    sources
-                    root-type-slots
-                    root-origins
-                    fields
-                    offsets
-                    (& (ast.AstFieldAligns (__tl_make-array i64 0))))))]
-            [(C align fields-align)
-              (types.push-ref!
-                out
-                (tli-extract-type-row
-                  module-name
-                  name
-                  flags
-                  lifetimes
-                  cleanup-row
-                  size
-                  alignment
-                  1
-                  align
-                  (tli-extract-fields
-                    ctx
-                    sources
-                    root-type-slots
-                    root-origins
-                    fields
-                    offsets
-                    fields-align)))]))]
-      [_ (io.panic "TLI expected a checked struct layout")])))
-
-(define (tli-extract-enum!
-  [out : (&mut types.Vec)]
-  [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
-  [root-origins : (& root-origins (__tl_dyn-array i64))]
-  [module-name : String]
-  [name : i64]
-  [flags : i64]
-  [lifetimes : (& ast.AstLifetimeList)]
-  [cleanup : ast.AstEnumCleanup]
-  [variants : (& ast.AstVariantDefList)])
-  (:cold) : unit
-  (let
-    [id : i64
-      (ast.ast-nominal-name-id-key
-        (symbols.compiler-symbol-module-key-id-by-id
-          (tc.tc-context-module-id ctx)
-          name))]
-    [layout : tc.TcInlineAggregateLayout
-      (match (tc.tc-inline-aggregate-layout-for-id ctx id)
-        [(Ok info) info]
-        [(Err message)
-          (if (!= (bit-and flags 4) 0)
-            (tc.TcInlineAggregateLayout.Enum
-              0
-              0
-              (tc.TcInlineVariantLayoutList
-                (__tl_make-array tc.TcInlineVariantLayout 0)))
-            (io.panic message))])]
-    (match layout
-      [(Enum size alignment _)
-        (let
-          [cleanup-row : tli.TliCleanup
-            (match cleanup
-              [(No) (tli.TliCleanup.No)]
-              [(Fn fn-name)
-                (tli.TliCleanup.Fn
-                  (tc.macro-tlci-catalog-identity
-                    (string.copy (& module-name))
-                    (tli-extract-name (intern.intern-syntax-id-value fn-name))))])]
+                (tli-extract-aggregate-cleanup (& module-name) fn-name)])]
+          [repr-kind : i64
+            (match repr
+              [(Default) 0]
+              [(C _ _) 1])]
+          [repr-align : i64
+            (match repr
+              [(Default) 0]
+              [(C align _) align])]
           (types.push-ref!
             out
             (tli-extract-type-row
@@ -722,15 +633,44 @@
               cleanup-row
               size
               alignment
-              0
-              0
-              (tli-extract-variants
-                ctx
-                sources
-                root-type-slots
-                root-origins
-                variants))))]
-      [_ (io.panic "TLI expected a checked enum layout")])))
+              repr-kind
+              repr-align
+              (tli-extract-fields ctx roots fields offsets repr))))]
+      [_ (io.panic "TLI expected a checked struct layout")])))
+
+(define (tli-extract-enum!
+  [out : (&mut types.Vec)]
+  [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
+  [module-name : String]
+  [name : i64]
+  [flags : i64]
+  [lifetimes : (& ast.AstLifetimeList)]
+  [cleanup : ast.AstEnumCleanup]
+  [variants : (& ast.AstVariantDefList)])
+  (:cold) : unit
+  (match (tli-extract-aggregate-layout ctx name flags false)
+    [(Enum size alignment _)
+      (let
+        [cleanup-row : tli.TliCleanup
+          (match cleanup
+            [(No) (tli.TliCleanup.No)]
+            [(Fn fn-name)
+              (tli-extract-aggregate-cleanup (& module-name) fn-name)])]
+        (types.push-ref!
+          out
+          (tli-extract-type-row
+            module-name
+            name
+            flags
+            lifetimes
+            cleanup-row
+            size
+            alignment
+            0
+            0
+            (tli-extract-variants ctx roots variants))))]
+    [_ (io.panic "TLI expected a checked enum layout")]))
 
 (defstruct TliExtractEffects
   (globals (__tl_dyn-array writes.Vec))
@@ -998,8 +938,7 @@
 
 (define (tli-extract-params
   [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
+  [roots : (& (TliExtractRoots s m o))]
   [params : (& ast.AstParamList)])
   (:cold) : (__tl_dyn-array tli.TliParam)
   (let
@@ -1012,7 +951,7 @@
             (array-ref out index)
             (tli.TliParam
               (tli-extract-name name)
-              (tli-extract-type-in ctx sources root-type-slots ty)
+              (tli-extract-type-in ctx roots ty)
               mut?))]))
     out))
 
@@ -1020,8 +959,7 @@
 ;; carries the homogeneous tail type when the ABI tag is CVarargsTyped.
 (define (tli-extract-extern-params
   [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
+  [roots : (& (TliExtractRoots s m o))]
   [params : (& ast.AstTypeList)]
   [abi : ast.AstExternAbi])
   (:cold) : (__tl_dyn-array tli.TliParam)
@@ -1039,20 +977,13 @@
         (array-ref out index)
         (tli.TliParam
           ""
-          (tli-extract-child-in
-            ctx
-            sources
-            root-type-slots
-            (array-ref params.slots index))
+          (tli-extract-child-in ctx roots (array-ref params.slots index))
           false)))
     (match abi
       [(CVarargsTyped tail)
         (set!
           (array-ref out params.len)
-          (tli.TliParam
-            ""
-            (tli-extract-type-in ctx sources root-type-slots tail)
-            false))]
+          (tli.TliParam "" (tli-extract-type-in ctx roots tail) false))]
       [_ unit])
     out))
 
@@ -1105,8 +1036,7 @@
 
 (define (tli-extract-macro-params
   [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
+  [roots : (& (TliExtractRoots s m o))]
   [items : (& ast.AstMacroParamList)])
   (:cold) : (__tl_dyn-array tli.TliMacroParam)
   (let
@@ -1129,7 +1059,7 @@
               (array-ref out index)
               (tli.TliMacroParam
                 (tli-extract-name name)
-                (tli-extract-type-in ctx sources root-type-slots ty)
+                (tli-extract-type-in ctx roots ty)
                 by-ref
                 tags)))]))
     out))
@@ -1159,8 +1089,7 @@
 
 (define (tli-extract-macro
   [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
+  [roots : (& (TliExtractRoots s m o))]
   [companion : (& TliPackageCompanionBinding)]
   [is-stdlib : bool]
   [module-name : String]
@@ -1223,7 +1152,7 @@
       identity
       flags
       result-kind
-      (tli-extract-macro-params ctx sources root-type-slots params)
+      (tli-extract-macro-params ctx roots params)
       index
       digest)))
 
@@ -1275,9 +1204,8 @@
 (define (tli-extract-value!
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
   [env : tc.TcTypeEnv]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
   [names : lower.LowerNameCache]
   [decl : (& ast.AstDecl)]
   [module-name : String]
@@ -1330,7 +1258,7 @@
         spelling
         module-name
         symbol
-        (tli-extract-type-in ctx sources root-type-slots ty)
+        (tli-extract-type-in ctx roots ty)
         (+
           flags
           (tli-extract-flag runtime-init 4)
@@ -1404,7 +1332,11 @@
 
 (defenum TliSpmdExprExtractResult
   (Ok tli.TliSpmdExpr)
-  (No))
+  (Err unit))
+
+(defenum TliSpmdExprListExtractResult
+  (Ok (__tl_dyn-array tli.TliSpmdExpr))
+  (Err unit))
 
 (define (tli-extract-binop-tag [op : ast.AstBinOp])
   (:cold) : i64
@@ -1435,20 +1367,56 @@
     [(Not) 1]
     [(BitNot) 2]))
 
+(defstruct TliSpmdExtractCtx
+  (module-id i64)
+  (budget i64)
+  (depth i64))
+
+(define (tli-extract-spmd-child
+  [ctx : tc.TcContext]
+  [st : (&mut TliSpmdExtractCtx)]
+  [locals : sym_i64_env.SymI64Env]
+  [expr-id : i64])
+  (:cold) : TliSpmdExprExtractResult
+  (+= st.depth 1)
+  (let
+    [res : TliSpmdExprExtractResult
+      (tli-extract-spmd-expr-node ctx st locals expr-id)]
+    (-= st.depth 1)
+    res))
+
+(define (tli-extract-spmd-expr-list
+  [ctx : tc.TcContext]
+  [st : (&mut TliSpmdExtractCtx)]
+  [locals : sym_i64_env.SymI64Env]
+  [items : (& ast.AstExprList)])
+  (:cold) : TliSpmdExprListExtractResult
+  (let
+    [out : (__tl_dyn-array tli.TliSpmdExpr)
+      (__tl_make-array tli.TliSpmdExpr items.len)]
+    (for [i (iterator.range 0 items.len)]
+      (set!
+        (array-ref out i)
+        (try
+          (tli-extract-spmd-child
+            ctx
+            st
+            locals
+            (ast.ast-expr-list-get items i 0)))))
+    (Ok out)))
+
 (define (tli-extract-spmd-expr-node
   [ctx : tc.TcContext]
-  [module-id : i64]
+  [st : (&mut TliSpmdExtractCtx)]
   [locals : sym_i64_env.SymI64Env]
-  [expr-id : i64]
-  [budget : (&mut i64)]
-  [depth : i64])
+  [expr-id : i64])
   (:cold) : TliSpmdExprExtractResult
-  (when (or (<= (deref budget) 0) (> depth 48)) (return (No)))
-  (set! (deref budget) (- (deref budget) 1))
+  (when (or (<= st.budget 0) (> st.depth 48)) (return (Err unit)))
+  (-= st.budget 1)
   (match (tc.tc-context-expr-get ctx expr-id)
     [(Spanned inner-id _)
-      (set! (deref budget) (+ (deref budget) 1))
-      (tli-extract-spmd-expr-node ctx module-id locals inner-id budget depth)]
+      (+= st.budget 1)
+      (tli-extract-spmd-expr-node ctx st locals inner-id)]
     [(Literal lit)
       (Ok
         (tli.TliSpmdExpr.Literal
@@ -1465,11 +1433,13 @@
         [resolved : String
           (if (or
             (sym_i64_env.sym-i64-contains-id (& locals) name-id)
-            (symbols.compiler-symbol-root-module-id? module-id))
+            (symbols.compiler-symbol-root-module-id? st.module-id))
             raw
             (let
               [qual-id : i64
-                (symbols.compiler-symbol-module-key-id-by-id module-id name-id)]
+                (symbols.compiler-symbol-module-key-id-by-id
+                  st.module-id
+                  name-id)]
               [handle : i64
                 (symbols.compiler-symbols-lookup-value-id-or
                   (tc.tc-context-symbols (& ctx))
@@ -1480,92 +1450,37 @@
                 raw)))]
         (Ok (tli.TliSpmdExpr.Var resolved)))]
     [(Unary op inner-id)
-      (match (tli-extract-spmd-expr-node
-        ctx
-        module-id
-        locals
-        inner-id
-        budget
-        (+ depth 1))
-        [(Ok inner)
-          (Ok (tli.TliSpmdExpr.Unary (tli-extract-unop-tag op) (box inner)))]
-        [(No) (No)])]
+      (Ok
+        (tli.TliSpmdExpr.Unary
+          (tli-extract-unop-tag op)
+          (box (try (tli-extract-spmd-child ctx st locals inner-id)))))]
     [(Binary op lhs-id rhs-id)
-      (match (tli-extract-spmd-expr-node
-        ctx
-        module-id
-        locals
-        lhs-id
-        budget
-        (+ depth 1))
-        [(No) (No)]
-        [(Ok lhs)
-          (match (tli-extract-spmd-expr-node
-            ctx
-            module-id
-            locals
-            rhs-id
-            budget
-            (+ depth 1))
-            [(No) (No)]
-            [(Ok rhs)
-              (Ok
-                (tli.TliSpmdExpr.Binary
-                  (tli-extract-binop-tag op)
-                  (box lhs)
-                  (box rhs)))])])]
+      (let
+        [lhs : tli.TliSpmdExpr
+          (try (tli-extract-spmd-child ctx st locals lhs-id))]
+        [rhs : tli.TliSpmdExpr
+          (try (tli-extract-spmd-child ctx st locals rhs-id))]
+        (Ok
+          (tli.TliSpmdExpr.Binary
+            (tli-extract-binop-tag op)
+            (box lhs)
+            (box rhs))))]
     [(Call callee-id args)
-      (match (tli-extract-spmd-expr-node
-        ctx
-        module-id
-        locals
-        callee-id
-        budget
-        (+ depth 1))
-        [(No) (No)]
-        [(Ok callee)
-          (let
-            [out : (__tl_dyn-array tli.TliSpmdExpr)
-              (__tl_make-array tli.TliSpmdExpr args.len)]
-            (for [i (iterator.range 0 args.len)]
-              (match (tli-extract-spmd-expr-node
-                ctx
-                module-id
-                locals
-                (ast.ast-expr-list-get (& args) i 0)
-                budget
-                (+ depth 1))
-                [(No) (return (No))]
-                [(Ok item) (set! (array-ref out i) item)]))
-            (Ok (tli.TliSpmdExpr.Call (box callee) out)))])]
+      (let
+        [callee : tli.TliSpmdExpr
+          (try (tli-extract-spmd-child ctx st locals callee-id))]
+        [out : (__tl_dyn-array tli.TliSpmdExpr)
+          (try (tli-extract-spmd-expr-list ctx st locals (& args)))]
+        (Ok (tli.TliSpmdExpr.Call (box callee) out)))]
     [(If cond-id then-id else-id)
-      (match (tli-extract-spmd-expr-node
-        ctx
-        module-id
-        locals
-        cond-id
-        budget
-        (+ depth 1))
-        [(No) (No)]
-        [(Ok c)
-          (match (tli-extract-spmd-expr-node
-            ctx
-            module-id
-            locals
-            then-id
-            budget
-            (+ depth 1))
-            [(No) (No)]
-            [(Ok t)
-              (match (tli-extract-spmd-expr-node
-                ctx
-                module-id
-                locals
-                else-id
-                budget
-                (+ depth 1))
-                [(No) (No)]
-                [(Ok e) (Ok (tli.TliSpmdExpr.If (box c) (box t) (box e)))])])])]
+      (let
+        [c : tli.TliSpmdExpr
+          (try (tli-extract-spmd-child ctx st locals cond-id))]
+        [t : tli.TliSpmdExpr
+          (try (tli-extract-spmd-child ctx st locals then-id))]
+        [e : tli.TliSpmdExpr
+          (try (tli-extract-spmd-child ctx st locals else-id))]
+        (Ok (tli.TliSpmdExpr.If (box c) (box t) (box e))))]
     [(Let let-box)
       (match (& (__tl-box-place let-box))
         [(Let bindings body-id)
@@ -1580,145 +1495,74 @@
                 i
                 (ast.ast-let-binding-fallback))
                 [(Binding bname maybe-ty init-id)
-                  (match (tli-extract-spmd-expr-node
-                    ctx
-                    module-id
-                    cur-locals
-                    init-id
-                    budget
-                    (+ depth 1))
-                    [(No) (return (No))]
-                    [(Ok init-e)
-                      (let
-                        [has-ty : bool
-                          (match (& maybe-ty)
-                            [(Some _) true]
-                            [(No) false])]
-                        [bty : tli.TliType
-                          (match maybe-ty
-                            [(Some ty) (tli-extract-type ctx ty)]
-                            [(No) (tli.TliType.Unit)])]
-                        (__tl_array-push!
-                          out-bindings
-                          (tli.TliSpmdLetBinding
-                            (tli-extract-name bname)
-                            has-ty
-                            bty
-                            (box init-e)))
-                        (set!
-                          cur-locals
-                          (sym_i64_env.sym-i64-bind-id cur-locals bname 1)))])]))
-            (match (tli-extract-spmd-expr-node
-              ctx
-              module-id
-              cur-locals
-              body-id
-              budget
-              (+ depth 1))
-              [(No) (No)]
-              [(Ok body-e) (Ok (tli.TliSpmdExpr.Let out-bindings (box body-e)))]))])]
+                  (let
+                    [init-e : tli.TliSpmdExpr
+                      (try (tli-extract-spmd-child ctx st cur-locals init-id))]
+                    [has-ty : bool
+                      (match (& maybe-ty)
+                        [(Some _) true]
+                        [(No) false])]
+                    [bty : tli.TliType
+                      (match maybe-ty
+                        [(Some ty) (tli-extract-type ctx ty)]
+                        [(No) (tli.TliType.Unit)])]
+                    (__tl_array-push!
+                      out-bindings
+                      (tli.TliSpmdLetBinding
+                        (tli-extract-name bname)
+                        has-ty
+                        bty
+                        (box init-e)))
+                    (set!
+                      cur-locals
+                      (sym_i64_env.sym-i64-bind-id cur-locals bname 1)))]))
+            (Ok
+              (tli.TliSpmdExpr.Let
+                out-bindings
+                (box (try (tli-extract-spmd-child ctx st cur-locals body-id))))))])]
     [(Begin items)
-      (let
-        [out : (__tl_dyn-array tli.TliSpmdExpr)
-          (__tl_make-array tli.TliSpmdExpr items.len)]
-        (for [i (iterator.range 0 items.len)]
-          (match (tli-extract-spmd-expr-node
-            ctx
-            module-id
-            locals
-            (ast.ast-expr-list-get (& items) i 0)
-            budget
-            (+ depth 1))
-            [(No) (return (No))]
-            [(Ok item) (set! (array-ref out i) item)]))
-        (Ok (tli.TliSpmdExpr.Begin out)))]
+      (Ok
+        (tli.TliSpmdExpr.Begin
+          (try (tli-extract-spmd-expr-list ctx st locals (& items)))))]
     [(Ann inner-id ty-id)
-      (match (tli-extract-spmd-expr-node
-        ctx
-        module-id
-        locals
-        inner-id
-        budget
-        (+ depth 1))
-        [(No) (No)]
-        [(Ok inner)
-          (Ok (tli.TliSpmdExpr.Ann (box inner) (tli-extract-child ctx ty-id)))])]
+      (Ok
+        (tli.TliSpmdExpr.Ann
+          (box (try (tli-extract-spmd-child ctx st locals inner-id)))
+          (tli-extract-child ctx ty-id)))]
     [(Cast inner-id ty-id)
-      (match (tli-extract-spmd-expr-node
-        ctx
-        module-id
-        locals
-        inner-id
-        budget
-        (+ depth 1))
-        [(No) (No)]
-        [(Ok inner)
-          (Ok (tli.TliSpmdExpr.Cast (box inner) (tli-extract-child ctx ty-id)))])]
+      (Ok
+        (tli.TliSpmdExpr.Cast
+          (box (try (tli-extract-spmd-child ctx st locals inner-id)))
+          (tli-extract-child ctx ty-id)))]
     [(ArrayRef base-id idx-id)
-      (match (tli-extract-spmd-expr-node
-        ctx
-        module-id
-        locals
-        base-id
-        budget
-        (+ depth 1))
-        [(No) (No)]
-        [(Ok base)
-          (match (tli-extract-spmd-expr-node
-            ctx
-            module-id
-            locals
-            idx-id
-            budget
-            (+ depth 1))
-            [(No) (No)]
-            [(Ok idx) (Ok (tli.TliSpmdExpr.ArrayRef (box base) (box idx)))])])]
-    [(StructGet base-id field-id)
-      (match (tli-extract-spmd-expr-node
-        ctx
-        module-id
-        locals
-        base-id
-        budget
-        (+ depth 1))
-        [(No) (No)]
-        [(Ok base)
-          (Ok
-            (tli.TliSpmdExpr.StructGet (box base) (tli-extract-name field-id)))])]
-    [(Tuple items)
       (let
-        [out : (__tl_dyn-array tli.TliSpmdExpr)
-          (__tl_make-array tli.TliSpmdExpr items.len)]
-        (for [i (iterator.range 0 items.len)]
-          (match (tli-extract-spmd-expr-node
-            ctx
-            module-id
-            locals
-            (ast.ast-expr-list-get (& items) i 0)
-            budget
-            (+ depth 1))
-            [(No) (return (No))]
-            [(Ok item) (set! (array-ref out i) item)]))
-        (Ok (tli.TliSpmdExpr.Tuple out)))]
+        [base : tli.TliSpmdExpr
+          (try (tli-extract-spmd-child ctx st locals base-id))]
+        [idx : tli.TliSpmdExpr
+          (try (tli-extract-spmd-child ctx st locals idx-id))]
+        (Ok (tli.TliSpmdExpr.ArrayRef (box base) (box idx))))]
+    [(StructGet base-id field-id)
+      (Ok
+        (tli.TliSpmdExpr.StructGet
+          (box (try (tli-extract-spmd-child ctx st locals base-id)))
+          (tli-extract-name field-id)))]
+    [(Tuple items)
+      (Ok
+        (tli.TliSpmdExpr.Tuple
+          (try (tli-extract-spmd-expr-list ctx st locals (& items)))))]
     [(TupleRef base-id idx)
-      (match (tli-extract-spmd-expr-node
-        ctx
-        module-id
-        locals
-        base-id
-        budget
-        (+ depth 1))
-        [(No) (No)]
-        [(Ok base) (Ok (tli.TliSpmdExpr.TupleRef (box base) idx))])]
-    [_ (No)]))
+      (Ok
+        (tli.TliSpmdExpr.TupleRef
+          (box (try (tli-extract-spmd-child ctx st locals base-id)))
+          idx))]
+    [_ (Err unit)]))
 
 (define (tli-extract-local-fn!
   [out : (&mut TliExtractModule)]
   [bodies-out : (&mut compact_bodies.Vec)]
   [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
   [env : tc.TcTypeEnv]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
   [module-name : String]
   [raw-module-name : (& str)]
   [decl-path : (& str)]
@@ -1777,13 +1621,9 @@
         [(Export symbol) (string.copy (intern.intern-id-str symbol))]
         [_ ""])]
     [tli-params : (__tl_dyn-array tli.TliParam)
-      (tli-extract-params ctx sources root-type-slots (& signature.params))]
+      (tli-extract-params ctx roots (& signature.params))]
     [tli-ret : tli.TliType
-      (tli-extract-type-in
-        ctx
-        sources
-        root-type-slots
-        (ast.clone-ast-type (& result)))]
+      (tli-extract-type-in ctx roots (ast.clone-ast-type (& result)))]
     (when
       (and
         (not unsafe-decl)
@@ -1807,7 +1647,6 @@
         (tli-extract-spmd-sig-ok? (& tli-params) (& tli-ret)))
       (let
         [locals : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
-        [budget : i64 48]
         (for [pi (iterator.range 0 signature.params.len)]
           (match (ast.ast-param-list-get
             (& signature.params)
@@ -1815,28 +1654,25 @@
             (ast.ast-param-fallback))
             [(Param pname _ _)
               (set! locals (sym_i64_env.sym-i64-bind-id locals pname 1))]))
-        (match (tli-extract-spmd-expr-node
-          ctx
-          (tc.tc-context-module-id ctx)
-          locals
-          body-box
-          (&mut budget)
-          1)
-          [(Ok spmd-expr)
-            (set!
-              summary.effect-flags
-              (bit-or summary.effect-flags tli.tli-fn-spmd-inlineable))
-            (compact_bodies.push-ref!
-              bodies-out
-              (tli.TliCompactBodyEntry
-                (string.copy (& module-name))
-                (string.copy (& spelling))
-                (string.copy (& fn-symbol))
-                (tli.TliCompactBody
-                  tli.tli-compact-body-has-spmd-expr
-                  (tli.tli-compact-ir-body-empty)
-                  spmd-expr)))]
-          [(No) unit])))
+        (let
+          [spmd-st : TliSpmdExtractCtx
+            (TliSpmdExtractCtx (tc.tc-context-module-id ctx) 48 1)]
+          (match (tli-extract-spmd-expr-node ctx (&mut spmd-st) locals body-box)
+            [(Ok spmd-expr)
+              (set!
+                summary.effect-flags
+                (bit-or summary.effect-flags tli.tli-fn-spmd-inlineable))
+              (compact_bodies.push-ref!
+                bodies-out
+                (tli.TliCompactBodyEntry
+                  (string.copy (& module-name))
+                  (string.copy (& spelling))
+                  (string.copy (& fn-symbol))
+                  (tli.TliCompactBody
+                    tli.tli-compact-body-has-spmd-expr
+                    (tli.tli-compact-ir-body-empty)
+                    spmd-expr)))]
+            [(Err _) unit]))))
     (functions.push-ref!
       (&mut out.functions)
       (tli.TliFnDecl
@@ -1856,8 +1692,7 @@
 (define (tli-extract-extern!
   [out : (&mut TliExtractModule)]
   [ctx : tc.TcContext]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
+  [roots : (& (TliExtractRoots s m o))]
   [module-name : String]
   [index : i64]
   [name : i64]
@@ -1902,14 +1737,12 @@
                         (tli-extract-link-inputs (& links))
                         (tli-extract-extern-params
                           ctx
-                          sources
-                          root-type-slots
+                          roots
                           (& (__tl-box-place params))
                           abi)
                         (tli-extract-type-in
                           ctx
-                          sources
-                          root-type-slots
+                          roots
                           (ast.ty-node-persist (& result)))
                         (tli-extract-summary
                           facts
@@ -1929,7 +1762,7 @@
                   spelling
                   module-name
                   link
-                  (tli-extract-type-in ctx sources root-type-slots ty)
+                  (tli-extract-type-in ctx roots ty)
                   (+
                     (tli-extract-flag comptime-only 1)
                     (tli-extract-flag unsafe-decl 2))
@@ -1941,10 +1774,8 @@
   [out : (&mut TliExtractModule)]
   [bodies-out : (&mut compact_bodies.Vec)]
   [ctx : tc.TcContext]
+  [roots : (& (TliExtractRoots s m o))]
   [env : tc.TcTypeEnv]
-  [sources : (& sources (__tl_dyn-array TliSource))]
-  [root-type-slots : (& root-type-slots str_map.Map)]
-  [root-origins : (& root-origins (__tl_dyn-array i64))]
   [companion : (& TliPackageCompanionBinding)]
   [module-name : String]
   [raw-module-name : (& str)]
@@ -1971,9 +1802,8 @@
         (tli-extract-value!
           out
           ctx
+          roots
           env
-          sources
-          root-type-slots
           (lower.lower-name-cache-overlay
             lower-state
             lower.LowerNameEnv.Nil
@@ -1994,9 +1824,8 @@
           out
           bodies-out
           ctx
+          roots
           env
-          sources
-          root-type-slots
           module-name
           raw-module-name
           decl-path
@@ -2015,8 +1844,7 @@
         (tli-extract-extern!
           out
           ctx
-          sources
-          root-type-slots
+          roots
           module-name
           index
           name
@@ -2030,9 +1858,7 @@
         (tli-extract-struct!
           (&mut out.types)
           ctx
-          sources
-          root-type-slots
-          root-origins
+          roots
           module-name
           name
           type-flags
@@ -2044,9 +1870,7 @@
         (tli-extract-struct!
           (&mut out.types)
           ctx
-          sources
-          root-type-slots
-          root-origins
+          roots
           module-name
           name
           type-flags
@@ -2058,9 +1882,7 @@
         (tli-extract-enum!
           (&mut out.types)
           ctx
-          sources
-          root-type-slots
-          root-origins
+          roots
           module-name
           name
           type-flags
@@ -2071,9 +1893,7 @@
         (tli-extract-enum!
           (&mut out.types)
           ctx
-          sources
-          root-type-slots
-          root-origins
+          roots
           module-name
           name
           type-flags
@@ -2086,8 +1906,7 @@
           (&mut out.macros)
           (tli-extract-macro
             ctx
-            sources
-            root-type-slots
+            roots
             companion
             is-stdlib
             module-name
@@ -2119,8 +1938,7 @@
               (& sig-ast)
               unsafe-decl
               (ast.ast-decl-must-use? decl))]
-          [sig-tli : tli.TliType
-            (tli-extract-type-in ctx sources root-type-slots sig-ast)]
+          [sig-tli : tli.TliType (tli-extract-type-in ctx roots sig-ast)]
           (dispatches.push-ref!
             (&mut out.dispatches)
             (tli.TliDispatchDecl
@@ -2722,25 +2540,26 @@
             (tc.tc-context-symbols (& ctx))
             index)
             [(Ok decl)
-              (tli-extract-decl!
-                (&mut (array-ref records slot))
-                (&mut extracted-bodies)
-                (tc.tc-context-with-nominal-owner-index-module ctx index)
-                env
-                sources
-                (& root-type-slots)
-                (& root-origins)
-                companion
-                module-name
-                (& raw-module-name)
-                (& decl-path)
-                is-stdlib
-                package-archive
-                index
-                (array-ref unsafe-decls index)
-                (& decl)
-                lower-state
-                (& facts))]
+              (let
+                [roots
+                  (TliExtractRoots sources (& root-type-slots) (& root-origins))]
+                (tli-extract-decl!
+                  (&mut (array-ref records slot))
+                  (&mut extracted-bodies)
+                  (tc.tc-context-with-nominal-owner-index-module ctx index)
+                  (& roots)
+                  env
+                  companion
+                  module-name
+                  (& raw-module-name)
+                  (& decl-path)
+                  is-stdlib
+                  package-archive
+                  index
+                  (array-ref unsafe-decls index)
+                  (& decl)
+                  lower-state
+                  (& facts)))]
             [(Err message) (io.panic message)]))))
     (lower.lower-canonical-path-memo-reset! lower-state)
     (for [slot (iterator.range 0 count)]

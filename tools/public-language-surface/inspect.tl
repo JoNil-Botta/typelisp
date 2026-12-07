@@ -52,27 +52,27 @@
   (parser-facts! facts (parser.compiler-parse-dispatch-env) "parser/dispatch")
   (parser-facts!
     facts
-    (parser.compiler-parse-dispatch-decls (bindings.sym-i64-empty))
+    (parser.compiler-parse-dispatch-decls (bindings.sym-i64-empty) 0)
     "parser/declaration")
   (parser-facts!
     facts
-    (parser.compiler-parse-dispatch-exprs (bindings.sym-i64-empty))
+    (parser.compiler-parse-dispatch-exprs (bindings.sym-i64-empty) 0)
     "parser/expression")
   (parser-facts!
     facts
-    (parser.compiler-parse-dispatch-types (bindings.sym-i64-empty))
+    (parser.compiler-parse-dispatch-types (bindings.sym-i64-empty) 0)
     "parser/type")
   (parser-facts!
     facts
-    (parser.compiler-parse-dispatch-patterns (bindings.sym-i64-empty))
+    (parser.compiler-parse-dispatch-patterns (bindings.sym-i64-empty) 0)
     "parser/pattern")
   (parser-facts!
     facts
-    (parser.compiler-parse-dispatch-binops (bindings.sym-i64-empty))
+    (parser.compiler-parse-dispatch-binops (bindings.sym-i64-empty) 0)
     "parser/operator")
   (parser-facts!
     facts
-    (parser.compiler-parse-dispatch-unops (bindings.sym-i64-empty))
+    (parser.compiler-parse-dispatch-unops (bindings.sym-i64-empty) 0)
     "parser/operator"))
 
 ;; The lexer returns reused storage. End is the logical boundary for

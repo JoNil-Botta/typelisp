@@ -16,7 +16,6 @@
 ;; no rows.
 (import stdlib.iterator)
 (import stdlib.string)
-(import stdlib.str_cat_runtime as str_cat)
 
 (define windows-process-entry : String
   "_tl_start")
@@ -38,8 +37,6 @@ windows-x86_64\tGetLastError\tfunction\tkernel32.lib\talways
 windows-x86_64\tQueryPerformanceCounter\tfunction\tkernel32.lib\tstartup-profile
 windows-x86_64\tNtCreateFile\tfunction\tntdll.lib\tabi-fixture
 ")
-(define compiler-runtime-binding-field-count : i64
-  5)
 
 ;; The end of the line starting at `start`: its `\n`, or the end of `text`.
 (define (compiler-runtime-binding-line-end [text : (& text str)] [start : i64]) : i64
@@ -48,17 +45,6 @@ windows-x86_64\tNtCreateFile\tfunction\tntdll.lib\tabi-fixture
     (if (< end 0)
       (string.string-length text)
       end)))
-
-;; The number of tab-separated fields in `start..end`.
-(define (compiler-runtime-binding-fields-in
-  [text : (& text str)]
-  [start : i64]
-  [end : i64]) : i64
-  (let
-    [count : i64 1]
-    (for [index (iterator.range start end)]
-      (when (= (string.char-at text index) '\t') (+= count 1)))
-    count))
 
 ;; Field `field` (0-based) of the row in `start..end`, or "" past the last.
 (define (compiler-runtime-binding-field
@@ -85,124 +71,6 @@ windows-x86_64\tNtCreateFile\tfunction\tntdll.lib\tabi-fixture
       [(< field-start 0) ""]
       [(< field-end 0) (string.substring text field-start (- end field-start))]
       [else (string.substring text field-start (- field-end field-start))])))
-
-(define (compiler-runtime-binding-target-known? [target : (& target str)]) : bool
-  (or (string.eq target "windows-x86_64") (string.eq target "linux-x86_64")))
-
-;; A Windows provider is an import library; a Linux binding names none.
-(define (compiler-runtime-binding-provider-valid?
-  [target : (& target str)]
-  [provider : (& provider str)]) : bool
-  (let
-    [length : i64 (string.string-length provider)]
-    (if (string.eq target "windows-x86_64")
-      (and
-        (> length 4)
-        (string.eq (string.substring provider (- length 4) 4) ".lib"))
-      (string.eq provider "-"))))
-
-;: Whether `name` lies in the compiler's own runtime namespace, `tl_` or
-;: `_tl_`, which no external binding may name.
-(define (compiler-runtime-binding-compiler-owned? [name : (& name str)]) : bool
-  (or
-    (and
-      (>= (string.string-length name) 3)
-      (string.eq (string.substring name 0 3) "tl_"))
-    (and
-      (>= (string.string-length name) 4)
-      (string.eq (string.substring name 0 4) "_tl_"))))
-
-(define (compiler-runtime-binding-row-error
-  [text : (& text str)]
-  [start : i64]
-  [end : i64]) : String
-  (let
-    [target : String (compiler-runtime-binding-field text start end 0)]
-    [name : String (compiler-runtime-binding-field text start end 1)]
-    [kind : String (compiler-runtime-binding-field text start end 2)]
-    [provider : String (compiler-runtime-binding-field text start end 3)]
-    [feature : String (compiler-runtime-binding-field text start end 4)]
-    (cond
-      [(not
-          (=
-            (compiler-runtime-binding-fields-in text start end)
-            compiler-runtime-binding-field-count))
-        "expected 5 tab-separated fields"]
-      [(not (compiler-runtime-binding-target-known? (& target)))
-        "unknown target"]
-      [(= (string.string-length (& name)) 0) "empty name"]
-      [(compiler-runtime-binding-compiler-owned? (& name))
-        (str_cat.str-cat "compiler-owned runtime name " name)]
-      [(not (or (string.eq kind "function") (string.eq kind "data")))
-        "unknown kind"]
-      [(not (compiler-runtime-binding-provider-valid? (& target) (& provider)))
-        "unknown provider"]
-      [(not
-          (or
-            (string.eq feature "always")
-            (string.eq feature "startup-profile")
-            (string.eq feature "abi-fixture")))
-        "unknown feature"]
-      [else ""])))
-
-;; Whether a row before `limit` binds `name` on `target`.
-(define (compiler-runtime-binding-declared-before?
-  [text : (& text str)]
-  [limit : i64]
-  [target : (& target str)]
-  [name : (& name str)]) : bool
-  (let
-    [start : i64 0]
-    [found : bool false]
-    (while (and (not found) (< start limit))
-      (let
-        [end : i64 (compiler-runtime-binding-line-end text start)]
-        (when
-          (and
-            (string.eq (compiler-runtime-binding-field text start end 0) target)
-            (string.eq (compiler-runtime-binding-field text start end 1) name))
-          (set! found true))
-        (set! start (+ end 1))))
-    found))
-
-;: The first problem in the binding table `text` as "row N: reason", or "" for
-;: a valid table. Rows are non-empty lines; a final line break is optional.
-(define (compiler-runtime-bindings-error [text : (& text str)]) : String
-  (let
-    [length : i64 (string.string-length text)]
-    [start : i64 0]
-    [row : i64 1]
-    [error : String ""]
-    (while (and (< start length) (= (string.string-length (& error)) 0))
-      (let
-        [end : i64 (compiler-runtime-binding-line-end text start)]
-        [reason : String
-          (if (= end start)
-            "empty row"
-            (compiler-runtime-binding-row-error text start end))]
-        [target : String (compiler-runtime-binding-field text start end 0)]
-        [name : String (compiler-runtime-binding-field text start end 1)]
-        (cond
-          [(> (string.string-length (& reason)) 0)
-            (set!
-              error
-              (str_cat.str-cat "row " (string.int->string row) ": " reason))]
-          [(compiler-runtime-binding-declared-before?
-              text
-              start
-              (& target)
-              (& name))
-            (set!
-              error
-              (str_cat.str-cat
-                "row "
-                (string.int->string row)
-                ": duplicate binding "
-                name))]
-          [else unit])
-        (set! start (+ end 1))
-        (+= row 1)))
-    error))
 
 ;; An upper bound on the rows of `text`, and so on its distinct providers:
 ;; its line breaks plus one.

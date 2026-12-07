@@ -2,6 +2,7 @@
 (import cli_event_core as events)
 (import compiler_driver_core)
 (import build_run_core)
+(import package_dep_core)
 
 ;; lint_driver_core.tl - Driver logic for the selfhost `typelisp lint` tool:
 ;; load a TypeLisp source, run the lint_core rules over its program, and
@@ -91,9 +92,6 @@
       false
       false
       false
-      false
-      false
-      false
       false)))
 
 ;: Translate the staged lint switches into the shared typed policy without
@@ -103,19 +101,14 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
-  [name-case : bool]
-  [noncanonical-boolean-expression : bool]
-  [identical-if-branches : bool]) : lint_policy.LintPolicyResolution
+  [name-case : bool]) : lint_policy.LintPolicyResolution
   (lint_policy.lint-policy-legacy-resolution
     deprecated-string-concat
     redundant-function-name
     redundant-begin
     false
-    false
     prefer-dotted-field
-    name-case
-    noncanonical-boolean-expression
-    identical-if-branches))
+    name-case))
 
 (define (selfhost-lint-language-cfgs [invocation : (& SelfhostLintInvocation)]) : sym_i64_env.SymI64Env
   (compiler_load.compiler-pkg-graph-cfgs
@@ -128,9 +121,8 @@
   (:cold) : String
   (str_cat.str-cat
     "--generate-baseline <file> --baseline <file> --baseline-root <dir> --baseline-package <name> --baseline-generated <source> --baseline-ratchet <report|stale> --check --deprecated-string-concat --redundant-function-name
-     --redundant-begin --manual-result-propagation --covered-match-arm
-     --prefer-dotted-field --name-case --noncanonical-boolean-expression
-     --identical-if-branches --format <rich|flat> --cfg <name>
+     --redundant-begin --manual-result-propagation
+     --prefer-dotted-field --name-case --format <rich|flat> --cfg <name>
      --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
     (cli_option.cli-package-profile-options)))
 
@@ -654,7 +646,7 @@
 
 (define (selfhost-lint-filter-derived-origins
   [path : (& path str)]
-  [source : String]
+  [source : (& source str)]
   [items : lint_core.LintFindings]) : lint_core.LintFindings
   (if (= items.len 0)
     items
@@ -666,7 +658,7 @@
             (lint_core.lint-rule-raw-arena-op-id))
           (selfhost-lint-raw-arena-op-allowlisted? path))]
       [indexed : cdiag.CompilerDiagnosticSource
-        (cdiag.compiler-diagnostic-source-index source)]
+        (cdiag.compiler-diagnostic-source-index (string.copy source))]
       (selfhost-lint-filter-derived-origins-from
         (& indexed)
         items
@@ -1043,6 +1035,11 @@
 (define selfhost-lint-typed-error : String
   "")
 
+;; Set when baseline mode tolerated a typecheck failure as check mode does: the
+;; file's syntax findings still match the baseline, its semantic ones are absent.
+(define selfhost-lint-semantic-skipped : bool
+  false)
+
 (define (selfhost-lint-unsafe-surface-cache-reset!) : unit
   (set!
     selfhost-lint-unsafe-surface-cache
@@ -1275,7 +1272,7 @@
         (or
           decl.was-unsafe
           (not (selfhost-lint-unsafe-surface-struct? decl.kind))
-          (not (= root-module 0))))
+          (!= root-module 0)))
         (lint_core.lint-unused-unsafe-classifier-add-exact-name!
           (string.copy (ci.intern-str decl.name))
           decl.was-unsafe)
@@ -1585,25 +1582,39 @@
   [track-must-use? : bool]) : lint_core.LintFindings
   (selfhost-lint-typed-findings-for-baseline
     path
-    source
+    (& source)
     stdlib-roots
     context
     cfgs
     track-unsafe?
     track-must-use?
     0
+    false
     (lint_manual_result.manual-result-scan-disabled)
     (lint_match_coverage.coverage-scan-disabled)))
 
+(define (selfhost-lint-has-must-use-finding?
+  [findings : (& lint_core.LintFindings)]) : bool
+  (for [i (iterator.range 0 findings.len)]
+    (when
+      (string.eq
+        (& (array-ref findings.slots i).rule-id)
+        (lint_core.lint-rule-unused-must-use-value-id))
+      (return true)))
+  false)
+
+;: `identities?` records whole-file semantic facts so an active baseline can
+;: key unused-must-use-value findings; otherwise only must-use facts are kept.
 (define (selfhost-lint-typed-findings-for-baseline
   [path : (& str)]
-  [source : String]
+  [source : (& source str)]
   [stdlib-roots : (& lint_svec.Vec)]
   [context : (& SelfhostLintCheckContext)]
   [cfgs : sym_i64_env.SymI64Env]
   [track-unsafe? : bool]
   [track-must-use? : bool]
   [baseline-file : i64]
+  [identities? : bool]
   [propagation : lint_manual_result.ManualResultScan]
   [coverage : lint_match_coverage.CoverageScan]) : lint_core.LintFindings
   (let
@@ -1615,6 +1626,7 @@
     [unused-unsafe : tc.TcUnusedUnsafeState
       (tc.tc-job-state-unused-unsafe job-state)]
     (set! selfhost-lint-typed-error "")
+    (set! selfhost-lint-semantic-skipped false)
     (when
       track-unsafe?
       (tc.tc-unused-unsafe-tracking-reset! unused-unsafe (string.copy (& path))))
@@ -1628,7 +1640,9 @@
             (arena.current)
             (string.copy (& path))
             (lint_core.lint-findings-empty)
-            baseline-file
+            (if identities?
+              baseline-file
+              0)
             propagation
             coverage))]
       (when lint-pool-active? (ast.ast-node-pool-compat-context-clear!))
@@ -1649,12 +1663,12 @@
                       [(FileContext)
                         (compiler_check_core.CompilerSemanticCheckInput.PreparedSource
                           (string.copy (& path))
-                          (string.copy (& source))
+                          (string.copy source)
                           preparation)]
                       [(PackageContext manifest-dir deps graph-options)
                         (compiler_check_core.CompilerSemanticCheckInput.PreparedPackageSource
                           (string.copy (& path))
-                          (string.copy (& source))
+                          (string.copy source)
                           (string.copy manifest-dir)
                           (compiler_load.clone-compiler-pkg-deps deps)
                           (selfhost-lint-package-check-graph cfgs graph-options)
@@ -1665,7 +1679,7 @@
                     (unsafe
                       (arena.from-raw-handle (arena.raw-handle owner)))
                     (baseline.generated? baseline-file)
-                    (= baseline-file 0)
+                    (not identities?)
                     propagation-ranges
                     coverage-positions
                     (unsafe
@@ -1675,7 +1689,7 @@
               result)
             (selfhost-lint-check-source
               (string.copy (& path))
-              (string.copy (& source))
+              (string.copy source)
               stdlib-roots
               context
               cfgs
@@ -1683,7 +1697,7 @@
         [must-use : lint_core.LintFindings
           (selfhost-lint-filter-derived-origins
             (string.copy (& path))
-            (string.copy (& source))
+            source
             (replace!
               (array-ref batch 0)
               (SelfhostLintMustUseBatch
@@ -1713,11 +1727,15 @@
               (let
                 [tli-error : String
                   (selfhost-lint-extra-tli-error (& (deref diag)))]
+                (when
+                  (and
+                    (string.eq (& tli-error) "")
+                    (not track-unsafe?)
+                    (!= baseline-file 0))
+                  (set! selfhost-lint-semantic-skipped true))
                 (set!
                   selfhost-lint-typed-error
-                  (if (and
-                    (string.eq (& tli-error) "")
-                    (or track-unsafe? (!= baseline-file 0)))
+                  (if (and (string.eq (& tli-error) "") track-unsafe?)
                     (let
                       [first
                         (cdiag.compiler-diagnostic-list-first (deref diag))]
@@ -1813,9 +1831,7 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
-  [name-case : bool]
-  [noncanonical-boolean-expression : bool]
-  [identical-if-branches : bool]) : lint_core.LintFindings
+  [name-case : bool]) : lint_core.LintFindings
   (selfhost-lint-program-and-typed-findings-for-baseline
     path
     source
@@ -1829,9 +1845,7 @@
         redundant-function-name
         redundant-begin
         prefer-dotted-field
-        name-case
-        noncanonical-boolean-expression
-        identical-if-branches))
+        name-case))
     0))
 
 (define (selfhost-lint-program-and-typed-findings-for-baseline
@@ -1844,6 +1858,7 @@
   [policy : (& lint_policy.LintPolicyResolution)]
   [baseline-file : i64]) : lint_core.LintFindings
   (set! selfhost-lint-typed-error "")
+  (set! selfhost-lint-semantic-skipped false)
   (if (lint_policy.lint-policy-rule-enabled? policy "unused-unsafe")
     (selfhost-lint-unsafe-surface-prepare!
       path
@@ -1911,17 +1926,46 @@
           (cbi.compiler-builtin-initialize-for-parse!)
           (compiler_load.compiler-load-session-restore-stdlib-roots!
             (& verified-stdlib-roots))
-          (selfhost-lint-typed-findings-for-baseline
-            path
-            source
-            stdlib-roots
-            context
-            (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
-            (> unknown-count 0)
-            (or must-use? manual-result-propagation? covered-match-arm?)
-            baseline-file
-            propagation
-            coverage))
+          (let
+            [findings : lint_core.LintFindings
+              (selfhost-lint-typed-findings-for-baseline
+                path
+                (& source)
+                stdlib-roots
+                context
+                (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
+                (> unknown-count 0)
+                (or must-use? manual-result-propagation? covered-match-arm?)
+                baseline-file
+                false
+                propagation
+                coverage)]
+            ;; Whole-file facts are large; record them in a second check only
+            ;; when an active baseline has a must-use finding to key.
+            (when
+              (and
+                (!= baseline-file 0)
+                (selfhost-lint-has-must-use-finding? (& findings)))
+              (compiler_check_core.compiler-check-reset-interns!)
+              (cbi.compiler-builtin-initialize-for-parse!)
+              (compiler_load.compiler-load-session-restore-stdlib-roots!
+                (& verified-stdlib-roots))
+              (let
+                [_identities : lint_core.LintFindings
+                  (selfhost-lint-typed-findings-for-baseline
+                    path
+                    (& source)
+                    stdlib-roots
+                    context
+                    (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
+                    false
+                    true
+                    baseline-file
+                    true
+                    (lint_manual_result.manual-result-scan-disabled)
+                    (lint_match_coverage.coverage-scan-disabled))]
+                unit))
+            findings))
         (lint_core.lint-findings-empty))]
     [base : lint_core.LintFindings
       (if (> unknown-count 0)
@@ -1945,13 +1989,33 @@
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
-  [name-case : bool]
-  [noncanonical-boolean-expression : bool]
-  [identical-if-branches : bool]) : lint_core.LintFindings
+  [name-case : bool]) : lint_core.LintFindings
+  (selfhost-lint-source-with-roots-and-cfg-and-policy
+    path
+    source
+    stdlib-roots
+    cfgs
+    (&
+      (selfhost-lint-compatibility-policy
+        deprecated-string-concat
+        redundant-function-name
+        redundant-begin
+        prefer-dotted-field
+        name-case))))
+
+;: Source-mode lint collection under a resolved policy: only the collectors
+;: `policy` enables run, and `unused-unsafe` is gated as `typelisp lint` gates it.
+(define (selfhost-lint-source-with-roots-and-cfg-and-policy
+  [path : (& str)]
+  [source : String]
+  [stdlib-roots : (& lint_svec.Vec)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [policy : (& lint_policy.LintPolicyResolution)]) : lint_core.LintFindings
   ;; LSP/source-mode callers commonly run in a destroyable request arena.
   ;; Never let a prior request's compact cache survive into the next one;
   ;; explicit file/package batches reset once in their outer batch arena.
   (set! selfhost-lint-typed-error "")
+  (set! selfhost-lint-semantic-skipped false)
   (selfhost-lint-unsafe-surface-cache-reset!)
   (lint_core.lint-unused-unsafe-classifier-reset!)
   (let
@@ -1969,23 +2033,17 @@
                 (owned_view.compiler-owned-shared-view program)
                 stdlib-roots
                 cfgs
-                (&
-                  (selfhost-lint-compatibility-policy
-                    deprecated-string-concat
-                    redundant-function-name
-                    redundant-begin
-                    prefer-dotted-field
-                    name-case
-                    noncanonical-boolean-expression
-                    identical-if-branches)))]
+                policy)]
             (selfhost-lint-findings-append
               ordinary
-              (selfhost-lint-source-unused-unsafe-findings
-                path
-                source
-                program
-                stdlib-roots
-                cfgs)))]
+              (if (lint_policy.lint-policy-rule-enabled? policy "unused-unsafe")
+                (selfhost-lint-source-unused-unsafe-findings
+                  path
+                  source
+                  program
+                  stdlib-roots
+                  cfgs)
+                (lint_core.lint-findings-empty))))]
         [(Err _) (lint_core.lint-findings-empty)])]
     ;; Preserve diagnostic counters, but leave no cache pointer into the
     ;; caller's request arena after returning its findings.
@@ -2002,8 +2060,6 @@
     source
     stdlib-roots
     cfgs
-    false
-    false
     false
     false
     false
@@ -3962,6 +4018,7 @@
 
 (define (selfhost-lint-reset-file-state!) : unit
   (set! selfhost-lint-typed-error "")
+  (set! selfhost-lint-semantic-skipped false)
   (lint_core.lint-unused-unsafe-classifier-reset!)
   (tc.tc-prefix-snapshot-cache-clear!)
   (compiler_check_core.compiler-check-reset-pools!)
@@ -4122,6 +4179,10 @@
               (selfhost-lint-language-cfgs invocation)
               (& invocation.policy)
               file)]
+          [_skipped : unit
+            (when
+              (and (!= file 0) selfhost-lint-semantic-skipped)
+              (baseline.semantic-skipped! invocation.baseline input-path))]
           [indexed : cdiag.CompilerDiagnosticSource
             (cdiag.compiler-diagnostic-source-index source)]
           [result : lint_result.LintResult
@@ -4210,6 +4271,10 @@
               (selfhost-lint-language-cfgs invocation)
               (& invocation.policy)
               file)]
+          [_skipped : unit
+            (when
+              (and (!= file 0) selfhost-lint-semantic-skipped)
+              (baseline.semantic-skipped! invocation.baseline input-path))]
           [indexed : cdiag.CompilerDiagnosticSource
             (cdiag.compiler-diagnostic-source-index source)]
           [result : lint_result.LintResult
@@ -4435,7 +4500,7 @@
           baseline-options))]))
 
 (define (selfhost-lint-package-sources
-  [source-set : (& package_source_core.PackageSourceSet)]
+  [source-set : package_source_core.PackageSourceSet]
   [cli-options : cli_option.CliCompileOptions]
   [flags : lint_config.LintCompatibility]
   [flat-output : bool]
@@ -4483,9 +4548,18 @@
         (& source-set.manifest-path)
         (& options))
       (return 1))
+    ;; Lint analyzes test material and repository test roots, so it resolves
+    ;; package imports in the test-validation view for the requested target.
+    (set!
+      source-set.manifest.deps
+      (build_run_core.source-tool-package-deps-view
+        (& source-set.manifest.deps)
+        (package_dep_core.PackageDepContext.TestContext)
+        (target_cfg.clone-compiler-target-cfg (& options.target))))
     (match (build_run_core.source-tool-build-package-deps-only!
       (& source-set.manifest-path)
       (target_cfg.clone-compiler-target-cfg (& options.target))
+      (package_dep_core.PackageDepContext.TestContext)
       (& cli-options)
       (& source-set.manifest))
       [(Ok) unit]
@@ -4509,13 +4583,13 @@
           (FileContext))]
       [sources : lint_svec.Vec (lint_svec.clone-vec (& source-set.sources))]
       [package-roots : lint_svec.Vec
-        (selfhost-lint-package-import-roots source-set (& stdlib-roots))]
+        (selfhost-lint-package-import-roots (& source-set) (& stdlib-roots))]
       [dead-decls : SelfhostLintDeadDecls
         (if (lint_policy.lint-policy-rule-enabled?
           (& invocation.policy)
           "dead-code")
           (match (selfhost-lint-package-dead-sources
-            source-set
+            (& source-set)
             (& stdlib-roots)
             (& invocation))
             [(Ok dead-sources)

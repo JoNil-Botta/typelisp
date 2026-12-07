@@ -155,7 +155,7 @@
               state
               index
               (& refs)
-              (owned.compiler-owned-shared-view externs)
+              (& externs)
               true)]
           [library
             (be_data.compiler-backend-runtime-features-for-emission
@@ -164,7 +164,7 @@
               state
               index
               (& refs)
-              (owned.compiler-owned-shared-view externs)
+              (& externs)
               false)]
           [win
             (be_data.compiler-backend-runtime-features-for-emission
@@ -173,7 +173,7 @@
               state
               index
               (& refs)
-              externs
+              (& externs)
               true)]
           (test.assert-i64-eq
             executable.leaf-mask
@@ -202,7 +202,7 @@
                     state
                     index
                     (& archive-refs)
-                    (ir.compiler-ir-extern-seq-empty)
+                    (& (ir.compiler-ir-extern-seq-empty))
                     true)]
                 (test.assert-i64-eq
                   archive.leaf-mask

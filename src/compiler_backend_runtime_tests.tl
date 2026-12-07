@@ -302,13 +302,27 @@
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& linux-min-functions)
-          "tl_memcpy_fresh:\n    cmpq $1, %rdx\n    je .Ltl_memcpy_one\n    movq %rdx, %rcx\n    cmpq $64, %rcx\n    jbe .Ltl_memcpy_small\n    jmp .Ltl_memcpy_fwd")
-        "Linux fresh-copy entry shares the forward copy core")
+          "tl_memcpy:\n    movq %rdx, %rcx\n    cmpq $64, %rcx\n    jbe .Ltl_memcpy_small")
+        "Linux tl_memcpy dispatches >64B bulk copies before the 1-byte shortcut")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
-          (& windows-min-functions)
-          ".Ltl_memcpy_fresh_setup:\n    movq %rdi, %rax\n    movq %rsi, %r10")
-        "Windows fresh-copy entry preserves nonvolatile copy registers")
+          (& linux-min-functions)
+          ".Ltl_memcpy_fwd_bulk:\n    movups -16(%rsi,%rcx), %xmm4\n    leaq -16(%rdi,%rcx), %r10\n    cmpq $128, %rcx\n    jb .Ltl_memcpy_fwd_64\n    subq $128, %rcx\n.Ltl_memcpy_fwd_128:")
+        "Linux tl_memcpy bulk forward path uses SSE2 128B/64B movups with preloaded tail")
+      (test.assert-true
+        (compiler-backend-runtime-test-contains?
+          (& linux-min-functions)
+          "tl_memcpy_fresh:\n    movq %rdx, %rcx\n.Ltl_memcpy_fwd:\n    cmpq $64, %rcx\n    jbe .Ltl_memcpy_small\n    movq %rdi, %rax\n    subq %rsi, %rax\n    jmp .Ltl_memcpy_fwd_bulk")
+        "Linux fresh-copy entry shares the >64B bulk forward core")
+      (test.assert-true
+        (and
+          (compiler-backend-runtime-test-contains?
+            (& windows-min-functions)
+            "tl_memcpy:\n    cmpq $64, %r8\n    jbe .Ltl_memcpy_small\n.Ltl_memcpy_setup:")
+          (compiler-backend-runtime-test-contains?
+            (& windows-min-functions)
+            "tl_memcpy_fresh:\n    cmpq $64, %r8\n    jbe .Ltl_memcpy_small\n.Ltl_memcpy_fresh_setup:\n    movq %rdi, %rax\n    movq %rsi, %r10"))
+        "Windows tl_memcpy and tl_memcpy_fresh check <=64B before setup and preserve nonvolatile registers")
       (test.assert-true
         (compiler-backend-runtime-test-contains?
           (& windows-min-functions)
@@ -550,6 +564,40 @@
           (& windows-full-functions)
           ".globl tl_alloc")
         "full Windows functions emit the allocator")
+      (let
+        [linux-zeroed : String
+          (runtime_linux.compiler-backend-runtime-linux-alloc-zeroed-functions
+            false)]
+        [windows-zeroed : String
+          (runtime_windows.compiler-backend-runtime-windows-alloc-zeroed-functions
+            false)]
+        (test.assert-true
+          (and
+            (compiler-backend-runtime-test-contains?
+              (& linux-zeroed)
+              ".L_tl_alloc_zeroed_check:\n    testq $5, 48(%r9)\n    jnz .L_tl_alloc_zeroed_fill\n    ret\n")
+            (compiler-backend-runtime-test-contains?
+              (& windows-zeroed)
+              ".L_tl_alloc_zeroed_check:\n    testq $5, 48(%r9)\n    jnz .L_tl_alloc_zeroed_fill\n    ret\n")
+            (compiler-backend-runtime-test-contains?
+              (& linux-zeroed)
+              "cmpq $32, %rdx\n    jb .L_tl_alloc_zeroed_lt32\n    movq %r10, (%r8)")
+            (compiler-backend-runtime-test-contains?
+              (& linux-zeroed)
+              ".L_tl_alloc_zeroed_bulk:\n    pxor %xmm0, %xmm0\n    movq %rdx, %rcx\n    subq $64, %rcx\n.L_tl_alloc_zeroed_64:\n    movups %xmm0, (%r8)")
+            (not
+              (compiler-backend-runtime-test-contains?
+                (& linux-zeroed)
+                "rep stos"))
+            (not
+              (compiler-backend-runtime-test-contains?
+                (& windows-zeroed)
+                "rep stos"))
+            (not
+              (compiler-backend-runtime-test-contains?
+                (& windows-zeroed)
+                "%rdi")))
+          "tl_alloc_zeroed applies virgin skip to all sizes, uses 8B/<8B + SSE2 fills, and never touches Win64 %rdi"))
       (test.assert-true
         (and
           (compiler-backend-runtime-test-contains?

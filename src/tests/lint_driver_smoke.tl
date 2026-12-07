@@ -2199,7 +2199,13 @@
       [c 1]
       [else 1])))
 (define (guard [c : bool]) : unit
-  (when c unit))")
+  (when c unit))
+(define (cfg-branches [c : bool]) : i64
+  (+
+    (if c (cfg windows 1 2) 2)
+    (if c 2 (cfg windows 1 2))))
+(define (cfg-unit [c : bool]) : unit
+  (if c (cfg test (guard c) unit) unit))")
 
 (define (lint-driver-smoke-boolean-if-expected) : (__tl_dyn-array String)
   (__tl_make-array
@@ -2305,6 +2311,30 @@
       (= third.edits.len 0)
       (= third.outcomes.len 0))))
 
+;; Char-literal operands that are delimiters scan through their closing quote,
+;; so the rewrite keeps the whole literal.
+(define (lint-driver-smoke-boolean-fix-char-literals-ok?) : bool
+  (string.eq
+    (lint-driver-smoke-boolean-fix-once
+      "(define (open? [c : char]) : bool
+  (not (= c '(')))
+(define (close? [c : char]) : bool
+  (not (= c ')')))
+(define (space? [c : char]) : bool
+  (not (= c ' ')))
+(define (semi? [c : char]) : bool
+  (not (= c ';')))
+")
+    "(define (open? [c : char]) : bool
+  (!= c '('))
+(define (close? [c : char]) : bool
+  (!= c ')'))
+(define (space? [c : char]) : bool
+  (!= c ' '))
+(define (semi? [c : char]) : bool
+  (!= c ';'))
+"))
+
 ;; The default-on rules report exactly the core spellings, render the
 ;; replacement, and offer one edit only when no comment is replaced.
 (define (lint-driver-smoke-boolean-if-self-test) : i64
@@ -2320,6 +2350,7 @@
         (io.print-error default)
         210]
       [(not (lint-driver-smoke-boolean-fix-round-trip-ok?)) 213]
+      [(not (lint-driver-smoke-boolean-fix-char-literals-ok?)) 214]
       [else 42])))
 
 (define (main) : i64

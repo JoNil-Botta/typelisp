@@ -6572,15 +6572,24 @@
     [(Spanned _ span) span]
     [_ (lint-no-span)]))
 
-;: Index of the last byte of the atom starting at `start`: a string literal
-;: through its closing quote, otherwise up to the next delimiter or bracket.
+;: Index of the last byte of the atom starting at `start`: a string or char
+;: literal through its closing quote, otherwise up to the next delimiter or
+;: bracket. A char literal's first body byte is never its closing quote, so
+;: `'''` and `'('` scan whole.
 (define (lint-source-atom-last [source : (& source str)] [start : i64]) : i64
   (let
     [len : i64 (string.string-length source)]
-    [i : i64 (+ start 1)]
-    (if (= (string.string-ref source start) '"')
+    [open : char (string.string-ref source start)]
+    [i : i64
+      (if (and
+        (= open '\'')
+        (< (+ start 1) len)
+        (!= (string.string-ref source (+ start 1)) '\\'))
+        (+ start 2)
+        (+ start 1))]
+    (if (or (= open '"') (= open '\''))
       (begin
-        (while (and (< i len) (!= (string.string-ref source i) '"'))
+        (while (and (< i len) (!= (string.string-ref source i) open))
           (+=
             i
             (if (= (string.string-ref source i) '\\')
@@ -6701,7 +6710,10 @@
                   covered?
                   acc)]
               [else acc])]
-          (if (and options.identical? (options.branches-equal? then-id else-id))
+          (if (and
+            options.identical?
+            (options.branches-equal? then-id else-id)
+            (not (lint-if-branches-spell-cfg? source span cond-id)))
             (lint-findings-add
               (LintFinding
                 ""
@@ -6716,6 +6728,36 @@
             with-boolean))
         acc)]
     [_ acc]))
+
+;: Whether the branches of the `if` at `span` (the source after condition
+;: `cond-id`) spell a `(cfg` form. Branches are compared after cfg resolution,
+;: so equal branches there may still differ on another target.
+(define (lint-if-branches-spell-cfg?
+  [source : (& source str)]
+  [span : ast.AstSourceSpan]
+  [cond-id : i64]) : bool
+  (let
+    [cond-start : i64
+      (lint-source-span-start-index source (lint-expr-id-span cond-id))]
+    [from : i64
+      (if (>= cond-start 0)
+        (+ cond-start (string.string-length (lint-expr-id-text source cond-id)))
+        (lint-source-span-start-index source span))]
+    [last : i64 (lint-source-span-end-index source span)]
+    (if (or (< from 0) (< last from) (>= last (string.string-length source)))
+      false
+      (let
+        [branches : String (string.substring source from (+ (- last from) 1))]
+        (string.contains (& branches) "(cfg")))))
+
+;: Number of `;` bytes in `text`. Operand text is kept byte for byte, so a
+;: replaced region with more of them than its replacement drops a comment.
+(define (lint-source-semicolon-count [text : (& text str)]) : i64
+  (let
+    [count : i64 0]
+    (for [i (iterator.range 0 (string.string-length text))]
+      (when (= (string.string-ref text i) ';') (+= count 1)))
+    count))
 
 ;: Report one noncanonical boolean form at `span`. `head` is the replacement
 ;: call head ("" for the bare condition); `first` and `second` are operand
@@ -6755,7 +6797,9 @@
           (cond
             [(or
                 (string.eq original "")
-                (string.contains-char (& original) ';'))
+                (>
+                  (lint-source-semicolon-count (& original))
+                  (lint-source-semicolon-count (& replacement))))
               (LintFixUnavailable
                 "comment-in-replaced-region"
                 "the replaced region holds a comment; rewrite it by hand")]

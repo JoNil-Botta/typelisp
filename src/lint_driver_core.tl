@@ -645,7 +645,7 @@
 
 (define (selfhost-lint-filter-derived-origins
   [path : (& path str)]
-  [source : String]
+  [source : (& source str)]
   [items : lint_core.LintFindings]) : lint_core.LintFindings
   (if (= items.len 0)
     items
@@ -657,7 +657,7 @@
             (lint_core.lint-rule-raw-arena-op-id))
           (selfhost-lint-raw-arena-op-allowlisted? path))]
       [indexed : cdiag.CompilerDiagnosticSource
-        (cdiag.compiler-diagnostic-source-index source)]
+        (cdiag.compiler-diagnostic-source-index (string.copy source))]
       (selfhost-lint-filter-derived-origins-from
         (& indexed)
         items
@@ -1581,7 +1581,7 @@
   [track-must-use? : bool]) : lint_core.LintFindings
   (selfhost-lint-typed-findings-for-baseline
     path
-    source
+    (& source)
     stdlib-roots
     context
     cfgs
@@ -1606,7 +1606,7 @@
 ;: key unused-must-use-value findings; otherwise only must-use facts are kept.
 (define (selfhost-lint-typed-findings-for-baseline
   [path : (& str)]
-  [source : String]
+  [source : (& source str)]
   [stdlib-roots : (& lint_svec.Vec)]
   [context : (& SelfhostLintCheckContext)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -1662,12 +1662,12 @@
                       [(FileContext)
                         (compiler_check_core.CompilerSemanticCheckInput.PreparedSource
                           (string.copy (& path))
-                          (string.copy (& source))
+                          (string.copy source)
                           preparation)]
                       [(PackageContext manifest-dir deps graph-options)
                         (compiler_check_core.CompilerSemanticCheckInput.PreparedPackageSource
                           (string.copy (& path))
-                          (string.copy (& source))
+                          (string.copy source)
                           (string.copy manifest-dir)
                           (compiler_load.clone-compiler-pkg-deps deps)
                           (selfhost-lint-package-check-graph cfgs graph-options)
@@ -1688,7 +1688,7 @@
               result)
             (selfhost-lint-check-source
               (string.copy (& path))
-              (string.copy (& source))
+              (string.copy source)
               stdlib-roots
               context
               cfgs
@@ -1696,7 +1696,7 @@
         [must-use : lint_core.LintFindings
           (selfhost-lint-filter-derived-origins
             (string.copy (& path))
-            (string.copy (& source))
+            source
             (replace!
               (array-ref batch 0)
               (SelfhostLintMustUseBatch
@@ -1929,7 +1929,7 @@
             [findings : lint_core.LintFindings
               (selfhost-lint-typed-findings-for-baseline
                 path
-                (string.copy (& source))
+                (& source)
                 stdlib-roots
                 context
                 (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
@@ -1953,7 +1953,7 @@
                 [_identities : lint_core.LintFindings
                   (selfhost-lint-typed-findings-for-baseline
                     path
-                    source
+                    (& source)
                     stdlib-roots
                     context
                     (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))

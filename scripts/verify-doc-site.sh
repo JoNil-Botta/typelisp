@@ -374,9 +374,9 @@ grep -q 'id="tl-TypeLisp_20Language_20Specification"' "$SITE/spec.html" \
     || fail "spec.html is missing the language specification heading anchor"
 grep -q 'href="spec.html"' "$SITE/readme.html" \
     || fail "readme.html did not rewrite SPEC.md links to spec.html"
-grep -q "href=\"https://github.com/JoNil-Botta/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/CONTRIBUTING.md\"" "$SITE/readme.html" \
+grep -q "href=\"https://github.com/JoNil/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/CONTRIBUTING.md\"" "$SITE/readme.html" \
     || fail "readme.html did not rewrite repository source links to GitHub"
-grep -q "href=\"https://github.com/JoNil-Botta/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/docs/compiler-x64-executable-templates.md\"" "$SITE/compiler-architecture.html" \
+grep -q "href=\"https://github.com/JoNil/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/docs/compiler-x64-executable-templates.md\"" "$SITE/compiler-architecture.html" \
     || fail "compiler-architecture.html lost its guide-relative template link"
 grep -q 'href="command-reference.html"' "$SITE/compiler-invariants.html" ||
     fail "compiler-invariants.html lost the generated command reference"

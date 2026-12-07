@@ -1,0 +1,67 @@
+# Safety corpus cases: adversarial type-confusion probes (#7063). Exhaustiveness over nested, literal,
+# or-pattern and slice arms; generated generic enums and comptime-type templates over unit, function,
+# Box-recursive, tuple, array and same-named cross-module types; defdispatch signature checks; casts and
+# ann across enums/structs/functions; function values with mismatched signatures; struct/enum layout
+# edge cases; and global/closure clobbering of a matched enum while a payload borrow is live.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+adversarial_types_nested_variant_complete_ok|run-exit|tests/safety/adversarial_types_nested_variant_complete_ok.tl|12|-
+adversarial_types_bool_payload_literals_ok|run-exit|tests/safety/adversarial_types_bool_payload_literals_ok.tl|3|-
+adversarial_types_wildcard_subpattern_ok|run-exit|tests/safety/adversarial_types_wildcard_subpattern_ok.tl|6|-
+adversarial_types_deep_nested_complete_ok|run-exit|tests/safety/adversarial_types_deep_nested_complete_ok.tl|10|-
+adversarial_types_two_payload_cross_complete_ok|run-exit|tests/safety/adversarial_types_two_payload_cross_complete_ok.tl|3|-
+adversarial_types_or_nested_complete_ok|run-exit|tests/safety/adversarial_types_or_nested_complete_ok.tl|21|-
+adversarial_types_literal_payload_fallthrough_ok|run-exit|tests/safety/adversarial_types_literal_payload_fallthrough_ok.tl|9|-
+adversarial_types_missing_variant_reject|check-fail|tests/safety/adversarial_types_missing_variant_reject.tl|tests/safety/adversarial_types_missing_variant_reject.tl:8:3|error[E0203]: typecheck: match missing arm for variant D
+adversarial_types_nested_missing_inner_reject|check-fail|tests/safety/adversarial_types_nested_missing_inner_reject.tl|tests/safety/adversarial_types_nested_missing_inner_reject.tl:11:3|error[E0203]: typecheck: non-exhaustive match
+adversarial_types_literal_payload_missing_reject|check-fail|tests/safety/adversarial_types_literal_payload_missing_reject.tl|tests/safety/adversarial_types_literal_payload_missing_reject.tl:7:3|error[E0203]: typecheck: non-exhaustive match
+adversarial_types_deep_nested_missing_reject|check-fail|tests/safety/adversarial_types_deep_nested_missing_reject.tl|tests/safety/adversarial_types_deep_nested_missing_reject.tl:14:3|error[E0203]: typecheck: non-exhaustive match
+adversarial_types_two_payload_corner_missing_reject|check-fail|tests/safety/adversarial_types_two_payload_corner_missing_reject.tl|tests/safety/adversarial_types_two_payload_corner_missing_reject.tl:10:3|error[E0203]: typecheck: non-exhaustive match
+adversarial_types_or_nested_missing_reject|check-fail|tests/safety/adversarial_types_or_nested_missing_reject.tl|tests/safety/adversarial_types_or_nested_missing_reject.tl:12:3|error[E0203]: typecheck: non-exhaustive match
+adversarial_types_slice_refutable_elements_reject|check-fail|tests/safety/adversarial_types_slice_refutable_elements_reject.tl|tests/safety/adversarial_types_slice_refutable_elements_reject.tl:3:3|error[E0203]: typecheck: match missing arm for slices of length 1 or more
+adversarial_types_slice_fixed_array_length_reject|check-fail|tests/safety/adversarial_types_slice_fixed_array_length_reject.tl|tests/safety/adversarial_types_slice_fixed_array_length_reject.tl:4:6|error[E0213]: typecheck: slice pattern matches exactly 3 elements, but the fixed array has 2
+adversarial_types_generated_option_nested_ok|run-exit|tests/safety/adversarial_types_generated_option_nested_ok.tl|7|-
+adversarial_types_generated_option_nested_missing_reject|check-fail|tests/safety/adversarial_types_generated_option_nested_missing_reject.tl|tests/safety/adversarial_types_generated_option_nested_missing_reject.tl:7:3|error[E0203]: typecheck: non-exhaustive match
+adversarial_types_generated_option_family_mix_reject|check-fail|tests/safety/adversarial_types_generated_option_family_mix_reject.tl|tests/safety/adversarial_types_generated_option_family_mix_reject.tl:10:9|error[E0206]: typecheck: call `take` argument 1 (parameter `o`) type mismatch: expected stdlib.option.generate
+adversarial_types_generated_option_same_name_structs_ok|run-exit|tests/safety/adversarial_types_generated_option_same_name_structs_ok.tl|42|-
+adversarial_types_generated_option_same_name_structs_reject|check-fail|tests/safety/adversarial_types_generated_option_same_name_structs_reject.tl|tests/safety/adversarial_types_generated_option_same_name_structs_reject.tl:10:20|error[E0206]: typecheck: let binding `x` type mismatch: expected stdlib.option.generated.struct_23_adversarial
+adversarial_types_generated_option_function_ok|run-exit|tests/safety/adversarial_types_generated_option_function_ok.tl|8|-
+adversarial_types_generated_option_box_recursive_ok|run-exit|tests/safety/adversarial_types_generated_option_box_recursive_ok.tl|6|-
+adversarial_types_generated_option_tuple_ok|run-exit|tests/safety/adversarial_types_generated_option_tuple_ok.tl|12|-
+adversarial_types_template_same_name_structs_ok|run-exit|tests/safety/adversarial_types_template_same_name_structs_ok.tl|42|-
+adversarial_types_template_function_type_ok|run-exit|tests/safety/adversarial_types_template_function_type_ok.tl|9|-
+adversarial_types_template_function_type_reject|check-fail|tests/safety/adversarial_types_template_function_type_reject.tl|tests/safety/adversarial_types_template_function_type_reject.tl:9:21|error[E0206]: typecheck: call `__tl_specialized_apply_type_i64_none` argument 1 (parameter `f`) type mismatch:
+adversarial_types_template_function_arity_reject|check-fail|tests/safety/adversarial_types_template_function_arity_reject.tl|tests/safety/adversarial_types_template_function_arity_reject.tl:9:21|error[E0206]: typecheck: call `__tl_specialized_apply_type_i64_none` argument 1 (parameter `f`) type mismatch:
+adversarial_types_template_nested_instances_ok|run-exit|tests/safety/adversarial_types_template_nested_instances_ok.tl|6|-
+adversarial_types_cast_enum_to_int_reject|check-fail|tests/safety/adversarial_types_cast_enum_to_int_reject.tl|tests/safety/adversarial_types_cast_enum_to_int_reject.tl:7:3|error[E0206]: typecheck: cast requires scalar numeric (integer/char/float) source and target
+adversarial_types_cast_int_to_enum_reject|check-fail|tests/safety/adversarial_types_cast_int_to_enum_reject.tl|tests/safety/adversarial_types_cast_int_to_enum_reject.tl:7:3|error[E0206]: typecheck: cast requires scalar numeric (integer/char/float) source and target
+adversarial_types_cast_struct_to_struct_reject|check-fail|tests/safety/adversarial_types_cast_struct_to_struct_reject.tl|tests/safety/adversarial_types_cast_struct_to_struct_reject.tl:9:3|error[E0206]: typecheck: cast requires scalar numeric (integer/char/float) source and target
+adversarial_types_cast_function_to_int_reject|check-fail|tests/safety/adversarial_types_cast_function_to_int_reject.tl|tests/safety/adversarial_types_cast_function_to_int_reject.tl:6:3|error[E0209]: typecheck: function-to-integer cast requires unsafe context
+adversarial_types_ann_enum_mismatch_reject|check-fail|tests/safety/adversarial_types_ann_enum_mismatch_reject.tl|tests/safety/adversarial_types_ann_enum_mismatch_reject.tl:12:3|error[E0206]: typecheck: annotation type mismatch: expected D, found C
+adversarial_types_ann_variant_order_ok|run-exit|tests/safety/adversarial_types_ann_variant_order_ok.tl|2|-
+adversarial_types_qualified_variant_return_reject|check-fail|tests/safety/adversarial_types_qualified_variant_return_reject.tl|tests/safety/adversarial_types_qualified_variant_return_reject.tl:11:3|error[E0206]: typecheck: return type mismatch: expected D, found C
+adversarial_types_global_function_arity_reject|check-fail|tests/safety/adversarial_types_global_function_arity_reject.tl|tests/safety/adversarial_types_global_function_arity_reject.tl:6:3|error[E0206]: typecheck: value definition type mismatch: expected (-> i64 i64), found (-> i64 i64 i64); functi
+adversarial_types_global_function_set_reject|check-fail|tests/safety/adversarial_types_global_function_set_reject.tl|tests/safety/adversarial_types_global_function_set_reject.tl:13:11|error[E0206]: typecheck: assignment type mismatch: expected (-> i64 i64), found (-> i32 i32); function paramet
+adversarial_types_function_enum_param_reject|check-fail|tests/safety/adversarial_types_function_enum_param_reject.tl|tests/safety/adversarial_types_function_enum_param_reject.tl:19:8|error[E0206]: typecheck: call `use` argument 1 (parameter `f`) type mismatch: expected (-> D i64), found (-> C
+adversarial_types_function_payloads_ok|run-exit|tests/safety/adversarial_types_function_payloads_ok.tl|7|-
+adversarial_types_function_payload_variant_reject|check-fail|tests/safety/adversarial_types_function_payload_variant_reject.tl|tests/safety/adversarial_types_function_payload_variant_reject.tl:10:14|error[E0206]: typecheck: call `Un` argument 1 type mismatch: expected (-> i64 i64), found (-> i64 i64 i64); fu
+adversarial_types_function_match_join_reject|check-fail|tests/safety/adversarial_types_function_match_join_reject.tl|tests/safety/adversarial_types_function_match_join_reject.tl:13:3|error[E0206]: typecheck: match arm result type mismatch: expected (-> i64 i64), found (-> i64 u64); function p
+adversarial_types_imported_enum_local_same_name_reject|check-fail|tests/safety/adversarial_types_imported_enum_local_same_name_reject.tl|tests/safety/adversarial_types_imported_enum_local_same_name_reject.tl:11:16|error[E0206]: typecheck: let binding `c` type mismatch: expected Color, found adversarial_types_dep_colors/Col
+adversarial_types_imported_enum_qualified_variant_ok|run-exit|tests/safety/adversarial_types_imported_enum_qualified_variant_ok.tl|3|-
+adversarial_types_imported_enum_pattern_local_same_name_ok|run-exit|tests/safety/adversarial_types_imported_enum_pattern_local_same_name_ok.tl|5|-
+adversarial_types_imported_template_match_ok|run-exit|tests/safety/adversarial_types_imported_template_match_ok.tl|3|-
+adversarial_types_imported_macro_variant_ok|run-exit|tests/safety/adversarial_types_imported_macro_variant_ok.tl|3|-
+adversarial_types_nested_struct_arrays_ok|run-exit|tests/safety/adversarial_types_nested_struct_arrays_ok.tl|100|-
+adversarial_types_enum_field_variant_overwrite_ok|run-exit|tests/safety/adversarial_types_enum_field_variant_overwrite_ok.tl|9|-
+adversarial_types_mixed_width_payloads_ok|run-exit|tests/safety/adversarial_types_mixed_width_payloads_ok.tl|35|-
+adversarial_types_global_enum_clobber_reject|check-fail|tests/safety/adversarial_types_global_enum_clobber_reject.tl|tests/safety/adversarial_types_global_enum_clobber_reject.tl:18:9|error[E0222]: typecheck: cannot call `clobber` while global `g` is borrowed: it may assign `g` (via clobber)
+adversarial_types_global_enum_lambda_clobber_reject|check-fail|tests/safety/adversarial_types_global_enum_lambda_clobber_reject.tl|tests/safety/adversarial_types_global_enum_lambda_clobber_reject.tl:13:9|error[E0222]: typecheck: cannot call `<indirect call/lambda>` while global `g` is borrowed: it may assign `g` 
+adversarial_types_global_enum_function_global_clobber_reject|check-fail|tests/safety/adversarial_types_global_enum_function_global_clobber_reject.tl|tests/safety/adversarial_types_global_enum_function_global_clobber_reject.tl:21:11|error[E0222]: typecheck: cannot call `<indirect call/lambda>` while global `g` is borrowed: it may assign `g` 
+adversarial_types_or_binding_types_reject|check-fail|tests/safety/adversarial_types_or_binding_types_reject.tl|tests/safety/adversarial_types_or_binding_types_reject.tl:8:6|error[E0206]: typecheck: or-pattern binding `x` has type i64 in alternative 1 but u8 in alternative 2
+adversarial_types_or_binding_positions_ok|run-exit|tests/safety/adversarial_types_or_binding_positions_ok.tl|12|-
+adversarial_types_dispatch_enum_result_ok|run-exit|tests/safety/adversarial_types_dispatch_enum_result_ok.tl|6|-
+adversarial_types_dispatch_struct_argument_ok|run-exit|tests/safety/adversarial_types_dispatch_struct_argument_ok.tl|10|-
+adversarial_types_padded_struct_fields_ok|run-exit|tests/safety/adversarial_types_padded_struct_fields_ok.tl|1|-
+adversarial_types_u64_high_literal_patterns_ok|run-exit|tests/safety/adversarial_types_u64_high_literal_patterns_ok.tl|3|-
+adversarial_types_fields_pattern_payload_ok|run-exit|tests/safety/adversarial_types_fields_pattern_payload_ok.tl|9|-
+adversarial_types_function_array_arity_reject|check-fail|tests/safety/adversarial_types_function_array_arity_reject.tl|tests/safety/adversarial_types_function_array_arity_reject.tl:9:3|error[E0206]: typecheck: array elements must have same type: expected (-> i64 i64), found (-> i64 i64 i64)

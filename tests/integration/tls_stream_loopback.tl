@@ -1,6 +1,7 @@
 ;# Exercise the public TLS stream against loopback-only OpenSSL processes:
 ;# an HTTP GET with ALPN and close_notify, peer truncation, certificate
-;# rejections, a TLS 1.2-only peer and a silent TCP peer under a deadline.
+;# rejections, a TLS 1.2-only peer and a silent TCP peer under a deadline
+;# or, without one, a work budget.
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
 (import stdlib.io)
@@ -172,6 +173,7 @@
     [(tls.RandomUnavailable) 8]
     [(tls.ClockUnavailable) 9]
     [(tls.Canceled) 10]
+    [(tls.TransportFailure (net.WorkExhausted)) 15]
     [(tls.TransportFailure _) 11]
     [(tls.InternalFailure) 12]))
 
@@ -321,7 +323,8 @@
             [_ (process.terminate-and-wait (&mut peer))]
             result))])))
 
-;: A connected peer that never answers: the handshake deadline fails closed.
+;: A connected peer that never answers: the handshake deadline or work budget
+;: fails closed.
 ;: A U-label server name is a typed error before any byte is sent.
 (define (silent) : i64
   (match (net.tcp-listener-bind
@@ -349,6 +352,21 @@
                       54)])]
               (unless (= r 42) (return r))
               (unless (< (- (host.now-ms 0) started) 5000) (return 56))
+              ;; Without a deadline, the work budget of one call still ends the handshake.
+              (set!
+                r
+                (match (dial port)
+                  [(net.StreamError _) 59]
+                  [(net.StreamOk tcp)
+                    (expect-failure
+                      (tls.connect
+                        (& cfg)
+                        "localhost"
+                        tcp
+                        (net.NetLimits (net.NoDeadline) net.never-canceled 3))
+                      15
+                      60)]))
+              (unless (= r 42) (return r))
               (match (dial port)
                 [(net.StreamError _) 57]
                 [(net.StreamOk tcp)

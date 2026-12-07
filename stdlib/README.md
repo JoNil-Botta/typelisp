@@ -951,10 +951,12 @@ key usage and the server name are always checked, only TLS 1.3 is offered,
 and revocation is not checked.
 
 `connect` takes the configuration, a DNS name or IP literal, a connected
-stream and `net.NetLimits` with the handshake deadline. A DNS name is also
+stream and `net.NetLimits` with the handshake deadline; `connect` and `close`
+retry only interruption, so an exhausted work budget is a `TransportFailure`. A DNS name is also
 sent as SNI. `read` and `write` move the stream in and return a
 `TlsStreamIo`, whose `TlsIo` is positive `TlsProgress`, `TlsWouldBlock`,
-`TlsEnd` after the peer's close_notify, or a terminal `TlsFailed`. `close`
+`TlsEnd` after the peer's close_notify, or a terminal `TlsFailed`. An empty
+view returns `TlsProgress 0` without I/O. `close`
 sends and drains close_notify, then shuts down the TCP write half. Every
 failure wipes the session, closes the socket once and repeats on later calls.
 EOF before close_notify is `Truncated`; protocol_version from either side is

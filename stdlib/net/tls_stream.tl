@@ -9,13 +9,15 @@
 ;#
 ;# `connect` adopts a connected `net.TcpStream`, derives the DNS or IP
 ;# reference identity from the server name (a DNS name is also sent as SNI)
-;# and drives the handshake under the caller's `net.NetLimits`. Pass a
-;# deadline: a silent peer then fails with `TimedOut`. Each `read`/`write`
-;# moves the stream in and returns it with one `TlsIo` outcome, like
-;# `http_exchange`'s transport contract: `TlsProgress` is positive and at most
-;# the offered view, `TlsWouldBlock` transfers nothing (would-block,
-;# interruption or exhausted work budget), `TlsEnd` is the peer's
-;# authenticated close_notify, and `TlsFailed` is terminal.
+;# and drives the handshake under the caller's `net.NetLimits`. A silent peer
+;# fails with `TimedOut` at the deadline, or with `TransportFailure` when one
+;# transport call exhausts the work budget; `close` is bounded the same way.
+;# Each `read`/`write` moves the stream in and returns it with one `TlsIo`
+;# outcome, like `http_exchange`'s transport contract: for a nonempty view
+;# `TlsProgress` is positive and at most the view (an empty view returns
+;# `TlsProgress 0` without I/O), `TlsWouldBlock` transfers nothing
+;# (would-block, interruption or exhausted work budget), `TlsEnd` is the
+;# peer's authenticated close_notify, and `TlsFailed` is terminal.
 ;#
 ;# Every failure is fail-closed: secrets are wiped, a staged fatal alert gets
 ;# one nonblocking send attempt and the socket is closed exactly once. Later
@@ -87,10 +89,11 @@
   (Healthy)
   (Failed TlsError))
 
-;: Outcome of the most recent single transport attempt.
+;: Outcome of the most recent single transport attempt; Blocked keeps the
+;: would-block, interruption or work-exhaustion kind.
 (defenum Pump
   (Advanced)
-  (Blocked))
+  (Blocked net.NetErrorKind))
 
 ;: Wipe buffered plaintext on every exit.
 (define (wipe [plain : buf.ByteBuf]) : unit
@@ -116,7 +119,8 @@
   (Connected TlsStream (:owned))
   (ConnectFailed TlsError))
 
-;: One transfer outcome. Progress is positive and at most the offered view.
+;: One transfer outcome. Progress is at most the offered view and positive
+;: unless the view is empty.
 (defenum TlsIo
   (:must-use)
   (TlsProgress i64)
@@ -275,7 +279,7 @@
 (define (transport-error [s : TlsStream] [kind : net.NetErrorKind]) : TlsStream
   (match kind
     [(or (net.WouldBlock) (net.Interrupted) (net.WorkExhausted))
-      (set! s.pump (Blocked))
+      (set! s.pump (Blocked kind))
       s]
     [(net.TimedOut)
       (set! s.client (tls.transport-status s.client (tls.Timeout)))
@@ -420,6 +424,16 @@
         [(tls.StartFailed) (SessionFailed (InternalFailure))]
         [(tls.Started client) (SessionReady client)]))))
 
+;: Inside connect and close, only interruption is retried; would-block and an
+;: exhausted work budget end the operation so the caller's bound holds.
+(define (bounded [s : TlsStream]) : TlsStream
+  (match s.pump
+    [(Advanced) s]
+    [(Blocked (net.Interrupted)) s]
+    [(Blocked kind)
+      (set! s.client (tls.transport-status s.client (tls.TransportError)))
+      (fail s (TransportFailure kind))]))
+
 ;: Drive the handshake until authenticated and the client Finished is sent.
 (define (handshake [s : TlsStream] [limits : net.NetLimits]) : TlsConnect
   (while true
@@ -434,7 +448,7 @@
         (tls.authenticated? (& s.client))
         (= (buf.bytes-length (tls.pending (& s.client))) 0))
       (return (Connected s)))
-    (set! s (pump s limits)))
+    (set! s (bounded (pump s limits))))
   (abort s)
   (ConnectFailed (InternalFailure)))
 
@@ -521,7 +535,7 @@
       [_
         (set! s (pump s limits))
         (match s.pump
-          [(Blocked) (return (TlsStreamIo (TlsWouldBlock) s))]
+          [(Blocked _) (return (TlsStreamIo (TlsWouldBlock) s))]
           [(Advanced) unit])]))
   (TlsStreamIo (TlsFailed (InternalFailure)) s))
 
@@ -558,7 +572,7 @@
           [else
             (set! s (pump s limits))
             (match s.pump
-              [(Blocked)
+              [(Blocked _)
                 (return
                   (TlsStreamIo
                     (if (> accepted 0)
@@ -581,7 +595,7 @@
     (let
       [pending (buf.bytes-length (tls.pending (& s.client)))]
       (cond
-        [(> pending 0) (set! s (pump s limits))]
+        [(> pending 0) (set! s (bounded (pump s limits)))]
         [(not (tls.local-closed? (& s.client)))
           (set! s.client (tls.close-write s.client))
           (set! s (settle s))

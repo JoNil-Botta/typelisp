@@ -44,12 +44,20 @@
       bool
       CompilerCheckLoadedProgram)))
 
+;; The entry of a prepared check. `Parsed` is the caller's pre-expansion parse
+;; (lint, #7427): the caller reset the session pools, parsed into them with
+;; the request's cfgs and owns the parse state those cfgs carry. The check
+;; loads that program as is, without a pool reset or a second parse.
+(defenum CompilerCheckEntry
+  (Text String)
+  (Parsed ast.AstProgram))
+
 (defenum CompilerSemanticCheckInput
   (Source String String)
-  (PreparedSource String String CompilerCheckPreparation)
+  (PreparedSource String CompilerCheckEntry CompilerCheckPreparation)
   (PreparedPackageSource
     String
-    String
+    CompilerCheckEntry
     String
     compiler_load.CompilerPkgDeps
     CompilerCheckPackageGraph
@@ -344,9 +352,34 @@
           (cdiag.compiler-diagnostic-list-box-single diag)
           (compiler-check-advisories-for-job job-state)))]))
 
+(define (compiler-check-entry-parse
+  [path : (& str)]
+  [entry : CompilerCheckEntry]
+  [cfgs : sym_i64_env.SymI64Env]
+  [error-limit : i64])
+  (:cold) : parser.ResultAstProgramRecovery
+  (match entry
+    [(Text source)
+      (parser.parse-ast-source-recovery-diagnostic
+        (string.copy path)
+        (& source)
+        cfgs
+        error-limit)]
+    [(Parsed program)
+      (parser.ResultAstProgramRecovery.Parsed
+        program
+        (box (cdiag.compiler-diagnostic-list-empty)))]))
+
+;; A `Parsed` entry already lives in the pools its caller reset.
+(define (compiler-check-entry-reset-pools! [entry : (& CompilerCheckEntry)])
+  (:cold) : unit
+  (match entry
+    [(Text _) (compiler-check-reset-pools!)]
+    [(Parsed _) unit]))
+
 (define (compiler-check-source-with-prelude-recovery
   [path : String]
-  [source : String]
+  [entry : CompilerCheckEntry]
   [prelude-decls : ast.AstDeclList]
   [prelude-paths : ast.AstDeclPathList]
   [prelude-seen : sym_i64_env.SymI64Env]
@@ -360,11 +393,7 @@
   (match (events.compiler-phase
     "parse"
     (& path)
-    (parser.parse-ast-source-recovery-diagnostic
-      (owned_view.compiler-owned-shared-view path)
-      (& source)
-      cfgs
-      error-limit))
+    (compiler-check-entry-parse (& path) entry cfgs error-limit))
     [(Fatal diagnostics)
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
@@ -461,7 +490,7 @@
 
 (define (compiler-check-package-source-with-prelude-recovery
   [path : String]
-  [source : String]
+  [entry : CompilerCheckEntry]
   [prelude-decls : ast.AstDeclList]
   [prelude-paths : ast.AstDeclPathList]
   [prelude-seen : sym_i64_env.SymI64Env]
@@ -473,11 +502,7 @@
   [error-limit : i64]
   [preparation : CompilerCheckPreparation])
   (:cold) : ResultCompilerCheck
-  (match (parser.parse-ast-source-recovery-diagnostic
-    (owned_view.compiler-owned-shared-view path)
-    (& source)
-    cfgs
-    error-limit)
+  (match (compiler-check-entry-parse (& path) entry cfgs error-limit)
     [(Fatal diagnostics)
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
@@ -682,7 +707,7 @@
 
 (define (compiler-check-package-source-prepared
   [path : String]
-  [source : String]
+  [entry : CompilerCheckEntry]
   [stdlib-roots : svec.Vec]
   [manifest-dir : String]
   [deps : compiler_load.CompilerPkgDeps]
@@ -693,7 +718,7 @@
   [preparation : CompilerCheckPreparation])
   (:cold) : ResultCompilerCheck
   (begin
-    (compiler-check-reset-pools!)
+    (compiler-check-entry-reset-pools! (& entry))
     (tc.tc-job-state-reset-advisories! job-state)
     (cfg compile-profile (compiler-check-profile-start))
     (match (compiler-check-package-open-tli-and-deps!
@@ -722,7 +747,7 @@
               [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
                 (compiler-check-package-source-with-prelude-recovery
                   path
-                  source
+                  entry
                   prelude-decls
                   (ast.ast-decl-path-list-with-modules
                     prelude-paths
@@ -754,7 +779,7 @@
   (:cold) : ResultCompilerCheck
   (compiler-check-package-source-prepared
     path
-    source
+    (CompilerCheckEntry.Text source)
     stdlib-roots
     manifest-dir
     deps
@@ -855,8 +880,13 @@
       (parser.compiler-parse-state-set-binding-origins!
         (&mut parse-state)
         request.binding-origins)]
+    ;; A parsed entry's cfgs already carry the caller's parse state.
     [parse-cfgs : sym_i64_env.SymI64Env
-      (parser.compiler-parse-state-cfgs (& parse-state) request.cfgs)]
+      (match (& request.input)
+        [(or (PreparedSource _ (Parsed _) _)
+             (PreparedPackageSource _ (Parsed _) _ _ _ _))
+          request.cfgs]
+        [_ (parser.compiler-parse-state-cfgs (& parse-state) request.cfgs)])]
     [previous : tc.TcSemanticObserver (tc.tc-job-state-semantic-observer job)]
     [_install : unit
       (tc.tc-job-state-set-semantic-observer! job request.observer)]
@@ -869,19 +899,19 @@
             request.stdlib-roots
             parse-cfgs
             job)]
-        [(PreparedSource path source prepare)
+        [(PreparedSource path entry prepare)
           (compiler-check-source-prepared
             path
-            source
+            entry
             request.stdlib-roots
             parse-cfgs
             job
             cdiag.compiler-error-budget-default
             prepare)]
-        [(PreparedPackageSource path source manifest-dir deps graph prepare)
+        [(PreparedPackageSource path entry manifest-dir deps graph prepare)
           (compiler-check-package-source-prepared
             path
-            source
+            entry
             request.stdlib-roots
             manifest-dir
             deps
@@ -919,7 +949,7 @@
 
 (define (compiler-check-source-prepared
   [path : String]
-  [source : String]
+  [entry : CompilerCheckEntry]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [job-state : tc.TcJobState]
@@ -927,7 +957,7 @@
   [preparation : CompilerCheckPreparation])
   (:cold) : ResultCompilerCheck
   (begin
-    (compiler-check-reset-pools!)
+    (compiler-check-entry-reset-pools! (& entry))
     (tc.tc-job-state-reset-advisories! job-state)
     (cfg compile-profile (compiler-check-profile-start))
     (match (tli_cli.tli-open-catalog-for-session!
@@ -953,7 +983,7 @@
               [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
                 (compiler-check-source-with-prelude-recovery
                   path
-                  source
+                  entry
                   prelude-decls
                   (ast.ast-decl-path-list-with-modules
                     prelude-paths
@@ -986,7 +1016,7 @@
   (:cold) : ResultCompilerCheck
   (compiler-check-source-prepared
     path
-    source
+    (CompilerCheckEntry.Text source)
     stdlib-roots
     cfgs
     job-state
@@ -1004,7 +1034,7 @@
     [(File)
       (compiler-check-source-prepared
         path
-        source
+        (CompilerCheckEntry.Text source)
         roots
         cfgs
         job
@@ -1017,7 +1047,7 @@
         [result : ResultCompilerCheck
           (compiler-check-package-source-prepared
             path
-            source
+            (CompilerCheckEntry.Text source)
             roots
             (string.copy manifest-dir)
             (compiler_load.clone-compiler-pkg-deps deps)

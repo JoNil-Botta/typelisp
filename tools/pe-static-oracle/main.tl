@@ -310,11 +310,12 @@
           [(Selected selected)
             (let
               [out
-                (try
-                  (cv.project
-                    (& inspect)
-                    (& (deref selected).graph)
-                    (& (deref selected).plan)))]
+                (match (cv.project
+                  (& inspect)
+                  (& (deref selected).graph)
+                  (& (deref selected).plan))
+                  [(Ok out) out]
+                  [(Err failure) (return (Err failure.message))])]
               (try (write-image (& image) (io.arg 3)))
               (dump-lines (& out) (& (deref selected).graph))
               (return (Ok)))]
@@ -361,7 +362,7 @@
         (when
           (> (io.arg-count) 3)
           (set! libs (process.args-cons (string.copy (io.arg 3)) libs)))
-        (match (linker.link (io.arg 1) (& libs))
+        (match (linker.link (io.arg 1) (& libs) 0)
           [(Failed e) (graph.Status.Err e.message)]
           [(NeedsHost e) (graph.Status.Err e)]
           [(Linked image) (write-image (& image) (io.arg 2))]))])

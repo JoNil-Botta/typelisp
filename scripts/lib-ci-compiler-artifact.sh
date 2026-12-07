@@ -357,6 +357,8 @@ scripts/lib-windows-native-argument.ps1
 scripts/ci-compiler-artifact.sh
 scripts/lib-ci-compiler-artifact.sh
 scripts/ci-lane.sh
+scripts/lib-simd-execution.sh
+scripts/lib-self-compile.sh
 PATHS
 }
 

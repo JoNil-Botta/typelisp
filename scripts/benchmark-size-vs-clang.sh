@@ -107,37 +107,35 @@ elf_metrics_parse() {
 #   reading any binary. GNU readelf prints symbol sizes of 100000 B and more in
 #   hex, so the fixture holds one hex and one decimal size at that boundary.
 self_test() {
-    for _st_var in $(env | sed -n 's/^\(TYPELISP_[A-Za-z0-9_]*\)=.*/\1/p'); do
-        unset "$_st_var"
-    done
     _st_got=$(elf_metrics_parse c <<'EOF'
 @sections
-There are 4 section headers, starting at offset 0xd0f98:
+There are 4 section headers, starting at offset 0x35010:
 
 Section Headers:
   [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
   [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
-  [ 1] .text             PROGBITS        0000000000001040 001040 0cc1f1 00  AX  0   0 16
-  [ 2] .rodata           PROGBITS        00000000000ce000 0ce000 000124 00   A  0   0  8
-  [ 3] .data             PROGBITS        00000000000d0000 0cf000 000010 00  WA  0   0  8
+  [ 1] .text             PROGBITS        0000000000001040 001040 031d40 00  AX  0   0 16
+  [ 2] .rodata           PROGBITS        0000000000033000 033000 000124 00   A  0   0  8
+  [ 3] .data             PROGBITS        0000000000034000 034000 000010 00  WA  0   0  8
 @symbols
 
 Symbol table '.symtab' contains 9 entries:
    Num:    Value          Size Type    Bind   Vis      Ndx Name
      0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND 
      1: 0000000000001040    38 FUNC    GLOBAL DEFAULT    1 _start
-     2: 0000000000001070 0xcbbd1 FUNC    GLOBAL DEFAULT    1 main
-     3: 00000000000ccc50 0x186a0 FUNC    LOCAL  DEFAULT    1 big_helper
-     4: 00000000000e52f0 99999 FUNC    LOCAL  DEFAULT    1 near_helper
-     5: 00000000000fd890    42 FUNC    LOCAL  DEFAULT    1 small
-     6: 00000000000fd890    42 FUNC    GLOBAL DEFAULT    1 small_alias
-     7: 00000000000ce000    16 OBJECT  LOCAL  DEFAULT    2 table
+     2: 0000000000001070  4000 FUNC    GLOBAL DEFAULT    1 main
+     3: 0000000000002010 0x186a0 FUNC    LOCAL  DEFAULT    1 big_helper
+     4: 000000000001a6b0 99999 FUNC    LOCAL  DEFAULT    1 near_helper
+     5: 0000000000032d50    42 FUNC    LOCAL  DEFAULT    1 small
+     6: 0000000000032d50    42 FUNC    GLOBAL DEFAULT    1 small_alias
+     7: 0000000000033000    16 OBJECT  LOCAL  DEFAULT    2 table
      8: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND puts@GLIBC_2.2.5 (2)
 EOF
 )
-    # .text 0xcc1f1; user .text main 0xcbbd1 + big_helper 0x186a0 +
-    # near_helper 99999 + small 42 (small_alias shares its address and size).
-    _st_want=$(printf '836081\t1034554\t292\t16')
+    # .text 0x31d40 (0x1040..0x32d80); user .text main 4000 + big_helper
+    # 0x186a0 + near_helper 99999 + small 42 (small_alias shares its address
+    # and size), laid out back to back inside .text after _start.
+    _st_want=$(printf '204096\t204041\t292\t16')
     if [ "$_st_got" != "$_st_want" ]; then
         echo "self-test: elf_metrics_parse printed '$_st_got', expected '$_st_want'" >&2
         return 1

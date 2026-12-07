@@ -61,12 +61,13 @@ cp "$ROOT/scripts/expand-integration-manifest.awk" "$source/scripts/expand-integ
 CICA_ROOT=$ROOT
 cica_recipes | cica_jq -r 'keys[]' > "$work/recipes"
 # recipe_sourcing_gaps ROOT SORTED_RECIPES  ->  each lib that a listed recipe
-# sources (`. ".../lib-X.sh"`, or `. (Join-Path ... 'lib-X.ps1')`) but the
-# list omits: its edits would change the bootstrap without changing the
-# envelope's recipe hashes.
+# sources (`. ".../lib-X.sh"`, also inside `( … )`, `$( … )` or after
+# `&&`/`||`/`;`, or `. (Join-Path ... 'lib-X.ps1')`) but the list omits: its
+# edits would change the bootstrap without changing the envelope's recipe
+# hashes.
 recipe_sourcing_gaps() {
     while IFS= read -r _rsg_recipe; do
-        sed -nE "s/^[[:space:]]*\.[[:space:]].*[\"'\/](lib-[A-Za-z0-9_-]+\.(sh|ps1))[\"')].*$/scripts\/\1/p" \
+        sed -nE "s/^(.*[[:space:]({;&|])?\.[[:space:]].*[\"'\/](lib-[A-Za-z0-9_-]+\.(sh|ps1))[\"')].*$/scripts\/\2/p" \
             "$1/$_rsg_recipe"
     done < "$2" | LC_ALL=C sort -u | LC_ALL=C comm -23 - "$2"
 }
@@ -78,6 +79,11 @@ grep -vx scripts/lib-ci-local.sh "$work/recipes.sorted" > "$work/recipes-without
 [ "$(recipe_sourcing_gaps "$ROOT" "$work/recipes-without-local")" = scripts/lib-ci-local.sh ] ||
     cica_fail 'a recipe list omitting a sourced lib was accepted'
 record_result recipes-omitting-sourced-lib rejected
+# ci-lane.sh sources lib-self-compile.sh only inside `$( . … )`.
+grep -vx scripts/lib-self-compile.sh "$work/recipes.sorted" > "$work/recipes-without-self-compile"
+[ "$(recipe_sourcing_gaps "$ROOT" "$work/recipes-without-self-compile")" = scripts/lib-self-compile.sh ] ||
+    cica_fail 'a recipe list omitting a lib sourced in a command substitution was accepted'
+record_result recipes-omitting-substitution-sourced-lib rejected
 while IFS= read -r recipe; do cp "$ROOT/$recipe" "$source/$recipe"; done < "$work/recipes"
 git init -q "$source"
 git -C "$source" add .

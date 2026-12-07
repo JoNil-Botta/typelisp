@@ -13532,24 +13532,21 @@
   [w : (&mut w (NormalizeWalk s st l i))]
   [return-type : i64]
   [lender? : bool]) : NormalizeShapesResult
-  (when
-    (>
-      (+
-        w.state.place-count
-        (*
-          2
-          (if (> w.state.type-count normalize-first-value-type)
-            (array-length w.state.classes)
-            0)))
-      (- w.state.limits.records w.state.records))
-    (return (Err (normalize-err-resource))))
   (let
+    [cache-size : i64
+      (if (> w.state.type-count normalize-first-value-type)
+        w.state.type-count
+        0)]
+    [_ : i64
+      (if (>
+        (+ w.state.place-count (* 2 cache-size))
+        (- w.state.limits.records w.state.records))
+        (return (Err (normalize-err-resource)))
+        0)]
     [shapes : NormalizeShapes
       (normalize-shapes-new
         w.state.place-count
-        (if (> w.state.type-count normalize-first-value-type)
-          (array-length w.state.classes)
-          0)
+        cache-size
         lender?
         (- w.state.limits.records w.state.records)
         (- w.state.limits.work w.state.work))]

@@ -15,6 +15,7 @@
 (import compiler_lzss as lzss)
 
 (defenum ResultCompilerEmbeddedStdlibTlciCodecModel
+  (:must-use)
   (Err String)
   (Ok lzss.CompilerLzssModel))
 

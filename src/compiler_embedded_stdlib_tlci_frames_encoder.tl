@@ -12,6 +12,7 @@
 (import tlci_core as tlci)
 
 (defenum ResultCompilerEmbeddedStdlibTlciFramesBuild
+  (:must-use)
   (Err String)
   (Ok (__tl_dyn-array u8) (__tl_dyn-array u8)))
 

@@ -1054,3 +1054,165 @@ See also:
     The assemble command’s `--help`. Use the same target for compile and
     assemble. Linux emits ELF and Windows emits COFF.
 ")
+
+(define (diagnostic-explain-e0801)
+  (:cold) : String
+  "E0801: undefined native symbol
+
+Description:
+    A live relocation names a native symbol that no linked object or archive
+    defines. An extern declaration only names its symbol: some linked input
+    must define it. A weak reference may stay undefined.
+
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
+    (extern (native-answer) : i64 (:symbol \"typelisp_example_missing\"))
+    (define (main) : i64 (native-answer))
+    EOF
+
+Minimal failing example:
+    typelisp build main.tl --target linux-x86_64 -o main
+
+Fix:
+    Link an input that defines the symbol, or define the function in TypeLisp.
+
+Corrected example:
+    cat > main.tl <<'EOF'
+    (define (native-answer) : i64 0)
+    (define (main) : i64 (native-answer))
+    EOF
+    typelisp build main.tl --target linux-x86_64 -o main
+
+See also:
+    E0804. The static ELF linker names the first undefined symbol. A static
+    PE link that cannot resolve an import selects the host linker instead,
+    which reports its own failure.
+")
+
+(define (diagnostic-explain-e0802)
+  (:cold) : String
+  "E0802: duplicate native symbol
+
+Description:
+    Two linked inputs define the same strong native symbol. An explicit
+    :export-symbol name is global to the whole link, including the archives
+    of package dependencies.
+
+Setup in an empty directory (shell):
+    mkdir -p src left/src right/src
+    printf '%s\\n' '(define (left-tag) (:export-symbol \"shared_tag\") : i64 1)' '(define (left-value) : i64 2)' > left/src/lib.tl
+    printf '%s\\n' '(package (name \"left\") (version \"1\") (kind staticlib))' > left/typelisp.pkg
+    printf '%s\\n' '(package (name \"right\") (version \"1\") (kind staticlib))' > right/typelisp.pkg
+    printf '%s\\n' '(package (name \"app\") (version \"1\") (kind bin) (dependencies (left \"left\") (right \"right\")))' > typelisp.pkg
+    printf '%s\\n' '(import left.src.lib as left)' '(import right.src.lib as right)' '(define (main) : i64 (+ (left.left-value) (right.right-value)))' > src/main.tl
+
+Minimal failing example:
+    printf '%s\\n' '(define (right-tag) (:export-symbol \"shared_tag\") : i64 3)' '(define (right-value) : i64 4)' > right/src/lib.tl
+    typelisp build --manifest-path typelisp.pkg --target windows-x86_64
+
+Fix:
+    Give each exported definition its own native name.
+
+Corrected example:
+    printf '%s\\n' '(define (right-tag) (:export-symbol \"right_tag\") : i64 3)' '(define (right-value) : i64 4)' > right/src/lib.tl
+    typelisp build --manifest-path typelisp.pkg --target windows-x86_64
+
+See also:
+    E0720 rejects a collision inside one compilation. The static linkers
+    report a collision between linked inputs by symbol name.
+")
+
+(define (diagnostic-explain-e0803)
+  (:cold) : String
+  "E0803: linked output write failed
+
+Description:
+    The link succeeded, but its image or PDB could not be written to the
+    requested output path. The note gives the file system's reason. A failed
+    write leaves an earlier output unchanged.
+
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
+    (define (main) : i64 0)
+    EOF
+
+Minimal failing example:
+    typelisp build main.tl --target linux-x86_64 -o missing/main
+
+Fix:
+    Create the output directory first, or choose a writable output path.
+
+Corrected example:
+    mkdir -p missing
+    typelisp build main.tl --target linux-x86_64 -o missing/main
+
+See also:
+    The build command's `-o` option. An output path that names an existing
+    directory is also rejected.
+")
+
+(define (diagnostic-explain-e0804)
+  (:cold) : String
+  "E0804: host linker failed
+
+Description:
+    A host linker ran and exited with a failure status. Native libraries,
+    search directories and raw linker arguments select the host linker. Its
+    own output precedes this diagnostic, and the note names the tool and its
+    status.
+
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
+    (define (main) : i64 0)
+    EOF
+    cat > linker.tl <<'EOF'
+    (define (main) : i64 1)
+    EOF
+    typelisp build linker.tl -o failing-linker.exe
+
+Minimal failing example:
+    TYPELISP_LINUX_CC=./failing-linker.exe
+    export TYPELISP_LINUX_CC
+    typelisp build main.tl --target linux-x86_64 -o main --link-arg -s
+
+Fix:
+    Correct the host linker's input, or drop the native options so the
+    in-process linker links the program.
+
+Corrected example:
+    typelisp build main.tl --target linux-x86_64 -o main
+
+See also:
+    E0805. TYPELISP_LINUX_CC, CC and TYPELISP_WINDOWS_LINK select the host
+    linker. Its exact output is never part of the classification.
+")
+
+(define (diagnostic-explain-e0805)
+  (:cold) : String
+  "E0805: host linker could not be started
+
+Description:
+    The link needs a host linker, and the selected program could not be
+    started. The note names the program and the operating system's reason.
+
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
+    (define (main) : i64 0)
+    EOF
+
+Minimal failing example:
+    TYPELISP_LINUX_CC=./missing-linker.exe
+    export TYPELISP_LINUX_CC
+    typelisp build main.tl --target linux-x86_64 -o main --link-arg -s
+
+Fix:
+    Install the host linker or point the selecting variable at it, or drop
+    the native options so the in-process linker links the program.
+
+Corrected example:
+    typelisp build main.tl --target linux-x86_64 -o main
+
+See also:
+    E0804. TYPELISP_LINUX_CC, CC and TYPELISP_WINDOWS_LINK select the host
+    linker.
+")

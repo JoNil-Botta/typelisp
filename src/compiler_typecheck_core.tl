@@ -20369,6 +20369,7 @@
                     env
                     (tc-global-shared-view got)))
                 (not (tc-type-regions-all-scratch? (tc-global-shared-view got)))
+                (not (tc-active-region-by-value-arg? ctx env spawn? (& got)))
                 (not (tc-type-contains-reference? (& got)))
                 (not
                   (tc-tagged-arena-handle-borrow?
@@ -95216,6 +95217,44 @@
         (set! all-scratch false))
       (set! cursor (tc-name-id-list-rest cursor)))
     all-scratch))
+
+;; A by-value argument whose every region is the active scoped region (a
+;; `with-arena` region or an `in-arena` brand) may reach a plain parameter, as
+;; a scratch body allocation may (SPEC 3.9, 5.16): the callee-store summary
+;; (`tc-call-arena-store-note!`) rejects a callee that stores it outside the
+;; arena, and a call result that can hold it already carries the active region
+;; (`tc-tag-result-region`) or joins its operands' (#10803). Not admitted: a
+;; spawn argument, whose task may outlive the arena, a Copy value, whose
+;; stores that summary does not track, and a value holding a function value
+;; or pointer, which it takes as Copy data although a closure environment may
+;; be an allocation.
+(define (tc-active-region-by-value-arg?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [spawn? : bool]
+  [got : (& got ast.AstType)]) : bool
+  (if (or
+    spawn?
+    (tc-type-copyable? ctx (ast.clone-ast-type got))
+    (tc-type-reaches-writable-storage?
+      ctx
+      (ast.clone-ast-type got)
+      -1
+      false
+      Nil))
+    false
+    (match (tc-active-region env)
+      [(No) false]
+      [(Some active)
+        (let
+          [cursor : TcNameIdList (tc-type-collect-regions got)]
+          [all-active : bool true]
+          (while (and all-active (not (tc-name-id-list-empty? cursor)))
+            (when
+              (!= (tc-name-id-list-head cursor) active)
+              (set! all-active false))
+            (set! cursor (tc-name-id-list-rest cursor)))
+          all-active)])))
 
 (define (tc-clone-out-copy-value-type-list?
   [ctx : TcContext]

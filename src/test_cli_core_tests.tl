@@ -194,10 +194,10 @@
         (ast.ast-node-push (Literal (Bool true))))]
     [source-import : ast.AstDecl
       (Import
-        (ast.ast-decl-meta-runtime-shared-view)
+        (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
         (Spec
           (Module)
-          (owned_view.compiler-owned-shared-view dep-path)
+          (string.copy (& dep-path))
           (Some stdlib-string-id)
           (Some string-id)
           (box span)))]
@@ -223,15 +223,15 @@
                         (& (ast.ast-decl-list-new)))))))))))]
     [paths : ast.AstDeclPathList
       (ast.ast-decl-root-path-cons
-        (owned_view.compiler-owned-shared-view dep-path)
+        (string.copy (& dep-path))
         (ast.ast-decl-root-path-cons
           dep-path
           (ast.ast-decl-root-path-cons
-            (owned_view.compiler-owned-shared-view source)
+            (string.copy (& source))
             (ast.ast-decl-root-path-cons
-              (owned_view.compiler-owned-shared-view source)
+              (string.copy (& source))
               (ast.ast-decl-root-path-cons
-                (owned_view.compiler-owned-shared-view source)
+                (string.copy (& source))
                 (ast.ast-decl-path-list-new))))))]
     (match (tltest.tltest-build-file-harness
       (& source)
@@ -789,7 +789,7 @@
     [test-id : i64 (ci.intern-generated-name "uses-qualified-macro-alias")]
     [import-decl : ast.AstDecl
       (Import
-        (ast.ast-decl-meta-runtime-shared-view)
+        (ast.ast-decl-meta-runtime-with-aggregate-markers 0)
         (Spec
           (Module)
           "stdlib.core_macros"
@@ -995,9 +995,13 @@
     unit
     (io.panic "test CLI inline harness atomic runtime reachability mismatch")))
 
-(define (tltest-generated-wrapper [item : String] [decl : ast.AstDecl]) : ast.AstDecl
+(define (tltest-generated-wrapper [item : (& str)] [decl : ast.AstDecl]) : ast.AstDecl
   (ast.ast-decl-comptime-decl-with-meta
-    (Some "tltest-generated" item (ast.ast-expr-list-new) "tltest")
+    (Some
+      "tltest-generated"
+      (string.copy item)
+      (ast.ast-expr-list-new)
+      "tltest")
     decl))
 
 (test
@@ -1013,7 +1017,7 @@
     [test-id : i64 (ci.intern-generated-name "uses-generated-live")]
     [dep-decl : ast.AstDecl
       (tltest-generated-wrapper
-        (owned_view.compiler-owned-shared-view dep-name)
+        (& dep-name)
         (ast.ast-decl-def-fn-id
           dep-id
           (ast.ast-param-list-new)
@@ -1021,7 +1025,7 @@
           (ast.ast-node-push (Literal (Unit)))))]
     [live-decl : ast.AstDecl
       (tltest-generated-wrapper
-        (owned_view.compiler-owned-shared-view live-name)
+        (& live-name)
         (ast.ast-decl-def-fn-id
           live-id
           (ast.ast-param-list-new)
@@ -1029,7 +1033,7 @@
           (tltest.tltest-call-expr-id dep-id)))]
     [dead-decl : ast.AstDecl
       (tltest-generated-wrapper
-        (owned_view.compiler-owned-shared-view dead-name)
+        (& dead-name)
         (ast.ast-decl-def-fn-id
           dead-id
           (ast.ast-param-list-new)
@@ -1094,7 +1098,7 @@
     [test-id : i64 (ci.intern-generated-name "keeps-imported-generated")]
     [dead-decl : ast.AstDecl
       (tltest-generated-wrapper
-        (owned_view.compiler-owned-shared-view dead-name)
+        (& dead-name)
         (ast.ast-decl-def-fn-id
           dead-id
           (ast.ast-param-list-new)
@@ -1385,8 +1389,8 @@
     generated-module-body-file-cfg-enabled
     unit))")
         (match (driver.compiler-driver-load-file-with-runtime
-          (owned_view.compiler-owned-shared-view source)
-          (owned_view.compiler-owned-shared-view roots)
+          (string.copy (& source))
+          (cli_svec.clone-vec (& roots))
           (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
           [(Err _) false]
           [(Ok decls paths _ _)
@@ -1466,8 +1470,8 @@
       21
       \"nested generated result helper should stay rooted\")))")
         (match (driver.compiler-driver-load-file-with-runtime
-          (owned_view.compiler-owned-shared-view source)
-          (owned_view.compiler-owned-shared-view roots)
+          (string.copy (& source))
+          (cli_svec.clone-vec (& roots))
           (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
           [(Err _) false]
           [(Ok decls paths _ _)
@@ -1511,7 +1515,7 @@
           (let
             [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& roots))]
             (match (driver.compiler-driver-load-package-file-with-runtime-owned-cfg
-              (owned_view.compiler-owned-shared-view source)
+              (string.copy (& source))
               (cli_svec.clone-vec (& roots))
               "."
               "tltest"
@@ -1561,21 +1565,20 @@
     0))
 ")
           (match (driver.compiler-driver-load-file-with-runtime
-            (owned_view.compiler-owned-shared-view source)
-            (owned_view.compiler-owned-shared-view roots)
+            (string.copy (& source))
+            (cli_svec.clone-vec (& roots))
             (tltest.tltest-cfgs target (& (tltest.tltest-invocation))))
             [(Err diag)
               (io.print-error
-                (driver.compiler-driver-render-source-diagnostic
-                  (cdiag.compiler-diagnostic-box-shared-view diag)))
+                (driver.compiler-driver-render-source-diagnostic (deref diag)))
               false]
             [(Ok decls paths _ _)
               (match (lower.lower-compiler-program-with-decl-paths-mode-cache
-                (owned_view.compiler-owned-shared-view source)
+                (string.copy (& source))
                 (ast.ast-program decls)
                 paths
                 (Scalar)
-                (owned_view.compiler-owned-shared-view roots)
+                (cli_svec.clone-vec (& roots))
                 (tltest.tltest-cfgs target (& (tltest.tltest-invocation)))
                 (tltest-typecheck-cache-scope (& roots) target))
                 [(Ok _ _ owner)
@@ -1587,7 +1590,7 @@
                     (driver.compiler-driver-render-source-diagnostic
                       (tltest.tltest-diagnostic-with-source-fallback
                         source
-                        (cdiag.compiler-diagnostic-box-shared-view diag))))
+                        (deref diag))))
                   false])]))])
     (io.panic "stdlib/io imported stdout-write failed to lower string helper")))
 

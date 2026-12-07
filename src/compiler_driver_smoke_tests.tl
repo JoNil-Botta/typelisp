@@ -1280,6 +1280,201 @@
     (io.panic "compiler-driver: generated cfg isolation failed"))
   42)
 
+;; #9171: uncached checked-pool retirement must hand allocation back to the
+;; caller that entered the compile. A batch entry later destroys whatever owner
+;; is current as its scratch, so any other handle would retire foreign storage.
+(define (compiler-driver-caller-arena-fail [step : String]) : bool
+  (io.print-format "{}" (str_cat.str-cat "driver caller-arena smoke: " step))
+  (io.print-format "{}" "\n")
+  false)
+
+(define (compiler-driver-caller-arena-write-error-fixture) : String
+  (let
+    [path : String "target/compiler_driver_caller_arena_error_fixture.tl"]
+    [fallback-path : String "compiler_driver_caller_arena_error_fixture.tl"]
+    [contents : String
+      "(defmacro (emit-bad) : Decls
+  '(define (bad) : i64
+    \"not an integer\"))
+(emit-bad)
+(define (main) : i64
+  (bad))"]
+    (if (compiler-driver-pic-smoke-write-fixture-at? (& path) (& contents))
+      path
+      (begin
+        (io.write-file fallback-path (byte_buf.str-as-bytes (& contents)))
+        fallback-path))))
+
+(define (compiler-driver-caller-arena-job-ok?
+  [state : (& state driver.CompilerDriverState)]
+  [caller : i64]
+  [input : (& str)]
+  [level : i64]
+  [expect-ok? : bool]
+  [step : String]) : bool
+  (let
+    [target : be_state.CompilerBackendTarget (Linux)]
+    ;; The emit wrappers retire the frontend only above opt0; keep that route.
+    [emitted? : bool
+      (match (driver.compiler-driver-load-and-lower-pic-image-with-state-and-retirement
+        state
+        input
+        target
+        (compiler-driver-pic-smoke-roots)
+        Scalar
+        (driver.compiler-driver-state-target-cfgs
+          state
+          target
+          (compiler_cfg_core.compiler-cfg-empty))
+        (>= level 1)
+        level)
+        [(Ok _ _ _ _ _ _ _) true]
+        [(Err _ _) false])]
+    ;; Mirror the outer emit boundary: retire pending source storage, drop the
+    ;; retained reader, and return from a frontend only if one was installed.
+    [_emit-boundary : unit
+      (begin
+        (driver.compiler-driver-retire-lowered-source-arena!)
+        (driver.compiler-driver-release-lower-arenas-after-emit!
+          (driver.compiler-driver-state-owned-lower-state state))
+        (ast.ast-node-pool-reader-clear!)
+        (driver.compiler-driver-restore-frontend-return-arena!))]
+    [emit-owner? : bool (= (arena.tl_arena_current) caller)]
+    (cond
+      [(not (= emitted? expect-ok?))
+        (compiler-driver-caller-arena-fail
+          (str_cat.str-cat step ": unexpected compile result"))]
+      [(not emit-owner?)
+        (compiler-driver-caller-arena-fail
+          (str_cat.str-cat step ": caller is not the owner after emission"))]
+      [else
+        ;; Mirror batch cleanup: file state is released while the entry's
+        ;; scratch is still mapped, then the retained job context returns.
+        (driver.compiler-driver-state-release-file-state! (& state))
+        (driver.compiler-driver-state-install-pools! state)
+        (driver.compiler-driver-state-install-interns! state)
+        (if (= (arena.tl_arena_current) caller)
+          true
+          (compiler-driver-caller-arena-fail
+            (str_cat.str-cat step ": caller is not the owner after release")))])))
+
+(define (compiler-driver-opt0-caller-arena-ok?) : bool
+  (let
+    ;; The persistent state, including its pool-arena cell, is created in the
+    ;; process root before any caller scratch exists.
+    [state : driver.CompilerDriverState
+      (driver.compiler-driver-state-new-for-compile)]
+    [source : String "tests/integration/arena_branded_operands.tl"]
+    [macros : String "tests/integration/generated_cfg.tl"]
+    [bad : String (compiler-driver-caller-arena-write-error-fixture)]
+    [uncached? : bool
+      (driver.compiler-driver-state-can-release-checked-lower-source-pools?
+        (& state))]
+    [home : i64 (arena.tl_arena_current)]
+    [caller : i64 (arena.tl_arena_make)]
+    [_prepare : unit
+      (compiler-driver-reader-context-smoke-prepare-state! (& state))]
+    [_enter : unit
+      (unsafe
+        (arena.tl_arena_set caller))]
+    [jobs-ok? : bool
+      (and
+        (compiler-driver-caller-arena-job-ok?
+          (& state)
+          caller
+          (& source)
+          0
+          true
+          "opt0 #1")
+        (compiler-driver-caller-arena-job-ok?
+          (& state)
+          caller
+          (& source)
+          0
+          true
+          "opt0 #2")
+        (compiler-driver-caller-arena-job-ok?
+          (& state)
+          caller
+          (& macros)
+          0
+          true
+          "opt0 generated cfg")
+        (compiler-driver-caller-arena-job-ok?
+          (& state)
+          caller
+          (& bad)
+          0
+          false
+          "opt0 error")
+        (compiler-driver-caller-arena-job-ok?
+          (& state)
+          caller
+          (& source)
+          1
+          true
+          "opt1")
+        (compiler-driver-caller-arena-job-ok?
+          (& state)
+          caller
+          (& bad)
+          1
+          false
+          "opt1 error")
+        (compiler-driver-caller-arena-job-ok?
+          (& state)
+          caller
+          (& source)
+          2
+          true
+          "opt2")
+        (compiler-driver-caller-arena-job-ok?
+          (& state)
+          caller
+          (& source)
+          0
+          true
+          "opt0 #3"))]
+    ;; Retire the caller scratch explicitly; retained state must stay readable
+    ;; and serve the next caller.
+    [_retire : unit
+      (unsafe
+        (arena.tl_arena_set home)
+        (arena.tl_arena_destroy caller))]
+    [next : i64 (arena.tl_arena_make)]
+    [_reenter : unit
+      (begin
+        (driver.compiler-driver-state-install-pools! state)
+        (unsafe
+          (arena.tl_arena_set next)))]
+    [reused? : bool
+      (and
+        jobs-ok?
+        (compiler-driver-caller-arena-job-ok?
+          (& state)
+          next
+          (& source)
+          0
+          true
+          "opt0 after retirement"))]
+    (unsafe
+      (arena.tl_arena_set home)
+      (arena.tl_arena_destroy next))
+    (and
+      (or
+        uncached?
+        (compiler-driver-caller-arena-fail "state is session-cached"))
+      jobs-ok?
+      reused?)))
+
+(define (compiler-driver-opt0-caller-arena-smoke-main) : i64
+  (cbi.compiler-builtin-reset!)
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (unless
+    (compiler-driver-opt0-caller-arena-ok?)
+    (io.panic "compiler-driver: opt0 caller arena ownership failed"))
+  42)
+
 ;; A batch reset advances the owned intern generation before the next loader
 ;; pass. Lazy aliases recorded by that loader must already carry the new
 ;; generation when the post-load source-name snapshot refreshes its count.

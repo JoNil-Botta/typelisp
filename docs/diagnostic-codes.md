@@ -86,12 +86,28 @@ duplicate rows.
 | E0724 | backend | executable requires main | program emission | entry validation before native symbol emission | detailed |
 | E0725 | backend | external symbol in relocatable PIC output | PIC fixup planning | compiler-backend-pic-has-extern? and compiler-backend-pic-asm | detailed |
 | E0730 | object | assembly rejected by object encoder | ELF and COFF assembly | source-tool-assemble-text, source-tool-assemble-archive-member-text and compiler-windows-batch-emit-optimized | detailed |
+| E0801 | link | undefined native symbol | static ELF symbol resolution | graph.check-defined! after static ELF boundary planning, reported by source-tool-static-link-error | detailed |
+| E0802 | link | duplicate native symbol | static ELF and PE symbol resolution | graph.add-symbol! and unique COFF COMDAT admission in linker_pe_input, reported by source-tool-static-link-error | detailed |
+| E0803 | link | linked output write failed | linked image publication | static ELF publish, source-tool-publish-pe-pair and source-tool-replace-linked | detailed |
+| E0804 | link | host linker failed | host linker invocation | source-tool-run-command-for with the Linker role, nonzero exit | detailed |
+| E0805 | link | host linker could not be started | host linker invocation | source-tool-run-command-for with the Linker role, process start failure | detailed |
 
 Rows are in registry order, which is append order. `E01..` codes are parse
 codes, `E02..` codes are typecheck codes, and `E03..` codes are loader codes.
 `E04..` codes belong to the package workflow. `E05..` codes belong to macro expansion and compile-time evaluation.
 `E06..` codes belong to the public source tools, `E07..` to specialization
-and native code emission, and `E0900` to the driver’s parse error limit.
+and native code emission, `E08..` to native linking, and `E0900` to the
+driver’s parse error limit.
+
+Native link codes classify the cause, never host text. The host linker's
+name, status and output, and the file system's reason for a failed write,
+are notes. The in-process ELF and PE linkers record the failure kind on
+their link graph (`linker_static_graph` `FailureKind`). Capacity and every
+reader, layout, debug-information and verification failure are internal
+invariants: they keep an uncoded `Error: static ELF link:` or
+`Error: static PE link:` message. The linker
+script, version map, ELF shared-object and COFF directive readers are not
+on a public link path yet and publish no codes.
 
 ## Executable explanations and fallback codes
 
@@ -116,6 +132,14 @@ entire diagnostic header. Twenty fixtures currently need that allowance.
 Source excerpts and secondary labels cannot authorize a generic header.
 This ratchet covers observed rejections. An unexercised raise site that
 forwards an untagged message still needs producer-side classification.
+
+`scripts/check-generic-diagnostic-code-sites.sh` covers the construction
+sites. It lists each compiler definition that can construct E0100 or E0200:
+a call of `compiler-diagnostic-code-parse` or `compiler-diagnostic-code-typecheck`,
+an unclassified kind, or the literal code or kind tag. Test modules are
+excluded. The check fails when a site is missing from
+`scripts/generic-diagnostic-code-sites.tsv`, when an entry no longer matches
+a site, or when an entry's reason does not name its owning issue.
 
 ## Macro expansion and compile-time evaluation
 

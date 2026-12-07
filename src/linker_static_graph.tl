@@ -7,6 +7,7 @@
 (import stdlib.vector)
 (import stdlib.hashmap)
 (import stdlib.string)
+(import stdlib.clone)
 (import stdlib.str_cat_runtime as cat)
 (import (hashmap.hashmap String i64) as names)
 (import (vector.vector LinkSection core) as sections)
@@ -69,7 +70,24 @@
   ;; Dense winner per symbol, valid while `winners-current` holds.
   (winners (__tl_dyn-array i32))
   (winners-current bool)
-  (capacity-exceeded bool))
+  (failure FailureKind))
+
+;; Why a link stopped. A classified kind names a cause the user can fix;
+;; `Invariant` marks a broken reader, layout or image invariant.
+(defenum FailureKind
+  (Invariant)
+  (Capacity)
+  (UndefinedSymbol)
+  (DuplicateSymbol)
+  (OutputWrite))
+
+(clone.gen-clone FailureKind)
+
+(defstruct Failure
+  (kind FailureKind)
+  (message String))
+
+(clone.gen-clone Failure)
 
 (defenum Status
   (Ok)
@@ -95,11 +113,18 @@
     (gc.new)
     (__tl_make-array i32 0)
     false
-    false))
+    (Invariant)))
+
+;; Record why the link stops and return `reason` for the failing status.
+(define (fail! [g : (&mut Graph)] [kind : FailureKind] [reason : String]) : String
+  (set! (deref g).failure kind)
+  reason)
 
 (define (capacity! [g : (&mut Graph)] [reason : String]) : String
-  (set! (deref g).capacity-exceeded true)
-  reason)
+  (fail! g (Capacity) reason))
+
+(define (failed [g : (& Graph)] [message : String]) : Failure
+  (Failure (clone-failure-kind (& g.failure)) message))
 
 (define (global [g : (& Graph)] [name : (& str)]) : i64
   (names.lookup-value-or (names.get-borrowed (& g.globals) name) absent))
@@ -246,7 +271,12 @@
             (string.copy (& s.name))
             g.symbols.len)]
         [(and (not s.weak) (not s.common))
-          (return (Err (cat.str-cat "duplicate symbol: " s.name)))]
+          (return
+            (Err
+              (fail!
+                g
+                (DuplicateSymbol)
+                (cat.str-cat "duplicate symbol: " s.name))))]
         [else unit])))
   (symbols.push-ref! (&mut g.symbols) s)
   (Ok))
@@ -273,6 +303,32 @@
       (+= i 1))
     (set! (deref g).winners table)
     (set! (deref g).winners-current true)))
+
+;; A live relocation to a strong symbol that no input defines. Call it once
+;; linker-provided boundaries are defined, before any fixup.
+(define (check-defined! [g : (&mut Graph)]) : Status
+  (for [i (iterator.range 0 g.sections.len)]
+    (when
+      (live? g i)
+      (let
+        [edge : i64 (array-ref g.sections.slots i).first-edge]
+        (while (>= edge 0)
+          (let
+            [symbol : i64 (array-ref g.edges.slots edge).symbol]
+            (when
+              (and
+                (< (resolved g symbol) 0)
+                (not (array-ref g.symbols.slots symbol).weak))
+              (return
+                (Err
+                  (fail!
+                    g
+                    (UndefinedSymbol)
+                    (cat.str-cat
+                      "undefined reference to "
+                      (string.copy (& (array-ref g.symbols.slots symbol).name))))))))
+          (set! edge (array-ref g.edges.slots edge).next)))))
+  (Ok))
 
 ;; Follow the relocations of a live section to their resolved winners.
 ;; Linker-provided boundaries have values only after liveness. Unresolved

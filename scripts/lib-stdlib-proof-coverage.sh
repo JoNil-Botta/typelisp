@@ -106,10 +106,11 @@ write_coverage_slices() {
 
 # Each coverage group (a baseline observe, or one batch or template seed
 # on one target) is charged against its own allocation budget inside its
-# worker. The largest measured group allocates 602 MiB, and hosted Windows
-# allocates about 1.3% more than Linux. 768 MiB leaves 27% headroom and
-# covers one observer at its 640 MiB process cap plus graph and policy.
-coverage_group_budget=$((768 * 1024 * 1024))
+# worker. A group runs one observer, capped at 1 GiB per process, then the
+# graph and policy tools. Their largest measured sum in one group is
+# 68,568,376 bytes (65.4 MiB, windows-letters-mn-0). With 25% headroom
+# that rounds up to 82 MiB, so the budget is 1024 + 82 MiB.
+coverage_group_budget=$((1106 * 1024 * 1024))
 
 # The aggregate cap scales with the group count, at a mean budget per
 # group. The 80 groups allocate 26.03 GB locally and 25.48 to 25.82 GB on

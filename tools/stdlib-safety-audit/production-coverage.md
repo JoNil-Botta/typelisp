@@ -82,13 +82,14 @@ The eight concrete specializations are listed by compiler key in
 and policy bounds. The baseline observes and the groups run in parallel
 under `TYPELISP_PROOF_LEDGER_JOBS`, and their outputs merge in plan order.
 Each group (a baseline observe, or one batch or the template program on one
-target) has a 768 MiB allocation budget, checked in its worker. The largest
-measured group allocates 602 MiB on Linux, and hosted Windows allocates
-about 1.3% more. The budget also covers one observer at its 640 MiB process
-cap plus the graph and policy processes. The merged cost log, and then the
-census coverage process, must stay within a mean budget of 400 MiB per group
-times the group count. The 80 groups allocate 26.03 GB locally and 25.48 to
-25.82 GB on hosted CI, a mean of 310 MiB, so the cap is 31.25 GiB. A single combined import program exceeded
+target) has a 1,106 MiB allocation budget, checked in its worker. The budget
+covers one observer at a process cap of up to 1 GiB, plus the graph and
+policy processes. Their largest measured sum in one group is 65.4 MiB, and
+25% headroom rounds it to 82 MiB. The largest measured group allocates
+602 MiB in total. The merged cost log, and then the census coverage process,
+must stay within a mean budget of 400 MiB per group times the group count.
+The 80 groups allocate 26.03 GB locally and 25.48 to 25.82 GB on hosted CI,
+a mean of 310 MiB, so the cap is 31.25 GiB. A single combined import program exceeded
 the observer's existing work cap on both targets.
 
 ## Remaining #7463 requirements

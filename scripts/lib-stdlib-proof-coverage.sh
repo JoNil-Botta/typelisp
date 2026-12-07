@@ -106,15 +106,17 @@ write_coverage_slices() {
 
 # Each coverage group (a baseline observe, or one batch or template seed
 # on one target) is charged against its own allocation budget inside its
-# worker. A group runs one observer, capped at 1 GiB per process, then the
+# worker. A group runs one observer (a process cap of up to 1 GiB), then the
 # graph and policy tools. Their largest measured sum in one group is
 # 68,568,376 bytes (65.4 MiB, windows-letters-mn-0). With 25% headroom
 # that rounds up to 82 MiB, so the budget is 1024 + 82 MiB.
 coverage_group_budget=$((1106 * 1024 * 1024))
 
 # The aggregate cap scales with the group count, at a mean budget per
-# group. The 80 groups allocate 26.03 GB locally and 25.48 to 25.82 GB on
-# hosted Linux and Windows, a mean of 310 MiB. 400 MiB leaves 29% headroom.
+# group. The 82 groups, the 2 baselines included, allocate 26.34 GB
+# locally, a mean of 306 MiB; 400 MiB leaves 31% headroom. Without the
+# baselines, the 80 groups allocate 26.03 GB locally and 25.48 to 25.82 GB
+# on hosted Linux and Windows.
 # Charge every merged group row, then the census coverage tool, against it.
 coverage_group_mean_budget=$((400 * 1024 * 1024))
 check_coverage_allocation() {

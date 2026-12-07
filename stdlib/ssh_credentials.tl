@@ -32,6 +32,7 @@
 
 ;: Status of an operation with no result payload.
 (defenum Status
+  (:must-use)
   (Done)
   (Failed Failure))
 
@@ -278,6 +279,7 @@
 
 ;: A checked conversion from a complete SSH wire name to a signing algorithm.
 (defenum AlgorithmResult
+  (:must-use)
   (SigningAlgorithm SignatureAlgorithm)
   (InvalidSigningAlgorithm))
 
@@ -514,6 +516,7 @@
 
 ;: Return an owned signature or a redacted failure.
 (defenum SignResult
+  (:must-use)
   (:cleanup drop-sign-result)
   (Signed Signature (:owned))
   (SignFailed Failure))
@@ -781,14 +784,20 @@
         [(Failed error) (Failed error)]
         [(Done) (Failed (copy-failure (& why)))])]
     [(ReplyTwice algorithm bytes)
-      (admit-signature!
-        sink
-        (copy-algorithm (& algorithm))
-        (buf.as-bytes bytes))
-      (admit-signature!
-        sink
-        (copy-algorithm (& algorithm))
-        (buf.as-bytes bytes))
+      (let
+        [_ignored-status
+          (admit-signature!
+            sink
+            (copy-algorithm (& algorithm))
+            (buf.as-bytes bytes))]
+        unit)
+      (let
+        [_ignored-status
+          (admit-signature!
+            sink
+            (copy-algorithm (& algorithm))
+            (buf.as-bytes bytes))]
+        unit)
       Done]))
 
 ;: Check the scripted selection and exact bytes with cooperative work charges.
@@ -865,6 +874,7 @@
 
 ;: Return initialized provider state or a redacted construction failure.
 (defenum StateResult
+  (:must-use)
   (StateReady ProviderState)
   (StateFailed Failure))
 
@@ -1014,6 +1024,7 @@
 
 ;: Validated private backend identity number and exact signature width.
 (defenum Selection
+  (:must-use)
   (Selected i64 i64)
   (FailedSelection Failure))
 

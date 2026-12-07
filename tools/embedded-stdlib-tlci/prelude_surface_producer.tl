@@ -22,10 +22,12 @@
 (import (vector.vector String) as surface_svec)
 
 (defenum ResultPreludeSurface
+  (:must-use)
   (Ok (__tl_dyn-array u8))
   (Err String))
 
 (defenum ResultPreludeSurfaceFacts
+  (:must-use)
   (Ok
     surface_facts.SurfaceTypecheckFacts
     ast.AstProgram

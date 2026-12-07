@@ -27,6 +27,7 @@
 
 ;: A complete replacement or a malformed extension list.
 (defenum Read
+  (:must-use)
   (SnapshotReady Snapshot)
   (InvalidExtensions))
 

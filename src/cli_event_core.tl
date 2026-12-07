@@ -572,6 +572,28 @@
       (write-guarded 2 "typelisp: failed to write machine event stream\n")
       1)))
 
+;; A `cache-path?` path is redacted like other filesystem paths; a plain one
+;; is written as given.
+(define (artifact-record-with-state
+  [package : (& str)]
+  [target : (& str)]
+  [profile : (& str)]
+  [artifact-kind : (& str)]
+  [path : (& str)]
+  [cache-path? : bool]
+  [state : (& str)]) : EventRecord
+  (let
+    [out : EventRecord (begin-record "artifact")]
+    (nullable-string-field (&mut out) "package" package)
+    (nullable-string-field (&mut out) "target" target)
+    (nullable-string-field (&mut out) "profile" profile)
+    (string-field (&mut out) "artifact_kind" artifact-kind)
+    (if cache-path?
+      (cache-path-field (&mut out) "path" path)
+      (string-field (&mut out) "path" path))
+    (string-field (&mut out) "state" state)
+    out))
+
 (define (artifact-record
   [package : (& str)]
   [target : (& str)]
@@ -579,20 +601,16 @@
   [artifact-kind : (& str)]
   [path : (& str)]
   [rebuilt : bool]) : EventRecord
-  (let
-    [out : EventRecord (begin-record "artifact")]
-    (nullable-string-field (&mut out) "package" package)
-    (nullable-string-field (&mut out) "target" target)
-    (nullable-string-field (&mut out) "profile" profile)
-    (string-field (&mut out) "artifact_kind" artifact-kind)
-    (cache-path-field (&mut out) "path" path)
-    (string-field
-      (&mut out)
-      "state"
-      (if rebuilt
-        "rebuilt"
-        "fresh"))
-    out))
+  (artifact-record-with-state
+    package
+    target
+    profile
+    artifact-kind
+    path
+    true
+    (if rebuilt
+      "rebuilt"
+      "fresh")))
 
 (define (artifact!
   [package : (& str)]

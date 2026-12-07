@@ -103,6 +103,7 @@
             compiler-builtin-id-tl-thread-local-word-addr
             323
             "tl_thread_local_word_addr")
+          (id compiler-builtin-id-tl-linux-clone 328 "tl_linux_clone")
           (id
             compiler-builtin-id-tl-atomic-i64-load-ptr
             11
@@ -1862,6 +1863,7 @@
   (compiler-builtin-refresh!)
   (or
     (= name-id compiler-builtin-id-tl-thread-local-word-addr)
+    (= name-id compiler-builtin-id-tl-linux-clone)
     (compiler-builtin-id-any4?
       name-id
       compiler-builtin-id-tl-alloc
@@ -1977,6 +1979,7 @@
   (compiler-builtin-refresh!)
   (or
     (= name-id compiler-builtin-id-tl-thread-local-word-addr)
+    (= name-id compiler-builtin-id-tl-linux-clone)
     (compiler-builtin-id-any4?
       name-id
       compiler-builtin-id-tl-arena-poison-enable
@@ -2400,6 +2403,29 @@
           (string.eq (ci.intern-str word-id) "tl_thread_local_word_addr"))
           unit
           (io.panic "compiler TLS storage builtin identity lifecycle failed"))))))
+
+(cfg
+  test
+  (test
+    compiler-builtin-linux-clone-reset
+    (begin
+      (ci.intern-reset!)
+      (compiler-builtin-reset!)
+      (compiler-builtin-initialize-for-parse!)
+      (compiler-builtin-refresh!)
+      (let
+        [snapshot : CompilerBuiltinIdsState (state-capture)]
+        [clone-id : i64 compiler-builtin-id-tl-linux-clone]
+        (set! compiler-builtin-id-tl-linux-clone -1)
+        (state-install! snapshot)
+        (if (and
+          (= compiler-builtin-id-tl-linux-clone clone-id)
+          (= (state-ref snapshot 328) clone-id)
+          (compiler-builtin-backend-runtime-core-id? clone-id)
+          (compiler-builtin-backend-runtime-always-provided-id? clone-id)
+          (string.eq (ci.intern-str clone-id) "tl_linux_clone"))
+          unit
+          (io.panic "compiler Linux clone builtin identity lifecycle failed"))))))
 
 (cfg
   test

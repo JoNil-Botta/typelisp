@@ -304,6 +304,12 @@
         count
         false)]
     [(cli-eq? command "doc") (doc_cli_core.doc-message-arguments! count)]
+    [(cli-eq? command "explain")
+      (cli_option.cli-message-arguments!
+        explain_cli_core.diagnostic-explain-cli-options
+        2
+        count
+        false)]
     [(cli-eq? command "run") (run_cli_core.run-cli-message-arguments! 2 count)]
     [else true]))
 

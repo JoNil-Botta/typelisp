@@ -21,12 +21,17 @@
   (match context.behavior
     [(FailEnumeration)
       ;; Ignore the first work failure and an invalid offer, then claim success.
-      (credentials.enumeration-checkpoint! sink 8192)
-      (credentials.admit-identity!
-        sink
-        -1
-        (buf.as-bytes (& context.public-key))
-        (One Ed25519))
+      (let
+        [_ignored-status (credentials.enumeration-checkpoint! sink 8192)]
+        unit)
+      (let
+        [_ignored-status
+          (credentials.admit-identity!
+            sink
+            -1
+            (buf.as-bytes (& context.public-key))
+            (One Ed25519))]
+        unit)
       Done]
     [_
       (credentials.admit-identity!
@@ -47,18 +52,27 @@
       (= (buf.bytes-length preimage) 1)
       (= (buf.bytes-ref preimage 0) (cast 42 : u8)))
     (return (Failed Corrupt)))
-  (credentials.admit-signature!
-    sink
-    algorithm
-    (buf.as-bytes (& context.signature)))
-  (match context.behavior
-    [(EmitTwice)
+  (let
+    [_ignored-status
       (credentials.admit-signature!
         sink
-        Ed25519
-        (buf.as-bytes (& context.signature)))
-      (credentials.signing-checkpoint! sink 8192)]
-    [_ credentials.Status.Done])
+        algorithm
+        (buf.as-bytes (& context.signature)))]
+    unit)
+  (let
+    [_ignored-status
+      (match context.behavior
+        [(EmitTwice)
+          (let
+            [_ignored-status
+              (credentials.admit-signature!
+                sink
+                Ed25519
+                (buf.as-bytes (& context.signature)))]
+            unit)
+          (credentials.signing-checkpoint! sink 8192)]
+        [_ credentials.Status.Done])]
+    unit)
   Done)
 
 (define (close! [context : (&mut (Context r))]) : credentials.Status

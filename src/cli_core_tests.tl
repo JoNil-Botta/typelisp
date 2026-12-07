@@ -11,6 +11,8 @@
 (cfg test (import tlci_core_tests))
 (cfg test (import compiler_diagnostic as cdiag))
 (cfg test (import explain_cli_core as explain))
+(cfg test (import cli_event_core as events))
+(cfg test (import stdlib.iterator))
 (import scaffold_cli_core as scaffold)
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
@@ -254,6 +256,84 @@
           (set! ok false))
         (+= index 1))
       ok)))
+
+;; The JSON form is parsed from the rendered entry, so every entry must yield
+;; each section and at least one reference.
+(cfg
+  test
+  (define (diagnostic-explain-json-fields-ok? [index : i64]) : bool
+    (let
+      [code : String (cdiag.compiler-diagnostic-code-registry-code index)]
+      [title : String (cdiag.compiler-diagnostic-code-registry-title index)]
+      (match (explain.diagnostic-explain-lookup (string.copy (& code)))
+        [(DiagnosticExplainDetailed text)
+          (let
+            [links : events.EventRecord (events.begin-record "links")]
+            [record : String (explain.diagnostic-explain-json-record (& text))]
+            (and
+              (>
+                (explain.diagnostic-explain-append-links! (&mut links) (& text))
+                0)
+              (string.contains
+                (& record)
+                (& (str_cat.str-cat "\"code\":\"" code "\",")))
+              (string.contains
+                (& record)
+                (& (str_cat.str-cat "\"summary\":\"" title "\",")))
+              (or
+                (< index 41)
+                (string.contains
+                  (& record)
+                  (&
+                    (str_cat.str-cat
+                      "\"category\":\""
+                      (cdiag.compiler-diagnostic-command-registry-entry index).category
+                      "\","))))
+              (>
+                (string.string-length
+                  (&
+                    (explain.diagnostic-explain-section (& text) "Description:")))
+                0)
+              (>
+                (string.string-length
+                  (&
+                    (explain.diagnostic-explain-section
+                      (& text)
+                      "Minimal failing example:")))
+                0)
+              (>
+                (string.string-length
+                  (& (explain.diagnostic-explain-section (& text) "Fix:")))
+                0)
+              (>
+                (string.string-length
+                  (&
+                    (explain.diagnostic-explain-section
+                      (& text)
+                      "Corrected example:")))
+                0)))]
+        [DiagnosticExplainUnknown false]))))
+
+(cfg
+  test
+  (test
+    diagnostic-explain-json-fields
+    (for [index
+      (iterator.range 0 (cdiag.compiler-diagnostic-code-registry-count))]
+      (unless
+        (diagnostic-explain-json-fields-ok? index)
+        (io.panic
+          (str_cat.str-cat
+            "explain: JSON fields missing for "
+            (cdiag.compiler-diagnostic-code-registry-code index)
+            "\n"))))
+    (unless
+      (string.eq
+        (explain.diagnostic-explain-section
+          "A:\nB:\n    one\n\n      two\n\nC:\n    three\n"
+          "B:")
+        "one\n\n  two")
+      (io.panic "explain: section extraction failed"))))
 
 (cfg
   test

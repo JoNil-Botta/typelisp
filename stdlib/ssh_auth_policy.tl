@@ -310,6 +310,7 @@
 
 ;: Checked construction before any action can be emitted.
 (defenum ConfigResult
+  (:must-use)
   (ConfiguredAuth State)
   (ConfigError AuthError))
 

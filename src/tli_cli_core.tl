@@ -74,40 +74,52 @@
 (define (tli-sysroot-options-explicit? [options : (& cli.TliSysrootOptions)]) : bool
   (> (string.string-length (& options.explicit-root)) 0))
 
+;; Return true when `text` differs from `expected` once inline tests are
+;; blanked, matching the loader's embedded-stdlib equivalence.
+(define (tli-sysroot-text-overrides-expected?
+  [text : (& str)]
+  [expected : (& str)]) : bool
+  (not
+    (embedded.compiler-embedded-stdlib-source-matches-blanked? text expected)))
+
 ;; Return true when `full` cannot be read or differs from `expected` once
-;; inline tests are blanked, matching the loader's embedded-stdlib equivalence.
+;; inline tests are blanked.
 (define (tli-sysroot-file-overrides-expected?
   [full : (& str)]
   [expected : (& str)]) : bool
   (match (io.try-read-file full)
     [(OkIoBytes actual)
-      (let
-        [actual-text : String (byte_buf.to-string actual)]
-        (not
-          (embedded.compiler-embedded-stdlib-source-matches-blanked?
-            (& actual-text)
-            expected)))]
+      (tli-sysroot-text-overrides-expected?
+        (& (byte_buf.to-string actual))
+        expected)]
     [(ErrIoBytes _) true]))
 
-;; Check whether `dir`/`suffix` exists and differs from `expected` once inline
-;; tests are blanked.
-(define (tli-sysroot-dir-overrides-module?
-  [dir : (& str)]
-  [suffix : (& str)]
-  [expected : (& str)]) : bool
-  (let
-    [full : String (fs.path-join dir suffix)]
-    (match (io.try-file-exists? (& full))
-      [(OkIoBool exists?)
-        (if exists?
-          (tli-sysroot-file-overrides-expected? (& full) expected)
-          false)]
-      [(ErrIoBool _) true])))
+;; Return true when `full` cannot be read or differs from the embedded module
+;; `suffix` once inline tests are blanked. A file that is byte for byte the
+;; source the module was built from, by the fingerprint its frame records,
+;; needs neither the module's decoded text nor a blanked comparison.
+(define (tli-sysroot-file-overrides-embedded?
+  [full : (& str)]
+  [suffix : (& str)]) : bool
+  (match (io.try-read-file full)
+    [(OkIoBytes actual)
+      (let
+        [text : String (byte_buf.to-string actual)]
+        (if (embedded.compiler-embedded-stdlib-source-matches-recorded?
+          (string.copy suffix)
+          (& text))
+          false
+          (match (embedded.compiler-embedded-stdlib-lookup (string.copy suffix))
+            [(CompilerEmbeddedStdlibSomeSource expected)
+              (tli-sysroot-text-overrides-expected? (& text) (& expected))]
+            [(CompilerEmbeddedStdlibNoSource) false])))]
+    [(ErrIoBytes _) true]))
 
 ;; Check whether a single directory overrides any embedded stdlib source file
 ;; with contents that differ from it once inline tests are blanked. Probe the
 ;; canonical embedded suffix list in fixed order (never host directory order)
-;; and decode an embedded payload only when the candidate path exists on disk.
+;; and read a candidate only when it exists on disk and names an embedded
+;; module.
 (define (tli-sysroot-dir-overrides-stdlib? [dir : (& str)]) : bool
   (match (fs.try-file-kind dir)
     [(OkFsFileKind kind)
@@ -122,14 +134,12 @@
         (match (io.try-file-exists? (& full))
           [(OkIoBool exists?)
             (when
-              exists?
-              (match (embedded.compiler-embedded-stdlib-lookup
-                (string.copy (& suffix)))
-                [(CompilerEmbeddedStdlibSomeSource expected)
-                  (when
-                    (tli-sysroot-file-overrides-expected? (& full) (& expected))
-                    (return true))]
-                [(CompilerEmbeddedStdlibNoSource) unit]))]
+              (and
+                exists?
+                (embedded.compiler-embedded-stdlib-contains?
+                  (string.copy (& suffix)))
+                (tli-sysroot-file-overrides-embedded? (& full) (& suffix)))
+              (return true))]
           [(ErrIoBool _) (return true)])))
     false))
 
@@ -349,6 +359,14 @@
       (set! tli-batch-cache-box-addr addr)
       addr)))
 
+(define (tli-batch-cache-box-ptr [addr : i64]) : (MutPtr TliBatchCacheBox)
+  (unsafe
+    (int->ptr (cast addr : u64) : (MutPtr TliBatchCacheBox))))
+
+(define (tli-batch-cache-box-read [addr : i64]) : TliBatchCacheBox
+  (unsafe
+    (ptr-read (int->ptr (cast addr : u64) : (Ptr TliBatchCacheBox)))))
+
 (define (tli-sysroot-stdlib-roots-override-cached?
   [roots : (& (__tl_dyn-array String))]
   [count : i64]
@@ -358,22 +376,18 @@
     (return (tli-sysroot-stdlib-roots-override-uncached? roots count env-root)))
   (let
     [addr : i64 (tli-batch-cache-ensure-box!)]
-    (unsafe
-      (let
-        [p-ro : (Ptr TliBatchCacheBox)
-          (int->ptr (cast addr : u64) : (Ptr TliBatchCacheBox))]
-        [holder : TliBatchCacheBox (ptr-read p-ro)]
-        (when
-          (and
-            holder.override-valid
-            (string.eq (& holder.override-env) env-root)
-            (tli-sysroot-string-slice-eq?
-              (& holder.override-roots)
-              (array-length holder.override-roots)
-              roots
-              count))
-          (cfg test (+= tli-batch-override-hit-count 1))
-          (return holder.override-result))))
+    [holder : TliBatchCacheBox (tli-batch-cache-box-read addr)]
+    (when
+      (and
+        holder.override-valid
+        (string.eq (& holder.override-env) env-root)
+        (tli-sysroot-string-slice-eq?
+          (& holder.override-roots)
+          (array-length holder.override-roots)
+          roots
+          count))
+      (cfg test (+= tli-batch-override-hit-count 1))
+      (return holder.override-result))
     (cfg test (+= tli-batch-override-miss-count 1))
     (let
       [result : bool
@@ -389,42 +403,15 @@
         [copied-roots : (__tl_dyn-array String)
           (tli-sysroot-copy-string-slice roots count)]
         [copied-env : String (string.copy env-root)]
+        [p : (MutPtr TliBatchCacheBox) (tli-batch-cache-box-ptr addr)]
         (unsafe
           ;; lint-allow: raw-arena-op -- restore caller arena after caching override result.
           (arena.tl_arena_set enclosing)
-          (let
-            [p-ro : (Ptr TliBatchCacheBox)
-              (int->ptr (cast addr : u64) : (Ptr TliBatchCacheBox))]
-            [p-rw : (MutPtr TliBatchCacheBox)
-              (int->ptr (cast addr : u64) : (MutPtr TliBatchCacheBox))]
-            [holder : TliBatchCacheBox (ptr-read p-ro)]
-            (match holder
-              [(TliBatchCacheBox _ _ _ _ cat-count cat-slots ex-count ex-slots)
-                (ptr-write!
-                  p-rw
-                  (TliBatchCacheBox
-                    true
-                    copied-roots
-                    copied-env
-                    result
-                    cat-count
-                    cat-slots
-                    ex-count
-                    ex-slots))]))))
+          (set! (deref p).override-valid true)
+          (set! (deref p).override-roots copied-roots)
+          (set! (deref p).override-env copied-env)
+          (set! (deref p).override-result result)))
       result)))
-
-;; Fast check: zero filesystem calls when no `--stdlib-root` or
-;; `TYPELISP_STDLIB_ROOT` is configured. When configured, disable prebuilt
-;; stdlib if any root overrides an embedded stdlib file with modified bytes.
-(define (tli-sysroot-stdlib-roots-override?
-  [options : (& cli.TliSysrootOptions)]
-  [stdlib-roots : (& svec.Vec)]) : bool
-  (let
-    [env-root : String (string.copy (& options.environment-stdlib-root))]
-    (tli-sysroot-stdlib-roots-override-cached?
-      (& stdlib-roots.slots)
-      (svec.len stdlib-roots)
-      (& env-root))))
 
 (defenum TliSysrootOpenCatalog
   (Active hydrate.TliCatalog String String)
@@ -590,30 +577,27 @@
   [require-archive : bool]) : i64
   (let
     [addr : i64 (tli-batch-cache-ensure-box!)]
+    [holder : TliBatchCacheBox (tli-batch-cache-box-read addr)]
     [env-sysroot : String (string.copy (& options.environment-root))]
     [env-stdlib-root : String (string.copy (& options.environment-stdlib-root))]
     [existing-count : i64
-      (unsafe
-        (let
-          [p-ro : (Ptr TliBatchCacheBox)
-            (int->ptr (cast addr : u64) : (Ptr TliBatchCacheBox))]
-          [holder : TliBatchCacheBox (ptr-read p-ro)]
-          (for [i (iterator.range 0 holder.catalog-count)]
-            (when
-              (tli-batch-catalog-entry-matches?
-                (& (array-ref holder.catalog-slots i))
-                options
-                (& env-sysroot)
-                roots
-                roots-len
-                (& env-stdlib-root)
-                target
-                opt-level
-                cfg-digest
-                require-archive)
-              (cfg test (+= tli-batch-catalog-hit-count 1))
-              (return i)))
-          holder.catalog-count))]
+      (begin
+        (for [i (iterator.range 0 holder.catalog-count)]
+          (when
+            (tli-batch-catalog-entry-matches?
+              (& (array-ref holder.catalog-slots i))
+              options
+              (& env-sysroot)
+              roots
+              roots-len
+              (& env-stdlib-root)
+              target
+              opt-level
+              cfg-digest
+              require-archive)
+            (cfg test (+= tli-batch-catalog-hit-count 1))
+            (return i)))
+        holder.catalog-count)]
     (when (>= existing-count tli-batch-cache-max-slots) (return -1))
     (cfg test (+= tli-batch-catalog-miss-count 1))
     ;; Probe stdlib-root overrides in the caller's scratch arena before
@@ -677,37 +661,13 @@
             (deref cfg-digest)
             require-archive
             outcome)]
-        (unsafe
-          ;; lint-allow: raw-arena-op -- restore caller arena after storing batch cache entry.
-          (arena.tl_arena_set enclosing)
-          (let
-            [p-ro : (Ptr TliBatchCacheBox)
-              (int->ptr (cast addr : u64) : (Ptr TliBatchCacheBox))]
-            [p-rw : (MutPtr TliBatchCacheBox)
-              (int->ptr (cast addr : u64) : (MutPtr TliBatchCacheBox))]
-            [holder : TliBatchCacheBox (ptr-read p-ro)]
-            (match holder
-              [(TliBatchCacheBox
-                ov-valid
-                ov-roots
-                ov-env
-                ov-res
-                cat-count
-                cat-slots
-                ex-count
-                ex-slots)
-                (set! (array-ref cat-slots cat-count) entry)
-                (ptr-write!
-                  p-rw
-                  (TliBatchCacheBox
-                    ov-valid
-                    ov-roots
-                    ov-env
-                    ov-res
-                    (+ cat-count 1)
-                    cat-slots
-                    ex-count
-                    ex-slots))])))
+        (let
+          [p : (MutPtr TliBatchCacheBox) (tli-batch-cache-box-ptr addr)]
+          (unsafe
+            ;; lint-allow: raw-arena-op -- restore caller arena after storing batch cache entry.
+            (arena.tl_arena_set enclosing)
+            (set! (array-ref holder.catalog-slots existing-count) entry)
+            (set! (deref p).catalog-count (+ existing-count 1))))
         existing-count))))
 
 ;; Pre-warm the batch TLI cache before entry 0 of `compile --batch` without
@@ -721,122 +681,116 @@
     (string.eq (& entry.path) path)
     (tli-sysroot-target-eq? (& entry.target) target)))
 
+(defenum TliOpenNonStdlibDir
+  (Ok tli_codec.TliDirectory)
+  (ErrRead String)
+  (ErrIntegrity String))
+
+(define (tli-open-non-stdlib-directory
+  [path : (& str)]
+  [triple : (& str)]
+  [prefix : (& str)]
+  [suffix : (& str)]) : TliOpenNonStdlibDir
+  (match (tli-inspect-read-file path)
+    [(Err error)
+      (TliOpenNonStdlibDir.ErrRead
+        (str_cat.str-cat
+          (string.copy prefix)
+          "cannot read '"
+          (string.copy path)
+          "': "
+          error
+          (string.copy suffix)))]
+    [(Ok bytes)
+      (let
+        [build : String (identity.compiler-build-producer-identity)]
+        (match (tli_codec.tli-decode-directory-for-snapshot
+          bytes
+          (& build)
+          triple
+          true)
+          [(Err failure)
+            (TliOpenNonStdlibDir.ErrIntegrity
+              (str_cat.str-cat
+                (string.copy prefix)
+                (string.copy path)
+                ": "
+                (string.copy (& failure.message))
+                " at byte "
+                (string.int->string failure.offset)
+                (string.copy suffix)))]
+          [(Ok directory)
+            (if (!= (bit-and directory.flags tli.tli-is-stdlib-bundle) 0)
+              (TliOpenNonStdlibDir.ErrIntegrity
+                (str_cat.str-cat
+                  (string.copy prefix)
+                  (string.copy path)
+                  ": unexpected stdlib bundle flag"
+                  (string.copy suffix)))
+              (TliOpenNonStdlibDir.Ok directory))]))]))
+
 (define (tli-batch-cache-lookup-or-open-extra!
   [path : (& str)]
   [target : target_cfg.CompilerTargetCfg]) : i64
   (let
     [addr : i64 (tli-batch-cache-ensure-box!)]
+    [holder : TliBatchCacheBox (tli-batch-cache-box-read addr)]
     [existing-count : i64
-      (unsafe
-        (let
-          [p-ro : (Ptr TliBatchCacheBox)
-            (int->ptr (cast addr : u64) : (Ptr TliBatchCacheBox))]
-          [holder : TliBatchCacheBox (ptr-read p-ro)]
-          (for [i (iterator.range 0 holder.extra-count)]
-            (when
-              (tli-batch-extra-entry-matches?
-                (& (array-ref holder.extra-slots i))
-                path
-                target)
-              (return i)))
-          holder.extra-count))]
+      (begin
+        (for [i (iterator.range 0 holder.extra-count)]
+          (when
+            (tli-batch-extra-entry-matches?
+              (& (array-ref holder.extra-slots i))
+              path
+              target)
+            (return i)))
+        holder.extra-count)]
     (when (>= existing-count tli-batch-cache-max-extra-slots) (return -1))
     (let
       [triple : String (tli-sysroot-target-triple target)]
-      [build : String (identity.compiler-build-producer-identity)]
       [enclosing : i64 (arena.tl_arena_current)]
       (unsafe
         ;; lint-allow: raw-arena-op -- open cached extra TLI bundle inside the batch cache arena.
         (arena.tl_arena_set tli-batch-cache-arena))
       (let
         [outcome : TliBatchExtraOutcome
-          (match (tli-inspect-read-file path)
-            [(Err error)
-              (TliBatchExtraOutcome.Error
-                (str_cat.str-cat
-                  "extra tli: cannot read '"
-                  (string.copy path)
-                  "': "
-                  error
-                  "\n"))]
-            [(Ok bytes)
-              (match (tli_codec.tli-decode-directory-for-snapshot
-                bytes
-                (& build)
-                (& triple)
-                true)
-                [(Err failure)
+          (match (tli-open-non-stdlib-directory
+            path
+            (& triple)
+            "extra tli: "
+            "\n")
+            [(or (ErrRead msg) (ErrIntegrity msg))
+              (TliBatchExtraOutcome.Error msg)]
+            [(Ok directory)
+              (let
+                [count : i64 (array-length directory.entries)]
+                [owned : i64
+                  (+
+                    directory.owned-bytes
+                    80
+                    (*
+                      count
+                      (+ 32 (comptime (size-of (type tli.TliModuleRecord))))))]
+                (if (> owned tli_codec.tli-max-owned-bytes)
                   (TliBatchExtraOutcome.Error
                     (str_cat.str-cat
                       "extra tli: "
                       (string.copy path)
-                      ": "
-                      (string.copy (& failure.message))
-                      " at byte "
-                      (string.int->string failure.offset)
-                      "\n"))]
-                [(Ok directory)
-                  (if (!= (bit-and directory.flags tli.tli-is-stdlib-bundle) 0)
-                    (TliBatchExtraOutcome.Error
-                      (str_cat.str-cat
-                        "extra tli: "
-                        (string.copy path)
-                        ": unexpected stdlib bundle flag\n"))
-                    (let
-                      [count : i64 (array-length directory.entries)]
-                      [owned : i64
-                        (+
-                          directory.owned-bytes
-                          80
-                          (*
-                            count
-                            (+
-                              32
-                              (comptime (size-of (type tli.TliModuleRecord))))))]
-                      (if (> owned tli_codec.tli-max-owned-bytes)
-                        (TliBatchExtraOutcome.Error
-                          (str_cat.str-cat
-                            "extra tli: "
-                            (string.copy path)
-                            ": TLI catalog exceeds the owned-byte limit\n"))
-                        (TliBatchExtraOutcome.Active
-                          directory
-                          (__tl_make-array tli.TliModuleRecord count)
-                          (__tl_make-array bool count)
-                          (__tl_make-array owned)))))])])]
+                      ": TLI catalog exceeds the owned-byte limit\n"))
+                  (TliBatchExtraOutcome.Active
+                    directory
+                    (__tl_make-array tli.TliModuleRecord count)
+                    (__tl_make-array bool count)
+                    (__tl_make-array owned))))])]
         [entry : TliBatchExtraEntry
           (TliBatchExtraEntry (string.copy path) target outcome)]
-        (unsafe
-          ;; lint-allow: raw-arena-op -- restore caller arena after storing extra batch cache entry.
-          (arena.tl_arena_set enclosing)
-          (let
-            [p-ro : (Ptr TliBatchCacheBox)
-              (int->ptr (cast addr : u64) : (Ptr TliBatchCacheBox))]
-            [p-rw : (MutPtr TliBatchCacheBox)
-              (int->ptr (cast addr : u64) : (MutPtr TliBatchCacheBox))]
-            [holder : TliBatchCacheBox (ptr-read p-ro)]
-            (match holder
-              [(TliBatchCacheBox
-                ov-valid
-                ov-roots
-                ov-env
-                ov-res
-                cat-count
-                cat-slots
-                ex-count
-                ex-slots)
-                (set! (array-ref ex-slots ex-count) entry)
-                (ptr-write!
-                  p-rw
-                  (TliBatchCacheBox
-                    ov-valid
-                    ov-roots
-                    ov-env
-                    ov-res
-                    cat-count
-                    cat-slots
-                    (+ ex-count 1)
-                    ex-slots))])))
+        (let
+          [p : (MutPtr TliBatchCacheBox) (tli-batch-cache-box-ptr addr)]
+          (unsafe
+            ;; lint-allow: raw-arena-op -- restore caller arena after storing extra batch cache entry.
+            (arena.tl_arena_set enclosing)
+            (set! (array-ref holder.extra-slots existing-count) entry)
+            (set! (deref p).extra-count (+ existing-count 1))))
         existing-count))))
 
 (define (tli-extra-tli-option!
@@ -935,59 +889,55 @@
         [slot : i64 (tli-batch-cache-lookup-or-open-extra! tli-path target)]
         (when
           (>= slot 0)
-          (let
-            [addr : i64 tli-batch-cache-box-addr]
-            (return
-              (unsafe
-                (let
-                  [p-ro : (Ptr TliBatchCacheBox)
-                    (int->ptr (cast addr : u64) : (Ptr TliBatchCacheBox))]
-                  [holder : TliBatchCacheBox (ptr-read p-ro)]
-                  [entry : TliBatchExtraEntry
-                    (ptr-read
-                      (ptr-offset
-                        (ptr-cast
-                          (__tl_array-data holder.extra-slots)
-                          : (Ptr TliBatchExtraEntry))
-                        slot))]
-                  (match entry.outcome
-                    [(Error message)
-                      (TliExtraCatalogOpen.Err (string.copy (& message)))]
-                    [(Active directory records decoded owned-cell)
-                      (when
-                        (and
-                          load-state.invocation-paths.extra-tli-select-cfg
-                          (not
-                            (tli_codec.tli-directory-cfg-matches?
-                              (& directory)
-                              (& cfg-digest))))
-                        (return TliExtraCatalogOpen.DifferentCfg))
-                      (match (compiler_load.compiler-load-session-state-tli-attach-borrowed-bundle!
-                        load-state
-                        tli-batch-cache-arena
-                        false
-                        ""
-                        ""
-                        ""
-                        ""
-                        directory
-                        (& cfg-digest)
-                        cfgs
-                        records
-                        decoded
-                        owned-cell)
-                        [(Ok _) TliExtraCatalogOpen.Ok]
-                        [(Err msg)
-                          (TliExtraCatalogOpen.Err
-                            (str_cat.str-cat
-                              "extra tli: "
-                              (string.copy tli-path)
-                              ": "
-                              msg
-                              "\n"))])]))))))))
+          (return
+            (unsafe
+              (let
+                [holder : TliBatchCacheBox
+                  (tli-batch-cache-box-read tli-batch-cache-box-addr)]
+                [entry : TliBatchExtraEntry
+                  (ptr-read
+                    (ptr-offset
+                      (ptr-cast
+                        (__tl_array-data holder.extra-slots)
+                        : (Ptr TliBatchExtraEntry))
+                      slot))]
+                (match entry.outcome
+                  [(Error message)
+                    (TliExtraCatalogOpen.Err (string.copy (& message)))]
+                  [(Active directory records decoded owned-cell)
+                    (when
+                      (and
+                        load-state.invocation-paths.extra-tli-select-cfg
+                        (not
+                          (tli_codec.tli-directory-cfg-matches?
+                            (& directory)
+                            (& cfg-digest))))
+                      (return TliExtraCatalogOpen.DifferentCfg))
+                    (match (compiler_load.compiler-load-session-state-tli-attach-borrowed-bundle!
+                      load-state
+                      tli-batch-cache-arena
+                      false
+                      ""
+                      ""
+                      ""
+                      ""
+                      directory
+                      (& cfg-digest)
+                      cfgs
+                      records
+                      decoded
+                      owned-cell)
+                      [(Ok _) TliExtraCatalogOpen.Ok]
+                      [(Err msg)
+                        (TliExtraCatalogOpen.Err
+                          (str_cat.str-cat
+                            "extra tli: "
+                            (string.copy tli-path)
+                            ": "
+                            msg
+                            "\n"))])])))))))
     (let
       [triple : String (tli-sysroot-target-triple target)]
-      [build : String (identity.compiler-build-producer-identity)]
       [enclosing : i64 (arena.tl_arena_current)]
       [bundle-arena : i64 (arena.tl_arena_make)]
       (unsafe
@@ -995,68 +945,42 @@
         (arena.tl_arena_set bundle-arena))
       (let
         [result : TliExtraCatalogOpen
-          (match (tli-inspect-read-file tli-path)
-            [(Err error)
-              (TliExtraCatalogOpen.Err
-                (str_cat.str-cat
-                  "extra tli: cannot read '"
-                  (string.copy tli-path)
-                  "': "
-                  error
-                  "\n"))]
-            [(Ok bytes)
-              (match (tli_codec.tli-decode-directory-for-snapshot
-                bytes
-                (& build)
-                (& triple)
-                true)
-                [(Err failure)
-                  (TliExtraCatalogOpen.Err
-                    (str_cat.str-cat
-                      "extra tli: "
-                      (string.copy tli-path)
-                      ": "
-                      (string.copy (& failure.message))
-                      " at byte "
-                      (string.int->string failure.offset)
-                      "\n"))]
-                [(Ok directory)
-                  (cond
-                    [(!= (bit-and directory.flags tli.tli-is-stdlib-bundle) 0)
-                      (TliExtraCatalogOpen.Err
-                        (str_cat.str-cat
-                          "extra tli: "
-                          (string.copy tli-path)
-                          ": unexpected stdlib bundle flag\n"))]
-                    [(and
-                        load-state.invocation-paths.extra-tli-select-cfg
-                        (not
-                          (tli_codec.tli-directory-cfg-matches?
-                            (& directory)
-                            (& cfg-digest))))
-                      TliExtraCatalogOpen.DifferentCfg]
-                    [else
-                      (match (compiler_load.compiler-load-session-state-tli-attach-bundle!
-                        load-state
-                        bundle-arena
-                        false
-                        ""
-                        ""
-                        ""
-                        ""
-                        (tlci.tlci-spmd-callables-empty)
-                        directory
-                        (& cfg-digest)
-                        cfgs)
-                        [(Ok _) TliExtraCatalogOpen.Ok]
-                        [(Err msg)
-                          (TliExtraCatalogOpen.Err
-                            (str_cat.str-cat
-                              "extra tli: "
-                              (string.copy tli-path)
-                              ": "
-                              msg
-                              "\n"))])])])])]
+          (match (tli-open-non-stdlib-directory
+            tli-path
+            (& triple)
+            "extra tli: "
+            "\n")
+            [(or (ErrRead msg) (ErrIntegrity msg))
+              (TliExtraCatalogOpen.Err msg)]
+            [(Ok directory)
+              (if (and
+                load-state.invocation-paths.extra-tli-select-cfg
+                (not
+                  (tli_codec.tli-directory-cfg-matches?
+                    (& directory)
+                    (& cfg-digest))))
+                TliExtraCatalogOpen.DifferentCfg
+                (match (compiler_load.compiler-load-session-state-tli-attach-bundle!
+                  load-state
+                  bundle-arena
+                  false
+                  ""
+                  ""
+                  ""
+                  ""
+                  (tlci.tlci-spmd-callables-empty)
+                  directory
+                  (& cfg-digest)
+                  cfgs)
+                  [(Ok _) TliExtraCatalogOpen.Ok]
+                  [(Err msg)
+                    (TliExtraCatalogOpen.Err
+                      (str_cat.str-cat
+                        "extra tli: "
+                        (string.copy tli-path)
+                        ": "
+                        msg
+                        "\n"))]))])]
         (unsafe
           ;; lint-allow: raw-arena-op -- restore caller arena.
           (arena.tl_arena_set enclosing))
@@ -1132,13 +1056,11 @@
       (when
         (>= slot 0)
         (let
-          [addr : i64 tli-batch-cache-box-addr]
           [stdlib-res : ResultTliCatalogOpen
             (unsafe
               (let
-                [p-ro : (Ptr TliBatchCacheBox)
-                  (int->ptr (cast addr : u64) : (Ptr TliBatchCacheBox))]
-                [holder : TliBatchCacheBox (ptr-read p-ro)]
+                [holder : TliBatchCacheBox
+                  (tli-batch-cache-box-read tli-batch-cache-box-addr)]
                 [entry : TliBatchCatalogEntry
                   (ptr-read
                     (ptr-offset
@@ -1432,101 +1354,66 @@
           (arena.tl_arena_set bundle-arena))
         (let
           [result : ResultTliPackageCatalogOpen
-            (match (tli-inspect-read-file (& tli-path))
-              [(Err error)
+            (match (tli-open-non-stdlib-directory
+              (& tli-path)
+              (& triple)
+              "package tli: "
+              "")
+              [(ErrRead msg)
                 (ResultTliPackageCatalogOpen.Err
-                  (tli-package-diagnostic
-                    CacheAdmission
-                    (& tli-path)
-                    (str_cat.str-cat
-                      "package tli: cannot read '"
-                      (string.copy (& tli-path))
-                      "': "
-                      error)))]
-              [(Ok bytes)
+                  (tli-package-diagnostic CacheAdmission (& tli-path) msg))]
+              [(ErrIntegrity msg)
+                (ResultTliPackageCatalogOpen.Err
+                  (tli-package-diagnostic CacheIntegrity (& tli-path) msg))]
+              [(Ok directory)
                 (let
-                  [build : String (identity.compiler-build-producer-identity)]
                   [cfg-digest : (Array u8 32)
                     (hydrate.tli-hydrate-cfg-digest cfgs)]
-                  (match (tli_codec.tli-decode-directory-for-snapshot
-                    bytes
-                    (& build)
-                    (& triple)
-                    true)
-                    [(Err failure)
-                      (ResultTliPackageCatalogOpen.Err
-                        (tli-package-diagnostic
-                          CacheIntegrity
-                          (& tli-path)
-                          (str_cat.str-cat
-                            "package tli: "
-                            (string.copy (& tli-path))
-                            ": "
-                            (string.copy (& failure.message))
-                            " at byte "
-                            (string.int->string failure.offset))))]
-                    [(Ok directory)
-                      (if (!=
-                        (bit-and directory.flags tli.tli-is-stdlib-bundle)
-                        0)
-                        (ResultTliPackageCatalogOpen.Err
-                          (tli-package-diagnostic
-                            CacheIntegrity
-                            (& tli-path)
-                            (str_cat.str-cat
-                              "package tli: "
-                              (string.copy (& tli-path))
-                              ": unexpected stdlib bundle flag")))
-                        (let
-                          [has-companion : bool
-                            (!=
-                              (bit-and
-                                directory.flags
-                                tli.tli-has-tlci-companion)
-                              0)]
-                          [spmd-res : ResultTliSpmdCallables
-                            (if has-companion
-                              (let
-                                [tlci-path : String
-                                  (compiler_load.compiler-load-package-tlci-path
-                                    (compiler_load.compiler-load-session-package-profile
-                                      load-state)
-                                    (string.copy manifest-dir)
-                                    (string.copy package-name))]
-                                (tli-load-package-spmd-callables
-                                  (& tlci-path)
-                                  manifest-dir
-                                  package-name
-                                  package-version
-                                  bundle-arena))
-                              (ResultTliSpmdCallables.Ok
-                                (tlci.tlci-spmd-callables-empty)))]
-                          (match spmd-res
-                            [(Err msg) (ResultTliPackageCatalogOpen.Err msg)]
-                            [(Ok spmd-callables)
-                              (match (compiler_load.compiler-load-session-state-tli-attach-bundle!
-                                load-state
-                                bundle-arena
-                                false
-                                (string.copy package-name)
-                                (string.copy package-version)
-                                (string.copy (& canonical-root))
-                                (string.copy (& archive-path))
-                                spmd-callables
-                                directory
-                                (& cfg-digest)
-                                cfgs)
-                                [(Ok _) ResultTliPackageCatalogOpen.Ok]
-                                [(Err msg)
-                                  (ResultTliPackageCatalogOpen.Err
-                                    (tli-package-diagnostic
-                                      CacheIntegrity
-                                      (& tli-path)
-                                      (str_cat.str-cat
-                                        "package tli: "
-                                        (string.copy (& tli-path))
-                                        ": "
-                                        msg)))])])))]))])]
+                  [has-companion : bool
+                    (!= (bit-and directory.flags tli.tli-has-tlci-companion) 0)]
+                  [spmd-res : ResultTliSpmdCallables
+                    (if has-companion
+                      (let
+                        [tlci-path : String
+                          (compiler_load.compiler-load-package-tlci-path
+                            (compiler_load.compiler-load-session-package-profile
+                              load-state)
+                            (string.copy manifest-dir)
+                            (string.copy package-name))]
+                        (tli-load-package-spmd-callables
+                          (& tlci-path)
+                          manifest-dir
+                          package-name
+                          package-version
+                          bundle-arena))
+                      (ResultTliSpmdCallables.Ok
+                        (tlci.tlci-spmd-callables-empty)))]
+                  (match spmd-res
+                    [(Err msg) (ResultTliPackageCatalogOpen.Err msg)]
+                    [(Ok spmd-callables)
+                      (match (compiler_load.compiler-load-session-state-tli-attach-bundle!
+                        load-state
+                        bundle-arena
+                        false
+                        (string.copy package-name)
+                        (string.copy package-version)
+                        (string.copy (& canonical-root))
+                        (string.copy (& archive-path))
+                        spmd-callables
+                        directory
+                        (& cfg-digest)
+                        cfgs)
+                        [(Ok _) ResultTliPackageCatalogOpen.Ok]
+                        [(Err msg)
+                          (ResultTliPackageCatalogOpen.Err
+                            (tli-package-diagnostic
+                              CacheIntegrity
+                              (& tli-path)
+                              (str_cat.str-cat
+                                "package tli: "
+                                (string.copy (& tli-path))
+                                ": "
+                                msg)))])]))])]
           (unsafe
             ;; lint-allow: raw-arena-op -- restore caller arena.
             (arena.tl_arena_set enclosing))

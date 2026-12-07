@@ -42,6 +42,8 @@ case "$BATCH_SIZE" in
         ;;
 esac
 
+. "$ROOT/scripts/lib-lint-baseline.sh"
+
 WORKDIR="$ROOT/target/stdlib-concat-lint"
 FILES="$WORKDIR/files.txt"
 CHUNK_DIR="$WORKDIR/chunks"
@@ -93,10 +95,30 @@ awk -v outdir="$CHUNK_DIR" -v size="$BATCH_SIZE" -v test_files="$GATE_STDLIB_TES
 
 run_concat_lint() {
     "$COMPILER" lint \
-        --check \
         --deprecated-string-concat \
         --stdlib-root "$ROOT/stdlib" \
         "$@"
+}
+
+# Existing default-rule debt is matched against the repository baseline; any
+# other finding still fails as with --check.
+run_concat_lint_chunk() {
+    _chunk_list=$1
+    shift
+    if lint_baseline_select "$_chunk_list" "$_chunk_list.jsonl"; then
+        _status=0
+        run_concat_lint --baseline "$_chunk_list.jsonl" --baseline-root . \
+            --baseline-package typelisp "$@" > "$_chunk_list.stdout" || _status=$?
+        cat "$_chunk_list.stdout"
+        [ "$_status" -eq 0 ] || return "$_status"
+        lint_baseline_clean "$_chunk_list.stdout" || {
+            echo "stdlib lint found finding(s) outside $LINT_BASELINE:" >&2
+            grep -E '^(new|ambiguous-or-unbaselineable) ' "$_chunk_list.stdout" >&2
+            return 1
+        }
+    else
+        run_concat_lint --check "$@"
+    fi
 }
 
 file_count=$(wc -l < "$FILES" | tr -d ' ')
@@ -120,7 +142,7 @@ for chunk in "$CHUNK_DIR"/lint.*.txt; do
     fi
     batch_count=$((batch_count + 1))
     echo "[stdlib-concat-lint] batch $batch_count"
-    run_concat_lint "$@"
+    run_concat_lint_chunk "$chunk" "$@"
 done
 
 if [ "$batch_count" -eq 0 ]; then
@@ -137,7 +159,7 @@ cat > "$PROBE" <<'EOF'
 EOF
 
 set +e
-run_concat_lint "$PROBE" > "$PROBE_STDOUT" 2> "$PROBE_STDERR"
+run_concat_lint --check "$PROBE" > "$PROBE_STDOUT" 2> "$PROBE_STDERR"
 probe_status=$?
 set -e
 

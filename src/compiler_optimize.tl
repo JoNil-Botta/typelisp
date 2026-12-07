@@ -101799,7 +101799,9 @@
                             (return 0))
                           (set! al false))
                         (match b
-                          [(GlobalAddr _) (set! seen-t1? true)]
+                          [(GlobalAddr _)
+                            (set! al false)
+                            (set! seen-t1? true)]
                           [_
                             (unless
                               (opt-mark-push!

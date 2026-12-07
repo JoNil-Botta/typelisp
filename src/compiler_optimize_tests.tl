@@ -1118,7 +1118,7 @@
         [(opt.opt-direct-call-clean-has-bit? (& clean) s-pwrt b0) 15]
         [else 42]))))
 
-;; Cross-block NRVO (`nrvo`) positive (0..3) and fail-closed negative (4..11) fixtures.
+;; Cross-block NRVO (`nrvo`) positive (0..4, 13) and fail-closed negative (5..12, 14..21) fixtures.
 (define (opt-nrvo-test-blocks [mode : i64] [fwd? : bool]) : ir.CompilerIrBlockList
   (let
     [a4
@@ -1339,7 +1339,7 @@
 ;;   4: >4 (6) confined local roots merged through Phi (src-rc cap 12)
 ;;   5: dst passed to unwritten deref-only param of param-write-only callee
 ;;   6: tier-2 confined local src passed to unwritten deref-only param of param-write-only callee
-;; Negative modes (7..13):
+;; Negative modes (7..17):
 ;;   7: Add pool pointer clobbered by store to non-confined pointer
 ;;   8: Add(local_alloc, 0) clobbered by store to that local
 ;;   9: dst-flags==2 keeps deferral when src is a splittable <=8-word local
@@ -1452,11 +1452,16 @@
             "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n"
             a2
             "copy_bytes %6, %12, 16\n%18 = call wr0_rd1(%12, %6) : i64\n%19 = load %6 : i64\nreturn %19")]
-        [else
+        [(= mode 16)
           (str_cat.str-cat
             "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n"
             a2
-            "%13 = add %12, 0 : u64\ncopy_bytes %6, %13, 16\nstore_ptr %12, 99 : i64\n%14 = load %6 : i64\nreturn %14")]))))
+            "%13 = add %12, 0 : u64\ncopy_bytes %6, %13, 16\nstore_ptr %12, 99 : i64\n%14 = load %6 : i64\nreturn %14")]
+        [else
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n%13 = cast &@g : (Array i64 2) to u64\nbranch %3, b1, b2\nb1:\njump join\nb2:\njump join\njoin:\n%14 = phi [%12, b1], [%13, b2] : u64\n"
+            a2
+            "copy_bytes %6, %14, 16\nstore_ptr %1, 99 : i64\n%21 = load %6 : i64\nreturn %21")]))))
 
 (define (compiler-optimize-copy-fwd-synergy-self-test) : i64
   (let
@@ -1508,7 +1513,7 @@
       (bit-or
         (opt.opt-direct-call-param-deref-only-bit 1)
         (opt.opt-direct-call-param-deref-only-bit 2)))
-    (while (<= mode 16)
+    (while (<= mode 17)
       (let
         [fwd? : bool (<= mode 6)]
         [in-blocks : ir.CompilerIrBlockList
